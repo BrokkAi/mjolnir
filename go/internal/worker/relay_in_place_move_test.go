@@ -171,6 +171,7 @@ func TestInPlaceMoveHoldPersistsAcrossReopenAndReleasesSubmitFrontFirst(t *testi
 
 	// Reopen from relay-state.json: hold survives and nothing claims while
 	// held.
+	relay.Shutdown()
 	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	if reopened.snapshot.InPlaceMoveHold == nil {
 		t.Fatal("the hold did not survive reopen")
@@ -208,6 +209,7 @@ func TestInPlaceMovePreservesUncertainSteeringHold(t *testing.T) {
 	if _, ok := held.Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatalf("hold = %#v", held.Body)
 	}
+	relay.Shutdown()
 	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	released := relay.Handle(relayRequest("r-release", core.RelayRequestReleaseInPlaceMoveDispatch{
 		OperationID: "move-op-reopen", ExpectedStoreID: storeID,

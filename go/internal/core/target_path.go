@@ -277,6 +277,11 @@ func comparePaths(a, b string) int {
 	return len(left) - len(right)
 }
 
+// ComparePaths is Rust's `Path` ordering for callers outside this package
+// (a BTreeMap<PathBuf, _> iterates in this order): negative, zero or positive
+// as a sorts before, equal to or after b.
+func ComparePaths(a, b string) int { return comparePaths(a, b) }
+
 // pathStripPrefix is Rust's `Path::strip_prefix`: the rest of `path`, as it
 // is spelled there, after the components of `base`; false when `base` is not
 // a component prefix of `path`.

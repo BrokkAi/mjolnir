@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -84,7 +85,7 @@ func newACPFeaturesRuntime() *acpFeaturesRuntime {
 }
 
 func (r *acpFeaturesRuntime) startWith(spec LaunchSpec) {
-	go func() { r.done <- Run(spec, r.commands, r.eventQueue) }()
+	go func() { r.done <- Run(spec, r.commands, RuntimeEventSenderFrom(r.eventQueue)) }()
 }
 
 // stop closes the command channel and waits for the runtime to end
@@ -394,6 +395,127 @@ func sessionConfigModel(saved *Shared[core.AcceptedSessionConfig]) string {
 	return "<none>"
 }
 
+func TestMcodeModelAndEffortUseThinkingVariant(t *testing.T) {
+	root := t.TempDir()
+	script := sessionConfigScript(t, root, "mcode.py", `
+import json, sys
+model, effort = 'm:minimax:MiniMax-M4:v:', 'default'
+def options():
+    result = [{'id':'model','name':'Model','category':'model','type':'select','currentValue':model,'options':[
+        {'value':'m:minimax:MiniMax-M4:v:','name':'M4'},
+        {'value':'m:minimax:MiniMax-M4:v:thinking','name':'M4 · thinking'},
+        {'value':'m:minimax:MiniMax-M4:v:none-thinking','name':'M4 · none-thinking'},
+        {'value':'m:other:Solo:v:','name':'Solo'}]}]
+    if model.endswith(':thinking'):
+        result.append({'id':'thinkingEffort','name':'Thinking effort','category':'thought_level','type':'select','currentValue':effort,'options':[{'value':v,'name':v} for v in ['default','low','high']]})
+    return result
+for line in sys.stdin:
+    r = json.loads(line)
+    if 'id' not in r: continue
+    method, p = r['method'], r.get('params', {})
+    if method == 'initialize': result = {'protocolVersion':1}
+    elif method in ('session/new','session/load'): result = {'sessionId':'native','configOptions':options()}
+    elif method == 'session/set_config_option':
+        if p['configId'] == 'model': model = p['value']
+        elif p['configId'] == 'thinkingEffort': effort = p['value']
+        else: raise AssertionError(p)
+        result = {'configOptions':options()}
+    elif method == 'session/prompt':
+        assert (model, effort) in [('m:minimax:MiniMax-M4:v:', 'default'), ('m:minimax:MiniMax-M4:v:thinking', 'high')]
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'config_option_update','configOptions':options()}}}), flush=True)
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'ok'}}}}), flush=True)
+        result = {'stopReason':'end_turn'}
+    else: result = {}
+    print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}), flush=True)
+`)
+	spec := sessionConfigLaunch(root, script, core.AcceptedSessionConfig{Model: sessionConfigString("m:minimax:MiniMax-M4:v:")})
+	spec.Harness = core.HarnessKindMcode
+	runtime := acpFeaturesStart(spec)
+	var options []schema.SessionConfigOption
+	for options == nil {
+		switch event := sessionConfigNext(t, runtime.events).(type) {
+		case core.RuntimeEventSessionConfigured:
+			options = event.ConfigOptions
+		case core.RuntimeEventStopped:
+			t.Fatal("session stopped")
+		}
+	}
+	if got := sessionConfigReported(t, options, "model"); got != "m:minimax:MiniMax-M4:v:" {
+		t.Fatalf("model %s", got)
+	}
+	sessionConfigPrompt(runtime.commands, "restored")
+	sawUpdate := false
+	for finished := false; !finished; {
+		switch event := sessionConfigNext(t, runtime.events).(type) {
+		case core.RuntimeEventSessionUpdate:
+			var update map[string]any
+			if err := json.Unmarshal(event.Update, &update); err != nil {
+				t.Fatal(err)
+			}
+			if update["sessionUpdate"] != "config_option_update" {
+				continue
+			}
+			names := update["configOptions"].([]any)[0].(map[string]any)["options"].([]any)
+			if names[0].(map[string]any)["name"] != "M4 · default" || names[1].(map[string]any)["name"] != "M4" {
+				t.Fatalf("update names %v", names)
+			}
+			sawUpdate = true
+		case core.RuntimeEventPromptFinished:
+			finished = true
+		}
+	}
+	if !sawUpdate {
+		t.Fatal("the config option update never arrived")
+	}
+	choices := core.SessionConfigChoices(options, "model")
+	type named struct{ value, name string }
+	var names []named
+	for _, choice := range choices {
+		names = append(names, named{choice.Value, choice.Name})
+	}
+	want := []named{
+		{"m:minimax:MiniMax-M4:v:", "M4 · default"},
+		{"m:minimax:MiniMax-M4:v:thinking", "M4"},
+		{"m:minimax:MiniMax-M4:v:none-thinking", "M4 · none-thinking"},
+		{"m:other:Solo:v:", "Solo"},
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("names %v, want %v", names, want)
+	}
+	offer, resolved := core.ModelCatalogResolve(choices, "m4")
+	if !resolved || offer.Value != "m:minimax:MiniMax-M4:v:thinking" {
+		t.Fatalf("resolved %+v, %v", offer, resolved)
+	}
+	// Selecting by the published name picks the same value as resolution.
+	options = sessionConfigSet(t, runtime, "model", "M4")
+	if got := sessionConfigReported(t, options, "model"); got != offer.Value {
+		t.Fatalf("model %s", got)
+	}
+	if got := core.SessionConfigChoices(options, "model")[1].Name; got != "M4" {
+		t.Fatalf("name %s", got)
+	}
+	if !slices.ContainsFunc(core.SessionConfigChoices(options, "effort"), func(choice core.SessionConfigChoice) bool {
+		return choice.Value == "default"
+	}) {
+		t.Fatal("the thinking variant offers no default effort")
+	}
+	options = sessionConfigSet(t, runtime, "effort", "default")
+	if got := sessionConfigReported(t, options, "effort"); got != "default" {
+		t.Fatalf("effort %s", got)
+	}
+	options = sessionConfigSet(t, runtime, "effort", "high")
+	if got := sessionConfigReported(t, options, "effort"); got != "high" {
+		t.Fatalf("effort %s", got)
+	}
+	sessionConfigPrompt(runtime.commands, "check")
+	for finished := false; !finished; {
+		if _, ok := sessionConfigNext(t, runtime.events).(core.RuntimeEventPromptFinished); ok {
+			finished = true
+		}
+	}
+	runtime.stop(t)
+}
+
 func TestGrokNativeSessionConfigHasOneEffortSelectorAndUsesItsWireID(t *testing.T) {
 	root := t.TempDir()
 	recording := filepath.Join(root, "grok-opens.jsonl")
@@ -538,6 +660,7 @@ func TestAcceptedSelectorsSurviveBridgeAndWorkerRestartsBeforeTheNextPrompt(t *t
 		}
 	}
 	runtime.stop(t)
+	relay.Shutdown()
 	relay = nil
 
 	relay = sessionConfigOpenRelay(t, journal)
@@ -759,6 +882,7 @@ answered:
 	}
 	runtime.stop(t)
 
+	relay.Shutdown()
 	relay = sessionConfigOpenRelay(t, journal)
 	state := relay.OperationalState()
 	restored := core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
@@ -982,7 +1106,7 @@ func TestClaudeStartupErrorsAreNotReportedAsModelReplacement(t *testing.T) {
 		events := eventsQueue.receiver()
 		sessionConfigPrompt(commands, "must-not-run")
 		done := make(chan error, 1)
-		go func() { done <- Run(spec, commands, eventsQueue) }()
+		go func() { done <- Run(spec, commands, RuntimeEventSenderFrom(eventsQueue)) }()
 		var runErr error
 		select {
 		case runErr = <-done:
@@ -1103,11 +1227,13 @@ normalized:
 	if model := sessionConfigModel(accepted); model != "opus[1m]" {
 		t.Fatalf("model %s", model)
 	}
+	relay.Shutdown()
 	relay = sessionConfigOpenRelay(t, journal)
 	state := relay.OperationalState()
 	if model := core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions).Model; model == nil || *model != "opus[1m]" {
 		t.Fatalf("journalled model %v", model)
 	}
+	relay.Shutdown()
 	relay = nil
 
 	// I1-3: the id commit 44957c9f says can be selected.

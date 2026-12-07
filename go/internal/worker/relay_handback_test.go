@@ -165,6 +165,7 @@ func TestHandbackAttemptSurvivesRestartAndRemindersButNewAssignmentGetsACheck(t 
 	// Force journal replay rather than letting the materialized snapshot
 	// prove durability.
 	handbackWriteSnapshot(t, root, staleSnapshot)
+	relay.Shutdown()
 	relay = handbackOpen(t, root)
 	if _, ok := handbackPrepare(t, relay, "After restart"); ok {
 		t.Fatal("the spent check survives a restart")
@@ -258,6 +259,7 @@ func TestHandbackAttemptSurvivesRestartAndRemindersButNewAssignmentGetsACheck(t 
 				Events:    []core.MailboxEvent{newer},
 			})
 			newerID := handbackAssignmentID(t, newer)
+			relay.Shutdown()
 			relay = handbackOpen(t, root)
 			handbackConfigure(t, relay)
 			resumed := handbackClaim(t, relay)
@@ -294,6 +296,7 @@ func TestHandbackAttemptSurvivesRestartAndRemindersButNewAssignmentGetsACheck(t 
 			t.Fatal("a mailbox assignment is checked once")
 		}
 		handbackWriteSnapshot(t, root, staleSnapshot)
+		relay.Shutdown()
 		relay = handbackOpen(t, root)
 		if !handbackAssignmentIs(relay, expectedID) {
 			t.Fatal("replay restores the assignment")

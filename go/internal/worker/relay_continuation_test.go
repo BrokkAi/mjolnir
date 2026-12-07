@@ -153,6 +153,7 @@ func TestQuotaScheduleReplaysItsOriginalAcceptanceBeforeStaleEvidenceChecks(t *t
 	command := continuationQuotaSchedule(t, relay, nil)
 	first := continuationAccepted(t, relay, "quota-schedule-3", command)
 	accepted := relay.snapshot.HandledCommands["quota-schedule-3"].AcceptedOrdinal
+	relay.Shutdown() // drop(relay): the reopened relay takes the root's lock.
 	relay, err := DurableRelayOpen(root, session, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -498,6 +499,7 @@ func TestMailboxQuotaRecoverySurvivesMissingUserRequestAndPriorCancellation(t *t
 		}); err != nil {
 			t.Fatal(err)
 		}
+		relay.Shutdown()
 		relay = continuationOpen(t, root)
 		if got := continuationString(relay.snapshot.Continuation.CompletedCommandID); got != wakeID {
 			t.Fatalf("completed command = %s, want %s", got, wakeID)
@@ -511,6 +513,7 @@ func TestMailboxQuotaRecoverySurvivesMissingUserRequestAndPriorCancellation(t *t
 		}
 		command := continuationQuotaSchedule(t, relay, continuationPastDeadline())
 		submitRelay(relay, "quota-schedule", command)
+		relay.Shutdown()
 		relay = continuationOpen(t, root)
 		command = continuationQuotaResume(t, relay)
 		submitRelay(relay, "quota-retry", command)
@@ -525,6 +528,7 @@ func TestQuotaRetrySurvivesRestartAndADuplicateIsRefused(t *testing.T) {
 	continuationCompleted(t, relay, "user-request")
 	command := continuationQuotaSchedule(t, relay, continuationPastDeadline())
 	submitRelay(relay, "quota-schedule", command)
+	relay.Shutdown()
 	relay = continuationOpen(t, root)
 	if relay.snapshot.Continuation.QuotaRecovery == nil {
 		t.Fatal("the scheduled recovery survives a restart")
@@ -733,6 +737,7 @@ func TestWaitingQuotaInterruptCompletesLocallyEvenAfterRestart(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			relay.Shutdown()
 			relay = continuationOpen(t, root)
 		} else {
 			submitRelay(relay, "interrupt-quota", command)
@@ -900,6 +905,7 @@ func TestHandbackReminderAdmissionIsDurableAndDeduplicated(t *testing.T) {
 	if again := continuationAccepted(t, relay, "handback-reminder-test", request); !reflect.DeepEqual(again, accepted) {
 		t.Fatalf("retry answered %#v, want %#v", again, accepted)
 	}
+	relay.Shutdown()
 	relay = continuationOpen(t, root)
 	if again := continuationAccepted(t, relay, "handback-reminder-test", request); !reflect.DeepEqual(again, accepted) {
 		t.Fatalf("retry after restart answered %#v, want %#v", again, accepted)
@@ -917,6 +923,7 @@ func TestHandbackReminderRejectsNewerInputEvenAfterQueueRemovalAndRestart(t *tes
 	submitRelay(relay, "newer-user-prompt", prompt("New instructions"))
 	submitRelay(relay, "remove-newer-prompt", core.RelayCommandClearQueuedPrompts{})
 	submitRelay(relay, "release-checkpoint", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "checkpoint-hold"})
+	relay.Shutdown()
 	relay = continuationOpen(t, root)
 	facts := relay.ActivityFacts()
 	if !core.CanSubmit(&facts) {
@@ -982,6 +989,7 @@ func TestLegacySubagentWaitJournalCommandIsANoopAfterReplay(t *testing.T) {
 	if since := decoded.Continuation.AwaitingChildrenSinceMs; since == nil || *since != 123 {
 		t.Fatalf("decoded awaiting_children_since_ms = %v", since)
 	}
+	relay.Shutdown()
 	relay = continuationOpen(t, root)
 	if relay.snapshot.Continuation.AwaitingChildrenSinceMs != nil {
 		t.Fatal("replay keeps the legacy wait a no-op")
@@ -1014,6 +1022,7 @@ func TestALegacyAutomaticContinuationIsRefusedLiveButItsJournalEntryStillReplays
 	if c.Attempts != 2 || c.CompletedCommandID != nil {
 		t.Fatalf("continuation = attempts %d, completed %v", c.Attempts, c.CompletedCommandID)
 	}
+	relay.Shutdown()
 	relay = continuationOpen(t, root)
 	c = relay.snapshot.Continuation
 	if c.Attempts != 2 || c.CompletedCommandID != nil {

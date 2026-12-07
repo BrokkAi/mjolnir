@@ -31,7 +31,7 @@ func TestConcurrentFormAnswersReachTheRelayInTheOrderTheyWereRecorded(t *testing
 		for index := range forms {
 			go func() {
 				<-start
-				results <- emitElicitationResolution(context.Background(), events, turnContext, &forms[index], "accept", &response, nil)
+				results <- emitElicitationResolution(context.Background(), RuntimeEventSenderFrom(events), turnContext, &forms[index], "accept", &response, nil)
 			}()
 		}
 		close(start)
@@ -86,7 +86,7 @@ func TestAFormAnswerTheRelayCannotTakeIsNotRecorded(t *testing.T) {
 		{"the context ended while the channel was full", ended, full, 1},
 	} {
 		turnContext := &transcript.TurnContext{}
-		err := emitElicitationResolution(testCase.ctx, testCase.events, turnContext, &form, "accept", &response, nil)
+		err := emitElicitationResolution(testCase.ctx, RuntimeEventSenderFrom(testCase.events), turnContext, &form, "accept", &response, nil)
 		if err != errRelayEventCoordinatorStopped {
 			t.Fatalf("%s: error %v", testCase.name, err)
 		}

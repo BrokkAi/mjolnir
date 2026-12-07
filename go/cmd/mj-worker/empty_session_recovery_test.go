@@ -191,6 +191,9 @@ for line in sys.stdin:
 		if want := used && priorUsedSession == nil; relay.NativeSessionMayHaveHistory() != want {
 			t.Fatalf("native session may have history = %v", !want)
 		}
+		// The relay goes out of scope at the end of this arm in Rust, which
+		// releases the root for the worker started below.
+		relay.Shutdown()
 	case originRestoredSeed:
 		// What restore_checkpoint leaves for a session suspended with one
 		// prompt still queued and none ever sent.

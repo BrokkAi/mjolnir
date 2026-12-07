@@ -155,6 +155,7 @@ func discoveryLaunchSpec(harness core.HarnessKind, policy core.ExecutionPolicy, 
 		AcceptedConfig:        NewShared(core.AcceptedSessionConfig{}),
 		Harness:               harness,
 		ExecutionPolicy:       policy,
+		Discovery:             true,
 		ACPActivity:           core.NewAcpActivityClock(),
 		StepClock:             &core.StepClock{},
 		ToolsInFlight:         &core.ToolsInFlight{},
@@ -173,7 +174,7 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 	shutdownContext, shutdown := context.WithCancel(ctx)
 	defer shutdown()
 	task := core.Spawn(func() error {
-		return RunWithShutdown(shutdownContext, launch, commands, updates)
+		return RunWithShutdown(shutdownContext, launch, commands, RuntimeEventSenderFrom(updates))
 	})
 	discovery, discoveryErr := func() (core.ProfileConfig, error) {
 		timeout := time.NewTimer(240 * time.Second)
@@ -202,21 +203,32 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 					continue
 				}
 				models := core.SessionConfigChoices(event.ConfigOptions, "model")
-				offered := false
+				// An advertised value is probed as given: the daemon passes
+				// values it already resolved. Any other request resolves as
+				// sub-agent spawning resolves it, so a name or family reports
+				// the efforts of the model it runs.
+				var value *string
 				if model != nil {
 					for _, choice := range models {
 						if choice.Value == *model {
-							offered = true
+							advertised := choice.Value
+							value = &advertised
 							break
 						}
 					}
+					if value == nil {
+						if offer, ok := core.ModelCatalogResolve(models, *model); ok {
+							resolved := offer.Value
+							value = &resolved
+						}
+					}
 				}
-				if !offered {
+				if value == nil {
 					return discovered(harness, event.ConfigOptions, models), nil
 				}
 				initialModels = &models
 				select {
-				case commands <- CommandRequestSetConfig{RequestID: "discover-model", Key: "model", Value: *model}:
+				case commands <- CommandRequestSetConfig{RequestID: "discover-model", Key: "model", Value: *value}:
 				case <-task.Done():
 					return core.ProfileConfig{}, errors.New("channel closed")
 				case <-timeout.C:

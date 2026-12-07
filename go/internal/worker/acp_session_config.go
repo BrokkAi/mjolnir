@@ -119,7 +119,7 @@ func resolveSessionConfigRecovery(
 	connection *acp.Connection,
 	sessionID schema.SessionId,
 	spec *LaunchSpec,
-	events *runtimeEventQueue,
+	events *RuntimeEventSender,
 	configOptions *[]schema.SessionConfigOption,
 	pending **CommandLoopQuestion,
 	idle bool,
@@ -312,6 +312,9 @@ func setSessionConfig(
 	// worse than a stale value, so the catalogue in hand stays.
 	if len(response.ConfigOptions) > 0 {
 		*options = response.ConfigOptions
+		if err := normalizeConfigOptions(harness, options); err != nil {
+			return "", err
+		}
 	}
 	if !isResolved && landsOnTheDefaultModel(*options, optionID, sent) {
 		// claude-agent-acp resolves full model ids, but its fuzzy last resort
@@ -328,6 +331,9 @@ func setSessionConfig(
 			}
 			if len(restored.ConfigOptions) > 0 {
 				*options = restored.ConfigOptions
+				if err := normalizeConfigOptions(harness, options); err != nil {
+					return "", err
+				}
 			}
 			fallback := defaultModelValue
 			adoptRequestedValue(*options, optionID, &fallback, previous)
@@ -488,6 +494,9 @@ func enforceExecutionMode(
 // sessionEnforcement is the ACP enforcement for this launch, based on
 // harness and target policy; nil when there is none.
 func sessionEnforcement(spec *LaunchSpec) *core.ExecutionEnforcement {
+	if spec.Discovery {
+		return nil
+	}
 	enforcement, ok := spec.Harness.ResolveExecutionEnforcement(spec.ExecutionPolicy, spec.ApprovalChoices)
 	if !ok {
 		return nil
@@ -536,6 +545,9 @@ func selectConfirmed(
 		return "", fmt.Errorf("select required ACP %s %s: %w", label, desired, sessionConfigCallError(err))
 	}
 	*configOptions = response.ConfigOptions
+	if err := normalizeConfigOptions(harness, configOptions); err != nil {
+		return "", err
+	}
 	// Codex and Kimi answer with the configuration they held before the
 	// change (see adoptRequestedValue). Every other harness must confirm the
 	// value it now runs, since acknowledging one mode while running in
@@ -657,7 +669,7 @@ type ModeRefusal struct {
 	error error
 	text  string
 	// unoffered: the bridge does not offer the mode at all, as opposed to
-	// refusing a request for it. Only Claude has a safe mode to take instead.
+	// refusing a request for it.
 	unoffered bool
 }
 
@@ -755,11 +767,9 @@ func refusedPolicyWarning(
 // always be left.
 const planExitDefaultMode = "default"
 
-// takeSafeMode answers a refused policy mode. Claude takes its default mode,
-// which asks before every change, so whatever mode the session held (a
-// restored bypassPermissions included) never outlives the refusal. Returns
-// the warning to show, or ok false for a harness with no such safe mode,
-// whose caller decides.
+// takeSafeMode answers a refused policy mode with a known protective
+// alternative. Returns a warning, or ok false when no suitable alternative is
+// offered, whose caller decides.
 func takeSafeMode(
 	ctx context.Context,
 	connection *acp.Connection,
@@ -770,18 +780,45 @@ func takeSafeMode(
 	modes *schema.SessionModeState,
 	refusal *ModeRefusal,
 ) (warning string, ok bool, err error) {
-	if harness != core.HarnessKindClaude {
+	// Only modes explicitly known to be at least as protective belong here.
+	// Claude's existing refusal handling applies to all its policy modes;
+	// Antigravity's default asks before acting while auto uses its sandbox.
+	desired, hasDesired := sessionConfigEnforcementMode(enforcement)
+	var selector *string
+	if enforcement != nil {
+		selector = sessionConfigOptionalString(enforcement.ACPModeSelector())
+	}
+	var candidates []string
+	switch {
+	case harness == core.HarnessKindClaude:
+		candidates = []string{"default"}
+	case harness == core.HarnessKindAntigravity && hasDesired && desired == "auto" && refusal.unoffered:
+		candidates = []string{"default"}
+	}
+	var safeMode string
+	found := false
+	for _, mode := range candidates {
+		if harness == core.HarnessKindClaude ||
+			core.ExecutionModeOption(*configOptions, selector, mode) != nil ||
+			(modes != nil && slices.ContainsFunc(modes.AvailableModes, func(item schema.SessionMode) bool {
+				return string(item.ID) == mode
+			})) {
+			safeMode, found = mode, true
+			break
+		}
+	}
+	if !found {
 		return "", false, nil
 	}
-	if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, planExitDefaultMode, configOptions, modes); err != nil {
+	if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, safeMode, configOptions, modes); err != nil {
 		return "", false, err
 	}
 	return refusedPolicyWarning(harness, enforcement, refusal, modes, *configOptions), true, nil
 }
 
 // leavePlanForPolicy leaves Plan for the policy mode, returning the warning
-// to show when the harness refused it and the session took Claude's default
-// mode instead. A policy that sets no mode leaves Plan for the harness
+// to show when the harness refused it and the session took a protective mode
+// instead. A policy that sets no mode leaves Plan for the harness
 // default.
 func leavePlanForPolicy(
 	ctx context.Context,
@@ -816,8 +853,8 @@ func leavePlanForPolicy(
 
 // reconcileExecutionPolicy reasserts the policy after the session's model
 // moved. A harness that refuses the policy mode stays usable with a warning
-// instead of ending: Claude takes its default mode, another harness keeps
-// its own.
+// instead of ending: A known protective alternative is selected when one is
+// offered.
 //
 // A model change can move the bridge's mode, and its answer need not say so
 // (a legacy mode list, or an empty catalogue the worker keeps its own copy
@@ -830,7 +867,7 @@ func reconcileExecutionPolicy(
 	enforcement *core.ExecutionEnforcement,
 	configOptions *[]schema.SessionConfigOption,
 	modes *schema.SessionModeState,
-	events *runtimeEventQueue,
+	events *RuntimeEventSender,
 ) error {
 	sync := PolicySyncAlways
 	if mode := currentSessionMode(*configOptions, modes); mode != nil && *mode == "plan" {

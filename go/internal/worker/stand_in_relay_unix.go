@@ -124,11 +124,8 @@ func runLatchRelayDaemon(root string) {
 		}
 	}
 	_ = os.Remove(sockPath)
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: sockPath, Net: "unix"})
+	listener, socket, err := core.BindOwnedUnixListener(sockPath)
 	standInMust(err, "bind stand-in relay socket")
-	// Rust's listener unlinks nothing on drop; the daemon removes the socket
-	// itself below.
-	listener.SetUnlinkOnClose(false)
 	var stateMu sync.Mutex
 	state := newLatchRelayState(root)
 	peers := &latchRelayPeers{changed: make(chan struct{}, 1)}
@@ -169,10 +166,31 @@ func runLatchRelayDaemon(root string) {
 				if _, err := conn.Write([]byte("OK\n")); err != nil {
 					return
 				}
+				var raceBarrier *string
+				defer func() {
+					if raceBarrier == nil {
+						return
+					}
+					stateMu.Lock()
+					defer stateMu.Unlock()
+					if state.relay != nil {
+						_, _, err := state.relay.relay.CancelCheckpointBarrierOnDisconnect(*raceBarrier)
+						standInMust(err, "cancel the raced checkpoint barrier")
+					}
+				}()
 				for {
 					request, err := core.ReadRelayFrame(reader)
 					if err != nil || request == nil {
 						return
+					}
+					if reserve, ok := request.Request.(core.RelayRequestReserveSuspendIdle); ok {
+						stateMu.Lock()
+						buffered := standInExists(filepath.Join(state.root, "idle-suspend-buffered-turn"))
+						stateMu.Unlock()
+						if buffered {
+							commandID := reserve.CommandID
+							raceBarrier = &commandID
+						}
 					}
 					stateMu.Lock()
 					outcome := state.handleRelayRequest(request, &peerConfig, readyAt, conn)
@@ -198,7 +216,7 @@ func runLatchRelayDaemon(root string) {
 		peers.mu.Lock()
 		if peers.active == 0 && (peers.seenAny || time.Since(started) >= 10*time.Second) {
 			peers.shuttingDown = true
-			_ = os.Remove(sockPath)
+			socket.Drop()
 			peers.mu.Unlock()
 			break
 		}
@@ -276,6 +294,9 @@ func serveLatchRelayConnection(root string, reader *bufio.Reader, writer io.Writ
 			return
 		}
 		maxProtocol := latchMaxProtocol()
+		if cutQuiescenceTestHook(request, writer) || moveRecoveryTestHook(request, writer) {
+			continue
+		}
 		if handlePreRelayRequest(root, request, maxProtocol, writer) {
 			continue
 		}
@@ -302,4 +323,118 @@ func serveLatchRelayConnection(root string, reader *bufio.Reader, writer io.Writ
 		_, err = writer.Write(line)
 		standInMust(err, "write forwarded stand-in relay response")
 	}
+}
+
+// moveRecoveryTestHook emulates a stop published by a decision serialized
+// just before barrier release. It reports whether it answered the request.
+func moveRecoveryTestHook(request *core.RelayRequestEnvelope, writer io.Writer) bool {
+	wireRoot, ok := os.LookupEnv("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT")
+	if !ok {
+		return false
+	}
+	root := wireRoot
+	mode, ok := os.LookupEnv("MJ_TEST_MOVE_RECOVERY_MODE")
+	if !ok {
+		panic("MJ_TEST_MOVE_RECOVERY_MODE is not set")
+	}
+	if mode == "legacy_disconnect" && standInExists(filepath.Join(root, "test-arm-disconnect")) {
+		os.Exit(0)
+	}
+	_, isStatus := request.Request.(core.RelayRequestStatus)
+	disconnect := mode == "late_disconnect" && standInExists(filepath.Join(root, "test-arm-disconnect")) && isStatus
+	if !requestsCheckpointRelease(request) && !disconnect {
+		return false
+	}
+	if mode == "stays_open" {
+		submit, ok := request.Request.(core.RelayRequestSubmit)
+		if !ok {
+			panic("unreachable: a release is a submit")
+		}
+		standInWrite(writer, core.RelayResponseEnvelope{
+			RequestID:       request.RequestID,
+			ProtocolVersion: request.ProtocolVersion,
+			Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAccepted{
+				CommandID: submit.CommandID,
+				Ordinal:   0,
+			}},
+		}, "write the injected acceptance")
+		return true
+	}
+	if mode == "late_request" || mode == "late_reject" || mode == "late_disconnect" {
+		accepted, found, err := core.WorkerSuspendRead[core.AcceptedSuspend](root, core.WorkerSuspendAccepted)
+		standInMust(err, "read the accepted suspend")
+		if !found {
+			panic("the accepted suspend is missing")
+		}
+		worker := core.WorkerIdentity{Pid: 999_999_999, Start: 1}
+		if mode == "late_disconnect" {
+			draining, found, err := core.WorkerSuspendRead[core.WorkerIdentity](root, "test-draining-worker.json")
+			standInMust(err, "read the draining worker")
+			if !found {
+				panic("the draining worker is missing")
+			}
+			worker = draining
+		}
+		suspend := core.SuspendRequest{
+			Operation:     accepted.Operation(),
+			Worker:        worker,
+			Checkout:      filepath.Join(root, "origin", ".mj/clones", core.LatchRelaySession),
+			ChildSessions: []string{},
+		}
+		standInMust(core.WorkerSuspendWrite(root, core.WorkerSuspendRequest, &suspend), "write the suspend request")
+		if mode == "late_disconnect" {
+			os.Exit(0)
+		}
+	}
+	if mode == "reject" || mode == "late_reject" {
+		standInWrite(writer, core.RelayResponseEnvelope{
+			RequestID:       request.RequestID,
+			ProtocolVersion: request.ProtocolVersion,
+			Body:            core.RelayError(core.RelayErrorCodeInvalidState, "injected release refusal", false, nil),
+		}, "write the injected refusal")
+		return true
+	}
+	return false
+}
+
+// cutQuiescenceTestHook holds an RPC or a reconnect after a refusal at the
+// test's request. It reports whether it answered the request.
+func cutQuiescenceTestHook(request *core.RelayRequestEnvelope, writer io.Writer) bool {
+	hook, ok := os.LookupEnv("MJ_TEST_CUT_QUIESCE_HOOK")
+	if !ok {
+		return false
+	}
+	mode, ok := os.LookupEnv("MJ_TEST_CUT_QUIESCE_MODE")
+	if !ok {
+		panic("MJ_TEST_CUT_QUIESCE_MODE is not set")
+	}
+	waitForRelease := func() {
+		deadline := time.Now().Add(30 * time.Second)
+		for !standInExists(standInWithExtension(hook, "release")) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if _, quiesce := request.Request.(core.RelayRequestRequestQuiesce); quiesce {
+		standInMust(os.WriteFile(standInWithExtension(hook, "requested"), []byte("requested"), 0o666), "record the quiesce request")
+		switch mode {
+		case "rpc", "invalid", "readmission", "user_empty", "user_recorded":
+			waitForRelease()
+		}
+		code := core.RelayErrorCodeInternal
+		if mode == "invalid" || mode == "readmission" {
+			code = core.RelayErrorCodeInvalidState
+		}
+		standInWrite(writer, core.RelayResponseEnvelope{
+			RequestID:       request.RequestID,
+			ProtocolVersion: request.ProtocolVersion,
+			Body:            core.RelayError(code, "injected quiesce refusal", false, nil),
+		}, "write the injected quiesce refusal")
+		return true
+	}
+	if _, status := request.Request.(core.RelayRequestStatus); mode == "confirm" &&
+		standInExists(standInWithExtension(hook, "requested")) && status {
+		standInMust(os.WriteFile(standInWithExtension(hook, "confirm"), []byte("confirm"), 0o666), "record the confirmation")
+		waitForRelease()
+	}
+	return false
 }

@@ -28,7 +28,8 @@ func reviewerAdmissionAcquire(relay *RelayCell, label string) (*ReviewerAdmissio
 	// stands for, so one that was inserted is always held by a lease that
 	// releases it.
 	return RelayWriteResult(relay, func(owner *DurableRelay) (*ReviewerAdmission, error) {
-		if owner.checkpointOnly ||
+		if owner.isQuiesced() ||
+			owner.checkpointOnly ||
 			owner.snapshot.Execution == core.RelayExecutionStateClosed ||
 			owner.snapshot.CheckpointBarrier != nil ||
 			owner.pendingCheckpointBarrier() {

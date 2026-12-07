@@ -198,7 +198,7 @@ func startScriptedHarness(
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		ended <- runWithGuardian(ctx, spec, requests, eventsQueue, endpoint)
+		ended <- runWithGuardian(ctx, spec, requests, RuntimeEventSenderFrom(eventsQueue), endpoint)
 	}()
 	// Rust's abort drops the runtime, and its kill_on_drop bridge with it,
 	// before the harness hears anything more. A Go runtime lets go of its
