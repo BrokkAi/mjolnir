@@ -547,3 +547,6 @@ mod monotonic_model;
 
 #[cfg(test)]
 mod local_finish_model;
+
+#[cfg(test)]
+mod crash_model;

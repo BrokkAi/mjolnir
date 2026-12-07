@@ -20,7 +20,6 @@ struct State {
     peer_accepted: bool,
     ack_lost: bool,
     receipt_write_succeeded: bool,
-    worker_crashed_before_receipt: bool,
     parent_keys: BTreeMap<u8, u8>,
     parent_commands: BTreeMap<u8, u8>,
     peer_inflight: bool,
@@ -41,7 +40,6 @@ struct State {
     parent_told_unanswered: bool,
     processes_alive: bool,
     parked: bool,
-    crashed: bool,
     stale_loaded: bool,
     stale_written: bool,
 }
@@ -56,7 +54,6 @@ enum Action {
     PeerBegin,
     PeerAccept,
     PeerLostAck,
-    PeerAckThenCrash,
     PeerLostBeforeAccept,
     PeerRefusal,
     Reconcile,
@@ -65,7 +62,6 @@ enum Action {
     ParentEnd,
     CancelParentTurn,
     Park,
-    Crash,
     LoadStaleNotice,
     StaleNoticeWrite,
     DiscardedEarlierReport,
@@ -124,7 +120,6 @@ impl Model for HandbackModel {
                 peer_accepted: false,
                 ack_lost: false,
                 receipt_write_succeeded: false,
-                worker_crashed_before_receipt: false,
                 parent_keys: BTreeMap::new(),
                 parent_commands: BTreeMap::new(),
                 peer_inflight: false,
@@ -145,7 +140,6 @@ impl Model for HandbackModel {
                 parent_told_unanswered: false,
                 processes_alive,
                 parked: false,
-                crashed: false,
                 stale_loaded: false,
                 stale_written: false,
             })
@@ -194,7 +188,6 @@ impl Model for HandbackModel {
         if s.peer_inflight {
             out.push(Action::PeerAccept);
             out.push(Action::PeerLostAck);
-            out.push(Action::PeerAckThenCrash);
             out.push(Action::PeerLostBeforeAccept);
             out.push(Action::PeerRefusal);
         }
@@ -208,7 +201,7 @@ impl Model for HandbackModel {
             out.push(Action::Deliver);
         }
         if self.eviction
-            && (s.ack_lost || s.worker_crashed_before_receipt)
+            && s.ack_lost
             && s.parent_turn_ended
             && !s.evicted
             && s.parent_keys.contains_key(&1)
@@ -227,9 +220,6 @@ impl Model for HandbackModel {
             && (!s.peer_inflight || self.mutant == Mutant::NoPeerAdmission)
         {
             out.push(Action::Park);
-        }
-        if s.ended && !s.crashed {
-            out.push(Action::Crash);
         }
         if self.mutant == Mutant::StaleNotice && s.noticed && !s.marked && !s.stale_loaded {
             out.push(Action::LoadStaleNotice);
@@ -303,7 +293,7 @@ impl Model for HandbackModel {
                 let (_, effects) = peer_finish_step(&PeerFinishState::Submitted, outcome);
                 assert!(effects.is_empty());
             }
-            Action::PeerAccept | Action::PeerLostAck | Action::PeerAckThenCrash => {
+            Action::PeerAccept | Action::PeerLostAck => {
                 n.peer_inflight = false;
                 n.peer_accepted = true;
                 n.peer_report = s.handbacks.get(&1).copied();
@@ -323,16 +313,11 @@ impl Model for HandbackModel {
                 } else {
                     let (_, effects) =
                         peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::Accepted(1));
-                    if a == Action::PeerAckThenCrash {
-                        assert!(effects.contains(&PeerEffect::RecordReceipt(1)));
-                        n.worker_crashed_before_receipt = true;
-                    } else {
-                        n.receipt_write_succeeded = true;
-                        if effects.contains(&PeerEffect::RecordReceipt(1))
-                            && self.mutant != Mutant::DropReceipt
-                        {
-                            n.receipts.insert(1, 1);
-                        }
+                    n.receipt_write_succeeded = true;
+                    if effects.contains(&PeerEffect::RecordReceipt(1))
+                        && self.mutant != Mutant::DropReceipt
+                    {
+                        n.receipts.insert(1, 1);
                     }
                 }
             }
@@ -482,7 +467,6 @@ impl Model for HandbackModel {
                     n.parked = true;
                 }
             }
-            Action::Crash => n.crashed = true,
             Action::LoadStaleNotice => n.stale_loaded = true,
             Action::StaleNoticeWrite => {
                 n.marked = false;
