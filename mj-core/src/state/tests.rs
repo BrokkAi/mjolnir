@@ -343,6 +343,7 @@ fn sample_state() -> State {
         })),
     };
     State {
+        close_kinds: Default::default(),
         last_oracle_choices: Default::default(),
         operator_presence: Default::default(),
         last_subagent_policies: Default::default(),
@@ -2433,6 +2434,28 @@ fn session_and_remembered_policy_read_legacy_selector_and_boolean_json() {
             Default::default()
         );
     }
+}
+
+#[test]
+fn close_kind_state_reads_existing_json_and_shares_snapshot_on_clone() {
+    use super::move_machine::CloseKind;
+    let stored = serde_json::json!({"version": STATE_VERSION, "close_kinds": {"stopped": "suspend", "destroying": "close"}});
+    let original: State = serde_json::from_value(stored).unwrap();
+    let mut next = original.clone();
+    assert!(std::sync::Arc::ptr_eq(
+        &original.close_kinds.get_shared("stopped").unwrap(),
+        &next.close_kinds.get_shared("stopped").unwrap(),
+    ));
+    next.close_kinds
+        .insert("destroying".into(), CloseKind::Suspend);
+    assert_eq!(
+        original.close_kinds.get("destroying"),
+        Some(&CloseKind::Close)
+    );
+    assert_eq!(
+        serde_json::to_value(&original).unwrap()["close_kinds"],
+        serde_json::json!({"stopped": "suspend", "destroying": "close"})
+    );
 }
 
 #[test]

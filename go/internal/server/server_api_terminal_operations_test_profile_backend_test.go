@@ -3,8 +3,9 @@
 //
 // The fake the route tests hand the server for the terminal, machine, setup,
 // repository, stream and dashboard operations. It records the cancelled moves
-// and the preferred-profile calls; every other operation is a stub that
-// answers the zero value in Rust (its `#[allow(unused_variables)]` impls).
+// and the preferred-profile calls and answers the provider listing and the
+// profile selection; every other operation is `unimplemented!()` in Rust, which
+// panics, and panics here.
 
 package server
 
@@ -38,382 +39,402 @@ type profileBackendPreferredProfile struct {
 
 var _ DashboardBackend = (*profileBackend)(nil)
 
+// recordedCancelMoves is a copy of the recorded cancelled moves.
+func (b *profileBackend) recordedCancelMoves() []profileBackendCancelMove {
+	b.cancelMovesMu.Lock()
+	defer b.cancelMovesMu.Unlock()
+	return append([]profileBackendCancelMove(nil), b.cancelMoves...)
+}
+
+// recordedPreferredProfiles is a copy of the recorded quota preferences.
+func (b *profileBackend) recordedPreferredProfiles() []profileBackendPreferredProfile {
+	b.preferredProfilesMu.Lock()
+	defer b.preferredProfilesMu.Unlock()
+	return append([]profileBackendPreferredProfile(nil), b.preferredProfiles...)
+}
+
 func (b *profileBackend) TerminalTranscriptionAvailable(ctx context.Context, preferredProfile string) (bool, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalTranscriptionAvailable")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalTranscribeAudio(ctx context.Context, preferredProfile string, bytes []byte) (string, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalTranscribeAudio")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalRefreshImportedSession(ctx context.Context) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalRefreshImportedSession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalInterruptAll(ctx context.Context, sessionID string) (client.InterruptAllResult, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalInterruptAll")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalSubmitSessionCommand(ctx context.Context, sessionID string, request client.SessionCommandRequest) (uint64, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalSubmitSessionCommand")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest, cancellation context.Context) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalQueueStartupPrompt")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalWithdrawStartupPrompt(ctx context.Context, sessionID, commandID string) (bool, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalWithdrawStartupPrompt")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]client.StartupPromptOutcome, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalStartupPromptOutcomes")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalSyncSession(ctx context.Context, sessionID string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalSyncSession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalRespondElicitation(ctx context.Context, sessionID, elicitationID string, request core.ElicitationResponse) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalRespondElicitation")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalRecordAbandonedPrompt(ctx context.Context, sessionID string, request client.AbandonedPromptRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalRecordAbandonedPrompt")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalStartSessionLifecycle(ctx context.Context, request client.SessionLifecycleRequest) (client.LifecycleReceipt, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalStartSessionLifecycle")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalWaitSessionLifecycle(ctx context.Context, request client.LifecycleReceipt) (client.LifecycleCompletion, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalWaitSessionLifecycle")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalSuspendPreflight(ctx context.Context, sessionID string, request client.SuspendPreflightRequest) (core.SuspendPreflight, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalSuspendPreflight")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalSuspendSessionWithConsent(ctx context.Context, sessionID string, request core.SuspendConsent) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalSuspendSessionWithConsent")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalRestartSessionWithAck(ctx context.Context, sessionID string, request client.RestartSessionRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalRestartSessionWithAck")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalStartCreateSession(ctx context.Context, request client.CreateSessionRequest) (client.RegisteredSession, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalStartCreateSession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalWaitCreateSession(ctx context.Context, sessionID string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalWaitCreateSession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalResumeSession(ctx context.Context, request client.ResumeSessionRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalResumeSession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalMoveSession(ctx context.Context, request core.MoveSessionRequest) (core.MoveOutcome, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalMoveSession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalMoveSources(ctx context.Context, sessionID string, request client.MoveSourcesRequest) ([]core.RetainedMoveSource, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalMoveSources")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalDestroyStoppedSession(ctx context.Context, sessionID string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalDestroyStoppedSession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalForceDestroySession(ctx context.Context, sessionID string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalForceDestroySession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalCancelLifecycle(ctx context.Context, sessionID string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalCancelLifecycle")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalCancelMove(ctx context.Context, sessionID string, operationID *string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalOperations for ProfileBackend::TerminalCancelMove")
+	b.cancelMovesMu.Lock()
+	defer b.cancelMovesMu.Unlock()
+	b.cancelMoves = append(b.cancelMoves, profileBackendCancelMove{sessionID: sessionID, operationID: operationID})
+	return nil
 }
 
 func (b *profileBackend) MachinePreviewBuildCache(ctx context.Context, request client.PreviewBuildCacheRequest) (client.BuildCacheAvailability, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachinePreviewBuildCache")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineInstallMbx(ctx context.Context, request client.InstallMbxRequest) (string, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineInstallMbx")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineValidateProjectDirectory(ctx context.Context, request client.ValidateProjectDirectoryRequest) (client.PreflightNew, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineValidateProjectDirectory")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineCheckpointArchiveSizes(ctx context.Context, request client.CheckpointArchiveSizesRequest) (client.ArchiveSizes, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineCheckpointArchiveSizes")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineTestTarget")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineProfileLoginStatuses(ctx context.Context) (client.ProfileLoginStatuses, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineProfileLoginStatuses")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineDiscoverSetup(ctx context.Context, request client.DiscoverSetupRequest) (client.SetupDetection, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineDiscoverSetup")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]client.DaemonPair[string, bool], error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineCheckProjectDirectories")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineResolveContainerPath(ctx context.Context, request client.ResolveContainerPathRequest) (string, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineResolveContainerPath")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineResolveSetupPath(ctx context.Context, request client.ResolveSetupPathRequest) (string, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineResolveSetupPath")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineValidateMountSource(ctx context.Context, request client.ValidateMountSourceRequest) (client.MountValidation, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineValidateMountSource")
+	panic("not implemented")
 }
 
 func (b *profileBackend) MachineValidateSessionMounts(ctx context.Context, request client.ValidateSessionMountsRequest) (client.SessionMountValidation, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs MachinesOperations for ProfileBackend::MachineValidateSessionMounts")
+	panic("not implemented")
 }
 
 func (b *profileBackend) Config(ctx context.Context) (core.Config, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::Config")
+	panic("not implemented")
 }
 
 func (b *profileBackend) FirstRunSetupDue(ctx context.Context) (bool, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::FirstRunSetupDue")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RunFirstRunSetup(ctx context.Context, request client.RunFirstRunSetupRequest, shutdown context.Context) (*client.FirstRunSetupReport, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::RunFirstRunSetup")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RunDoctor(ctx context.Context) ([]string, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::RunDoctor")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SaveSetup(ctx context.Context, request client.SaveSetupRequest) (core.Config, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::SaveSetup")
+	panic("not implemented")
 }
 
 func (b *profileBackend) APICredential(ctx context.Context) (string, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::APICredential")
+	panic("not implemented")
 }
 
 func (b *profileBackend) WebAccess(ctx context.Context) (client.WebViewerAccess, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::WebAccess")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RecoverWebViewer(ctx context.Context, request client.RecoverWebViewerRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::RecoverWebViewer")
+	panic("not implemented")
 }
 
 func (b *profileBackend) InspectWebListener(ctx context.Context) ([]client.WebListenerProcess, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::InspectWebListener")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SaveSpinnerStyle(ctx context.Context, request client.SaveSpinnerStyleRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::SaveSpinnerStyle")
+	panic("not implemented")
 }
 
 func (b *profileBackend) CheckAvailability(ctx context.Context) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::CheckAvailability")
+	panic("not implemented")
 }
 
 func (b *profileBackend) HostCapacity(ctx context.Context) ([]core.HostCapacityRow, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::HostCapacity")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RefreshCapacity(ctx context.Context) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::RefreshCapacity")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RefreshQuota(ctx context.Context) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::RefreshQuota")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SetQuotaPreferred(ctx context.Context, request client.SetQuotaPreferredRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::SetQuotaPreferred")
+	b.preferredProfilesMu.Lock()
+	defer b.preferredProfilesMu.Unlock()
+	b.preferredProfiles = append(b.preferredProfiles, profileBackendPreferredProfile{profile: request.ProfileID, preferred: request.Preferred})
+	return nil
 }
 
 func (b *profileBackend) ProbeQuotaProfiles(ctx context.Context, request client.ProbeQuotaProfilesRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::ProbeQuotaProfiles")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SubagentOptions(ctx context.Context, request client.SubagentOptionsRequest) (core.SubagentOptions, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::SubagentOptions")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SetupWarmProfileCapabilities(ctx context.Context, request client.WarmProfileCapabilitiesRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::SetupWarmProfileCapabilities")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RenameProfile(ctx context.Context, request client.RenameProfileRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::RenameProfile")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RenameTarget(ctx context.Context, request client.RenameTargetRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs SetupOperations for ProfileBackend::RenameTarget")
+	panic("not implemented")
 }
 
 func (b *profileBackend) NewSessionRemoteRepairs(ctx context.Context, request client.NewSessionRemoteRepairsRequest) ([]core.LocalRemoteRepair, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs RepositoriesOperations for ProfileBackend::NewSessionRemoteRepairs")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RepairRepositoryRemotes(ctx context.Context, request client.RepairRepositoryRemotesRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs RepositoriesOperations for ProfileBackend::RepairRepositoryRemotes")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SessionProjectSource(ctx context.Context, request client.SessionProjectSourceRequest) (core.ProjectSourceIdentity, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs RepositoriesOperations for ProfileBackend::SessionProjectSource")
+	panic("not implemented")
 }
 
 func (b *profileBackend) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.RecoveryScan, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs RepositoriesOperations for ProfileBackend::ScanRecovery")
+	panic("not implemented")
 }
 
 func (b *profileBackend) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs RepositoriesOperations for ProfileBackend::DestroyRecovery")
+	panic("not implemented")
 }
 
 func (b *profileBackend) ResumeRepositoryPreflight(ctx context.Context, request client.ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs RepositoriesOperations for ProfileBackend::ResumeRepositoryPreflight")
+	panic("not implemented")
 }
 
 func (b *profileBackend) ReplaceResumeRepositoryOrigin(ctx context.Context, request client.ReplaceResumeRepositoryOriginRequest, shutdown context.Context) (core.ResumeRepositorySourcePreflight, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs RepositoriesOperations for ProfileBackend::ReplaceResumeRepositoryOrigin")
+	panic("not implemented")
 }
 
 func (b *profileBackend) ArchiveSpacePreview(ctx context.Context, request client.ArchiveSpacePreviewRequest) (core.ArchiveSpacePreview, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs RepositoriesOperations for ProfileBackend::ArchiveSpacePreview")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalRuntimeChanges(ctx context.Context, request client.RuntimeChangesRequest) (client.RuntimeFrame, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalStreams for ProfileBackend::TerminalRuntimeChanges")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalAdoptRecovery(request client.RecoveryAdoptionRequest, shutdown context.Context, upgradeGate *core.Gate) TerminalStream {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalStreams for ProfileBackend::TerminalAdoptRecovery")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalOpenLogin(request client.LoginTerminalRequest, shutdown context.Context) (string, TerminalStream, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalStreams for ProfileBackend::TerminalOpenLogin")
+	panic("not implemented")
 }
 
 func (b *profileBackend) TerminalSendLoginInput(ctx context.Context, id string, input client.TerminalInput) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs TerminalStreams for ProfileBackend::TerminalSendLoginInput")
+	panic("not implemented")
 }
 
 func (b *profileBackend) ProfileProviders(ctx context.Context) (map[string]core.QuotaProvider, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::ProfileProviders")
+	return map[string]core.QuotaProvider{"codex-1": core.QuotaProviderOpenAI{}}, nil
 }
 
 func (b *profileBackend) SelectProviderProfile(ctx context.Context, request client.ProviderProfileSelectionRequest) (string, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SelectProviderProfile")
+	return "codex-1", nil
 }
 
 func (b *profileBackend) DashboardStartup(ctx context.Context, clientID, workspaceID string) (client.DashboardStartup, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::DashboardStartup")
+	panic("not implemented")
 }
 
 func (b *profileBackend) WorkspaceLayouts(ctx context.Context, workspaceIDs []string) (client.WorkspaceLayouts, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::WorkspaceLayouts")
+	panic("not implemented")
 }
 
 func (b *profileBackend) StoredSessionMetadata(ctx context.Context) (client.StoredSessionMetadata, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::StoredSessionMetadata")
+	panic("not implemented")
 }
 
 func (b *profileBackend) StoredProjectionTail(ctx context.Context, sessionID string, items int) (*core.MaterializedSession, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::StoredProjectionTail")
+	panic("not implemented")
 }
 
 func (b *profileBackend) StoredTranscriptItem(ctx context.Context, sessionID, stableID string) (*core.TranscriptItem, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::StoredTranscriptItem")
+	panic("not implemented")
 }
 
 func (b *profileBackend) StoredAgentMessageThrough(ctx context.Context, sessionID string, through uint64) (*core.TranscriptItem, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::StoredAgentMessageThrough")
+	panic("not implemented")
 }
 
 func (b *profileBackend) StoredSessionSummary(ctx context.Context, sessionID string) (*core.MaterializedSessionSummary, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::StoredSessionSummary")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SessionTail(ctx context.Context, sessionID string, cursor client.RuntimeCursor) (client.SessionTailReply, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SessionTail")
+	panic("not implemented")
 }
 
 func (b *profileBackend) ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::ResumeCandidates")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SessionRecordWithVerdict(ctx context.Context, sessionID string) (*client.SessionRecordWithVerdict, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SessionRecordWithVerdict")
+	panic("not implemented")
 }
 
 func (b *profileBackend) GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (*core.SessionRecord, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::GoStartupSession")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SessionTextSearch(ctx context.Context, q string) (client.SessionTextSearchPage, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SessionTextSearch")
+	panic("not implemented")
 }
 
 func (b *profileBackend) DismissNotification(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::DismissNotification")
+	panic("not implemented")
 }
 
 func (b *profileBackend) RecordOperatorActivity(ctx context.Context) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::RecordOperatorActivity")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SetOperatorAway(ctx context.Context, away bool) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SetOperatorAway")
+	panic("not implemented")
 }
 
 func (b *profileBackend) Attach(ctx context.Context, clientID string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::Attach")
+	panic("not implemented")
 }
 
 func (b *profileBackend) Detach(ctx context.Context, clientID string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::Detach")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SaveSidebarSize(ctx context.Context, size core.PaneSize) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SaveSidebarSize")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SaveWorkspacePaneSizes(ctx context.Context, workspaceID string, sizes core.PaneSizes) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SaveWorkspacePaneSizes")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SaveWorkspaceLayout(ctx context.Context, workspaceID string, layout core.ConversationLayout) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SaveWorkspaceLayout")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SetSessionTitle(ctx context.Context, sessionID, title string) (string, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SetSessionTitle")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SetSessionNotificationsIgnored(ctx context.Context, sessionID string, ignored bool) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SetSessionNotificationsIgnored")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SetSessionWorkspace(ctx context.Context, sessionID, workspaceID string) error {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SetSessionWorkspace")
+	panic("not implemented")
 }
 
 func (b *profileBackend) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/test_profile_backend.rs DashboardBackend for ProfileBackend::SetSessionContainerSettings")
+	panic("not implemented")
 }

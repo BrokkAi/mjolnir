@@ -622,6 +622,16 @@ impl RuntimeState {
             }
 
             let durable = durable_session_state(lifecycle_owner.controller(), &session_id);
+            if kind == LifecycleKind::Resume
+                && lifecycle_owner
+                    .in_progress_close_kind(&session_id)
+                    .is_some()
+            {
+                return Err(Refusal::precondition(
+                    "session is closing; retry Resume after close completes",
+                )
+                .into());
+            }
             // Every close of a child has the same effect. Startup recovery
             // has no caller key, while a replay has its durable MCP key; they
             // must join the same owner under this lock rather than compete.
@@ -865,6 +875,15 @@ impl RuntimeState {
                 lifecycle.insert(
                     session_id.clone(),
                     ActiveLifecycle {
+                        close_hold: (kind == LifecycleKind::Suspend
+                            && permanent_close
+                            && immediate_acceptance)
+                            .then(|| {
+                                self.session_gate.acquire_close_kind(
+                                    &session_id,
+                                    mj_core::state::move_machine::CloseKind::Close,
+                                )
+                            }),
                         permanent_close,
                         origin,
                         move_operation_id: move_operation_id.clone(),
@@ -891,12 +910,6 @@ impl RuntimeState {
                         acceptance: acceptance.clone(),
                     },
                 );
-                if mode == AdmissionMode::FreshRequest
-                    && matches!(kind, LifecycleKind::Suspend)
-                    && immediate_acceptance
-                {
-                    lifecycle_owner.close_requested.insert(session_id.clone());
-                }
                 self.publish_revision();
                 let state = Arc::clone(self);
                 let operation_session_id = session_id.clone();
@@ -1340,6 +1353,7 @@ impl RuntimeState {
                         drop(foreground_hold);
                         result_tx.send_replace(Some(result));
                     }
+                    state.publish_revision();
                     drop(_startup_enqueue);
                     // Keep the notice under upgrade admission, but publish the
                     // result first: the relay actor can queue submissions

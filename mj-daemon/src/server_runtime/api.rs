@@ -339,8 +339,15 @@ pub trait ExportRuntime: Send + Sync {
     /// of the session before it writes `Closing`, so between admission and that
     /// write the record still says whatever it said. A backend without a daemon
     /// has no close in flight.
-    fn close_is_requested(&self, _session_id: &str) -> bool {
-        false
+    fn in_progress_close_kind(
+        &self,
+        _session_id: &str,
+    ) -> Option<mj_core::state::move_machine::CloseKind> {
+        None
+    }
+
+    fn close_is_requested(&self, session_id: &str) -> bool {
+        self.in_progress_close_kind(session_id).is_some()
     }
 
     fn workspace_session(
@@ -867,8 +874,11 @@ impl ExportRuntime for RuntimeState {
         self.runtime_publication().map(Some)
     }
 
-    fn close_is_requested(&self, session_id: &str) -> bool {
-        RuntimeState::close_is_requested(self, session_id)
+    fn in_progress_close_kind(
+        &self,
+        session_id: &str,
+    ) -> Option<mj_core::state::move_machine::CloseKind> {
+        RuntimeState::in_progress_close_kind(self, session_id)
     }
 
     fn workspace_session(

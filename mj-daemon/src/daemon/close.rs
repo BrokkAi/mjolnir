@@ -102,18 +102,15 @@ async fn acquire_suspend_blocker_lease(
 }
 
 impl RuntimeState {
-    pub fn request_close(&self, session_id: &str) {
-        self.owner().close_requested.insert(session_id.to_owned());
-        self.publish_revision();
-    }
-
-    pub fn clear_close_request(&self, session_id: &str) {
-        self.owner().close_requested.remove(session_id);
-        self.publish_revision();
+    pub fn in_progress_close_kind(
+        &self,
+        session_id: &str,
+    ) -> Option<mj_core::state::move_machine::CloseKind> {
+        self.owner().in_progress_close_kind(session_id)
     }
 
     pub fn close_is_requested(&self, session_id: &str) -> bool {
-        self.owner().close_requested.contains(session_id)
+        self.in_progress_close_kind(session_id).is_some()
     }
 
     /// Make the intent durable before an HTTP caller receives acceptance.
@@ -681,7 +678,11 @@ impl RuntimeState {
                         let accepted_record = state
                             .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent, close_kind, Some(&control))
                             .await?;
-                        state.request_close(&session_id);
+                        let permanent_close_hold = (close_kind == mj_core::state::move_machine::CloseKind::Close)
+                            .then(|| state.session_gate.acquire_close_kind(&session_id, close_kind));
+                        if permanent_close_hold.is_some() {
+                            state.publish_revision();
+                        }
                         drop(_startup_enqueue);
                         #[cfg(all(test, unix))]
                         super::tests::suspend_after_closing_test_hook().await;
@@ -720,8 +721,8 @@ impl RuntimeState {
                                     if let Err(rollback) = rollback {
                                         return Err(error.context(format!("failed to restore session after Suspend acceptance failed: {rollback:#}")));
                                     }
-                                    state.clear_close_request(&session_id);
                                     state.reload_controller().await?;
+                                    drop(permanent_close_hold);
                                     state.publish_revision();
                                 }
                                 return Err(error);
