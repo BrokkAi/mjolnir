@@ -642,8 +642,38 @@ func TestRetiringADefinitionCancelsProbesAndPreservesItsReplacement(t *testing.T
 	}
 }
 
+// Rust drops a tokio runtime under the running supervisor; Go shuts the
+// process's runtime down with core.Shutdown, which cannot be undone, so the
+// test runs in a child process of its own.
 func TestRuntimeShutdownCancelsAProbesBlockingJobEvenIfItsSupervisorIsDropped(t *testing.T) {
-	t.Skip("Rust-only: the test drops a tokio runtime under a running supervisor future, and Rust's CancelOnDrop then sets the job's flag; a Go supervisor goroutine is never dropped, so superviseProbe's deferred cancelled.Store(true) has no exit to guard that its cancellation selects do not already cover")
+	const marker = "MJ_TEST_RUNTIME_SHUTDOWN_CANCELS_PROBE"
+	if _, ok := os.LookupEnv(marker); !ok {
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_profile_catalog::profile_config::tests",
+			"TestRuntimeShutdownCancelsAProbesBlockingJobEvenIfItsSupervisorIsDropped",
+		)).Env(marker, "1").Run()
+		return
+	}
+	started := make(chan struct{})
+	var sawCancellation atomic.Bool
+	core.Spawn(func() struct{} {
+		_, _ = serializedUntil(context.Background(), "runtime-drop-test", context.Background(),
+			func(cancelled *atomic.Bool) (core.ProfileConfig, error) {
+				close(started)
+				deadline := time.Now().Add(3 * time.Second)
+				for !cancelled.Load() && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				sawCancellation.Store(cancelled.Load())
+				return core.ProfileConfig{Model: nil, Models: []core.SessionConfigChoice{}, Efforts: []core.SessionConfigChoice{}, ObservedAt: 0}, nil
+			})
+		return struct{}{}
+	})
+	<-started
+	core.Shutdown(core.CurrentRuntime(), core.BlockingWorkAwait{}, 10*time.Second)
+	if !sawCancellation.Load() {
+		t.Fatal("the probe's blocking job never saw the runtime shutdown")
+	}
 }
 
 func TestConcurrentColdLookupsShareTheFirstProbe(t *testing.T) {

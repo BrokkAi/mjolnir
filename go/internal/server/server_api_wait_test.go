@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -990,5 +991,477 @@ func TestATurnTheHarnessStartsItselfHoldsOnlyTheSessionWait(t *testing.T) {
 	decision = resolveWaitOf(settled, sessionruntime.WaitRequest{})
 	if decision == nil || decision.Outcome != sessionruntime.WaitOutcomeFinished {
 		t.Fatalf("decision = %+v, want finished", decision)
+	}
+}
+
+// The provider refused turn 10 and Jev judged the failure transient, so the
+// worker sends the request again. Turn 10 has not ended while that retry is
+// armed, queued or running; the retry's own ending answers for it. A retry
+// the worker armed for some other turn does not hold turn 10.
+// Hard-won: #1304: a wait on a turn answered while the worker's retry of that turn was still running.
+// Hard-won: 70b45ac58: waits treated a worker's restart continuation as a final interrupted turn.
+// Hard-won: 7c195cfd8: steering hid the continuation from the wait policy.
+func TestAWaitOnATurnFollowsTheWorkersRetryOfIt(t *testing.T) {
+	for _, restarting := range []bool{false, true} {
+		refused := completed(10, "end_turn")
+		if restarting {
+			refused.Outcome = core.TurnOutcomeKindInterrupted{
+				Reason:  ptr(core.OutcomeReasonWorkerRestarted),
+				Message: "worker restarted",
+			}
+		}
+		var retryID string
+		var retryAccepted uint64
+		if restarting {
+			retryID = core.RestartContinuationID(refused.CommandID)
+			retryAccepted = 10
+		} else {
+			retryID = fmt.Sprintf("server-retry-%d", refused.CompletedOrdinal)
+			retryAccepted = 15
+		}
+		on10 := sessionruntime.WaitRequest{TurnID: ptr(uint64(10))}
+		armedFor := func(commandID string) sessionruntime.WaitObservation {
+			operational := workerState(t, core.ActivityState{Kind: core.ActivityStateRetry})
+			operational.CapacityRetry = &core.CapacityRetry{
+				Attempt:   1,
+				RetryAtMs: 60_000,
+				CommandID: commandID,
+				Submitted: false,
+			}
+			return liveObservation(t, projectionWith(refused), operational)
+		}
+		if !restarting {
+			if decision := resolveWaitOf(armedFor(retryID), on10); decision != nil {
+				t.Fatalf("restarting=%v: the retry is armed: %+v", restarting, decision)
+			}
+		}
+
+		retryTurn := core.MaterializedTurn{
+			CommandID:         retryID,
+			AcceptedOrdinal:   ptr(retryAccepted),
+			TurnStartPosition: 16,
+			StartedAtMs:       2_000,
+			SteeredInto:       nil,
+		}
+		queued := projectionWith(refused)
+		queued.QueuedPrompts = []core.MaterializedQueuedPrompt{{
+			CommandID:       retryID,
+			Kind:            core.QueuedCommandKindPrompt{},
+			Content:         []any{},
+			QueuedAtMs:      2_000,
+			AcceptedOrdinal: ptr(retryAccepted),
+		}}
+		decision := resolveWaitOf(
+			liveObservation(t, queued, workerState(t, core.ActivityState{Kind: core.ActivityStateIdle, SinceMs: nil})),
+			on10,
+		)
+		if decision != nil {
+			t.Fatalf("restarting=%v: the retry is queued: %+v", restarting, decision)
+		}
+		running := projectionWith(refused)
+		running.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: 2_000}
+		running.ActiveTurn = &retryTurn
+		turn := core.ActivityState{
+			Kind:             core.ActivityStateTurn,
+			StartedAtMs:      ptr(int64(2_000)),
+			LastActivityAtMs: ptr(int64(2_500)),
+		}
+		if decision := resolveWaitOf(liveObservation(t, running, workerState(t, turn)), on10); decision != nil {
+			t.Fatalf("restarting=%v: the retry is running: %+v", restarting, decision)
+		}
+
+		if restarting {
+			running.ActiveTurn.CommandID = "other-running-turn"
+			running.ActiveTurn.SteeredInto = ptr(core.RestartContinuationID(retryID))
+			if decision := resolveWaitOf(liveObservation(t, running, workerState(t, turn)), on10); decision != nil {
+				t.Fatalf("the continuation steered into another turn still carries the request: %+v", decision)
+			}
+		}
+
+		retried := refused
+		retried.CommandID = retryID
+		retried.AcceptedOrdinal = ptr(retryAccepted)
+		retried.TurnStartPosition = ptr(uint64(16))
+		retried.CompletedOrdinal = 20
+		retried.Outcome = core.TurnOutcomeKindCompleted{StopReason: "end_turn"}
+		if restarting {
+			viewer := sampleSnapshot()
+			session := firstSession(&viewer)
+			durable := TurnState{
+				LastCommandResult: nil,
+				Execution:         core.MaterializedExecutionStateIdle{},
+				ActiveTurn:        nil,
+				LastTurnOutcome:   &refused,
+				QueuedCommandIDs:  []string{retried.CommandID},
+			}
+			observe := func(turn *TurnState) sessionruntime.WaitObservation {
+				return buildObservation(&viewer, session, nil, turn, nil)
+			}
+			if decision := resolveWaitOf(observe(&durable), on10); decision != nil {
+				t.Fatalf("a committed queued continuation holds the original turn without a worker snapshot: %+v", decision)
+			}
+			durable.QueuedCommandIDs = nil
+			decision := resolveWaitOf(observe(&durable), on10)
+			if decision == nil {
+				t.Fatal("an interruption without a continuation ends the wait")
+			}
+			if decision.Outcome != sessionruntime.WaitOutcomeError {
+				t.Fatalf("outcome = %q, want error", decision.Outcome)
+			}
+			if !reflect.DeepEqual(decision.TurnID, ptr(uint64(10))) {
+				t.Fatalf("turn id = %v, want 10", decision.TurnID)
+			}
+
+			for _, c := range []struct {
+				outcome  core.TurnOutcomeKind
+				expected sessionruntime.WaitOutcome
+			}{
+				{retried.Outcome, sessionruntime.WaitOutcomeFinished},
+				{
+					core.TurnOutcomeKindInterrupted{
+						Reason:  ptr(core.OutcomeReasonRequestedCancellation),
+						Message: "cancelled",
+					},
+					sessionruntime.WaitOutcomeCancelled,
+				},
+			} {
+				continuation := retried
+				continuation.Outcome = c.outcome
+				durable.LastTurnOutcome = &continuation
+				decision := resolveWaitOf(observe(&durable), on10)
+				if decision == nil {
+					t.Fatal("the committed continuation outcome ends the wait")
+				}
+				if decision.Outcome != c.expected {
+					t.Fatalf("outcome = %q, want %q", decision.Outcome, c.expected)
+				}
+				if !reflect.DeepEqual(decision.TurnID, ptr(uint64(10))) {
+					t.Fatalf("turn id = %v, want 10", decision.TurnID)
+				}
+			}
+		}
+		settled := liveObservation(
+			t,
+			projectionWith(retried),
+			workerState(t, core.ActivityState{Kind: core.ActivityStateIdle, SinceMs: nil}),
+		)
+		if restarting {
+			if decision := resolveWaitOf(settled, sessionruntime.WaitRequest{TurnID: ptr(uint64(11))}); decision != nil {
+				t.Fatalf("recovery of A must not answer a later queued B: %+v", decision)
+			}
+		}
+		decision = resolveWaitOf(settled, on10)
+		if decision == nil {
+			t.Fatal("the retry ended")
+		}
+		if decision.Outcome != sessionruntime.WaitOutcomeFinished {
+			t.Fatalf("outcome = %q, want finished", decision.Outcome)
+		}
+		if !reflect.DeepEqual(decision.TurnID, ptr(retryAccepted)) {
+			t.Fatalf("turn id = %v, want %d", decision.TurnID, retryAccepted)
+		}
+
+		expected := sessionruntime.WaitOutcomeFinished
+		if restarting {
+			expected = sessionruntime.WaitOutcomeError
+		}
+		decision = resolveWaitOf(armedFor("server-retry-30"), on10)
+		if decision == nil || decision.Outcome != expected {
+			t.Fatalf("restarting=%v: a retry of another turn does not resend turn 10: %+v, want %q", restarting, decision, expected)
+		}
+	}
+}
+
+// The turn's own assessment record is the owner of Jev's verdict on it. A
+// verdict that the reply asks the user something ends the wait as
+// `input_required`; while Jev is still reading the reply, the turn has not
+// ended; a verdict about some other turn says nothing about this one.
+func TestAWaitReadsJevSVerdictFromTheTurnSOwnAssessment(t *testing.T) {
+	turn := completed(7, "end_turn")
+	observe := func(assessment core.TurnAssessment) sessionruntime.WaitObservation {
+		operational := workerState(t, core.ActivityState{Kind: core.ActivityStateIdle, SinceMs: nil})
+		operational.RetryAssessmentPending = assessment.Status == core.StatusPending || assessment.Status == core.StatusFailed
+		operational.Assessment = &assessment
+		return liveObservation(t, projectionWith(turn), operational)
+	}
+	for _, request := range []sessionruntime.WaitRequest{
+		{},
+		{TurnID: ptr(uint64(7))},
+	} {
+		decision := resolveWaitOf(
+			observe(assessmentOf(&turn, core.StatusAssessed, ptr(core.AssessmentActionAwaitInput))),
+			request,
+		)
+		if decision == nil {
+			t.Fatal("Jev answered")
+		}
+		if decision.Outcome != sessionruntime.WaitOutcomeInputRequired {
+			t.Fatalf("outcome = %q, want input_required", decision.Outcome)
+		}
+		if decision.StopReason == nil || *decision.StopReason != core.AwaitingInputStopReason {
+			t.Fatalf("stop reason = %v, want %s", decision.StopReason, core.AwaitingInputStopReason)
+		}
+		if decision.Turn == nil {
+			t.Fatal("the reply is still the turn's")
+		}
+
+		if got := resolveWaitOf(observe(assessmentOf(&turn, core.StatusPending, nil)), request); got != nil {
+			t.Fatalf("Jev is still reading the reply: %+v", got)
+		}
+		// A failed check retries minutes later, without limit; the turn ends
+		// with what the harness said rather than waiting on it.
+		failed := resolveWaitOf(observe(assessmentOf(&turn, core.StatusFailed, nil)), request)
+		if failed == nil {
+			t.Fatal("a failed check holds no wait")
+		}
+		if failed.Outcome != sessionruntime.WaitOutcomeFinished {
+			t.Fatalf("outcome = %q, want finished", failed.Outcome)
+		}
+	}
+
+	otherTurn := turn
+	otherTurn.CommandID = "harness-turn-30"
+	otherTurn.CompletedOrdinal = 31
+	for _, status := range []core.Status{core.StatusPending, core.StatusAssessed} {
+		decision := resolveWaitOf(
+			observe(assessmentOf(&otherTurn, status, ptr(core.AssessmentActionAwaitInput))),
+			sessionruntime.WaitRequest{TurnID: ptr(uint64(7))},
+		)
+		if decision == nil || decision.Outcome != sessionruntime.WaitOutcomeFinished {
+			t.Fatalf("a verdict about another turn says nothing about turn 7: %+v", decision)
+		}
+	}
+}
+
+// The projection can keep saying Running after a turn ended, with nothing the
+// worker can see behind it: no prompt, no turn of the harness's own, no step.
+// The worker's activity owns "is the session settled", and it says idle.
+func TestASessionWaitFollowsTheWorkersActivityOverAStaleRunningFlag(t *testing.T) {
+	materialized := projectionWith(completed(7, "end_turn"))
+	materialized.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: 1}
+	observation := liveObservation(
+		t,
+		materialized,
+		workerState(t, core.ActivityState{Kind: core.ActivityStateIdle, SinceMs: nil}),
+	)
+	if observation.Execution != (core.MaterializedExecutionStateRunning{StartedAtMs: 1}) {
+		t.Fatalf("execution = %+v", observation.Execution)
+	}
+	decision := resolveWaitOf(observation, sessionruntime.WaitRequest{})
+	if decision == nil || decision.Outcome != sessionruntime.WaitOutcomeFinished {
+		t.Fatalf("decision = %+v, want finished", decision)
+	}
+}
+
+func TestRejectionsStoppedSessionsAndAnEmptySessionEachEndTheWait(t *testing.T) {
+	anything := sessionruntime.WaitRequest{}
+
+	rejected := idle(nil)
+	rejected.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		WorkFacts:         nil,
+		AnsweredThrough:   nil,
+		Diagnostic:        nil,
+		Usage:             nil,
+		CommandID:         "prompt-1",
+		AcceptedOrdinal:   ptr(uint64(4)),
+		TurnStartPosition: nil,
+		CompletedOrdinal:  5,
+		CompletedAtMs:     10,
+		Outcome: core.TurnOutcomeKindRejected{
+			Reason:  nil,
+			Message: "transport failed",
+		},
+	}
+	decision := resolveWaitOf(rejected, anything)
+	if decision == nil {
+		t.Fatal("a rejection ends the wait")
+	}
+	if decision.Outcome != sessionruntime.WaitOutcomeError {
+		t.Fatalf("outcome = %q, want error", decision.Outcome)
+	}
+	if decision.Message == nil || *decision.Message != "transport failed" {
+		t.Fatalf("message = %v", decision.Message)
+	}
+
+	tenth := completed(10, "end_turn")
+	stopped := idle(&tenth)
+	stopped.Lifecycle = ptr(sessionruntime.ViewerLifecycleCategorySuspended)
+	decision = resolveWaitOf(stopped, anything)
+	if decision == nil || decision.Outcome != sessionruntime.WaitOutcomeStopped {
+		t.Fatalf("a stopped session cannot finish a turn, whatever its last one did: %+v", decision)
+	}
+
+	decision = resolveWaitOf(idle(nil), anything)
+	if decision == nil {
+		t.Fatal("an empty idle session ends the wait")
+	}
+	if decision.Outcome != sessionruntime.WaitOutcomeFinished {
+		t.Fatalf("outcome = %q, want finished", decision.Outcome)
+	}
+	if decision.TurnID != nil {
+		t.Fatalf("an idle session with nothing queued has no turn to name: %v", *decision.TurnID)
+	}
+
+	running := idle(nil)
+	running.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: 1}
+	running.Activity = core.ActivityState{
+		Kind:             core.ActivityStateTurn,
+		StartedAtMs:      ptr(int64(1)),
+		LastActivityAtMs: nil,
+	}
+	if decision := resolveWaitOf(running, anything); decision != nil {
+		t.Fatalf("a running turn: %+v", decision)
+	}
+
+	queued := idle(&tenth)
+	queued.Queued = []string{"prompt-11"}
+	if decision := resolveWaitOf(queued, anything); decision != nil {
+		t.Fatalf("a queued prompt means the session is not done: %+v", decision)
+	}
+}
+
+// Hard-won: ce490a90: stale session errors failed healthy waits while launch notices were misattributed.
+func TestALaunchFailureFailsTheWaitButAnUnrelatedSessionErrorDoesNot(t *testing.T) {
+	launchFailed := idle(nil)
+	launchFailed.LaunchFailed = true
+	launchFailed.LaunchError = ptr("worker bootstrap failed: Connection closed by 10.0.0.1 port 22")
+	decision := resolveWaitOf(launchFailed, sessionruntime.WaitRequest{})
+	if decision == nil {
+		t.Fatal("a launch failure ends the wait")
+	}
+	if decision.Outcome != sessionruntime.WaitOutcomeError {
+		t.Fatalf("nothing will finish a turn on a session that never launched: %q", decision.Outcome)
+	}
+	if want := "worker bootstrap failed: Connection closed by 10.0.0.1 port 22"; decision.Message == nil || *decision.Message != want {
+		t.Fatalf("the wait reports why the launch failed, not a bare sentence: %v", decision.Message)
+	}
+
+	// A launch failure with no recorded reason still fails, with the
+	// fixed sentence as a fallback.
+	launchFailedBare := idle(nil)
+	launchFailedBare.LaunchFailed = true
+	decision = resolveWaitOf(launchFailedBare, sessionruntime.WaitRequest{})
+	if decision == nil || decision.Message == nil || *decision.Message != "the session failed to launch" {
+		t.Fatalf("decision = %+v", decision)
+	}
+
+	failedStart := idle(nil)
+	failedStart.StartStatus = sessionruntime.StartStatusFailed{Message: "the profile has no home"}
+	decision = resolveWaitOf(failedStart, sessionruntime.WaitRequest{})
+	if decision == nil {
+		t.Fatal("a failed start ends the wait")
+	}
+	if decision.Outcome != sessionruntime.WaitOutcomeError {
+		t.Fatalf("outcome = %q, want error", decision.Outcome)
+	}
+	if decision.Message == nil || *decision.Message != "the profile has no home" {
+		t.Fatalf("message = %v", decision.Message)
+	}
+
+	durableFailure := idle(nil)
+	durableFailure.Lifecycle = ptr(sessionruntime.ViewerLifecycleCategoryFailed)
+	decision = resolveWaitOf(durableFailure, sessionruntime.WaitRequest{})
+	if decision == nil {
+		t.Fatal("a failed lifecycle ends the wait")
+	}
+	if decision.Outcome != sessionruntime.WaitOutcomeError {
+		t.Fatalf("outcome = %q, want error", decision.Outcome)
+	}
+	if decision.Message == nil || *decision.Message != "the session is in a failed state" {
+		t.Fatalf("message = %v", decision.Message)
+	}
+
+	// The session carries an error from some earlier action. The turn the
+	// caller named is running fine, so the wait keeps waiting.
+	tenth := completed(10, "end_turn")
+	running := idle(&tenth)
+	running.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: 1}
+	running.ActiveTurn = &core.MaterializedTurn{
+		CommandID:         "prompt-12",
+		AcceptedOrdinal:   ptr(uint64(12)),
+		TurnStartPosition: 13,
+		StartedAtMs:       1,
+		SteeredInto:       nil,
+	}
+	if decision := resolveWaitOf(running, sessionruntime.WaitRequest{
+		ReturnOnInput: false,
+		TurnID:        ptr(uint64(12)),
+		TimeoutSecs:   nil,
+	}); decision != nil {
+		t.Fatalf("a stale session error must not report a running turn as failed: %+v", decision)
+	}
+}
+
+// Hard-won: f461e518: an accepted close could fail later without informing its caller.
+func TestAWaitFollowsACloseAndReportsOneThatDidNotFinish(t *testing.T) {
+	request := sessionruntime.WaitRequest{}
+	tenth := completed(10, "end_turn")
+
+	// The close owns the session. Without this the wait would answer
+	// "stopped" while the close was still running, and never see how it ended.
+	runningClose := idle(&tenth)
+	runningClose.Closing = true
+	runningClose.Lifecycle = ptr(sessionruntime.ViewerLifecycleCategorySuspending)
+	if decision := resolveWaitOf(runningClose, request); decision != nil {
+		t.Fatalf("the close is still running: %+v", decision)
+	}
+
+	// It ended and the session is alive again, so it failed. The reason the
+	// close recorded is what the wait has to report: the request that asked
+	// for the close was answered when it was admitted.
+	failedClose := idle(&tenth)
+	failedClose.CloseFailure = ptr("the suspension did not finish: the checkpoint could not be written")
+	failedClose.Lifecycle = ptr(sessionruntime.ViewerLifecycleCategoryLive)
+	decision := resolveWaitOf(failedClose, request)
+	if decision == nil {
+		t.Fatal("a failed close ends the wait")
+	}
+	if decision.Outcome != sessionruntime.WaitOutcomeError {
+		t.Fatalf("outcome = %q, want error", decision.Outcome)
+	}
+	if want := "the suspension did not finish: the checkpoint could not be written"; decision.Message == nil || *decision.Message != want {
+		t.Fatalf("reporting the finished turn instead would call a failed close a success: %v", decision.Message)
+	}
+
+	// A close that reached its destination still ends the wait as stopped.
+	finishedClose := idle(&tenth)
+	finishedClose.Lifecycle = ptr(sessionruntime.ViewerLifecycleCategorySuspended)
+	decision = resolveWaitOf(finishedClose, request)
+	if decision == nil || decision.Outcome != sessionruntime.WaitOutcomeStopped {
+		t.Fatalf("decision = %+v, want stopped", decision)
+	}
+
+	// A close that left the session dead reports its recorded reason rather
+	// than only that the session failed.
+	dead := idle(nil)
+	dead.Lifecycle = ptr(sessionruntime.ViewerLifecycleCategoryFailed)
+	dead.LaunchError = ptr("close failed and left the session without a live worker")
+	decision = resolveWaitOf(dead, request)
+	if want := "close failed and left the session without a live worker"; decision == nil || decision.Message == nil || *decision.Message != want {
+		t.Fatalf("decision = %+v", decision)
+	}
+}
+
+// Hard-won: ce490a90: launch notices were matched by notice ID instead of session ID.
+func TestALaunchFailureForAnotherSessionIsNotThisSessionS(t *testing.T) {
+	snapshot := sampleSnapshot()
+	firstSession(&snapshot).Lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
+	sessionID := firstSession(&snapshot).ID
+	snapshot.LaunchFailures = []ViewerLaunchFailure{{
+		ID:          fmt.Sprintf("%d-4", os.Getpid()),
+		WorkspaceID: firstSession(&snapshot).WorkspaceID,
+		SessionID:   ptr("some-other-session"),
+		Error:       ptr("worker bootstrap failed"),
+	}}
+
+	observation := buildObservation(&snapshot, firstSession(&snapshot), nil, nil, nil)
+	if observation.LaunchFailed {
+		t.Fatal("another session's failed launch says nothing about this one")
+	}
+
+	snapshot.LaunchFailures[0].SessionID = &sessionID
+	observation = buildObservation(&snapshot, firstSession(&snapshot), nil, nil, nil)
+	if !observation.LaunchFailed {
+		t.Fatal("this session's own failed launch is not reported")
 	}
 }

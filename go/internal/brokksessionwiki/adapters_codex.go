@@ -16,3 +16,15 @@ func CodexInHome(home string) *Codex {
 func CodexArchivedIn(home string) *Codex {
 	panic("unported: brokk-sessionwiki src/adapters/codex.rs Codex::archived_in")
 }
+
+// CodexDefault is `Codex::default()`: the live rollouts at their stock
+// location.
+func CodexDefault() *Codex {
+	panic("unported: brokk-sessionwiki src/adapters/codex.rs Codex::default")
+}
+
+// CodexArchived is `Codex::archived()`: the archived rollouts at their stock
+// location.
+func CodexArchived() *Codex {
+	panic("unported: brokk-sessionwiki src/adapters/codex.rs Codex::archived")
+}
