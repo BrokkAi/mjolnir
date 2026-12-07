@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct State {
     daemon_handback: Option<u8>,
+    daemon_request_id: Option<u8>,
+    local_request_id: Option<u8>,
     review_open: bool,
     queued: bool,
     daemon_report: Option<u8>,
@@ -109,6 +111,8 @@ impl Model for HandbackModel {
             })
             .map(|(unanswered, review_open, processes_alive)| State {
                 daemon_handback: None,
+                daemon_request_id: None,
+                local_request_id: None,
                 review_open,
                 queued: true,
                 daemon_report: None,
@@ -252,8 +256,17 @@ impl Model for HandbackModel {
                     n.noticed = true;
                 }
             }
-            Action::DaemonHandback => n.daemon_handback = Some(1),
+            Action::DaemonHandback => {
+                n.daemon_handback = Some(1);
+                n.daemon_request_id = Some(1);
+            }
             Action::LocalHandback => {
+                // Request 2 is a new ID, so request 1's daemon binding does not
+                // force this attempt onto the daemon route.
+                if s.daemon_request_id == Some(2) {
+                    return None;
+                }
+                n.local_request_id = Some(2);
                 let mut journal = crate::relay::RelaySnapshot::new("child".into());
                 for text in s.handbacks.values() {
                     journal
