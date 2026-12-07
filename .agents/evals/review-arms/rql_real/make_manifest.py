@@ -37,12 +37,12 @@ def main():
     manifest['diffs'] = []
     manifest['jobs'] = []
     for key in keys:
-        row = dict(indexed[key], replicates={'G': 1, 'R-real': 1})
+        row = dict(indexed[key], replicates={'G-real': 1, 'R-real': 1})
         row['fix'] = row.get('fix') or fixes.get(key)
         if not row.get('fix'):
             raise ValueError(f'{key} needs its fix commit in the template')
         manifest['diffs'].append(row)
-        for arm in ('N', 'G', 'R-real'):
+        for arm in ('N', 'G-real', 'R-real'):
             for kind, slot in ([('reviewer', 1), ('reviewer', 2)] + ([('writer', None)] if arm != 'N' else [])):
                 suffix = 'writer' if slot is None else f'reviewer-{slot}'
                 manifest['jobs'].append(dict(job=f'{key}/{arm}/r1/{suffix}', diff=key,
@@ -52,6 +52,7 @@ def main():
         bifrost_binary_sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         bifrost_catalog_sha256=pilot_run.bifrost_catalog_hash(args.catalog),
         bifrost_addendum_sha256=pilot_run.digest((pilot_run.PILOT / 'writer-bifrost.md').read_bytes()),
+        greal_addendum_sha256=pilot_run.digest((pilot_run.PILOT / 'writer-greal.md').read_bytes()),
     )
     payload = json.dumps(manifest, indent=2) + '\n'
     pilot_run.load_manifest(payload.encode())

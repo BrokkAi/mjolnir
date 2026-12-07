@@ -361,10 +361,6 @@ def destroy_captured_pilot(root, d, sid, profile, model, effort, output, *, allo
              *(p.name for p in sorted(d.glob("fix-*-completion.json"))),
              *((f"queries-{sid}.jsonl",) if allow_rql else ()))
     paths = [*(d / name for name in names), *rollouts]
-    record = {"session_id": sid, "instance": MJ_INSTANCE_ARGS[-1], "profile": profile, "model": model,
-              "effort": effort, "output": output,
-              "evidence_sha256": {str(path.relative_to(d)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                  for path in paths}}
     if json.loads((d / "cache-attestation.json").read_text())["passed"] is not True:
         raise ValueError(f"pilot check failed: {d / 'cache-attestation.json'}")
     reconnect = json.loads((d / "mcp-reconnect-result.json").read_text())
@@ -385,21 +381,59 @@ def destroy_captured_pilot(root, d, sid, profile, model, effort, output, *, allo
         command = json.loads(path.read_text())["command_id"]
         codex_turn_model(usage, command, model, effort, pages=pages, rollouts=rollouts)
     receipt = d / "receipt.json"
-    if receipt.exists():
-        previous = json.loads(receipt.read_text())
-        if previous != record:
-            # A previous build could freeze a receipt after rollout export
-            # failed. Permit only adding rollouts to unchanged evidence.
-            original = {**record, "evidence_sha256": {
-                name: digest for name, digest in record["evidence_sha256"].items()
-                if not name.startswith(audit.ROLLOUT_DIRECTORY + "/")
-            }}
-            if not rollouts or previous != original:
-                raise ValueError(f"pilot capture changed since it was recorded: {receipt}")
+
+    def freeze_receipt():
+        record = {"session_id": sid, "instance": MJ_INSTANCE_ARGS[-1], "profile": profile, "model": model,
+                  "effort": effort, "output": output,
+                  "evidence_sha256": {str(path.relative_to(d)): hashlib.sha256(path.read_bytes()).hexdigest()
+                                      for path in paths}}
+        if receipt.exists():
+            previous = json.loads(receipt.read_text())
+            if previous != record:
+                # A previous build could freeze a receipt after rollout export
+                # failed. Permit only adding rollouts to unchanged evidence.
+                original = {**record, "evidence_sha256": {
+                    name: digest for name, digest in record["evidence_sha256"].items()
+                    if not name.startswith(audit.ROLLOUT_DIRECTORY + "/")
+                }}
+                query_name = f"queries-{sid}.jsonl"
+                previous_hashes = previous.get("evidence_sha256", {})
+                current_hashes = record["evidence_sha256"]
+                other_previous = {k: v for k, v in previous_hashes.items() if k != query_name}
+                other_current = {k: v for k, v in current_hashes.items() if k != query_name}
+                same_other = {**previous, "evidence_sha256": other_previous} == {**record, "evidence_sha256": other_current}
+                # Older captures could have frozen a prefix before the proxy's
+                # exit row. Accept only a byte-for-byte append to that prefix.
+                prefix = hashlib.sha256()
+                matches_prefix = False
+                trailing_exits = 0
+                if bifrost_tools and same_other and (d / "destroy.json").exists():
+                    with (d / query_name).open("rb") as lines:
+                        for line in lines:
+                            if matches_prefix:
+                                row = json.loads(line)
+                                if row.get("event") != "exit" or row.get("session") != sid:
+                                    matches_prefix = False
+                                    break
+                                trailing_exits += 1
+                            else:
+                                prefix.update(line)
+                                matches_prefix = prefix.hexdigest() == previous_hashes.get(query_name)
+                    matches_prefix = matches_prefix and trailing_exits > 0
+                if not matches_prefix and (not rollouts or previous != original):
+                    raise ValueError(f"pilot capture changed since it was recorded: {receipt}")
+                save(receipt, record)
+        else:
             save(receipt, record)
+        durable_pilot_files(root, d, [*paths, *([rollout_dir] if rollouts else []), receipt])
+
+    # Keep the mock arms' existing receipt behavior. For Bifrost the final
+    # proxy exit row arrives only after the session has stopped.
+    if not bifrost_tools:
+        freeze_receipt()
     else:
-        save(receipt, record)
-    durable_pilot_files(root, d, [*paths, *([rollout_dir] if rollouts else []), receipt])
+        durable_pilot_files(root, d, [p for p in paths if p.name != f"queries-{sid}.jsonl"]
+                            + ([rollout_dir] if rollouts else []))
     before = json.loads((d / "pre-inventory.json").read_text())
     commits = [*before["commits"], before["head_tree"], before["base_tree"]]
     report = audit.audit_pilot(d / "transcript.json", sid, commits=commits, allow_rql=allow_rql and not bifrost_tools, bifrost_tools=bifrost_tools,
@@ -413,7 +447,7 @@ def destroy_captured_pilot(root, d, sid, profile, model, effort, output, *, allo
     if not cleanup.exists():
         try:
             live = mj("sessions", "--all")["sessions"]
-            if any(row["id"] == sid and row.get("lifecycle") for row in live):
+            if any(row["id"] == sid and row.get("lifecycle") != "destroyed" for row in live):
                 result = mj("destroy", "--session", sid, timeout=900)
                 if result.get("session_id") != sid or result.get("accepted") is not True:
                     raise RuntimeError("destroy did not acknowledge the recorded session")
@@ -424,6 +458,25 @@ def destroy_captured_pilot(root, d, sid, profile, model, effort, output, *, allo
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             save(d / "teardown-error.json", {"session_id": sid, "error": str(error)})
             return "needs-recovery: inspect teardown-error.json"
+    if bifrost_tools:
+        # Destroy is asynchronous: accepted means the daemon started cleanup.
+        # Do not freeze the host log until the session is gone and each proxy
+        # that logged its start has written its terminal row.
+        while True:
+            sessions = mj("sessions", "--all")["sessions"]
+            matching = [row for row in sessions if row["id"] == sid and row.get("lifecycle") != "destroyed"]
+            if not matching:
+                break
+            if any(row.get("lifecycle") == "failed" or row.get("has_error") for row in matching):
+                return "needs-recovery: session destruction failed; inspect session notices"
+            time.sleep(1)
+        log = d / f"queries-{sid}.jsonl"
+        rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+        starts = sum(row.get("session") == sid and row.get("event") == "start" for row in rows)
+        exits = sum(row.get("session") == sid and row.get("event") == "exit" for row in rows)
+        if not starts or starts != exits:
+            return "needs-recovery: Bifrost proxy has not finished logging; retry capture"
+        freeze_receipt()
     return "done"
 
 

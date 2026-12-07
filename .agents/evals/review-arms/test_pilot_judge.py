@@ -85,8 +85,13 @@ def setup(root, manifest, snapshot_bytes, defects):
                          "delivered": True, "wall_ms": 3}
             rows = [event]
             if job["arm"] == "R-real":
-                rows.append({**event, "rpc_id": "__review_arms_preflight__"})
-            (path.parent / f"queries-{session_id}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+                rows.extend([{**event, "status": "forwarded", "delivered": False},
+                             {**event, "rpc_id": "__review_arms_preflight__"}])
+            log = path.parent / f"queries-{session_id}.jsonl"
+            log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            if job["arm"] == "R-real":
+                j.save(path.parent / "receipt.json", {"session_id": session_id,
+                       "evidence_sha256": {log.name: j.sha(log.read_bytes())}})
     return j.prepare(root, manifest, snapshot, defects, manifest_sha256=j.sha(manifest_path.read_bytes()))
 
 
@@ -623,23 +628,28 @@ class PilotFixture(unittest.TestCase):
     def test_real_arm_readout_includes_paired_contrasts_and_frozen_log(self):
         manifest, snapshot, defects = fixture()
         original = manifest["jobs"]
-        manifest["jobs"] = [job for job in original if job["arm"] in {"N", "G"}]
+        manifest["jobs"] = [job for job in original if job["arm"] == "N"]
         for job in original:
             if job["arm"] == "G":
-                new = dict(job, arm="R-real", job=job["job"].replace("/G/", "/R-real/"))
-                manifest["jobs"].append(new)
-        manifest["diffs"][0]["replicates"] = {"G": 2, "R-real": 2}
+                for arm in ("G-real", "R-real"):
+                    manifest["jobs"].append(dict(job, arm=arm, job=job["job"].replace("/G/", f"/{arm}/")))
+        manifest["diffs"][0]["replicates"] = {"G-real": 2, "R-real": 2}
         key = setup(self.root, manifest, snapshot, defects)
         judged = blank_judgments(key)
         caught(key, judged, "repo/d0", "R-real", slots=(1, 2))
         deliveries = r.load_deliveries(self.root / "runs", key)
+        writer_job = next(entry["job"] for entry in key["outputs"].values()
+                          if entry["arm"] == "R-real" and entry["kind"] == "writer")
+        deliveries[writer_job] = [row for row in deliveries[writer_job] if row.get("status") == "forwarded"]
         result = r.readout(manifest, {"key": key, "judge": judged, "hand_check": judged},
                            deliveries, j.load_snapshot(self.root / "pilot/manifest.json", manifest))
         arm = result["as_judged"]["arms"]["R-real"]
         self.assertEqual(arm["catch_rate"], 1)
         self.assertEqual(arm["querying"]["queries"], 2)
+        self.assertEqual((arm["querying"]["queried"], arm["querying"]["no_query"], arm["querying"]["exposed"]),
+                         (2, 0, 1))
         self.assertIsNone(arm["querying"]["site_coverage"])
-        self.assertEqual(result["paired_contrasts"]["R-real - G"]["catch"]["as_judged"]["mean"], 1)
+        self.assertEqual(result["paired_contrasts"]["R-real - G-real"]["catch"]["as_judged"]["mean"], 1)
         self.assertEqual(result["paired_contrasts"]["R-real - N"]["catch"]["as_judged"]["mean"], 1)
         writer = next(entry for entry in key["outputs"].values()
                       if entry["arm"] == "R-real" and entry["kind"] == "writer")
@@ -648,6 +658,8 @@ class PilotFixture(unittest.TestCase):
         log.write_text(log.read_text() + " ")
         with self.assertRaisesRegex(ValueError, "delivery log differs"):
             r.load_deliveries(self.root / "runs", key)
+        with self.assertRaisesRegex(ValueError, "Bifrost log differs from the capture receipt"):
+            j.run_artifact(self.root / "runs", writer)
 
     def test_query_outages_do_not_count_as_exposure(self):
         key = setup(self.root, *fixture())

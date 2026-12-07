@@ -95,3 +95,18 @@ class CacheBlinding(unittest.TestCase):
                 if tool in ('search_symbols', 'query_code'):
                     payload = result['structuredContent']
                     self.assertFalse(payload.get('results', payload.get('files')), result)
+            source_at_intro = earlier / 'src/lib.rs'
+            for name in ('modified', 'untracked', 'ignored'):
+                if name == 'modified':
+                    source_at_intro.write_text('pub fn changed() {}\n')
+                else:
+                    if name == 'ignored':
+                        (earlier / '.git/info/exclude').write_text('ignored-file\n')
+                    extra = earlier / (name + '-file')
+                    extra.write_text('unexpected')
+                with self.assertRaisesRegex(ValueError, 'modified, untracked, or ignored'):
+                    sealed_repository.validate(repo, earlier, intro, fix)
+                if name == 'modified':
+                    source_at_intro.write_text('pub fn intro_function() {}\n')
+                else:
+                    extra.unlink()

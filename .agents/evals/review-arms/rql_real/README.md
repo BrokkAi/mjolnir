@@ -16,8 +16,10 @@ JSON array of selected keys to `make_manifest.py --template TEMPLATE
 --diff-list KEYS --binary BIFROST --version SOURCE_REVISION --catalog CATALOG
 --output MANIFEST`. The catalog is an MCP `tools/list` JSON response from that
 binary. The generator records hashes of its admitted tool schemas, the binary
-and the writer addendum. It looks up fix commits in the checked-in corpora if
-the template does not already contain them. It does not select diffs itself.
+and the R-real and G-real writer addenda. The manifest pairs R-real with the
+G-real grep-and-file-reading control and the N reviewer baseline. It looks up
+fix commits in the checked-in corpora if the template does not already contain
+them. It does not select diffs itself.
 
 Run `pilot_run.py` with that manifest and `--bifrost-hook` pointing to this
 directory's `install-assignment.py`, `--bifrost-binary`, `--bifrost-version`,

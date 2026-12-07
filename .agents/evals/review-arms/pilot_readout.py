@@ -12,8 +12,9 @@ from pilot_judge import (DEFAULT_MANIFEST, DEFAULT_ROOT, JUDGMENT_FIELDS, KEY_PA
                          run_artifact, save, sha)
 from pilot_lock import pilot_lock
 
-ARMS = ("N", "G", "R", "R-loc", "R-real")
-CONTRASTS = (("R", "G"), ("R-loc", "R"), ("R-real", "G"))
+ARMS = ("N", "G", "R", "R-loc", "G-real", "R-real")
+CONTRASTS = (("R", "G"), ("R-loc", "R"), ("R-real", "G-real"))
+BRIEF_ARMS = ("G", "R", "G-real", "R-real")
 
 
 def complete_diffs(key, judged):
@@ -181,10 +182,14 @@ def bifrost_query_summary(entries, ids, deliveries):
         if events is None:
             writers["log_missing"] += 1
             continue
+        attempts = [event for event in events
+                    if event.get("rpc_id") != "__review_arms_preflight__" and event.get("tool")
+                    and event.get("status") == "forwarded"]
         responses = [event for event in events
                      if event.get("rpc_id") != "__review_arms_preflight__" and event.get("tool")
-                     and event.get("status") in {"ok", "is_error", "rpc_error"}]
-        writers["queried" if responses else "no_query"] += 1
+                     and event.get("delivered") is True and event.get("status") in {"ok", "is_error", "rpc_error"}]
+        writers["queried" if attempts else "no_query"] += 1
+        calls["forwarded"] += len(attempts)
         writers["exposed"] += any(event["status"] == "ok" for event in responses)
         for event in responses:
             calls[event["status"]] += 1
@@ -192,11 +197,12 @@ def bifrost_query_summary(entries, ids, deliveries):
                 timings[event["status"]].append(event["wall_ms"])
                 timings["all"].append(event["wall_ms"])
     return {**{name: writers[name] for name in ("queried", "exposed", "no_query", "log_missing")},
-            "queries": sum(calls.values()), "ok_answers": calls["ok"],
+            "queries": calls["forwarded"], "ok_answers": calls["ok"],
             "is_error": calls["is_error"], "rpc_error": calls["rpc_error"],
             "latency_ms": {status: {"count": len(values), "mean": mean(values), "median": median(values)}
                            for status, values in timings.items()},
             "site_coverage": None}
+
 
 def brief_variance(entries, scored, ids):
     """Estimate within-diff brief variance from two independent briefs per diff.
@@ -207,10 +213,11 @@ def brief_variance(entries, scored, ids):
     reviewers = defaultdict(list)
     for oid in ids:
         entry = entries[oid]
-        if entry["kind"] == "reviewer" and entry["arm"] in {"G", "R"}:
+        if entry["kind"] == "reviewer" and entry["arm"] in BRIEF_ARMS:
             reviewers[entry["arm"], entry["diff"], entry["replicate"]].append(scored[oid]["catch"])
     result = {}
-    for arm in ("G", "R"):
+    # Real arms are reported only when present, keeping mock readouts unchanged.
+    for arm in (a for a in BRIEF_ARMS if a not in {"R-real", "G-real"} or any(k[0] == a for k in reviewers)):
         paired = {}
         for a, diff, rep in reviewers:
             if a != arm or rep != 1 or (arm, diff, 2) not in reviewers:
@@ -305,8 +312,9 @@ def readout(manifest, judgments, deliveries, snapshot, *, isolation=None, stale_
 
     contrasts["G - N"] = {"catch": {"as_judged": effect(paired(judged_cells, "G", "N")),
                                      "hand_checked": effect(paired(checked_cells, "G", "N"))}}
-    contrasts["R-real - N"] = {"catch": {"as_judged": effect(paired(judged_cells, "R-real", "N")),
-                                          "hand_checked": effect(paired(checked_cells, "R-real", "N"))}}
+    for arm in ("G-real", "R-real"):
+        contrasts[f"{arm} - N"] = {"catch": {"as_judged": effect(paired(judged_cells, arm, "N")),
+                                               "hand_checked": effect(paired(checked_cells, arm, "N"))}}
 
     def without_leaks(scores):
         eligible = {diff: cell for diff, cell in scores.items()
@@ -384,7 +392,8 @@ def load_deliveries(runs, key, *, stale_diffs=()):
             raise ValueError(f"{path}: delivery log differs from the judge input's frozen run")
         records = [json.loads(line) for line in data.splitlines() if line.strip()]
         deliveries[entry["job"]] = [record for record in records
-                                     if record.get("delivered") is True
+                                     if (record.get("delivered") is True
+                                         or (entry["arm"] == "R-real" and record.get("status") == "forwarded"))
                                      and record.get("session") == entry["session_id"]]
     return deliveries
 

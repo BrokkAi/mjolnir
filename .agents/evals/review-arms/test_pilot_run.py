@@ -747,6 +747,65 @@ if not (attempt / "recover").exists():
         self.assertEqual([argv[1:] for argv in seen if "destroy" in argv],
                          [["--instance", "test-pilot", "destroy", "--session", sid, "--json"] for sid in paths])
 
+    def test_bifrost_receipt_freezes_after_destroy_and_retry_finishes(self):
+        driver = pilot.driver
+        sid, model = "a" * 32, "gpt-6.1-sol"
+        path = self.captured_job("real-writer", sid, model, "brief.md")
+        (path / "brief-candidate.md").write_bytes(b"Captured")
+        driver.save(path / "accepted.json", {"brief_sha256": pilot.digest(b"Captured"), "fix_rounds": 0})
+        rollout = path / "codex-rollout"
+        rollout.mkdir()
+        (rollout / "rollout-test.jsonl").write_text('{}\n')
+        log = path / f"queries-{sid}.jsonl"
+        log.write_text(json.dumps({"session": sid, "event": "start"}) + "\n")
+        live = {"state": "live", "destroy_count": 0, "polls": 0}
+        def fake_mj(*args, **kwargs):
+            if args[0] == "sessions":
+                if live["state"] == "destroying":
+                    self.assertFalse((path / "receipt.json").exists())
+                    live["polls"] += 1
+                    if live["polls"] == 2:
+                        live["state"] = "gone"
+                        with log.open("a") as output:
+                            output.write(json.dumps({"session": sid, "event": "exit"}) + "\n")
+                return {"sessions": [{"id": sid, "lifecycle": "live"}] if live["state"] != "gone" else []}
+            self.assertEqual(args[0], "destroy")
+            self.assertFalse((path / "receipt.json").exists())
+            live["state"] = "destroying"
+            live["destroy_count"] += 1
+            return {"session_id": sid, "accepted": True}
+        original_save = brief_driver.save
+        def interrupt_done(target, data):
+            if target.name == "done.json":
+                raise OSError("simulated interruption")
+            return original_save(target, data)
+        params = {"run_root": self.root, "path": path, "inputs": {"rql_tools": ["query_code"]},
+                  "model": (model, "high")}
+        with unittest.mock.patch.object(driver, "MJ_INSTANCE_ARGS", ("--instance", "test-pilot")), \
+             unittest.mock.patch.object(driver, "mj", side_effect=fake_mj), \
+             unittest.mock.patch.object(driver, "capture_pilot_rollouts", return_value=True), \
+             unittest.mock.patch.object(driver, "codex_turn_model"), \
+             unittest.mock.patch.object(driver.time, "sleep"), \
+             unittest.mock.patch.object(audit, "audit_pilot", return_value={"passed": True, "hits": []}):
+            with unittest.mock.patch.object(brief_driver, "save", side_effect=interrupt_done):
+                with self.assertRaisesRegex(OSError, "simulated interruption"):
+                    brief_driver.finish_pilot_writer(params, sid, "bug", "pinned")
+            receipt = pilot.read_json(path / "receipt.json")
+            self.assertEqual(receipt["evidence_sha256"][log.name], pilot.digest(log.read_bytes()))
+            self.assertFalse((path / "done.json").exists())
+            self.assertEqual(brief_driver.finish_pilot_writer(params, sid, "bug", "pinned"), "done")
+            self.assertEqual(live["destroy_count"], 1)
+            self.assertEqual(live["polls"], 2)
+            self.assertEqual(receipt, pilot.read_json(path / "receipt.json"))
+            # A previous build may have frozen the prefix before exit.
+            (path / "done.json").unlink()
+            previous = json.loads(json.dumps(receipt))
+            previous["evidence_sha256"][log.name] = pilot.digest(log.read_bytes().splitlines(keepends=True)[0])
+            driver.save(path / "receipt.json", previous)
+            self.assertEqual(brief_driver.finish_pilot_writer(params, sid, "bug", "pinned"), "done")
+            self.assertEqual(receipt, pilot.read_json(path / "receipt.json"))
+            self.assertEqual(live["destroy_count"], 1)
+
     def test_failed_capture_or_audit_never_reaches_mj_destroy(self):
         driver = pilot.driver
         original_args, original_mj = driver.MJ_INSTANCE_ARGS, driver.mj
@@ -1576,13 +1635,20 @@ if not (attempt / "recover").exists():
                         "--binary", "/bin/true", "--catalog", str(catalog), "--version", "test-version", "--output", str(output)], check=True)
         result = pilot.load_manifest(output.read_bytes())
         self.assertEqual([row["key"] for row in result["diffs"]], [manifest["diffs"][0]["key"]])
-        self.assertEqual(result["diffs"][0]["replicates"], {"G": 1, "R-real": 1})
+        self.assertEqual(result["diffs"][0]["replicates"], {"G-real": 1, "R-real": 1})
         self.assertEqual(result["inputs"]["bifrost_version"], "test-version")
         self.assertEqual(result["inputs"]["bifrost_binary_sha256"], hashlib.sha256(Path("/bin/true").read_bytes()).hexdigest())
         prompt = pilot.prompt_set("reference", None)["R-real"]
         self.assertIn("except through the `bifrost` tools", prompt)
         self.assertIn((pilot.PILOT / "writer-grep.md").read_text().strip(), prompt)
         self.assertNotIn("Documented RQL reference", prompt)
+        control = pilot.prompt_set("reference", None)["G-real"]
+        self.assertIn("You have no query tool; gather these relations with grep and file reads.", control)
+        self.assertIn("callers across files", control)
+        self.assertNotIn("query_code", control)
+        self.assertNotIn("bifrost", control.lower())
+        self.assertEqual(result["inputs"]["greal_addendum_sha256"],
+                         pilot.digest((pilot.PILOT / "writer-greal.md").read_bytes()))
 
     def test_real_assignment_binds_key_to_host_owned_session_and_revokes(self):
         script = Path(pilot.__file__).parent / "rql_real/install-assignment.py"

@@ -24,10 +24,11 @@ PILOT = Path(__file__).resolve().parent / "brief/rql-census/pilot"
 DEFAULT_ROOT = Path("/mnt/optane/review-arms-pilot")
 BUNDLES = {"mjolnir": "mjolnir", "bifrost-dev": "bifrost-history"}
 WRITER_ARMS = ("G", "R", "R-loc")
-ARMS = ("N", *WRITER_ARMS, "R-real")
+ARMS = ("N", *WRITER_ARMS, "G-real", "R-real")
 TOOL_ARMS = ("R", "R-loc")
 REAL_ARM = "R-real"
-ALL_WRITER_ARMS = (*WRITER_ARMS, REAL_ARM)
+REAL_CONTROL = "G-real"
+ALL_WRITER_ARMS = (*WRITER_ARMS, REAL_CONTROL, REAL_ARM)
 BIFROST_TOOLS = frozenset("query_code query_code_diagnostics flow_query analyze_diff blast_radius search_symbols get_symbol_locations get_symbol_sources get_summaries scan_usages_by_location get_declarations_by_location get_definitions_by_location get_type_by_location usage_graph get_symbol_ancestors list_function_sources".split())
 # The one sentence of brief/WRITER.md that tells a writer how to read the change. A writer's
 # diff-reading configuration replaces it; the default keeps the prompt byte-identical.
@@ -76,7 +77,7 @@ def load_manifest(raw):
             raise ValueError(f"invalid or repeated pilot diff {key!r}")
         diffs.add(key)
         reps = diff["replicates"]
-        if set(reps) not in (set(WRITER_ARMS), {REAL_ARM}, {"G", REAL_ARM}) or any(type(n) is not int or n not in (1, 2) for n in reps.values()):
+        if set(reps) not in (set(WRITER_ARMS), {REAL_ARM}, {REAL_CONTROL, REAL_ARM}) or any(type(n) is not int or n not in (1, 2) for n in reps.values()):
             raise ValueError(f"invalid replicates for {key}")
         if "R-loc" in reps and reps["R-loc"] != 1:
             raise ValueError(f"expected one R-loc replicate for {key}")
@@ -93,7 +94,7 @@ def load_manifest(raw):
                     expected[job] = dict(job=job, diff=key, arm=arm, replicate=rep, kind=kind, slot=slot)
     # One run serves one tool endpoint: the RQL mock or Bifrost, never both.
     arms = {arm for diff in manifest["diffs"] for arm in diff["replicates"]}
-    if REAL_ARM in arms and arms & set(TOOL_ARMS):
+    if arms & {REAL_ARM, REAL_CONTROL} and arms & set(WRITER_ARMS):
         raise ValueError("a pilot manifest cannot mix R-real with the RQL mock arms")
     for job in manifest["jobs"]:
         key = job["job"]
@@ -363,6 +364,7 @@ def prompt_set(reference, steps, served_steps=()):
         prompts.update(dict.fromkeys(TOOL_ARMS, with_tool + "\n" + tool.rstrip() + reference_block))
     with_bifrost = grep.replace("use the\n  network", "use the\n  network except through the `bifrost` tools")
     prompts[REAL_ARM] = with_bifrost + "\n" + (PILOT / "writer-bifrost.md").read_text().rstrip()
+    prompts[REAL_CONTROL] = grep + "\n" + (PILOT / "writer-greal.md").read_text().rstrip()
     return prompts
 
 
@@ -510,6 +512,11 @@ class Pilot:
             inputs = dict(self.common, rql_tools=expected_tools(tool_arm(job)))
             if self.real_mode:
                 inputs["mcp_server"] = "bifrost"
+                if job["kind"] == "writer" and job["arm"] == REAL_CONTROL:
+                    control_hash = digest((PILOT / "writer-greal.md").read_bytes())
+                    if self.frozen_inputs.get("greal_addendum_sha256") != control_hash:
+                        raise ValueError("G-real frozen addendum changed before writer admission")
+                    inputs["greal_addendum_sha256"] = control_hash
             if tool_arm(job) in TOOL_ARMS:
                 if not self.engine_identity:
                     raise ValueError("an RQL writer requires an admitted engine identity")
@@ -519,7 +526,8 @@ class Pilot:
                 frozen = {"bifrost_binary_sha256": identity["binary_sha256"],
                           "bifrost_version": identity["binary_version"],
                           "bifrost_catalog_sha256": bifrost_catalog_hash(self.args.bifrost_catalog),
-                          "bifrost_addendum_sha256": digest((PILOT / "writer-bifrost.md").read_bytes())}
+                          "bifrost_addendum_sha256": digest((PILOT / "writer-bifrost.md").read_bytes()),
+                          "greal_addendum_sha256": digest((PILOT / "writer-greal.md").read_bytes())}
                 if any(self.frozen_inputs.get(key) != value for key, value in frozen.items()):
                     raise ValueError("R-real frozen inputs changed before writer admission")
                 inputs.update(identity, **frozen)
@@ -764,7 +772,8 @@ def main():
         identity = {"bifrost_version": args.bifrost_version,
                     "bifrost_binary_sha256": digest(args.bifrost_binary.read_bytes()),
                     "bifrost_catalog_sha256": bifrost_catalog_hash(args.bifrost_catalog),
-                    "bifrost_addendum_sha256": digest((PILOT / "writer-bifrost.md").read_bytes())}
+                    "bifrost_addendum_sha256": digest((PILOT / "writer-bifrost.md").read_bytes()),
+                    "greal_addendum_sha256": digest((PILOT / "writer-greal.md").read_bytes())}
         if any(manifest["inputs"].get(key) != value for key, value in identity.items()):
             parser.error("R-real frozen inputs differ from binary, catalog or addendum")
     hook = args.bifrost_hook if uses_real else args.rql_hook

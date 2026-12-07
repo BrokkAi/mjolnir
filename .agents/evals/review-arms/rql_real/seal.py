@@ -20,6 +20,8 @@ def validate(mirror, root, intro, fix):
         raise ValueError('fix is present in sealed repository')
     if git(root, 'for-each-ref').stdout or (root / '.git/objects/info/alternates').exists():
         raise ValueError('sealed repository has refs or alternates')
+    if git(root, 'status', '--porcelain', '--untracked-files=all', '--ignored').stdout:
+        raise ValueError('sealed repository has modified, untracked, or ignored files')
     if git(root, 'remote').stdout or git(root, 'rev-parse', '--is-shallow-repository').stdout.strip() != 'false':
         raise ValueError('sealed repository has a remote or is shallow')
     return actual
