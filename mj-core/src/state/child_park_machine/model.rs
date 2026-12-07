@@ -13,7 +13,8 @@
 //! `settled` property judges every end.
 use super::*;
 use crate::state::move_machine::{
-    AdmissionInput, ContendedAdmission, LifecycleRequest, admit, preemption_cancels_owner,
+    AdmissionInput, CommitKind, ContendedAdmission, LifecycleRequest, admit,
+    lifecycle_starts_committed, preemption_cancels_owner,
 };
 use crate::state::worker_restart_machine as restart;
 use crate::state::worker_restart_machine::Phase;
@@ -525,9 +526,16 @@ impl Child {
         (decision, committed)
     }
 
-    /// A park starts committed: `lifecycle_starts_committed(Park)`.
+    /// Whether the running lifecycle started committed: the production rule,
+    /// `move_machine::lifecycle_starts_committed`, with the daemon's kind. The
+    /// mutant leaves a Park out of it.
     fn starts_committed(&self, lc: Lc) -> bool {
-        matches!(lc, Lc::Park { .. }) && self.mutant != Mutant::ParkCancellable
+        let kind = match lc {
+            Lc::Park { .. } if self.mutant != Mutant::ParkCancellable => CommitKind::Park,
+            Lc::Close { .. } => CommitKind::Suspend,
+            _ => CommitKind::Other,
+        };
+        lifecycle_starts_committed(kind, false)
     }
 
     fn release_world(n: &mut State) {

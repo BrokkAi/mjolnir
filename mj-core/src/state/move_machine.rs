@@ -582,6 +582,38 @@ pub fn lifecycle_allowed_with_pending_move_queue(request: LifecycleRequest) -> b
     )
 }
 
+/// The lifecycle kinds that decide whether an operation starts committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitKind {
+    /// A sub-agent's worker is being stopped and its record written.
+    Park,
+    Cleanup,
+    StartupCleanup,
+    Suspend,
+    Restart,
+    UpgradeContainer,
+    Other,
+}
+
+/// Whether an operation admitted on a record starts committed, so that nothing
+/// can cancel it and `admit` waits for it instead of cancelling it.
+///
+/// A park is short and never cancellable: it ends with the worker stopped and
+/// the record written, so a close that wants the child waits for it. A failed
+/// startup's teardown must finish. A close or a Restart admitted on a record
+/// that already says `Destroying` was past its point of no return before this
+/// daemon started: its checkpoint is sealed, or a child's final conversation is
+/// durable, and stopping cleanup now only strands the target.
+pub fn lifecycle_starts_committed(kind: CommitKind, record_is_destroying: bool) -> bool {
+    matches!(
+        kind,
+        CommitKind::Cleanup | CommitKind::StartupCleanup | CommitKind::Park
+    ) || matches!(
+        kind,
+        CommitKind::Suspend | CommitKind::Restart | CommitKind::UpgradeContainer
+    ) && record_is_destroying
+}
+
 pub fn admit(input: AdmissionInput) -> ContendedAdmission {
     if input.identical {
         ContendedAdmission::Join
