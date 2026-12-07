@@ -31,31 +31,6 @@ func TestWritePublishesBeforeReplyButReadDoesNotRelease(t *testing.T) {
 	}
 }
 
-func TestPauseOrdersWritesAndFalsePredicateDoesNotPause(t *testing.T) {
-	relay := writerTestRelay(t)
-	if relay.PauseIf(func(*DurableRelay) bool { return false }) != nil {
-		t.Fatal("a false predicate must not pause the writer")
-	}
-	relay.Write(func(*DurableRelay) {})
-	pause := relay.PauseIf(func(*DurableRelay) bool { return true })
-	if pause == nil {
-		t.Fatal("a true predicate pauses the writer")
-	}
-	ran := make(chan struct{})
-	relay.WriteDetached(func(*DurableRelay) { close(ran) })
-	select {
-	case <-ran:
-		t.Fatal("a write ran while the writer was paused")
-	case <-time.After(50 * time.Millisecond):
-	}
-	pause.Release()
-	select {
-	case <-ran:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the write did not run once the pause was released")
-	}
-}
-
 // Rust: blocked_writer_does_not_block_tokio_worker. A blocked writer parks
 // only itself: other goroutines go on.
 func TestBlockedWriterDoesNotBlockOtherGoroutines(t *testing.T) {

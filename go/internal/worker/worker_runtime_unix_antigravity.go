@@ -374,6 +374,9 @@ func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attempt
 		answerAntigravityWaiters(waiters, nil)
 		return nil
 	}
+	// The epoch is read before the follower is taken out of the monitor, so
+	// a wait that is abandoned here never loses the follower.
+	hookEpoch := RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.AntigravityHookEpoch() })
 	follower := m.follower
 	m.follower = nil
 	if follower == nil {
@@ -383,7 +386,6 @@ func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attempt
 		}
 		follower = NewAntigravityStateFollower(m.home.path, *m.nativeSessionID)
 	}
-	hookEpoch := RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.AntigravityHookEpoch() })
 	task := core.SpawnBlocking(func() antigravityScan {
 		// A panic loses the follower to SpawnBlocking's recovery, so close
 		// its connections first, as Rust's unwinding drops it.

@@ -27,7 +27,7 @@ type RelayWriterClosed struct{}
 func (RelayWriterClosed) Error() string { return "relay writer closed" }
 
 // relayWriterCommand is one request to the writer: a *relayWrite,
-// *relayWriteDetached, *relayRead or *relayPauseIf.
+// *relayWriteDetached or *relayRead.
 type relayWriterCommand interface{ isRelayWriterCommand() }
 
 // relayWrite changes the relay. op returns the reply to deliver, which the
@@ -41,18 +41,9 @@ type relayWriteDetached struct{ op func(*DurableRelay) }
 // relayRead reads the relay: it publishes nothing and is not counted.
 type relayRead struct{ op func(*DurableRelay) }
 
-// relayPauseIf asks the writer to run predicate and, when it is true, to stop
-// serving until resume closes. ack carries the predicate's answer.
-type relayPauseIf struct {
-	predicate func(*DurableRelay) bool
-	ack       chan bool
-	resume    chan struct{}
-}
-
 func (*relayWrite) isRelayWriterCommand()         {}
 func (*relayWriteDetached) isRelayWriterCommand() {}
 func (*relayRead) isRelayWriterCommand()          {}
-func (*relayPauseIf) isRelayWriterCommand()       {}
 
 // relayWriterQueue is Rust's tokio unbounded channel to the writer: sending
 // never waits and never fails for want of room, and it fails only when the
@@ -174,12 +165,6 @@ func (w *relayWriter) run(relay *DurableRelay, gate *atomic.Pointer[drainGateSna
 			publishRelayWrite(relay, gate, released)
 		case *relayRead:
 			command.op(relay)
-		case *relayPauseIf:
-			pause := command.predicate(relay)
-			command.ack <- pause
-			if pause {
-				<-command.resume
-			}
 		}
 	}
 }
@@ -341,50 +326,6 @@ func (c *RelayCell) Read(f func(*DurableRelay)) {
 		f(relay)
 		return struct{}{}
 	})
-}
-
-// RelayWriterPause is the writer held still by PauseIf. The writer serves
-// nothing until it is released.
-type RelayWriterPause struct {
-	resume chan struct{}
-	once   sync.Once
-}
-
-// Release lets the writer go on (Rust drops the pause).
-func (p *RelayWriterPause) Release() {
-	p.once.Do(func() { close(p.resume) })
-}
-
-// PauseIf runs predicate on the writer, in order with the writes, and when it
-// is true holds the writer until the returned pause is released: nothing can
-// change the relay in between. It is nil when predicate was false. A closed
-// writer panics.
-func (c *RelayCell) PauseIf(predicate func(*DurableRelay) bool) *RelayWriterPause {
-	if c.writer == nil {
-		panic(RelayWriterClosed{}.Error())
-	}
-	ack := make(chan bool, 1)
-	resume := make(chan struct{})
-	if err := c.submit(&relayPauseIf{predicate: predicate, ack: ack, resume: resume}); err != nil {
-		panic(err.Error())
-	}
-	select {
-	case pause := <-ack:
-		if !pause {
-			return nil
-		}
-		return &RelayWriterPause{resume: resume}
-	case <-c.writer.exited:
-		select {
-		case pause := <-ack:
-			if !pause {
-				return nil
-			}
-			return &RelayWriterPause{resume: resume}
-		default:
-			panic(RelayWriterClosed{}.Error())
-		}
-	}
 }
 
 // WriteDetached queues a change nobody waits for. A closed writer is logged.
