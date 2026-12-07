@@ -17,7 +17,7 @@ impl RuntimeState {
             .filter(|active| {
                 active.is_joinable()
                     && active
-                        .check_request(session_id, kind, Some(key), None, false)
+                        .check_request(session_id, kind, Some(key), None, false, false)
                         .is_ok()
             })
             .map(|active| StartedLifecycle {

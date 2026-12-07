@@ -1,9 +1,16 @@
-// Port of mj-server/src/server/api/checkpoints.rs (only the wire types so far).
+// Port of mj-server/src/server/api/checkpoints.rs.
 //
-// `POST /api/v1/checkpoints/purge-untracked`. The daemon rewrites each
-// selected archive under that session's lifecycle admission.
+// `POST /api/v1/checkpoints/purge-untracked`.
+//
+// The daemon rewrites each selected archive under that session's lifecycle
+// admission. This handler only checks the request and waits for that work.
 
 package server
+
+import (
+	"context"
+	"net/http"
+)
 
 // PurgeUntrackedRequest removes legacy untracked payloads from one stopped
 // session, or from every session the daemon holds. Rust:
@@ -53,4 +60,41 @@ type PurgeUntrackedResponse struct {
 	Sessions            []PurgeUntrackedSession `json:"sessions"`
 	TotalBytesReclaimed uint64                  `json:"total_bytes_reclaimed"`
 	DryRun              bool                    `json:"dry_run"`
+}
+
+// PurgeUntrackedFailure is why a purge did not produce a report.
+type PurgeUntrackedFailure interface{ isPurgeUntrackedFailure() }
+
+type PurgeUntrackedFailureBadRequest struct{ Message string }
+type PurgeUntrackedFailureNotFound struct{ Message string }
+type PurgeUntrackedFailureConflict struct{ Message string }
+type PurgeUntrackedFailureUnavailable struct {
+	Message string
+	Handoff bool
+}
+type PurgeUntrackedFailureInternal struct{ Message string }
+
+func (PurgeUntrackedFailureBadRequest) isPurgeUntrackedFailure()  {}
+func (PurgeUntrackedFailureNotFound) isPurgeUntrackedFailure()    {}
+func (PurgeUntrackedFailureConflict) isPurgeUntrackedFailure()    {}
+func (PurgeUntrackedFailureUnavailable) isPurgeUntrackedFailure() {}
+func (PurgeUntrackedFailureInternal) isPurgeUntrackedFailure()    {}
+
+// ApiFailureFromPurgeUntracked is `From<PurgeUntrackedFailure> for ApiFailure`.
+func ApiFailureFromPurgeUntracked(failure PurgeUntrackedFailure) *ApiFailure {
+	panic("unported: mj-server/src/server/api/checkpoints.rs From<PurgeUntrackedFailure> for ApiFailure")
+}
+
+const purgeUntrackedSelector = "name exactly one of session_id or all"
+
+// validatePurgeUntrackedRequest: `session_id` and `all` are alternatives. An
+// empty id is not a session.
+func validatePurgeUntrackedRequest(request *PurgeUntrackedRequest) error {
+	panic("unported: mj-server/src/server/api/checkpoints.rs validate_purge_untracked_request")
+}
+
+// purgeUntracked is `POST /api/v1/checkpoints/purge-untracked`. Extractors:
+// Json<PurgeUntrackedRequest> (deny_unknown_fields).
+func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	panic("unported: mj-server/src/server/api/checkpoints.rs purge_untracked")
 }
