@@ -259,10 +259,12 @@ impl DurableRelay {
     ) -> Option<ReportableLocalFinish> {
         let (start_position, steered_command_id) = {
             let turn = &self.local_turn;
-            if turn.start_position.is_none() || !local_turn_belongs_to(turn, command_id) {
-                return None;
-            }
-            (turn.start_position?, turn.steered_command_id.clone())
+            let start = mj_core::state::handback_machine::tracked_local_turn_start(
+                turn.start_position,
+                None,
+                local_turn_belongs_to(turn, command_id),
+            )?;
+            (start, turn.steered_command_id.clone())
         };
         let finish = self.reportable_local_finish(
             start_position,
@@ -290,8 +292,12 @@ impl DurableRelay {
         // When this turn's start fell outside that window, the tracker never
         // observed it: the daemon owns the report, and a locally assembled one
         // would carry a span and message this process cannot prove.
-        if self.local_turn.start_position != Some(start_ordinal)
-            || !local_turn_belongs_to(&self.local_turn, &command_id)
+        if mj_core::state::handback_machine::tracked_local_turn_start(
+            self.local_turn.start_position,
+            Some(start_ordinal),
+            local_turn_belongs_to(&self.local_turn, &command_id),
+        )
+        .is_none()
         {
             self.local_turn = LocalTurnReport::default();
             return None;

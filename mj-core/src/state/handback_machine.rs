@@ -36,6 +36,16 @@ pub enum LocalFinish {
     DeferToDaemon(LocalDeferReason),
 }
 
+/// The relay can report a turn only when its retained tracker identifies it.
+pub fn tracked_local_turn_start(
+    tracked_start: Option<u64>,
+    expected_start: Option<u64>,
+    belongs: bool,
+) -> Option<u64> {
+    tracked_start
+        .filter(|start| belongs && expected_start.is_none_or(|expected| expected == *start))
+}
+
 pub fn local_finish_decision(facts: &LocalTurnFacts) -> LocalFinish {
     let reason = if facts.busy {
         Some(LocalDeferReason::Busy)
