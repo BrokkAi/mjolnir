@@ -206,7 +206,7 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	destroyCmd := subcommand("destroy", "Terminate a managed VM and delete its disks, sessions, keys, and target. Also cleans up an interrupted create; accepts its operation ID")
 	meta.subcommand(destroyCmd)
 	destroyClap := clapOf(destroyCmd)
-	destroyClap.flag(&destroy.forgetUncertain, "forget_uncertain", "Forget an uncertain local operation and its keys without verifying or deleting AWS resources")
+	destroyClap.flag(&destroy.forgetUncertain, "forget_uncertain", "Forget an uncertain local operation and its keys, or one whose instance EC2 did not list, without verifying or deleting AWS resources")
 	destroyClap.positional("host", "Managed target name, EC2 instance ID, or interrupted create operation ID", storeString(&destroy.host), required())
 	destroy.aws.bind(destroyClap)
 	leaf(destroyCmd, func() error {
