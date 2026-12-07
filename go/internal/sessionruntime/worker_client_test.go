@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -7054,4 +7055,154 @@ func TestRequestQuiescenceWaitsPastTheOrdinaryRpcTimeout(t *testing.T) {
 		}
 		client.Close()
 	})
+}
+
+// liveSyncProtocol104Peer is a worker from before protocol 105's report
+// directories (an old worker at protocol 104), failing the capture of its
+// "broken" repository when failed.
+func liveSyncProtocol104Peer(failed bool) sessiontypes.RelaySessionTarget {
+	script := `import json,sys
+failed = sys.argv[1] == 'failed'
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['request']['method']
+    if method == 'hello':
+        payload = {'type':'hello','data':{'negotiated':104,'relay_version':'old-worker','session_id':sys.argv[2]}}
+    elif method == 'prepare_sync':
+        assert 'report_directories' not in req['request']['params']
+        repos = req['request']['params']['repositories']
+        if failed:
+            assert [r['id'] for r in repos] == ['primary', 'broken']
+            git = [{'id':'primary','capture':{'type':'borrowed'}},{'id':'broken','capture':{'type':'failed','error':'capture exploded'}}]
+        else:
+            assert repos == []
+            git = [{'id':'','capture':{'type':'borrowed'}}]
+        files = [] if failed else [{'path':'git/metadata.json','sync_type':'whole_file','inode':None,'delta':{'type':'unchanged'}}]
+        payload = {'type':'sync_prepared','data':{'prepare_id':'fixture','files':files,'worker_fields_ordinal':1,'git':git}}
+    elif method == 'release_sync':
+        payload = {'type':'sync_released'}
+    else:
+        raise RuntimeError(method)
+    print(json.dumps({'request_id':req['request_id'],'protocol_version':104,'result':'ok','payload':payload}),flush=True)
+`
+	mode := "legacy"
+	if failed {
+		mode = "failed"
+	}
+	return sessiontypes.RelaySessionTarget{
+		SessionID: SessionID,
+		Spec:      core.NewCommandSpec("python3", []string{"-u", "-c", script, mode, SessionID}),
+	}
+}
+
+func TestLiveSyncProtocol104LegacyEmptyRepositoryCapture(t *testing.T) {
+	const child = "MJ_TEST_LIVE_SYNC_LEGACY_104"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestLiveSyncProtocol104LegacyEmptyRepositoryCapture", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "live-sync-legacy-104",
+		})
+		return
+	}
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	var slot core.ProjectMemorySyncSlot
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	peer := liveSyncProtocol104Peer(false)
+	if _, err := RunLiveSync(ctx, &peer, guard, "legacy", SyncInputs{
+		Repositories:      []core.SyncRepository{},
+		ReportDirectories: []string{"/reports/child"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.LoadPublishedGeneration(SessionID)
+	if err != nil || record == nil {
+		t.Fatalf("published generation: %v, %v", record, err)
+	}
+	var manifest checkpoint.Manifest
+	if err := json.Unmarshal([]byte(record.ManifestJSON), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.RepositoriesCovered) != 0 {
+		t.Fatalf("repositories covered: %v", manifest.RepositoriesCovered)
+	}
+	if len(manifest.GitOrdinals) != 0 {
+		t.Fatalf("git ordinals: %v", manifest.GitOrdinals)
+	}
+	for _, file := range manifest.Files {
+		if strings.HasPrefix(file.Path, "git/") {
+			t.Fatalf("a legacy capture published %s", file.Path)
+		}
+	}
+}
+
+func TestFinalLiveSyncFailedRepositoryDoesNotPublish(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_FAILED_CAPTURE"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestFinalLiveSyncFailedRepositoryDoesNotPublish", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "final-sync-failed-capture",
+		})
+		return
+	}
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	var slot core.ProjectMemorySyncSlot
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	initial := liveSyncProtocol104Peer(false)
+	if _, err := RunLiveSync(ctx, &initial, guard, "initial", SyncInputs{Repositories: []core.SyncRepository{}}); err != nil {
+		t.Fatal(err)
+	}
+	published, err := store.LoadPublishedGeneration(SessionID)
+	if err != nil || published == nil {
+		t.Fatalf("published generation: %v, %v", published, err)
+	}
+	before := published.Generation
+	var repositories []core.SyncRepository
+	for _, id := range []string{"primary", "broken"} {
+		repositories = append(repositories, core.SyncRepository{ID: id, Checkout: id, Primary: id == "primary"})
+	}
+	projection := core.NewUnbounded[ProjectionRequest]()
+	responder := make(chan struct{})
+	go func() {
+		defer close(responder)
+		if request, ok := projection.Recv(ctx); ok {
+			request.Reply.Send(nil)
+		}
+	}()
+	failing := liveSyncProtocol104Peer(true)
+	_, err = runFinalLiveSync(ctx, &failing, guard, "final", SyncInputs{Repositories: repositories}, false, projection)
+	if err == nil {
+		t.Fatal("a failed repository capture published")
+	}
+	if !strings.Contains(err.Error(), "broken") || !strings.Contains(err.Error(), "capture exploded") {
+		t.Fatalf("%v", err)
+	}
+	after, err := store.LoadPublishedGeneration(SessionID)
+	if err != nil || after == nil {
+		t.Fatalf("published generation: %v, %v", after, err)
+	}
+	if after.Generation != before {
+		t.Fatalf("generation %d, want %d", after.Generation, before)
+	}
+	projection.Close()
+	<-responder
 }
