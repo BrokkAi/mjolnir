@@ -60,6 +60,8 @@ enum Mutant {
     NoActorRecovery,
     /// The park control accepts a cancel its work then ignores.
     ParkCancellable,
+    /// A registered close intent does not classify the child as closing.
+    IgnoresCloseIntent,
     /// The coordinator never asks again after a refused park.
     ParkNeverRetries,
     /// The park stops a worker without the idle barrier's verdict.
@@ -278,6 +280,9 @@ struct State {
     lc: Lc,
     bg: Bg,
     close_req: bool,
+    /// A person's close registered by the action handler but not yet queued
+    /// for its lifecycle (`true` = destroy).
+    close_registered: Option<bool>,
     /// A person's close queued behind the running lifecycle (`true` = destroy).
     close_wait: Option<bool>,
     draining: bool,
@@ -288,6 +293,9 @@ struct State {
     stop_outcome: Option<ParkOutcome>,
     /// A park released its admission before its record write (mutant only).
     late_write: bool,
+    /// The startup queue paused on an error (`fail_startup_queue`): the drain
+    /// does not observe the step again until the daemon restarts.
+    startup_paused: bool,
     /// The next liveness probe fails, once. Spent by the probe that reads it;
     /// a daemon restart drops it.
     probe_armed: bool,
@@ -358,7 +366,9 @@ enum Action {
     FinishRollback,
     FinishCommit,
     AbortUnpark,
+    CloseQueue,
     CloseAdmit,
+    CloseRecord,
     CloseResume,
     CloseCommit,
     CloseStop,
@@ -425,8 +435,14 @@ impl Child {
 
     // -- helpers over production decisions --------------------------------
 
-    fn life(s: &State) -> ChildLife {
-        ChildLife::of(s.rec.st(), matches!(s.lc, Lc::Park { .. }))
+    fn life(&self, s: &State) -> ChildLife {
+        // The registered close intent can precede the durable close.
+        let close_registered = s.close_req && self.mutant != Mutant::IgnoresCloseIntent;
+        ChildLife::of(
+            s.rec.st(),
+            matches!(s.lc, Lc::Park { .. }),
+            close_registered,
+        )
     }
 
     fn leased(s: &State) -> bool {
@@ -520,6 +536,7 @@ impl Child {
         n.barrier = false;
         n.bg = Bg::None;
         n.close_req = false;
+        n.close_registered = None;
         n.close_wait = None;
         n.draining = false;
         // The startup drain of the next daemon observes the refusal again.
@@ -527,6 +544,7 @@ impl Child {
         n.stop_outcome = None;
         n.late_write = false;
         n.probe_armed = false;
+        n.startup_paused = false;
         n.coord_settled = false;
         n.park_block = None;
     }
@@ -587,6 +605,7 @@ impl Model for Child {
             lc: Lc::None,
             bg: Bg::None,
             close_req: false,
+            close_registered: None,
             close_wait: None,
             draining: false,
             inp: Inp::None,
@@ -594,6 +613,7 @@ impl Model for Child {
             stop_outcome: None,
             late_write: false,
             probe_armed: false,
+            startup_paused: false,
             retries: 0,
             coord_settled: false,
             park_block: None,
@@ -725,7 +745,7 @@ impl Model for Child {
         }
         // The startup drain observes the step. What it concludes (a refusal,
         // a stale rejection, a terminal record) is decided in `next_state`.
-        if s.group == Group::Pending && !s.rejecting && s.lc == Lc::None {
+        if s.group == Group::Pending && !s.rejecting && !s.startup_paused && s.lc == Lc::None {
             a.push(Action::StartupReject { stale: false });
             if self.fault(s, REJECT_STALE) {
                 a.push(Action::StartupReject { stale: true });
@@ -782,7 +802,6 @@ impl Model for Child {
         }
         if s.lc == Lc::None
             && !s.draining
-            && !s.close_req
             && s.close_wait.is_none()
             && (s.inp == Inp::Waiting || s.mail)
         {
@@ -859,6 +878,17 @@ impl Model for Child {
         // Close.
         if s.lc == Lc::None && s.close_wait.is_some() {
             a.push(Action::CloseAdmit);
+        }
+        // A parked child's close records its intent in one transaction, before
+        // it waits for any lifecycle.
+        if s.close_req
+            && (s.close_wait.is_some() || s.close_registered.is_some())
+            && s.rec == Rec::Parked
+        {
+            a.push(Action::CloseRecord);
+        }
+        if s.close_registered.is_some() {
+            a.push(Action::CloseQueue);
         }
         // A close the daemon accepted before it stopped resumes at startup.
         if s.lc == Lc::None && s.rec == Rec::Closing && s.close_wait.is_none() {
@@ -956,13 +986,11 @@ impl Model for Child {
             }
             Action::PersonClose { destroy } => {
                 n.used |= CLOSE;
-                // A parked child's close records its intent at once, in one
-                // transaction, before it waits for any lifecycle.
-                if s.rec == Rec::Parked {
-                    n.rec = Rec::Closing;
-                }
+                // The action handler registers the close intent first; a parked
+                // child's durable close follows in `CloseRecord`.
+                n.close_req = true;
                 match s.lc {
-                    Lc::None => n.close_wait = Some(destroy),
+                    Lc::None => n.close_registered = Some(destroy),
                     Lc::Park { .. } | Lc::Unpark { .. } => {
                         let (decision, committed) = self.close_against_active(destroy, s.lc);
                         let cancels = match decision {
@@ -1023,8 +1051,11 @@ impl Model for Child {
                     n.used |= REJECT_STALE;
                 } else if !startup_worker_is_terminal(Some(s.rec.st()))
                     // The drain reads the worker's refusal again; the stop is
-                    // retried once the worker is idle.
-                    && !(s.brief == Brief::Refused && s.rec == Rec::Running && Self::idle(s))
+                    // retried once the worker is idle, unless a close is registered.
+                    && !(s.brief == Brief::Refused
+                        && s.rec == Rec::Running
+                        && !s.close_req
+                        && Self::idle(s))
                 {
                     return None;
                 }
@@ -1098,6 +1129,10 @@ impl Model for Child {
                         }) == StartupRejection::AlreadyStopped;
                         if stopped {
                             n.group = Group::Failed;
+                        } else {
+                            // "child worker termination is still unconfirmed":
+                            // the drain's error pauses its queue.
+                            n.startup_paused = true;
                         }
                     }
                 }
@@ -1352,7 +1387,7 @@ impl Model for Child {
             Action::InputDeliver => {
                 if matches!(s.rec, Rec::Closing | Rec::Stopped | Rec::Error) || s.close_req {
                     n.inp = Inp::Refused;
-                } else if !Self::life(s).wants_wake() && Self::can_submit(s) {
+                } else if !self.life(s).wants_wake() && Self::can_submit(s) {
                     n.inp = Inp::Delivered;
                     n.queued = true;
                 } else {
@@ -1362,7 +1397,7 @@ impl Model for Child {
             Action::MailDeliver => {
                 if matches!(s.rec, Rec::Closing | Rec::Stopped | Rec::Error) || s.close_req {
                     n.mail = false;
-                } else if !Self::life(s).wants_wake() && Self::can_submit(s) {
+                } else if !self.life(s).wants_wake() && Self::can_submit(s) {
                     n.mail = false;
                     n.queued = true;
                 } else {
@@ -1372,8 +1407,13 @@ impl Model for Child {
 
             // ---- unpark -------------------------------------------------------
             Action::UnparkRequest => {
-                if !Self::life(s).wants_wake() {
+                if !self.life(s).wants_wake() {
                     return None;
+                }
+                // A wake admitted while a close is registered would start a
+                // worker the close is about to stop.
+                if s.close_req {
+                    n.ghost |= WOKE_CLOSING;
                 }
                 n.lc = Lc::Unpark {
                     step: UStep::Admitted,
@@ -1625,6 +1665,11 @@ impl Model for Child {
             }
 
             // ---- close --------------------------------------------------------
+            Action::CloseRecord => n.rec = Rec::Closing,
+            Action::CloseQueue => {
+                n.close_wait = s.close_registered;
+                n.close_registered = None;
+            }
             Action::CloseAdmit => {
                 let destroy = s.close_wait.expect("a queued close");
                 Self::foreground_enters(&mut n, s);
@@ -1734,7 +1779,17 @@ const KNOWN_DEFECTS: &[&str] = &[
     "project_memory_synced_before_stop",
     "woken_child_is_parked_again",
     "started_child_never_fails_start",
+    "a_close_does_not_strand_a_startup_rejection",
 ];
+
+/// Every rejection ends published, or with an accepted brief.
+fn startup_resolved(s: &State) -> bool {
+    match s.brief {
+        Brief::Refused => s.group == Group::Failed,
+        Brief::Accepted | Brief::Done => s.group != Group::Pending,
+        Brief::NotYet => true,
+    }
+}
 
 fn properties() -> Vec<Property<Child>> {
     vec![
@@ -1825,14 +1880,19 @@ fn properties() -> Vec<Property<Child>> {
             !(s.group == Group::Failed && s.worker == Worker::Alive)
         }),
         Property::always("startup_settled", |m, s: &State| {
-            // Every rejection ends published, or with an accepted brief.
-            !crate::model_check::is_terminal(m, s)
-                || match s.brief {
-                    Brief::Refused => s.group == Group::Failed,
-                    Brief::Accepted | Brief::Done => s.group != Group::Pending,
-                    Brief::NotYet => true,
-                }
+            // Every rejection ends published, or with an accepted brief. A
+            // registered close is the separate known defect below.
+            !crate::model_check::is_terminal(m, s) || s.close_req || startup_resolved(s)
         }),
+        // A close that registers while a failed-start stop runs makes the stop
+        // find the child "not running"; its unconfirmed termination pauses the
+        // startup queue, and the rejection stays unpublished after the close.
+        Property::always(
+            "a_close_does_not_strand_a_startup_rejection",
+            |m, s: &State| {
+                !crate::model_check::is_terminal(m, s) || !s.close_req || startup_resolved(s)
+            },
+        ),
         // Liveness.
         Property::always("intent_settled", |m, s: &State| {
             !crate::model_check::is_terminal(m, s) || s.intent.is_none() || s.legacy_intent
@@ -2151,6 +2211,9 @@ mutants! {
     // RetryPark: a refused park is asked again once its reason is gone.
     coordinator_never_retries_a_refused_park_mutant
         : ParkNeverRetries, Finished, MAIL => "finished_child_is_parked";
+    // A close registered ahead of its durable record must keep the child from waking.
+    wake_admitted_while_a_close_is_registered_mutant
+        : IgnoresCloseIntent, Parked, MAIL | CLOSE => "closing_is_never_woken";
     // 64701b233
     teardown_leaves_the_boot_intent_mutant
         : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";
@@ -2243,5 +2306,20 @@ fn known_defect_a_started_child_is_published_as_a_failed_start() {
         "1744-3",
         Child::new(Scenario::Starting, REJECT_STALE).only(&["started_child_never_fails_start"]),
         "started_child_never_fails_start",
+    );
+}
+
+// Found by the model, in master's behaviour: a close registers while a
+// failed-start stop runs. The stop's precheck finds the close and answers "not
+// running", the record does not yet prove the worker stopped, and the drain's
+// error pauses its startup queue. The close then ends the child and the
+// rejection is never published. Tell the issue tracker; no production change here.
+#[test]
+fn known_defect_a_close_strands_a_startup_rejection() {
+    finds(
+        "close-strands-rejection",
+        Child::new(Scenario::Starting, CLOSE)
+            .only(&["a_close_does_not_strand_a_startup_rejection"]),
+        "a_close_does_not_strand_a_startup_rejection",
     );
 }

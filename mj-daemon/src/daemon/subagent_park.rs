@@ -21,8 +21,9 @@ pub(super) use mj_core::state::child_park_machine::startup_worker_is_terminal;
 pub(crate) fn child_park_view(
     record: SessionRecord,
     park_running: bool,
+    close_requested: bool,
 ) -> (SessionRecord, ChildLife) {
-    let life = ChildLife::of(record.state, park_running);
+    let life = ChildLife::of(record.state, park_running, close_requested);
     (record, life)
 }
 
@@ -355,13 +356,18 @@ impl RuntimeState {
     }
 
     /// The child's record and its [`ChildLife`], read together under the
-    /// runtime owner lock: the one place a child is classified as parked or
+    /// runtime owner lock with the registered close intent, which can precede
+    /// the durable close: the one place a child is classified as parked or
     /// parking, so a caller never pairs a record with a registry read from a
     /// different moment.
     pub(crate) fn child_park_snapshot(&self, child: &str) -> Option<(SessionRecord, ChildLife)> {
         let owner = self.owner();
         let record = owner.controller().state.sessions.get(child).cloned()?;
-        Some(child_park_view(record, owner.subagent_park_running(child)))
+        Some(child_park_view(
+            record,
+            owner.subagent_park_running(child),
+            owner.close_requested.contains(child),
+        ))
     }
 
     /// Wait for a park of this child that is still running, if there is one.

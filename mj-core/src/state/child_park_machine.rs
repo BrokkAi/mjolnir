@@ -27,9 +27,12 @@ pub enum ChildLife {
 
 impl ChildLife {
     /// `park_running` comes from the lifecycle registry, the only owner of "a
-    /// Park is running for this session".
-    pub fn of(state: SessionState, park_running: bool) -> Self {
+    /// Park is running for this session". `close_requested` is the registered
+    /// close intent: it can precede the durable close, and a child whose close
+    /// is registered is closing, so nothing may wake it.
+    pub fn of(state: SessionState, park_running: bool, close_requested: bool) -> Self {
         match state {
+            SessionState::Parked | SessionState::Running if close_requested => Self::Closing,
             SessionState::Parked if park_running => Self::Parking,
             SessionState::Parked => Self::Parked,
             SessionState::Running if park_running => Self::Parking,

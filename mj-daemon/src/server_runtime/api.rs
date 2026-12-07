@@ -396,7 +396,7 @@ pub trait ExportRuntime: Send + Sync {
         mj_core::state::child_park_machine::ChildLife,
     )> {
         self.session_record(session_id)
-            .map(|record| crate::daemon::child_park_view(record, false))
+            .map(|record| crate::daemon::child_park_view(record, false, false))
     }
 
     /// Stop an idle child's worker and keep everything else, once its parent
