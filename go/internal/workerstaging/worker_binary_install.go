@@ -1348,6 +1348,9 @@ func ClearProfileConfiguration(executor core.CommandExecutor, locator *core.Targ
 func ProfileClearSpec(harness core.HarnessKind) (paths []string, protectedPaths []string) {
 	paths = slices.Clone(ProfileConfigurationPaths(harness))
 	paths = append(paths, harness.CredentialFileName())
+	if harness == core.HarnessKindMcode {
+		paths = append(paths, core.McodeAuthStateFile)
+	}
 	paths = append(paths, core.AwsCredentialsFiles[:]...)
 	if harness == core.HarnessKindCodex {
 		paths = append(paths, StagedCatalogFile)

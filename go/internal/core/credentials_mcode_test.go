@@ -106,6 +106,20 @@ func TestPairedCredentialsRejectMismatchedGenerationsAndRestoreAfterRotation(t *
 	if generation, _ := jvInt64(state.Get("generation")); generation != 1 {
 		t.Fatalf("generation %d", generation)
 	}
+	// A write interrupted before its state rename reads as absent and the
+	// next write repairs it.
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if absent, _, err := ReadCredentialFile(HarnessKindMcode, marker); err != nil || absent.Present {
+		t.Fatalf("a record without its state must read as absent: present %v, err %v", absent.Present, err)
+	}
+	if err := WriteCredentialFile(HarnessKindMcode, marker, written); err != nil {
+		t.Fatal(err)
+	}
+	if repaired, _, err := ReadCredentialFile(HarnessKindMcode, marker); err != nil || !repaired.Present {
+		t.Fatalf("the next write must repair it: present %v, err %v", repaired.Present, err)
+	}
 }
 
 func TestNewCanonicalLoginReplacesALongerLivedOldSessionLogin(t *testing.T) {
@@ -166,6 +180,30 @@ func TestCopiedLoginIsRekeyedForTheTargetDataDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, read, err := ReadCredentialFile(HarnessKindMcode, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(read, login) {
+		t.Fatalf("read %s, want %s", read, login)
+	}
+	// A second transfer re-keys again only if the first left one record.
+	second := filepath.Join(dir, "second/auth/prod/en/mcode-public/auth.json")
+	if err := os.MkdirAll(filepath.Dir(second), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"auth.json", "auth-state.json"} {
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(destination), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(second), name), data, 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mcodeRelocateStaged(second); err != nil {
+		t.Fatal(err)
+	}
+	_, read, err = ReadCredentialFile(HarnessKindMcode, second)
 	if err != nil {
 		t.Fatal(err)
 	}

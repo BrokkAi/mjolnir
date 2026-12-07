@@ -20,6 +20,10 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
+// McodeAuthStateFile is the state file mcode pairs with its `auth.json`
+// record store (Rust's `credentials::MCODE_AUTH_STATE_FILE`).
+const McodeAuthStateFile = "auth/prod/en/mcode-public/auth-state.json"
+
 // mcodeLock is the lock mcode 0.8.2 takes with proper-lockfile on auth.lock,
 // with 30s stale and 15s update. Release is Rust's Drop.
 type mcodeLock struct {
@@ -110,6 +114,9 @@ func mcodeLockAcquire(marker string) (*mcodeLock, error) {
 func (l *mcodeLock) heartbeat() {
 	defer close(l.done)
 	for {
+		// Release closes stop, so a stop that came before this loop first
+		// waited is never lost, as a flag checked before the first wait
+		// would otherwise have to guarantee.
 		select {
 		case <-l.stop:
 			return
@@ -260,7 +267,13 @@ func mcodeReadLocked(path string) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("mcode credential record is not ready")
 	}
+	// Every reader and writer holds mcode's lock, so a record without a state
+	// is a write interrupted between its two renames (mcode itself writes the
+	// state first). Report it absent so the next install replaces it.
 	stateBytes, err := os.ReadFile(mcodeStatePath(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -299,8 +312,9 @@ func mcodeFingerprint(bytes []byte) string {
 }
 
 // mcodeWriteLocked writes bytes as this data directory's record while the
-// caller holds the lock.
-func mcodeWriteLocked(lock *mcodeLock, path string, bytes []byte) error {
+// caller holds the lock. soleRecord drops every other record in the same
+// write, for a staged copy re-keyed to a new path.
+func mcodeWriteLocked(lock *mcodeLock, path string, bytes []byte, soleRecord bool) error {
 	value, err := jsonvalue.Parse(bytes)
 	if err != nil {
 		return fmt.Errorf("parse mcode credentials: %w", err)
@@ -388,19 +402,26 @@ func mcodeWriteLocked(lock *mcodeLock, path string, bytes []byte) error {
 			return errors.New("existing mcode credential has no generation")
 		}
 		stateBytes, err := os.ReadFile(statePath)
-		if err != nil {
+		switch {
+		case err == nil:
+			state, err := jsonvalue.Parse(stateBytes)
+			if err != nil {
+				return err
+			}
+			status, _ := jvString(jvGet(state, "status"))
+			stateGeneration, hasStateGeneration := jvUint64(jvGet(state, "generation"))
+			if status != "authenticated" || !hasStateGeneration || stateGeneration != generation {
+				return errors.New("existing mcode credential state is not ready")
+			}
+		case errors.Is(err, fs.ErrNotExist):
+			// An interrupted write of ours (see mcodeReadLocked): repair it.
+		default:
 			return err
-		}
-		state, err := jsonvalue.Parse(stateBytes)
-		if err != nil {
-			return err
-		}
-		status, _ := jvString(jvGet(state, "status"))
-		stateGeneration, hasStateGeneration := jvUint64(jvGet(state, "generation"))
-		if status != "authenticated" || !hasStateGeneration || stateGeneration != generation {
-			return errors.New("existing mcode credential state is not ready")
 		}
 		token.Set("generation", generation)
+	}
+	if soleRecord {
+		records = jsonvalue.Object{}
 	}
 	state := jsonvalue.Object{
 		{Key: "schemaVersion", Value: int64(2)},
@@ -479,6 +500,10 @@ func mcodeRelocateStaged(path string) error {
 	}
 	token, _ := records.Get(records.Keys()[0])
 	stateBytes, err := os.ReadFile(mcodeStatePath(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		// Interrupted staging reads as absent; credential sync supplies it.
+		return lock.Check()
+	}
 	if err != nil {
 		return err
 	}
@@ -496,7 +521,7 @@ func mcodeRelocateStaged(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := mcodeWriteLocked(lock, path, encoded); err != nil {
+	if err := mcodeWriteLocked(lock, path, encoded, true); err != nil {
 		return err
 	}
 	return lock.Check()
