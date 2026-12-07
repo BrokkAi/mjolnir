@@ -147,15 +147,19 @@ def rollout_mcp_details(paths):
                     entry = json.loads(line)
                     event = entry.get("payload") or {}
                     item = event.get("item") or {}
-                    if (entry.get("type") != "event_msg" or event.get("type") != "item_completed"
-                            or item.get("type") != "McpToolCall"):
+                    if entry.get("type") != "event_msg" or event.get("type") != "item_completed":
                         continue
-                    identifier, server, tool = item.get("id"), item.get("server"), item.get("tool")
+                    identifier = item.get("id")
                     if not isinstance(identifier, str) or not identifier:
                         continue
-                    arguments = item.get("arguments")
-                    if arguments is None:
-                        arguments = {}
+                    if item.get("type") == "CommandExecution":
+                        # Any shell record for this id, valid or not, makes the card ambiguous.
+                        conflicts.add(identifier)
+                        continue
+                    if item.get("type") != "McpToolCall":
+                        continue
+                    server, tool, arguments = item.get("server"), item.get("tool"), item.get("arguments")
+                    # Missing arguments are unknown, not empty: they cannot be matched to a host receipt.
                     if (not isinstance(server, str) or not server or not isinstance(tool, str) or not tool
                             or not isinstance(arguments, dict)):
                         conflicts.add(identifier)

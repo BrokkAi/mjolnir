@@ -59,18 +59,23 @@ def test_trimmed_mcp_recovers_completed_call_without_reusing_host_receipt(tmp_pa
         'type': 'CommandExecution', 'id': 'exec-done', 'command': ['pwd'], 'cwd': '/workspace'}}}
     rollout.write_text(json.dumps(row) + '\n' + json.dumps(command) + '\n')
     assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    # A malformed shell record is dropped from the command index but still blocks recovery.
+    command['payload']['item']['command'] = 'not-a-list'
+    rollout.write_text(json.dumps(row) + '\n' + json.dumps(command) + '\n')
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
     rollout.write_text(json.dumps(row) + '\n' + json.dumps({**row, 'payload': {**row['payload'], 'item': {
         **row['payload']['item'], 'arguments': {'conflict': True}}}}) + '\n')
     assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
     row['payload']['item']['arguments'] = 'invalid'
     rollout.write_text(json.dumps(row) + '\n')
     assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    # Missing arguments are unknown, so they cannot be matched to the host receipt.
     row['payload']['item']['arguments'] = None
     rollout.write_text(json.dumps(row) + '\n')
-    assert check([completed])['passed']
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
     del row['payload']['item']['arguments']
     rollout.write_text(json.dumps(row) + '\n')
-    assert check([completed])['passed']
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
     rollout.write_text('{invalid\n')
     assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
     rollout.unlink()
