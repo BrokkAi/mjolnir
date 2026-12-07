@@ -3,6 +3,15 @@
 package daemon
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -29,28 +38,46 @@ type phoneActionFailure struct {
 
 // Rust: `PhoneActionFailure::of`.
 func phoneActionFailureOf(errorArg error) phoneActionFailure {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PhoneActionFailure::of")
+	failure := phoneActionFailure{detail: errorChainText(errorArg)}
+	if refusal, ok := core.RefusalOf(errorArg); ok {
+		failure.refusal = &refusal
+	}
+	var reason sessiontypes.LifecycleFailureReason
+	if errors.As(errorArg, &reason) {
+		failure.reason = &reason
+	}
+	return failure
 }
 
 // A failure with no safe reason to report, such as a task that died
 // before the action could say anything about itself.
 // Rust: `PhoneActionFailure::internal`.
 func phoneActionFailureInternal(detail string) phoneActionFailure {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PhoneActionFailure::internal")
+	return phoneActionFailure{detail: detail}
 }
 
 func (p *phoneActionFailure) conversationNotice(action string, actionID uint64) string {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PhoneActionFailure::conversation_notice")
+	var detail string
+	if p.refusal != nil {
+		detail = p.refusal.Message()
+	} else {
+		detail = fmt.Sprintf("see daemon log reference %s", actionReference(actionID))
+	}
+	return fmt.Sprintf("%s failed: %s", action, detail)
 }
 
 // The answer this failure owes the caller. `reference` identifies the log
 // entry that carries `detail`, and is used only when there is no refusal.
 func (p *phoneActionFailure) outcome(reference string) server.ActionOutcome {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PhoneActionFailure::outcome")
+	if p.refusal != nil {
+		return server.ActionOutcomeRefused{Refusal: *p.refusal}
+	}
+	return server.ActionOutcomeFailed{Reference: reference}
 }
 
 func nextPhoneActionID() uint64 {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs next_phone_action_id")
+	// The counter wraps, as Rust's `wrapping_add` does.
+	return nextPhoneActionIDLastID.Add(1)
 }
 
 // Nested in `next_phone_action_id` in Rust.
@@ -59,7 +86,7 @@ var nextPhoneActionIDLastID atomic.Uint64
 // Identify one action's log entry, so a caller holding a 500 can find the
 // daemon-log line that says what actually failed.
 func actionReference(actionID uint64) string {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs action_reference")
+	return fmt.Sprintf("%d-%d", os.Getpid(), actionID)
 }
 
 type phoneActionStarted struct {
@@ -90,18 +117,81 @@ type pendingActionReplies struct {
 }
 
 func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerAction, reply *sessionruntime.OneshotSender[server.ActionOutcome]) {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PendingActionReplies::accept")
+	waits := false
+	switch action := action.(type) {
+	case server.ControllerActionNew, server.ControllerActionSetPlanMode, server.ControllerActionStartReview:
+		waits = true
+	case server.ControllerActionPrompt:
+		waits = action.CommandID != nil
+	case server.ControllerActionRunShell:
+		waits = action.CommandID != nil
+	}
+	if waits {
+		if p.value == nil {
+			p.value = map[uint64]*sessionruntime.OneshotSender[server.ActionOutcome]{}
+		}
+		p.value[actionID] = reply
+		return
+	}
+	if !reply.Send(server.AcceptedOutcome()) {
+		slog.Debug("phone action acceptance reply dropped after client disconnect", "action_id", actionID)
+	}
 }
 
 func (p *pendingActionReplies) resolve(actionID uint64, outcome server.ActionOutcome) {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PendingActionReplies::resolve")
+	reply, ok := p.value[actionID]
+	if !ok {
+		return
+	}
+	delete(p.value, actionID)
+	if !reply.Send(outcome) {
+		slog.Debug("phone action completion reply dropped after client disconnect", "action_id", actionID)
+	}
 }
 
 // Admission control for one phone action, run before any work starts so the
 // answer to the phone never waits on the operation itself. Reports the session
 // the action occupies, or the outcome that refuses it.
-func admitPhoneAction(action server.ControllerAction, activeSessions map[string]struct{}, actionSessions map[uint64]string, actionCancellations map[uint64]phoneActionControl) (string, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs admit_phone_action")
+//
+// Rust's `Err(ActionOutcome)` is the third result: nil admits the action. The
+// declaration returned an `error`, which an outcome is not.
+func admitPhoneAction(action server.ControllerAction, activeSessions map[string]struct{}, actionSessions map[uint64]string, actionCancellations map[uint64]phoneActionControl) (string, bool, server.ActionOutcome) {
+	if upgrade, ok := action.(server.ControllerActionUpgradeContainer); ok && upgrade.Request.Selection.Settings != nil {
+		// The upgrade owner must be able to join a retry as soon as it has acknowledged it.
+		return "", false, nil
+	}
+	closing := false
+	switch action.(type) {
+	case server.ControllerActionSuspend, server.ControllerActionDestroy:
+		closing = true
+	}
+	sessionID, hasSession := controllerActionSessionID(action)
+	if hasSession {
+		_, alreadyActive := activeSessions[sessionID]
+		activeSessions[sessionID] = struct{}{}
+		if alreadyActive && !closing {
+			// Let Interrupt All reach independent workers during a Move. A
+			// second Interrupt All must wait: two raw cancellations could span
+			// the end of the old turn and interrupt its queued successor.
+			var active []uint64
+			for id, owner := range actionSessions {
+				if owner == sessionID {
+					active = append(active, id)
+				}
+			}
+			slices.Sort(active)
+			_, interruptAll := action.(server.ControllerActionInterruptAll)
+			moveOnly := false
+			if interruptAll && len(active) == 1 {
+				control, found := actionCancellations[active[0]]
+				moveOnly = found && control.kind != nil && *control.kind == lifecycleKindMove
+			}
+			if !moveOnly {
+				return "", false, server.ActionOutcomeSessionBusy{}
+			}
+		}
+	}
+	return sessionID, hasSession, nil
 }
 
 // How often the housekeeping tick runs: hourly, unless the test-only
@@ -110,14 +200,35 @@ func admitPhoneAction(action server.ControllerAction, activeSessions map[string]
 // Test-only: it exists so a live check of the SessionWiki archive job does not
 // have to wait an hour, and it is read once per daemon.
 func pruneTickInterval() time.Duration {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs prune_tick_interval")
+	if interval, ok := pruneTickIntervalInterval.Get(); ok {
+		return interval
+	}
+	interval := time.Hour
+	if value, found := os.LookupEnv("MJ_PRUNE_TICK_SECONDS"); found {
+		// Rust's `u64::from_str` accepts one leading `+`.
+		text := strings.TrimPrefix(strings.TrimSpace(value), "+")
+		if seconds, err := strconv.ParseUint(text, 10, 64); err == nil && seconds > 0 {
+			if seconds > math.MaxInt64/uint64(time.Second) {
+				interval = time.Duration(math.MaxInt64)
+			} else {
+				interval = time.Duration(seconds) * time.Second
+			}
+		}
+	}
+	pruneTickIntervalInterval.Set(interval)
+	interval, _ = pruneTickIntervalInterval.Get()
+	return interval
 }
 
 // Nested in `prune_tick_interval` in Rust.
 var pruneTickIntervalInterval sessionruntime.OnceLock[time.Duration]
 
 func requestDaemonControllerReload(daemonRuntime *RuntimeState, reason string) {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs request_daemon_controller_reload")
+	goLogged("phone controller reload", func() {
+		if err := daemonRuntime.ReloadController(context.Background()); err != nil {
+			slog.Warn("phone operation could not refresh dashboard controller state", "error", errorChainText(err), "reason", reason)
+		}
+	})
 }
 
 type phoneActionControl struct {
@@ -129,15 +240,46 @@ type phoneActionControl struct {
 
 // Rust: `PhoneActionControl::for_action`.
 func phoneActionControlForAction(action server.ControllerAction) phoneActionControl {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PhoneActionControl::for_action")
+	var kind *lifecycleKind
+	set := func(value lifecycleKind) { kind = &value }
+	switch action.(type) {
+	case server.ControllerActionNew:
+		set(lifecycleKindCreate)
+	case server.ControllerActionSuspend:
+		set(lifecycleKindSuspend)
+	case server.ControllerActionResume:
+		set(lifecycleKindResume)
+	case server.ControllerActionRestart:
+		set(lifecycleKindRestart)
+	case server.ControllerActionMove:
+		set(lifecycleKindMove)
+	}
+	if kind == nil {
+		return phoneActionControl{cancelled: new(atomic.Bool)}
+	}
+	lifecycle := NewLifecycleControl()
+	return phoneActionControl{cancelled: lifecycle.Cancelled, lifecycle: &lifecycle, kind: kind}
 }
 
 // Preserve a resumable create intent across shutdown, including when
 // the daemon chose Create to retry a failed phone Resume.
 func (p *phoneActionControl) stopForServerShutdown() {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PhoneActionControl::stop_for_server_shutdown")
+	if p.lifecycle != nil && p.kind != nil && (*p.kind == lifecycleKindCreate || *p.kind == lifecycleKindResume) {
+		p.lifecycle.cancelForShutdown()
+		return
+	}
+	p.requestCancel("server shutdown")
 }
 
 func (p *phoneActionControl) requestCancel(cause string) bool {
-	panic("unported: mj-daemon/src/server_runtime/phone_actions.rs PhoneActionControl::request_cancel")
+	var accepted bool
+	if p.lifecycle != nil {
+		accepted = p.lifecycle.RequestCancel(cause)
+	} else {
+		accepted = p.cancelled.CompareAndSwap(false, true)
+	}
+	if accepted {
+		p.cancelled.Store(true)
+	}
+	return accepted
 }

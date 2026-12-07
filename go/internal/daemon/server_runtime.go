@@ -6,13 +6,22 @@
 package daemon
 
 import (
+	"errors"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func promptSubmissionError(errorArg error) error {
-	panic("unported: mj-daemon/src/server_runtime.rs prompt_submission_error")
+	var refused client.Refused
+	var code sessionruntime.SubmitRefusalCode
+	if errors.As(errorArg, &refused) && errors.As(errorArg, &code) && code.Code == core.RelayErrorCodeInvalidState {
+		message := lifecycleRootCause(errorArg)
+		return &errorContext{message: message, cause: errorArg, value: core.RefusalPrecondition(message)}
+	}
+	return errorArg
 }
 
 type ServerArgs struct {
@@ -24,7 +33,12 @@ type ServerArgs struct {
 
 // Rust: `From::from` for `ServerArgs`.
 func ServerArgsFromPhoneConfig(config *core.PhoneConfig) ServerArgs {
-	panic("unported: mj-daemon/src/server_runtime.rs ServerArgs::from")
+	return ServerArgs{
+		bind:            config.Bind,
+		tailscaleDetect: config.TailscaleDetect,
+		tlsCert:         clonedPointer(config.TLSCert),
+		tlsKey:          clonedPointer(config.TLSKey),
+	}
 }
 
 const tailscaleCommandTimeout time.Duration = 120 * time.Second

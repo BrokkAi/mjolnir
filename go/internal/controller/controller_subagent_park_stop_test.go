@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -114,8 +115,11 @@ func startTargetRefresher(t *testing.T, channels *sessionruntime.SessionManagerC
 			}
 		}
 	}()
+	// The tests stop it where the park is over and defer it for the paths that
+	// fail first, so stopping twice must do nothing the second time.
+	var once sync.Once
 	return func() {
-		close(stop)
+		once.Do(func() { close(stop) })
 		<-done
 	}
 }

@@ -383,8 +383,12 @@ type FakeBackend struct {
 	liveCheckpointPublishedAt *string
 	// profileBackend makes DashboardBackend answer the shared profile
 	// backend fake (profile()).
-	profileBackend       bool
-	profileBackendFake   *profileBackend
+	profileBackend     bool
+	profileBackendFake *profileBackend
+	// dashboardBackend, when set, is the DashboardBackend instead of the
+	// profile backend fake (Go-only: a test that needs the dashboard
+	// operations answered).
+	dashboardBackend     DashboardBackend
 	bundleCalls          *sessionruntime.MpscSender[BundleCall]
 	purgeCalls           *sessionruntime.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
@@ -553,6 +557,9 @@ func (b *FakeBackend) LiveCheckpointPublishedAt(ctx context.Context, sessionID s
 }
 
 func (b *FakeBackend) DashboardBackend() DashboardBackend {
+	if b.dashboardBackend != nil {
+		return b.dashboardBackend
+	}
 	if !b.profileBackend {
 		return nil
 	}
