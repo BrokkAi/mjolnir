@@ -451,8 +451,12 @@ func TestAPendingEntryDoesNotKeepReprimingItsHealthySiblings(t *testing.T) {
 		// The selected model's probe waits for a release the test controls,
 		// standing for a harness launch that has not finished.
 		release := newGate(false)
+		// The default probe runs only after the assertion on the calls made
+		// right after Sync: Rust's spawned supervisor does not run before the
+		// test awaits (see heldProbe).
+		hold := newGate(false)
 		catalog := build(shutdown,
-			func(profile string) ProbeRun {
+			heldProbe(hold, func(profile string) ProbeRun {
 				calls.Add(1)
 				return func(context.Context) (core.ProfileConfig, error) {
 					choices, err := readHomeChoices(homes, profile)
@@ -462,7 +466,7 @@ func TestAPendingEntryDoesNotKeepReprimingItsHealthySiblings(t *testing.T) {
 					choices.Models = append(choices.Models, choice("extra"))
 					return choices, nil
 				}
-			},
+			}),
 			func(profile string, model string) ProbeRun {
 				calls.Add(1)
 				return func(ctx context.Context) (core.ProfileConfig, error) {
@@ -482,6 +486,7 @@ func TestAPendingEntryDoesNotKeepReprimingItsHealthySiblings(t *testing.T) {
 		// claimed when it publishes, and the test holds it in flight, its
 		// entry still Pending.
 		expectCalls(t, calls, 1, "the default probe launches at once")
+		hold.send(true)
 		convergeOn(t, catalog, "solo", "solo-first")
 		expectCalls(t, calls, 2, "the selected model's probe is claimed")
 
