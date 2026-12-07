@@ -366,7 +366,7 @@ impl RuntimeState {
         Some(child_park_view(
             record,
             owner.subagent_park_running(child),
-            owner.close_requested.contains(child),
+            owner.in_progress_close_kind(child).is_some(),
         ))
     }
 
