@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"cmp"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"lukechampine.com/blake3"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -383,7 +386,7 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 			reviewRefs = refs
 		}
 		includeReviewHistory(&history, reviewRefs)
-		linked, err := discoverLinkedWorktrees(runner, repository)
+		linked, err := discoverLinkedWorktreesScoped(runner, repository, worktreeScopeForHistory(spec.History))
 		if err != nil {
 			return RepositorySnapshotOf[B]{}, err
 		}
@@ -1734,6 +1737,7 @@ type linkedWorktreeDirectory struct {
 	relative string
 	// directory is the directory, with symbolic links resolved.
 	directory string
+	external  bool
 }
 
 // preparedWorktree is a linked worktree whose state has been read and whose
@@ -1804,12 +1808,28 @@ func unquoteGitPath(path []byte) (string, error) {
 	return core.FromGitBytes(decoded)
 }
 
-// registeredWorktreePaths reads registered checkout paths without pruning
-// them. Old-Git path checks apply only inside the requested checkout.
-func registeredWorktreePaths(runner GitCommandRunner, repository string) ([]string, error) {
+// registeredWorktreePathsScoped reads registered checkout paths without
+// pruning them. Old-Git path checks apply only inside the requested
+// checkout.
+func registeredWorktreePathsScoped(runner GitCommandRunner, repository string, scope worktreeScope) ([]string, error) {
+	return registeredWorktreePaths(runner, repository, scope, true)
+}
+
+func registeredWorktreePathsForNotices(runner GitCommandRunner, repository string, scope worktreeScope) ([]string, error) {
+	return registeredWorktreePaths(runner, repository, scope, false)
+}
+
+func registeredWorktreePaths(runner GitCommandRunner, repository string, scope worktreeScope, filterExternal bool) ([]string, error) {
 	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", repository, err)
+	}
+	_, commonDirectory, err := gitDirectories(runner, repository)
+	if err != nil {
+		return nil, err
+	}
+	if scope, err = ownedExternalScope(scope, commonDirectory, topLevel); err != nil {
+		return nil, err
 	}
 	listed, err := runGit(runner, repository, []string{"worktree", "list", "--porcelain", "-z"}, nil)
 	if err != nil {
@@ -1851,7 +1871,8 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string) ([]stri
 				if !ok {
 					return nil, errors.New("worktree registration has no checkout")
 				}
-				if !archivePathStartsWith(checkout, repository) && !archivePathStartsWith(checkout, topLevel) {
+				if !archivePathStartsWith(checkout, repository) && !archivePathStartsWith(checkout, topLevel) &&
+					(scope == worktreeScopeInCloneOnly || checkpointExists(filepath.Join(commonDirectory, "worktrees", entry.Name(), "locked"))) {
 					continue
 				}
 				if bytes.Contains(raw, []byte("\n")) {
@@ -1871,52 +1892,108 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string) ([]stri
 		return nil, gitFailure("list linked worktrees", &listed)
 	}
 	var paths []string
-	for _, line := range bytes.Split(listed.Stdout, []byte{delimiter}) {
-		raw, ok := bytes.CutPrefix(line, []byte("worktree "))
-		if !ok {
-			continue
+	var stanzaPath *string
+	locked := false
+	lines := append(bytes.Split(listed.Stdout, []byte{delimiter}), nil)
+	for _, line := range lines {
+		if len(line) == 0 {
+			if stanzaPath != nil {
+				path := *stanzaPath
+				stanzaPath = nil
+				if !filterExternal || archivePathStartsWith(path, repository) || archivePathStartsWith(path, topLevel) ||
+					(scope != worktreeScopeInCloneOnly && !locked) {
+					paths = append(paths, path)
+				}
+			}
+			locked = false
+		} else if raw, ok := bytes.CutPrefix(line, []byte("worktree ")); ok {
+			var path string
+			if delimiter == '\n' {
+				path, err = unquoteGitPath(raw)
+			} else {
+				path, err = core.FromGitBytes(raw)
+			}
+			if err != nil {
+				return nil, err
+			}
+			stanzaPath = &path
+		} else if bytes.Equal(line, []byte("locked")) || bytes.HasPrefix(line, []byte("locked ")) {
+			locked = true
 		}
-		var path string
-		if delimiter == '\n' {
-			path, err = unquoteGitPath(raw)
-		} else {
-			path, err = core.FromGitBytes(raw)
-		}
-		if err != nil {
-			return nil, err
-		}
-		paths = append(paths, path)
 	}
 	return paths, nil
 }
 
+// worktreeScope scopes discovery to a checkout or includes its unlocked
+// external worktrees.
+type worktreeScope int
+
+const (
+	worktreeScopeInCloneOnly worktreeScope = iota
+	worktreeScopeIncludeExternalRoot
+)
+
+// ownedExternalScope narrows a scope that includes external worktrees to the
+// clone alone unless the checkout owns its Git directory. Only the scope that
+// includes them looks at the directory.
+func ownedExternalScope(scope worktreeScope, commonDirectory string, topLevel string) (worktreeScope, error) {
+	if scope != worktreeScopeIncludeExternalRoot {
+		return scope, nil
+	}
+	canonicalCommon, err := core.Canonicalize(commonDirectory)
+	if err != nil {
+		return 0, err
+	}
+	if !archivePathStartsWith(canonicalCommon, topLevel) {
+		return worktreeScopeInCloneOnly, nil
+	}
+	return scope, nil
+}
+
+// worktreeScopeForHistory is WorktreeScope::for_history.
+func worktreeScopeForHistory(history GitHistoryMode) worktreeScope {
+	if _, ok := history.(GitHistoryModeCloneFrom); ok {
+		return worktreeScopeIncludeExternalRoot
+	}
+	return worktreeScopeInCloneOnly
+}
+
 // discoverLinkedWorktrees returns the linked worktrees of `repository`'s
 // checkout that live inside it, at any depth, parents before children.
+func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]linkedWorktreeDirectory, error) {
+	return discoverLinkedWorktreesScoped(runner, repository, worktreeScopeInCloneOnly)
+}
+
+// discoverLinkedWorktreesScoped is discoverLinkedWorktrees for scope.
 //
 // A worktree is "ours" by Git's own definition of the same repository: the
 // common Git directory that `git rev-parse` names inside it is the
-// checkout's. A registered worktree outside the checkout, or whose directory
-// is gone, holds nothing this checkout's session owns and is left out; this
-// never prunes a registration.
-func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]linkedWorktreeDirectory, error) {
+// checkout's. A registered worktree whose directory is gone holds nothing
+// this checkout's session owns and is left out; this never prunes a
+// registration. An unlocked external worktree is included only when scope
+// asks for it and the checkout owns its Git directory, under a stable name
+// inside the clone.
+func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, scope worktreeScope) ([]linkedWorktreeDirectory, error) {
 	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
-		return nil, fmt.Errorf("resolve %s: %w", repository, err)
+		return nil, err
 	}
 	_, commonDirectory, err := gitDirectories(runner, repository)
 	if err != nil {
 		return nil, err
 	}
-	registered, err := registeredWorktreePaths(runner, repository)
+	if scope, err = ownedExternalScope(scope, commonDirectory, topLevel); err != nil {
+		return nil, err
+	}
+	registered, err := registeredWorktreePathsScoped(runner, repository, scope)
 	if err != nil {
 		return nil, err
 	}
 	var found []linkedWorktreeDirectory
+	type externalWorktree struct{ admin, directory string }
+	var external []externalWorktree
 	for _, path := range registered {
-		// `worktree list` names the user's worktrees anywhere on disk. Only a
-		// path that can lie inside the checkout may fail the capture, so
-		// decide that lexically, against the top level as given and resolved.
-		if !archivePathStartsWith(path, repository) && !archivePathStartsWith(path, topLevel) {
+		if scope == worktreeScopeInCloneOnly && !archivePathStartsWith(path, repository) && !archivePathStartsWith(path, topLevel) {
 			continue
 		}
 		directory, err := core.Canonicalize(path)
@@ -1927,21 +2004,11 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", path, err)
 		}
-		relative, ok := gitStripPrefix(directory, topLevel)
-		if !ok {
+		if info, err := os.Stat(filepath.Join(directory, ".git")); directory == topLevel || err != nil || !info.Mode().IsRegular() {
 			continue
-		}
-		if relative == "" {
-			continue
-		}
-		if info, err := os.Stat(filepath.Join(directory, ".git")); err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		if err := validateWorktreeRelativePath(relative); err != nil {
-			return nil, err
 		}
 		// A directory Git no longer reads as a repository is not one of ours.
-		_, common, err := gitDirectories(runner, directory)
+		admin, common, err := gitDirectories(runner, directory)
 		if err != nil {
 			continue
 		}
@@ -1952,7 +2019,60 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 		if !same {
 			continue
 		}
-		found = append(found, linkedWorktreeDirectory{relative: relative, directory: directory})
+		if relative, ok := gitStripPrefix(directory, topLevel); ok {
+			if err := validateWorktreeRelativePath(relative); err != nil {
+				return nil, err
+			}
+			found = append(found, linkedWorktreeDirectory{relative: relative, directory: directory})
+		} else if scope == worktreeScopeIncludeExternalRoot {
+			admin, err := core.Canonicalize(admin)
+			if err != nil {
+				return nil, err
+			}
+			if checkpointExists(filepath.Join(admin, "locked")) {
+				continue
+			}
+			external = append(external, externalWorktree{admin: admin, directory: directory})
+		}
+	}
+	slices.SortStableFunc(external, func(left, right externalWorktree) int {
+		return gitComparePaths(left.admin, right.admin)
+	})
+	if len(external) > 0 {
+		for _, tree := range found {
+			if archivePathStartsWith(".mj/worktrees", tree.relative) {
+				return nil, errors.New("external worktree destination is inside another worktree")
+			}
+		}
+	}
+	for _, tree := range external {
+		sum := blake3.Sum256([]byte(tree.admin))
+		base := "external-" + hex.EncodeToString(sum[:])
+		for suffix := 1; ; suffix++ {
+			name := base
+			if suffix != 1 {
+				name = fmt.Sprintf("%s-%d", base, suffix)
+			}
+			relative := gitJoin(".mj/worktrees", name)
+			if err := validateWorktreeRelativePath(relative); err != nil {
+				return nil, err
+			}
+			if err := ensureNoSymlinkAncestors(topLevel, relative); err != nil {
+				return nil, err
+			}
+			occupied := true
+			if _, err := os.Lstat(gitJoin(topLevel, relative)); errors.Is(err, fs.ErrNotExist) {
+				occupied = false
+			} else if err != nil {
+				return nil, err
+			}
+			if !occupied && !slices.ContainsFunc(found, func(other linkedWorktreeDirectory) bool {
+				return archivePathStartsWith(other.relative, relative) || archivePathStartsWith(relative, other.relative)
+			}) {
+				found = append(found, linkedWorktreeDirectory{relative: relative, directory: tree.directory, external: true})
+				break
+			}
+		}
 	}
 	slices.SortStableFunc(found, func(left, right linkedWorktreeDirectory) int {
 		return gitComparePaths(left.relative, right.relative)
@@ -1960,14 +2080,14 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 	return found, nil
 }
 
-// linkedWorktreeDirectories returns the absolute directories of the
-// checkout's linked worktrees, for checks that must run in each of them.
-func linkedWorktreeDirectories(runner GitCommandRunner, repository string) ([]string, error) {
+// linkedWorktreeDirectoriesForHistory returns the absolute directories of
+// the checkout's linked worktrees, for checks that must run in each of them.
+func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository string, history GitHistoryMode) ([]string, error) {
 	checkout, err := locateCheckout(runner, repository)
 	if err != nil {
 		return nil, err
 	}
-	worktrees, err := discoverLinkedWorktrees(runner, checkout.topLevel)
+	worktrees, err := discoverLinkedWorktreesScoped(runner, checkout.topLevel, worktreeScopeForHistory(history))
 	if err != nil {
 		return nil, err
 	}

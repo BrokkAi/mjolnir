@@ -183,6 +183,57 @@ func FileIdentityOf(metadata fs.FileInfo) (core.FileIdentity, error) {
 	return core.NewFileIdentity(hex.EncodeToString(identity.Sum(nil))), nil
 }
 
+// untrackedFileIdentity identifies the content and relevant permissions a user
+// consented to discard.
+func untrackedFileIdentity(path string, metadata fs.FileInfo) (core.FileIdentity, error) {
+	hasher := blake3.New(32, nil)
+	switch {
+	case metadata.Mode().IsRegular():
+		file, err := openUntrackedFile(path)
+		if errors.Is(err, fs.ErrPermission) {
+			hasher.Write([]byte("unreadable\x00"))
+			if err := hashFileMetadata(hasher, metadata); err != nil {
+				return "", err
+			}
+			return core.NewFileIdentity(core.UnreadableIdentityPrefix + hex.EncodeToString(hasher.Sum(nil))), nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("open untracked file %s: %w", path, err)
+		}
+		defer file.Close()
+		hasher.Write([]byte("file\x00"))
+		opened, err := file.Stat()
+		if err != nil {
+			return "", fmt.Errorf("stat open untracked file %s: %w", path, err)
+		}
+		if !opened.Mode().IsRegular() {
+			return "", fmt.Errorf("untracked path %s is no longer a regular file", path)
+		}
+		if err := hashOpenedFileMode(hasher, opened); err != nil {
+			return "", err
+		}
+		total, err := io.Copy(hasher, file)
+		if err != nil {
+			return "", fmt.Errorf("read untracked file %s: %w", path, err)
+		}
+		hasher.Write(snapshotBigEndian64(uint64(total)))
+	case metadata.Mode()&fs.ModeSymlink != 0:
+		hasher.Write([]byte("symlink\x00"))
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		hasher.Write(snapshotBigEndian64(uint64(len(target))))
+		hasher.Write([]byte(target))
+	default:
+		hasher.Write([]byte("special\x00"))
+		if err := hashFileMetadata(hasher, metadata); err != nil {
+			return "", err
+		}
+	}
+	return core.NewFileIdentity(hex.EncodeToString(hasher.Sum(nil))), nil
+}
+
 // ScanKeepDir scans `.mj/keep/` (or a session's keep directory) for regular
 // files and symlinks, returning each entry with its byte size and file
 // identity plus the total size.
@@ -221,7 +272,7 @@ func ScanKeepDir(checkout CheckoutKey, keepDir string) ([]core.KeepDirEntry, uin
 			} else {
 				totalBytes += size
 			}
-			identity, err := FileIdentityOf(metadata)
+			identity, err := untrackedFileIdentity(path, metadata)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -886,7 +937,11 @@ func (n *NestedInventory) UnmarshalJSON(data []byte) error {
 // WorkspaceInventory is everything about one checkout that consent, refusal
 // or capture decides on.
 type WorkspaceInventory struct {
-	Notices                        []string                        `json:"notices"`
+	Notices []string `json:"notices"`
+	// sourceDirectory is the checkout's own directory, not serialized (serde
+	// skip): a nested external worktree's differs from its place inside the
+	// clone.
+	sourceDirectory                string
 	Checkout                       CheckoutKey                     `json:"checkout"`
 	Untracked                      []UntrackedPath                 `json:"untracked"`
 	UntrackedStashes               []Scoped[SnapshotStashEntry]    `json:"untracked_stashes"`
@@ -899,10 +954,13 @@ type WorkspaceInventory struct {
 	Presence                       []Scoped[string]                `json:"presence"`
 	OriginsRemovedByTeardown       []Scoped[OriginDependency]      `json:"origins_removed_by_teardown"`
 	// uninitializedOrigins is not serialized (serde skip).
-	uninitializedOrigins  []uninitializedOrigin
-	Blockers              []InventoryBlocker          `json:"blockers"`
-	InPlaceOnly           bool                        `json:"in_place_only"`
-	OriginMissing         bool                        `json:"origin_missing"`
+	uninitializedOrigins []uninitializedOrigin
+	Blockers             []InventoryBlocker `json:"blockers"`
+	InPlaceOnly          bool               `json:"in_place_only"`
+	OriginMissing        bool               `json:"origin_missing"`
+	// ObservedOrigin is the origin resolved by the same inventory used for
+	// acceptance, not serialized (serde skip).
+	ObservedOrigin        *string                     `json:"-"`
 	HiddenTrackedEdits    []Scoped[string]            `json:"hidden_tracked_edits"`
 	IntentToAdd           []Scoped[string]            `json:"intent_to_add"`
 	InitializedSubmodules []Scoped[SnapshotSubmodule] `json:"initialized_submodules"`
@@ -1934,6 +1992,33 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 	return stored, nil
 }
 
+// recordedOrigin is the origin URL a snapshot records for value: the
+// configured spelling, redacted, except that a local path with `..` resolves
+// as Git resolves it.
+func recordedOrigin(checkout string, value string) (string, error) {
+	resolved, err := absoluteConfigURL(checkout, value)
+	if err != nil {
+		return "", err
+	}
+	if value != "" && (snapshotIsAbsolute(value) || relativeLocalRemote(value)) &&
+		slices.ContainsFunc(checkpointComponents(resolved), func(component checkpointComponent) bool {
+			return component.kind == checkpointComponentParentDir
+		}) {
+		// `..` must resolve as Git resolves it, through symlinks, and must not
+		// route through the clone that teardown removes. Spellings without
+		// `..` stay as configured, which keeps pushInsteadOf prefixes intact.
+		// A path that doesn't exist here is not a local repository (Git may
+		// rewrite it with insteadOf), so it keeps its configured spelling.
+		if canonical, err := core.Canonicalize(resolved); err == nil {
+			if !snapshotValidUTF8(canonical) {
+				return "", errors.New("Git origin is not UTF-8")
+			}
+			return redactSnapshotURL(canonical)
+		}
+	}
+	return redactSnapshotURL(resolved)
+}
+
 // resolveSubmoduleURL resolves .gitmodules URLs against the only remote
 // restore recreates: origin.
 func resolveSubmoduleURL(runner GitCommandRunner, checkout string, url string, originOverride *string) (string, error) {
@@ -2033,8 +2118,12 @@ func checkStashConsent(runner GitCommandRunner, checkout string, stash []Snapsho
 }
 
 type PinnedWorktree struct {
-	RelativePath string       `json:"relative_path"`
-	Head         SnapshotHead `json:"head"`
+	RelativePath string `json:"relative_path"`
+	// sourceDirectory and external are not serialized (serde skip): where the
+	// worktree physically is, and whether that is outside the clone.
+	sourceDirectory string
+	external        bool
+	Head            SnapshotHead `json:"head"`
 }
 
 type PinnedWorkspaceCut struct {
@@ -2054,7 +2143,15 @@ func (c PinnedWorkspaceCut) MarshalJSON() ([]byte, error) {
 // PinWorkspaceCut reads refs and HEADs without fetching, aborting
 // operations, creating stashes or changing anything. Branch commit IDs come
 // from the one ref enumeration.
-func PinWorkspaceCut(runner GitCommandRunner, checkout string, _ CheckoutOwnership) (PinnedWorkspaceCut, error) {
+func PinWorkspaceCut(runner GitCommandRunner, checkout string, ownership CheckoutOwnership) (PinnedWorkspaceCut, error) {
+	scope, err := worktreeScopeFor(runner, checkout, ownership)
+	if err != nil {
+		return PinnedWorkspaceCut{}, err
+	}
+	return pinWorkspaceCutScoped(runner, checkout, scope)
+}
+
+func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope worktreeScope) (PinnedWorkspaceCut, error) {
 	refs, err := readAllRefs(runner, checkout)
 	if err != nil {
 		return PinnedWorkspaceCut{}, err
@@ -2077,7 +2174,7 @@ func PinWorkspaceCut(runner GitCommandRunner, checkout string, _ CheckoutOwnersh
 	if err != nil {
 		return PinnedWorkspaceCut{}, err
 	}
-	trees, err := discoverLinkedWorktrees(runner, checkout)
+	trees, err := discoverLinkedWorktreesScoped(runner, checkout, scope)
 	if err != nil {
 		return PinnedWorkspaceCut{}, err
 	}
@@ -2087,7 +2184,12 @@ func PinWorkspaceCut(runner GitCommandRunner, checkout string, _ CheckoutOwnersh
 		if err != nil {
 			return PinnedWorkspaceCut{}, err
 		}
-		worktrees = append(worktrees, PinnedWorktree{RelativePath: tree.relative, Head: treeHead})
+		worktrees = append(worktrees, PinnedWorktree{
+			Head:            treeHead,
+			sourceDirectory: tree.directory,
+			external:        tree.external,
+			RelativePath:    tree.relative,
+		})
 	}
 	return PinnedWorkspaceCut{Refs: refs, Head: head, Worktrees: worktrees}, nil
 }
@@ -2596,6 +2698,16 @@ func configValues(runner GitCommandRunner, checkout string, key string) ([]strin
 	return values, nil
 }
 
+// LiveCheckoutHasOrigin is whether capture can use a configured or explicitly
+// supplied origin.
+func LiveCheckoutHasOrigin(runner GitCommandRunner, checkout string) (bool, error) {
+	values, err := configValues(runner, checkout, "remote.origin.url")
+	if err != nil {
+		return false, err
+	}
+	return len(values) > 0, nil
+}
+
 func branchTracking(runner GitCommandRunner, checkout string, refs map[string]string, cut PinnedWorkspaceCut) (map[string]BranchTracking, error) {
 	tracking := map[string]BranchTracking{}
 	for _, reference := range slices.Sorted(maps.Keys(refs)) {
@@ -2604,16 +2716,15 @@ func branchTracking(runner GitCommandRunner, checkout string, refs map[string]st
 			continue
 		}
 		isHead := func(head SnapshotHead) bool { return head.Kind != core.SnapshotHeadDetached && head.Name == reference }
-		path := ""
+		owner := checkout
 		if !isHead(cut.Head) {
 			for _, tree := range cut.Worktrees {
 				if isHead(tree.Head) {
-					path = tree.RelativePath
+					owner = tree.sourceDirectory
 					break
 				}
 			}
 		}
-		owner := gitJoin(checkout, path)
 		remotes, err := configValues(runner, owner, "branch."+name+".remote")
 		if err != nil {
 			return nil, err
@@ -2823,13 +2934,16 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		}
 		remote, inventoryOrigin = resolved, selected
 	}
-	inventory, err := workspaceInventoryScoped(runner, checkout, ownership, core.DefaultCheckoutKey(), inventoryOrigin, historyCutoff)
+	inventory, err := workspaceInventoryScoped(runner, checkout, ownership, core.DefaultCheckoutKey(), inventoryOrigin, historyCutoff, false)
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
 	if err != nil {
 		return DeltaEstimate{}, err
+	}
+	if !pinnedWorktreesMatchInventory(&cut, &inventory) {
+		return DeltaEstimate{}, errors.New("linked worktrees changed during snapshot; retry preflight")
 	}
 	refs, err := selectedRefs(runner, checkout, cut, ownership)
 	if err != nil {
@@ -2896,7 +3010,7 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		working = append(working, *state)
 	}
 	for _, tree := range cut.Worktrees {
-		state, err := workingState(runner, gitJoin(checkout, tree.RelativePath), false)
+		state, err := workingState(runner, tree.sourceDirectory, false)
 		if err != nil {
 			return DeltaEstimate{}, err
 		}
@@ -3063,9 +3177,11 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 	}
 	return WorkspaceInventory{
 		Notices:            []string{rawNotice},
+		sourceDirectory:    checkout,
 		Checkout:           key,
 		InPlaceOnly:        true,
 		OriginMissing:      true,
+		ObservedOrigin:     nil,
 		Operation:          operation,
 		Raw:                true,
 		HiddenTrackedEdits: hiddenEdits,
@@ -3108,7 +3224,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 		}
 		mode := &captureMode{}
 		if !inPlace {
-			inventory, err := repositoryInventory(runner, repository)
+			inventory, err := repositoryInventory(runner, repository, false)
 			if err != nil {
 				return SessionSnapshot{}, sessionError(repository.ID, err)
 			}
@@ -3180,7 +3296,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 		for _, entry := range snapshotTreesWithPaths(inventory) {
 			if entry.tree.Operation != nil {
 				kind := entry.tree.Operation.Kind
-				if _, err := prepareOperation(runner, gitJoin(repository.Checkout, entry.path), repository.Ownership, &kind); err != nil {
+				if _, err := prepareOperation(runner, entry.tree.sourceDirectory, repository.Ownership, &kind); err != nil {
 					return SessionSnapshot{}, err
 				}
 				aborted = true
@@ -3199,7 +3315,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			if mode.inventory == nil {
 				continue
 			}
-			current, err := repositoryInventory(runner, repository)
+			current, err := repositoryInventory(runner, repository, false)
 			if err != nil {
 				return SessionSnapshot{}, sessionError(repository.ID, err)
 			}
@@ -3288,14 +3404,17 @@ func CaptureWorkspaceSnapshot(runner GitCommandRunner, checkout string, ownershi
 // the refs the checkout started with out of the snapshot, as for any raw
 // capture.
 func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packPath string, originOverride *string, sessionID *string) (WorkspaceSnapshot, error) {
-	return CaptureLiveWorkspaceSnapshotWithCutoff(inner, checkout, packPath, originOverride, sessionID, nil)
+	return CaptureLiveWorkspaceSnapshotWithCutoff(inner, checkout, packPath, originOverride, sessionID, nil, false, false)
 }
 
 // CaptureLiveWorkspaceSnapshotWithCutoff captures a live checkout with the
 // same history boundary suspend uses: with a cutoff (the commits whose
 // history is excluded) the snapshot has no origin, whatever the agent
-// configured, and no branch tracking.
-func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout string, packPath string, originOverride *string, sessionID *string, cutoff *[]string) (snapshot WorkspaceSnapshot, err error) {
+// configured, and no branch tracking. acceptedOrigin prefers originOverride,
+// the origin the person accepted, over the configured one; managed captures
+// the checkout as a Mjolnir-owned clone, with its external linked worktrees
+// and submodules.
+func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout string, packPath string, originOverride *string, sessionID *string, cutoff *[]string, acceptedOrigin bool, managed bool) (snapshot WorkspaceSnapshot, err error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
 	var launch *LaunchRecord
 	if sessionID != nil {
@@ -3315,25 +3434,51 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	historyCutoff := cutoff != nil
 	var origin *string
 	if !historyCutoff {
+		var first, second *string
+		if acceptedOrigin {
+			first, second = originOverride, configured
+		} else {
+			first, second = configured, originOverride
+		}
 		switch {
-		case configured != nil:
-			origin = configured
-		case originOverride != nil:
-			origin = originOverride
+		case first != nil:
+			origin = first
+		case second != nil:
+			origin = second
 		default:
 			return WorkspaceSnapshot{}, errors.New("live capture requires an origin")
 		}
 	}
+	configuredMatches := false
+	if configured != nil && origin != nil {
+		current, err := absoluteConfigURL(checkout, *configured)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		accepted, err := absoluteConfigURL(checkout, *origin)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		configuredMatches = current == accepted
+	}
 	var remote string
 	switch {
-	case origin != nil && configured != nil:
+	case origin != nil && configured != nil && (!acceptedOrigin || originOverride == nil || configuredMatches):
 		remote = "origin"
 	case origin != nil:
 		if remote, err = absoluteConfigURL(checkout, *origin); err != nil {
 			return WorkspaceSnapshot{}, err
 		}
 	}
-	cut, err := PinWorkspaceCut(runner, checkout, ownership)
+	scopeOwnership := ownership
+	if managed {
+		scopeOwnership = CheckoutOwnershipManaged()
+	}
+	scope, err := worktreeScopeFor(runner, checkout, scopeOwnership)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	cut, err := pinWorkspaceCutScoped(runner, checkout, scope)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -3365,7 +3510,14 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		if exclusions, err = originExclusionsFor(runner, checkout, remote, cut.Refs, skip, false); err != nil {
+		if acceptedOrigin && remote != "origin" {
+			// Tracking refs can belong to a repointed origin. An unreachable
+			// accepted URL needs a self-contained pack, not those stale refs.
+			exclusions, err = remoteObjects(runner, checkout, remote, nil, skip, false)
+		} else {
+			exclusions, err = originExclusionsFor(runner, checkout, remote, cut.Refs, skip, false)
+		}
+		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
 	}
@@ -3374,18 +3526,34 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		notices = append(notices, *exclusions.notice)
 	}
 	if exclusions.stale {
-		notices = append(notices, "Origin was unreachable; exclusions use stale origin tracking refs.")
+		if acceptedOrigin && remote != "origin" {
+			notices = append(notices, "Accepted origin was unreachable; the snapshot carries full history.")
+		} else {
+			notices = append(notices, "Origin was unreachable; exclusions use stale origin tracking refs.")
+		}
+	}
+	for _, tree := range cut.Worktrees {
+		if tree.external {
+			notices = append(notices, fmt.Sprintf("External linked worktree %s -> %s; restored inside the clone; external files on bare hosts are not deleted", tree.sourceDirectory, tree.RelativePath))
+		}
 	}
 	root, err := core.Canonicalize(checkout)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	worktreePaths, err := registeredWorktreePaths(runner, checkout)
+	worktreePaths, err := registeredWorktreePathsForNotices(runner, checkout, scope)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
 	for _, path := range worktreePaths {
-		if !checkpointPathStartsWith(path, checkout) && !checkpointPathStartsWith(path, root) {
+		resolved, err := core.Canonicalize(path)
+		if err != nil {
+			resolved = path
+		}
+		if !checkpointPathStartsWith(path, checkout) && !checkpointPathStartsWith(resolved, root) &&
+			!slices.ContainsFunc(cut.Worktrees, func(tree PinnedWorktree) bool {
+				return checkpointPathEqual(tree.sourceDirectory, resolved)
+			}) {
 			notices = append(notices, fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", path))
 		}
 	}
@@ -3395,6 +3563,17 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	}
 	for _, module := range gitlinks {
 		notices = append(notices, fmt.Sprintf("Submodule %s commits, including unpushed commits, were omitted.", module.Path))
+	}
+	inspectSubmodules := managed && !historyCutoff
+	var modules snapshotSubmoduleInspection
+	primaryGitlinkChanges := false
+	if inspectSubmodules {
+		if modules, err = inspectSnapshotSubmodules(runner, checkout, nil, false); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		if primaryGitlinkChanges, err = stagedGitlinkChanges(runner, checkout); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
 	}
 	_, skipped, err := operation(runner, checkout)
 	if err != nil {
@@ -3406,7 +3585,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	}
 	worktrees := []SnapshotWorktree{}
 	for _, tree := range cut.Worktrees {
-		directory := gitJoin(checkout, tree.RelativePath)
+		directory := tree.sourceDirectory
 		_, treeSkipped, err := operation(runner, directory)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
@@ -3415,14 +3594,24 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
+		var treeModules snapshotSubmoduleInspection
+		gitlinkChanges := false
+		if inspectSubmodules {
+			if treeModules, err = inspectSnapshotSubmodules(runner, directory, nil, false); err != nil {
+				return WorkspaceSnapshot{}, err
+			}
+			if gitlinkChanges, err = stagedGitlinkChanges(runner, directory); err != nil {
+				return WorkspaceSnapshot{}, err
+			}
+		}
 		worktrees = append(worktrees, SnapshotWorktree{
 			RelativePath:          tree.RelativePath,
 			Head:                  tree.Head,
-			HasUncommittedState:   state != nil || treeSkipped,
+			HasUncommittedState:   state != nil || treeSkipped || gitlinkChanges,
 			WorkingState:          state,
 			WorkingStateSkipped:   treeSkipped,
-			InitializedSubmodules: []SnapshotSubmodule{},
-			IndexGitlinks:         []SnapshotGitlink{},
+			InitializedSubmodules: snapshotNonNil(treeModules.initialized),
+			IndexGitlinks:         snapshotNonNil(treeModules.indexGitlinks),
 		})
 	}
 	moved, err := liveCutMoved(runner, checkout, cut)
@@ -3489,11 +3678,11 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	}
 	var originURL *string
 	if origin != nil {
-		redacted, err := redactSnapshotURL(*origin)
+		recorded, err := recordedOrigin(checkout, *origin)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		originURL = &redacted
+		originURL = &recorded
 	}
 	tracking := map[string]BranchTracking{}
 	if !historyCutoff {
@@ -3510,12 +3699,12 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			Refs:                  refs,
 			BranchTracking:        tracking,
 			Stash:                 stash,
-			HasUncommittedState:   working != nil || skipped,
+			HasUncommittedState:   working != nil || skipped || primaryGitlinkChanges,
 			WorkingState:          working,
 			WorkingStateSkipped:   skipped,
 			Worktrees:             worktrees,
-			InitializedSubmodules: []SnapshotSubmodule{},
-			IndexGitlinks:         []SnapshotGitlink{},
+			InitializedSubmodules: snapshotNonNil(modules.initialized),
+			IndexGitlinks:         snapshotNonNil(modules.indexGitlinks),
 			RemoteRefsStale:       exclusions.stale,
 			Prerequisites:         prerequisites,
 			HistoryCutoff:         historyCutoff,
@@ -3554,7 +3743,7 @@ func liveCutMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 	}
 	moved := false
 	for _, tree := range cut.Worktrees {
-		head, err := readHead(runner, gitJoin(checkout, tree.RelativePath))
+		head, err := readHead(runner, tree.sourceDirectory)
 		if err != nil {
 			return false, err
 		}
@@ -3574,8 +3763,8 @@ func liveWorkingStateParentMoved(runner GitCommandRunner, checkout string, cut P
 		return true, nil
 	}
 	wrong := false
-	for _, tree := range worktrees {
-		head, err := headForWorkingState(runner, gitJoin(checkout, tree.RelativePath), tree.Head, tree.WorkingState)
+	for index, tree := range worktrees {
+		head, err := headForWorkingState(runner, cut.Worktrees[index].sourceDirectory, tree.Head, tree.WorkingState)
 		if err != nil {
 			return false, err
 		}
@@ -3601,6 +3790,31 @@ func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership Checko
 		return false, err
 	}
 	return checkpointPathStartsWith(commonCanonical, checkoutCanonical), nil
+}
+
+// pinnedWorktreesMatchInventory is whether the pinned cut and the inventory
+// name the same linked worktrees, each at the same physical directory.
+func pinnedWorktreesMatchInventory(cut *PinnedWorkspaceCut, inventory *WorkspaceInventory) bool {
+	return len(cut.Worktrees) == len(inventory.Worktrees) &&
+		!slices.ContainsFunc(cut.Worktrees, func(pinned PinnedWorktree) bool {
+			return !slices.ContainsFunc(inventory.Worktrees, func(nested NestedInventory) bool {
+				return checkpointPathEqual(nested.Path, pinned.RelativePath) &&
+					checkpointPathEqual(nested.Inventory.sourceDirectory, pinned.sourceDirectory)
+			})
+		})
+}
+
+// worktreeScopeFor is `worktree_scope`: external worktrees belong to the
+// capture only when the checkout owns its Git directory.
+func worktreeScopeFor(runner GitCommandRunner, checkout string, ownership CheckoutOwnership) (worktreeScope, error) {
+	owns, err := ownsGitDirectory(runner, checkout, ownership)
+	if err != nil {
+		return 0, err
+	}
+	if owns {
+		return worktreeScopeIncludeExternalRoot, nil
+	}
+	return worktreeScopeInCloneOnly, nil
 }
 
 func captureInPlaceMetadata(runner GitCommandRunner, repository RepositoryInput) (WorkspaceSnapshot, error) {
@@ -3693,15 +3907,18 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			}
 			remote = absolute
 		}
-		redacted, err := redactSnapshotURL(origin)
+		recorded, err := recordedOrigin(checkout, origin)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		originURL = &redacted
+		originURL = &recorded
 	}
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
+	}
+	if !pinnedWorktreesMatchInventory(&cut, &inventory) {
+		return WorkspaceSnapshot{}, errors.New("linked worktrees changed during snapshot; retry preflight")
 	}
 	refs, err := selectedRefs(runner, checkout, cut, ownership)
 	if err != nil {
@@ -3775,7 +3992,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	}
 	worktrees := []SnapshotWorktree{}
 	for _, tree := range cut.Worktrees {
-		directory := gitJoin(checkout, tree.RelativePath)
+		directory := tree.sourceDirectory
 		index := slices.IndexFunc(inventory.Worktrees, func(nested NestedInventory) bool {
 			return checkpointPathEqual(nested.Path, tree.RelativePath)
 		})
@@ -3939,25 +4156,42 @@ func nestedRepositoryInventory(root string) (uint64, core.FileIdentity, error) {
 	pending := []pendingPath{{root, ""}}
 	identity := blake3.New(32, nil)
 	var size uint64
+	unreadable := false
 	for len(pending) > 0 {
 		next := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		metadata, err := os.Lstat(next.path)
-		if err != nil {
-			return 0, "", fmt.Errorf("inspect nested repository %s: %w", next.path, err)
-		}
 		encoded := []byte(next.relative)
 		identity.Write(snapshotBigEndian64(uint64(len(encoded))))
 		identity.Write(encoded)
-		fileIdentity, err := FileIdentityOf(metadata)
+		metadata, err := os.Lstat(next.path)
+		if errors.Is(err, fs.ErrPermission) {
+			unreadable = true
+			identity.Write([]byte("unreadable-entry\x00"))
+			continue
+		}
+		if err != nil {
+			return 0, "", fmt.Errorf("inspect nested repository %s: %w", next.path, err)
+		}
+		var entryIdentity core.FileIdentity
+		if metadata.IsDir() {
+			entryIdentity, err = FileIdentityOf(metadata)
+		} else {
+			entryIdentity, err = untrackedFileIdentity(next.path, metadata)
+		}
 		if err != nil {
 			return 0, "", err
 		}
-		identity.Write([]byte(fileIdentity.AsStr()))
+		unreadable = unreadable || strings.HasPrefix(entryIdentity.AsStr(), core.UnreadableIdentityPrefix)
+		identity.Write([]byte(entryIdentity.AsStr()))
 		if metadata.IsDir() {
 			children, err := os.ReadDir(next.path)
+			if errors.Is(err, fs.ErrPermission) {
+				unreadable = true
+				identity.Write([]byte("unreadable-dir\x00"))
+				continue
+			}
 			if err != nil {
-				return 0, "", err
+				return 0, "", fmt.Errorf("read nested repository %s: %w", next.path, err)
 			}
 			for index := len(children) - 1; index >= 0; index-- {
 				name := children[index].Name()
@@ -3970,7 +4204,11 @@ func nestedRepositoryInventory(root string) (uint64, core.FileIdentity, error) {
 			size += uint64(metadata.Size())
 		}
 	}
-	return size, core.NewFileIdentity(hex.EncodeToString(identity.Sum(nil))), nil
+	prefix := ""
+	if unreadable {
+		prefix = core.UnreadableIdentityPrefix
+	}
+	return size, core.NewFileIdentity(prefix + hex.EncodeToString(identity.Sum(nil))), nil
 }
 
 func keepRelative(repository RepositoryInput) (string, bool, error) {
@@ -4052,13 +4290,13 @@ func sortScopedPaths(paths []Scoped[string]) []Scoped[string] {
 	return slices.CompactFunc(paths, scopedPathEqual)
 }
 
-func repositoryInventory(runner GitCommandRunner, repository RepositoryInput) (WorkspaceInventory, error) {
+func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, preferOverride bool) (WorkspaceInventory, error) {
 	historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
 	originOverride := repository.OriginOverride
 	if historyCutoff {
 		originOverride = nil
 	}
-	inventory, err := workspaceInventoryScoped(runner, repository.Checkout, repository.Ownership, repositoryKey(repository.ID), originOverride, historyCutoff)
+	inventory, err := workspaceInventoryScoped(runner, repository.Checkout, repository.Ownership, repositoryKey(repository.ID), originOverride, historyCutoff, preferOverride)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -4089,7 +4327,7 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput) (W
 			inventory.TrackedKeepFiles = sortScopedPaths(append(tracked, committed...))
 			for index := range inventory.Worktrees {
 				nested := &inventory.Worktrees[index]
-				directory := gitJoin(repository.Checkout, nested.Path)
+				directory := nested.Inventory.sourceDirectory
 				nested.Inventory.KeepDir = repository.KeepDir
 				stripKeepPathsFromUntracked(&nested.Inventory, keep)
 				tracked, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, nil)
@@ -4113,17 +4351,24 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput) (W
 }
 
 func WorkspaceInventoryOf(inner GitCommandRunner, checkout string, ownership CheckoutOwnership) (WorkspaceInventory, error) {
-	return workspaceInventoryScoped(newCaptureGit(inner), checkout, ownership, core.DefaultCheckoutKey(), nil, false)
+	return workspaceInventoryScoped(newCaptureGit(inner), checkout, ownership, core.DefaultCheckoutKey(), nil, false, false)
 }
 
 func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (map[string]WorkspaceInventory, error) {
+	return SessionInventoryWithAcceptedOrigin(inner, repositories, false)
+}
+
+// SessionInventoryWithAcceptedOrigin is SessionInventory; with preferOverride
+// each repository's origin override, the origin the person accepted, wins
+// over the configured origin.
+func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []RepositoryInput, preferOverride bool) (map[string]WorkspaceInventory, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
 	result := map[string]*WorkspaceInventory{}
 	for _, repository := range repositories {
 		if _, ok := result[repository.ID]; ok {
 			return nil, fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
 		}
-		inventory, err := repositoryInventory(runner, repository)
+		inventory, err := repositoryInventory(runner, repository, preferOverride)
 		if err != nil {
 			return nil, err
 		}
@@ -4565,7 +4810,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 				RepositoryID: entry.tree.Checkout.RepositoryID,
 				CheckoutPath: gitJoin(entry.tree.Checkout.CheckoutPath, module.Value.Path),
 			}
-			repositories = append(repositories, originRepository{gitJoin(gitJoin(checkout, entry.path), module.Value.Path), key, nil})
+			repositories = append(repositories, originRepository{gitJoin(entry.tree.sourceDirectory, module.Value.Path), key, nil})
 		}
 	}
 	var candidates []originCandidate
@@ -4733,8 +4978,18 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 			return WorkspaceInventory{}, err
 		}
 		if exists {
-			size, identity, err := nestedRepositoryInventory(directory)
-			if err != nil {
+			var size uint64
+			var identity core.FileIdentity
+			if raw {
+				metadata, err := os.Lstat(directory)
+				if err != nil {
+					return WorkspaceInventory{}, err
+				}
+				size = uint64(metadata.Size())
+				if identity, err = FileIdentityOf(metadata); err != nil {
+					return WorkspaceInventory{}, err
+				}
+			} else if size, identity, err = nestedRepositoryInventory(directory); err != nil {
 				return WorkspaceInventory{}, err
 			}
 			nestedRepositories = append(nestedRepositories, UntrackedPath{Checkout: key, Path: path, Bytes: size, Identity: identity})
@@ -4765,19 +5020,24 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}) {
 			continue
 		}
-		metadata, err := os.Lstat(gitJoin(checkout, path))
+		fullPath := gitJoin(checkout, path)
+		metadata, err := os.Lstat(fullPath)
 		if err != nil {
 			return WorkspaceInventory{}, fmt.Errorf("inspect %s: %w", path, err)
 		}
 		var size uint64
 		var identity core.FileIdentity
-		if metadata.IsDir() {
+		switch {
+		case raw:
+			size = uint64(metadata.Size())
+			identity, err = FileIdentityOf(metadata)
+		case metadata.IsDir():
 			// Git collapses an embedded untracked repository to one path.
 			// Consent must cover its files, not just the directory inode.
 			size, identity, err = nestedRepositoryInventory(gitJoin(checkout, path))
-		} else {
+		default:
 			size = uint64(metadata.Size())
-			identity, err = FileIdentityOf(metadata)
+			identity, err = untrackedFileIdentity(fullPath, metadata)
 		}
 		if err != nil {
 			return WorkspaceInventory{}, err
@@ -4820,12 +5080,21 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 	for _, path := range hidden {
 		hiddenEdits = append(hiddenEdits, scoped(key, path))
 	}
+	var observedOrigin *string
+	if originOverride != nil {
+		recorded, err := recordedOrigin(checkout, *originOverride)
+		if err != nil {
+			return WorkspaceInventory{}, err
+		}
+		observedOrigin = &recorded
+	}
 	operation, err := operationRecord(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
 	return WorkspaceInventory{
 		Notices:                        []string{},
+		sourceDirectory:                checkout,
 		Checkout:                       key,
 		Untracked:                      untracked,
 		NestedRepositories:             nestedRepositories,
@@ -4835,6 +5104,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		IndexGitlinks:                  gitlinkEntries,
 		uninitializedOrigins:           submodules.uninitializedOrigins,
 		OriginMissing:                  originMissing,
+		ObservedOrigin:                 observedOrigin,
 		IntentToAdd:                    intent,
 		HiddenTrackedEdits:             hiddenEdits,
 		Operation:                      operation,
@@ -4843,7 +5113,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 	}, nil
 }
 
-func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
+func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, key CheckoutKey, originOverride *string, historyCutoff bool, preferOverride bool) (WorkspaceInventory, error) {
 	if !historyCutoff {
 		inPlace, err := inPlaceOnlyMode(runner, checkout, ownership, originOverride)
 		if err != nil {
@@ -4862,9 +5132,12 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 			return WorkspaceInventory{}, err
 		}
 		var origin *string
-		if len(primaryOrigin) > 0 {
+		switch {
+		case preferOverride && originOverride != nil:
+			origin = originOverride
+		case len(primaryOrigin) > 0:
 			origin = &primaryOrigin[len(primaryOrigin)-1]
-		} else {
+		default:
 			origin = originOverride
 		}
 		if origin != nil {
@@ -4876,21 +5149,27 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		}
 	}
 	originOverride = restoreOrigin
-	nested, err := discoverLinkedWorktrees(runner, checkout)
+	raw := ownership.Raw
+	scope, err := worktreeScopeFor(runner, checkout, ownership)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
-	paths := make([]string, 0, len(nested))
-	for _, tree := range nested {
-		paths = append(paths, tree.relative)
+	nested, err := discoverLinkedWorktreesScoped(runner, checkout, scope)
+	if err != nil {
+		return WorkspaceInventory{}, err
 	}
-	for _, path := range paths {
-		if _, err := slashPath(path); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s before suspending: %w", path, err)
+	for _, tree := range nested {
+		if _, err := slashPath(tree.relative); err != nil {
+			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s before suspending: %w", tree.relative, err)
 		}
 	}
-	raw := ownership.Raw
-	result, err := inventoryCollect(runner, checkout, raw, paths, key, originOverride, historyCutoff)
+	var rootChildren []string
+	for _, tree := range nested {
+		if !tree.external {
+			rootChildren = append(rootChildren, tree.relative)
+		}
+	}
+	result, err := inventoryCollect(runner, checkout, raw, rootChildren, key, originOverride, historyCutoff)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -4908,9 +5187,12 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		}
 	}
 	for _, tree := range nested {
+		if tree.external {
+			result.Notices = append(result.Notices, fmt.Sprintf("External linked worktree %s -> %s; restored inside the clone; external files on bare hosts are not deleted", tree.directory, tree.relative))
+		}
 		var children []string
-		for _, path := range paths {
-			if child, ok := checkpointStripPrefix(path, tree.relative); ok && child != "" {
+		for _, other := range nested {
+			if child, ok := checkpointStripPrefix(other.directory, tree.directory); ok && child != "" {
 				children = append(children, child)
 			}
 		}
@@ -4927,7 +5209,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		modules = append(modules, gitJoin(checkout, module.Value.Path))
 	}
 	for _, nested := range result.Worktrees {
-		root := gitJoin(checkout, nested.Path)
+		root := nested.Inventory.sourceDirectory
 		roots = append(roots, root)
 		for _, module := range nested.Inventory.InitializedSubmodules {
 			modules = append(modules, gitJoin(root, module.Value.Path))
@@ -5633,31 +5915,10 @@ func sparseCheckoutEnabled(runner GitCommandRunner, index string) (bool, error) 
 	return false, gitFailure("read sparse checkout configuration", &output)
 }
 
-// confinedWorktreeParent creates `<root>/.mj/worktrees` without following
-// links and returns it, or false when it would leave root.
-func confinedWorktreeParent(root string) (string, bool) {
-	rootDir, err := core.ConfinedDirOpenRoot(root)
-	if err != nil || rootDir == nil {
-		return "", false
-	}
-	defer rootDir.Close()
-	created, err := rootDir.CreateDirAll(".mj/worktrees")
-	if err != nil {
-		return "", false
-	}
-	parent := created.Path()
-	created.Close()
-	canonical, err := core.Canonicalize(parent)
-	if err != nil || !checkpointPathStartsWith(canonical, root) {
-		return "", false
-	}
-	return parent, true
-}
-
 // ResolveSafeSuspendBlockers repairs only what loses nothing: it clears
 // skip-worktree and assume-unchanged bits in the main, linked-worktree and
-// initialized-submodule indexes, and moves unlocked external worktrees that
-// may live inside the clone into `<clone>/.mj/worktrees/`.
+// initialized-submodule indexes. A worktree capture cannot carry is reported
+// as skipped, never moved.
 func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []RepositoryInput) (SafeBlockerResolution, error) {
 	inventories, err := SessionInventory(runner, repositories)
 	if err != nil {
@@ -5676,7 +5937,7 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 		}
 		checkouts := []checkoutInventory{{root, inventory}}
 		for _, nested := range inventory.Worktrees {
-			checkouts = append(checkouts, checkoutInventory{core.Join(root, nested.Path), nested.Inventory})
+			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Inventory})
 		}
 		for _, checkout := range checkouts {
 			if checkout.inventory.Raw && checkout.inventory.Operation != nil {
@@ -5746,43 +6007,11 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 		}
 		for _, entry := range inventory.UnrepresentedWorktrees {
 			tree := entry.Value
-			if tree.Locked || !tree.CanMoveInside {
-				reason := "cannot move inside clone"
-				if tree.Locked {
-					reason = "locked"
-				}
-				result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, reason))
-				continue
+			reason := "cannot move inside clone"
+			if tree.Locked {
+				reason = "locked"
 			}
-			// A confined create refuses a linked `.mj` or `.mj/worktrees`,
-			// so relocation can never leave the clone.
-			parent, confined := confinedWorktreeParent(root)
-			if !confined {
-				result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (.mj/worktrees escapes clone)", tree.Path))
-				continue
-			}
-			name := filepath.Base(strings.TrimRight(tree.Path, "/"))
-			if name == "." || name == "/" || name == ".." || name == "" {
-				name = "worktree"
-			}
-			destination := core.Join(parent, name)
-			for suffix := 2; ; suffix++ {
-				if _, err := os.Lstat(destination); errors.Is(err, fs.ErrNotExist) {
-					break
-				} else if err != nil {
-					return SafeBlockerResolution{}, err
-				}
-				destination = core.Join(parent, fmt.Sprintf("%s-%d", name, suffix))
-			}
-			output, err := runner.Run(input.Checkout, &GitCommand{Arguments: []string{"worktree", "move", "--", tree.Path, destination}})
-			if err != nil {
-				return SafeBlockerResolution{}, err
-			}
-			if output.Status != 0 {
-				result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, gitFailure("move external worktree inside clone", &output)))
-				continue
-			}
-			result.MovedWorktrees = append(result.MovedWorktrees, MovedWorktree{From: tree.Path, To: destination})
+			result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, reason))
 		}
 	}
 	return result, nil
