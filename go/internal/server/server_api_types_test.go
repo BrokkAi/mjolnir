@@ -16,7 +16,6 @@ import (
 
 // Hard-won: be5abcca: failed launches returned no actionable reason.
 func TestApiSessionExposesALaunchFailureReasonOnlyWhenTheSessionErrored(t *testing.T) {
-	defer skipIfUnported(t)
 	config, state := sampleConfigState()
 
 	// A running session that carries an internal error still only flags it;
