@@ -486,9 +486,12 @@ type MoveRecoveryNotice struct {
 	LiveCheckpoint bool   `json:"live_checkpoint"`
 }
 
+// UnmarshalJSON decodes as serde's derived Deserialize does for a type with
+// deny_unknown_fields and no defaults: both members are required, null is no
+// value, and member names match exactly.
 func (n *MoveRecoveryNotice) UnmarshalJSON(data []byte) error {
 	type plain MoveRecoveryNotice
-	return stateDecodeStrict(data, (*plain)(n))
+	return SerdeDecodeStruct(data, (*plain)(n), true)
 }
 
 // RecoveryHint explains how to recover a session whose source host is gone;
