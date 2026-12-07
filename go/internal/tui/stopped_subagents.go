@@ -123,7 +123,7 @@ func (d *DashboardState) stoppedSubagentKey(key tea.KeyMsg) DashboardAction {
 	switch {
 	case d.focus == FocusSessions && *d.sessionsFilter.Get() == nil:
 		id, ok = d.SelectedSessionID()
-	case d.focus == FocusPrompt:
+	case d.focus == FocusPrompt || d.focus == FocusTranscript:
 		id, ok = d.CurrentSessionID()
 	}
 	if !ok {

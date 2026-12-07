@@ -267,7 +267,7 @@ func TestNoTwoCommandsClaimTheSameKeyInOnePane(t *testing.T) {
 		code      rune
 		modifiers tea.KeyMod
 	}
-	for _, focus := range []Focus{FocusSessions, FocusTargets, FocusQuota, FocusNotifications} {
+	for _, focus := range []Focus{FocusSessions, FocusTargets, FocusQuota, FocusNotifications, FocusTranscript} {
 		var seen []claim
 		for i := range commands {
 			entry := &commands[i]

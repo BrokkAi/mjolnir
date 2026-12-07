@@ -60,9 +60,14 @@ func confirmationButtons(confirmation Confirmation) []string {
 		return []string{"Cancel", "Confirm"}
 	case ConfirmationDestroyStopped:
 		return []string{"Cancel", "Destroy session"}
+	case ConfirmationSuspendInterrupt:
+		return []string{"Cancel", "Retry", "Interrupt & suspend"}
 	case ConfirmationCloseFailed:
 		return []string{"Cancel", "Retry suspension", "Suspend without checkpoint…"}
 	case ConfirmationSuspendSession:
+		if c.ConfirmingDiscardAllUntracked {
+			return []string{"Back", "Discard all untracked and suspend"}
+		}
 		if c.ConfirmingHistoryOnly {
 			return []string{"Back", "Suspend with history only"}
 		}
@@ -80,6 +85,9 @@ func confirmationButtons(confirmation Confirmation) []string {
 			}
 			buttons = append(buttons, "Suspend (history only)…")
 			return buttons
+		}
+		if preflight.HasUnreadableUntracked() {
+			return []string{"Cancel", "Discard all untracked…"}
 		}
 		if untracked := preflight.UntrackedDiscardCount(); untracked > 0 {
 			noun := "files"
@@ -211,7 +219,7 @@ func initialConfirmationButton(confirmation Confirmation, labels []string) int {
 	switch confirmation.(type) {
 	case ConfirmationDismiss, ConfirmationConfigurationRepair, ConfirmationLaunchFailed,
 		ConfirmationImportFailed, ConfirmationForceDestroy, ConfirmationDestroyStopped,
-		ConfirmationCloseFailed, ConfirmationSuspendSession, ConfirmationInterruptWork,
+		ConfirmationCloseFailed, ConfirmationSuspendInterrupt, ConfirmationSuspendSession, ConfirmationInterruptWork,
 		ConfirmationRestartContainer, ConfirmationRestartAgent, ConfirmationInterruptAll,
 		ConfirmationRepairRepositoryRemotes, ConfirmationInstallMbx, ConfirmationConvertRawCheckout:
 		return 0
@@ -1561,6 +1569,18 @@ func confirmationBody(confirmation Confirmation, sessionName *string, width int)
 			chat.RawLine("Mjolnir will permanently destroy the recovery archive and session record."),
 			chat.RawLine("The managed clone and any unpublished work in its recovery copy will be removed."),
 		}
+	case ConfirmationSuspendInterrupt:
+		lines := []chat.Line{
+			sessionLine(c.SessionID, sessionName, width),
+			chat.RawLine(""),
+			chat.StyledLine("Suspension refused: "+c.Error, warning),
+			chat.RawLine(""),
+			chat.RawLine("Wait for active work to finish and retry, or interrupt it and suspend now."),
+		}
+		if c.Consent.DiscardUntracked.Kind != core.ConsentNone || c.Consent.AbortOperations.Kind != core.ConsentNone {
+			lines = append(lines, chat.RawLine("Previously confirmed workspace discard and operation consent is preserved."))
+		}
+		return " Interrupt work to suspend? ", lines
 	case ConfirmationCloseFailed:
 		lines := []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
@@ -1730,6 +1750,12 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 	warning := dialogsWarningStyle()
 	lines := []chat.Line{sessionLine(c.SessionID, sessionName, width)}
 	preflight := c.Preflight
+	if c.ConfirmingDiscardAllUntracked {
+		lines = append(lines,
+			chat.RawLine("Some untracked files could not be read to verify their contents."),
+			chat.RawLine("Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint."),
+		)
+	}
 	if c.ConfirmingHistoryOnly {
 		lines = append(lines,
 			chat.RawLine("Discard workspace Git changes and save session history only?"),
@@ -1772,7 +1798,14 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			}
 			lines = append(lines, chat.RawLine("  Fix: "+blocker.Remedy))
 		}
+	case c.ConfirmingDiscardAllUntracked:
 	default:
+		if preflight.HasUnreadableUntracked() {
+			lines = append(lines, chat.StyledLine(
+				"Some untracked files could not be read, so their contents cannot be verified before discarding.",
+				chat.Style{}.Foreground(chat.ThemePalette().Warning),
+			))
+		}
 		lines = append(lines,
 			chat.RawLine("Save a recovery copy and release the environment."),
 			chat.RawLine("You can resume this session later."),
@@ -1829,7 +1862,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		lines = append(lines, chat.StyledLine(warningText, warning))
 	}
 	if preflight.Interrupting {
-		lines = append(lines, chat.RawLine("The current turn will be interrupted."))
+		lines = append(lines, chat.RawLine("A turn is currently running; suspend will ask before interrupting."))
 	}
 	if warningText, ok := core.SuspendWarningNaming(c.ChildWarningTitles); ok {
 		lines = append(lines, chat.StyledLine(warningText+".", warning))
@@ -1851,7 +1884,7 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dialog *ConfirmDia
 		nominal = 12
 	case ConfirmationConvertRawCheckout:
 		nominal = 16
-	case ConfirmationCloseFailed:
+	case ConfirmationCloseFailed, ConfirmationSuspendInterrupt:
 		nominal = 12
 	case ConfirmationSuspendSession:
 		nominal = 16
