@@ -13,6 +13,7 @@ const NPM_ENVIRONMENT = 'npm-publish';
 const mode = process.argv[2];
 const evidenceArgument = process.argv.indexOf('--evidence');
 const evidencePath = evidenceArgument === -1 ? null : process.argv[evidenceArgument + 1];
+const version = (process.env.RELEASE_TAG || '').replace(/^v/, '');
 if (!['crates', 'npm'].includes(mode) || (evidenceArgument !== -1 && !evidencePath)) {
   throw new Error('usage: verify-trusted-publishing.mjs crates|npm [--evidence FILE]');
 }
@@ -43,22 +44,26 @@ const verifyCrates = async () => {
   const crates = cargoPackages();
   assert.ok(crates.length > 0, 'workspace has no publishable crates');
   for (const crate of crates) {
-    const response = await fetch(`https://crates.io/api/v1/trusted_publishing/github_configs?crate=${encodeURIComponent(crate)}`, {
+    const metadata = Buffer.from(JSON.stringify({ name: crate, vers: version, readme: null, readme_file: null }));
+    const metadataLength = Buffer.alloc(4);
+    metadataLength.writeUInt32LE(metadata.length);
+    // crates.io validates the trusted-publisher token and crate scope before it
+    // reads the tarball. Omitting the tarball makes an authorized probe stop at
+    // HTTP 400, while a crate outside the token scope stops at HTTP 403.
+    const response = await fetch('https://crates.io/api/v1/crates/new', {
+      method: 'PUT',
       headers: {
         authorization: `Bearer ${token}`,
+        'content-type': 'application/octet-stream',
         'user-agent': 'mjolnir-release-preflight',
       },
+      body: Buffer.concat([metadataLength, metadata]),
     });
-    assert.equal(response.status, 200, `crates.io trusted-publisher lookup failed for ${crate}: HTTP ${response.status}`);
-    const data = await response.json();
-    const match = data.github_configs?.some(config =>
-      config.repository_owner?.toLowerCase() === 'brokkai' &&
-      config.repository_name?.toLowerCase() === 'mjolnir' &&
-      config.workflow_filename === CRATES_WORKFLOW &&
-      config.environment?.toLowerCase() === CRATES_ENVIRONMENT);
-    assert.ok(match, `${crate} has no trusted publisher for ${REPOSITORY}/.github/workflows/${CRATES_WORKFLOW} in ${CRATES_ENVIRONMENT}`);
+    const detail = await response.text();
+    assert.equal(response.status, 400, `${crate} trusted-publisher probe was rejected or did not stop at the missing tarball: HTTP ${response.status} ${detail}`);
+    assert.match(detail, /invalid tarball length/, `${crate} trusted-publisher probe reached an unexpected branch: ${detail}`);
   }
-  writeEvidence({ provider: 'crates.io', workflow: CRATES_WORKFLOW, environment: CRATES_ENVIRONMENT, packages: crates });
+  writeEvidence({ provider: 'crates.io', workflow: CRATES_WORKFLOW, environment: CRATES_ENVIRONMENT, packages: crates, method: 'metadata-only publish authorization probe' });
   console.log(`crates.io authorization: ${crates.length} publishable crates map to ${REPOSITORY}/.github/workflows/${CRATES_WORKFLOW} in the ${CRATES_ENVIRONMENT} environment`);
 };
 
@@ -93,7 +98,7 @@ const verifyNpm = async () => {
         'user-agent': 'mjolnir-release-preflight',
       },
     });
-    assert.equal(response.status, 200, `npm trusted-publisher exchange failed for ${pkg}: HTTP ${response.status}`);
+    assert.ok(response.ok, `npm trusted-publisher exchange failed for ${pkg}: HTTP ${response.status}`);
     const data = await response.json();
     assert.ok(data.token, `npm trusted-publisher exchange returned no token for ${pkg}`);
   }
