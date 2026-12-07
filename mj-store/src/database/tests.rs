@@ -731,6 +731,7 @@ fn removing_runtime_identity_upgrades_existing_sessions_and_preserves_receipt_hi
     schema::restore_review_state_schema(&connection, 65);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
             "ALTER TABLE sessions ADD COLUMN expected_runtime_identity TEXT;
@@ -807,6 +808,7 @@ fn exact_checkout_migration_preserves_history_and_lifecycle_updates_preserve_sel
     schema::restore_review_state_schema(&connection, 53);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
         "ALTER TABLE sessions DROP COLUMN checkout_json;
@@ -910,6 +912,7 @@ fn clone_publication_evidence_round_trips_and_migration_preserves_old_rows() {
     schema::restore_review_state_schema(&connection, 46);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
             "ALTER TABLE sessions DROP COLUMN publication_json;
@@ -5947,6 +5950,7 @@ fn review_state_migration_moves_the_open_review_and_findings_into_lists() {
     schema::restore_pre145_review_columns(&connection);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
             "DELETE FROM schema_migrations WHERE version >= 145;
@@ -7765,6 +7769,7 @@ fn quota_recovery_migration_advances_the_breaking_floor_and_preserves_cache() {
     schema::restore_review_state_schema(&raw, 43);
     schema::restore_github_v166_schema(&raw);
     schema::restore_pre153_transcript_layout(&raw);
+    schema::restore_pre185_materialized_sessions(&raw);
     raw.execute_batch(
         "DROP TABLE quota_reset_cache;
         DELETE FROM schema_migrations WHERE version >= 44;
@@ -8787,6 +8792,7 @@ fn the_parked_state_migration_keeps_every_session_and_refuses_older_builds() {
     schema::restore_review_state_schema(&raw, 52);
     schema::restore_github_v166_schema(&raw);
     schema::restore_pre153_transcript_layout(&raw);
+    schema::restore_pre185_materialized_sessions(&raw);
     raw.execute_batch(
         "PRAGMA writable_schema = ON;
          UPDATE sqlite_schema
@@ -9457,6 +9463,7 @@ fn obsolete_turn_review_rows_are_retired_before_recovery() {
     schema::drop_environment_schema(&connection);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
             "ALTER TABLE sessions DROP COLUMN no_github_credentials;

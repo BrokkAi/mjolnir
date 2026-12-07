@@ -1557,6 +1557,7 @@ mod tests {
         save_session_to(&path, &session).unwrap();
         let connection = open(&path).unwrap();
         enqueue(&connection, &session.id, "existing");
+        super::super::schema::restore_pre185_materialized_sessions(&connection);
         connection.execute_batch(&format!("DROP TABLE mailbox_delivery_attempts; DELETE FROM schema_migrations WHERE version >= {MAILBOX_ATTEMPT_REVISION}; UPDATE schema_compatibility SET minimum_compatible_version={HISTORY_ONLY_INTENT_REVISION} WHERE singleton=1; PRAGMA user_version={HISTORY_ONLY_INTENT_REVISION};")).unwrap();
         drop(connection);
         let migrated = open(&path).unwrap();
