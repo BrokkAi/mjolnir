@@ -48,3 +48,10 @@ agent-client-protocol.workspace = true
 # Cross-runtime fixtures stay local; versionless dev dependencies are not published.
 mj-targets = { path = "../mj-targets", package = "brokk-mj-targets" }
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
