@@ -201,6 +201,65 @@ impl std::fmt::Display for OracleAlreadyLive {
 
 impl std::error::Error for OracleAlreadyLive {}
 
+/// One child that holds processes on its parent's target, as a cap refusal
+/// names it.
+pub struct LiveSubagent {
+    pub child_session_id: String,
+    pub title: String,
+    pub state: &'static str,
+}
+
+/// The registration write found the parent's live-worker cap full. `live` is
+/// what that write counted.
+pub struct SlotsFullRefusal {
+    pub live: Vec<LiveSubagent>,
+    pub maximum: usize,
+}
+
+impl std::fmt::Debug for SlotsFullRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "SlotsFullRefusal({} live)", self.live.len())
+    }
+}
+
+impl std::fmt::Display for SlotsFullRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "this session already has {} live sub-agents and the maximum is {}",
+            self.live.len(),
+            self.maximum
+        )
+    }
+}
+
+impl std::error::Error for SlotsFullRefusal {}
+
+/// The word a cap refusal uses for a live child's state. An idle child is
+/// told apart from a working one, because only an idle child can be closed
+/// without losing work.
+pub fn live_subagent_state(session: &SessionRecord) -> &'static str {
+    match session.state {
+        mj_core::state::SessionState::Provisioning => "starting",
+        mj_core::state::SessionState::Checkpointing => "checkpointing",
+        mj_core::state::SessionState::Closing
+        | mj_core::state::SessionState::Destroying
+        | mj_core::state::SessionState::StartupCleanup => "stopping",
+        mj_core::state::SessionState::Disconnected => "disconnected",
+        _ => match super::materialized::load_materialized_session_summary(&session.id) {
+            Ok(Some(summary))
+                if matches!(
+                    summary.execution,
+                    mj_core::state::MaterializedExecutionState::Idle
+                ) =>
+            {
+                "idle"
+            }
+            _ => "running",
+        },
+    }
+}
+
 /// Persist a borrowed-target child and its parent relationship atomically.
 pub fn save_subagent_session(
     session: &SessionRecord,
@@ -283,6 +342,22 @@ pub fn register_subagent_with_startup_admitted(
         .map_err(|refusal| match refusal {
             mj_core::state::borrow_machine::BorrowRefusal::OracleAlreadyLive => {
                 anyhow::Error::from(OracleAlreadyLive)
+            }
+            mj_core::state::borrow_machine::BorrowRefusal::SlotsFull { live, maximum } => {
+                // Name the children this write counted, from the state it
+                // counted them in.
+                anyhow::Error::from(SlotsFullRefusal {
+                    live: live
+                        .iter()
+                        .filter_map(|id| committed.state.sessions.get(id))
+                        .map(|session| LiveSubagent {
+                            child_session_id: session.id.clone(),
+                            title: session.message_name(),
+                            state: live_subagent_state(session),
+                        })
+                        .collect(),
+                    maximum,
+                })
             }
             other => anyhow::Error::from(other),
         })?;
