@@ -783,7 +783,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		return DashboardActionNone{}
 	}
 	if d.TransitionFailureKind(session.ID) != nil {
-		return recoverFailed(session.Checkpoint != nil || session.Target != nil, false)
+		return recoverFailed(d.verdict(session.ID).RecoveryAvailable, false)
 	}
 	if operation, ok := d.moveOperations.Get(session.ID); ok && operation.OffersRetry() {
 		dialog := newConfirmDialog(ConfirmationRecoverMove{Operation: operation})
@@ -802,7 +802,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 	// Failed sessions can be inspected or resumed in their retained
 	// environment.
 	if session.State == core.SessionStateError {
-		return recoverFailed(session.Checkpoint != nil || session.Target != nil, false)
+		return recoverFailed(d.verdict(session.ID).RecoveryAvailable, false)
 	}
 	sessionID := session.ID
 	d.FocusPrompt()

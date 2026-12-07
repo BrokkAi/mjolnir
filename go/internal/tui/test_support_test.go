@@ -605,7 +605,11 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 	for id, record := range dashboard.state.Get().Sessions.All() {
 		active := record.State.IsActive()
 		transition, transitioning := record.State.TransitionKind()
-		verdict := client.SessionVerdict{LiveDashboard: active}
+		verdict := client.SessionVerdict{
+			RecoveryAvailable:   record.HasRecoveryCopy() || (record.State == core.SessionStateError && record.Target != nil),
+			PublishedMirrorAtMs: record.PublishedMirrorAtMs,
+			LiveDashboard:       active,
+		}
 		if transitioning && record.LastError == nil {
 			kind := transition
 			verdict.Transition = &kind

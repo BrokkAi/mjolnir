@@ -141,31 +141,31 @@ func TestSessionMirrorPublicationUpdatesRecoveryFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := committedTestWriter(t, path)
-	published := func(state *core.StateState) bool {
+	published := func(state *core.StateState) *int64 {
 		t.Helper()
 		record, ok := state.Sessions.Get("mirror")
 		if !ok {
 			t.Fatal("the session is missing from the state")
 		}
-		return record.HasPublishedMirror
+		return record.PublishedMirrorAtMs
 	}
-	if published(&committedSnapshot(t, owner.writer).State) {
+	if published(&committedSnapshot(t, owner.writer).State) != nil {
 		t.Fatal("a session without a mirror must not report one")
 	}
 	if err := committedExecute(owner.writer, "publish mirror", func(connection *Connection) error {
-		_, err := connection.Exec("INSERT INTO session_mirrors VALUES ('mirror', 1, 1, 'now', 'build', '{}')")
+		_, err := connection.Exec("INSERT INTO session_mirrors VALUES ('mirror', 1, 1, '2026-01-01T00:00:00Z', 'build', '{}')")
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !published(&committedSnapshot(t, owner.writer).State) {
-		t.Fatal("the publication must update the committed recovery fact")
+	if at := published(&committedSnapshot(t, owner.writer).State); at == nil || *at != 1_767_225_600_000 {
+		t.Fatalf("the publication must update the committed recovery fact: %v", at)
 	}
 	loaded, err := LoadStateFrom(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !published(&loaded) {
+	if published(&loaded) == nil {
 		t.Fatal("the stored state must report the published mirror")
 	}
 	if err := committedExecute(owner.writer, "remove mirror", func(connection *Connection) error {
@@ -174,7 +174,7 @@ func TestSessionMirrorPublicationUpdatesRecoveryFact(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if published(&committedSnapshot(t, owner.writer).State) {
+	if published(&committedSnapshot(t, owner.writer).State) != nil {
 		t.Fatal("removing the mirror must clear the committed recovery fact")
 	}
 	if err := owner.Shutdown(); err != nil {

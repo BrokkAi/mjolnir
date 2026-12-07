@@ -176,7 +176,11 @@ type SessionVerdict struct {
 	ChangeWorkspace   SessionOffer `json:"change_workspace"`
 	ContainerSettings SessionOffer `json:"container_settings"`
 	Resume            SessionOffer `json:"resume"`
-	WorkingChildren   int          `json:"working_children"`
+	// RecoveryAvailable is omitted when false.
+	RecoveryAvailable bool `json:"recovery_available,omitempty"`
+	// PublishedMirrorAtMs is omitted when absent.
+	PublishedMirrorAtMs *int64 `json:"published_mirror_at_ms,omitempty"`
+	WorkingChildren     int    `json:"working_children"`
 	// WorkingDescendants defaults to 0 when absent (serde default).
 	WorkingDescendants int `json:"working_descendants"`
 	UnfinishedChildren int `json:"unfinished_children"`
@@ -192,8 +196,10 @@ func (v SessionVerdict) Equal(other SessionVerdict) bool {
 	left, right := v, other
 	left.Transition, right.Transition = nil, nil
 	left.TransitionFailure, right.TransitionFailure = nil, nil
+	left.PublishedMirrorAtMs, right.PublishedMirrorAtMs = nil, nil
 	return left == right && quotaOptionalEqual(v.Transition, other.Transition) &&
-		quotaOptionalEqual(v.TransitionFailure, other.TransitionFailure)
+		quotaOptionalEqual(v.TransitionFailure, other.TransitionFailure) &&
+		quotaOptionalEqual(v.PublishedMirrorAtMs, other.PublishedMirrorAtMs)
 }
 
 // SessionOffer is whether a session action is offered, and why not.

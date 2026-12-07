@@ -414,6 +414,9 @@ func recoveryAgeClock(session *core.SessionRecord, dashboard *DashboardState, no
 		dashboard.TransitionFailureKind(session.ID) != nil {
 		return "", false
 	}
+	if session.PublishedMirrorAtMs != nil {
+		return checkpointAgeMs(now, *session.PublishedMirrorAtMs), true
+	}
 	if session.Checkpoint == nil {
 		return "", false
 	}

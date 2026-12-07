@@ -280,7 +280,7 @@ func ImportNativeSession(
 	}
 	recordedNativeSessionID := nativeSessionID
 	state.Sessions.Insert(sessionID, core.SessionRecord{
-		HasPublishedMirror:   false,
+		PublishedMirrorAtMs:  nil,
 		OracleChoice:         nil,
 		Oracle:               true,
 		NotificationsIgnored: false,

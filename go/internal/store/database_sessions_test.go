@@ -82,7 +82,7 @@ func TestSessionMirrorLossWritersPreserveCheckpoints(t *testing.T) {
 			}
 		}
 		if kind == "mirror" {
-			exec("INSERT INTO session_mirrors VALUES ('session', 1, 1, 'now', 'build', '{}')")
+			exec("INSERT INTO session_mirrors VALUES ('session', 1, 1, '2026-01-01T00:00:00Z', 'build', '{}')")
 		} else if kind == "legacy" {
 			exec("INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('session', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1)")
 		}

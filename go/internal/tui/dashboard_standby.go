@@ -89,6 +89,7 @@ func dashboardVerdictEqual(a, b *client.SessionVerdict) bool { return a.Equal(*b
 func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, client.SessionVerdict]) {
 	if !d.sessionVerdicts.Get().Equal(verdicts, dashboardVerdictEqual) {
 		d.sessionVerdicts.Set(verdicts)
+		d.SetState(*d.state.Get())
 		d.RebuildResumeRows()
 	}
 }

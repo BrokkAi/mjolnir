@@ -1821,6 +1821,7 @@ func (d *DashboardState) ResumeCheckpointArchives() core.SnapshotMap[string, str
 // RememberStoppedRecord keeps one stopped record that something loaded on
 // demand: the session `mj go` starts in, or a session just imported.
 func (d *DashboardState) RememberStoppedRecord(session client.SessionRecordWithVerdict) {
+	session.Record.PublishedMirrorAtMs = session.Verdict.PublishedMirrorAtMs
 	d.stoppedRecords.Insert(session.Record.ID, session)
 }
 

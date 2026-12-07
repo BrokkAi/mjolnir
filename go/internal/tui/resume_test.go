@@ -1222,6 +1222,16 @@ func TestGoldenResumeDialogTable(t *testing.T) {
 	dashboard.HandleKey(key(tea.KeyLeft))
 	resumeAppendGolden(&output, "Left returns to Hel", 120, 34, dashboard)
 
+	mirror := stoppedSession()
+	mirror.Checkpoint = nil
+	mirrorAtMs := int64(1_700_000_000_000)
+	mirror.PublishedMirrorAtMs = &mirrorAtMs
+	dashboard = resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{mirror}))
+	publishFixtureVerdicts(dashboard)
+	openResumeDialog(dashboard, 1, []ImportProfileOption{})
+	resumeSwitchToHel(t, dashboard)
+	resumeAppendGolden(&output, "mirror-only recovery", 120, 34, dashboard)
+
 	dashboard = resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{stoppedSession()}))
 	profiles := func() []ImportProfileOption {
 		return []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{

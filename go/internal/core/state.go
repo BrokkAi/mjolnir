@@ -2795,15 +2795,15 @@ type SessionRecord struct {
 	DismissedFailure    *FailureIdentity    `json:"-"`
 	LastCheckpointError *string             `json:"last_checkpoint_error,omitempty"`
 	Checkpoint          *CheckpointMetadata `json:"checkpoint,omitempty"`
-	// HasPublishedMirror is the committed mirror publication, loaded from the
-	// store and never persisted in session JSON.
-	HasPublishedMirror bool `json:"-"`
+	// PublishedMirrorAtMs is the committed mirror publication time, loaded
+	// from the store and never persisted in session JSON.
+	PublishedMirrorAtMs *int64 `json:"-"`
 }
 
 // HasRecoveryCopy reports whether the session has a legacy checkpoint or a
 // published mirror to recover from.
 func (r *SessionRecord) HasRecoveryCopy() bool {
-	return r.Checkpoint != nil || r.HasPublishedMirror
+	return r.Checkpoint != nil || r.PublishedMirrorAtMs != nil
 }
 
 func (r *SessionRecord) UnmarshalJSON(data []byte) error {
