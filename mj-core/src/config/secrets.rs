@@ -221,24 +221,6 @@ impl Environment {
         self.resolved.insert(key.to_owned(), value);
     }
 
-    /// Forget what [`Self::supply`], [`Self::refuse`] and [`Self::inherit`]
-    /// settled for `key`, and resolve the entry the table spells for it again,
-    /// if it spells one. The caller then settles the key from its sources.
-    pub(super) fn reset_key(&mut self, key: &str) {
-        self.resolved.remove(key);
-        self.unresolved.remove(key);
-        if let Some(value) = self.sources.get(key) {
-            match resolve_active(key, value) {
-                Ok(value) => {
-                    self.resolved.insert(key.to_owned(), value);
-                }
-                Err(error) => {
-                    self.unresolved.insert(key.to_owned(), format!("{error:#}"));
-                }
-            }
-        }
-    }
-
     /// Make `key` unusable for `reason`, whatever the table says.
     pub(super) fn refuse(&mut self, key: &str, reason: String) {
         self.resolved.remove(key);

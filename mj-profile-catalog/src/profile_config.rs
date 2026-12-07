@@ -461,11 +461,7 @@ fn discover_with_provenance(
         !cancelled.load(std::sync::atomic::Ordering::Acquire),
         "profile discovery cancelled"
     );
-    // The catalog keeps the profile as it was loaded; DSH's key lives in
-    // files that change under it.
-    let mut profile = config.named_profile(profile_id)?.clone();
-    profile.refresh_dsh_credentials();
-    let profile = &profile;
+    let profile = config.named_profile(profile_id)?;
     let mut environment = profile.environment.resolved().clone();
     let _ = mj_worker_staging::worker_binary::apply_claude_setup_token(
         &mut environment,
