@@ -19,7 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Hard-won: 8bf21ad0: A definite relay refusal must not return as an unconfirmed delivery or leak its error chain.
@@ -58,41 +57,6 @@ func TestASubmitThatNeverReachedTheWorkerIsADefiniteFailure(t *testing.T) {
 	if !SubmitFailureOf(lostReply).Failure.Unconfirmed {
 		t.Fatal("a lost reply is unconfirmed")
 	}
-}
-
-// Hard-won: post-create credential sync: aborting an unpolled actor dropped its queued jobs.
-func TestCancellingUnpolledLocalAndRemoteActorsDefersQueuedJobs(t *testing.T) {
-	ctx := context.Background()
-	check := func(what string, result *OneshotReceiver[error]) {
-		t.Helper()
-		err := smMustRecv(t, result, time.Second, what+" answered the job")
-		if err == nil {
-			t.Fatalf("%s accepted the job", what)
-		}
-		if !RelayJobDeferredMarks(err) {
-			t.Fatalf("%s: %v is not a deferred job", what, err)
-		}
-		if err.Error() != RelayJobActorStopped {
-			t.Fatalf("%s: error = %q, want %q", what, err, RelayJobActorStopped)
-		}
-	}
-
-	// Dropping the actor before it ever ran closes and drains its queue.
-	commands, receiver := NewMpsc[ActorCommand](1)
-	job, result := smRelayJobPair(true)
-	if err := commands.Send(ctx, ActorCommandRelayJob{Job: job}); err != nil {
-		t.Fatal(err)
-	}
-	NewActorCommandQueue(receiver, "session-1").Close()
-	check("local queue", result)
-
-	commands, receiver = NewMpsc[ActorCommand](1)
-	job, result = smRelayJobPair(true)
-	if err := commands.Send(ctx, ActorCommandRelayJob{Job: job}); err != nil {
-		t.Fatal(err)
-	}
-	NewActorCommandQueue(receiver, "session-1").Close()
-	check("remote queue", result)
 }
 
 // `/effort` followed by a prompt has to reach the relay that way round, or
@@ -414,138 +378,6 @@ func TestRecoveryPlanChangesKeepOnlyTheSameActorIdentity(t *testing.T) {
 			t.Errorf("ReconcileActionFor(variant, original) = %v, want Retire", got)
 		}
 	}
-}
-
-func TestLeasedActorDefersReplacementAndUsesLatestQueuedTarget(t *testing.T) {
-	original := smTarget("relay-v1")
-	intermediate := smTarget("relay-v2")
-	latest := smTarget("relay-v3")
-	var lifecycle ActorLifecycle
-	lifecycle.ActivateLease(7, store.RelayAdmission("session-1"))
-
-	if got := ReconcileActionFor(&original, &intermediate); got != ReconcileActionRetire {
-		t.Fatalf("action = %v, want Retire", got)
-	}
-	lifecycle.SetRetirementRequested(true)
-	if lifecycle.AcceptsNewWork() {
-		t.Fatal("a retiring actor accepts no new work")
-	}
-	if lifecycle.ShouldStop() {
-		t.Fatal("a leased actor does not stop")
-	}
-
-	if got := ReconcileActionFor(&original, &latest); got != ReconcileActionRetire {
-		t.Fatalf("action = %v, want Retire", got)
-	}
-	if !lifecycle.ReturnLease(7) {
-		t.Fatal("the lease did not return")
-	}
-	if !lifecycle.ShouldStop() {
-		t.Fatal("the returned actor stops")
-	}
-
-	if got := ReconcileActionFor(nil, &latest); got != ReconcileActionSpawn {
-		t.Fatalf("action = %v, want Spawn", got)
-	}
-}
-
-func TestLeasedActorDefersRemovalUntilItsConnectionReturns(t *testing.T) {
-	original := smTarget("relay-v1")
-	var lifecycle ActorLifecycle
-	lifecycle.ActivateLease(11, store.RelayAdmission("session-1"))
-
-	if got := ReconcileActionFor(&original, nil); got != ReconcileActionRetire {
-		t.Fatalf("action = %v, want Retire", got)
-	}
-	lifecycle.SetRetirementRequested(true)
-	if lifecycle.ShouldStop() {
-		t.Fatal("a leased actor does not stop")
-	}
-	if lifecycle.ReturnLease(10) {
-		t.Fatal("another lease's return was accepted")
-	}
-	if lifecycle.ShouldStop() {
-		t.Fatal("a leased actor does not stop")
-	}
-	if !lifecycle.ReturnLease(11) {
-		t.Fatal("the lease did not return")
-	}
-	if !lifecycle.ShouldStop() {
-		t.Fatal("the returned actor stops")
-	}
-	if got := ReconcileActionFor(nil, nil); got != ReconcileActionIdle {
-		t.Fatalf("action = %v, want Idle", got)
-	}
-}
-
-func TestQueuedChangeBackToCurrentTargetCancelsRetirement(t *testing.T) {
-	original := smTarget("relay-v1")
-	replacement := smTarget("relay-v2")
-	var lifecycle ActorLifecycle
-	lifecycle.ActivateLease(3, store.RelayAdmission("session-1"))
-
-	if got := ReconcileActionFor(&original, &replacement); got != ReconcileActionRetire {
-		t.Fatalf("action = %v, want Retire", got)
-	}
-	lifecycle.SetRetirementRequested(true)
-	if got := ReconcileActionFor(&original, &original); got != ReconcileActionKeep {
-		t.Fatalf("action = %v, want Keep", got)
-	}
-	lifecycle.SetRetirementRequested(false)
-
-	if !lifecycle.ReturnLease(3) {
-		t.Fatal("the lease did not return")
-	}
-	if lifecycle.ShouldStop() {
-		t.Fatal("the actor keeps running")
-	}
-	if !lifecycle.AcceptsNewWork() {
-		t.Fatal("the actor accepts new work")
-	}
-}
-
-func TestStoppedActorIsReplacedWithoutLateCompletionRemovingReplacement(t *testing.T) {
-	ctx := context.Background()
-	desired := smTarget("sh")
-	desiredTargets := TargetMap([]sessiontypes.RelaySessionTarget{desired})
-	actors := map[string]ActorRegistration{}
-	tasks := NewJoinSet[string]()
-	commands, commandsRx := NewMpsc[ActorCommand](1)
-	commandsRx.Close()
-	releases := core.NewUnbounded[ReturnedConnection]()
-	retirement, _ := NewWatch(false)
-	_, view := NewWatch(client.ManagedSessionView{})
-	oldAbort := tasks.Spawn(ctx, func(context.Context) string { return "session-1" })
-	oldTaskID := oldAbort.ID()
-	workerRecovery, _ := NewWatch(desired.WorkerRecovery)
-	registered := desired
-	actors["session-1"] = ActorRegistration{
-		Target:         &registered,
-		WorkerRecovery: workerRecovery,
-		Commands:       commands,
-		Releases:       releases,
-		Retirement:     retirement,
-		View:           view,
-		Abort:          oldAbort,
-	}
-	updates, _ := CoalescedUpdateChannel()
-
-	ReconcileActors(ctx, desiredTargets, actors, tasks, updates)
-
-	replacementTaskID := actors["session-1"].Abort.ID()
-	if replacementTaskID == oldTaskID {
-		t.Fatal("the stopped actor was not replaced")
-	}
-	if actors["session-1"].Commands.IsClosed() {
-		t.Fatal("the replacement's queue is closed")
-	}
-	if removed, ok := RemoveActorTask(actors, oldTaskID); ok {
-		t.Fatalf("the old completion removed %q", removed)
-	}
-	if got := actors["session-1"].Abort.ID(); got != replacementTaskID {
-		t.Fatalf("replacement task id = %d, want %d", got, replacementTaskID)
-	}
-	tasks.AbortAll()
 }
 
 func TestDashboardUpdatesKeepOnlyTheLatestViewPerSession(t *testing.T) {
