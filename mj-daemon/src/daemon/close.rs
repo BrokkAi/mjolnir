@@ -656,6 +656,11 @@ impl RuntimeState {
                         let accepted_record = state
                             .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent, close_kind, Some(&control))
                             .await?;
+                        let permanent_close_hold = (close_kind == mj_core::state::move_machine::CloseKind::Close)
+                            .then(|| state.session_gate.acquire_close_kind(&session_id, close_kind));
+                        if permanent_close_hold.is_some() {
+                            state.publish_revision();
+                        }
                         drop(_startup_enqueue);
                         #[cfg(all(test, unix))]
                         super::tests::suspend_after_closing_test_hook().await;
@@ -695,6 +700,7 @@ impl RuntimeState {
                                         return Err(error.context(format!("failed to restore session after Suspend acceptance failed: {rollback:#}")));
                                     }
                                     state.reload_controller().await?;
+                                    drop(permanent_close_hold);
                                     state.publish_revision();
                                 }
                                 return Err(error);

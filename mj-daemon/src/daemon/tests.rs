@@ -23277,7 +23277,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         target: mj_core::state::ManagedWorktreeTarget::Local,
     }));
     record.no_project_memory = true;
-    if scenario == "borrow-monitor" || scenario == "borrow-sealed" {
+    if scenario == "borrow-monitor" || scenario == "borrow-sealed" || scenario == "child-closing" {
         let mut parent = record.clone();
         parent.id = "borrow-parent".into();
         parent.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
@@ -23288,6 +23288,8 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         record.managed_worktree = None;
         record.state = if scenario == "borrow-sealed" {
             SessionState::Closing
+        } else if scenario == "child-closing" {
+            SessionState::Running
         } else {
             SessionState::Error
         };
@@ -23365,7 +23367,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     if scenario == "mail" {
         *SUSPEND_RESERVATION_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
     }
-    if scenario == "closing" {
+    if scenario == "closing" || scenario == "child-closing" {
         *SUSPEND_AFTER_CLOSING_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
     }
     if scenario == "startup" || scenario == "late-mail" || scenario == "spoiled" {
@@ -23405,11 +23407,13 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         without_checkpoint: scenario == "spoiled"
             || scenario == "startup"
             || scenario == "closing"
+            || scenario == "child-closing"
             || scenario == "late-mail"
             || scenario == "error-monitor",
         confirm_no_checkpoint: scenario == "spoiled"
             || scenario == "startup"
             || scenario == "closing"
+            || scenario == "child-closing"
             || scenario == "late-mail"
             || scenario == "error-monitor",
         interrupt: scenario == "interrupt",
@@ -23454,6 +23458,41 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         tokio::task::yield_now().await;
         spoiled.store(true, Ordering::SeqCst);
         drop(startup_hold);
+    }
+    if scenario == "child-closing" {
+        use mj_core::state::move_machine::CloseKind;
+        tokio::time::timeout(Duration::from_secs(10), reached.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            mj_controller::database::load_session_state(ID).unwrap(),
+            Some(SessionState::Closing)
+        );
+        assert_eq!(
+            state.owner().in_progress_close_kind(ID),
+            Some(CloseKind::Close)
+        );
+        let active_close = state.session_gate.close_kind(ID);
+        assert_eq!(active_close, Some(CloseKind::Close));
+        assert_eq!(
+            mj_core::state::move_machine::submission_fence(
+                mj_core::state::move_machine::RecipientDisposition::Resumable,
+                active_close,
+                &mj_core::relay::RelayCommand::Prompt {
+                    prompt: vec!["not sent".into()]
+                },
+            ),
+            mj_core::state::move_machine::SubmissionFenceDecision::Refuse(
+                mj_core::state::move_machine::SubmissionFenceReason::ClosingForGood,
+            )
+        );
+        pending.abort();
+        resume.notify_one();
+        *SUSPEND_AFTER_CLOSING_HOOK.lock().unwrap() = None;
+        channels.shutdown.shutdown().await.unwrap();
+        server.abort();
+        let _ = server.await;
+        return;
     }
     if scenario == "closing" {
         tokio::time::timeout(Duration::from_secs(10), reached.notified())
@@ -23660,6 +23699,16 @@ async fn suspend_refuses_reservation_spoiled_before_intent() {
 #[tokio::test]
 async fn suspend_sealed_borrower_close_recovery() {
     atomic_suspend_stand_in_case("suspend_sealed_borrower_close_recovery", "borrow-sealed").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn close_child_keeps_permanent_fence_after_suspension_acceptance() {
+    atomic_suspend_stand_in_case(
+        "close_child_keeps_permanent_fence_after_suspension_acceptance",
+        "child-closing",
+    )
+    .await;
 }
 
 // Hard-won: #1765: Closing rejects startup work before teardown.

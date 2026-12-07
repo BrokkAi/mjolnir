@@ -1945,17 +1945,21 @@ async fn run_session_actor_inner(
                             continue;
                         }
                         let result = async {
-                            sync_actor_connection_with_repair(
+                            let command_id = new_command_id("prompt-context")?;
+                            submit_actor_command(
                                 &updates.session_gate,
                                 &target,
                                 &mut connection,
+                                &command_id,
+                                &RelayCommand::InstallPromptContext { text },
                                 &mut repair_waiting,
                             )
                             .await?;
-                            let connection =
-                                connection.as_mut().context("relay is disconnected")?;
-                            connection.install_prompt_context(text).await?;
-                            connection.sync().await
+                            connection
+                                .as_mut()
+                                .context("relay is disconnected")?
+                                .sync()
+                                .await
                         }
                         .await;
                         match &result {
@@ -1974,15 +1978,19 @@ async fn run_session_actor_inner(
                                 &updates,
                             ),
                             Err(error) => {
-                                if !is_final_rejection(error) {
+                                if submission_drops_connection(error) {
                                     connection = None;
                                 }
-                                tracing::warn!(
-                                    session_id = %target.session_id,
-                                    operation = "install_prompt_context",
-                                    error = %error,
-                                    "installing relay prompt context failed"
-                                );
+                                if is_submission_fenced(error) {
+                                    tracing::debug!(session_id = %target.session_id, error = %error, "prompt context submission fenced");
+                                } else {
+                                    tracing::warn!(
+                                        session_id = %target.session_id,
+                                        operation = "install_prompt_context",
+                                        error = %error,
+                                        "installing relay prompt context failed"
+                                    );
+                                }
                             }
                         }
                         if reply

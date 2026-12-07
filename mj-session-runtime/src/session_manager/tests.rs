@@ -3070,6 +3070,70 @@ async fn relay_attach_does_not_probe_or_install_project_memory() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn install_prompt_context_is_fenced_without_dropping_connection() {
+    const CHILD: &str = "MJ_TEST_INSTALL_PROMPT_CONTEXT_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "install_prompt_context_is_fenced_without_dropping_connection",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let target = leased_relay_target(root.path());
+    let (commands, commands_rx) = mpsc::channel(8);
+    let (releases, releases_rx) = mpsc::unbounded_channel();
+    let (_retirement, retirement_rx) = watch::channel(false);
+    let (view_tx, view) = watch::channel(ManagedSessionView::default());
+    let (mut updates, _updates_rx) = coalesced_update_channel();
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    updates.session_gate = gate.clone();
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target,
+        commands_rx,
+        releases_rx,
+        retirement_rx,
+        view_tx,
+        updates,
+    ));
+    let handle = ManagedSessionHandle {
+        session_id: LEASED_RELAY_SESSION.into(),
+        commands,
+        releases,
+        view,
+    };
+    handle.sync_now().await.unwrap();
+    let generation = handle.view().connection_generation;
+    let requests = || std::fs::read_to_string(root.path().join(RELAY_REQUEST_LOG)).unwrap();
+    let before = requests().lines().filter(|line| *line == "submit").count();
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let error = handle
+        .install_prompt_context("must not send".into())
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("submission fenced"));
+    assert_eq!(
+        requests().lines().filter(|line| *line == "submit").count(),
+        before
+    );
+    assert!(handle.view().connected);
+    drop(hold);
+    handle.sync_now().await.unwrap();
+    assert_eq!(handle.view().connection_generation, generation);
+    drop(handle);
+    tokio::time::timeout(Duration::from_secs(5), actor)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn installed_prompt_handoff_is_journaled_and_persisted_without_a_user_turn() {
     const CHILD: &str = "MJ_TEST_PROMPT_HANDOFF_PERSISTENCE_CHILD";
     if std::env::var_os(CHILD).is_none() {
