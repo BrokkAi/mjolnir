@@ -3158,14 +3158,15 @@ func (r *DurableRelay) enqueueMailboxWake(parentPartition *bool) error {
 // pendingHookSteering is the steering a mailbox hook for hookEvent would
 // deliver, with the queued prompt's hidden context.
 func (r *DurableRelay) pendingHookSteering(hookEvent string) (core.MailboxHookSteering, string, bool) {
-	if hookEvent != "PostToolBatch" ||
-		r.steeringDeliveryMode != SteeringDeliveryModeHookPostToolBatch ||
-		// A turn being interrupted discards its input; the prompt runs next.
-		r.turnCancellationPending() {
+	if hookEvent != "PostToolBatch" || r.steeringDeliveryMode != SteeringDeliveryModeHookPostToolBatch {
 		return core.MailboxHookSteering{}, "", false
 	}
 	operation := r.snapshot.Steering
 	if operation == nil || !operation.IsSettling() {
+		return core.MailboxHookSteering{}, "", false
+	}
+	// A turn being interrupted discards its input; the prompt runs next.
+	if r.turnCancellationPending() {
 		return core.MailboxHookSteering{}, "", false
 	}
 	if r.snapshot.ActivePrompt == nil || r.snapshot.ActivePrompt.CommandID != operation.ActivePromptID {
@@ -3243,8 +3244,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		(r.mailboxDeliveryMode == nil || *r.mailboxDeliveryMode != core.MailboxDeliveryModeToolBoundary) {
 		return empty, nil
 	}
-	if r.hasLiveCheckpointCut() || r.ClosePending() ||
-		r.snapshot.Execution == core.RelayExecutionStateClosing || r.snapshot.Execution == core.RelayExecutionStateClosed {
+	if r.hasLiveCheckpointCut() || r.SealedByClose() {
 		return empty, nil
 	}
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
@@ -3298,6 +3298,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		count++
 	}
 	r.activeHookLease = &lease
+	r.markDrainGateDirty()
 	hookContexts := make([]core.MailboxHookContext, 0, len(events))
 	for _, event := range events {
 		hookContexts = append(hookContexts, core.MailboxHookContext{
@@ -3377,6 +3378,7 @@ func (r *DurableRelay) ExpireMailboxHookLeaseAndPromote(nowMs int64) (bool, erro
 
 func (r *DurableRelay) returnMailboxHookLease(reason core.MailboxHookLeaseReturnReason) error {
 	r.activeHookLease = nil
+	r.markDrainGateDirty()
 	lease := r.snapshot.MailboxHookLease
 	if lease == nil {
 		return nil

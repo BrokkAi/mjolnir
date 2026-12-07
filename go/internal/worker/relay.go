@@ -335,12 +335,22 @@ type RelayGuard struct {
 // waiter takes the lock to look, so it sees this holder's writes once the
 // mutex below is released.
 func (g *RelayGuard) Unlock() {
-	// The gate is replaced only when its facts changed. Only a holder of
-	// the lock stores it, so the compare and the store cannot interleave
-	// with another store.
-	next := g.DurableRelay.drainGateSnapshot()
-	if *g.cell.drainGate.Load() != next {
-		g.cell.drainGate.Store(&next)
+	// The gate is recomputed only after a mutation marked it dirty, and
+	// replaced only when its facts changed. Only a holder of the lock stores
+	// it, so the compare and the store cannot interleave with another store.
+	if g.DurableRelay.drainGateDirty {
+		g.DurableRelay.drainGateDirty = false
+		next := g.DurableRelay.drainGateSnapshot()
+		if *g.cell.drainGate.Load() != next {
+			g.cell.drainGate.Store(&next)
+		}
+	} else if drainGateAudit {
+		// Rust's debug_assert_eq!: an unmarked release left the gate as it
+		// was, so a mutation that skipped markDrainGateDirty shows here.
+		if next := g.DurableRelay.drainGateSnapshot(); *g.cell.drainGate.Load() != next {
+			panic(fmt.Sprintf("the drain gate is stale after an unmarked release: published %+v, relay %+v",
+				*g.cell.drainGate.Load(), next))
+		}
 	}
 	g.cell.released.bump()
 	g.DurableRelay = nil
@@ -428,6 +438,11 @@ type KimiNativeAgentEntry struct {
 // observations newer than the durable controller acknowledgement.
 // Operation-owned command receipts survive separately until their consumers
 // finish.
+// drainGateAudit makes a guard release that was not marked dirty check the
+// published gate against the relay, as Rust's debug build does. The tests
+// turn it on; production never reads the relay for it.
+var drainGateAudit bool
+
 type bufferedSessionChunk struct {
 	commandID       *string
 	update          acpschema.SessionUpdate
@@ -439,6 +454,10 @@ type DurableRelay struct {
 	// activeHookLease is the process-local lease a tool hook holds; it is
 	// never journaled, and the acknowledgement is the delivery commit.
 	activeHookLease *core.MailboxHookLease
+	// drainGateDirty is whether something the drain gate reads may have
+	// changed since the guard last published it. The guard republishes only
+	// then; every mutation of those facts marks it.
+	drainGateDirty bool
 	// timing is process-local measurements; relay mutations are serialized
 	// by RelayCell.
 	timing relayTiming
@@ -1818,12 +1837,20 @@ func (r *DurableRelay) ClearAcpReadiness() {
 	r.setAcpReady(false)
 	r.steeringSupported = nil
 	r.automaticSteering = false
+	r.markDrainGateDirty()
+}
+
+// markDrainGateDirty records that a fact the drain gate reads may have
+// changed, so the releasing guard republishes it.
+func (r *DurableRelay) markDrainGateDirty() {
+	r.drainGateDirty = true
 }
 
 // SetSteeringSupported publishes the current harness's steering support
 // without changing the journal.
 func (r *DurableRelay) SetSteeringSupported(supported *bool) {
 	r.steeringSupported = supported
+	r.markDrainGateDirty()
 }
 
 // EffectiveSteeringSupported is the steering capability combining ACP
@@ -1859,6 +1886,7 @@ func (r *DurableRelay) supportsClearContext() bool {
 // running turn itself.
 func (r *DurableRelay) SetAutomaticSteering(enabled bool) {
 	r.automaticSteering = enabled
+	r.markDrainGateDirty()
 }
 
 // SetSteeringDeliveryMode selects steering delivery for the configured
@@ -1867,6 +1895,7 @@ func (r *DurableRelay) SetAutomaticSteering(enabled bool) {
 // usable hook marker.
 func (r *DurableRelay) SetSteeringDeliveryMode(harness core.HarnessKind, boundaryHook bool) {
 	r.steeringDeliveryMode = steeringDeliveryModeForHarness(harness, boundaryHook)
+	r.markDrainGateDirty()
 }
 
 // SetMailboxDeliveryMode sets when a Codex session's mailbox messages may
@@ -1874,10 +1903,12 @@ func (r *DurableRelay) SetSteeringDeliveryMode(harness core.HarnessKind, boundar
 // drain and the published operational state both read this one field.
 func (r *DurableRelay) SetMailboxDeliveryMode(mode core.MailboxDeliveryMode) {
 	r.mailboxDeliveryMode = &mode
+	r.markDrainGateDirty()
 }
 
 func (r *DurableRelay) updateMailboxDeliveryMode(mode *core.MailboxDeliveryMode) {
 	r.mailboxDeliveryMode = mode
+	r.markDrainGateDirty()
 }
 
 func (r *DurableRelay) inPlaceMoveHoldActive() bool {
@@ -2050,6 +2081,7 @@ func (r *DurableRelay) SetWorkerBuild(build *string) {
 // opens a turn.
 func (r *DurableRelay) SetHarnessTurnPolicy(policy HarnessTurnPolicy) {
 	r.harnessTurns = policy
+	r.markDrainGateDirty()
 }
 
 func (r *DurableRelay) usesClaudeHarnessTurns() bool {
@@ -2120,6 +2152,7 @@ func (r *DurableRelay) recordWorkLiveness(liveness core.WorkLiveness) (bool, err
 
 func (r *DurableRelay) SetTurnVerdictHarness(harness core.HarnessKind) {
 	r.verdictHarness = &harness
+	r.markDrainGateDirty()
 	if _, ok := r.turnContext.DecisionLog(); !ok {
 		log, err := core.DecisionLogOpen(filepath.Join(r.root, "jev-decisions"))
 		if err != nil {

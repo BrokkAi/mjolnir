@@ -587,6 +587,7 @@ func (r *DurableRelay) AirTaskChanged(sessionID string, update core.AirTaskUpdat
 			r.noteTaskSettled()
 		}
 	}
+	r.markDrainGateDirty()
 	return r.persistActivityTransition()
 }
 
@@ -614,6 +615,7 @@ func (r *DurableRelay) promoteHeldHarnessTurn() error {
 	for _, entry := range r.airTasks {
 		if entry.state.Kind == AirTaskStateKindHeldTurnEnded {
 			entry.state = AirTaskState{Kind: AirTaskStateKindTurn}
+			r.drainGateDirty = true
 		}
 	}
 	keys := slices.Sorted(maps.Keys(r.airTasks))
@@ -632,6 +634,7 @@ func (r *DurableRelay) promoteHeldHarnessTurn() error {
 			}
 			first := turn.FirstOrdinal
 			entry.state = AirTaskState{Kind: AirTaskStateKindTurn, TurnOrdinal: &first}
+			r.markDrainGateDirty()
 		}
 	}
 	// Kimi's successor was observed while its prompt still owned the
@@ -1279,6 +1282,7 @@ func (r *DurableRelay) forgetHarnessProcesses() {
 	r.forgetAntigravityState()
 	r.pendingNativeResumes = nil
 	clear(r.airTasks)
+	r.markDrainGateDirty()
 	clear(r.claudePendingStops)
 	r.taskSettledAtMs = nil
 	clear(r.kimiBackgroundTasks)

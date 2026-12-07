@@ -8,6 +8,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+func init() {
+	// Rust asserts the published gate in debug builds; the tests audit every
+	// release that was not marked dirty.
+	drainGateAudit = true
+}
+
 func drainGateEmpty() drainGateSnapshot {
 	return drainGateSnapshot{
 		harnessTurns:           HarnessTurnPolicyCodexAdapter,
@@ -50,9 +56,8 @@ func TestDrainGateDecidesHookEligibility(t *testing.T) {
 	check(&gate, "PostToolUse", nil, true)
 	gate.hasPendingAny = false
 	gate.hasPendingNonParent = false
-	gate.hasPostToolUseSteer = true
-	check(&gate, "PostToolUse", nil, true)
 	gate.hasPostToolBatchSteer = true
+	check(&gate, "PostToolUse", nil, false)
 	check(&gate, "PostToolBatch", nil, true)
 }
 
@@ -63,6 +68,18 @@ func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 	relay.Lock().Unlock()
 	if relay.publishedDrainGate() != before {
 		t.Fatal("releasing an unchanged relay must keep the published gate")
+	}
+	{
+		guard := relay.Lock()
+		_, err := guard.RecordObservation(core.RelayObservationSessionUpdate{Update: journalTestTextChunk("buffered")})
+		rtNoErr(err)
+		if guard.drainGateDirty {
+			t.Fatal("buffering text must not mark the gate dirty")
+		}
+		guard.Unlock()
+	}
+	if relay.publishedDrainGate() != before {
+		t.Fatal("buffered text must keep the published gate")
 	}
 	guard := relay.Lock()
 	guard.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)

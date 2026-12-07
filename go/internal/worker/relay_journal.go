@@ -1032,6 +1032,7 @@ func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core
 		r.turnContext.Invalidate()
 	}
 	idleChanged := r.refreshIdleClock(event.RecordedAtMs)
+	r.markDrainGateDirty()
 	r.recordJournalAppend(path, &event)
 	r.pushHotEvent(event)
 	if r.unpersistedJournalBytes > math.MaxInt-len(encoded) {
@@ -1282,6 +1283,7 @@ func (r *DurableRelay) commitSnapshot(nextSnapshot core.RelaySnapshot) error {
 	}
 	r.timing.snapshotPersists++
 	r.snapshot = nextSnapshot
+	r.markDrainGateDirty()
 	previous := r.durableAcknowledgedThrough
 	r.durableAcknowledgedThrough = r.snapshot.AcknowledgedThrough
 	r.checkpointMailboxText = nil

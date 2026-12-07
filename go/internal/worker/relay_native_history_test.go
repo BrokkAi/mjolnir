@@ -218,6 +218,7 @@ func TestUpgradePreservesExistingUnusedProofDespiteStartupText(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	rtNoErr(relay.flushPendingTextChunk())
 	if err := relay.persistSnapshot(); err != nil {
 		t.Fatal(err)
 	}
