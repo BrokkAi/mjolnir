@@ -773,16 +773,22 @@ pub enum ReviewerRequest {
         #[serde(default)]
         scope: CaptureScope,
         baselines: std::collections::BTreeMap<std::path::PathBuf, String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        default_base: bool,
     },
     /// Record `trees`, the `current_tree` ids of a reviewed capture, as the new
     /// review baselines, pinning each so a later `git gc` cannot collect it.
     RecordReviewed {
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     },
     /// Record `trees` as overridden: a push of that tree is allowed, but unlike
     /// `RecordReviewed` it does not become the base of the next push review.
     RecordOverridden {
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     },
     /// Make `commit` the base of the next push review of one repository. The
     /// worker resolves `path` like a scoped capture (the working directory when
@@ -803,6 +809,8 @@ pub enum ReviewerRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepoDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked: Option<String>,
     pub root: std::path::PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
@@ -1038,6 +1046,19 @@ impl RelayRequest {
             | Self::ReleaseInPlaceMoveDispatch { .. }
             | Self::RestartHarnessInPlace { .. } => super::RELAY_IN_PLACE_MOVE_PROTOCOL,
             Self::Submit { command, .. } => command.minimum_protocol(),
+            Self::Reviewer {
+                request:
+                    ReviewerRequest::CaptureDelta {
+                        default_base: true, ..
+                    },
+                ..
+            } => super::RELAY_STACKED_REVIEW_PROTOCOL,
+            Self::Reviewer {
+                request:
+                    ReviewerRequest::RecordReviewed { stacked, .. }
+                    | ReviewerRequest::RecordOverridden { stacked, .. },
+                ..
+            } if !stacked.is_empty() => super::RELAY_STACKED_REVIEW_PROTOCOL,
             Self::Reviewer {
                 request:
                     ReviewerRequest::CaptureDelta {
@@ -2104,5 +2125,89 @@ impl std::fmt::Display for SuspendBusyReason {
             Self::ReviewInProgress => write!(f, "a review is in progress"),
             Self::ActiveCheckpointBarrier => write!(f, "a checkpoint barrier is active"),
         }
+    }
+}
+
+#[cfg(test)]
+mod stacked_review_protocol_tests {
+    use super::*;
+
+    #[test]
+    fn stacked_review_fields_gate_protocol_and_round_trip() {
+        let capture = |default_base, repositories| RelayRequest::Reviewer {
+            role: None,
+            request: ReviewerRequest::CaptureDelta {
+                repositories,
+                scope: CaptureScope::PushableCommits,
+                baselines: Default::default(),
+                default_base,
+            },
+        };
+        assert_eq!(capture(false, None).minimum_protocol(), 43);
+        assert_eq!(capture(false, Some(vec![])).minimum_protocol(), 49);
+        assert_eq!(capture(true, None).minimum_protocol(), 108);
+        for (overridden, expected) in [(false, 43), (true, 52)] {
+            for stacked in [
+                Default::default(),
+                std::collections::BTreeMap::from([(
+                    std::path::PathBuf::from("/repo"),
+                    "a".repeat(40),
+                )]),
+            ] {
+                let request = if overridden {
+                    ReviewerRequest::RecordOverridden {
+                        trees: Default::default(),
+                        stacked: stacked.clone(),
+                    }
+                } else {
+                    ReviewerRequest::RecordReviewed {
+                        trees: Default::default(),
+                        stacked: stacked.clone(),
+                    }
+                };
+                let request = RelayRequest::Reviewer {
+                    role: None,
+                    request,
+                };
+                assert_eq!(
+                    request.minimum_protocol(),
+                    if stacked.is_empty() { expected } else { 108 }
+                );
+            }
+        }
+        let mut delta = RepoDelta::default();
+        assert!(
+            serde_json::to_value(&delta)
+                .unwrap()
+                .get("stacked")
+                .is_none()
+        );
+        delta.stacked = Some("a".repeat(40));
+        assert_eq!(
+            serde_json::from_value::<RepoDelta>(serde_json::to_value(&delta).unwrap()).unwrap(),
+            delta
+        );
+    }
+
+    #[test]
+    fn legacy_push_findings_default_to_no_stacked_roots() {
+        let record: crate::storage::PushFindingsRecord = serde_json::from_value(
+            serde_json::json!({"review_id":"old", "trees":{}, "synthesis":"findings"}),
+        )
+        .unwrap();
+        assert!(record.stacked.is_empty());
+        assert!(record.base_commits.is_empty());
+        assert!(
+            serde_json::to_value(&record)
+                .unwrap()
+                .get("base_commits")
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(record)
+                .unwrap()
+                .get("stacked")
+                .is_none()
+        );
     }
 }

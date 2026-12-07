@@ -6,6 +6,7 @@ impl RelayClient {
         &mut self,
         role: Option<&str>,
         repositories: Option<Vec<std::path::PathBuf>>,
+        default_base: bool,
     ) -> Result<Vec<mj_core::relay::RepoDelta>> {
         if self.protocol_version < mj_core::relay::RELAY_PUSH_REVIEW_PROTOCOL {
             anyhow::bail!("the session's worker predates push review; restart the session");
@@ -21,6 +22,7 @@ impl RelayClient {
                 baselines: std::collections::BTreeMap::new(),
                 scope: mj_core::relay::CaptureScope::PushableCommits,
                 repositories,
+                default_base,
             },
         )?;
         match self
@@ -36,8 +38,10 @@ impl RelayClient {
         &mut self,
         role: Option<&str>,
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<()> {
-        let request = self.reviewer_request(role, ReviewerRequest::RecordReviewed { trees })?;
+        let request =
+            self.reviewer_request(role, ReviewerRequest::RecordReviewed { trees, stacked })?;
         match self
             .call_with_timeout(request, REVIEW_CAPTURE_TIMEOUT)
             .await?
@@ -53,8 +57,10 @@ impl RelayClient {
         &mut self,
         role: Option<&str>,
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<()> {
-        let request = self.reviewer_request(role, ReviewerRequest::RecordOverridden { trees })?;
+        let request =
+            self.reviewer_request(role, ReviewerRequest::RecordOverridden { trees, stacked })?;
         anyhow::ensure!(
             request.supported_at(self.protocol_version),
             "the session's worker predates overridden-tree records; restart the session"

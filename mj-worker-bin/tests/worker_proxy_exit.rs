@@ -8,14 +8,15 @@
 //! worker behind it, its stdout never closed, and the controller waited out
 //! its full relay timeout before noticing.
 
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 mj_core::enable_test_fixtures_on_startup!();
 
+use mj_core::local_sockets::{LocalListener, LocalStream, bind_owned_local_listener};
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ACCEPT_WAIT: Duration = Duration::from_secs(10);
 const EXIT_WAIT: Duration = Duration::from_secs(10);
@@ -32,45 +33,21 @@ impl Drop for ReapChild {
     }
 }
 
-fn accept_within(listener: &UnixListener, wait: Duration) -> UnixStream {
-    listener
-        .set_nonblocking(true)
-        .expect("poll the fake worker listener");
-    let deadline = Instant::now() + wait;
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                stream
-                    .set_nonblocking(false)
-                    .expect("read the accepted proxy connection");
-                // Every fake-worker read and write fails the test instead of
-                // hanging it when the proxy stops moving bytes.
-                stream
-                    .set_read_timeout(Some(wait))
-                    .expect("bound the fake worker reads");
-                stream
-                    .set_write_timeout(Some(wait))
-                    .expect("bound the fake worker writes");
-                return stream;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(
-                    Instant::now() < deadline,
-                    "relay proxy never connected to control.sock"
-                );
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(error) => panic!("accept the relay proxy connection: {error}"),
-        }
-    }
+async fn accept_within(listener: &LocalListener, wait: Duration) -> LocalStream {
+    tokio::time::timeout(wait, async {
+        listener.accept_pending().await?.finish().await
+    })
+    .await
+    .expect("relay proxy connection timed out")
+    .expect("accept the relay proxy connection")
 }
 
 // Hard-won: 5dc31b4: a dead worker left its proxy waiting for the 900-second relay timeout.
-#[test]
-fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() {
+#[tokio::test]
+async fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() {
     let root = tempfile::tempdir().expect("create a proxy test root");
-    let listener =
-        UnixListener::bind(root.path().join("control.sock")).expect("bind a fake control socket");
+    let (listener, _guard) = bind_owned_local_listener(&root.path().join("control.sock"))
+        .expect("bind a fake control socket");
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_mj-worker"));
     command
@@ -87,15 +64,16 @@ fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() {
     // wrong reason.
     let _client_stdout = proxy.0.stdout.take().expect("relay proxy stdout");
 
-    let mut worker = accept_within(&listener, ACCEPT_WAIT);
+    let mut worker = accept_within(&listener, ACCEPT_WAIT).await;
     // The proxy forwards nothing until its client speaks first.
     client_stdin
         .write_all(b"hello\n")
         .expect("send the first request");
     client_stdin.flush().expect("flush the first request");
     let mut request = [0_u8; 6];
-    worker
-        .read_exact(&mut request)
+    tokio::time::timeout(ACCEPT_WAIT, worker.read_exact(&mut request))
+        .await
+        .unwrap()
         .expect("the proxy forwards the first request");
     assert_eq!(&request, b"hello\n");
 
@@ -122,10 +100,10 @@ fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() {
     drop(client_stdin);
 }
 
-#[test]
-fn proxy_stdin_eof_half_closes_worker_socket() {
+#[tokio::test]
+async fn proxy_stdin_eof_half_closes_worker_socket() {
     let root = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(root.path().join("control.sock")).unwrap();
+    let (listener, _guard) = bind_owned_local_listener(&root.path().join("control.sock")).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_mj-worker"));
     command
         .args(["worker", "proxy", "--root"])
@@ -143,17 +121,29 @@ fn proxy_stdin_eof_half_closes_worker_socket() {
         let mut bytes = Vec::new();
         let _ = output_sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
     });
-    let mut worker = accept_within(&listener, ACCEPT_WAIT);
+    let mut worker = accept_within(&listener, ACCEPT_WAIT).await;
     stdin.write_all(b"request").unwrap();
     let mut request = [0; 7];
-    worker.read_exact(&mut request).unwrap();
+    tokio::time::timeout(ACCEPT_WAIT, worker.read_exact(&mut request))
+        .await
+        .unwrap()
+        .unwrap();
     drop(stdin);
     let mut byte = [0; 1];
-    assert_eq!(worker.read(&mut byte).unwrap(), 0);
+    assert_eq!(
+        tokio::time::timeout(ACCEPT_WAIT, worker.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
     // A half-close, not a full close: the reply written after EOF still
     // reaches the client whole, across more than one 64 KiB pipe buffer.
     let reply: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
-    worker.write_all(&reply).unwrap();
+    tokio::time::timeout(ACCEPT_WAIT, worker.write_all(&reply))
+        .await
+        .unwrap()
+        .unwrap();
     drop(worker);
     let output = output
         .recv_timeout(EXIT_WAIT)

@@ -1,0 +1,725 @@
+// Port of the tests of mj-controller/src/controller/subagents.rs.
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// subagentsInChild runs the calling test alone in a child with its own store
+// (Rust: `IsolatedTest::new(test_name(module_path!(), ..)).env(MARKER, "1")
+// .isolated_store(..).run()`) and reports whether this is that child.
+func subagentsInChild(t *testing.T, marker string, configure func(test *targets.IsolatedTest)) bool {
+	t.Helper()
+	if _, ok := os.LookupEnv(marker); ok {
+		return true
+	}
+	test := targets.NewIsolatedTest(targets.TestName("controller::subagents::tests", t.Name())).
+		Env(marker, "1").
+		IsolatedStore(t.TempDir())
+	if configure != nil {
+		configure(test)
+	}
+	runIsolatedChild(t, test)
+	return false
+}
+
+// Hard-won: #1331: report cleanup must not escape into unrelated reports or symlink targets.
+func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	temp := t.TempDir()
+	root := filepath.Join(temp, ".mj/agents")
+	outside := filepath.Join(temp, "outside")
+	requireNoError(t, os.MkdirAll(filepath.Join(root, "aa"), 0o755))
+	requireNoError(t, os.MkdirAll(filepath.Join(root, "bb"), 0o755))
+	requireNoError(t, os.MkdirAll(outside, 0o755))
+	requireNoError(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("outside report"), 0o644))
+	requireNoError(t, os.Symlink(outside, filepath.Join(root, "cc")))
+	cleanup := subagentReportCleanup{
+		backend: core.TargetsTargetLocator{
+			Kind:       core.TargetsTargetLocatorLocalBare,
+			WorkerRoot: filepath.Join(temp, "0123456789abcdef0123456789abcdef"),
+		},
+		sessionID: "0123456789abcdef0123456789abcdef",
+		root:      root,
+		childIDs:  []string{"aa", "cc"},
+	}
+	executor := &core.ProcessExecutor{}
+	requireNoError(t, cleanup.execute(executor))
+	requirePathAbsent(t, filepath.Join(root, "aa"))
+	requirePathAbsent(t, filepath.Join(root, "cc"))
+	if info, err := os.Stat(filepath.Join(root, "bb")); err != nil || !info.IsDir() {
+		t.Fatal("another parent's child survives")
+	}
+	if info, err := os.Stat(filepath.Join(outside, "keep")); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("child symlinks are never followed")
+	}
+
+	cleanup.childIDs = []string{"../outside"}
+	if cleanup.execute(executor) == nil {
+		t.Fatal("a child id with a path was accepted")
+	}
+	cleanup.childIDs = []string{"bb"}
+	cleanup.root = temp + "/../.mj/agents"
+	if cleanup.execute(executor) == nil {
+		t.Fatal("a root with a traversal was accepted")
+	}
+	cleanup.root = outside
+	if cleanup.execute(executor) == nil {
+		t.Fatal("a root that is not a report root was accepted")
+	}
+
+	// A symlinked `.mj` or report root is refused.
+	elsewhere := filepath.Join(temp, "elsewhere")
+	requireNoError(t, os.MkdirAll(filepath.Join(elsewhere, "agents/bb"), 0o755))
+	linkedProject := filepath.Join(temp, "linked-project")
+	requireNoError(t, os.Mkdir(linkedProject, 0o755))
+	requireNoError(t, os.Symlink(elsewhere, filepath.Join(linkedProject, ".mj")))
+	cleanup.root = filepath.Join(linkedProject, ".mj/agents")
+	if cleanup.execute(executor) == nil {
+		t.Fatal("a symlinked .mj was accepted")
+	}
+	requireDirectory(t, filepath.Join(elsewhere, "agents/bb"))
+	linkedRoot := filepath.Join(temp, "linked-root")
+	requireNoError(t, os.MkdirAll(linkedRoot, 0o755))
+	requireNoError(t, os.Symlink(filepath.Join(elsewhere, "agents"), filepath.Join(linkedRoot, ".mj-agents")))
+	cleanup.root = filepath.Join(linkedRoot, ".mj-agents")
+	if cleanup.execute(executor) == nil {
+		t.Fatal("a symlinked report root was accepted")
+	}
+	requireDirectory(t, filepath.Join(elsewhere, "agents/bb"))
+
+	// A symlinked ancestor above the root is ordinary and allowed.
+	alias := filepath.Join(temp, "alias")
+	requireNoError(t, os.Symlink(temp, alias))
+	requireNoError(t, os.Mkdir(filepath.Join(root, "dd"), 0o755))
+	cleanup.root = filepath.Join(alias, ".mj/agents")
+	cleanup.childIDs = []string{"dd"}
+	requireNoError(t, cleanup.execute(executor))
+	requirePathAbsent(t, filepath.Join(root, "dd"))
+	requireDirectory(t, filepath.Join(root, "bb"))
+	cleanup.childIDs = []string{"bb"}
+
+	cleanup.root = root
+	requireNoError(t, cleanup.execute(executor))
+	requirePathAbsent(t, root)
+	requireNoError(t, cleanup.execute(executor))
+	if info, err := os.Stat(filepath.Join(outside, "keep")); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("the outside report was removed")
+	}
+}
+
+func requirePathAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); err == nil {
+		t.Fatalf("%s still exists", path)
+	}
+}
+
+func requireDirectory(t *testing.T, path string) {
+	t.Helper()
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Fatalf("%s is not a directory", path)
+	}
+}
+
+func runPrepareScript(t *testing.T, directory string, excludeIn *string) string {
+	t.Helper()
+	argv := prepareReportDirArgv(directory, excludeIn)
+	command := exec.Command(argv[0], argv[1:]...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("%v\n%s", err, stderr.String())
+	}
+	return strings.TrimRight(stdout.String(), " \t\n\r")
+}
+
+// A bare project's report root is inside the project, so the script
+// lists it in the repository's `info/exclude` exactly once and the
+// project's `git status` stays clean.
+func TestTheReportDirectoryScriptCreatesTheDirectoryAndKeepsGitStatusClean(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1297: runs sh, du or touch on the controller")
+	}
+	temp := t.TempDir()
+	project := filepath.Join(temp, "project")
+	requireNoError(t, os.MkdirAll(project, 0o755))
+	git := func(args ...string) string { return store.TestGit(project, args) }
+	git("init", "-q")
+	// An exclude file without a trailing newline must not have its last
+	// line joined to the new one.
+	requireNoError(t, os.WriteFile(filepath.Join(project, ".git/info/exclude"), []byte("*.tmp"), 0o644))
+	root := filepath.Join(project, core.ProjectReportRootDir)
+	printed := runPrepareScript(t, root, &project)
+	canonical, err := filepath.EvalSymlinks(root)
+	requireNoError(t, err)
+	if printed != canonical {
+		t.Fatalf("the script prints the absolute directory: %q != %q", printed, canonical)
+	}
+	runPrepareScript(t, root, &project)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "report.md"), []byte("details"), 0o644))
+	exclude, err := os.ReadFile(filepath.Join(project, ".git/info/exclude"))
+	requireNoError(t, err)
+	if string(exclude) != "*.tmp\n/.mj/agents/\n" {
+		t.Fatalf("exclude = %q", exclude)
+	}
+	if status := git("status", "--porcelain", "--ignored=no"); status != "" {
+		t.Fatalf("git status is not clean: %q", status)
+	}
+
+	// Outside a repository there is no exclude to write.
+	plain := filepath.Join(temp, "plain")
+	requireNoError(t, os.MkdirAll(plain, 0o755))
+	reports := filepath.Join(plain, ".mj/agents/child")
+	runPrepareScript(t, reports, &plain)
+	requireDirectory(t, reports)
+}
+
+func TestAReportRootIsUnderTheWorkspaceOrInsideABareProject(t *testing.T) {
+	parent := store.CheckpointTestSession("parent-1")
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/var/lib/hel/workers/parent-1"}
+	parent.ProjectDirectory = nil
+	root, excludeIn := subagentReportRoot(&parent, &backend, parent.RecordCheckout())
+	if root != "/var/lib/hel/workers/parent-1/.mj-agents" || excludeIn != nil {
+		t.Fatalf("%q %v", root, excludeIn)
+	}
+	project := "/home/dev/project/"
+	parent.ProjectDirectory = &project
+	root, excludeIn = subagentReportRoot(&parent, &backend, parent.RecordCheckout())
+	if root != "/home/dev/project/.mj/agents" || excludeIn == nil || *excludeIn != "/home/dev/project" {
+		t.Fatalf("%q %v", root, excludeIn)
+	}
+}
+
+// Hard-won: 5cea6d11569a: a container child inherited its parent's locator and was refused before starting.
+func TestAContainerChildBorrowsItsParentsContainer(t *testing.T) {
+	parentID := "0123456789abcdef0123456789abcdef"
+	childID := "fedcba9876543210fedcba9876543210"
+	container, err := core.ResourceName(parentID)
+	requireNoError(t, err)
+
+	local, err := borrowedLocator(core.TargetLocatorLocalPodman{
+		ContainerID:      container,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "parent-volume"},
+		BorrowedFrom:     nil,
+	}, parentID, childID)
+	requireNoError(t, err)
+	wantLocal := core.TargetLocatorLocalPodman{
+		ContainerID:      container,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "parent-volume"},
+		BorrowedFrom:     &parentID,
+	}
+	if !reflect.DeepEqual(local, wantLocal) {
+		t.Fatalf("%#v != %#v", local, wantLocal)
+	}
+
+	remote, err := borrowedLocator(core.TargetLocatorSshPodman{
+		Host:             "builder",
+		ContainerID:      container,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+		BorrowedFrom:     nil,
+	}, parentID, childID)
+	requireNoError(t, err)
+	wantRemote := core.TargetLocatorSshPodman{
+		Host:             "builder",
+		ContainerID:      container,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+		BorrowedFrom:     &parentID,
+	}
+	if !reflect.DeepEqual(remote, wantRemote) {
+		t.Fatalf("%#v != %#v", remote, wantRemote)
+	}
+	reviewerID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, locator := range []core.TargetLocator{local, remote} {
+		reviewer, err := borrowedLocator(locator, childID, reviewerID)
+		requireNoError(t, err)
+		if !reflect.DeepEqual(reviewer, locator) {
+			t.Fatalf("a child's reviewer must retain the original container owner: %#v != %#v", reviewer, locator)
+		}
+	}
+}
+
+func TestAParentUsingNativeDelegationCannotSpawnMjolnirChildren(t *testing.T) {
+	parent := func(choice *bool) *core.SessionRecord {
+		session := store.CheckpointTestSession("parent")
+		session.Subagents = nil
+		if choice != nil {
+			policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+			if *choice {
+				policy = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: false}
+			}
+			session.Subagents = &policy
+		}
+		return &session
+	}
+	no, yes := false, true
+	for _, choice := range []*bool{&no, nil} {
+		err := ensureParentMayDelegate(parent(choice))
+		if err == nil || err.Error() != "this session does not allow Mjolnir sub-agents" {
+			t.Fatalf("%v", err)
+		}
+	}
+	requireNoError(t, ensureParentMayDelegate(parent(&yes)))
+}
+
+func subagentWorkerRecord(id string, parentID string, title string, requestKey string, createdAt string, orchestrator bool) core.SubagentRecord {
+	return core.SubagentRecord{
+		TaskType:         nil,
+		SpawnWorktree:    nil,
+		ResumeWithParent: false,
+		Kind:             core.SubagentKindWorker,
+		ReviewerLaunch:   nil,
+		ChildSessionID:   id,
+		ParentSessionID:  parentID,
+		TaskName:         title,
+		ProfileID:        "codex",
+		Model:            nil,
+		Effort:           nil,
+		WorkingDirectory: "",
+		InitialPrompt:    "do it",
+		RequestKey:       requestKey,
+		CreatedAt:        createdAt,
+		NoticedTurn:      nil,
+		ReportedFinish:   nil,
+		HandbackTool:     true,
+		Orchestrator:     orchestrator,
+	}
+}
+
+// #1161: idle children held the processes that exhausted their parent's
+// container, yet did not count against the cap. Every child that holds
+// processes counts now; a parked one does not. The refusal is what the
+// parent model reads, so it names the live children and how to free a
+// slot.
+// Hard-won: 6927da2ba976: the live-child cap ignored idle workers until their shared container ran out of process slots.
+func TestTheCapCountsEveryChildHoldingProcessesAndNamesThem(t *testing.T) {
+	if !subagentsInChild(t, "MJ_TEST_SUBAGENT_CAP_CHILD", nil) {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := store.CheckpointTestSession("parent-1")
+	requireNoError(t, store.SaveSession(&parent))
+	for _, child := range []struct {
+		id    string
+		title string
+		state core.SessionState
+	}{
+		{"aaaaaaaa-idle", "Audit the lockfile", core.SessionStateRunning},
+		{"bbbbbbbb-busy", "Run the suite", core.SessionStateRunning},
+		{"cccccccc-park", "Map the parser", core.SessionStateParked},
+		{"dddddddd-done", "Old task", core.SessionStateStopped},
+	} {
+		session := store.CheckpointTestSession(child.id)
+		session.State = child.state
+		title := child.title
+		session.SessionTitleOverride = &title
+		record := subagentWorkerRecord(child.id, "parent-1", child.title, "request-"+child.id, "2026-09-25T00:00:00Z", false)
+		requireNoError(t, store.SaveSubagentSession(&session, &record))
+	}
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	controller := Controller{Config: core.DefaultConfig(), State: state}
+	controller.Config.Subagents.MaxConcurrent = 2
+
+	// Two live children fill a cap of two, idle or not.
+	err = controller.EnsureSubagentSlotAvailable("parent-1", nil)
+	if err == nil {
+		t.Fatal("the cap did not refuse")
+	}
+	refusal := err.Error()
+	if !strings.Contains(refusal, "already has 2 live sub-agents and the maximum is 2") {
+		t.Fatalf("%s", refusal)
+	}
+	if !strings.Contains(refusal, "aaaaaaaa \"Audit the lockfile\"") || !strings.Contains(refusal, "bbbbbbbb \"Run the suite\"") {
+		t.Fatalf("the refusal names every live child: %s", refusal)
+	}
+	if strings.Contains(refusal, "Map the parser") || strings.Contains(refusal, "Old task") {
+		t.Fatalf("parked and stopped children hold no processes: %s", refusal)
+	}
+	if !strings.Contains(refusal, "hands back") || !strings.Contains(refusal, "parked") || !strings.Contains(refusal, "close it") {
+		t.Fatalf("the refusal says how a slot frees up: %s", refusal)
+	}
+	// Starting the parked child again is refused the same way.
+	starting := "cccccccc-park"
+	if controller.EnsureSubagentSlotAvailable("parent-1", &starting) == nil {
+		t.Fatal("restarting the parked child was not refused")
+	}
+	// Input to a live child starts nothing, so the cap never refuses it.
+	starting = "aaaaaaaa-idle"
+	requireNoError(t, controller.EnsureSubagentSlotAvailable("parent-1", &starting))
+
+	// Once one live child is parked, a spawn and a restart both fit.
+	controller.State.Sessions.GetMut("aaaaaaaa-idle").State = core.SessionStateParked
+	requireNoError(t, controller.EnsureSubagentSlotAvailable("parent-1", nil))
+	starting = "cccccccc-park"
+	requireNoError(t, controller.EnsureSubagentSlotAvailable("parent-1", &starting))
+}
+
+func TestOwningOrchestratorUsesOneParentSlotAndHasItsOwnWorkerSlots(t *testing.T) {
+	if !subagentsInChild(t, "MJ_TEST_ORCHESTRATOR_SLOT_ACCOUNTING", nil) {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := store.CheckpointTestSession("root")
+	requireNoError(t, store.SaveSession(&parent))
+
+	saveChild := func(id string, parentID string, orchestrator bool) {
+		child := store.CheckpointTestSession(id)
+		child.State = core.SessionStateRunning
+		title := id
+		child.SessionTitleOverride = &title
+		record := subagentWorkerRecord(id, parentID, id, "req-"+id, "2026-11-21T00:00:00Z", orchestrator)
+		requireNoError(t, store.RegisterSubagentWithStartup(&child, &record, nil, nil, nil, orchestrator))
+	}
+	saveChild("orchestrator", "root", true)
+	saveChild("depth-two-a", "orchestrator", false)
+	saveChild("depth-two-b", "orchestrator", false)
+
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	controller := Controller{Config: core.DefaultConfig(), State: state}
+	if controller.Config.Subagents.MaxConcurrent != 8 {
+		t.Fatalf("max_concurrent = %d", controller.Config.Subagents.MaxConcurrent)
+	}
+	if owner, ok := controller.State.EnvironmentOwnerID("depth-two-a"); !ok || owner != "orchestrator" {
+		t.Fatalf("owner = %q, %v", owner, ok)
+	}
+	controller.Config.Subagents.MaxConcurrent = 2
+	requireNoError(t, controller.EnsureSubagentSlotAvailable("root", nil))
+	err = controller.EnsureSubagentSlotAvailable("orchestrator", nil)
+	if err == nil {
+		t.Fatal("the orchestrator's own cap did not refuse")
+	}
+	refusal := err.Error()
+	if !strings.Contains(refusal, "maximum is 2") {
+		t.Fatalf("%s", refusal)
+	}
+	if !strings.Contains(refusal, "depth-two-a") || !strings.Contains(refusal, "depth-two-b") {
+		t.Fatalf("%s", refusal)
+	}
+
+	saveChild("root-worker", "root", false)
+	state, err = store.LoadState()
+	requireNoError(t, err)
+	controller.State = state
+	if controller.EnsureSubagentSlotAvailable("root", nil) == nil {
+		t.Fatal("the root's cap did not refuse")
+	}
+}
+
+func TestReviewerRegistrationPreloadsInitialInputAndPreservesLegacyGroups(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	}
+	root := t.TempDir()
+	if !subagentsInChild(t, "MJ_TEST_REVIEWER_INITIAL_INPUT", func(test *targets.IsolatedTest) {
+		test.Env("MJ_INSTANCE", "slice-b-reviewer-registration")
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, root)
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	parent := store.CheckpointTestSession("11111111111111111111111111111111")
+	parent.State = core.SessionStateRunning
+	parent.TargetTemplateID = "localhost"
+	parent.ProjectDirectory = &root
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, parent.ID)}
+	requireNoError(t, store.SaveSession(&parent))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	controller := Controller{Config: config, State: state}
+	model, effort := "test-model", "high"
+	relation, err := controller.RegisterSubagent(sessiontypes.RegisterSubagentRequest{
+		SpawnWorktree:       nil,
+		NoGithubCredentials: false,
+		Kind:                core.SubagentKindReviewer,
+		Orchestrator:        false,
+		ReviewerLaunch:      nil,
+		ParentSessionID:     parent.ID,
+		TaskName:            "Review",
+		ProfileID:           "codex",
+		Model:               &model,
+		Effort:              &effort,
+		FastMode:            true,
+		WorkingDirectory:    root,
+		InitialPrompt:       "Review the change",
+		RequestKey:          "review-request",
+		ReportRoot:          nil,
+		Category:            "reviewer",
+	})
+	requireNoError(t, err)
+	id := relation.ChildSessionID
+	group := relation.StartupGroupID()
+	steps, err := store.LoadStartupGroup(id, group)
+	requireNoError(t, err)
+	if len(steps) != 4 {
+		t.Fatalf("steps = %d", len(steps))
+	}
+	state, err = store.LoadState()
+	requireNoError(t, err)
+	backend, _, err := workerlaunch.WorkerPlacement(context.Background(), &controller.Config, &state, id)
+	requireNoError(t, err)
+	launch, _, _, err := workerlaunch.SessionLaunchConfig(&controller.Config, &state, id, &backend, workerstaging.LaunchHistoryStored{})
+	requireNoError(t, err)
+	var launched, stored []string
+	for _, command := range launch.InitialCommands {
+		launched = append(launched, command.CommandID)
+	}
+	for _, step := range steps {
+		stored = append(stored, step.CommandID)
+	}
+	if !reflect.DeepEqual(launched, stored) {
+		t.Fatalf("%v != %v", launched, stored)
+	}
+	if _, ok := launch.InitialCommands[len(launch.InitialCommands)-1].Command.(core.RelayCommandPrompt); !ok {
+		t.Fatalf("the last initial command is %#v", launch.InitialCommands[len(launch.InitialCommands)-1].Command)
+	}
+
+	legacyChild := *state.Sessions.Index(id)
+	legacyChild.ID = "22222222222222222222222222222222"
+	legacyChild.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, legacyChild.ID)}
+	legacyRelation := relation
+	legacyRelation.ChildSessionID = legacyChild.ID
+	legacyRelation.RequestKey = "legacy-review-request"
+	stepJSON, err := core.SerdeJSON(store.StartupStepApiPrompt{Text: legacyRelation.InitialPrompt})
+	requireNoError(t, err)
+	legacyGroup := legacyRelation.RequestKey
+	legacyPrompt := store.StartupDelivery{
+		SessionID:       legacyChild.ID,
+		CommandID:       store.StartupStepID(legacyRelation.RequestKey, "prompt"),
+		StepJSON:        string(stepJSON),
+		Phase:           "pending",
+		GroupID:         &legacyGroup,
+		AcceptedOrdinal: nil,
+		Error:           nil,
+	}
+	requireNoError(t, store.RegisterSubagentWithStartup(&legacyChild, &legacyRelation, []store.StartupDelivery{legacyPrompt}, nil, nil, false))
+	requireNoError(t, RecoverRegisteredSubagentStartup(&legacyRelation, true))
+	modern := legacyRelation.StartupGroupID()
+	modernGroup, err := store.LoadStartupGroup(legacyChild.ID, modern)
+	requireNoError(t, err)
+	if len(modernGroup) != 0 {
+		t.Fatalf("the legacy group was replaced by %d modern steps", len(modernGroup))
+	}
+	next, err := store.NextStartupDelivery(legacyChild.ID)
+	requireNoError(t, err)
+	if next == nil || next.CommandID != legacyPrompt.CommandID {
+		t.Fatalf("next delivery = %+v", next)
+	}
+}
+
+func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
+	if !subagentsInChild(t, "MJ_TEST_REGISTER_ORCHESTRATOR_DEPTH_RULES", nil) {
+		return
+	}
+	installIsolatedWriter(t)
+	workdir := t.TempDir()
+	config := core.DefaultConfig()
+	config.Subagents.MaxConcurrent = 4
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, workdir)
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	makePrimary := func(id string, orchestrators bool) {
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateRunning
+		session.TargetTemplateID = "localhost"
+		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
+		session.ProjectDirectory = &workdir
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+		requireNoError(t, store.SaveSession(&session))
+	}
+	makePrimary("primary-enabled", true)
+	makePrimary("primary-disabled", false)
+
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	controller := &Controller{Config: config, State: state}
+
+	makeRequest := func(parent string, task string, kind core.SubagentKind, orchestrator bool) sessiontypes.RegisterSubagentRequest {
+		category := "straightforward"
+		if orchestrator {
+			category = "orchestrator"
+		}
+		return sessiontypes.RegisterSubagentRequest{
+			SpawnWorktree:       nil,
+			NoGithubCredentials: false,
+			Kind:                kind,
+			Orchestrator:        orchestrator,
+			ReviewerLaunch:      nil,
+			ParentSessionID:     parent,
+			TaskName:            task,
+			ProfileID:           "codex",
+			Model:               nil,
+			Effort:              nil,
+			FastMode:            false,
+			WorkingDirectory:    workdir,
+			InitialPrompt:       "do work",
+			RequestKey:          "req-" + parent + "-" + task,
+			ReportRoot:          nil,
+			Category:            category,
+		}
+	}
+
+	// Top-level with orchestrators = false refuses orchestrator: true.
+	if _, err := controller.RegisterSubagent(makeRequest("primary-disabled", "sup-denied", core.SubagentKindWorker, true)); err == nil {
+		t.Fatal("a parent without orchestrators spawned one")
+	}
+
+	// Top-level with orchestrators = true spawns depth-1 orchestrator.
+	sup, err := controller.RegisterSubagent(makeRequest("primary-enabled", "sup-1", core.SubagentKindWorker, true))
+	if err != nil {
+		t.Fatalf("depth-1 orchestrator should register: %v", err)
+	}
+	if !sup.Orchestrator {
+		t.Fatal("the orchestrator is not one")
+	}
+	if sup.TaskType == nil || *sup.TaskType != "orchestrator" {
+		t.Fatalf("task type = %v", sup.TaskType)
+	}
+	if sup.SpawnWorktree == nil || sup.SpawnWorktree.Worktree.Known() != nil {
+		t.Fatalf("spawn worktree = %+v", sup.SpawnWorktree)
+	}
+	stored, err := store.LoadSubagent(sup.ChildSessionID)
+	requireNoError(t, err)
+	if stored == nil {
+		t.Fatal("the orchestrator was not stored")
+	}
+	if !reflect.DeepEqual(stored.TaskType, sup.TaskType) {
+		t.Fatalf("%v != %v", stored.TaskType, sup.TaskType)
+	}
+	if !reflect.DeepEqual(stored.SpawnWorktree, sup.SpawnWorktree) {
+		t.Fatalf("%+v != %+v", stored.SpawnWorktree, sup.SpawnWorktree)
+	}
+	if owns, known := controller.State.OwnsEnvironment(sup.ChildSessionID); !known || owns {
+		t.Fatalf("owns = %v, known = %v", owns, known)
+	}
+	if controller.State.Sessions.Index(sup.ChildSessionID).Oracle {
+		t.Fatal("the orchestrator may consult an oracle")
+	}
+	if controller.State.Sessions.Index(sup.ChildSessionID).OracleChoice != nil {
+		t.Fatal("the orchestrator has an oracle choice")
+	}
+	github := "https://example.com/test.git"
+	placement := OrchestratorPlacement{
+		TargetID: "localhost",
+		BundleID: "accepted-project",
+		Project: &core.ProjectBundleSnapshot{
+			Bundle: core.ProjectBundle{
+				PrimaryRepo: "test",
+				Repositories: []core.ProjectRepository{{
+					ID:          "test",
+					Github:      &github,
+					Destination: "test",
+				}},
+			},
+			Identities:       map[string]core.RepositoryIdentity{"test": core.RepositoryIdentityFromRemote(github)},
+			NetworkSources:   map[string]core.NetworkGitSource{},
+			PlainDirectories: nil,
+		},
+		Directory:  &workdir,
+		Allocation: nil,
+	}
+	// The stale controller sees only the first child. Once the owner
+	// commits, the writer must refuse a second launch at the same cap.
+	staleController := &Controller{Config: cloneConfigForTest(controller.Config), State: controller.State}
+	staleController.Config.Subagents.MaxConcurrent = 2
+	owner, err := controller.registerSubagentInner(makeRequest("primary-enabled", "owning", core.SubagentKindWorker, true), &placement, nil)
+	requireNoError(t, err)
+	requireNoError(t, staleController.EnsureSubagentSlotAvailable("primary-enabled", nil))
+	_, err = staleController.registerSubagentInner(
+		makeRequest("primary-enabled", "over-cap", core.SubagentKindWorker, true),
+		&OrchestratorPlacement{
+			TargetID:   "localhost",
+			BundleID:   "accepted-project",
+			Project:    controller.State.Sessions.Index(owner.ChildSessionID).Project,
+			Directory:  &workdir,
+			Allocation: nil,
+		},
+		nil,
+	)
+	if err == nil {
+		t.Fatal("the stale controller launched past the cap")
+	}
+	if !strings.Contains(err.Error(), "the maximum is 2") {
+		t.Fatalf("%v", err)
+	}
+	stored2, err := store.LoadState()
+	requireNoError(t, err)
+	ownerRecord := stored2.Sessions.Index(owner.ChildSessionID)
+	if owns, known := stored2.OwnsEnvironment(owner.ChildSessionID); !known || !owns {
+		t.Fatalf("owns = %v, known = %v", owns, known)
+	}
+	if !ownerRecord.NotificationsIgnored || !ownerRecord.NoGithubEvents {
+		t.Fatalf("%+v", ownerRecord)
+	}
+	if ownerRecord.Subagents == nil || !ownerRecord.Subagents.UsesMjolnir() {
+		t.Fatalf("subagents = %+v", ownerRecord.Subagents)
+	}
+	if ownerRecord.Subagents.OrchestratorsEnabled() {
+		t.Fatal("the owner may spawn orchestrators")
+	}
+	if ownerRecord.WorkspaceID != stored2.Sessions.Index("primary-enabled").WorkspaceID {
+		t.Fatalf("%q != %q", ownerRecord.WorkspaceID, stored2.Sessions.Index("primary-enabled").WorkspaceID)
+	}
+	if ownerRecord.Target != nil {
+		t.Fatal("create provisions the owner target")
+	}
+	requireNoError(t, core.ValidateSubagentParent(&owner, true, core.SubagentKindOracle, false))
+	if core.ValidateSubagentParent(&owner, true, core.SubagentKindWorker, true) == nil {
+		t.Fatal("an owner accepted an orchestrator child")
+	}
+
+	// Depth-1 orchestrator spawns depth-2 non-orchestrator worker.
+	d2, err := controller.RegisterSubagent(makeRequest(sup.ChildSessionID, "d2-worker", core.SubagentKindWorker, false))
+	if err != nil {
+		t.Fatalf("depth-2 worker under orchestrator should register: %v", err)
+	}
+	if d2.Orchestrator {
+		t.Fatal("the depth-2 worker is an orchestrator")
+	}
+
+	stored2, err = store.LoadState()
+	requireNoError(t, err)
+	if !stored2.Sessions.Index(sup.ChildSessionID).NotificationsIgnored {
+		t.Fatal("the orchestrator raises notifications")
+	}
+	if !stored2.Sessions.Index(d2.ChildSessionID).NotificationsIgnored {
+		t.Fatal("the depth-2 worker raises notifications")
+	}
+	if stored2.Sessions.Index("primary-enabled").NotificationsIgnored {
+		t.Fatal("the primary session ignores notifications")
+	}
+
+	// Depth-1 orchestrator refuses depth-2 orchestrator.
+	if _, err := controller.RegisterSubagent(makeRequest(sup.ChildSessionID, "d2-sup-denied", core.SubagentKindWorker, true)); err == nil {
+		t.Fatal("a depth-2 orchestrator was accepted")
+	}
+	// Depth-1 orchestrator refuses depth-2 oracle.
+	if _, err := controller.RegisterSubagent(makeRequest(sup.ChildSessionID, "d2-oracle-denied", core.SubagentKindOracle, false)); err == nil {
+		t.Fatal("a depth-2 oracle was accepted")
+	}
+	// Depth-2 worker refuses depth-3 worker.
+	if _, err := controller.RegisterSubagent(makeRequest(d2.ChildSessionID, "d3-denied", core.SubagentKindWorker, false)); err == nil {
+		t.Fatal("a depth-3 worker was accepted")
+	}
+}

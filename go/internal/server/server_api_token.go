@@ -1,14 +1,63 @@
-// Port of mj-server/src/server/api/token.rs (only the certificate pins so far).
+// Port of mj-server/src/server/api/token.rs.
 
 package server
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// APITokenPath is where the bearer token lives. It is a file rather than an
+// environment variable so it survives daemon restarts and so deleting it is
+// the explicit revoke gesture.
+func APITokenPath() string {
+	return core.CurrentDataLayout().APIToken()
+}
+
+// LoadOrCreateAPIToken reads the API bearer token, minting one on first use.
+//
+// A missing file is ordinary first use. An unreadable or too-short one is
+// replaced loudly: refusing to start the daemon over a damaged token file
+// would be a worse answer than asking the caller to re-read the file.
+func LoadOrCreateAPIToken(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		// `read_to_string` refuses a file that is not UTF-8, which is an
+		// unreadable token.
+		if !utf8.Valid(data) {
+			slog.Warn("could not read the Mjolnir API token (stream did not contain valid UTF-8); generating a new one revokes the old token", "path", path)
+			break
+		}
+		token := strings.TrimSpace(string(data))
+		if len(token) >= 32 {
+			return token, nil
+		}
+		slog.Warn("Mjolnir API token is too short; generating a new one revokes the old token", "path", path, "bytes", len(token))
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		slog.Warn(fmt.Sprintf("could not read the Mjolnir API token (%v); generating a new one revokes the old token", err), "path", path)
+	}
+	var bytes [apiTokenBytes]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		return "", fmt.Errorf("generate Mjolnir API token: %w", err)
+	}
+	token := core.LowerHex(bytes[:])
+	if err := core.AtomicWrite(path, []byte(token)); err != nil {
+		return "", fmt.Errorf("persist Mjolnir API token %s: %w", path, err)
+	}
+	return token, nil
+}
 
 // CertificateDerSha256 is the pin a local API client checks the viewer's
 // certificate against: lowercase hex SHA-256 of the certificate's DER bytes.

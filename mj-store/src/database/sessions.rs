@@ -201,6 +201,65 @@ impl std::fmt::Display for OracleAlreadyLive {
 
 impl std::error::Error for OracleAlreadyLive {}
 
+/// One child that holds processes on its parent's target, as a cap refusal
+/// names it.
+pub struct LiveSubagent {
+    pub child_session_id: String,
+    pub title: String,
+    pub state: &'static str,
+}
+
+/// The registration write found the parent's live-worker cap full. `live` is
+/// what that write counted.
+pub struct SlotsFullRefusal {
+    pub live: Vec<LiveSubagent>,
+    pub maximum: usize,
+}
+
+impl std::fmt::Debug for SlotsFullRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "SlotsFullRefusal({} live)", self.live.len())
+    }
+}
+
+impl std::fmt::Display for SlotsFullRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "this session already has {} live sub-agents and the maximum is {}",
+            self.live.len(),
+            self.maximum
+        )
+    }
+}
+
+impl std::error::Error for SlotsFullRefusal {}
+
+/// The word a cap refusal uses for a live child's state. An idle child is
+/// told apart from a working one, because only an idle child can be closed
+/// without losing work.
+pub fn live_subagent_state(session: &SessionRecord) -> &'static str {
+    match session.state {
+        mj_core::state::SessionState::Provisioning => "starting",
+        mj_core::state::SessionState::Checkpointing => "checkpointing",
+        mj_core::state::SessionState::Closing
+        | mj_core::state::SessionState::Destroying
+        | mj_core::state::SessionState::StartupCleanup => "stopping",
+        mj_core::state::SessionState::Disconnected => "disconnected",
+        _ => match super::materialized::load_materialized_session_summary(&session.id) {
+            Ok(Some(summary))
+                if matches!(
+                    summary.execution,
+                    mj_core::state::MaterializedExecutionState::Idle
+                ) =>
+            {
+                "idle"
+            }
+            _ => "running",
+        },
+    }
+}
+
 /// Persist a borrowed-target child and its parent relationship atomically.
 pub fn save_subagent_session(
     session: &SessionRecord,
@@ -226,12 +285,14 @@ pub fn register_subagent_with_startup(
         report_dir,
         category,
         own_environment,
-        |_, _| Ok(()),
+        None,
     )
 }
 
-/// Run the controller's admission policy against the latest committed state
-/// in the same serialized write that registers the child.
+/// Register the child under [`mj_core::state::borrow_machine::admit_registration`],
+/// decided in the same serialized write that consumes the slot, from the
+/// latest committed state and this transaction's rows. `live_worker_cap` is
+/// the most live workers the parent's workspace may have; `None` means no cap.
 pub fn register_subagent_with_startup_admitted(
     session: &SessionRecord,
     subagent: &mj_core::subagent::SubagentRecord,
@@ -239,7 +300,7 @@ pub fn register_subagent_with_startup_admitted(
     report_dir: Option<&str>,
     category: Option<&str>,
     own_environment: bool,
-    admit: impl FnOnce(&State, &mj_core::subagent::SubagentRecord) -> Result<()> + Send + 'static,
+    live_worker_cap: Option<usize>,
 ) -> Result<()> {
     let session = session.clone();
     let subagent = subagent.clone();
@@ -250,39 +311,56 @@ pub fn register_subagent_with_startup_admitted(
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let committed =
             committed_state()?.context("sub-agent admission requires the database writer")?;
-        admit(&committed.state, &subagent)?;
         let parent_state = tx.query_row(
             "SELECT state FROM sessions WHERE session_id=?1",
             [&subagent.parent_session_id],
             |row| row.get::<_, String>(0),
         )?;
-        ensure!(
-            super::values::stored_session_state(&parent_state).can_receive_child_work(),
-            "parent is no longer accepting child work"
+        let mut durable = mj_core::state::borrow_machine::WorkspaceDurable::of(
+            &committed.state,
+            &subagent.parent_session_id,
+            live_worker_cap.unwrap_or(usize::MAX),
         );
-        if !own_environment {
-            super::session_restart::ensure_container_parent_available(
+        durable.parent_state = super::values::stored_session_state(&parent_state);
+        durable.environment_upgrading = !own_environment
+            && super::session_restart::container_parent_upgrading(
                 &tx,
                 &subagent.parent_session_id,
             )?;
-        }
-        if subagent.kind == mj_core::subagent::SubagentKind::Oracle {
-            let mut statement = tx.prepare(
-                "SELECT s.state FROM subagent_sessions c
-                 JOIN sessions s ON s.session_id = c.child_session_id
-                 WHERE c.parent_session_id = ?1 AND c.request_key LIKE 'oracle:%'",
-            )?;
-            let live = statement
-                .query_map([&subagent.parent_session_id], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-                .iter()
-                .filter_map(|state| mj_core::state::SessionState::from_stored(state))
-                .any(mj_core::state::SessionState::can_receive_child_work);
-            drop(statement);
-            if live {
-                return Err(OracleAlreadyLive.into());
+        durable.oracle_live = subagent.kind == mj_core::subagent::SubagentKind::Oracle
+            && oracle_is_live(&tx, &subagent.parent_session_id)?;
+        mj_core::state::borrow_machine::admit_registration(
+            &durable,
+            // The daemon holds the registration gate's read side, so no
+            // repair is running; it refused earlier if one was.
+            mj_core::state::borrow_machine::RegistrationGate::Open,
+            mj_core::state::borrow_machine::Registrant {
+                kind: subagent.kind,
+                borrows: !own_environment,
+            },
+        )
+        .map_err(|refusal| match refusal {
+            mj_core::state::borrow_machine::BorrowRefusal::OracleAlreadyLive => {
+                anyhow::Error::from(OracleAlreadyLive)
             }
-        }
+            mj_core::state::borrow_machine::BorrowRefusal::SlotsFull { live, maximum } => {
+                // Name the children this write counted, from the state it
+                // counted them in.
+                anyhow::Error::from(SlotsFullRefusal {
+                    live: live
+                        .iter()
+                        .filter_map(|id| committed.state.sessions.get(id))
+                        .map(|session| LiveSubagent {
+                            child_session_id: session.id.clone(),
+                            title: session.message_name(),
+                            state: live_subagent_state(session),
+                        })
+                        .collect(),
+                    maximum,
+                })
+            }
+            other => anyhow::Error::from(other),
+        })?;
         super::state_io::insert_session_with_parent(
             &tx,
             &session,
@@ -311,6 +389,22 @@ pub fn register_subagent_with_startup_admitted(
         tx.commit()?;
         Ok(())
     })
+}
+
+/// Whether `parent_session_id` already has a live oracle, read inside the
+/// registration's transaction.
+fn oracle_is_live(tx: &Transaction<'_>, parent_session_id: &str) -> Result<bool> {
+    let mut statement = tx.prepare(
+        "SELECT s.state FROM subagent_sessions c
+         JOIN sessions s ON s.session_id = c.child_session_id
+         WHERE c.parent_session_id = ?1 AND c.request_key LIKE 'oracle:%'",
+    )?;
+    Ok(statement
+        .query_map([parent_session_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .filter_map(|state| mj_core::state::SessionState::from_stored(state))
+        .any(mj_core::state::SessionState::can_receive_child_work))
 }
 
 /// Record the child turn whose completion notice the parent already has.

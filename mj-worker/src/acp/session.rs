@@ -2378,7 +2378,6 @@ pub(super) async fn serve_session(
                 additional_directories,
                 supervisor_spec,
                 leases,
-                #[cfg(unix)]
                 on_restart,
                 resolved,
             } => {
@@ -2394,7 +2393,6 @@ pub(super) async fn serve_session(
                     additional_directories,
                     supervisor_spec,
                     leases,
-                    #[cfg(unix)]
                     on_restart,
                     resume_session,
                     resolved,

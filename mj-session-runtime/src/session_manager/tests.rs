@@ -16,6 +16,28 @@ fn record_mailbox_receipt(key: &str, command: &str, ordinal: u64) -> anyhow::Res
     crate::database::mark_mailbox_event_accepted_for_attempt(key, command, ordinal, "test-attempt")
 }
 
+#[tokio::test]
+async fn actor_submission_fence_marker_survives_submit_reply() {
+    for uncertain in [false, true] {
+        let error = anyhow::anyhow!("fenced").context(actor::SubmissionFenced);
+        let error = if uncertain {
+            error
+        } else {
+            error.context(actor::NotSent)
+        };
+        let (send, response) = oneshot::channel();
+        send.send(Err(actor::submit_failure(&error))).unwrap();
+        let received = PendingRelaySubmit { response }.wait().await.unwrap_err();
+        assert!(is_submission_fenced(&received));
+        assert_eq!(
+            received
+                .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
+                .is_some(),
+            uncertain
+        );
+    }
+}
+
 /// I1-12: a relay's final rejection reaches the user as the relay's reason
 /// alone, not "relay 2.20.0 could not perform submit: relay rejected request
 /// (InvalidState): …", and is not reported as unconfirmed.
@@ -3048,6 +3070,70 @@ async fn relay_attach_does_not_probe_or_install_project_memory() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn install_prompt_context_is_fenced_without_dropping_connection() {
+    const CHILD: &str = "MJ_TEST_INSTALL_PROMPT_CONTEXT_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "install_prompt_context_is_fenced_without_dropping_connection",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let target = leased_relay_target(root.path());
+    let (commands, commands_rx) = mpsc::channel(8);
+    let (releases, releases_rx) = mpsc::unbounded_channel();
+    let (_retirement, retirement_rx) = watch::channel(false);
+    let (view_tx, view) = watch::channel(ManagedSessionView::default());
+    let (mut updates, _updates_rx) = coalesced_update_channel();
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    updates.session_gate = gate.clone();
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target,
+        commands_rx,
+        releases_rx,
+        retirement_rx,
+        view_tx,
+        updates,
+    ));
+    let handle = ManagedSessionHandle {
+        session_id: LEASED_RELAY_SESSION.into(),
+        commands,
+        releases,
+        view,
+    };
+    handle.sync_now().await.unwrap();
+    let generation = handle.view().connection_generation;
+    let requests = || std::fs::read_to_string(root.path().join(RELAY_REQUEST_LOG)).unwrap();
+    let before = requests().lines().filter(|line| *line == "submit").count();
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let error = handle
+        .install_prompt_context("must not send".into())
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("submission fenced"));
+    assert_eq!(
+        requests().lines().filter(|line| *line == "submit").count(),
+        before
+    );
+    assert!(handle.view().connected);
+    drop(hold);
+    handle.sync_now().await.unwrap();
+    assert_eq!(handle.view().connection_generation, generation);
+    drop(handle);
+    tokio::time::timeout(Duration::from_secs(5), actor)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn installed_prompt_handoff_is_journaled_and_persisted_without_a_user_turn() {
     const CHILD: &str = "MJ_TEST_PROMPT_HANDOFF_PERSISTENCE_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -3387,8 +3473,55 @@ async fn wire_budget_queue_refusal_keeps_the_worker_connection() {
             .await
             .unwrap(),
     );
-    let gate = Arc::default();
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
     let mut repair_waiting = None;
+    let before_fence = relay.lock().unwrap().latest_ordinal();
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let error = actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        "fenced-prompt",
+        &RelayCommand::Prompt {
+            prompt: vec!["must not send".into()],
+        },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.downcast_ref::<actor::NotSent>().is_some());
+    let failure = actor::submit_failure(&error);
+    assert!(!failure.unconfirmed && !failure.refused);
+    let (mut updates, _receiver) = coalesced_update_channel();
+    updates.session_gate = gate.clone();
+    let (view, _) = watch::channel(ManagedSessionView::default());
+    let (reply, result) = oneshot::channel();
+    actor::deliver_submit(
+        &target,
+        &mut connection,
+        DeferredSubmit {
+            queued_at: Instant::now(),
+            command_id: "fenced-delivery".into(),
+            command: RelayCommand::Prompt {
+                prompt: vec!["must not send".into()],
+            },
+            reply,
+        },
+        &view,
+        &updates,
+        &mut repair_waiting,
+    )
+    .await;
+    assert!(result.await.unwrap().is_err());
+    assert!(
+        connection.is_some(),
+        "local fencing must preserve the relay connection"
+    );
+    assert_eq!(relay.lock().unwrap().latest_ordinal(), before_fence);
+    drop(hold);
     let queued_id = "q".repeat(128);
     let refused_id = "r".repeat(128);
     let command = RelayCommand::Prompt {
@@ -4119,6 +4252,388 @@ fn fail_if_the_actor_stalls(reason: &'static str) {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn mailbox_fenced_receipt_waits_for_reconnect_clear() {
+    const CHILD: &str = "MJ_TEST_RECONNECT_ACCEPTED_MAILBOX_CLEAR";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "mailbox_fenced_receipt_waits_for_reconnect_clear");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let mut target = leased_relay_target(root.path());
+    target
+        .spec
+        .env
+        .insert(RELAY_SESSION_CONFIGURED.into(), "1".into());
+    target
+        .spec
+        .env
+        .insert(CLEAR_MAILBOX_CONTROL.into(), "1".into());
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "accepted-before-disconnected-clear".into(),
+        source: "test".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "old message".into(),
+        },
+    };
+    crate::database::enqueue_mailbox_event(
+        &event.key,
+        LEASED_RELAY_SESSION,
+        &serde_json::to_string(&event).unwrap(),
+        false,
+        false,
+    )
+    .unwrap();
+    let gate = crate::database::test_fixtures::worker_test_gate();
+    let mut repair_waiting = None;
+    let mut connection = Some(StandaloneSession::connect(&target).await.unwrap());
+    let command_id = crate::mailbox_outbox::mailbox_command_id(&event.key);
+    let ordinal = submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        &command_id,
+        &RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap();
+    connection.as_mut().unwrap().sync().await.unwrap();
+    record_mailbox_receipt(&event.key, &command_id, ordinal).unwrap();
+    assert!(
+        matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
+        Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
+    );
+    connection.take().unwrap().detach().await.unwrap();
+    // The worker completes /clear while the controller is disconnected,
+    // without importing the relay journal into SQLite.
+    {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.path().join("journal-owner.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        mj_worker::stand_in_relay::seed_context_clear(root.path(), "original", "replacement");
+    }
+    assert!(
+        matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
+        Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
+    );
+    use crate::mailbox_outbox::MailboxEventDelivery;
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let (commands, mut commands_rx) = mpsc::channel(8);
+    let (view_tx, view) = watch::channel(ManagedSessionView::default());
+    let (mut updates, _updates_rx) = coalesced_update_channel();
+    updates.session_gate = gate;
+    let handle = ManagedSessionHandle {
+        session_id: LEASED_RELAY_SESSION.into(),
+        commands,
+        releases: mpsc::unbounded_channel().0,
+        view,
+    };
+    // Drive the real submission path without an eager actor reconnect: the
+    // first delivery must see the stale receipt while the close hold is active.
+    let actor = mj_core::runtime::spawn(async move {
+        while let Some(ActorCommand::Submit {
+            queued_at,
+            command_id,
+            command,
+            reply,
+        }) = commands_rx.recv().await
+        {
+            actor::deliver_submit(
+                &target,
+                &mut connection,
+                DeferredSubmit {
+                    queued_at,
+                    command_id,
+                    command,
+                    reply,
+                },
+                &view_tx,
+                &updates,
+                &mut repair_waiting,
+            )
+            .await;
+        }
+        if let Some(connection) = connection {
+            connection.detach().await.unwrap();
+        }
+    });
+    assert!(matches!(
+        handle.deliver_mailbox_event(event.clone()).await.unwrap(),
+        MailboxEventDelivery::Pending(_)
+    ));
+    assert!(matches!(
+        crate::database::mailbox_delivery_state(LEASED_RELAY_SESSION, &event.key).unwrap(),
+        crate::database::MailboxDeliveryState::Accepted(value) if value == ordinal
+    ));
+    drop(hold);
+    assert_eq!(
+        handle.deliver_mailbox_event(event.clone()).await.unwrap(),
+        MailboxEventDelivery::Discarded
+    );
+    drop(handle);
+    actor.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mailbox_submission_check_failure_waits_for_reconnect_clear() {
+    const CHILD: &str = "MJ_TEST_SUBMISSION_CHECK_ACCEPTED_MAILBOX_CLEAR";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "mailbox_submission_check_failure_waits_for_reconnect_clear",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let mut target = leased_relay_target(root.path());
+    target
+        .spec
+        .env
+        .insert(RELAY_SESSION_CONFIGURED.into(), "1".into());
+    target
+        .spec
+        .env
+        .insert(CLEAR_MAILBOX_CONTROL.into(), "1".into());
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "accepted-before-disconnected-clear".into(),
+        source: "test".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "old message".into(),
+        },
+    };
+    crate::database::enqueue_mailbox_event(
+        &event.key,
+        LEASED_RELAY_SESSION,
+        &serde_json::to_string(&event).unwrap(),
+        false,
+        false,
+    )
+    .unwrap();
+    let gate = crate::database::test_fixtures::worker_test_gate();
+    let mut repair_waiting = None;
+    let mut connection = Some(StandaloneSession::connect(&target).await.unwrap());
+    let command_id = crate::mailbox_outbox::mailbox_command_id(&event.key);
+    let ordinal = submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        &command_id,
+        &RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap();
+    connection.as_mut().unwrap().sync().await.unwrap();
+    record_mailbox_receipt(&event.key, &command_id, ordinal).unwrap();
+    assert!(
+        matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
+        Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
+    );
+    connection.take().unwrap().detach().await.unwrap();
+    // The worker completes /clear while the controller is disconnected,
+    // without importing the relay journal into SQLite.
+    {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.path().join("journal-owner.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        mj_worker::stand_in_relay::seed_context_clear(root.path(), "original", "replacement");
+    }
+    assert!(
+        matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
+        Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
+    );
+    use crate::mailbox_outbox::MailboxEventDelivery;
+    let db = rusqlite::Connection::open(crate::database::database_path()).unwrap();
+    db.execute(
+        "UPDATE sessions SET close_kind='invalid' WHERE session_id=?1",
+        [LEASED_RELAY_SESSION],
+    )
+    .unwrap();
+    let (commands, mut commands_rx) = mpsc::channel(8);
+    let (view_tx, view) = watch::channel(ManagedSessionView::default());
+    let (mut updates, _updates_rx) = coalesced_update_channel();
+    updates.session_gate = gate;
+    let handle = ManagedSessionHandle {
+        session_id: LEASED_RELAY_SESSION.into(),
+        commands,
+        releases: mpsc::unbounded_channel().0,
+        view,
+    };
+    // Drive the real submission path without an eager actor reconnect: the
+    // first delivery must see the stale receipt when the pre-connect check fails.
+    let actor = mj_core::runtime::spawn(async move {
+        while let Some(ActorCommand::Submit {
+            queued_at,
+            command_id,
+            command,
+            reply,
+        }) = commands_rx.recv().await
+        {
+            actor::deliver_submit(
+                &target,
+                &mut connection,
+                DeferredSubmit {
+                    queued_at,
+                    command_id,
+                    command,
+                    reply,
+                },
+                &view_tx,
+                &updates,
+                &mut repair_waiting,
+            )
+            .await;
+        }
+        if let Some(connection) = connection {
+            connection.detach().await.unwrap();
+        }
+    });
+    let MailboxEventDelivery::Pending(reason) =
+        handle.deliver_mailbox_event(event.clone()).await.unwrap()
+    else {
+        panic!("a failed pre-connect check must defer the stale receipt");
+    };
+    assert!(reason.contains("actor submission check failed"), "{reason}");
+    assert!(!reason.contains("submission fenced"), "{reason}");
+    assert!(matches!(
+        crate::database::mailbox_delivery_state(LEASED_RELAY_SESSION, &event.key).unwrap(),
+        crate::database::MailboxDeliveryState::Accepted(value) if value == ordinal
+    ));
+    db.execute(
+        "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
+        [LEASED_RELAY_SESSION],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(
+        handle.deliver_mailbox_event(event.clone()).await.unwrap(),
+        MailboxEventDelivery::Discarded
+    );
+    drop(handle);
+    actor.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mailbox_fenced_terminal_outcomes_remain_visible() {
+    use crate::mailbox_outbox::MailboxEventDelivery;
+    const CHILD: &str = "MJ_TEST_FENCED_MAILBOX_TERMINAL";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "mailbox_fenced_terminal_outcomes_remain_visible");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let target = leased_relay_target(root.path());
+    let gate = crate::database::test_fixtures::worker_test_gate();
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let (commands, mut commands_rx) = mpsc::channel(8);
+    let (view_tx, view) = watch::channel(ManagedSessionView::default());
+    let (mut updates, _updates_rx) = coalesced_update_channel();
+    updates.session_gate = gate;
+    let handle = ManagedSessionHandle {
+        session_id: LEASED_RELAY_SESSION.into(),
+        commands,
+        releases: mpsc::unbounded_channel().0,
+        view,
+    };
+    let actor = mj_core::runtime::spawn(async move {
+        let mut connection = None;
+        let mut repair_waiting = None;
+        while let Some(ActorCommand::Submit {
+            queued_at,
+            command_id,
+            command,
+            reply,
+        }) = commands_rx.recv().await
+        {
+            actor::deliver_submit(
+                &target,
+                &mut connection,
+                DeferredSubmit {
+                    queued_at,
+                    command_id,
+                    command,
+                    reply,
+                },
+                &view_tx,
+                &updates,
+                &mut repair_waiting,
+            )
+            .await;
+        }
+        assert!(connection.is_none());
+    });
+    for (key, reason, expected) in [
+        (
+            "discarded-event",
+            crate::database::MAILBOX_CLEARED_REASON,
+            MailboxEventDelivery::Discarded,
+        ),
+        (
+            "failed-event",
+            "unsupported by worker",
+            MailboxEventDelivery::Failed("unsupported by worker".into()),
+        ),
+    ] {
+        let event = mj_core::mailbox::MailboxEvent {
+            key: key.into(),
+            source: "test".into(),
+            wake: false,
+            created_at_ms: 1,
+            body: mj_core::mailbox::MailboxEventBody::PlainText { text: key.into() },
+        };
+        crate::database::enqueue_mailbox_event(
+            key,
+            LEASED_RELAY_SESSION,
+            &serde_json::to_string(&event).unwrap(),
+            false,
+            false,
+        )
+        .unwrap();
+        crate::database::mark_mailbox_event_failed(key, reason).unwrap();
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(5), handle.deliver_mailbox_event(event))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(outcome, expected);
+    }
+    drop(hold);
+    drop(handle);
+    actor.await.unwrap();
+}
+
+#[cfg(unix)]
 // Hard-won: 2b74434f9: stale delivery batches and reconnects could restore pre-clear mailbox messages.
 #[tokio::test]
 async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches() {
@@ -4211,6 +4726,10 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
         ordinal,
     )
     .unwrap();
+    let uncertain = enqueue("actor-uncertain");
+    let connection = rusqlite::Connection::open(crate::database::database_path()).unwrap();
+    connection.execute("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES (?1,'attempt','command','lost acknowledgement')", [&uncertain.key]).unwrap();
+    drop(connection);
     drop(handle);
     tokio::time::timeout(Duration::from_secs(5), actor)
         .await
@@ -4245,6 +4764,92 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
         .unwrap(),
         ordinal
     );
+    let gate = crate::database::test_fixtures::worker_test_gate();
+    assert!(
+        connection.is_some(),
+        "mailbox state is checked only after relay synchronization"
+    );
+    sync_actor_connection(&gate, &target, &mut connection)
+        .await
+        .unwrap();
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let before = connection.as_ref().unwrap().operational().latest_ordinal;
+    let fenced = submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        "held-mailbox",
+        &RelayCommand::DeliverMailboxEvent {
+            event: uncertain.clone(),
+        },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        fenced
+            .downcast_ref::<actor::MailboxAdmissionDeferred>()
+            .is_some()
+    );
+    assert!(actor::is_submission_fenced(&fenced));
+    assert_eq!(
+        connection.as_ref().unwrap().operational().latest_ordinal,
+        before
+    );
+    drop(hold);
+    let error = submit_actor_command(
+        &crate::database::test_fixtures::worker_test_gate(),
+        &target,
+        &mut connection,
+        "uncertain-command",
+        &RelayCommand::DeliverMailboxEvent { event: uncertain },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<actor::MailboxAdmissionDeferred>()
+            .is_some()
+    );
+    assert_eq!(
+        connection.as_ref().unwrap().operational().latest_ordinal,
+        before
+    );
+    let failure = actor::submit_failure(&error);
+    assert!(!failure.unconfirmed);
+    assert!(!failure.refused);
+    assert!(!failure.submission_fenced);
+    assert!(
+        failure
+            .message
+            .contains("session lifecycle or mailbox state prevents submission")
+    );
+    let snapshot_error = submit_actor_command(
+        &crate::database::test_fixtures::worker_test_gate(),
+        &target,
+        &mut connection,
+        "missing-outbox-command",
+        &RelayCommand::DeliverMailboxEvent {
+            event: mj_core::mailbox::MailboxEvent {
+                key: "missing-outbox-row".into(),
+                source: "test".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                    text: "must not send".into(),
+                },
+            },
+        },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    let snapshot_failure = actor::submit_failure(&snapshot_error);
+    assert!(!snapshot_failure.unconfirmed && !snapshot_failure.refused);
     connection.unwrap().detach().await.unwrap();
     let mut relay =
         mj_worker::relay::DurableRelay::open(root.path(), LEASED_RELAY_SESSION, "test").unwrap();
@@ -4310,6 +4915,335 @@ async fn broken_delegation_transport_preserves_worker_control_and_idle_reservati
         .await
         .expect("control sync must remain usable");
     connection.detach().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn actor_submission_check_failure_keeps_connection() {
+    const CHILD: &str = "MJ_TEST_ACTOR_SUBMISSION_CHECK_FAILURE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "actor_submission_check_failure_keeps_connection");
+        return;
+    }
+    for not_sent in [false, true] {
+        let error = anyhow::anyhow!("lookup failed").context(actor::SubmissionCheckFailed);
+        let error = if not_sent {
+            error.context(actor::NotSent)
+        } else {
+            error
+        };
+        assert!(!actor::submission_drops_connection(&error));
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let relay = Arc::new(Mutex::new(
+        mj_worker::relay::DurableRelay::open(root.path(), LEASED_RELAY_SESSION, "test").unwrap(),
+    ));
+    let target = leased_relay_target(root.path());
+    let (client, peer) = relay_ack_race_peer(relay.clone(), None);
+    let mut connection = Some(
+        StandaloneSession::connect_inner(&target, Some(client), None)
+            .await
+            .unwrap(),
+    );
+    let before = relay.lock().unwrap().latest_ordinal();
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "missing-event".into(),
+        source: "test".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "not sent".into(),
+        },
+    };
+    let (updates, _receiver) = coalesced_update_channel();
+    let (view, _) = watch::channel(ManagedSessionView::default());
+    let (reply, result) = oneshot::channel();
+    let mut repair_waiting = None;
+    actor::deliver_submit(
+        &target,
+        &mut connection,
+        DeferredSubmit {
+            queued_at: Instant::now(),
+            command_id: "missing-event".into(),
+            command: RelayCommand::DeliverMailboxEvent { event },
+            reply,
+        },
+        &view,
+        &updates,
+        &mut repair_waiting,
+    )
+    .await;
+    let failure = result.await.unwrap().unwrap_err();
+    assert!(!failure.unconfirmed && !failure.submission_fenced);
+    assert!(
+        failure
+            .message
+            .contains("the command was not sent to the worker")
+    );
+    assert!(failure.message.contains("actor submission check failed"));
+    assert!(connection.is_some());
+    assert_eq!(relay.lock().unwrap().latest_ordinal(), before);
+    drop(connection);
+    peer.abort();
+    let _ = peer.await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn actor_retry_fenced_after_reconnect_keeps_connection() {
+    const CHILD: &str = "MJ_TEST_RETRY_RECONNECT_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "actor_retry_fenced_after_reconnect_keeps_connection");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let relay = Arc::new(Mutex::new(
+        mj_worker::relay::DurableRelay::open(root.path(), LEASED_RELAY_SESSION, "test").unwrap(),
+    ));
+    let mut target = leased_relay_target(root.path());
+    target.spec.args[1] = format!(
+        "touch \"$MJ_TEST_RECONNECT_READY\"; while [ ! -e \"$MJ_TEST_RECONNECT_RELEASE\" ]; do sleep 0.01; done; {}",
+        target.spec.args[1]
+    );
+    let ready = root.path().join("ready");
+    let release = root.path().join("release");
+    target.spec.env.insert(
+        "MJ_TEST_RECONNECT_READY".into(),
+        ready.to_string_lossy().into_owned(),
+    );
+    target.spec.env.insert(
+        "MJ_TEST_RECONNECT_RELEASE".into(),
+        release.to_string_lossy().into_owned(),
+    );
+    let (client, peer) = relay_ack_race_peer(relay, None);
+    let mut connection = Some(
+        StandaloneSession::connect_inner(&target, Some(client), None)
+            .await
+            .unwrap(),
+    );
+    peer.abort();
+    let _ = peer.await;
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let mut repair_waiting = None;
+    let command = RelayCommand::Prompt {
+        prompt: vec!["retry".into()],
+    };
+    let race = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let hold = gate.acquire_close_kind(
+            LEASED_RELAY_SESSION,
+            mj_core::state::move_machine::CloseKind::Close,
+        );
+        std::fs::write(&release, "go").unwrap();
+        hold
+    };
+    let (result, hold) = tokio::join!(
+        actor::submit_actor_command(
+            &gate,
+            &target,
+            &mut connection,
+            "retry",
+            &command,
+            &mut repair_waiting
+        ),
+        race
+    );
+    let error = result.unwrap_err();
+    assert!(error.downcast_ref::<actor::SubmissionFenced>().is_some());
+    assert!(error.downcast_ref::<actor::NotSent>().is_none());
+    assert!(!actor::submission_drops_connection(&error));
+    assert!(connection.is_some());
+    drop(hold);
+    connection.take().unwrap().detach().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn actor_preconnect_fence_does_not_start_worker() {
+    const CHILD: &str = "MJ_TEST_PRECONNECT_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "actor_preconnect_fence_does_not_start_worker");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let mut target = leased_relay_target(root.path());
+    target.spec = CommandSpec::new("sh", ["-c", "touch \"$MJ_TEST_DIAL_MARKER\""]);
+    target.spec.env.insert(
+        "MJ_TEST_DIAL_MARKER".into(),
+        root.path().join("dialed").to_string_lossy().into_owned(),
+    );
+    let mut record = crate::database::load_session_record(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    record.state = mj_core::state::SessionState::Closing;
+    crate::database::save_session(&record).unwrap();
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let mut connection = None;
+    let mut repair_waiting = None;
+    let command = RelayCommand::Prompt {
+        prompt: vec!["not sent".into()],
+    };
+    let error = actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        "closing",
+        &command,
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.downcast_ref::<actor::NotSent>().is_some());
+    assert!(!root.path().join("dialed").exists());
+    assert!(connection.is_none());
+    record.state = mj_core::state::SessionState::Running;
+    crate::database::save_session(&record).unwrap();
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let error = actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        "held",
+        &command,
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.downcast_ref::<actor::NotSent>().is_some());
+    assert!(!root.path().join("dialed").exists());
+    assert!(connection.is_none());
+    drop(hold);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reconnect_skips_notification_pruning_when_durably_closing() {
+    const CHILD: &str = "MJ_TEST_CLOSING_RECONNECT_NOTIFICATION";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "reconnect_skips_notification_pruning_when_durably_closing",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let target = leased_relay_target(root.path());
+    let mut first = StandaloneSession::connect(&target).await.unwrap();
+    let ordinal = first
+        .submit_accepted(
+            "notification-fence-setup".into(),
+            RelayCommand::Prompt {
+                prompt: vec!["hello".into()],
+            },
+        )
+        .await
+        .unwrap();
+    first.detach().await.unwrap();
+    let mut record = crate::database::load_session_record(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    record.state = mj_core::state::SessionState::Closing;
+    record.viewed_through_event_ordinal = ordinal;
+    crate::database::save_session(&record).unwrap();
+    assert!(
+        !crate::database::load_state()
+            .unwrap()
+            .close_kinds
+            .contains_key(LEASED_RELAY_SESSION)
+    );
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let mut connection = None;
+    sync_actor_connection(&gate, &target, &mut connection)
+        .await
+        .unwrap();
+    let connected = connection.as_ref().unwrap();
+    assert!(connected.operational().supports_notification_stack());
+    assert!(connected.operational().latest_ordinal >= ordinal);
+    assert_eq!(connected.operational().notifications_read_through, 0);
+    connection.take().unwrap().detach().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reconnect_skips_notification_pruning_when_fence_lookup_fails() {
+    const CHILD: &str = "MJ_TEST_RECONNECT_PRUNE_LOOKUP_FAILURE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "reconnect_skips_notification_pruning_when_fence_lookup_fails",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let target = leased_relay_target(root.path());
+    let mut first = StandaloneSession::connect(&target).await.unwrap();
+    let ordinal = first
+        .submit_accepted(
+            "prune-lookup-setup".into(),
+            RelayCommand::Prompt {
+                prompt: vec!["hello".into()],
+            },
+        )
+        .await
+        .unwrap();
+    first.detach().await.unwrap();
+    let mut record = crate::database::load_session_record(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    record.viewed_through_event_ordinal = ordinal;
+    crate::database::save_session(&record).unwrap();
+    // Corrupt only the uncached lookup input, leaving the committed view and
+    // every other part of relay attachment readable.
+    let db = rusqlite::Connection::open(crate::database::database_path()).unwrap();
+    db.execute(
+        "UPDATE sessions SET close_kind='invalid' WHERE session_id=?1",
+        [LEASED_RELAY_SESSION],
+    )
+    .unwrap();
+    assert!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, None).is_err());
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let mut connection = None;
+    sync_actor_connection(&gate, &target, &mut connection)
+        .await
+        .expect("lookup failure must not prevent attachment");
+    let connected = connection
+        .as_ref()
+        .expect("the healthy connection is retained");
+    assert!(
+        notifications_read(connected.operational(), ordinal).is_some(),
+        "a read-notification prune was eligible"
+    );
+    assert_eq!(
+        connected.operational().notifications_read_through,
+        0,
+        "lookup failure must fail closed for pruning"
+    );
+    assert!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, None).is_err());
+    db.execute(
+        "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
+        [LEASED_RELAY_SESSION],
+    )
+    .unwrap();
+    connection.take().unwrap().detach().await.unwrap();
 }
 
 #[cfg(unix)]
@@ -6801,7 +7735,10 @@ async fn idle_suspend_preserves_active_reviewer() {
     let reviewer_handle = handle.clone();
     let reviewer = mj_core::runtime::spawn(async move {
         reviewer_handle
-            .reviewer(ReviewerAction::CaptureDelta { repositories: None })
+            .reviewer(ReviewerAction::CaptureDelta {
+                repositories: None,
+                default_base: false,
+            })
             .await
     });
     tokio::time::timeout(Duration::from_secs(10), async {

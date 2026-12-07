@@ -58,3 +58,6 @@ mach2 = "0.4"
 [dev-dependencies]
 proptest = "1"
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Threading"] }

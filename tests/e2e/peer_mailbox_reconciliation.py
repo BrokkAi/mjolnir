@@ -206,7 +206,7 @@ def main():
         run("daemon", "stop")
         with Relay(root / "control.sock") as relay:
             relay.hello()
-            assert relay.protocol >= 108, relay.protocol
+            assert relay.protocol >= 109, relay.protocol
             request_id = uuid.uuid4().hex
             request = {"request_id": request_id, "created_at_ms": int(time.time() * 1000), "action": {"action": "send_message", "params": {"child_session_id": child, "message": "peer accepted before catch-up"}}}
             with socket.socket(socket.AF_UNIX) as conn:

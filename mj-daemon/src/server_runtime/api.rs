@@ -230,6 +230,7 @@ pub trait ExportRuntime: Send + Sync {
         &self,
         _session_id: String,
         _paths: Vec<String>,
+        _default_base: bool,
     ) -> BoxFuture<'_, Result<serde_json::Value>> {
         Box::pin(async { bail!("push review is unavailable") })
     }
@@ -337,8 +338,15 @@ pub trait ExportRuntime: Send + Sync {
     /// of the session before it writes `Closing`, so between admission and that
     /// write the record still says whatever it said. A backend without a daemon
     /// has no close in flight.
-    fn close_is_requested(&self, _session_id: &str) -> bool {
-        false
+    fn in_progress_close_kind(
+        &self,
+        _session_id: &str,
+    ) -> Option<mj_core::state::move_machine::CloseKind> {
+        None
+    }
+
+    fn close_is_requested(&self, session_id: &str) -> bool {
+        self.in_progress_close_kind(session_id).is_some()
     }
 
     fn workspace_session(
@@ -718,11 +726,12 @@ impl ExportRuntime for RuntimeState {
         &self,
         session_id: String,
         paths: Vec<String>,
+        default_base: bool,
     ) -> BoxFuture<'_, Result<serde_json::Value>> {
         Box::pin(async move {
             let accepted = self
                 .review_host()
-                .begin_push(
+                .begin_push_with_base(
                     &session_id,
                     if paths.is_empty() {
                         crate::review_host::ReviewScope::WorkingDirectory
@@ -731,6 +740,7 @@ impl ExportRuntime for RuntimeState {
                             paths.into_iter().map(PathBuf::from).collect(),
                         )
                     },
+                    default_base,
                 )
                 .await
                 .map_err(|error| anyhow!("request_review refused: {}", error.0))?;
@@ -863,8 +873,11 @@ impl ExportRuntime for RuntimeState {
         self.runtime_publication().map(Some)
     }
 
-    fn close_is_requested(&self, session_id: &str) -> bool {
-        RuntimeState::close_is_requested(self, session_id)
+    fn in_progress_close_kind(
+        &self,
+        session_id: &str,
+    ) -> Option<mj_core::state::move_machine::CloseKind> {
+        RuntimeState::in_progress_close_kind(self, session_id)
     }
 
     fn workspace_session(
@@ -1904,9 +1917,12 @@ impl ApiBackend {
                     serde_json::from_slice(&output).context("decode the saved fetch")?;
                 Ok(serde_json::to_value(saved)?)
             }
-            SubagentToolAction::RequestReview { paths } => {
+            SubagentToolAction::RequestReview {
+                paths,
+                default_base,
+            } => {
                 self.exports
-                    .request_review(parent_session_id.to_owned(), paths.clone())
+                    .request_review(parent_session_id.to_owned(), paths.clone(), *default_base)
                     .await
             }
             SubagentToolAction::AskOracle { message } => {

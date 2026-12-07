@@ -1,0 +1,39 @@
+// Helpers of the tests module of mj-sessionwiki/src/sessionwiki.rs that
+// tests of several Rust modules share (wiki_session_for_test,
+// query_rows_for_test, query_rows_with_snapshot_for_test).
+
+package sessionwiki
+
+import (
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+)
+
+func wikiSessionForTest(wikiID string, knownSessions map[string]struct{}) (*client.WikiSessionInfo, error) {
+	connection, err := openReadonly()
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return wikiSessionFrom(connection, wikiID, knownSessions, &topLevelSnapshot{}, mjimport.NewNativeScanCache())
+}
+
+func queryRowsForTest(query string, limit int, includeToolMatches bool) ([]client.WikiRow, error) {
+	return queryRowsWithSnapshotForTest(query, limit, includeToolMatches, &topLevelSnapshot{})
+}
+
+func queryRowsWithSnapshotForTest(query string, limit int, includeToolMatches bool, ownership *topLevelSnapshot) ([]client.WikiRow, error) {
+	connection, err := openReadonly()
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return queryRowsFrom(
+		connection,
+		query,
+		limit,
+		map[string]struct{}{},
+		includeToolMatches,
+		newQueryVisibility(ownership, mjimport.NewNativeScanCache()),
+	)
+}

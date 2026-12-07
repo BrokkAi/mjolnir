@@ -4,6 +4,11 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/BrokkAi/acp-go/schema"
@@ -43,7 +48,7 @@ type SessionManagerUpdate struct {
 
 // SessionManagerUpdateFromView is a view update from a client surface.
 func SessionManagerUpdateFromView(sessionID string, view client.ManagedSessionView) SessionManagerUpdate {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionManagerUpdate::from_view")
+	return SessionManagerUpdate{SessionID: sessionID, View: view}
 }
 
 // SessionCpuTable is the per-session CPU feed's current table.
@@ -81,11 +86,17 @@ type RemoteSessionPublisher struct {
 }
 
 func (p RemoteSessionPublisher) Publish(ctx context.Context, sessionID string, view client.ManagedSessionView) error {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs RemoteSessionPublisher::publish")
+	if err := p.Updates.Send(RemoteManagerUpdatePublish{SessionID: sessionID, View: view}); err != nil {
+		return fmt.Errorf("remote session manager stopped: %w", err)
+	}
+	return nil
 }
 
 func (p RemoteSessionPublisher) TryPublish(sessionID string, view client.ManagedSessionView) error {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs RemoteSessionPublisher::try_publish")
+	if err := p.Updates.Send(RemoteManagerUpdatePublish{SessionID: sessionID, View: view}); err != nil {
+		return fmt.Errorf("remote session manager update queue is unavailable: %w", err)
+	}
+	return nil
 }
 
 // RemoteSessionRequests carries the requests a remote manager's handles make.
@@ -96,7 +107,7 @@ type RemoteSessionRequests struct {
 // Recv waits for the next request; false when the manager has stopped or ctx
 // ended.
 func (r *RemoteSessionRequests) Recv(ctx context.Context) (RemoteSessionRequest, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs RemoteSessionRequests::recv")
+	return r.Requests.Recv(ctx)
 }
 
 // RemoteSessionRequest is a request a remote manager forwards to the daemon:
@@ -151,12 +162,36 @@ func (RemoteSessionRequestReviewer) isRemoteSessionRequest()           {}
 // Requests for one session have to be carried out in the order they were
 // made.
 func RemoteSessionRequestSessionID(request RemoteSessionRequest) string {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs RemoteSessionRequest::session_id")
+	switch request := request.(type) {
+	case RemoteSessionRequestSubmit:
+		return request.SessionID
+	case RemoteSessionRequestSync:
+		return request.SessionID
+	case RemoteSessionRequestRespondElicitation:
+		return request.SessionID
+	case RemoteSessionRequestStopBackgroundTask:
+		return request.SessionID
+	case RemoteSessionRequestReviewer:
+		return request.SessionID
+	}
+	panic(fmt.Sprintf("unknown remote session request %T", request))
 }
 
 // RemoteSessionRequestReject answers a request that will not be forwarded.
 func RemoteSessionRequestReject(request RemoteSessionRequest, message string) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs RemoteSessionRequest::reject")
+	// A receiver that is gone has no one left to tell.
+	switch request := request.(type) {
+	case RemoteSessionRequestSubmit:
+		request.Reply.Send(ClientSubmitReply{Failure: &client.SubmitFailure{Message: message}})
+	case RemoteSessionRequestSync:
+		request.Reply.Send(errors.New(message))
+	case RemoteSessionRequestRespondElicitation:
+		request.Reply.Send(errors.New(message))
+	case RemoteSessionRequestStopBackgroundTask:
+		request.Reply.Send(errors.New(message))
+	case RemoteSessionRequestReviewer:
+		request.Reply.Send(Result[client.ReviewerOutcome]{Err: errors.New(message)})
+	}
 }
 
 // Admission bounds include running work, queued work, and dispatcher
@@ -184,8 +219,11 @@ type requestBudgets struct {
 // mutation that may already be accepted. Owners that can await shutdown use
 // Drain to observe that completion.
 type SessionRequestOrder struct {
-	sender     MpscSender[orderedRequest]
-	budgets    *requestBudgets
+	sender  MpscSender[orderedRequest]
+	budgets *requestBudgets
+	// admission is the supervisor's queue; closing it ends admission while
+	// the supervisor drains what was accepted (Rust drops the sender).
+	admission  *MpscReceiver[orderedRequest]
 	supervisor *core.JoinHandle[struct{}]
 }
 
@@ -209,7 +247,17 @@ type requestPermit struct {
 }
 
 func (p *requestPermit) release() {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs RequestPermit::drop")
+	p.budgets.mu.Lock()
+	defer p.budgets.mu.Unlock()
+	count, admitted := p.budgets.counts[p.stream]
+	if !admitted {
+		panic("admitted request")
+	}
+	if count--; count == 0 {
+		delete(p.budgets.counts, p.stream)
+	} else {
+		p.budgets.counts[p.stream] = count
+	}
 }
 
 type orderedRequest struct {
@@ -219,24 +267,157 @@ type orderedRequest struct {
 
 // NewSessionRequestOrder starts the supervisor.
 func NewSessionRequestOrder() *SessionRequestOrder {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionRequestOrder::new")
+	sender, requests := NewMpsc[orderedRequest](requestsTotal)
+	supervisor := core.Spawn(func() struct{} {
+		superviseRequests(context.Background(), requests)
+		return struct{}{}
+	})
+	return &SessionRequestOrder{
+		sender:     sender,
+		budgets:    &requestBudgets{counts: map[SessionRequestStream]int{}},
+		admission:  requests,
+		supervisor: supervisor,
+	}
 }
 
 // Dispatch admits request and runs forward on it in stream order. Overload is
 // an explicit non-admission (the request is rejected), never ambiguous
 // delivery.
 func (o *SessionRequestOrder) Dispatch(request RemoteSessionRequest, forward func(ctx context.Context, request RemoteSessionRequest)) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionRequestOrder::dispatch")
+	stream := SessionRequestStream{SessionID: RemoteSessionRequestSessionID(request)}
+	if reviewer, ok := request.(RemoteSessionRequestReviewer); ok {
+		stream = SessionRequestStream{SessionID: reviewer.SessionID, Reviewer: true}
+		if reviewer.Role != nil {
+			stream.HasRole, stream.Role = true, *reviewer.Role
+		}
+	}
+	budgets := o.budgets
+	budgets.mu.Lock()
+	total := 0
+	for _, count := range budgets.counts {
+		total += count
+	}
+	if budgets.counts[stream] >= requestsPerStream || total >= requestsTotal {
+		budgets.mu.Unlock()
+		RemoteSessionRequestReject(request, "session request queue is full; request was not accepted")
+		return
+	}
+	// Reserve the bounded channel before the request is forwarded, so even a
+	// failed supervisor can refuse with a definite non-delivery. The count
+	// rises under the same hold, so the supervisor cannot release the permit
+	// before it exists.
+	ordered := orderedRequest{
+		permit:  &requestPermit{budgets: budgets, stream: stream},
+		forward: func(ctx context.Context) { forward(ctx, request) },
+	}
+	if err := o.sender.TrySend(ordered); err != nil {
+		budgets.mu.Unlock()
+		RemoteSessionRequestReject(request, "session request dispatcher is unavailable; request was not accepted")
+		return
+	}
+	budgets.counts[stream]++
+	budgets.mu.Unlock()
+}
+
+// Close ends admission and leaves the supervisor draining what it accepted:
+// disconnecting a caller cannot cancel a mutation that may already be
+// accepted (Rust's Drop of the bridge).
+func (o *SessionRequestOrder) Close() {
+	o.admission.Close()
 }
 
 // Drain closes admission and waits for all admitted work, including queued
 // work.
 func (o *SessionRequestOrder) Drain(ctx context.Context) error {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionRequestOrder::drain")
+	o.Close()
+	if _, err := o.supervisor.Join(ctx); err != nil {
+		return fmt.Errorf("session request supervisor failed: %w", err)
+	}
+	return nil
 }
 
+// requestCompletion is one forwarded request finishing: its stream and the
+// failure of its task, if it panicked.
+type requestCompletion struct {
+	stream  SessionRequestStream
+	failure error
+}
+
+// superviseRequests runs each stream's requests one at a time, in order,
+// beside the other streams, until admission closed and all admitted work
+// finished. ctx is the context of the forwarded work.
 func superviseRequests(ctx context.Context, requests *MpscReceiver[orderedRequest]) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs supervise_requests")
+	incoming := make(chan orderedRequest)
+	go func() {
+		defer close(incoming)
+		for {
+			request, ok := requests.Recv(ctx)
+			if !ok {
+				return
+			}
+			incoming <- request
+		}
+	}()
+	completions := make(chan requestCompletion)
+	running := map[SessionRequestStream]bool{}
+	pending := map[SessionRequestStream][]orderedRequest{}
+	tasks := 0
+	start := func(request orderedRequest) {
+		stream := request.permit.stream
+		running[stream] = true
+		tasks++
+		go func() {
+			var failure error
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					failure = fmt.Errorf("task panicked: %v", recovered)
+				}
+				request.permit.release()
+				completions <- requestCompletion{stream: stream, failure: failure}
+			}()
+			request.forward(ctx)
+		}()
+	}
+	complete := func(completed requestCompletion) {
+		tasks--
+		if completed.failure != nil {
+			slog.Error("session request task failed", "stream", completed.stream, "error", completed.failure)
+		}
+		delete(running, completed.stream)
+		if queue := pending[completed.stream]; len(queue) > 0 {
+			start(queue[0])
+			if queue = queue[1:]; len(queue) == 0 {
+				delete(pending, completed.stream)
+			} else {
+				pending[completed.stream] = queue
+			}
+		}
+	}
+	incomingOpen := incoming
+	for incomingOpen != nil || tasks > 0 {
+		// Reap ready tasks before accepting another message; completed task
+		// records cannot accumulate behind a continuously busy producer.
+		select {
+		case completed := <-completions:
+			complete(completed)
+			continue
+		default:
+		}
+		select {
+		case completed := <-completions:
+			complete(completed)
+		case request, ok := <-incomingOpen:
+			switch {
+			case !ok:
+				incomingOpen = nil
+			case running[request.permit.stream]:
+				stream := request.permit.stream
+				pending[stream] = append(pending[stream], request)
+			default:
+				start(request)
+			}
+		}
+	}
 }
 
 // SessionManagerShutdown is the exclusive owner of the manager task and every
@@ -255,12 +436,32 @@ type SessionManagerShutdown struct {
 
 // Shutdown signals the manager and waits for its task.
 func (s *SessionManagerShutdown) Shutdown(ctx context.Context) error {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionManagerShutdown::shutdown")
+	s.signal()
+	task := s.Task
+	s.Task = nil
+	if task != nil {
+		if _, err := task.Join(ctx); err != nil {
+			return fmt.Errorf("session manager shutdown task failed: %w", err)
+		}
+	}
+	return nil
 }
 
-// Close signals the manager and abandons its task (Rust's Drop).
+// signal asks the manager to stop, once.
+func (s *SessionManagerShutdown) signal() {
+	if s.Signal != nil {
+		// A manager that already stopped has nothing left to tell.
+		s.Signal.Send(struct{}{})
+		s.Signal = nil
+	}
+}
+
+// Close signals the manager and abandons its task (Rust's Drop signals and
+// aborts it). The signal ends the manager task by itself: it stops its actors
+// and returns, so nothing is left to abort.
 func (s *SessionManagerShutdown) Close() {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionManagerShutdown::drop")
+	s.signal()
+	s.Task = nil
 }
 
 // CoalescedUpdateSender publishes a session's latest view into the update
@@ -304,20 +505,33 @@ type lastRawOptions struct {
 // identity token of each session's current CPU producer.
 type producerRegistry struct {
 	mu     sync.Mutex
-	tokens map[string]*struct{}
+	tokens map[string]*producerIdentity
 }
+
+// producerIdentity is the token whose pointer identifies one producer. It has
+// a byte so that two tokens never share an address (zero-size values may).
+type producerIdentity struct{ _ byte }
 
 type updateProducer struct {
 	cpu       *WatchSender[SessionCpuTable]
 	registry  *producerRegistry
 	sessionID string
-	identity  *struct{}
+	identity  *producerIdentity
 }
 
 // close is Rust's Drop: it clears the session's CPU entry if this producer is
 // still the registered one.
 func (p *updateProducer) close() {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs UpdateProducer::drop")
+	p.registry.mu.Lock()
+	defer p.registry.mu.Unlock()
+	if p.registry.tokens[p.sessionID] != p.identity {
+		return
+	}
+	delete(p.registry.tokens, p.sessionID)
+	p.cpu.SendIfModified(func(table *SessionCpuTable) bool {
+		_, removed := table.Remove(p.sessionID)
+		return removed
+	})
 }
 
 // SessionManagerUpdates is the bounded latest-state feed for the dashboard.
@@ -353,52 +567,229 @@ func NewUpdateMailbox() *UpdateMailbox {
 	return &UpdateMailbox{Pending: map[string]*PendingUpdate{}}
 }
 
+// enqueue queues pending behind the sessions already pending. The caller
+// holds Mu.
 func (m *UpdateMailbox) enqueue(pending *PendingUpdate) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs UpdateMailbox::enqueue")
+	sessionID := pending.update.SessionID
+	previous, replaced := m.Pending[sessionID]
+	if pending.update.RawObservation == nil && replaced {
+		pending.update.RawObservation = previous.update.RawObservation
+		previous.update.RawObservation = nil
+	}
+	// Replacing a pending view keeps its place; a delivered session's
+	// next view joins the tail so it cannot overtake waiting sessions.
+	m.Pending[sessionID] = pending
+	if replaced {
+		previous.work.Release()
+		return
+	}
+	m.ready = append(m.ready, sessionID)
 }
 
+// remove drops the session's pending update. The caller holds Mu.
 func (m *UpdateMailbox) remove(sessionID string) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs UpdateMailbox::remove")
+	removed, pending := m.Pending[sessionID]
+	if !pending {
+		return
+	}
+	delete(m.Pending, sessionID)
+	removed.work.Release()
+	m.ready = slices.DeleteFunc(m.ready, func(queued string) bool { return queued == sessionID })
 }
 
+// pop takes the longest-pending session's update. The caller holds Mu.
 func (m *UpdateMailbox) pop() *PendingUpdate {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs UpdateMailbox::pop")
+	if len(m.ready) == 0 {
+		return nil
+	}
+	sessionID := m.ready[0]
+	m.ready = m.ready[1:]
+	pending, queued := m.Pending[sessionID]
+	if !queued {
+		panic("queued session update")
+	}
+	delete(m.Pending, sessionID)
+	return pending
 }
 
 // ForActor is a sender for one actor, with its own CPU producer identity.
 func (s CoalescedUpdateSender) ForActor(sessionID string) CoalescedUpdateSender {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs CoalescedUpdateSender::for_actor")
+	if s.producer != nil {
+		panic("only the manager registers producers")
+	}
+	identity := &producerIdentity{}
+	s.producers.mu.Lock()
+	defer s.producers.mu.Unlock()
+	s.producers.tokens[sessionID] = identity
+	s.CPU.SendIfModified(func(table *SessionCpuTable) bool {
+		_, removed := table.Remove(sessionID)
+		return removed
+	})
+	// Replacing a producer also invalidates its undelivered observation.
+	s.Mailbox.Mu.Lock()
+	s.Mailbox.remove(sessionID)
+	s.Mailbox.Mu.Unlock()
+	sender := s
+	sender.LastRawOptions = &lastRawOptions{}
+	sender.producer = &updateProducer{
+		cpu:       s.CPU,
+		registry:  s.producers,
+		sessionID: sessionID,
+		identity:  identity,
+	}
+	return sender
+}
+
+// Release is Rust dropping this sender's last copy at the end of its actor:
+// the producer stops owning the session's CPU entry, and the delegation
+// observer publishes the session's end.
+func (s CoalescedUpdateSender) Release() {
+	if s.producer != nil {
+		s.producer.close()
+	}
+	if s.Observer != nil {
+		s.Observer.Close()
+	}
 }
 
 func (s CoalescedUpdateSender) PublishCPU(sessionID string, value *client.SessionCpuView) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs CoalescedUpdateSender::publish_cpu")
+	s.producers.mu.Lock()
+	defer s.producers.mu.Unlock()
+	if s.producer != nil && s.producers.tokens[sessionID] != s.producer.identity {
+		return
+	}
+	s.CPU.SendIfModified(func(table *SessionCpuTable) bool {
+		current, present := table.Get(sessionID)
+		switch {
+		case value == nil && !present:
+			return false
+		case value != nil && present && reflect.DeepEqual(current, *value):
+			return false
+		}
+		if value != nil {
+			table.Insert(sessionID, *value)
+		} else {
+			table.Remove(sessionID)
+		}
+		return true
+	})
 }
 
 func (s CoalescedUpdateSender) Send(update SessionManagerUpdate) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs CoalescedUpdateSender::send")
+	if update.RawObservation == nil {
+		s.PendingObservations.mu.Lock()
+		if observation, pending := s.PendingObservations.items[update.SessionID]; pending {
+			delete(s.PendingObservations.items, update.SessionID)
+			update.RawObservation = &observation
+		}
+		s.PendingObservations.mu.Unlock()
+	}
+	s.producers.mu.Lock()
+	defer s.producers.mu.Unlock()
+	if s.producer != nil {
+		if s.producer.sessionID != update.SessionID {
+			panic(fmt.Sprintf("assertion `left == right` failed: %q != %q", s.producer.sessionID, update.SessionID))
+		}
+		if s.producers.tokens[update.SessionID] != s.producer.identity {
+			return
+		}
+	}
+	if s.Observer != nil {
+		s.Observer.Publish(&update.View)
+	}
+	if s.Wake.IsClosed() {
+		return
+	}
+	// A daemon that is refusing new work keeps no upgrade work for the update.
+	work, err := core.UpgradeActivity("session update")
+	if err != nil {
+		work = nil
+	}
+	s.Mailbox.Mu.Lock()
+	s.Mailbox.enqueue(&PendingUpdate{update: update, work: work})
+	s.Mailbox.Mu.Unlock()
+	// A full wake channel already holds a wake, which covers this update.
+	_ = s.Wake.TrySend(struct{}{})
 }
 
 // PopPending takes an update that is already pending, without waiting.
 func (u *SessionManagerUpdates) PopPending() (SessionManagerUpdate, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionManagerUpdates::pop_pending")
+	u.deliveredWork.Release()
+	u.deliveredWork = nil
+	u.Mailbox.Mu.Lock()
+	pending := u.Mailbox.pop()
+	u.Mailbox.Mu.Unlock()
+	if pending == nil {
+		return SessionManagerUpdate{}, false
+	}
+	u.deliveredWork = pending.work
+	return pending.update, true
 }
 
 // Recv waits for the next session's update; false when the manager has
 // stopped or ctx ended. Cancel-safe.
 func (u *SessionManagerUpdates) Recv(ctx context.Context) (SessionManagerUpdate, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionManagerUpdates::recv")
+	for {
+		if update, ok := u.PopPending(); ok {
+			return update, true
+		}
+		if _, woken := u.Wake.Recv(ctx); !woken {
+			return SessionManagerUpdate{}, false
+		}
+	}
 }
 
 // TryRecv takes an update that is already pending, without waiting; false when
 // none is pending, whether the manager has stopped or not (Rust's
 // TryRecvError, Empty or Disconnected).
 func (u *SessionManagerUpdates) TryRecv() (SessionManagerUpdate, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs SessionManagerUpdates::try_recv")
+	if update, ok := u.PopPending(); ok {
+		return update, true
+	}
+	if _, woken, _ := u.Wake.TryRecv(); !woken {
+		return SessionManagerUpdate{}, false
+	}
+	return u.PopPending()
+}
+
+// TryRecvDetailed is TryRecv that also tells an empty feed from one whose
+// manager has stopped (Rust's TryRecvError::Empty and Disconnected): closed
+// is true only when no update is pending and the feed will never have another.
+func (u *SessionManagerUpdates) TryRecvDetailed() (update SessionManagerUpdate, ok bool, closed bool) {
+	if update, ok := u.PopPending(); ok {
+		return update, true, false
+	}
+	if _, woken, closed := u.Wake.TryRecv(); !woken {
+		return SessionManagerUpdate{}, false, closed
+	}
+	update, ok = u.PopPending()
+	return update, ok, false
 }
 
 // CoalescedUpdateChannel makes a sender and the feed it publishes to.
 func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
-	panic("unported: mj-session-runtime/src/session_manager/channels.rs coalesced_update_channel")
+	mailbox := NewUpdateMailbox()
+	wake, wakes := NewMpsc[struct{}](updateWakeCapacity)
+	modelPolicies, _ := NewWatch(map[string]SessionModelPolicy{})
+	cpu, _ := NewWatch(SessionCpuTable{})
+	return CoalescedUpdateSender{
+		SessionGate:         core.NewRecoveryGate(),
+		CredentialWakes:     NewCredentialWakes(),
+		HarnessFailure:      &OnceLock[HarnessFailureHandler]{},
+		GuardianStage1:      &OnceLock[GuardianStage1]{},
+		GuardianStats:       &OnceLock[GuardianStatsRecorder]{},
+		SyncRepositories:    &OnceLock[SyncRepositoryProvider]{},
+		PendingObservations: &pendingObservations{items: map[string]core.SharedSnapshot[core.RelayOperationalState]{}},
+		LastRawOptions:      &lastRawOptions{},
+		ModelPolicies:       modelPolicies,
+		CPU:                 cpu,
+		producers:           &producerRegistry{tokens: map[string]*producerIdentity{}},
+		Mailbox:             mailbox,
+		Wake:                wake,
+	}, &SessionManagerUpdates{
+		Mailbox: mailbox,
+		Wake:    wakes,
+	}
 }
 
 // updateWakeCapacity is the capacity of the update wake channel (Rust: 1; the

@@ -385,10 +385,13 @@ fn link_configuration(source: &Path, destination: &Path) -> Result<()> {
             .context("Gradle configuration has no parent")?,
     )?;
     let link = staging.path().join("config");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(source, &link)?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(source, &link)?;
     std::fs::rename(link, destination)?;
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

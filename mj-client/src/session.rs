@@ -59,13 +59,19 @@ pub enum ReviewerAction {
     CaptureDelta {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repositories: Option<Vec<std::path::PathBuf>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        default_base: bool,
     },
     RecordReviewed {
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     },
     /// Record trees as overridden: pushable, but not the next review base.
     RecordOverridden {
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     },
     /// Make a reviewed or overridden commit the next push review base.
     SetReviewBase {

@@ -2196,7 +2196,7 @@ pub(super) fn spawn_manager_target_refresher(
                     }
                 }
             }
-            let closing = state.owner().close_requested.clone();
+            let closing = state.owner().closing_sessions();
             if !staged_sources
                 .as_ref()
                 .is_some_and(|(current, _)| Arc::ptr_eq(current, &inputs))

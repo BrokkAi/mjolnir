@@ -652,6 +652,7 @@ impl LifecycleProgress {
 
 struct ActiveLifecycle {
     permanent_close: bool,
+    close_hold: Option<mj_core::recovery_gate::CloseKindGuard>,
     origin: lifecycle::LifecycleOrigin,
     move_operation_id: Option<String>,
     /// Durable intent bound by Restart admission; cleanup names this exact owner.

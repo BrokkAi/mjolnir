@@ -4599,7 +4599,15 @@ impl Controller {
         // start can already be serving work, so its files are no longer a
         // disposable archive reconstruction, even before Running is published.
         let missing_native_history = is_missing_native_history_error(&error);
-        let detail = if missing_native_history {
+        let refusal = if missing_native_history {
+            repair::harness_startup_refusal_line(&error)
+        } else {
+            None
+        };
+        let detail = if let Some(refusal) = &refusal {
+            // The worker's own refusal, not the relay error that surfaced it.
+            refusal.clone()
+        } else if missing_native_history {
             // The worker kept the session, checkout, and transcript. Retrying
             // Resume cannot restore a native conversation the harness no
             // longer has, so keep the operator instruction whole.
@@ -4619,6 +4627,11 @@ impl Controller {
         record.updated_at = now();
         record.last_error = Some(detail.clone());
         crate::database::save_lifecycle_session(record)?;
+        if refusal.is_some() {
+            return Ok(anyhow::Error::new(repair::MissingNativeHistoryError::new(
+                detail,
+            )));
+        }
         if missing_native_history {
             return Ok(error);
         }

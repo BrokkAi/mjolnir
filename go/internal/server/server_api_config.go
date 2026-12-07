@@ -1,0 +1,178 @@
+// Port of mj-server/src/server/api/config.rs.
+
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+)
+
+// profileLoginErrors is `GET /api/v1/profiles/login-errors`: the daemon's
+// current profile login failures.
+func profileLoginErrors(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	errors, err := backend.ProfileLoginErrors()
+	if err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	return JSONResponse(http.StatusOK, errors), nil
+}
+
+// profileConfig is `GET /api/v1/profiles/{profile_id}/config`. Extractors:
+// Path<String>, Query<ProfileConfigQuery>.
+func profileConfig(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	profileID := r.PathValue("profile_id")
+	query, err := ExtractQuery[profileConfigQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	// The served profile list holds enabled profiles only; a disabled one is
+	// still discoverable when the caller asks for it, through the same
+	// catalogue, which refuses an id the configuration does not have.
+	if !query.WithDisabled {
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireProfile(&snapshot, profileID); err != nil {
+			return nil, err
+		}
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	var choices core.ProfileConfig
+	if query.Unrestricted {
+		choices, err = backend.UnrestrictedProfileConfig(ctx, profileID)
+	} else {
+		choices, err = backend.ProfileConfig(ctx, profileID, query.Model, false)
+	}
+	if err != nil {
+		return nil, ApiFailureUnavailable(fmt.Sprintf("profile discovery failed: %v", err))
+	}
+	return JSONResponse(http.StatusOK, choices), nil
+}
+
+// subagentOptions is `GET /api/v1/profiles/{profile_id}/subagent-options`.
+// Extractors: Path<String>, Query<ProfileConfigQuery>.
+func subagentOptions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	profileID := r.PathValue("profile_id")
+	query, err := ExtractQuery[profileConfigQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := state.snapshotRx.Borrow()
+	if err := requireNamedProfile(&snapshot, profileID); err != nil {
+		return nil, err
+	}
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return nil, ApiFailureUnavailable(err.Error())
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	options, err := profilecatalog.SubagentOptionsWith(ctx, &config, profileID, query.Model,
+		func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
+			return backend.ProfileConfig(ctx, id, model, false)
+		})
+	if err != nil {
+		return nil, ApiFailureUnavailable(fmt.Sprintf("subagent discovery failed: %v", err))
+	}
+	return JSONResponse(http.StatusOK, options), nil
+}
+
+// ValidateSelectors checks a model and effort against a profile's choices.
+func ValidateSelectors(choices *core.ProfileConfig, model, effort *string) error {
+	for _, selector := range []struct {
+		key     string
+		value   *string
+		offered []core.SessionConfigChoice
+	}{
+		{"model", model, choices.Models},
+		{"effort", effort, choices.Efforts},
+	} {
+		if selector.value == nil {
+			continue
+		}
+		found := false
+		for _, choice := range selector.offered {
+			if choice.Value == *selector.value {
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		values := make([]string, len(selector.offered))
+		for i, choice := range selector.offered {
+			values[i] = choice.Value
+		}
+		return ApiFailureBadRequest(fmt.Sprintf("this profile does not offer %s as %s; choices: %s",
+			core.RustDebugString(*selector.value), selector.key, strings.Join(values, ", ")))
+	}
+	return nil
+}
+
+// setConfig is `PATCH /api/v1/sessions/{session_id}/config`. Extractors:
+// Path<String>, Json<SetConfigRequest> (deny_unknown_fields).
+func setConfig(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	sessionID := r.PathValue("session_id")
+	request, err := ExtractJSON[SetConfigRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateActionLive(ctx, state, ControllerActionSetConfig{
+		SessionID: sessionID,
+		Key:       request.Key,
+		Value:     request.Value,
+	}); err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.SetConfig(ctx, sessionID, request.Key, request.Value); err != nil {
+		return nil, ApiFailureConflict(fmt.Sprintf("configuration failed: %v", err))
+	}
+	snapshot := state.snapshotRx.Borrow()
+	record, err := requireSessionRecord(&snapshot, sessionID)
+	if err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	session := ApiSessionFromViewer(record)
+	// The snapshot has not caught up with the change that just succeeded, so
+	// the answer reports what the session itself holds.
+	harness, err := core.ParseHarnessKind(session.HarnessKind)
+	if err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	if options, owned, ok := liveSessionConfigOptions(ctx, state, sessionID, harness); ok {
+		retained := options[:0:0]
+		for _, option := range options {
+			if !containsString(owned, option.Key) {
+				retained = append(retained, option)
+			}
+		}
+		session.ConfigOptions = retained
+	}
+	return JSONResponse(http.StatusOK, session), nil
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}

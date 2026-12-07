@@ -1,0 +1,499 @@
+// Port of the settings tests of mj-server/src/server/tests.rs. Each runs in an
+// isolated store of its own (inIsolatedStore), because the routes read and
+// write the configuration file.
+
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// settingsRequest is `settings_request`: a GET without a body, a POST with one,
+// both with the cookie and a JSON content type.
+func settingsRequest(app http.Handler, cookie, uri string, body *string) (int, string) {
+	method, text := http.MethodGet, ""
+	if body != nil {
+		method, text = http.MethodPost, *body
+	}
+	response := request(app, method, uri, map[string]string{"Cookie": cookie, "Content-Type": "application/json"}, text)
+	return response.Code, response.Body.String()
+}
+
+func mustParse(t *testing.T, text string) any {
+	t.Helper()
+	value, err := jsonvalue.Parse([]byte(text))
+	if err != nil {
+		t.Fatalf("%q is not JSON: %v", text, err)
+	}
+	return value
+}
+
+func mustMarshal(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := jsonvalue.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// capabilitiesFor is the `serde_json::from_value(json!({"profiles": {identity:
+// ...}}))` the tests publish: what the daemon has discovered for one profile.
+func capabilitiesFor(t *testing.T, identity, profile string) core.ProfileCapabilitiesSnapshot {
+	t.Helper()
+	var capabilities core.ProfileCapabilitiesSnapshot
+	if err := json.Unmarshal([]byte(`{"profiles": {`+strconv.Quote(identity)+`: `+profile+`}}`), &capabilities); err != nil {
+		t.Fatal(err)
+	}
+	return capabilities
+}
+
+func writeConfig(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o666); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readText(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The settings routes over a configuration file in an isolated store: what the
+// viewer is sent for a draft holding literal secrets, a page, an accepted and a
+// refused edit, and the save. The recorded exchange is also the fixture the
+// browser test replays, so both sides agree on its shape.
+// Hard-won: isolated children inherited MJ_INSTANCE from the test process, which moved the default viewer port in the golden.
+func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel") {
+		return
+	}
+	const secret = "sk-literal-secret-6c1f2a"
+	const runtimeSecret = "runtime-literal-secret-91d0"
+	path := core.ConfigPath()
+	directory := filepath.Dir(path)
+	home := filepath.Join(directory, "claude-home")
+	if err := os.MkdirAll(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, path, fmt.Sprintf(
+		"version = %d\n\n"+
+			"[profiles.claude]\nkind = \"claude\"\nhome = %s\n\n"+
+			"[profiles.claude.environment]\nANTHROPIC_API_KEY = \"%s\"\n"+
+			"PROXY_TOKEN = { from_secret = \"PROXY_TOKEN\" }\n\n"+
+			"[targets.lab]\nkind = \"podman\"\nimage = \"example.test/lab:1\"\n\n"+
+			"[targets.lab.environment]\nLAB_TOKEN = \"%s\"\n\n"+
+			"[targets.podman]\nkind = \"podman\"\nimage = \"%s\"\n\n"+
+			"[targets.docker]\nkind = \"docker\"\nimage = \"%s\"\n\n"+
+			"[targets.apple-container]\nkind = \"apple-container\"\nimage = \"example.test/apple:1\"\n\n"+
+			"[targets.localhost]\nkind = \"bare\"\n",
+		core.ConfigVersion, strconv.Quote(home), secret, runtimeSecret, core.DefaultSessionImage, core.DefaultSessionImage))
+	// The daemon has discovered what the profile offers, keyed by its
+	// configured installation, which includes the environment the browser never
+	// sees.
+	loaded, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := loaded.Profiles["claude"].CapabilitiesKey("claude")
+	capabilities := capabilitiesFor(t, identity, `{
+		"choices": {"status": "ready", "value": {"model": null, "observed_at": 0, "efforts": [],
+			"models": [
+				{"value": "opus", "name": "Opus", "description": null},
+				{"value": "sonnet", "name": "Sonnet", "description": null}
+			]}},
+		"efforts": {"opus": {"status": "ready", "value": [
+			{"value": "high", "name": "High", "description": null},
+			{"value": "max", "name": "Max", "description": null}
+		]}}
+	}`)
+	snapshot := anySnapshot()
+	snapshot.ProfileCapabilities = core.NewSharedSnapshot(capabilities)
+	app := serve(newTestServer(t, snapshot).options)
+	cookie := loginCookie(t, app)
+
+	for _, target := range []struct{ method, uri string }{
+		{http.MethodGet, "/api/v1/settings"},
+		{http.MethodPost, "/api/v1/settings/page"},
+		{http.MethodPost, "/api/v1/settings/edit"},
+		{http.MethodPost, "/api/v1/settings/save"},
+	} {
+		response := request(app, target.method, target.uri,
+			map[string]string{"Authorization": "Bearer test-api-token", "Content-Type": "application/json"}, "{}")
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s = %d, want 401", target.method, target.uri, response.Code)
+		}
+		if got := response.Header().Get(APIVersionHeader); got != "1" {
+			t.Fatalf("%s = %q, want 1", APIVersionHeader, got)
+		}
+		if got := response.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("cache-control = %q, want no-store", got)
+		}
+	}
+
+	environments := func(value any) any {
+		return jsonvalue.Object{
+			{Key: "profiles.claude", Value: valueMember(valueMember(valueMember(value, "profiles"), "claude"), "environment")},
+			{Key: "targets.lab", Value: valueMember(valueMember(valueMember(value, "targets"), "lab"), "environment")},
+		}
+	}
+	var exchange []any
+	var bodies []string
+	record := func(uri string, sent any, status int, body string) any {
+		bodies = append(bodies, body)
+		response := mustParse(t, body)
+		summary := jsonvalue.Object{}
+		for _, field := range []string{"original", "draft"} {
+			if value, ok := response.(jsonvalue.Object).Get(field); ok {
+				summary.Set(field+"_environments", environments(value))
+			}
+		}
+		for _, field := range []string{"page", "subagent_options", "notice", "error"} {
+			if value, ok := response.(jsonvalue.Object).Get(field); ok {
+				summary.Set(field, value)
+			}
+		}
+		exchange = append(exchange, jsonvalue.Object{
+			{Key: "uri", Value: uri},
+			{Key: "request", Value: sent},
+			{Key: "status", Value: status},
+			{Key: "response", Value: summary},
+		})
+		return response
+	}
+
+	status, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	opened := record("/api/v1/settings", nil, status, body)
+	original := valueMember(opened, "original")
+	draft := valueMember(opened, "draft")
+	originalFile := readText(t, path)
+
+	// The requests a browser makes, in its order: open a page, then edit on it,
+	// and save from the page it is on. Each sends the draft the previous answer
+	// returned.
+	const pageURI = "/api/v1/settings/page"
+	const editURI = "/api/v1/settings/edit"
+	const saveURI = "/api/v1/settings/save"
+	root := [2]string{pageURI, `{"path": []}`}
+	steps := [][2]string{
+		{pageURI, `{"path": ["profiles", "claude"]}`},
+		root,
+		{pageURI, `{"path": ["phone"]}`},
+		{editURI, `{"page": ["phone"], "edit": {"kind": "toggle", "path": ["phone", "enabled"]}}`},
+		root,
+		{pageURI, `{"path": ["subagents"]}`},
+		{editURI, `{"page": ["subagents"], "edit": {"kind": "set", "path": ["subagents", "max_concurrent"], "text": "99"}}`},
+		// Subtle is a list of pairs. Adding one and choosing a model, with
+		// straightforward still empty, is the save the configuration refuses.
+		{pageURI, `{"path": ["subagents", "subtle"]}`},
+		{editURI, `{"page": ["subagents", "subtle"], "edit": {"kind": "add", "path": ["subagents", "subtle"]}}`},
+		{editURI, `{"page": ["subagents", "subtle", "0"], "edit": {"kind": "set", "path": ["subagents", "subtle", "0", "model"], "choice": "opus"}}`},
+		{saveURI, `{"page": ["subagents", "subtle", "0"]}`},
+		{pageURI, `{"path": ["subagents"]}`},
+		{pageURI, `{"path": ["subagents", "straightforward"]}`},
+		{editURI, `{"page": ["subagents", "straightforward"], "edit": {"kind": "add", "path": ["subagents", "straightforward"]}}`},
+		{editURI, `{"page": ["subagents", "straightforward", "0"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "0", "model"], "choice": "opus"}}`},
+		{editURI, `{"page": ["subagents", "straightforward", "0"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "0", "effort"], "choice": "high"}}`},
+		// A second Straightforward pair on the same provider is refused, then
+		// removed so the draft can save.
+		{pageURI, `{"path": ["subagents", "straightforward"]}`},
+		{editURI, `{"page": ["subagents", "straightforward"], "edit": {"kind": "add", "path": ["subagents", "straightforward"]}}`},
+		{editURI, `{"page": ["subagents", "straightforward", "1"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "1", "model"], "choice": "sonnet"}}`},
+		{saveURI, `{"page": ["subagents", "straightforward", "1"]}`},
+		{editURI, `{"page": ["subagents", "straightforward", "1"], "edit": {"kind": "remove", "path": ["subagents", "straightforward", "1"]}}`},
+		{saveURI, `{"page": ["subagents", "straightforward"]}`},
+	}
+	saves := 0
+	for _, step := range steps {
+		uri := step[0]
+		sent := mustParse(t, step[1])
+		request := mustParse(t, step[1]).(jsonvalue.Object)
+		request.Set("draft", draft)
+		if uri == saveURI {
+			request.Set("original", original)
+		}
+		encoded := mustMarshal(t, request)
+		status, body := settingsRequest(app, cookie, uri, &encoded)
+		if uri == saveURI {
+			saves++
+			switch saves {
+			case 1:
+				if status != http.StatusBadRequest {
+					t.Fatalf("%d %s", status, body)
+				}
+				if !strings.Contains(body, "[subagents.subtle] requires [subagents.straightforward]") {
+					t.Fatal(body)
+				}
+				if readText(t, path) != originalFile {
+					t.Fatal("a refused save wrote the file")
+				}
+			case 2:
+				if status != http.StatusBadRequest {
+					t.Fatalf("%d %s", status, body)
+				}
+				if !strings.Contains(body, "at most one model per provider") || !strings.Contains(body, "Anthropic") {
+					t.Fatal(body)
+				}
+				if readText(t, path) != originalFile {
+					t.Fatal("a refused save wrote the file")
+				}
+			default:
+				if status != http.StatusOK {
+					t.Fatalf("%d %s", status, body)
+				}
+			}
+		} else if status != http.StatusOK {
+			t.Fatalf("%s: %d %s", uri, status, body)
+		}
+		answer := record(uri, sent, status, body)
+		if next, ok := answer.(jsonvalue.Object).Get("draft"); ok {
+			draft = next
+		}
+	}
+	if saves != 3 {
+		t.Fatalf("saves = %d, want 3: subtle refusal, same-provider refusal, then a clean save", saves)
+	}
+
+	for _, body := range bodies {
+		if strings.Contains(body, secret) {
+			t.Fatalf("a literal secret reached the browser: %s", body)
+		}
+		if strings.Contains(body, runtimeSecret) {
+			t.Fatalf("a literal secret reached the browser: %s", body)
+		}
+	}
+	savedText := readText(t, path)
+	if !strings.Contains(savedText, secret) || !strings.Contains(savedText, runtimeSecret) {
+		t.Fatal(savedText)
+	}
+	saved, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Phone.Enabled {
+		t.Fatal("the phone toggle was not saved")
+	}
+	encoded, err := json.Marshal(saved.Subagents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subagents := mustParse(t, string(encoded))
+	list := func(task string) []any {
+		entries, _ := valueMember(subagents, task).([]any)
+		return entries
+	}
+	if len(list("straightforward")) != 1 {
+		t.Fatal(string(encoded))
+	}
+	if valueMember(list("straightforward")[0], "model") != "opus" || valueMember(list("straightforward")[0], "effort") != "high" {
+		t.Fatal(string(encoded))
+	}
+	if len(list("subtle")) != 1 || valueMember(list("subtle")[0], "model") != "opus" {
+		t.Fatal(string(encoded))
+	}
+	for _, task := range []string{"primary", "oracle"} {
+		if len(list(task)) != 0 {
+			t.Fatalf("%s = %v", task, list(task))
+		}
+	}
+
+	renderedHome, err := json.Marshal(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := core.SerdeJSONPretty(exchange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.AssertGolden(t, "testdata", "viewer-settings-exchange",
+		strings.ReplaceAll(string(text), strings.Trim(string(renderedHome), `"`), "<home>"))
+}
+
+// A viewer's draft goes stale when another client saves first. A field both
+// changed is a conflict, and a hidden value the file no longer holds cannot be
+// put back; either way the save is refused and the file is untouched.
+func TestSettingsSaveRefusesAStaleDraftWithoutWriting(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsSaveRefusesAStaleDraftWithoutWriting") {
+		return
+	}
+	path := core.ConfigPath()
+	writeConfig(t, path, fmt.Sprintf(
+		"version = %d\n\n[targets.lab]\nkind = \"podman\"\nimage = \"example.test/lab:1\"\n\n"+
+			"[targets.lab.environment]\nLAB_TOKEN = \"first-literal\"\n", core.ConfigVersion))
+	app := serve(newTestServer(t, anySnapshot()).options)
+	cookie := loginCookie(t, app)
+	_, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	opened := mustParse(t, body)
+	edit := jsonvalue.Object{
+		{Key: "draft", Value: valueMember(opened, "draft")},
+		{Key: "page", Value: []any{"phone"}},
+		{Key: "edit", Value: mustParse(t, `{"kind": "set", "path": ["phone", "bind"], "text": "127.0.0.1:4000"}`)},
+	}
+	encoded := mustMarshal(t, edit)
+	_, body = settingsRequest(app, cookie, "/api/v1/settings/edit", &encoded)
+	edited := mustParse(t, body)
+	save := mustMarshal(t, jsonvalue.Object{
+		{Key: "original", Value: valueMember(opened, "original")},
+		{Key: "draft", Value: valueMember(edited, "draft")},
+	})
+
+	if _, _, err := core.ConfigUpdateTo(path, func(config *core.Config) (struct{}, error) {
+		config.Phone.Bind = "127.0.0.1:5000"
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := readText(t, path)
+	status, body := settingsRequest(app, cookie, "/api/v1/settings/save", &save)
+	if status != http.StatusConflict {
+		t.Fatalf("%d %s", status, body)
+	}
+	if !strings.Contains(body, "changed in another client") {
+		t.Fatal(body)
+	}
+	if readText(t, path) != before {
+		t.Fatal("a conflicting save wrote the file")
+	}
+
+	text := strings.ReplaceAll(readText(t, path), "LAB_TOKEN = \"first-literal\"\n", "")
+	writeConfig(t, path, text)
+	before = readText(t, path)
+	unrelated := mustMarshal(t, jsonvalue.Object{
+		{Key: "original", Value: valueMember(opened, "original")},
+		{Key: "draft", Value: valueMember(opened, "draft")},
+	})
+	status, body = settingsRequest(app, cookie, "/api/v1/settings/save", &unrelated)
+	if status != http.StatusBadRequest {
+		t.Fatalf("%d %s", status, body)
+	}
+	if !strings.Contains(body, "hidden value of LAB_TOKEN") {
+		t.Fatal(body)
+	}
+	if readText(t, path) != before {
+		t.Fatal("a save of a lost hidden value wrote the file")
+	}
+}
+
+func TestSettingsReviewAutoconfigureReturnsPresetDraftWithoutSaving(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsReviewAutoconfigureReturnsPresetDraftWithoutSaving") {
+		return
+	}
+	path := core.ConfigPath()
+	writeConfig(t, path, fmt.Sprintf(
+		"version = %d\n[profiles.claude]\nkind = \"claude\"\nhome = \"/tmp/test-claude\"\n[review]\ntrigger = \"push\"\n",
+		core.ConfigVersion))
+	stored := readText(t, path)
+	loaded, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := loaded.Profiles["claude"].CapabilitiesKey("claude")
+	capabilities := capabilitiesFor(t, identity, `{
+		"choices": {"status": "ready", "value": {"model": "claude-sonnet-4.5", "observed_at": 0, "efforts": [{"value": "high", "name": "High", "description": null}],
+			"models": [{"value": "claude-sonnet-4.5", "name": "Sonnet 4.5", "description": null}]}},
+		"efforts": {"claude-sonnet-4.5": {"status": "ready", "value": [{"value": "high", "name": "High", "description": null}]}}
+	}`)
+	snapshot := anySnapshot()
+	snapshot.ProfileCapabilities = core.NewSharedSnapshot(capabilities)
+	server := newTestServer(t, snapshot)
+	server.options.SetSubagentBackend(&viewerTestBackend{settingsReview: true})
+	app := serve(server.options)
+	cookie := loginCookie(t, app)
+	status, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	opened := mustParse(t, body)
+	autoconfigure := mustMarshal(t, jsonvalue.Object{
+		{Key: "draft", Value: valueMember(opened, "draft")},
+		{Key: "page", Value: []any{"review"}},
+		{Key: "edit", Value: mustParse(t, `{"kind": "action", "id": "review.autoconfigure"}`)},
+	})
+	status, body = settingsRequest(app, cookie, "/api/v1/settings/edit", &autoconfigure)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	reply := mustParse(t, body)
+	review := valueMember(valueMember(reply, "draft"), "review")
+	want := `[{"model":"claude-sonnet-4.5","effort":"high"},{"model":"claude-sonnet-4.5","effort":"high"}]`
+	if got := mustMarshal(t, valueMember(review, "reviewers")); got != want {
+		t.Fatalf("reviewers = %s, want %s", got, want)
+	}
+	if object, ok := review.(jsonvalue.Object); !ok {
+		t.Fatalf("review = %v", review)
+	} else if _, present := object.Get("profile"); present {
+		t.Fatal("the draft keeps the legacy review profile")
+	}
+	if readText(t, path) != stored {
+		t.Fatal("autoconfigure wrote the file")
+	}
+}
+
+func TestSettingsGuardianPageInjectsDetectedGpus(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsGuardianPageInjectsDetectedGpus") {
+		return
+	}
+	server := newTestServer(t, anySnapshot())
+	server.options.SetSubagentBackend(&viewerTestBackend{guardianGPUs: []core.GuardianGpuDevice{{Index: 2, Name: "Test GPU"}}})
+	app := serve(server.options)
+	cookie := loginCookie(t, app)
+	_, draft := client.DraftOpen(&core.Config{})
+	page := mustMarshal(t, jsonvalue.Object{
+		{Key: "path", Value: []any{"guardian"}},
+		{Key: "draft", Value: draft},
+	})
+	status, body := settingsRequest(app, cookie, "/api/v1/settings/page", &page)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	response := mustParse(t, body)
+	groups, _ := valueMember(valueMember(response, "page"), "groups").([]any)
+	var gpu any
+	for _, group := range groups {
+		rows, _ := valueMember(group, "rows").([]any)
+		for _, row := range rows {
+			if mustMarshal(t, valueMember(row, "path")) == `["guardian","gpu_device"]` {
+				gpu = row
+			}
+		}
+	}
+	if gpu == nil {
+		t.Fatalf("the guardian page has no gpu_device row: %s", body)
+	}
+	if valueMember(gpu, "control") != "choice" {
+		t.Fatalf("control = %v, want choice", valueMember(gpu, "control"))
+	}
+	found := false
+	choices, _ := valueMember(gpu, "choices").([]any)
+	for _, choice := range choices {
+		if valueMember(choice, "label") == "GPU 2: Test GPU" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no choice offers the detected GPU: %s", body)
+	}
+}

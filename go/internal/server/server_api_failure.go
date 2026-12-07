@@ -1,7 +1,154 @@
-// Port of mj-server/src/server/api/failure.rs (only the failure codes so far).
+// Port of mj-server/src/server/api/failure.rs.
 
 package server
 
-// DaemonHandoffCode is the failure code of ApiFailure::handoff: the daemon
-// is being replaced by an automatic upgrade.
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// ApiFailure is an API failure with a message written for the caller.
+//
+// The phone surface deliberately answers with fixed strings, because its
+// errors would otherwise name profile homes and SSH hosts to a browser. Here
+// the caller is the same user who owns the daemon, and the whole value of the
+// API is knowing why a turn or an export failed, so the message is dynamic.
+//
+// Go carries it as an error: a handler returns *ApiFailure, and ErrorResponse
+// renders it as Rust's `IntoResponse` does.
+type ApiFailure struct {
+	Status  int
+	Message string
+	// Code names a refusal's reason for a client that chooses its own remedy.
+	Code *string
+}
+
+// NewApiFailure is `ApiFailure::new`.
+func NewApiFailure(status int, message string) *ApiFailure {
+	return &ApiFailure{Status: status, Message: message}
+}
+
+// WithCode is `ApiFailure::with_code`: it sets the code and returns the
+// failure.
+func (f *ApiFailure) WithCode(code *string) *ApiFailure {
+	f.Code = code
+	return f
+}
+
+// ApiFailureBadRequest is `ApiFailure::bad_request` (400).
+func ApiFailureBadRequest(message string) *ApiFailure {
+	return NewApiFailure(http.StatusBadRequest, message)
+}
+
+// ApiFailureConflict is `ApiFailure::conflict` (409).
+func ApiFailureConflict(message string) *ApiFailure {
+	return NewApiFailure(http.StatusConflict, message)
+}
+
+// ApiFailureNotFound is `ApiFailure::not_found` (404).
+func ApiFailureNotFound(message string) *ApiFailure {
+	return NewApiFailure(http.StatusNotFound, message)
+}
+
+// ApiFailureUnavailable is `ApiFailure::unavailable` (503).
+func ApiFailureUnavailable(message string) *ApiFailure {
+	return NewApiFailure(http.StatusServiceUnavailable, message)
+}
+
+// ApiFailureHandoff is the answer to a long request, such as a wait or an
+// event stream, that an automatic upgrade handoff ended. Its client asks the
+// next daemon.
+func ApiFailureHandoff() *ApiFailure {
+	code := DaemonHandoffCode
+	return ApiFailureUnavailable("the Mjolnir daemon is being replaced by an upgrade; ask again").WithCode(&code)
+}
+
+// apiFailureShutdown is the answer to a long request that a shutdown ended: a
+// handoff when the daemon is being replaced, otherwise a plain refusal.
+func apiFailureShutdown(state *serverState) *ApiFailure {
+	if state.handingOff() {
+		return ApiFailureHandoff()
+	}
+	return ApiFailureUnavailable("the server is shutting down")
+}
+
+// DaemonHandoffCode is the failure code of ApiFailureHandoff: the daemon is
+// being replaced by an automatic upgrade.
 const DaemonHandoffCode = "daemon_handoff"
+
+// Error is Rust's Display: the status as `http::StatusCode` shows it (the code
+// and its canonical reason), then the message.
+func (f *ApiFailure) Error() string {
+	return fmt.Sprintf("%s: %s", statusCodeDisplay(f.Status), f.Message)
+}
+
+// statusCodeDisplay is `StatusCode`'s Display: `404 Not Found`. The http
+// crate's canonical reasons differ from net/http's for three codes.
+func statusCodeDisplay(status int) string {
+	switch status {
+	case http.StatusRequestEntityTooLarge:
+		return "413 Payload Too Large"
+	case http.StatusRequestURITooLong:
+		return "414 URI Too Long"
+	case http.StatusRequestedRangeNotSatisfiable:
+		return "416 Range Not Satisfiable"
+	}
+	if reason := http.StatusText(status); reason != "" {
+		return fmt.Sprintf("%d %s", status, reason)
+	}
+	return fmt.Sprintf("%d <unknown status code>", status)
+}
+
+// apiFailureFromApiError is `From<ApiError> for ApiFailure`.
+func apiFailureFromApiError(err *apiError) *ApiFailure {
+	return NewApiFailure(err.status, err.message).WithCode(err.code)
+}
+
+// ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure
+// (or an *apiError) in err's chain is returned as it is (Rust's handlers
+// return the typed failure itself); a core.Refusal in the chain is a 409 for a
+// precondition and a 400 for an unusable request, with the refusal's message
+// and code, and the handoff refusal is the handoff failure; anything else is a
+// 500 carrying the whole chain (`{error:#}`), as Rust answers.
+func ApiFailureFromError(err error) *ApiFailure {
+	var failure *ApiFailure
+	if errors.As(err, &failure) {
+		return failure
+	}
+	var typed *apiError
+	if errors.As(err, &typed) {
+		return apiFailureFromApiError(typed)
+	}
+	if refusal, ok := core.RefusalOf(err); ok {
+		code, hasCode := refusal.Code()
+		if hasCode && code == core.HandoffRefusalCode {
+			return ApiFailureHandoff()
+		}
+		var out *ApiFailure
+		if refusal.Kind() == core.RefusalKindPrecondition {
+			out = ApiFailureConflict(refusal.Message())
+		} else {
+			out = ApiFailureBadRequest(refusal.Message())
+		}
+		if hasCode {
+			out = out.WithCode(&code)
+		}
+		return out
+	}
+	return NewApiFailure(http.StatusInternalServerError, err.Error())
+}
+
+// IntoResponse is `{"error": message[, "code": code]}` with the status. A
+// handoff failure also carries the marks the admission layer puts on a
+// refused request: `retry-after: 1` and the upgrade header.
+func (f *ApiFailure) IntoResponse() *Response {
+	response := JSONResponse(f.Status, errorBody{Error: f.Message, Code: f.Code})
+	if f.Code != nil && *f.Code == DaemonHandoffCode {
+		response.Header.Set("Retry-After", "1")
+		response.Header.Set(UpgradeHeader, "pending")
+	}
+	return response
+}

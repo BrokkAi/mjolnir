@@ -270,8 +270,13 @@ impl ApiBackend {
         }
 
         if managed_child && !peer_bypass {
+            let close_blocks_peer = match self.exports.in_progress_close_kind(&target_session_id) {
+                Some(mj_core::state::move_machine::CloseKind::Close) => true,
+                Some(_) => !moving,
+                None => false,
+            };
             ensure!(
-                !self.exports.close_is_requested(&target_session_id),
+                !close_blocks_peer,
                 "child session is closing; queued message was not delivered"
             );
             if !moving {

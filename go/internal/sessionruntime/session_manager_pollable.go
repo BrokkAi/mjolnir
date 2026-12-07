@@ -17,7 +17,7 @@ var pollabilityVisits atomic.Int64
 
 // TakePollabilityVisits reads and resets the visit count.
 func TakePollabilityVisits() int {
-	panic("unported: mj-session-runtime/src/session_manager/pollable.rs take_pollability_visits")
+	return int(pollabilityVisits.Swap(0))
 }
 
 // SessionTargetIsPollable is whether the session has a live target worth
@@ -43,5 +43,18 @@ func TakePollabilityVisits() int {
 // recovery would start it again. This predicate is what keeps the session
 // manager, worker recovery and resource sampling away from parked children.
 func SessionTargetIsPollable(session *core.SessionRecord) bool {
-	panic("unported: mj-session-runtime/src/session_manager/pollable.rs session_target_is_pollable")
+	// Rust counts under `cfg!(test)` as well as with the fixtures enabled; a
+	// Go test binary opts in to the fixtures from an init function.
+	if core.TestFixturesEnabled() {
+		pollabilityVisits.Add(1)
+	}
+	if !session.State.IsActive() {
+		return false
+	}
+	switch session.State {
+	case core.SessionStateError, core.SessionStateStartupCleanup, core.SessionStateProvisioning,
+		core.SessionStateDestroying, core.SessionStateParked:
+		return false
+	}
+	return session.Target != nil
 }

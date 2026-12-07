@@ -11914,11 +11914,13 @@ fn push_review_requests_require_protocol_43_and_old_turn_captures_still_decode()
     use mj_core::relay::{CaptureScope, ReviewerRequest};
     for request in [
         ReviewerRequest::CaptureDelta {
+            default_base: false,
             repositories: None,
             baselines: Default::default(),
             scope: CaptureScope::PushableCommits,
         },
         ReviewerRequest::RecordReviewed {
+            stacked: Default::default(),
             trees: Default::default(),
         },
     ] {
@@ -11932,6 +11934,7 @@ fn push_review_requests_require_protocol_43_and_old_turn_captures_still_decode()
     let scoped = mj_core::relay::RelayRequest::Reviewer {
         role: None,
         request: ReviewerRequest::CaptureDelta {
+            default_base: false,
             repositories: Some(vec![std::path::PathBuf::from("/worktree")]),
             baselines: Default::default(),
             scope: CaptureScope::PushableCommits,
@@ -11940,6 +11943,7 @@ fn push_review_requests_require_protocol_43_and_old_turn_captures_still_decode()
     assert!(!scoped.supported_at(48));
     assert!(scoped.supported_at(49));
     let legacy = ReviewerRequest::CaptureDelta {
+        default_base: false,
         repositories: None,
         baselines: Default::default(),
         scope: CaptureScope::PushableCommits,
@@ -11956,6 +11960,7 @@ fn push_review_requests_require_protocol_43_and_old_turn_captures_still_decode()
     assert!(matches!(
         old,
         ReviewerRequest::CaptureDelta {
+            default_base: false,
             repositories: None,
             scope: CaptureScope::PushableCommits,
             ..

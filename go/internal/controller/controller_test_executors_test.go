@@ -1,0 +1,64 @@
+// Go-only: the executors the controller tests build.
+//
+// Each Rust test that needs a command executor writes its own `impl
+// CommandExecutor` with the same five forwarding methods. Go has no trait
+// defaults, so one executor built around functions stands in for all of
+// them; a test sets only what it overrides.
+
+package controller
+
+import (
+	"io"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// ctlTestExecutor is a core.CommandExecutor whose behaviour is the functions a
+// test sets. The Rust defaults hold for everything it leaves unset:
+// cancellation is not requested, notices are dropped and streamed stdin is
+// refused.
+type ctlTestExecutor struct {
+	core.CommandExecutorDefaults
+	execute   func(command *core.CommandSpec) (core.CommandOutput, error)
+	cancelled func() bool
+	notice    func(notice string)
+}
+
+func (e *ctlTestExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.execute(command)
+}
+
+func (e *ctlTestExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *ctlTestExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return e.ExecuteCleanup(command)
+}
+
+func (e *ctlTestExecutor) CancellationRequested() bool {
+	return e.cancelled != nil && e.cancelled()
+}
+
+func (e *ctlTestExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.CancellationRequested()
+}
+
+func (e *ctlTestExecutor) NotifyNotice(notice string) {
+	if e.notice != nil {
+		e.notice(notice)
+	}
+}
+
+func (e *ctlTestExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *ctlTestExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e *ctlTestExecutor) PauseDeadline() *core.DeadlinePause {
+	return core.DeadlinePauseNone()
+}

@@ -165,6 +165,7 @@ impl HostState {
         &mut self,
         session_id: String,
         scope: super::reviewer::ReviewScope,
+        default_base: bool,
         reply: oneshot::Sender<Result<serde_json::Value, StartRefusal>>,
     ) {
         if mj_session_runtime::session_manager::move_ownership::move_owns_session(&session_id) {
@@ -195,13 +196,14 @@ impl HostState {
             Preparation {
                 session_id: session_id.clone(),
                 scope: scope.clone(),
+                default_base,
                 cancel: cancel.clone(),
                 base_generation,
                 reply,
             },
         );
         self.publish(&session_id);
-        self.spawn_preparation(request, session_id, scope, cancel, config);
+        self.spawn_preparation(request, session_id, scope, default_base, cancel, config);
     }
 
     /// Prepares the review that `request` asked for: captures its change and
@@ -212,6 +214,7 @@ impl HostState {
         request: u64,
         session_id: String,
         scope: super::reviewer::ReviewScope,
+        default_base: bool,
         cancel: tokio_util::sync::CancellationToken,
         config: ReviewConfig,
     ) {
@@ -235,6 +238,7 @@ impl HostState {
                     config,
                     &stages,
                     scope,
+                    default_base,
                 ) => prepared,
             };
             tracing::info!(
@@ -282,7 +286,10 @@ async fn run_review_off(
     let outcome = resolve::push_action(
         &control,
         &session_id,
-        ReviewerAction::CaptureDelta { repositories },
+        ReviewerAction::CaptureDelta {
+            repositories,
+            default_base: false,
+        },
     )
     .await
     .map_err(|error| StartRefusal(format!("{error:#}")))?;
@@ -307,9 +314,15 @@ async fn run_review_off(
         // A worker that predates overridden records can only write the
         // reviewed ref; with review off that moves no base anyone reads.
         let action = if protocol < mj_core::relay::RELAY_REVIEW_BASE_PROTOCOL {
-            ReviewerAction::RecordReviewed { trees }
+            ReviewerAction::RecordReviewed {
+                trees,
+                stacked: Default::default(),
+            }
         } else {
-            ReviewerAction::RecordOverridden { trees }
+            ReviewerAction::RecordOverridden {
+                trees,
+                stacked: Default::default(),
+            }
         };
         resolve::push_action(&control, &session_id, action)
             .await

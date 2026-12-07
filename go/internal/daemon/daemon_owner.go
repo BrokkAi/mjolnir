@@ -1,0 +1,947 @@
+// Port of mj-daemon/src/daemon/owner.rs.
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+)
+
+// withOwner runs read with the owner locked and unlocks it on every exit path.
+// It is the way to use the owner: the lock is held only for the closure, so
+// no caller can keep it across a wait, and the committed store state is
+// brought in under the same lock (see [`RuntimeState.owner`]).
+func withOwner[T any](r *RuntimeState, read func(*runtimeStateOwner) T) T {
+	owner := r.owner()
+	defer r.ownerField.Unlock()
+	return read(owner)
+}
+
+// withOwner2 is withOwner for a read that answers a value and whether there is
+// one.
+func withOwner2[A, B any](r *RuntimeState, read func(*runtimeStateOwner) (A, B)) (A, B) {
+	owner := r.owner()
+	defer r.ownerField.Unlock()
+	return read(owner)
+}
+
+// arcIdentity is a value whose pointer is its identity, as an `Arc<()>` is in
+// Rust (`Arc::ptr_eq`). It has a byte so that two of them never share an
+// address, which Go allows for zero-sized values.
+type arcIdentity struct{ _ byte }
+
+// sharedValuesEqual is `Option<&T> == Option<&T>` for the shared records of a
+// snapshot map: absent equals absent, a record equals itself, and two records
+// are compared by value.
+func sharedValuesEqual[T any](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a == b || reflect.DeepEqual(a, b)
+}
+
+// deepEqualValues compares two records by value, for the map diffs.
+func deepEqualValues[T any](a, b *T) bool { return reflect.DeepEqual(a, b) }
+
+// snapshotMapUnchanged is `before.changes(after).next().is_none()`.
+func snapshotMapUnchanged[V any](before, after core.SnapshotMap[string, V]) bool {
+	for range before.Changes(after, deepEqualValues[V]) {
+		return false
+	}
+	return true
+}
+
+// runtimeMaterializedEqual is Rust's derived equality of the in-process
+// projection. Empty and absent lists are the same list there.
+func runtimeMaterializedEqual(a, b *client.RuntimeMaterializedSession) bool {
+	return reflect.DeepEqual(a.Execution, b.Execution) &&
+		(a.LastActivityAtMs == nil) == (b.LastActivityAtMs == nil) &&
+		(a.LastActivityAtMs == nil || *a.LastActivityAtMs == *b.LastActivityAtMs) &&
+		slices.EqualFunc(a.QueuedPrompts, b.QueuedPrompts, func(x, y core.QueuedPrompt) bool { return reflect.DeepEqual(x, y) }) &&
+		slices.EqualFunc(a.PendingElicitations, b.PendingElicitations, func(x, y core.ElicitationRequest) bool { return reflect.DeepEqual(x, y) })
+}
+
+type pollableWorkerInputs struct {
+	ids     []string
+	config  core.Config
+	records core.StateState
+	moves   core.SnapshotMap[string, core.MoveOperation]
+}
+
+type workerInputsPublication struct {
+	records core.StateState
+	moves   core.SnapshotMap[string, core.MoveOperation]
+	inputs  *pollableWorkerInputs
+}
+
+// An in-place Move that has captured a relay store id for its dispatch hold
+// (and may have staged destination profile files on disk) without completing
+// `RestartHarnessInPlace` leaves disk potentially ahead of `session.last_profile`.
+// Fence credential sync until the Move either completes the restart or
+// confirms source files intact and clears the store fence.
+func moveFencesInPlaceCredentials(op *core.MoveOperation) bool {
+	return op.InPlace && op.InPlaceState.IsFenced() && !op.InPlaceState.HandoffComplete()
+}
+
+func (p *pollableWorkerInputs) sessionIsCurrent(owner *runtimeStateOwner, sessionID string) bool {
+	// Credentials use the session's route and its ancestor chain. Unrelated
+	// record changes must not invalidate a session already admitted to sync.
+	if _, found := slices.BinarySearch(p.ids, sessionID); !found || owner.workerIsOwned(sessionID) {
+		return false
+	}
+	if _, closing := owner.closeRequested[sessionID]; closing {
+		return false
+	}
+	move := p.moves.GetShared(sessionID)
+	var committedMove *core.MoveOperation
+	if committed := owner.committed(); committed != nil {
+		committedMove = committed.Moves.GetShared(sessionID)
+	}
+	if !sharedValuesEqual(move, committedMove) || (move != nil && moveFencesInPlaceCredentials(move)) {
+		return false
+	}
+	state := &owner.controllerField.State
+	environmentOwner, hasEnvironmentOwner := p.records.EnvironmentOwnerID(sessionID)
+	currentOwner, hasCurrentOwner := state.EnvironmentOwnerID(sessionID)
+	if hasEnvironmentOwner != hasCurrentOwner || environmentOwner != currentOwner {
+		return false
+	}
+	if hasEnvironmentOwner && !sharedValuesEqual(p.records.Sessions.GetShared(environmentOwner), state.Sessions.GetShared(environmentOwner)) {
+		return false
+	}
+	id := sessionID
+	visited := map[string]struct{}{}
+	for {
+		if _, seen := visited[id]; seen {
+			break
+		}
+		visited[id] = struct{}{}
+		record := p.records.Sessions.GetShared(id)
+		if record == nil {
+			return false
+		}
+		if !sharedValuesEqual(state.Sessions.GetShared(id), record) || !p.sessionConfigIsCurrent(record, &owner.controllerField.Config) {
+			return false
+		}
+		relation := p.records.Subagents.GetShared(id)
+		if !sharedValuesEqual(relation, state.Subagents.GetShared(id)) {
+			return false
+		}
+		if relation == nil {
+			return true
+		}
+		id = relation.ParentSessionID
+	}
+	return false
+}
+
+func (p *pollableWorkerInputs) sessionConfigIsCurrent(record *core.SessionRecord, config *core.Config) bool {
+	if reflect.DeepEqual(p.config, *config) {
+		return true
+	}
+	before, hadBefore := p.config.Profiles[record.LastProfile]
+	after, hasAfter := config.Profiles[record.LastProfile]
+	if hadBefore != hasAfter || !reflect.DeepEqual(before, after) {
+		return false
+	}
+	if !reflect.DeepEqual(p.config.Github, config.Github) {
+		return false
+	}
+	beforeIssue, hadIssue := p.records.ConfigurationIssue(record, &p.config)
+	afterIssue, hasIssue := p.records.ConfigurationIssue(record, config)
+	if hadIssue != hasIssue || beforeIssue != afterIssue {
+		return false
+	}
+	beforeSettings, beforeErr := record.TargetRuntimeSettings(&p.config)
+	afterSettings, afterErr := record.TargetRuntimeSettings(config)
+	switch {
+	case beforeErr == nil && afterErr == nil:
+		return reflect.DeepEqual(beforeSettings, afterSettings)
+	case beforeErr != nil && afterErr != nil:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *pollableWorkerInputs) stagedCredentialsWithCache(wakes *sessionruntime.CredentialWakes, cancellation context.Context, reprobeNonOwned bool) sessionruntime.StagedCredentialSessions {
+	ctrl := p.controller()
+	var staged sessionruntime.StagedCredentialSessions
+	if wakes != nil {
+		staged = controller.StagedCredentialSessionsWithCache(&ctrl, wakes, cancellation, reprobeNonOwned)
+	} else {
+		staged = controller.StagedCredentialSessions(&ctrl)
+	}
+	// Ancestors describe command routing, while the owner authorizes IDs.
+	maps.DeleteFunc(staged, func(id string, _ workerlaunch.StagedProfileOwnership) bool {
+		if _, found := slices.BinarySearch(p.ids, id); !found {
+			return true
+		}
+		move := p.moves.GetShared(id)
+		return move != nil && moveFencesInPlaceCredentials(move)
+	})
+	return staged
+}
+
+func (p *pollableWorkerInputs) prepareCredentials(schemes map[string]bool, staged sessionruntime.StagedCredentialSessions) []core.CredentialSyncTarget {
+	ctrl := p.controller()
+	return controller.CredentialSyncTargetsFromSources(&ctrl, schemes, staged)
+}
+
+func (p *pollableWorkerInputs) controller() controller.Controller {
+	return controller.Controller{Config: p.config, State: p.records}
+}
+
+func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
+	ctrl := p.controller()
+	var targets []sessiontypes.RelaySessionTarget
+	for _, id := range p.ids {
+		session := ctrl.State.Sessions.Index(id)
+		var move *core.MoveOperation
+		if operation := p.moves.GetShared(id); operation != nil {
+			copied := *operation
+			move = &copied
+		}
+		if target, ok := workerPollTarget(&ctrl, session, sessionruntime.Result[*core.MoveOperation]{Value: move}); ok {
+			targets = append(targets, target)
+		}
+	}
+	return targets
+}
+
+// Records, control ownership and eligibility change under one lock. External
+// work receives copied inputs and reports its result back to this owner.
+type runtimeStateOwner struct {
+	controllerField controller.Controller
+	roleSync        *core.Unbounded[roleSyncRequest]
+	// The snapshot last handed to the persistence task. `None` after a write
+	// failed, so the next install retries the transition it swallowed.
+	lastRoleSnapshot *core.RoleAssignmentSnapshot
+	configSnapshot   core.SharedSnapshot[core.Config]
+	lifecycle        map[string]*activeLifecycle
+	lifecycleIntents map[string][]*arcIdentity
+	closeRequested   map[string]struct{}
+	indexes          recordIndexes
+	sessions         core.SnapshotMap[string, client.RuntimeSessionView]
+	// The transcript tail of every view in `sessions` that has a projection.
+	// Only [`Self::publish_view`] and the removals beside `sessions` change
+	// it, so the two never disagree about which sessions are published.
+	transcripts core.SnapshotMap[string, client.SessionTail]
+	// Sessions the session manager is told to run a relay actor for. Only
+	// these hold a live view: a retired actor publishes no final view.
+	relaySessions      map[string]struct{}
+	backgroundPolicies map[string]backgroundPolicyState
+	completed          []struct {
+		V0 string
+		V1 string
+	}
+	store            storeState
+	credentialInputs *struct {
+		V0 *pollableWorkerInputs
+		V1 map[string]struct{}
+	}
+	workerInputs *workerInputsPublication
+	// Told when a reviewer child's session ends, so an open review does not
+	// wait forever for a report the child can no longer give.
+	reviewerEnded reviewerEnded
+	// Wakes the quota telemetry task when `[subagents.*]` or `[review]`
+	// changes, so refresh-time role protection follows an edited config
+	// within seconds instead of the 10-minute poll.
+	quotaReserveRefresh *controller.Notify
+}
+
+type roleSyncRequest struct {
+	snapshot     core.RoleAssignmentSnapshot
+	observedAtMs int64
+	// Answers `Ok(())` once the snapshot is persisted, or the write's failure.
+	ack *sessionruntime.OneshotSender[sessionruntime.Result[struct{}]]
+	// Held from the queue until SQLite answers, so a daemon handoff waits for
+	// every accepted role-change write. Absent once the handoff has closed
+	// admission; the shutdown epilogue still drains the queue.
+	admission *core.UpgradeWork
+}
+
+// Receives a reviewer child's session id and why its session ended.
+type reviewerEnded = func(string, string)
+
+// Why a reviewer child's session just ended, when this change is the one
+// that ended it: it left a live state for a terminal one, or its record was
+// removed (a destroy). Any other change, and any other session, is `None`.
+func reviewerChildEnd(before *core.StateState, id string, after *core.SessionRecord) (string, bool) {
+	prior := before.Sessions.GetShared(id)
+	if prior == nil {
+		return "", false
+	}
+	relation := before.Subagents.GetShared(id)
+	if relation == nil || relation.Kind != core.SubagentKindReviewer || sessionruntime.SessionHasEnded(prior.State) {
+		return "", false
+	}
+	if after == nil {
+		return "the reviewer's session was destroyed", true
+	}
+	if sessionruntime.SessionHasEnded(after.State) {
+		if after.LastError != nil {
+			return fmt.Sprintf("the reviewer's session ended (%s): %s", after.State.AsStr(), *after.LastError), true
+		}
+		return fmt.Sprintf("the reviewer's session ended (%s)", after.State.AsStr()), true
+	}
+	return "", false
+}
+
+type storeState interface{ isStoreState() }
+
+type storeStateBootstrap struct{}
+
+type storeStateCurrent struct {
+	value *store.CommittedState
+}
+
+type storeStateUnavailable struct {
+	value string
+}
+
+func (storeStateBootstrap) isStoreState()   {}
+func (storeStateCurrent) isStoreState()     {}
+func (storeStateUnavailable) isStoreState() {}
+
+func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, closing map[string]struct{}, targetsArg []core.CredentialSyncTarget, publication *core.Watch[[]core.CredentialSyncTarget], wake *sessionruntime.CredentialWakes) bool {
+	complete := r.pollableWorkerInputs() == inputs && maps.Equal(r.closeRequested, closing)
+	if !complete && len(targetsArg) == 0 {
+		return false
+	}
+	targetsArg = slices.DeleteFunc(targetsArg, func(target core.CredentialSyncTarget) bool {
+		if _, isClosing := closing[target.SessionID]; isClosing {
+			return true
+		}
+		return !complete && !inputs.sessionIsCurrent(r, target.SessionID)
+	})
+	var revalidated []string
+	if r.credentialInputs != nil && r.credentialInputs.V0 != inputs {
+		old := r.credentialInputs.V0
+		for _, target := range targetsArg {
+			if !old.sessionIsCurrent(r, target.SessionID) {
+				revalidated = append(revalidated, target.SessionID)
+			}
+		}
+	}
+	r.credentialInputs = &struct {
+		V0 *pollableWorkerInputs
+		V1 map[string]struct{}
+	}{V0: inputs, V1: maps.Clone(closing)}
+	// The owner lock serializes every writer of the publication, so the
+	// comparison and the replacement see the same value.
+	if !slices.EqualFunc(publication.Borrow(), targetsArg, func(a, b core.CredentialSyncTarget) bool { return reflect.DeepEqual(a, b) }) {
+		publication.SendReplace(targetsArg)
+	}
+	if wake != nil {
+		for _, id := range revalidated {
+			wake.Wake(id)
+		}
+	}
+	return complete
+}
+
+func (r *runtimeStateOwner) projectedRecords() core.SnapshotMap[string, core.SessionRecord] {
+	records := r.controllerField.State.Sessions
+	for id := range r.closeRequested {
+		if record := records.GetMut(id); record != nil && record.State != core.SessionStateStopped {
+			record.State = core.SessionStateClosing
+		}
+	}
+	return records
+}
+
+func (r *runtimeStateOwner) committed() *store.CommittedState {
+	if current, ok := r.store.(storeStateCurrent); ok {
+		return current.value
+	}
+	return nil
+}
+
+func (r *runtimeStateOwner) committedSnapshot() *store.CommittedState {
+	if current, ok := r.store.(storeStateCurrent); ok {
+		return current.value
+	}
+	return nil
+}
+
+func (r *runtimeStateOwner) controller() *controller.Controller {
+	return &r.controllerField
+}
+
+// Record the sessions the manager now runs actors for and drop the view
+// of every other one. Returns whether a published view went away.
+func (r *runtimeStateOwner) installRelaySessions(sessions map[string]struct{}) bool {
+	changed := false
+	for id := range r.relaySessions {
+		if _, kept := sessions[id]; kept {
+			continue
+		}
+		if view := r.sessions.GetShared(id); view != nil && !view.MaterializedOnly {
+			durable := view.Materialized
+			r.sessions.Remove(id)
+			if durable != nil {
+				r.sessions.Insert(id, materializedOnly(id, *durable))
+			}
+			changed = true
+		}
+		r.transcripts.Remove(id)
+		delete(r.backgroundPolicies, id)
+	}
+	r.relaySessions = sessions
+	return changed
+}
+
+// Whether a view for `session_id` comes from an actor the manager is
+// still meant to run. A late view from a retired actor does not.
+func (r *runtimeStateOwner) runsRelayActor(sessionID string) bool {
+	_, runs := r.relaySessions[sessionID]
+	return runs
+}
+
+func (r *runtimeStateOwner) seedMaterialized(seed map[string]client.RuntimeMaterializedSession) {
+	for id, materialized := range seed {
+		if r.controllerField.State.Sessions.ContainsKey(id) {
+			r.sessions.Insert(id, materializedOnly(id, core.NewSharedSnapshot(materialized)))
+		}
+	}
+}
+
+// Record the view a relay actor published, and bring the session's
+// transcript tail to it. A view without a projection has no tail.
+func (r *runtimeStateOwner) publishView(sessionID string, view client.ManagedSessionView) {
+	if snapshot := view.Snapshot; snapshot != nil {
+		if tail := r.transcripts.GetMut(sessionID); tail != nil {
+			tail.Publish(&snapshot.Materialized, &snapshot.Window, store.ProjectionTailItems)
+		} else {
+			r.transcripts.Insert(sessionID, client.SessionTailOf(&snapshot.Materialized, &snapshot.Window, store.ProjectionTailItems))
+		}
+	} else {
+		r.transcripts.Remove(sessionID)
+	}
+	var previous *core.SharedSnapshot[client.RuntimeMaterializedSession]
+	if existing := r.sessions.GetShared(sessionID); existing != nil {
+		previous = existing.Materialized
+	}
+	materialized := previous
+	if snapshot := view.Snapshot; snapshot != nil {
+		session := &snapshot.Materialized
+		next := client.RuntimeMaterializedSession{
+			Execution:           session.Execution,
+			LastActivityAtMs:    session.LastActivityAtMs,
+			QueuedPrompts:       QueuedPromptProjection(session),
+			PendingElicitations: slices.Clone(session.PendingElicitations),
+		}
+		if previous != nil && runtimeMaterializedEqual(previous.Get(), &next) {
+			materialized = previous
+		} else {
+			published := core.NewSharedSnapshot(next)
+			materialized = &published
+		}
+	}
+	runtime := client.RuntimeSessionViewFromManaged(sessionID, view)
+	runtime.Materialized = materialized
+	if record := r.controllerField.State.Sessions.GetShared(sessionID); record != nil {
+		keys := []string{}
+		if enforcement, ok := record.ExecutionEnforcement(&r.controllerField.Config); ok && runtime.Operational != nil {
+			keys = enforcement.OwnedConfigKeys(runtime.Operational.Get().ConfigOptions)
+			if keys == nil {
+				keys = []string{}
+			}
+		}
+		runtime.PolicyConfigKeys = keys
+	}
+	r.sessions.Insert(sessionID, runtime)
+}
+
+func (r *runtimeStateOwner) installConfig(config core.Config) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+	snapshot := core.RoleAssignmentSnapshotFromConfig(&config)
+	var ack *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]
+	if r.lastRoleSnapshot == nil || !r.lastRoleSnapshot.Equal(snapshot) {
+		persisted := snapshot
+		r.lastRoleSnapshot = &persisted
+		if r.roleSync != nil {
+			sender, receiver := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+			request := roleSyncRequest{
+				snapshot:     snapshot,
+				observedAtMs: core.EpochMillis(),
+				ack:          sender,
+			}
+			if admission, err := core.UpgradeActivity("role assignment sync"); err == nil {
+				request.admission = admission
+			}
+			if err := r.roleSync.Send(request); err != nil {
+				slog.Warn("role assignment persistence task stopped")
+				// The request was never queued, so its admission is released here.
+				request.admission.Release()
+				sender.Drop()
+				r.lastRoleSnapshot = nil
+			} else {
+				ack = receiver
+			}
+		}
+	}
+	if !reflect.DeepEqual(r.controllerField.Config, config) {
+		r.configSnapshot = core.NewSharedSnapshot(config)
+		r.controllerField.Config = config
+		// Role protection is classified from global config at refresh
+		// time; wake the telemetry task so the edit applies now.
+		r.quotaReserveRefresh.NotifyOne()
+	}
+	return ack
+}
+
+func (r *runtimeStateOwner) roleSyncBarrier() *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+	if r.roleSync == nil {
+		return nil
+	}
+	// After a failed write cleared the marker, the barrier retries
+	// persistence with the current configuration's snapshot.
+	var snapshot core.RoleAssignmentSnapshot
+	if r.lastRoleSnapshot != nil {
+		snapshot = *r.lastRoleSnapshot
+	} else {
+		snapshot = core.RoleAssignmentSnapshotFromConfig(&r.controllerField.Config)
+	}
+	sender, receiver := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+	request := roleSyncRequest{snapshot: snapshot, observedAtMs: core.EpochMillis(), ack: sender}
+	if admission, err := core.UpgradeActivity("role assignment sync"); err == nil {
+		request.admission = admission
+	}
+	if err := r.roleSync.Send(request); err != nil {
+		slog.Warn("role assignment persistence task stopped")
+		request.admission.Release()
+		sender.Drop()
+		return nil
+	}
+	return receiver
+}
+
+// Forget the persisted marker after a failed write so the next install
+// retries the transition, unless a newer snapshot already replaced it.
+func (r *runtimeStateOwner) invalidateRoleSnapshot(snapshot *core.RoleAssignmentSnapshot) {
+	if r.lastRoleSnapshot != nil && r.lastRoleSnapshot.Equal(*snapshot) {
+		r.lastRoleSnapshot = nil
+	}
+}
+
+func (r *runtimeStateOwner) setRoleSync(sender *core.Unbounded[roleSyncRequest]) {
+	r.roleSync = sender
+}
+
+func (r *runtimeStateOwner) closeRoleSync() {
+	// Dropping the only sender ends the persistence task once it has drained
+	// what was queued: Close stops further sends and keeps what is queued.
+	if r.roleSync != nil {
+		r.roleSync.Close()
+		r.roleSync = nil
+	}
+}
+
+func (r *runtimeStateOwner) editSessions(edit func(*core.SnapshotMap[string, core.SessionRecord]) any) any {
+	before := r.controllerField.State
+	result := edit(&r.controllerField.State.Sessions)
+	r.recordsChanged(&before)
+	return result
+}
+
+// Rust: `RuntimeStateOwner::new`.
+func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded reviewerEnded) runtimeStateOwner {
+	indexes := recordIndexesBootstrap(&controllerArg.State)
+	lastRoleSnapshot := core.RoleAssignmentSnapshotFromConfig(&controllerArg.Config)
+	return runtimeStateOwner{
+		lastRoleSnapshot:    &lastRoleSnapshot,
+		roleSync:            nil,
+		configSnapshot:      core.NewSharedSnapshot(controllerArg.Config),
+		controllerField:     controllerArg,
+		lifecycle:           map[string]*activeLifecycle{},
+		lifecycleIntents:    map[string][]*arcIdentity{},
+		closeRequested:      map[string]struct{}{},
+		indexes:             indexes,
+		relaySessions:       map[string]struct{}{},
+		backgroundPolicies:  map[string]backgroundPolicyState{},
+		store:               storeStateBootstrap{},
+		reviewerEnded:       reviewerEnded,
+		quotaReserveRefresh: controller.NewNotify(),
+	}
+}
+
+func (r *runtimeStateOwner) installController(controllerArg controller.Controller) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+	if _, bootstrap := r.store.(storeStateBootstrap); !bootstrap {
+		return r.installConfig(controllerArg.Config)
+	}
+	before := r.controllerField.State
+	ack := r.installConfig(controllerArg.Config)
+	r.controllerField = controllerArg
+	r.recordsChanged(&before)
+	return ack
+}
+
+func (r *runtimeStateOwner) observeCommitted(committed *store.CommittedState) {
+	if current := r.committed(); current != nil && current.Sequence == committed.Sequence {
+		return
+	}
+	before := r.controllerField.State
+	r.controllerField.State = committed.State
+	r.recordsChanged(&before)
+	r.store = storeStateCurrent{value: committed}
+}
+
+func (r *runtimeStateOwner) recordsChanged(before *core.StateState) {
+	r.indexes.apply(before, &r.controllerField.State)
+	for id, record := range before.Sessions.Changes(r.controllerField.State.Sessions, deepEqualValues[core.SessionRecord]) {
+		// The one place every committed session-record change passes, so
+		// it is the one place a reviewer child's end is seen.
+		if reason, ended := reviewerChildEnd(before, id, record); ended {
+			r.reviewerEnded(id, reason)
+		}
+		if record == nil {
+			r.sessions.Remove(id)
+			r.transcripts.Remove(id)
+			delete(r.backgroundPolicies, id)
+		}
+	}
+}
+
+func (r *runtimeStateOwner) ensureAvailable() error {
+	if unavailable, ok := r.store.(storeStateUnavailable); ok {
+		return errors.New(unavailable.value)
+	}
+	return nil
+}
+
+func (r *runtimeStateOwner) completeLifecycle(sessionID string, operationID string, result lifecycleResult) {
+	active, ok := r.lifecycle[sessionID]
+	if !ok {
+		return
+	}
+	if active.operationID != operationID || !active.isRunning() {
+		return
+	}
+	active.phase = lifecyclePhaseCompleted{value: result}
+	if active.kind == lifecycleKindSuspend {
+		delete(r.closeRequested, sessionID)
+	}
+	if active.moveGuard != nil {
+		active.moveGuard.Close()
+		active.moveGuard = nil
+	}
+	if !active.isVisible() {
+		r.completed = append(r.completed, struct {
+			V0 string
+			V1 string
+		}{sessionID, operationID})
+	}
+	for len(r.completed) > completeLifecycleRetainedOutcomes {
+		front := r.completed[0]
+		r.completed = r.completed[1:]
+		if retained, ok := r.lifecycle[front.V0]; ok && retained.operationID == front.V1 && !retained.isVisible() {
+			delete(r.lifecycle, front.V0)
+		}
+	}
+}
+
+// Nested in `complete_lifecycle` in Rust.
+const completeLifecycleRetainedOutcomes int = 256
+
+func (r *runtimeStateOwner) workerIsOwned(sessionID string) bool {
+	active, ok := r.lifecycle[sessionID]
+	if !ok || !active.isRunning() {
+		return false
+	}
+	switch active.phase.(type) {
+	case lifecyclePhaseMovingDestination, lifecyclePhaseCancellingMoveDestination:
+		return true
+	}
+	var state *core.SessionState
+	if record := r.controllerField.State.Sessions.GetShared(sessionID); record != nil {
+		current := record.State
+		state = &current
+	}
+	return lifecycleOwnsWorkerTarget(active.kind, state)
+}
+
+func (r *runtimeStateOwner) pollableWorkerIDs() []string {
+	var ids []string
+	for id := range r.indexes.pollable.Keys() {
+		if !r.workerIsOwned(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (r *runtimeStateOwner) pollableWorkerInputs() *pollableWorkerInputs {
+	ids := r.pollableWorkerIDs()
+	var sourceMoves core.SnapshotMap[string, core.MoveOperation]
+	committed := r.committed()
+	if committed != nil {
+		sourceMoves = committed.Moves
+	}
+	if publication := r.workerInputs; publication != nil &&
+		slices.Equal(publication.inputs.ids, ids) &&
+		reflect.DeepEqual(publication.inputs.config, r.controllerField.Config) &&
+		snapshotMapUnchanged(publication.records.Sessions, r.controllerField.State.Sessions) &&
+		snapshotMapUnchanged(publication.records.Subagents, r.controllerField.State.Subagents) &&
+		snapshotMapUnchanged(publication.records.EnvironmentOwners, r.controllerField.State.EnvironmentOwners) &&
+		snapshotMapUnchanged(publication.moves, sourceMoves) {
+		return publication.inputs
+	}
+	records := core.NewStateState()
+	moves := core.NewSnapshotMap[string, core.MoveOperation]()
+	state := &r.controllerField.State
+	for _, id := range ids {
+		if committed != nil {
+			if operation, ok := committed.Moves.Get(id); ok {
+				moves.Insert(id, operation)
+			}
+		}
+		current := id
+		for !records.Sessions.ContainsKey(current) {
+			record, ok := state.Sessions.Get(current)
+			if !ok {
+				break
+			}
+			records.Sessions.Insert(current, record)
+			relation, ok := state.Subagents.Get(current)
+			if !ok {
+				break
+			}
+			records.Subagents.Insert(current, relation)
+			current = relation.ParentSessionID
+		}
+	}
+	recorded := slices.Collect(records.Sessions.Keys())
+	for _, id := range recorded {
+		if ownerID, ok := state.EnvironmentOwnerID(id); ok {
+			records.EnvironmentOwners.CopyEntry(state.EnvironmentOwners, id, true)
+			records.Sessions.CopyEntry(state.Sessions, ownerID, true)
+		}
+	}
+	inputs := &pollableWorkerInputs{ids: ids, config: r.controllerField.Config, records: records, moves: moves}
+	r.workerInputs = &workerInputsPublication{records: r.controllerField.State, moves: sourceMoves, inputs: inputs}
+	return inputs
+}
+
+func (r *RuntimeState) credentialSyncSkips(profileID string, fanout bool, causedBy *string, present func(string) bool) []sessionruntime.CredentialSyncSkip {
+	return withOwner(r, func(owner *runtimeStateOwner) []sessionruntime.CredentialSyncSkip {
+		ids := map[string]struct{}{}
+		if fanout {
+			for id := range owner.indexes.pollable.Keys() {
+				if record := owner.controllerField.State.Sessions.GetShared(id); record != nil && record.LastProfile == profileID {
+					ids[id] = struct{}{}
+				}
+			}
+		}
+		if causedBy != nil {
+			ids[*causedBy] = struct{}{}
+		}
+		var skips []sessionruntime.CredentialSyncSkip
+		for _, id := range slices.Sorted(maps.Keys(ids)) {
+			if present(id) {
+				continue
+			}
+			var reason string
+			record := owner.controllerField.State.Sessions.GetShared(id)
+			_, closing := owner.closeRequested[id]
+			_, hasProfile := owner.controllerField.Config.Profiles[profileID]
+			switch {
+			case record == nil:
+				reason = "session record is absent"
+			case record.LastProfile != profileID:
+				reason = "session changed profiles"
+			case record.State == core.SessionStateDisconnected:
+				reason = "session is disconnected"
+			case !sessionruntime.SessionTargetIsPollable(record):
+				reason = "session has no pollable worker"
+			case closing:
+				reason = "session is closing"
+			case owner.workerIsOwned(id):
+				reason = "lifecycle operation owns the worker"
+			case !hasProfile:
+				reason = "profile is missing"
+			default:
+				reason = "no published credential target for this worker's staged home and route"
+			}
+			skips = append(skips, sessionruntime.CredentialSyncSkip{SessionID: id, Reason: reason})
+		}
+		return skips
+	})
+}
+
+func (r *RuntimeState) credentialSessionIDs() core.SnapshotMap[string, core.SessionRecord] {
+	return withOwner(r, func(owner *runtimeStateOwner) core.SnapshotMap[string, core.SessionRecord] {
+		return owner.controllerField.State.Sessions
+	})
+}
+
+func (r *RuntimeState) credentialSessionEnded(sessionID string) bool {
+	return withOwner(r, func(owner *runtimeStateOwner) bool {
+		record := owner.controllerField.State.Sessions.GetShared(sessionID)
+		return record == nil || !record.State.HasLiveWorker() ||
+			record.State == core.SessionStateDestroying || record.State == core.SessionStateStartupCleanup ||
+			record.Target == nil
+	})
+}
+
+func (r *RuntimeState) credentialProfileSourceIsCurrent(target *core.CredentialSyncTarget) bool {
+	return withOwner(r, func(owner *runtimeStateOwner) bool {
+		profile, ok := owner.controllerField.Config.Profiles[target.ProfileID]
+		return ok && profile.Kind == target.Harness && profile.Home == target.ProfileHome
+	})
+}
+
+func (r *RuntimeState) credentialTargetIsCurrent(target *core.CredentialSyncTarget) (bool, error) {
+	type verdict struct {
+		current bool
+		err     error
+	}
+	answer := withOwner(r, func(owner *runtimeStateOwner) verdict {
+		if err := owner.ensureAvailable(); err != nil {
+			return verdict{err: err}
+		}
+		if owner.credentialInputs == nil {
+			return verdict{}
+		}
+		prepared, closing := owner.credentialInputs.V0, owner.credentialInputs.V1
+		if _, isClosing := closing[target.SessionID]; isClosing || !prepared.sessionIsCurrent(owner, target.SessionID) {
+			return verdict{}
+		}
+		session := owner.controllerField.State.Sessions.GetShared(target.SessionID)
+		if session == nil || !r.sessionManager.CredentialWakes.ProfileIsCurrent(session, &owner.controllerField.Config, target.SkipsLoginFileSync) {
+			return verdict{}
+		}
+		published := r.credentialTargets.Borrow()
+		return verdict{current: slices.ContainsFunc(published, func(candidate core.CredentialSyncTarget) bool {
+			return reflect.DeepEqual(candidate, *target)
+		})}
+	})
+	return answer.current, answer.err
+}
+
+func (r *RuntimeState) subagentReportParentIDs() []string {
+	return withOwner(r, func(owner *runtimeStateOwner) []string {
+		return slices.Collect(owner.indexes.reportParents.Keys())
+	})
+}
+
+// A record publication is visible before its writer reply. Refreshing at
+// this boundary ensures every decision observes that publication together
+// with control ownership, even before the background subscriber wakes up.
+//
+// The owner is returned locked: the caller must call `r.ownerField.Unlock()`,
+// and must not wait while holding it. Prefer [`withOwner`], which unlocks on
+// every exit path.
+func (r *RuntimeState) owner() *runtimeStateOwner {
+	owner := r.ownerField.Lock()
+	if r.committed != nil {
+		current := r.committed.Borrow()
+		if current.Err != "" {
+			owner.store = storeStateUnavailable{value: current.Err}
+		} else if current.State != nil {
+			owner.observeCommitted(current.State)
+		}
+	}
+	return owner
+}
+
+// Rust: `CredentialSyncRuntime::pending_retired_logins`.
+func (r *RuntimeState) PendingRetiredLogins(sessionID string) ([]core.PendingRetiredLogin, error) {
+	return store.PendingRetiredLogins(sessionID)
+}
+
+// Rust: `CredentialSyncRuntime::clear_pending_retired_login`.
+func (r *RuntimeState) ClearPendingRetiredLogin(sessionID string, operationID string) error {
+	return store.ClearPendingRetiredLogin(sessionID, operationID)
+}
+
+// Rust: `CredentialSyncRuntime::retired_login_move_active`.
+func (r *RuntimeState) RetiredLoginMoveActive(sessionID string, operationID string) (bool, error) {
+	return store.RetiredLoginMoveActive(sessionID, operationID)
+}
+
+// Rust: `CredentialSyncRuntime::credential_profile`.
+func (r *RuntimeState) CredentialProfile(profileID string) (*core.HarnessProfile, bool) {
+	var profile *core.HarnessProfile
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		if found, ok := owner.controllerField.Config.Profiles[profileID]; ok {
+			profile = &found
+		}
+		return struct{}{}
+	})
+	return profile, profile != nil
+}
+
+// Rust: `CredentialSyncRuntime::credential_targets`.
+func (r *RuntimeState) CredentialTargets() *core.Watch[[]core.CredentialSyncTarget] {
+	return r.credentialTargets
+}
+
+// Rust: `CredentialSyncRuntime::credential_session_ids`.
+func (r *RuntimeState) CredentialSessionIDs() core.SnapshotMap[string, core.SessionRecord] {
+	return r.credentialSessionIDs()
+}
+
+// Rust: `CredentialSyncRuntime::credential_session_ended`.
+func (r *RuntimeState) CredentialSessionEnded(sessionID string) bool {
+	return r.credentialSessionEnded(sessionID)
+}
+
+// Rust: `CredentialSyncRuntime::credential_profile_source_is_current`.
+func (r *RuntimeState) CredentialProfileSourceIsCurrent(target *core.CredentialSyncTarget) bool {
+	return r.credentialProfileSourceIsCurrent(target)
+}
+
+// Rust: `CredentialSyncRuntime::credential_target_is_current`.
+func (r *RuntimeState) CredentialTargetIsCurrent(target *core.CredentialSyncTarget) (bool, error) {
+	return r.credentialTargetIsCurrent(target)
+}
+
+// Rust: `CredentialSyncRuntime::credential_sync_skips`.
+func (r *RuntimeState) CredentialSyncSkips(profileID string, fanout bool, causedBy *string, present func(string) bool) []sessionruntime.CredentialSyncSkip {
+	return r.credentialSyncSkips(profileID, fanout, causedBy, present)
+}
+
+func materializedOnly(sessionID string, materialized core.SharedSnapshot[client.RuntimeMaterializedSession]) client.RuntimeSessionView {
+	view := client.RuntimeSessionViewFromManaged(sessionID, client.ManagedSessionView{})
+	view.Materialized = &materialized
+	view.MaterializedOnly = true
+	return view
+}
+
+func loadMaterializedSeed() (map[string]client.RuntimeMaterializedSession, error) {
+	activity, err := store.LoadMaterializedActivity()
+	if err != nil {
+		return nil, err
+	}
+	seed := make(map[string]client.RuntimeMaterializedSession, len(activity))
+	for id, entry := range activity {
+		seed[id] = client.RuntimeMaterializedSession{LastActivityAtMs: entry.LastActivityAtMs, Execution: entry.Execution}
+	}
+	queues, err := store.LoadMaterializedQueuedPromptsForStartup()
+	if err != nil {
+		return nil, err
+	}
+	for id, queue := range queues {
+		entry, ok := seed[id]
+		if !ok {
+			entry = client.RuntimeMaterializedSession{Execution: core.MaterializedExecutionStateIdle{}}
+		}
+		entry.QueuedPrompts = queuedPromptEntries(queue)
+		seed[id] = entry
+	}
+	return seed, nil
+}
