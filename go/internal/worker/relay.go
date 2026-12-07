@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -219,18 +218,25 @@ type PendingNativeResume struct {
 	goal     *core.GoalSnapshot
 }
 
-// RelayCell is the relay behind its lock. Every change to the relay takes
-// this lock through Lock, so each such release is counted as a possible
-// change: a connection waiting for one (see core.RelayRequestWaitForChange)
-// wakes and compares what it is waiting on, without the relay listing its
-// mutations. A waiting connection reads through Observe, which cannot change
-// the relay and is not counted, so waits never wake one another.
-//
-// Go has no lock poisoning, so Lock and Observe return the guard alone.
+// RelayCell is the serialized owner of the durable relay. The relay lives on
+// one writer goroutine (relay_writer.go); a change is a Write the writer runs
+// in order, and a Read is a view that is not a change. Every write is counted
+// as a possible change when it ends: a connection waiting for one (see
+// core.RelayRequestWaitForChange) wakes and compares what it is waiting on,
+// without the relay listing its mutations. A Read is not counted, so waits
+// never wake one another.
 type RelayCell struct {
-	mu       sync.Mutex
-	relay    *DurableRelay
-	released *relayReleaseWatch
+	// writer owns the relay; nothing else holds it.
+	writer *relayWriter
+	// root and sessionID are the relay's identity, fixed when it opens, so a
+	// connection learns them without asking the writer.
+	root      string
+	sessionID string
+	released  *relayReleaseWatch
+	// drainGate is the lock-free view the mailbox drain gate reads. The
+	// writer replaces it after a write when the facts changed, so an
+	// unchanged relay keeps the same pointer.
+	drainGate *atomic.Pointer[drainGateSnapshot]
 	// preparationWriter is the gate a harness preparation holds while it
 	// writes the worker's harness files. Rust keeps it on Unix only.
 	preparationWriter *preparationGate
@@ -245,6 +251,12 @@ type RelayCell struct {
 	// liveSync is the lock of the one prepared live sync a relay serves at a
 	// time. Rust keeps it on Unix only.
 	liveSync sync.Mutex
+	// mutationGate admits the mutations of state outside the relay while the
+	// worker is not quiesced. Rust keeps it on Unix only.
+	mutationGate *quiesceMutationGate
+	// quiesceShutdown seals the replies a quiescing worker still owes and
+	// holds the suspend request it accepted. Rust keeps it on Unix only.
+	quiesceShutdown *quiesceShutdown
 }
 
 // relayReleaseWatch is the Go form of the tokio watch channel carrying the
@@ -264,63 +276,51 @@ func (w *relayReleaseWatch) bump() {
 }
 
 func NewRelayCell(relay *DurableRelay) *RelayCell {
-	return &RelayCell{
-		relay:             relay,
+	cell := &RelayCell{
+		root:              relay.Root(),
+		sessionID:         relay.OperationalState().SessionID,
 		released:          &relayReleaseWatch{changed: make(chan struct{})},
+		drainGate:         &atomic.Pointer[drainGateSnapshot]{},
 		preparationWriter: &preparationGate{},
 		guardian:          &GuardianEndpoint{},
 		gitRefChanges:     core.NewWatch[uint64](0),
+		mutationGate:      &quiesceMutationGate{},
+		quiesceShutdown:   &quiesceShutdown{},
 	}
+	gate := relay.drainGateSnapshot()
+	cell.drainGate.Store(&gate)
+	cell.writer = spawnRelayWriter(relay, cell.drainGate, cell.released)
+	// Rust's Drop of the cell drops its sender, so the writer serves what is
+	// queued and stops. Go has no destructor to run it at a deterministic
+	// point (a finalizer would send on the queue's channels from a goroutine
+	// outside a test's synctest bubble), so the owner calls Close. The writer
+	// holds only the relay, the published gate and the release count, never the
+	// cell, so a dropped cell is still collected.
+	return cell
 }
 
-// Lock takes the relay for a possible change. Unlock the guard to release
-// it; the release is counted.
-func (c *RelayCell) Lock() *RelayGuard {
-	c.mu.Lock()
-	return &RelayGuard{DurableRelay: c.relay, cell: c}
+// connectionIdentity is the relay root and session ID a connection names in
+// its logs and reports.
+func (c *RelayCell) connectionIdentity() (string, string) {
+	return c.root, c.sessionID
 }
 
-// Observe reads the relay without counting as a possible change. The guard
-// only reads, so nothing a change wait must see can happen under it.
-func (c *RelayCell) Observe() *RelayObserveGuard {
-	c.mu.Lock()
-	return &RelayObserveGuard{DurableRelay: c.relay, cell: c}
+// drainGateIsAntigravity is whether the published gate is an Antigravity
+// relay's.
+func (c *RelayCell) drainGateIsAntigravity() bool {
+	return c.drainGate.Load().harnessTurns == HarnessTurnPolicyAntigravity
 }
 
-// Releases changes on every release of a Lock guard.
+// publishedDrainGate is the published drain gate snapshot.
+func (c *RelayCell) publishedDrainGate() *drainGateSnapshot {
+	return c.drainGate.Load()
+}
+
+// Releases changes after every write.
 func (c *RelayCell) Releases() *RelayReleases {
 	c.released.mu.Lock()
 	defer c.released.mu.Unlock()
 	return &RelayReleases{watch: c.released, seen: c.released.count}
-}
-
-// RelayGuard is the relay held for a possible change (Rust's RelayGuard,
-// whose Deref the embedded pointer stands in for).
-type RelayGuard struct {
-	*DurableRelay
-	cell *RelayCell
-}
-
-// Unlock releases the relay and counts the release (Rust's Drop). A woken
-// waiter takes the lock to look, so it sees this holder's writes once the
-// mutex below is released.
-func (g *RelayGuard) Unlock() {
-	g.cell.released.bump()
-	g.DurableRelay = nil
-	g.cell.mu.Unlock()
-}
-
-// RelayObserveGuard is the relay held for reading only (Rust's MutexGuard
-// returned by observe).
-type RelayObserveGuard struct {
-	*DurableRelay
-	cell *RelayCell
-}
-
-// Unlock releases the relay without counting a change.
-func (g *RelayObserveGuard) Unlock() {
-	g.DurableRelay = nil
-	g.cell.mu.Unlock()
 }
 
 // RelayReleases is the receiving side of the release count (Rust's
@@ -372,12 +372,6 @@ const (
 	NativeSessionHistoryCreatedHereUnused
 )
 
-// relayOrdinalDigest is one retained replay cursor (Rust's (u64, String)).
-type relayOrdinalDigest struct {
-	ordinal uint64
-	digest  string
-}
-
 // KimiNativeAgentEntry is one value of the map kimi_native_agents_changed
 // takes (Rust's (KimiBackgroundTask, NativeAgentState) tuple).
 type KimiNativeAgentEntry struct {
@@ -391,7 +385,27 @@ type KimiNativeAgentEntry struct {
 // observations newer than the durable controller acknowledgement.
 // Operation-owned command receipts survive separately until their consumers
 // finish.
+// drainGateAudit turns on the checks Rust makes with debug_assert! while it
+// computes the drain gate. The tests turn it on; production leaves it off.
+var drainGateAudit bool
+
+type bufferedSessionChunk struct {
+	commandID       *string
+	update          acpschema.SessionUpdate
+	bufferedBytes   int
+	firstBufferedAt time.Time
+}
+
 type DurableRelay struct {
+	// quiescedOp is the operation that quiesced this relay; set once
+	// a worker's suspension has sealed it against further changes.
+	quiescedOp *string
+	// activeHookLease is the process-local lease a tool hook holds; it is
+	// never journaled, and the acknowledgement is the delivery commit.
+	activeHookLease *core.MailboxHookLease
+	// timing is process-local measurements; relay mutations are serialized
+	// by RelayCell.
+	timing relayTiming
 	// initialCommands is immutable input supplied when this worker was
 	// created; execution and completion live exclusively in the ordinary
 	// durable command queue.
@@ -425,7 +439,9 @@ type DurableRelay struct {
 	inPlaceHarnessRestartInFlight *string
 	// reviewerAdmissions: live reviewer leases share this owner's atomic
 	// checkpoint decision.
-	reviewerAdmissions    map[uint64]string
+	reviewerAdmissions map[uint64]string
+	// activeMonitors are the utility monitors that are running, by task id.
+	activeMonitors        map[string]ActiveMonitor
 	nextReviewerAdmission uint64
 	// steeringSupported is the optional extension advertised by the current
 	// ACP process.
@@ -444,6 +460,17 @@ type DurableRelay struct {
 	// classified here; nil never permits a PostToolUse delivery.
 	mailboxDeliveryMode *core.MailboxDeliveryMode
 	snapshot            core.RelaySnapshot
+	db                  *relayDB
+	// durableAcknowledgedThrough is the acknowledgement the database holds.
+	// An Acknowledge request only advances the in-memory cursor; the outbox
+	// is pruned up to what is durable.
+	durableAcknowledgedThrough uint64
+	// acknowledgementGCPending is whether the durable acknowledgement
+	// advanced since the outbox was last pruned.
+	acknowledgementGCPending bool
+	// pendingTextChunk is the streamed text chunk waiting to be joined by the
+	// next adjacent chunk or journaled at its deadline.
+	pendingTextChunk *bufferedSessionChunk
 	// localTurn is the running turn's report span and last assistant
 	// message segment. Process-local: a restart reconstructs what it can
 	// from hotEvents, and defers a turn whose start is no longer retained.
@@ -456,38 +483,13 @@ type DurableRelay struct {
 	// latest completion transition, taken by the dispatcher under the same
 	// relay lock.
 	pendingLocalFinish *ReportableLocalFinish
-	// journalSpans are canonical, non-overlapping slices of the durable
-	// journal. Event bodies stay on disk; only enough metadata to locate a
-	// requested ordinal is retained in memory.
-	journalSpans []RelayJournalSpan
-	// hotEvents is a small optimization for recent cursor validation, oldest
-	// first (Rust's VecDeque). This is never the source of truth and is
-	// deliberately fixed-size (core.RelayHotEventCapacity).
+	// hotEvents is the recent event bodies used to rebuild the local turn
+	// context, oldest first (Rust's VecDeque). It is deliberately fixed-size
+	// (core.RelayHotEventCapacity).
 	hotEvents []core.RelayEvent
-	// replayCursors are digests proven while serving older replay pages,
-	// oldest first. Controllers normally return the previous page's
-	// frontier, so retaining those sparse cursors avoids decompressing that
-	// segment again merely to validate the next request. Event bodies remain
-	// on disk and authoritative.
-	replayCursors []relayOrdinalDigest
-	// unpersistedJournalBytes is the journal bytes appended since
-	// relay-state.json last matched this snapshot. Zero means the durable
-	// file is exactly this state.
-	unpersistedJournalBytes int
-	// journalGeneration is bumped whenever a captured RelayReplayPlan stops
-	// describing the journal on disk: sealing moves the active segment's
-	// events into a new file, and garbage collection rewrites and prunes
-	// segments. Plain appends never bump it; they only extend the active
-	// segment, which a lock-free reader already tolerates.
-	journalGeneration uint64
-	// journalCleanupPending retries physical prefix cleanup once after
-	// reopen, or after a failed GC.
-	journalCleanupPending bool
-	// journalAppendFailure: a failed rollback left the on-disk append
-	// boundary unknown.
-	journalAppendFailure *string
-	// journalAppendFault is a test-only injected append failure.
-	journalAppendFault   *journalAppendFault
+	// fatalSyncError is why every later write is refused: a failed sync
+	// leaves what the database holds unknown.
+	fatalSyncError       *string
 	pendingLiveBaselines []PendingLiveBaseline
 	pendingNativeResumes []PendingNativeResume
 	acpActivity          core.AcpActivityClock
@@ -622,11 +624,23 @@ type DurableRelay struct {
 	// knownBackgroundWork is the background work the relay last saw, to tell
 	// work that starts from work already running.
 	knownBackgroundWork map[string]struct{}
-	// stageSnapshotEveryAppend is a benchmark aid (Rust cfg(test)): stage and
-	// persist a snapshot on every append, the way the relay did before
-	// transcript appends were amortized, so both policies can be timed in one
-	// process.
-	stageSnapshotEveryAppend bool
+}
+
+// relayTiming is the relay's process-local measurements, in microseconds
+// and counts (Rust's RelayTiming). The counts are persistence calls, not
+// individual sync syscalls. On Unix each snapshot persist syncs file and
+// directory; each fresh journal append also syncs its directory.
+type relayTiming struct {
+	stageCloneUs                uint64
+	budgetSerializeUs           uint64
+	journalSyncUs               uint64
+	snapshotPersistUs           uint64
+	journalAppends              uint64
+	snapshotPersists            uint64
+	acknowledgeSnapshotPersists uint64
+	drainMailboxPersists        uint64
+	ackMailboxPersists          uint64
+	agentMessageChunkAppends    uint64
 }
 
 // ReserveLiveBaseline reserves a live recovery cut. The connection owns this
@@ -638,7 +652,25 @@ func (r *DurableRelay) ReserveLiveBaseline() *LiveBaselineReceiver {
 	return &LiveBaselineReceiver{reply: reply}
 }
 
+// quiescedOperation is the operation that quiesced the relay, if any.
+func (r *DurableRelay) quiescedOperation() *string {
+	return r.quiescedOp
+}
+
+// isQuiesced is whether a suspension has sealed the relay.
+func (r *DurableRelay) isQuiesced() bool {
+	return r.quiescedOp != nil
+}
+
+// setQuiescedOperation seals the relay for operation, or unseals it for nil.
+func (r *DurableRelay) setQuiescedOperation(operation *string) {
+	r.quiescedOp = operation
+}
+
 func (r *DurableRelay) resumeAfterAdoptionWait() error {
+	if r.isQuiesced() {
+		return nil
+	}
 	_, _, err := r.promoteNextQueuedCommand()
 	return err
 }
@@ -689,12 +721,44 @@ func (r *DurableRelay) serviceLiveBaselines() {
 	}
 }
 
-func (r *DurableRelay) nativeGoalResumeSent(resumeID uint64, goal *core.GoalSnapshot) {
+func (r *DurableRelay) nativeGoalResumeSent(resumeID uint64, goal *core.GoalSnapshot) error {
+	if r.isQuiesced() {
+		return errors.New("relay session is quiescing")
+	}
 	if goal == nil && r.snapshot.Goal.Snapshot != nil {
 		snapshot := *r.snapshot.Goal.Snapshot
 		goal = &snapshot
 	}
 	r.pendingNativeResumes = append(r.pendingNativeResumes, PendingNativeResume{resumeID: resumeID, goal: goal})
+	if err := r.spoilCheckpointCut(); err != nil {
+		r.pendingNativeResumes = r.pendingNativeResumes[:len(r.pendingNativeResumes)-1]
+		return err
+	}
+	return nil
+}
+
+// hasPendingGoalResume is whether an accepted native goal resume has not
+// finished: one sent to the harness, or one still pending or in flight.
+func (r *DurableRelay) hasPendingGoalResume() bool {
+	if len(r.pendingNativeResumes) > 0 {
+		return true
+	}
+	for _, dispatch := range r.snapshot.Dispatches {
+		control, ok := dispatch.Command.(core.RelayCommandGoalControl)
+		if ok && control.Action == core.GoalControlActionResume &&
+			(dispatch.State == core.RelayDispatchStatePending || dispatch.State == core.RelayDispatchStateInFlight) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasInFlightWorkReservation is whether session work has been accepted that
+// no journal event shows yet.
+func (r *DurableRelay) hasInFlightWorkReservation() bool {
+	return r.hasPendingGoalResume() ||
+		r.snapshot.ClearContextInProgress() ||
+		r.configurationDispatchInProgress()
 }
 
 func (r *DurableRelay) nativeGoalResumeRejected(resumeID uint64) {
@@ -727,16 +791,7 @@ func (r *DurableRelay) adoptionBlockers() []string {
 	if r.snapshot.ClearContextInProgress() {
 		blockers = append(blockers, "the worker's context reset (/clear) to finish")
 	}
-	goalResume := len(r.pendingNativeResumes) > 0
-	for _, dispatch := range r.snapshot.Dispatches {
-		control, ok := dispatch.Command.(core.RelayCommandGoalControl)
-		if ok && control.Action == core.GoalControlActionResume &&
-			(dispatch.State == core.RelayDispatchStatePending || dispatch.State == core.RelayDispatchStateInFlight) {
-			goalResume = true
-			break
-		}
-	}
-	if goalResume {
+	if r.hasPendingGoalResume() {
 		blockers = append(blockers, "the accepted native goal resume to finish")
 	}
 	if r.configurationDispatchInProgress() {
@@ -913,7 +968,11 @@ func DurableRelayOpenForCheckpoint(root, sessionID, relayVersion string) (*Durab
 // DurableRelayOpenForCheckpointWithInitialCommands preserves launch receipt
 // owners during checkpoint-only upgrades without seeding work.
 func DurableRelayOpenForCheckpointWithInitialCommands(root, sessionID, relayVersion string, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
-	if info, err := os.Stat(filepath.Join(root, core.RelayStateFile)); err != nil || !info.Mode().IsRegular() {
+	isFile := func(name string) bool {
+		info, err := os.Stat(filepath.Join(root, name))
+		return err == nil && info.Mode().IsRegular()
+	}
+	if !isFile(core.RelayStateFile) && !isFile(core.RelayDBFile) {
 		return nil, errors.New("checkpoint recovery requires existing relay state")
 	}
 	return durableRelayOpenWithHarness(root, sessionID, relayVersion, true, nil, initialCommands, nil)
@@ -924,6 +983,7 @@ func durableRelayDiscardQueuedPromptsBeforeStart(root, sessionID, commandID stri
 	if err != nil {
 		return err
 	}
+	defer relay.Shutdown()
 	_, refusal, err := relay.submitCommand(commandID, core.RelayCommandClearQueuedPrompts{})
 	if err != nil {
 		return err
@@ -1104,6 +1164,45 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 	return snapshot, nil
 }
 
+// ensureStoreID assigns a durable 128-bit hex store identity if the snapshot
+// has none, and reports whether it assigned one.
+func ensureStoreID(snapshot *core.RelaySnapshot) (bool, error) {
+	if snapshot.StoreID != nil {
+		return false, nil
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return false, fmt.Errorf("generate worker store identity: %w", err)
+	}
+	// Rust formats u128::from_le_bytes(random) as 32 hex digits.
+	slices.Reverse(random[:])
+	storeID := hex.EncodeToString(random[:])
+	snapshot.StoreID = &storeID
+	return true, nil
+}
+
+// migrateLegacyRetryAssessment converts a shipped command-bound retry record
+// into the turn-owned assessment state machine once, at upgrade or import
+// time, and reports whether it did.
+func migrateLegacyRetryAssessment(snapshot *core.RelaySnapshot) bool {
+	migrated := snapshot.Assessment == nil && snapshot.RetryAssessment != nil
+	if migrated {
+		old := snapshot.RetryAssessment
+		snapshot.RetryAssessment = nil
+		var completion core.CompletionEvidence
+		if old.Evidence.Completion != nil {
+			completion = *old.Evidence.Completion
+		} else {
+			completion = core.CompletionEvidenceBounded("legacy_completed_turn", nil)
+		}
+		assessment := core.TurnAssessmentPending(old.CommandID, old.Ordinal, core.EpochMillis(), completion)
+		evidence := old.Evidence
+		assessment.Evidence = &evidence
+		snapshot.Assessment = &assessment
+	}
+	return migrated
+}
+
 // upgradeRelaySnapshot upgrades an older snapshot in place. The stored
 // frontier digests stay valid: each is recomputed with the formula matching
 // the record's format. Newly owned state is seeded before the schema marker
@@ -1117,6 +1216,8 @@ func upgradeRelaySnapshot(snapshot *core.RelaySnapshot) bool {
 		started := snapshot.Continuation.AutonomousTurnStarted
 		snapshot.HarnessTurn.Autonomous = started != nil && *started == snapshot.HarnessTurn.FirstOrdinal
 	}
+	// This legacy field is read for the upgrade but is never serialized.
+	snapshot.Continuation.AutonomousTurnStarted = nil
 	// An older worker recorded a withdrawn continuation only as the quota
 	// flag, so a retry stays blocked for a session already in that state at
 	// upgrade.
@@ -1177,34 +1278,31 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if err := validateIdentifier(sessionID, "session ID"); err != nil {
 		return nil, err
 	}
-	if err := core.CreateOwnerOnlyDirectory(filepath.Join(root, core.RelayJournalDir)); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return nil, fmt.Errorf("create relay state directory %s: %w", root, err)
 	}
-
-	statePath := filepath.Join(root, core.RelayStateFile)
-	_, statErr := os.Stat(statePath)
-	stateExisted := statErr == nil
-	upgradedState := false
-	var snapshot core.RelaySnapshot
-	if stateExisted {
-		var err error
-		snapshot, err = readRelaySnapshot(statePath)
-		if err != nil {
-			return nil, err
+	db, snapshot, err := relayDBOpenOrMigrate(root, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	// Rust drops the database, with the relay it never finished building.
+	var relay *DurableRelay
+	opened := false
+	defer func() {
+		if opened {
+			return
 		}
-		if snapshot.FormatVersion > core.RelayStateVersion {
-			return nil, fmt.Errorf("relay state schema %d is newer than supported schema %d", snapshot.FormatVersion, core.RelayStateVersion)
+		if relay != nil {
+			relay.Shutdown()
+		} else {
+			db.close()
 		}
-		upgradedState = upgradeRelaySnapshot(&snapshot)
-		if snapshot.SessionID != sessionID {
-			return nil, fmt.Errorf("relay state belongs to session %s, not %s", snapshot.SessionID, sessionID)
-		}
-	} else {
-		var err error
-		snapshot, err = restoredRelaySnapshot(root, sessionID)
-		if err != nil {
-			return nil, err
-		}
+	}()
+	hotEvents, err := db.recentOutboxEvents(core.RelayHotEventCapacity)
+	if err != nil {
+		slog.Warn("could not warm relay hot events from outbox; starting with empty turn-context cache",
+			"session_id", sessionID, "error", err.Error())
+		hotEvents = nil
 	}
 
 	// Startup pins live until destroy. Upgrade from the lifetime prompt
@@ -1214,78 +1312,11 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	// Without it, retain only accepted receipt IDs and complete a crashed
 	// selector prefix normally. Missing selectors are idempotent settings.
 	// This also finishes migration first opened without launch arguments.
-	startupOwnerCount := len(snapshot.InitialCommandIDs)
 	for _, initial := range initialCommands {
 		_, handled := snapshot.HandledCommands[initial.CommandID]
 		if snapshot.LatestPromptAcceptedOrdinal != nil || snapshot.NativeSessionUsed || handled {
 			snapshot.InitialCommandIDs = relaySortedSetInsert(snapshot.InitialCommandIDs, initial.CommandID)
 		}
-	}
-	registeredStartupOwners := len(snapshot.InitialCommandIDs) != startupOwnerCount
-	compactedTerminalCommands, err := snapshot.CompactTerminalCommands()
-	if err != nil {
-		return nil, err
-	}
-	assignedStoreID := snapshot.StoreID == nil
-	if assignedStoreID {
-		var random [16]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return nil, fmt.Errorf("generate worker store identity: %w", err)
-		}
-		// Rust formats u128::from_le_bytes(random) as 32 hex digits.
-		slices.Reverse(random[:])
-		storeID := hex.EncodeToString(random[:])
-		snapshot.StoreID = &storeID
-	}
-	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
-		return nil, err
-	}
-	// Upgrade native-use evidence before discarding the old retained prefix.
-	upgradingNative := snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil
-	upgradingQuestions := false
-	for _, id := range snapshot.AssessmentQuestions {
-		if _, ok := snapshot.PendingElicitations[id]; !ok {
-			upgradingQuestions = true
-			break
-		}
-	}
-	upgradingHistory := upgradingNative || upgradingQuestions
-	retainedThrough := snapshot.RetainedThrough()
-	if upgradingHistory {
-		retainedThrough = min(snapshot.AcknowledgedThrough, snapshot.RecoveryFloorOrdinal)
-	}
-	retainedDigest := snapshot.RetainedDigest()
-	if upgradingHistory && snapshot.RecoveryFloorOrdinal < snapshot.AcknowledgedThrough {
-		retainedDigest = snapshot.RecoveryFloorDigest
-	}
-	snapshotOrdinal := snapshot.LatestOrdinal
-	missingNativeHistory := upgradingNative
-	journalSpans, hotEvents, err := openRelayJournal(
-		filepath.Join(root, core.RelayJournalDir),
-		retainedThrough,
-		retainedDigest,
-		snapshotOrdinal,
-		&snapshot,
-	)
-	if err != nil {
-		return nil, err
-	}
-	// Shipped retry records were command-bound. Read them forward once; all
-	// new transitions use the turn-owned assessment state machine.
-	migratedAssessment := snapshot.Assessment == nil && snapshot.RetryAssessment != nil
-	if migratedAssessment {
-		old := snapshot.RetryAssessment
-		snapshot.RetryAssessment = nil
-		var completion core.CompletionEvidence
-		if old.Evidence.Completion != nil {
-			completion = *old.Evidence.Completion
-		} else {
-			completion = core.CompletionEvidenceBounded("legacy_completed_turn", nil)
-		}
-		assessment := core.TurnAssessmentPending(old.CommandID, old.Ordinal, core.EpochMillis(), completion)
-		evidence := old.Evidence
-		assessment.Evidence = &evidence
-		snapshot.Assessment = &assessment
 	}
 	if err := core.EnsureSerializedBudget(snapshot.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
 		return nil, err
@@ -1307,7 +1338,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		}
 	}
 	workerBuild := core.WorkerBuildID()
-	relay := &DurableRelay{
+	relay = &DurableRelay{
 		operatorAway:                  &OperatorAway{},
 		root:                          root,
 		relayVersion:                  relayVersion,
@@ -1316,12 +1347,14 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		checkpointOnly:                checkpointOnly,
 		pendingParkedMove:             pendingParkedMove,
 		reviewerAdmissions:            map[uint64]string{},
+		activeMonitors:                map[string]ActiveMonitor{},
 		initialCommands:               startupCommands,
 		steeringDeliveryMode:          steeringDeliveryMode,
+		durableAcknowledgedThrough:    snapshot.AcknowledgedThrough,
+		acknowledgementGCPending:      snapshot.AcknowledgedThrough > 0,
 		snapshot:                      snapshot,
-		journalSpans:                  journalSpans,
+		db:                            db,
 		hotEvents:                     hotEvents,
-		journalCleanupPending:         true,
 		acpActivity:                   core.NewAcpActivityClock(),
 		stepClock:                     &core.StepClock{},
 		foregroundTools:               &core.ToolsInFlight{},
@@ -1343,8 +1376,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		agentTerminalToolCalls:        map[string]string{},
 		knownBackgroundWork:           map[string]struct{}{},
 	}
-	recoveredNativeHistory := missingNativeHistory && relay.recoverNativeHistoryEvidence()
-	recoveredQuestions := upgradingQuestions && relay.recoverPendingElicitations()
 	// Startup already reads the active journal into the bounded hot window.
 	// Reuse it: old sealed history must not make worker startup slow or fail.
 	if !checkpointOnly {
@@ -1356,7 +1387,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	relay.turnContext.SetPriorGuardianReviews(relay.snapshot.PriorGuardianReviewsClone())
 	// Live-only work cannot be reconstructed on reopen. Nor can replay prove
 	// an idle transition that was not yet saved with the snapshot.
-	replayed := relay.snapshot.LatestOrdinal > snapshotOrdinal
 	idle := relay.activityIsIdle()
 	if relay.snapshot.ActivityWasIdle == nil || *relay.snapshot.ActivityWasIdle != idle {
 		relay.snapshot.IdleSinceMs = nil
@@ -1365,18 +1395,8 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if idle {
 		relay.snapshot.ActivityTurnStartedAtMs = nil
 	}
-	_, statErr = os.Stat(statePath)
-	if statErr != nil || upgradedState || replayed || assignedStoreID || recoveredNativeHistory || recoveredQuestions ||
-		migratedAssessment || compactedTerminalCommands || registeredStartupOwners {
+	if !core.ValueEqual(*relay.db.committedSnapshot(), relay.snapshot) {
 		if err := relay.persistSnapshot(); err != nil {
-			if recoveredQuestions {
-				ids := slices.Sorted(maps.Keys(relay.snapshot.PendingElicitations))
-				quoted := make([]string, len(ids))
-				for i, id := range ids {
-					quoted[i] = core.RustDebugString(id)
-				}
-				return nil, fmt.Errorf("save upgraded worker pending questions [%s]: %w", strings.Join(quoted, ", "), err)
-			}
 			return nil, fmt.Errorf("save recovered worker snapshot: %w", err)
 		}
 	}
@@ -1425,6 +1445,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 			}
 		}
 	}
+	opened = true
 	return relay, nil
 }
 
@@ -2053,15 +2074,19 @@ func (r *DurableRelay) SetTurnVerdictHarness(harness core.HarnessKind) {
 	r.publishAssessmentDiagnostic()
 }
 
-// Shutdown ends the relay's ownership of the Jev decision log it opened:
-// every record queued so far is written before it returns, and tasks still
-// holding the log can write no more, so nothing lands in the root after its
-// owner is done with it. Rust drops the log with the relay. Calling it
-// again has no further effect.
+// Shutdown ends the relay's ownership of what it holds open, as dropping the
+// Rust relay does. Every record queued for the Jev decision log is written
+// before it returns, and tasks still holding the log can write no more, so
+// nothing lands in the root after its owner is done with it. The database
+// closes and releases its exclusive lock, so the root can be opened again.
+// Calling it again has no further effect.
 func (r *DurableRelay) Shutdown() {
 	if r.decisionLog != nil {
 		r.decisionLog.Close()
 	}
+	// Rust's drop also closes the database, which releases its exclusive
+	// lock.
+	r.db.close()
 }
 
 func (r *DurableRelay) TurnContext() *transcript.TurnContext {
@@ -2125,15 +2150,7 @@ func (r *DurableRelay) AcknowledgedDigest() string {
 }
 
 func (r *DurableRelay) EventsAfter(afterOrdinal uint64, afterDigest string) ([]core.RelayEvent, error) {
-	plan := r.replayPlan()
-	if err := plan.validateCursor(afterOrdinal, afterDigest); err != nil {
-		return nil, err
-	}
-	page, err := plan.readEventsAfter(afterOrdinal, afterDigest, math.MaxInt)
-	if err != nil {
-		return nil, err
-	}
-	return page.events, nil
+	return r.db.eventsAfter(afterOrdinal, afterDigest, r.snapshot.RetainedThrough(), r.snapshot.RetainedDigest())
 }
 
 func (r *DurableRelay) NativeSessionMayHaveHistory() bool {
@@ -2213,28 +2230,30 @@ func (r *DurableRelay) MarkNativeSessionUsed() error {
 		evidence.Usage == core.NativeSessionUseUsed {
 		return nil
 	}
-	oldEvidence := core.DeepClone(r.snapshot.NativeUseEvidence)
-	r.snapshot.NativeSessionUsed = true
-	r.snapshot.RecordNativeUse(core.NativeSessionUseUsed)
-	if !reflect.DeepEqual(r.snapshot.NativeUseEvidence, oldEvidence) {
-		if err := r.spoilCheckpointCut(); err != nil {
-			return err
-		}
+	next := r.snapshot.Clone()
+	next.NativeSessionUsed = true
+	next.RecordNativeUse(core.NativeSessionUseUsed)
+	// Mark any ready checkpoint cut spoiled before persistence can fail so an
+	// already-used native session cannot be archived as unused.
+	if !reflect.DeepEqual(next.NativeUseEvidence, r.snapshot.NativeUseEvidence) &&
+		r.snapshot.CheckpointReadyThrough != nil && r.snapshot.CheckpointBarrier != nil {
+		barrier := *r.snapshot.CheckpointBarrier
+		r.cutSpoiledFor = &barrier
 	}
-	return r.persistSnapshot()
-}
-
-// JournalGeneration is how many times the journal's files stopped matching a
-// captured RelayReplayPlan. A lock-free reader compares this before and
-// after its read to tell a stale plan from a real desynchronization.
-func (r *DurableRelay) JournalGeneration() uint64 {
-	return r.journalGeneration
+	return r.commitSnapshot(next)
 }
 
 // RecordObservation journals an observation. While a checkpoint barrier
 // holds its cut, one that can wait is held until the barrier ends and the
 // current frontier is returned (see relay_checkpoint_hold.go).
 func (r *DurableRelay) RecordObservation(observation core.RelayObservation) (uint64, error) {
+	if r.isQuiesced() {
+		return 0, errors.New("relay session is quiescing")
+	}
+	return r.recordAdmittedObservation(observation)
+}
+
+func (r *DurableRelay) recordAdmittedObservation(observation core.RelayObservation) (uint64, error) {
 	observation, err := r.holdObservation(observation)
 	if err != nil {
 		return 0, err
@@ -2246,6 +2265,15 @@ func (r *DurableRelay) RecordObservation(observation core.RelayObservation) (uin
 		if update, ok := native.Event.(core.NativeAgentEventUpdate); ok {
 			sessionID := update.SessionID
 			r.consumeClaudeStopAcknowledgement(&sessionID, &update.Update)
+		}
+	}
+	if update, ok := observation.(core.RelayObservationSessionUpdate); ok {
+		buffered, err := r.bufferSessionText(nil, &update.Update)
+		if err != nil {
+			return 0, err
+		}
+		if buffered {
+			return r.snapshot.LatestOrdinal, nil
 		}
 	}
 	var acpReady, sessionSetup *bool
@@ -2273,7 +2301,135 @@ func (r *DurableRelay) RecordObservation(observation core.RelayObservation) (uin
 	return ordinal, nil
 }
 
+// coalesceFlushBytes is the size at which buffered streamed text is
+// journaled: a chunk this large, or a buffer grown to it, goes out at once.
+const coalesceFlushBytes = 16 * 1024
+
+// coalesceFlushDelay is how long a buffered chunk waits for an adjacent one
+// before it is journaled: by the coordinator's timer, or by the next chunk
+// that arrives after the deadline, so a stream that never pauses cannot
+// hold its first chunk back.
+const coalesceFlushDelay = 50 * time.Millisecond
+
+// bufferSessionText holds a streamed text chunk to join the next adjacent
+// one, and reports whether it did. A chunk that cannot be joined flushes the
+// buffered one first, and a chunk of coalesceFlushBytes or more is never
+// buffered.
+func (r *DurableRelay) bufferSessionText(commandID *string, update *acpschema.SessionUpdate) (bool, error) {
+	var chunk *acpschema.ContentChunk
+	switch update.Kind {
+	case acpschema.SessionUpdateKindAgentMessageChunk:
+		chunk = update.AgentMessageChunk
+	case acpschema.SessionUpdateKindAgentThoughtChunk:
+		chunk = update.AgentThoughtChunk
+	}
+	if chunk == nil || chunk.Content.Kind != acpschema.ContentBlockKindText || chunk.Content.Text == nil {
+		return false, nil
+	}
+	newText := chunk.Content.Text
+	bytes := len(newText.Text)
+	merged := false
+	if pending := r.pendingTextChunk; pending != nil {
+		var old *acpschema.ContentChunk
+		if pending.update.Kind == update.Kind && relayOptionalStringEqual(pending.commandID, commandID) {
+			switch update.Kind {
+			case acpschema.SessionUpdateKindAgentMessageChunk:
+				old = pending.update.AgentMessageChunk
+			case acpschema.SessionUpdateKindAgentThoughtChunk:
+				old = pending.update.AgentThoughtChunk
+			}
+		}
+		if old != nil &&
+			core.SaturatingAddUint64(uint64(pending.bufferedBytes), uint64(bytes)) <= coalesceFlushBytes &&
+			(old.MessageID == nil) == (chunk.MessageID == nil) &&
+			(old.MessageID == nil || *old.MessageID == *chunk.MessageID) &&
+			core.TranscriptValuesEqual(old.Meta, chunk.Meta) &&
+			old.Content.Kind == acpschema.ContentBlockKindText && old.Content.Text != nil &&
+			core.TranscriptValuesEqual(old.Content.Text.Annotations, newText.Annotations) &&
+			core.TranscriptValuesEqual(old.Content.Text.Meta, newText.Meta) {
+			old.Content.Text.Text += newText.Text
+			pending.bufferedBytes += bytes
+			merged = true
+		}
+	}
+	if !merged {
+		if err := r.flushPendingTextChunk(); err != nil {
+			return false, err
+		}
+		if bytes >= coalesceFlushBytes {
+			return false, nil
+		}
+		r.pendingTextChunk = &bufferedSessionChunk{
+			commandID:       core.DeepClone(commandID),
+			update:          core.DeepClone(*update),
+			bufferedBytes:   bytes,
+			firstBufferedAt: time.Now(),
+		}
+	}
+	if pending := r.pendingTextChunk; pending != nil &&
+		(pending.bufferedBytes >= coalesceFlushBytes || time.Since(pending.firstBufferedAt) >= coalesceFlushDelay) {
+		if err := r.flushPendingTextChunk(); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// pendingTextChunkDeadline is when the buffered chunk has waited long
+// enough to be journaled by itself.
+func (r *DurableRelay) pendingTextChunkDeadline() (time.Time, bool) {
+	if r.pendingTextChunk == nil {
+		return time.Time{}, false
+	}
+	return r.pendingTextChunk.firstBufferedAt.Add(coalesceFlushDelay), true
+}
+
+// flushPendingTextChunk journals the buffered chunk. A failure that left the
+// frontier where it was keeps the chunk buffered for the next attempt.
+func (r *DurableRelay) flushPendingTextChunk() error {
+	pending := r.pendingTextChunk
+	if pending == nil {
+		return nil
+	}
+	r.pendingTextChunk = nil
+	before := r.snapshot.LatestOrdinal
+	_, err := r.appendRelayEvent(pending.commandID, core.RelayObservationSessionUpdate{Update: core.DeepClone(pending.update)})
+	if err != nil && r.snapshot.LatestOrdinal == before {
+		r.pendingTextChunk = pending
+	}
+	return err
+}
+
+// flushForCleanShutdown journals what the relay holds in memory only: the
+// buffered text, the acknowledgement, and the collection that follows it.
+func (r *DurableRelay) flushForCleanShutdown() error {
+	if !r.ClosePending() {
+		if err := r.EndCheckpointHold(); err != nil {
+			return err
+		}
+		if err := r.settleHeldWrites(); err != nil {
+			return err
+		}
+	}
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
+	if r.snapshot.AcknowledgedThrough > r.durableAcknowledgedThrough {
+		if err := r.persistSnapshot(); err != nil {
+			return err
+		}
+	}
+	return r.finishAcknowledgementGC()
+}
+
 func (r *DurableRelay) RecordSessionUpdate(update acpschema.SessionUpdate) (uint64, error) {
+	if r.isQuiesced() {
+		return 0, errors.New("relay session is quiescing")
+	}
+	return r.recordAdmittedSessionUpdate(update)
+}
+
+func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdate) (uint64, error) {
 	// An ACP file edit arrives as the whole file before and the whole file
 	// after. Store the patch between them instead: nothing downstream
 	// reconstructs a file from those copies, and the patch is proportional
@@ -2373,7 +2529,7 @@ func (r *DurableRelay) RecordSessionUpdate(update acpschema.SessionUpdate) (uint
 	// that nothing would end nor joins the previous reply.
 	if claude && !ack {
 		if message, ok := r.noticeOutsideAnyTurn(&update); ok {
-			return r.RecordObservation(core.RelayObservationNotice{Message: message})
+			return r.recordAdmittedObservation(core.RelayObservationNotice{Message: message})
 		}
 	}
 	if claude && !ack && r.opensHarnessTurn(&update) {
@@ -2381,7 +2537,7 @@ func (r *DurableRelay) RecordSessionUpdate(update acpschema.SessionUpdate) (uint
 			return 0, err
 		}
 	}
-	ordinal, err := r.RecordObservation(core.RelayObservationSessionUpdate{Update: update})
+	ordinal, err := r.recordAdmittedObservation(core.RelayObservationSessionUpdate{Update: update})
 	if err != nil {
 		return 0, err
 	}
@@ -3086,8 +3242,56 @@ func (r *DurableRelay) refreshKimiTaskWindow() {
 }
 
 func (r *DurableRelay) digestAt(ordinal uint64) (string, bool, error) {
-	plan := r.replayPlan()
-	return plan.digestAt(ordinal)
+	if ordinal == 0 {
+		return core.RelayEventGenesisDigest, true, nil
+	}
+	if ordinal == r.snapshot.AcknowledgedThrough {
+		return r.snapshot.AcknowledgedDigest, true, nil
+	}
+	if ordinal == r.snapshot.RecoveryFloorOrdinal {
+		return r.snapshot.RecoveryFloorDigest, true, nil
+	}
+	if ordinal == r.snapshot.RetainedThrough() {
+		return r.snapshot.RetainedDigest(), true, nil
+	}
+	if ordinal == r.snapshot.LatestOrdinal {
+		return r.snapshot.LatestDigest, true, nil
+	}
+	return r.db.digestAt(ordinal)
+}
+
+// mutateSnapshotForStandIn applies a test's change to a copy of the snapshot
+// and commits it through the active storage engine.
+func (r *DurableRelay) mutateSnapshotForStandIn(mutate func(*core.RelaySnapshot)) error {
+	next := r.snapshot.Clone()
+	mutate(&next)
+	return r.commitSnapshot(next)
+}
+
+// validateDBCursor checks the cursor against the retained history and the
+// latest frontier.
+func (r *DurableRelay) validateDBCursor(ordinal uint64, digest string) error {
+	return r.db.validateCursor(
+		ordinal,
+		digest,
+		r.snapshot.RetainedThrough(),
+		r.snapshot.RetainedDigest(),
+		r.snapshot.LatestOrdinal,
+		r.snapshot.LatestDigest,
+	)
+}
+
+// dbDesynchronizedDetail is what a refused cursor is told about the history
+// this relay can serve from.
+func (r *DurableRelay) dbDesynchronizedDetail(ordinal uint64, digest string) core.RelayErrorDetail {
+	return core.RelayErrorDetailDesynchronized{
+		RequestedAfter:    ordinal,
+		RequestedDigest:   digest,
+		EarliestAvailable: r.snapshot.RetainedThrough(),
+		EarliestDigest:    r.snapshot.RetainedDigest(),
+		Latest:            r.snapshot.LatestOrdinal,
+		LatestDigest:      r.snapshot.LatestDigest,
+	}
 }
 
 // seedLegacyOpenRequest seeds once at the legacy persisted-format boundary,
@@ -3191,4 +3395,92 @@ func seedMissingNotificationTime(snapshot *core.RelaySnapshot) {
 	entries := slices.Clone(snapshot.NotificationStack.Entries)
 	entries[index].CompletedAtMs = assessment.CompletedAtMs
 	snapshot.NotificationStack.Entries = entries
+}
+
+// ActiveMonitor is a utility monitor that is running.
+type ActiveMonitor struct {
+	description string
+	cancelled   bool
+}
+
+// MonitorFinishOutcome is how a monitor's wake ended.
+type MonitorFinishOutcome int
+
+const (
+	MonitorFinishOutcomeDelivered MonitorFinishOutcome = iota
+	MonitorFinishOutcomeCancelled
+	MonitorFinishOutcomeRetry
+)
+
+// registerMonitor records a running monitor; false when a checkpoint barrier
+// is held or pending and the monitor cannot start now.
+func (r *DurableRelay) registerMonitor(taskID, description string) (bool, error) {
+	if r.isQuiesced() {
+		return false, errors.New("relay session is quiescing")
+	}
+	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
+		return false, nil
+	}
+	previousWork := maps.Clone(r.knownBackgroundWork)
+	previous, hadPrevious := r.activeMonitors[taskID]
+	r.activeMonitors[taskID] = ActiveMonitor{description: description}
+	if err := r.noteBackgroundWork(); err != nil {
+		if hadPrevious {
+			r.activeMonitors[taskID] = previous
+		} else {
+			delete(r.activeMonitors, taskID)
+		}
+		r.knownBackgroundWork = previousWork
+		return false, err
+	}
+	return true, nil
+}
+
+// cancelMonitor marks a monitor cancelled; false when it is not running.
+func (r *DurableRelay) cancelMonitor(taskID string) bool {
+	monitor, found := r.activeMonitors[taskID]
+	if !found {
+		return false
+	}
+	monitor.cancelled = true
+	r.activeMonitors[taskID] = monitor
+	return true
+}
+
+func (r *DurableRelay) unregisterMonitor(taskID string) {
+	delete(r.activeMonitors, taskID)
+}
+
+// deliverMonitorOutputWake wakes the agent with a monitor's output.
+func (r *DurableRelay) deliverMonitorOutputWake(taskID, key, text string) (MonitorFinishOutcome, error) {
+	if monitor, found := r.activeMonitors[taskID]; !found || monitor.cancelled {
+		return MonitorFinishOutcomeCancelled, nil
+	}
+	if err := r.DeliverAgentWake(core.UtilMCPServer, key, text); err != nil {
+		slog.Error("utility wake delivery failed", "error", err)
+		return MonitorFinishOutcomeRetry, nil
+	}
+	return MonitorFinishOutcomeDelivered, nil
+}
+
+// finishMonitorWithWake wakes the agent with a monitor's completion and
+// forgets the monitor once the wake is accepted.
+func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinishOutcome, error) {
+	monitor, found := r.activeMonitors[taskID]
+	if !found {
+		return MonitorFinishOutcomeCancelled, nil
+	}
+	if monitor.cancelled {
+		delete(r.activeMonitors, taskID)
+		return MonitorFinishOutcomeCancelled, nil
+	}
+	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
+		return MonitorFinishOutcomeRetry, nil
+	}
+	if err := r.DeliverAgentWake(core.UtilMCPServer, "monitor-finish-"+taskID, text); err != nil {
+		slog.Warn("monitor completion wake not accepted", "error", err)
+		return MonitorFinishOutcomeRetry, nil
+	}
+	delete(r.activeMonitors, taskID)
+	return MonitorFinishOutcomeDelivered, nil
 }

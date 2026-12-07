@@ -291,9 +291,10 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		}
 		durable.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
 		relay := NewRelayCell(durable)
-		observed := relay.Observe()
-		operatorAway := observed.operatorAway
-		observed.Unlock()
+		var operatorAway *OperatorAway
+		relay.Read(func(observed *DurableRelay) {
+			operatorAway = observed.operatorAway
+		})
 		rejectCodeText := ""
 		if rejectCode != nil {
 			rejectCodeText = strconv.Itoa(*rejectCode)
@@ -325,7 +326,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			requests <- CommandRequestPrompt{RequestID: "queued-work", Prompt: []schema.ContentBlock{acpTestsText("queued work")}}
 		}
 		runtime := make(chan error, 1)
-		go func() { runtime <- Run(spec, requests, eventsQueue) }()
+		go func() { runtime <- Run(spec, requests, RuntimeEventSenderFrom(eventsQueue)) }()
 		if refuseOpen {
 			// Rust reads events until the runtime drops its sender; Run never
 			// closes events, so read until it returns and then drain what it
@@ -390,14 +391,16 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 				t.Fatal("a resume was sent before the person answered")
 			}
 			{
-				state := relay.Lock()
-				state.operatorAway.set(core.OperatorPresence{Away: true, Revision: 1})
-				if _, err := state.RecordObservation(core.RelayObservationElicitationRequested{Request: request}); err != nil {
-					state.Unlock()
-					t.Fatal(err)
-				}
-				cut, err := state.LiveSessionBaseline()
-				state.Unlock()
+				var cut core.LiveSessionBaseline
+				var err error
+				relay.Write(func(state *DurableRelay) {
+					state.operatorAway.set(core.OperatorPresence{Away: true, Revision: 1})
+					if _, err := state.RecordObservation(core.RelayObservationElicitationRequested{Request: request}); err != nil {
+
+						t.Fatal(err)
+					}
+					cut, err = state.LiveSessionBaseline()
+				})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -442,15 +445,16 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 						t.Fatal("_session/goal must wait for the relay reservation")
 					}
 					goalRecord(t, relay, inFlight, reservation)
-					guard := relay.Lock()
-					cut = guard.ReserveLiveBaseline()
-					guard.Unlock()
+					relay.Write(func(guard *DurableRelay) {
+						cut = guard.ReserveLiveBaseline()
+					})
 					if _, ok := cut.TryRecv(); ok {
 						t.Fatal("the reservation must block the adoption cut")
 					}
-					observed := relay.Observe()
-					blockers := observed.adoptionBlockers()
-					observed.Unlock()
+					var blockers []string
+					relay.Read(func(observed *DurableRelay) {
+						blockers = observed.adoptionBlockers()
+					})
 					if !slices.ContainsFunc(blockers, func(blocker string) bool { return strings.Contains(blocker, "goal resume") }) {
 						t.Fatalf("blockers %v", blockers)
 					}
@@ -532,9 +536,10 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 						}
 						deadline := time.Now().Add(10 * time.Second)
 						for {
-							observed := relay.Observe()
-							inProgress := observed.turnInProgress()
-							observed.Unlock()
+							var inProgress bool
+							relay.Read(func(observed *DurableRelay) {
+								inProgress = observed.turnInProgress()
+							})
 							if inProgress {
 								break
 							}
@@ -544,9 +549,10 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 						if _, ok := cut.TryRecv(); ok {
 							t.Fatal("the cut was taken while the resumed turn ran")
 						}
-						guard := relay.Lock()
-						_, err := guard.RecordObservation(core.RelayObservationHarnessTurnSettled{})
-						guard.Unlock()
+						var err error
+						relay.Write(func(guard *DurableRelay) {
+							_, err = guard.RecordObservation(core.RelayObservationHarnessTurnSettled{})
+						})
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -601,9 +607,10 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			}
 		}
 		goalAwaitStopped(t, requests, events, runtime)
-		observed = relay.Observe()
-		live := observed.operatorAway.liveQuestions()
-		observed.Unlock()
+		var live map[string]core.ElicitationRequest
+		relay.Read(func(observed *DurableRelay) {
+			live = observed.operatorAway.liveQuestions()
+		})
 		if len(live) != 0 {
 			t.Fatalf("live questions %v", live)
 		}
@@ -640,7 +647,7 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 			eventsQueue := newRuntimeEventQueue(2)
 			events := eventsQueue.receiver()
 			runtime := make(chan error, 1)
-			go func() { runtime <- Run(spec, requests, eventsQueue) }()
+			go func() { runtime <- Run(spec, requests, RuntimeEventSenderFrom(eventsQueue)) }()
 			next := func() core.RuntimeEvent {
 				event, ok := goalNext(t, events, 10*time.Second)
 				if !ok {

@@ -2,9 +2,9 @@
 use super::*;
 use crate::daemon;
 use mj_chat::chat::StartupPrompt;
+use mj_core::runtime::AbortOnDropHandle;
 use std::future::Future;
 use std::pin::Pin;
-use tokio_util::task::AbortOnDropHandle;
 
 /// One outcome owner for detached replies, including admission failures and
 /// durable refusals. The card may no longer exist when either arrives.
@@ -1212,6 +1212,8 @@ mod tests {
                         dashboard.seed_standby_prompt("session-1", "Keep the real composer".into());
                     }
                     dashboard.focus_sessions();
+                    // Tab visits the transcript between Sessions and Notifications.
+                    dashboard.handle_key(key(KeyCode::Tab));
                     dashboard.handle_key(key(KeyCode::Tab));
                     for ch in "Quick response".chars() {
                         dashboard.handle_key(key(KeyCode::Char(ch)));

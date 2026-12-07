@@ -111,15 +111,21 @@ type sessionwikiSession struct {
 
 // importAdapter is the SessionWiki adapter that reads a harness's native
 // sessions. home, when given, is the profile home the Antigravity CLI and
-// DSH adapters read; without it they read their default stores.
+// DSH adapters read; without it they read their default stores. nil for a
+// harness whose native sessions are not imported (MiniMax Code).
 func importAdapter(harness core.HarnessKind, home *string) sessionwikiAdapter {
 	switch harness {
 	case core.HarnessKindClaude, core.HarnessKindCodex, core.HarnessKindKimi,
-		core.HarnessKindGrok, core.HarnessKindMuse, core.HarnessKindOpenCode:
+		core.HarnessKindGrok, core.HarnessKindOpenCode:
 		return sessionwikiPendingAdapter{harness: harness}
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		// Both read their sessions with the Muse adapter.
+		return sessionwikiPendingAdapter{harness: core.HarnessKindMuse}
 	case core.HarnessKindAntigravity, core.HarnessKindDsh:
 		// Antigravity::cli / cli_in_home and Dsh::acp_default / in_home.
 		return sessionwikiPendingAdapter{harness: harness, home: home}
+	case core.HarnessKindMcode:
+		return nil
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(harness)))
 }
@@ -475,6 +481,9 @@ func readMuseTranscript(path string, originalKey string) (ClaudeTranscript, erro
 
 func readProjection(harness core.HarnessKind, key string, source string) (ClaudeTranscript, error) {
 	adapter := importAdapter(harness, nil)
+	if adapter == nil {
+		return ClaudeTranscript{}, errors.New("native import unsupported")
+	}
 	var session sessionwikiSession
 	var err error
 	if _, _, isKey := checkpoint.OpencodeDatabaseKey(key); harness == core.HarnessKindOpenCode && isKey {

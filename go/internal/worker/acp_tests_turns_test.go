@@ -360,7 +360,7 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 func TestCancelNotificationOutcomesPreserveEventsAndError(t *testing.T) {
 	queue := newRuntimeEventQueue(2)
 	received := queue.receiver()
-	sendError, err := reportCancel(context.Background(), queue, "sent", nil)
+	sendError, err := reportCancel(context.Background(), RuntimeEventSenderFrom(queue), "sent", nil)
 	if err != nil || sendError != nil {
 		t.Fatalf("%v %v", sendError, err)
 	}
@@ -370,7 +370,7 @@ func TestCancelNotificationOutcomesPreserveEventsAndError(t *testing.T) {
 
 	failure := acpInternalErrorWithoutData()
 	expected := acpErrorDisplay(failure)
-	sendError, err = reportCancel(context.Background(), queue, "failed", failure)
+	sendError, err = reportCancel(context.Background(), RuntimeEventSenderFrom(queue), "failed", failure)
 	if err != nil || sendError == nil || *sendError != expected {
 		t.Fatalf("%v %v", sendError, err)
 	}

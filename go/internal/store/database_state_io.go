@@ -751,7 +751,7 @@ func nonNilSlice[T any](values []T) []T {
 	return values
 }
 
-func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession) error {
+func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession, preserveQueue bool, advanceGeneration bool) error {
 	execution, runningStartedAtMs := materializedExecutionColumns(materialized.Execution)
 	configuration, err := databaseMarshalJSON(materialized.Configuration)
 	if err != nil {
@@ -773,13 +773,18 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		}
 		lastTurnOutcome = serialized
 	}
+	lastCommandResult, err := optionalJSONColumn(materialized.LastCommandResult)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO materialized_sessions(
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
-             pending_elicitations_json, active_turn_json, last_turn_outcome_json,
+             pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json,
              input_required_event_frontier
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?2)
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2)
          ON CONFLICT(session_id) DO UPDATE SET
+             projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
                  materialized_sessions.applied_event_ordinal, excluded.applied_event_ordinal),
              applied_event_ordinal = excluded.applied_event_ordinal,
@@ -791,7 +796,8 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
              last_activity_at_ms = excluded.last_activity_at_ms,
              pending_elicitations_json = excluded.pending_elicitations_json,
              active_turn_json = excluded.active_turn_json,
-             last_turn_outcome_json = excluded.last_turn_outcome_json`,
+             last_turn_outcome_json = excluded.last_turn_outcome_json,
+             last_command_result_json = excluded.last_command_result_json`,
 		materialized.SessionID,
 		materialized.AppliedEventOrdinal,
 		materialized.AppliedEventDigest,
@@ -803,7 +809,14 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		string(pendingElicitations),
 		activeTurn,
 		lastTurnOutcome,
+		advanceGeneration,
+		lastCommandResult,
 	); err != nil {
+		return err
+	}
+	// A full replacement invalidates the steering state projected with the old
+	// rows; a later page writes the new frontier's state.
+	if _, err := tx.Exec("DELETE FROM session_steering WHERE session_id = ?1", materialized.SessionID); err != nil {
 		return err
 	}
 	// Repair and restore can reinstall the exact compact summary from an
@@ -859,7 +872,10 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 			}
 		}
 	}
-	return replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts)
+	if !preserveQueue {
+		return replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts)
+	}
+	return nil
 }
 
 // transcriptStorageMetadata is the item kind, settled flag and update
@@ -2255,11 +2271,12 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 s.launch_branch, s.publication_json, s.checkout_json, s.project_json,
                 s.review_json, s.no_project_memory, s.no_mailbox, s.oracle, s.oracle_choice,
                 s.no_github_credentials, s.notifications_ignored, s.dismissed_failure_json, s.failure_generation,
-                s.staged_aws_profile
+                s.staged_aws_profile, (SELECT m.published_at FROM session_mirrors m WHERE m.session_id=s.session_id) AS published_mirror_at,
+                EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) AS lifecycle_generation_pinned
          FROM sessions s JOIN session_contexts c USING(session_id)`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 41
+const sessionQueryColumns = 43
 
 // decodeOptionalColumnJSON decodes an optional JSON column into a new T, or
 // nil for NULL; a malformed value is rusqlite's conversion failure.
@@ -2460,6 +2477,21 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 	if record.LastCheckpointError, err = sqlRowOptText(row, 15); err != nil {
 		return nil, err
 	}
+	if record.LifecycleGenerationPinned, err = sqlRowBool(row, 42); err != nil {
+		return nil, err
+	}
+	publishedMirrorAt, err := sqlRowOptText(row, 41)
+	if err != nil {
+		return nil, err
+	}
+	if publishedMirrorAt != nil {
+		published, ok := core.ParseChronoRFC3339(*publishedMirrorAt)
+		if !ok {
+			return nil, sqlConversionFailure(0, errors.New("input is not a valid RFC 3339 timestamp"))
+		}
+		millis := published.UnixMilli()
+		record.PublishedMirrorAtMs = &millis
+	}
 	return &record, nil
 }
 
@@ -2579,11 +2611,29 @@ func SetOperatorAway(away bool, autoAfkWindow time.Duration) (bool, error) {
 // RecordOperatorAwayWorkerProtocol persists the last negotiated worker
 // protocol so AFK-off remains correct before the daemon has reattached every
 // worker after a restart.
-func RecordOperatorAwayWorkerProtocol(session string, protocol uint32) error {
+func RecordOperatorAwayWorkerProtocol(session string, expectedGeneration uint64, protocol uint32) error {
 	_, err := submitDatabaseWrite("operator away worker protocol", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol",
-			session, protocol)
-		return struct{}{}, err
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		durable, _, err := generationIfPresentWith(tx, session)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if durable != expectedGeneration {
+			return struct{}{}, &ProjectionSupersededError{
+				SessionID:          session,
+				ExpectedGeneration: expectedGeneration,
+				DurableGeneration:  durable,
+			}
+		}
+		if _, err := tx.Exec("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol",
+			session, protocol); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
 	})
 	return err
 }

@@ -70,9 +70,9 @@ type startupScan struct {
 //
 // The native turns come first so a notification turn records which settled
 // task it answers; then the follower's fresh terminations; then the actual
-// native agent and task levels, whose diff merges both. The caller holds the
-// relay lock, so the whole scan is one serialized decision.
-func applyKimiScan(state *RelayGuard, turns []KimiNativeTurn, terminations []string, snapshot KimiTaskSnapshot) error {
+// native agent and task levels, whose diff merges both. It runs on the relay
+// writer, so the whole scan is one serialized decision.
+func applyKimiScan(state *DurableRelay, turns []KimiNativeTurn, terminations []string, snapshot KimiTaskSnapshot) error {
 	if err := state.KimiNativeTurnsChanged(turns); err != nil {
 		return err
 	}
@@ -193,17 +193,17 @@ func (m *KimiTaskMonitor) flushStartupScan(relay *RelayCell) error {
 	if len(held.turns) == 0 && len(held.terminations) == 0 {
 		return nil
 	}
-	guard := relay.Lock()
-	defer guard.Unlock()
-	if held.snapshot != nil {
-		return applyKimiScan(guard, held.turns, held.terminations, *held.snapshot)
-	}
-	// Every successful scan records its snapshot; keep the journal changes
-	// even if an impossible older state has none.
-	if err := guard.KimiNativeTurnsChanged(held.turns); err != nil {
-		return err
-	}
-	return guard.KimiNativeTasksTerminated(held.terminations)
+	return RelayWriteValue(relay, func(guard *DurableRelay) error {
+		if held.snapshot != nil {
+			return applyKimiScan(guard, held.turns, held.terminations, *held.snapshot)
+		}
+		// Every successful scan records its snapshot; keep the journal
+		// changes even if an impossible older state has none.
+		if err := guard.KimiNativeTurnsChanged(held.turns); err != nil {
+			return err
+		}
+		return guard.KimiNativeTasksTerminated(held.terminations)
+	})
 }
 
 func (m *KimiTaskMonitor) detach() {
@@ -307,36 +307,36 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 	// driverless opener and the task termination that caused it can be in
 	// one snapshot, and no reader may observe "background tasks empty, no
 	// turn" between them.
-	var promptIdentity *KimiNativeTurn
-	activePrompt, err := func() (*core.ActiveRelayPrompt, error) {
-		guard := relay.Lock()
-		defer guard.Unlock()
-		if held := m.startupScan; held != nil {
-			// The relay has not recorded SessionOpened yet, so its
-			// sessionSetup gate would refuse a harness turn and the scan's
-			// opener would be lost. Hold the journal changes with the actual
-			// level; publishing the level now keeps background work visible
-			// while it waits, and the flush re-applies the same level after
-			// the turns so the relay reconciles answered terminations.
-			held.turns = append(held.turns, nativeTurns...)
-			held.terminations = append(held.terminations, taskTerminations...)
-			snapshot := scanned.snapshot.clone()
-			held.snapshot = &snapshot
-			if err := applyKimiScan(guard, nil, nil, scanned.snapshot); err != nil {
-				return nil, err
-			}
-		} else if err := applyKimiScan(guard, nativeTurns, taskTerminations, scanned.snapshot); err != nil {
-			return nil, err
+	turns, terminations := nativeTurns, taskTerminations
+	if held := m.startupScan; held != nil {
+		// The relay has not recorded SessionOpened yet, so its sessionSetup
+		// gate would refuse a harness turn and the scan's opener would be
+		// lost. Hold the journal changes with the actual level; publishing
+		// the level now keeps background work visible while it waits, and the
+		// flush re-applies the same level after the turns so the relay
+		// reconciles answered terminations.
+		held.turns = append(held.turns, nativeTurns...)
+		held.terminations = append(held.terminations, taskTerminations...)
+		snapshot := scanned.snapshot.clone()
+		held.snapshot = &snapshot
+		turns, terminations = nil, nil
+	}
+	type scanOutcome struct {
+		activePrompt   *core.ActiveRelayPrompt
+		promptIdentity *KimiNativeTurn
+	}
+	outcome, err := RelayWriteResult(relay, func(guard *DurableRelay) (scanOutcome, error) {
+		if err := applyKimiScan(guard, turns, terminations, scanned.snapshot); err != nil {
+			return scanOutcome{}, err
 		}
-		promptIdentity = guard.KimiPromptNativeTurn()
-		return guard.OperationalState().ActivePrompt, nil
-	}()
+		return scanOutcome{guard.OperationalState().ActivePrompt, guard.KimiPromptNativeTurn()}, nil
+	})
 	if err != nil {
 		return err
 	}
-	if activePrompt != nil {
-		m.ensurePromptTracking(activePrompt.CommandID, activePrompt.StartedAtMs)
-		m.capturePromptTurnData(promptIdentity)
+	if outcome.activePrompt != nil {
+		m.ensurePromptTracking(outcome.activePrompt.CommandID, outcome.activePrompt.StartedAtMs)
+		m.capturePromptTurnData(outcome.promptIdentity)
 	}
 	return nil
 }
@@ -354,17 +354,21 @@ func (m *KimiTaskMonitor) recordFailure(relay *RelayCell, err error) error {
 	delay := min(kimiTaskPollInterval*time.Duration(uint32(1)<<exponent), kimiTaskMaxRetryDelay)
 	m.retryAt = time.Now().Add(delay)
 	message := "Kimi background task tracking is unavailable; worker replacement is blocked: " + err.Error()
-	guard := relay.Lock()
-	defer guard.Unlock()
-	if err := guard.KimiBackgroundTasksUnavailable(); err != nil {
-		return err
-	}
-	if m.lastWarning == nil || *m.lastWarning != message {
-		if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
+	warn := m.lastWarning == nil || *m.lastWarning != message
+	if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
+		if err := guard.KimiBackgroundTasksUnavailable(); err != nil {
 			return err
 		}
-		m.lastWarning = &message
+		if warn {
+			if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
+	m.lastWarning = &message
 	return nil
 }
 
@@ -421,9 +425,9 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 		return nil
 	}
 	activePrompt := func() *core.ActiveRelayPrompt {
-		guard := relay.Lock()
-		defer guard.Unlock()
-		return guard.OperationalState().ActivePrompt
+		return RelayReadValue(relay, func(guard *DurableRelay) *core.ActiveRelayPrompt {
+			return guard.OperationalState().ActivePrompt
+		})
 	}
 	// A turn batch observed before SessionOpened is held back. The next
 	// event is prepared after the relay recorded SessionOpened, and before

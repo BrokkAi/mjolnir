@@ -11,7 +11,7 @@
 // move it between the daemon's look and its Close (campaign finding I2-3).
 //
 // What waits is output that changes no agent work: harness notifications,
-// notices and warnings, native-agent reports. The relay decides this at the
+// notices and warnings, native-agent output updates. The relay decides this at the
 // one place every journal write passes, appendRelayEvent: anything it is
 // about to journal other than those, and other than the barrier's own
 // commands and a Close sealed at the cut, ends the hold, with the held
@@ -78,10 +78,13 @@ func (HeldWriteObservation) isHeldWrite()   {}
 // new kind of observation is never delayed until someone decides it can
 // wait.
 func observationCanWait(observation core.RelayObservation) bool {
-	switch observation.(type) {
+	switch observed := observation.(type) {
 	case core.RelayObservationSessionUpdate, core.RelayObservationNotice,
-		core.RelayObservationWarning, core.RelayObservationNativeAgent:
+		core.RelayObservationWarning:
 		return true
+	case core.RelayObservationNativeAgent:
+		_, update := observed.Event.(core.NativeAgentEventUpdate)
+		return update
 	}
 	return false
 }
@@ -104,11 +107,24 @@ func (r *DurableRelay) closeCutRefusal(barrierCommandID string, expected *core.R
 	if !r.atCheckpointCut(barrierCommandID, expected) {
 		return "close does not match the current checkpoint cut", true
 	}
+	if r.hasInFlightWorkReservation() {
+		return "in-flight session work started after the checkpoint cut", true
+	}
 	spoiled, barrier := r.cutSpoiledFor, r.snapshot.CheckpointBarrier
 	if (spoiled == nil) == (barrier == nil) && (spoiled == nil || *spoiled == *barrier) {
 		return "background work started after the checkpoint cut or checkpoint state changed", true
 	}
 	return "", false
+}
+
+// hasLiveCheckpointCut is whether a ready checkpoint cut is still live and
+// unspoiled at the current journal frontier.
+func (r *DurableRelay) hasLiveCheckpointCut() bool {
+	s := &r.snapshot
+	return s.CheckpointBarrier != nil &&
+		s.CheckpointReadyThrough != nil && *s.CheckpointReadyThrough == s.LatestOrdinal &&
+		s.CheckpointReadyDigest != nil && *s.CheckpointReadyDigest == s.LatestDigest &&
+		!relayOptionalStringEqual(r.cutSpoiledFor, s.CheckpointBarrier)
 }
 
 // atCheckpointCut is whether expected is still the ready cut of the barrier
@@ -437,6 +453,9 @@ func (r *DurableRelay) currentBackgroundWork() map[string]struct{} {
 	for id := range r.activeAgentTerminals {
 		current["terminal:"+id] = struct{}{}
 	}
+	for id := range r.activeMonitors {
+		current["monitor:"+id] = struct{}{}
+	}
 	return current
 }
 
@@ -581,15 +600,16 @@ func (r *DurableRelay) sessionUpdateNeedsTheJournalNow(update *acpschema.Session
 }
 
 func (r *DurableRelay) replayHeldWrites() error {
+	// These writes entered before the cut and were held for ordered replay.
 	writes := r.heldWrites
 	r.heldWrites = nil
 	for _, write := range writes {
 		var err error
 		switch write := write.(type) {
 		case HeldWriteSessionUpdate:
-			_, err = r.RecordSessionUpdate(write.Update)
+			_, err = r.recordAdmittedSessionUpdate(write.Update)
 		case HeldWriteObservation:
-			_, err = r.RecordObservation(write.Observation)
+			_, err = r.recordAdmittedObservation(write.Observation)
 		}
 		if err != nil {
 			return err

@@ -47,6 +47,8 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 	"github.com/BurntSushi/toml"
+	sqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -73,7 +75,7 @@ func runtimeRelayOpen(t *testing.T, root, relayVersion string) *DurableRelay {
 // runtimeRelayCell opens a durable relay in root behind a RelayCell.
 func runtimeRelayCell(t *testing.T, root, relayVersion string) *RelayCell {
 	t.Helper()
-	return NewRelayCell(runtimeRelayOpen(t, root, relayVersion))
+	return newTestRelayCell(t, runtimeRelayOpen(t, root, relayVersion))
 }
 
 // runtimeRelayPair is tokio's UnixStream::pair: two connected Unix stream
@@ -559,6 +561,12 @@ func (s TestRuntimeEventSender) send(event core.RuntimeEvent) error {
 // stream end.
 func (s TestRuntimeEventSender) close() { s.sender.closeSenders() }
 
+// receiver is the coordinator's side of the channel, without a gate (Rust:
+// RuntimeEventReceiver::from(mpsc::Receiver)).
+func (s TestRuntimeEventSender) receiver() *runtimeEventReceiver {
+	return runtimeEventReceiverFrom(s.sender)
+}
+
 func runtimeEventChannel() (TestRuntimeEventSender, <-chan core.RuntimeEvent) {
 	events := newRuntimeEventQueue(acpEventChannelCapacity)
 	return TestRuntimeEventSender{sender: events}, events.receiver()
@@ -585,19 +593,19 @@ func sendTestEvent(events *runtimeEventQueue, event core.RuntimeEvent) {
 // classifier. Verdict fixtures supply their own local HTTP endpoint instead
 // of resolving the host's default service. The test sends wakes through
 // wakes and reads commands from commands.receiver().
-func runtimeRelayTestsRunRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, wakes *dispatchWakeChannel, commands *commandChannel) error {
+func runtimeRelayTestsRunRelayCoordinator(ctx context.Context, relay *RelayCell, events *runtimeEventReceiver, wakes *dispatchWakeChannel, commands *commandChannel) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
 	shellEventsQueue := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, shellEventsQueue)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 	return runRelayCoordinatorWithVerdict(ctx, relay, events, wakes, commands, shells, nil, nil, nil)
 }
 
 // runtimeRelaySpawnCoordinator spawns the protocol fixture's coordinator;
 // cancel stops it (Rust: abort).
-func runtimeRelaySpawnCoordinator(relay *RelayCell, events <-chan core.RuntimeEvent, wakes *dispatchWakeChannel, commands *commandChannel) (*core.JoinHandle[error], context.CancelFunc) {
+func runtimeRelaySpawnCoordinator(relay *RelayCell, events *runtimeEventReceiver, wakes *dispatchWakeChannel, commands *commandChannel) (*core.JoinHandle[error], context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	task := core.Spawn(func() error {
 		return runtimeRelayTestsRunRelayCoordinator(ctx, relay, events, wakes, commands)
@@ -1487,22 +1495,34 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 	}
 
 	{
-		locked := relay.Lock()
-		if locked.LatestOrdinal() != 0 {
-			t.Fatalf("latest ordinal = %d", locked.LatestOrdinal())
-		}
-		events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
-		runtimeRelayMust(t, err)
-		if len(events) != 0 {
-			t.Fatalf("credential traffic was journaled: %#v", events)
-		}
-		persisted := string(runtimeRelayReadFile(t, filepath.Join(relayRoot, "relay-state.json")))
-		for _, secret := range []string{request.RequestID, "aws-initial", "secret-renewed", "slopcop-secret"} {
-			if strings.Contains(persisted, secret) {
-				t.Fatalf("relay state names %q", secret)
+		relay.Write(func(locked *DurableRelay) {
+			if locked.LatestOrdinal() != 0 {
+				t.Fatalf("latest ordinal = %d", locked.LatestOrdinal())
 			}
-		}
-		locked.Unlock()
+			events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
+			runtimeRelayMust(t, err)
+			if len(events) != 0 {
+				t.Fatalf("credential traffic was journaled: %#v", events)
+			}
+			persisted := string(runtimeRelayReadFile(t, filepath.Join(relayRoot, "relay-state.json")))
+			for _, secret := range []string{request.RequestID, "aws-initial", "secret-renewed", "slopcop-secret"} {
+				if strings.Contains(persisted, secret) {
+					t.Fatalf("relay state names %q", secret)
+				}
+			}
+			snapshot := runtimeRelayStoredSnapshot(t, relayRoot)
+			persistedDB := runtimeRelayReadFile(t, filepath.Join(relayRoot, "relay.db"))
+			persistedWAL, _ := os.ReadFile(filepath.Join(relayRoot, "relay.db-wal"))
+			encodedSnapshot, err := core.SerdeJSON(snapshot)
+			runtimeRelayMust(t, err)
+			for _, secret := range []string{request.RequestID, "aws-initial", "secret-renewed", "slopcop-secret"} {
+				for _, stored := range [][]byte{persistedDB, persistedWAL, encodedSnapshot} {
+					if bytes.Contains(stored, []byte(secret)) {
+						t.Fatalf("relay storage names %q", secret)
+					}
+				}
+			}
+		})
 	}
 
 	client.Close()
@@ -1894,9 +1914,10 @@ func runtimeRelayTestsSubmit(t *testing.T, relay *DurableRelay, commandID string
 // runtimeRelaySubmitLocked submits through the cell's lock.
 func runtimeRelaySubmitLocked(t *testing.T, relay *RelayCell, commandID string, command core.RelayCommand) {
 	t.Helper()
-	locked := relay.Lock()
-	defer locked.Unlock()
-	runtimeRelayTestsSubmit(t, locked.DurableRelay, commandID, command)
+	relay.Write(func(locked *DurableRelay) {
+
+		runtimeRelayTestsSubmit(t, locked, commandID, command)
+	})
 }
 
 // elicitationRequest is an out-of-band ACP command: it shares the dispatch
@@ -1914,18 +1935,19 @@ func elicitationRequest() CommandRequest {
 // coordinator that parked on a command send stops draining runtime events,
 // so this stays false forever once that happens.
 func recordedWarning(relay *RelayCell, message string) bool {
-	locked := relay.Lock()
-	defer locked.Unlock()
-	events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
-	if err != nil {
-		panic(err)
-	}
-	for _, event := range events {
-		if warning, ok := event.Observation.(core.RelayObservationWarning); ok && warning.Message == message {
-			return true
+	return RelayWriteValue(relay, func(locked *DurableRelay) bool {
+
+		events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
+		if err != nil {
+			panic(err)
 		}
-	}
-	return false
+		for _, event := range events {
+			if warning, ok := event.Observation.(core.RelayObservationWarning); ok && warning.Message == message {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func nextCommand(t *testing.T, commands <-chan CommandRequest) CommandRequest {
@@ -1953,9 +1975,10 @@ func runtimeRelayAuthRequired() *acp.RPCError {
 // runtimeRelayOperationalState reads the relay's operational state under
 // its lock.
 func runtimeRelayOperationalState(relay *RelayCell) core.RelayOperationalState {
-	locked := relay.Lock()
-	defer locked.Unlock()
-	return locked.OperationalState()
+	return RelayWriteValue(relay, func(locked *DurableRelay) core.RelayOperationalState {
+
+		return locked.OperationalState()
+	})
 }
 
 // runtimeRelayIs is whether value is set and equal to want (Rust:
@@ -1981,11 +2004,12 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 		loginPath := path
 		durable.authenticationLoginPath = &loginPath
 		initialRevision, _ := durable.loginIdentity.snapshot()
-		relay := NewRelayCell(durable)
-		events := make(chan core.RuntimeEvent, 16)
+		relay := newTestRelayCell(t, durable)
+		eventsQueue := newRuntimeEventQueue(16)
+		events := eventsQueue.out
 		wakes := newDispatchWakeChannel()
 		commands := newCommandChannel(8)
-		coordinator, stopCoordinator := runtimeRelaySpawnCoordinator(relay, events, wakes, commands)
+		coordinator, stopCoordinator := runtimeRelaySpawnCoordinator(relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands)
 		events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
 
 		client, server := runtimeRelayPair(t)
@@ -2032,9 +2056,9 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 		if installFirst {
 			// A startup sample that predates the push cannot overwrite the
 			// identity published with the successful install.
-			locked := relay.Lock()
-			locked.loginIdentity.observe(initialRevision, &fingerprint)
-			locked.Unlock()
+			relay.Write(func(locked *DurableRelay) {
+				locked.loginIdentity.observe(initialRevision, &fingerprint)
+			})
 			events <- failed
 		}
 		retry, ok := nextCommand(t, commands.receiver()).(CommandRequestPrompt)
@@ -2106,11 +2130,12 @@ func TestAStalledLoginReadDoesNotBlockRelayEventsOrShutdown(t *testing.T) {
 		Usage:      nil,
 	})
 	runtimeRelayMust(t, err)
-	relay := NewRelayCell(durable)
-	events := make(chan core.RuntimeEvent, 4)
+	relay := newTestRelayCell(t, durable)
+	eventsQueue := newRuntimeEventQueue(4)
+	events := eventsQueue.out
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stopCoordinator := runtimeRelaySpawnCoordinator(relay, events, wakes, commands)
+	coordinator, stopCoordinator := runtimeRelaySpawnCoordinator(relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands)
 	defer stopCoordinator()
 	events <- core.RuntimeEventWarning{Message: "read-is-stalled"}
 	waitUntil(t, func() bool { return recordedWarning(relay, "read-is-stalled") }, "login read blocked runtime events")
@@ -2223,9 +2248,10 @@ func runtimeRelayEvents(t *testing.T, relay *DurableRelay) []core.RelayEvent {
 // runtimeRelayLockedEvents is every journaled event, read under the lock.
 func runtimeRelayLockedEvents(t *testing.T, relay *RelayCell) []core.RelayEvent {
 	t.Helper()
-	locked := relay.Lock()
-	defer locked.Unlock()
-	return runtimeRelayEvents(t, locked.DurableRelay)
+	return RelayWriteValue(relay, func(locked *DurableRelay) []core.RelayEvent {
+
+		return runtimeRelayEvents(t, locked)
+	})
 }
 
 // runtimeRelayPromptOutcome is the prompt outcome of a CommandCompleted
@@ -2245,7 +2271,7 @@ func TestKimiDiagnosticIsEnrichedBeforeDurableCompletion(t *testing.T) {
 	runtimeRelayWriteFile(t, wire, nil)
 	root := filepath.Join(temp, "relay")
 	durable, started := runtimeRelayKimiPromptInFlight(t, root, "quota-prompt", "test")
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
@@ -2266,12 +2292,13 @@ func TestKimiDiagnosticIsEnrichedBeforeDurableCompletion(t *testing.T) {
 	_, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
 	runtimeRelayMust(t, err)
 	{
-		locked := relay.Lock()
-		if _, ok := locked.CapacityRetryDeadline(); ok {
-			t.Fatal("a quota failure scheduled a capacity retry")
-		}
-		locked.Unlock()
+		relay.Write(func(locked *DurableRelay) {
+			if _, ok := locked.CapacityRetryDeadline(); ok {
+				t.Fatal("a quota failure scheduled a capacity retry")
+			}
+		})
 	}
+	relay.Close()
 	reopened := runtimeRelayOpen(t, root, "1.0.0")
 	found := false
 	for _, event := range runtimeRelayEvents(t, reopened) {
@@ -2298,7 +2325,7 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 	runtimeRelayWriteFile(t, wire, nil)
 	root := filepath.Join(temp, "relay")
 	durable, started := runtimeRelayKimiPromptInFlight(t, root, "continue", "continue")
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
@@ -2336,6 +2363,7 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 		runtimeRelayMust(t, err)
 	}
 
+	relay.Close()
 	reopened := runtimeRelayOpen(t, root, "1.0.0")
 	events := runtimeRelayEvents(t, reopened)
 	warnings := []string{}
@@ -2380,7 +2408,7 @@ func TestKimiTurnUsageIsRecordedFromNativeRecords(t *testing.T) {
 	runtimeRelayWriteFile(t, wire, nil)
 	root := filepath.Join(temp, "relay")
 	durable, started := runtimeRelayKimiPromptInFlight(t, root, "usage-prompt", "test")
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
@@ -2400,6 +2428,7 @@ func TestKimiTurnUsageIsRecordedFromNativeRecords(t *testing.T) {
 	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
 	_, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
 	runtimeRelayMust(t, err)
+	relay.Close()
 	reopened := runtimeRelayOpen(t, root, "1.0.0")
 	var usage *core.TokenUsage
 	for _, event := range runtimeRelayEvents(t, reopened) {
@@ -2432,15 +2461,16 @@ func runtimeRelayKimiConfigured(t *testing.T, root string) *RelayCell {
 	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 	_, err := durable.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelayMust(t, err)
-	return NewRelayCell(durable)
+	return newTestRelayCell(t, durable)
 }
 
 func runtimeRelayRecordSessionUpdate(t *testing.T, relay *RelayCell, update acpschema.SessionUpdate) {
 	t.Helper()
-	locked := relay.Lock()
-	defer locked.Unlock()
-	_, err := locked.RecordSessionUpdate(update)
-	runtimeRelayMust(t, err)
+	relay.Write(func(locked *DurableRelay) {
+
+		_, err := locked.RecordSessionUpdate(update)
+		runtimeRelayMust(t, err)
+	})
 }
 
 func TestKimiNativeTaskLevelBlocksReplacementUntilTermination(t *testing.T) {
@@ -2709,11 +2739,11 @@ func TestOfflinePromptQueueRunsSeriallyWithoutAController(t *testing.T) {
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-1", runtimeRelayTestsPrompt("first"))
 	runtimeRelayTestsSubmit(t, durable, "prompt-2", runtimeRelayTestsPrompt("second"))
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -2742,11 +2772,11 @@ func TestConfigDuringAPromptWaitsButCancelDispatchesImmediately(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "active-prompt", runtimeRelayTestsPrompt("running"))
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	assertPrompt(t, nextCommand(t, commands.receiver()), "active-prompt", "running")
@@ -2784,11 +2814,11 @@ func TestCancelTurnInterruptsARunningPromptWithoutSteeringOrCuttingACheckpoint(t
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "active-prompt", runtimeRelayTestsPrompt("running"))
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	assertPrompt(t, nextCommand(t, commands.receiver()), "active-prompt", "running")
@@ -2809,15 +2839,16 @@ func TestCancelTurnInterruptsARunningPromptWithoutSteeringOrCuttingACheckpoint(t
 		})
 	}
 	waitUntil(t, func() bool {
-		locked := relay.Lock()
-		defer locked.Unlock()
-		state := locked.OperationalState()
-		events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
-		if err != nil {
-			panic(err)
-		}
-		cancelCompleted := runtimeRelayCommandCompleted[core.RelayCommandOutcomeCancelled](events, "cancel-turn")
-		return cancelCompleted && state.ActivePrompt != nil && queuedPromptPresent(state) && state.CheckpointBarrier == nil
+		return RelayWriteValue(relay, func(locked *DurableRelay) bool {
+
+			state := locked.OperationalState()
+			events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
+			if err != nil {
+				panic(err)
+			}
+			cancelCompleted := runtimeRelayCommandCompleted[core.RelayCommandOutcomeCancelled](events, "cancel-turn")
+			return cancelCompleted && state.ActivePrompt != nil && queuedPromptPresent(state) && state.CheckpointBarrier == nil
+		})
 	}, "CancelApplied did not complete without admitting the pending checkpoint")
 
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
@@ -3045,11 +3076,11 @@ func TestPromptDispatchPreservesTheCompleteAcpContentVector(t *testing.T) {
 	content := []acpschema.ContentBlock{runtimeRelayTextBlock("first block"), runtimeRelayTextBlock("second block")}
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-blocks", core.RelayCommandPrompt{Prompt: slices.Clone(content)})
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(1)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -3078,11 +3109,11 @@ func TestSamePriorityQueueEntriesDispatchInAcceptanceOrder(t *testing.T) {
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "z-accepted-first", core.RelayCommandSetConfig{Key: "model", Value: "first"})
 	runtimeRelayTestsSubmit(t, durable, "a-accepted-second", core.RelayCommandSetConfig{Key: "model", Value: "second"})
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(2)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -3152,11 +3183,11 @@ func TestDispatchBatchDoesNotOutgrowTheBoundedAcpCommandChannel(t *testing.T) {
 	// so only the bounded channel limits the durable batch.
 	runtimeRelayTestsSubmit(t, durable, "prompt-first", runtimeRelayTestsPrompt("running"))
 	runtimeRelayTestsSubmit(t, durable, "cancel-second", core.RelayCommandCancel{})
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(1)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -3189,7 +3220,7 @@ func TestOutOfBandSendsCannotStealReservedDispatchCapacity(t *testing.T) {
 	relay := runtimeRelayCell(t, temp, "1.0.0")
 	commands := newCommandChannel(commandCapacity)
 	shellEventsQueue := newRuntimeEventQueue(1)
-	userShells := NewUserShellRegistry(temp, map[string]string{}, shellEventsQueue)
+	userShells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 
 	// Lock before starting dispatch itself. The coordinator also takes this
 	// lock before dispatch, so racing its event loop can stall the test before
@@ -3197,18 +3228,21 @@ func TestOutOfBandSendsCannotStealReservedDispatchCapacity(t *testing.T) {
 	claiming := make(chan struct{})
 	release := make(chan struct{})
 	holder := core.SpawnBlocking(func() struct{} {
-		held := relay.Lock()
-		defer held.Unlock()
-		runtimeRelayTestsSubmit(t, held.DurableRelay, "prompt-batched", runtimeRelayTestsPrompt("second turn"))
-		runtimeRelayTestsSubmit(t, held.DurableRelay, "cancel-batched", core.RelayCommandCancel{})
-		close(claiming)
-		// Closing release on a failed assertion also releases the lock.
-		<-release
-		return struct{}{}
+		return RelayWriteValue(relay, func(held *DurableRelay) struct{} {
+
+			runtimeRelayTestsSubmit(t, held, "prompt-batched", runtimeRelayTestsPrompt("second turn"))
+			runtimeRelayTestsSubmit(t, held, "cancel-batched", core.RelayCommandCancel{})
+			close(claiming)
+			// Closing release on a failed assertion also releases the lock.
+			<-release
+			return struct{}{}
+		})
 	})
 	<-claiming
+	_, dispatchEvents := runtimeEventChannel()
 	dispatch := core.SpawnBlocking(func() error {
-		return dispatchPending(relay, commands, map[string]core.RelayCommand{}, true, userShells)
+		checkpointWatermark := uint64(0)
+		return dispatchPendingAsync(&checkpointWatermark, dispatchEvents, relay, commands, map[string]core.RelayCommand{}, true, userShells)
 	})
 	releaseOnce := func() {
 		select {
@@ -3245,13 +3279,13 @@ func TestCoordinatorDrainsEventsWhileTheAcpCommandChannelIsFull(t *testing.T) {
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-batched", runtimeRelayTestsPrompt("queued turn"))
 	runtimeRelayTestsSubmit(t, durable, "cancel-batched", core.RelayCommandCancel{})
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(2)
 	runtimeRelayMust(t, commands.trySend(elicitationRequest()))
 	runtimeRelayMust(t, commands.trySend(elicitationRequest()))
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelayEmit(t, events, core.RuntimeEventWarning{Message: "out-of-band channel full"})
@@ -3284,10 +3318,10 @@ func TestCoordinatorDrainsEventsWhileTheAcpCommandChannelIsFull(t *testing.T) {
 func TestASelectorHelAppliedForItselfIsDurableWithoutARelayCommand(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayCell(t, temp, "1.0.0")
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(2)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 
 	// Recovering a session whose saved model the harness dropped applies a
@@ -3317,11 +3351,11 @@ func TestDifferentCommandTypesDispatchInAcceptanceOrder(t *testing.T) {
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "config-first", core.RelayCommandSetConfig{Key: "model", Value: "before-prompt"})
 	runtimeRelayTestsSubmit(t, durable, "prompt-second", runtimeRelayTestsPrompt("after config"))
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(2)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -3353,11 +3387,11 @@ func TestRejectedPromptIsDurableAndDoesNotStallTheQueue(t *testing.T) {
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-1", runtimeRelayTestsPrompt("first"))
 	runtimeRelayTestsSubmit(t, durable, "prompt-2", runtimeRelayTestsPrompt("second"))
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -3391,10 +3425,10 @@ func TestRejectedPromptIsDurableAndDoesNotStallTheQueue(t *testing.T) {
 func TestSetSessionModeWaitsForIdleThenRecordsADurableOutcome(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayCell(t, temp, "1.0.0")
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -3435,10 +3469,10 @@ func TestARejectedSessionModeChangeReportsTheFailureAndLeavesTheModeAlone(t *tes
 	synctest.Test(t, func(t *testing.T) {
 		temp := t.TempDir()
 		relay := runtimeRelayCell(t, temp, "1.0.0")
-		events, eventRx := runtimeEventChannel()
+		events, _ := runtimeEventChannel()
 		wakes := newDispatchWakeChannel()
 		commands := newCommandChannel(4)
-		coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+		coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 		defer stop()
 		runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -3464,6 +3498,7 @@ func TestARejectedSessionModeChangeReportsTheFailureAndLeavesTheModeAlone(t *tes
 	})
 }
 
+// Wait for the event: the serialized writer and durable SQLite commit have no time bound.
 func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testing.T) {
 	request := core.RelayRequestSubmit{CommandID: "restore-mode", Command: core.RelayCommandRestoreExecutionMode{}}
 	if core.RelayRequestSupportedAt(request, 27) {
@@ -3475,10 +3510,10 @@ func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testi
 
 	temp := t.TempDir()
 	relay := runtimeRelayCell(t, temp, "1.0.0")
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelaySubmitLocked(t, relay, "prompt-1", runtimeRelayTestsPrompt("running"))
@@ -3493,9 +3528,16 @@ func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testi
 		StopReason: "end_turn",
 		Usage:      nil,
 	})
-	restore, ok := runtimeRelayCommandWithin(t, commands, time.Second).(CommandRequestRestoreExecutionMode)
+	var observed CommandRequest
+	select {
+	case observed = <-commands.receiver():
+	case <-coordinator.Done():
+		result, _ := coordinator.Join(context.Background())
+		t.Fatalf("relay coordinator exited before restoring execution mode: %v", result)
+	}
+	restore, ok := observed.(CommandRequestRestoreExecutionMode)
 	if !ok || restore.RequestID != "restore-mode" {
-		t.Fatalf("expected the mode restoration, got %#v", restore)
+		t.Fatalf("expected the mode restoration, got %#v", observed)
 	}
 	runtimeRelayEmit(t, events, core.RuntimeEventConfigApplied{
 		RequestID:     "restore-mode",
@@ -3512,6 +3554,7 @@ func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testi
 	runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
 	events.close()
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
+	relay.Close()
 	reopened := runtimeRelayOpen(t, temp, "1.0.0")
 	if got := reopened.OperationalState().Config["mode"]; got != "auto" {
 		t.Fatalf("reopened mode = %q", got)
@@ -3522,10 +3565,10 @@ func TestConfigCancelAndCloseCommandsHaveDurableTerminalOutcomes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		temp := t.TempDir()
 		relay := runtimeRelayCell(t, temp, "1.0.0")
-		events, eventRx := runtimeEventChannel()
+		events, _ := runtimeEventChannel()
 		wakes := newDispatchWakeChannel()
 		commands := newCommandChannel(4)
-		coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+		coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 		defer stop()
 		runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -3649,6 +3692,11 @@ func TestTypedAcpObservationsAreJournaled(t *testing.T) {
 	runtimeRelayRecord(t, relay, inFlight, runtimeRelayConnected("test-agent", "1", true))
 	runtimeRelayRecord(t, relay, inFlight, runtimeRelayTestsAgentOutput("hello", "message-1"))
 
+	{
+		relay.Write(func(locked *DurableRelay) {
+			runtimeRelayMust(t, locked.flushForCleanShutdown())
+		})
+	}
 	events := runtimeRelayLockedEvents(t, relay)
 	if !runtimeRelayHasObservation[core.RelayObservationAgentInitialized](events) {
 		t.Fatal("the connection was not journaled")
@@ -3660,13 +3708,14 @@ func TestTypedAcpObservationsAreJournaled(t *testing.T) {
 		t.Fatalf("steering supported = %v", got)
 	}
 	{
-		locked := relay.Lock()
-		locked.ClearAcpReadiness()
-		locked.Unlock()
+		relay.Write(func(locked *DurableRelay) {
+			locked.ClearAcpReadiness()
+		})
 	}
 	if got := runtimeRelayOperationalState(relay).SteeringSupported; got != nil {
 		t.Fatalf("steering supported after readiness cleared = %v", *got)
 	}
+	relay.Close()
 	reopened := runtimeRelayOpen(t, temp, "1.0.0")
 	if got := reopened.OperationalState().SteeringSupported; got != nil {
 		t.Fatalf("reopened steering supported = %v", *got)
@@ -3681,27 +3730,28 @@ func TestAdvertisedSteeringEnablesAutomaticSteering(t *testing.T) {
 	inFlight := map[string]core.RelayCommand{}
 	runtimeRelayRecord(t, relay, inFlight, runtimeRelayConnected("test-agent", "1", true))
 
-	locked := relay.Lock()
-	defer locked.Unlock()
-	runtimeRelayTestsSubmit(t, locked.DurableRelay, "prompt-first", runtimeRelayTestsPrompt("first"))
-	claimed, err := locked.ClaimPendingCommands(true)
-	runtimeRelayMust(t, err)
-	if len(claimed) != 1 {
-		t.Fatalf("claimed = %#v", claimed)
-	}
-	runtimeRelayTestsSubmit(t, locked.DurableRelay, "prompt-second", runtimeRelayTestsPrompt("second"))
-	claimed, err = locked.ClaimPendingCommands(true)
-	runtimeRelayMust(t, err)
-	if len(claimed) != 1 {
-		t.Fatalf("a steering bridge must auto-steer the queued prompt: %#v", claimed)
-	}
-	steer := claimed[0]
-	if !strings.HasPrefix(steer.CommandID, "auto-steer-") {
-		t.Fatalf("command = %q", steer.CommandID)
-	}
-	if command, ok := steer.Command.(core.RelayCommandSteer); !ok || command.QueuedPromptID != "prompt-second" {
-		t.Fatalf("command = %#v", steer.Command)
-	}
+	relay.Write(func(locked *DurableRelay) {
+
+		runtimeRelayTestsSubmit(t, locked, "prompt-first", runtimeRelayTestsPrompt("first"))
+		claimed, err := locked.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+		if len(claimed) != 1 {
+			t.Fatalf("claimed = %#v", claimed)
+		}
+		runtimeRelayTestsSubmit(t, locked, "prompt-second", runtimeRelayTestsPrompt("second"))
+		claimed, err = locked.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+		if len(claimed) != 1 {
+			t.Fatalf("a steering bridge must auto-steer the queued prompt: %#v", claimed)
+		}
+		steer := claimed[0]
+		if !strings.HasPrefix(steer.CommandID, "auto-steer-") {
+			t.Fatalf("command = %q", steer.CommandID)
+		}
+		if command, ok := steer.Command.(core.RelayCommandSteer); !ok || command.QueuedPromptID != "prompt-second" {
+			t.Fatalf("command = %#v", steer.Command)
+		}
+	})
 }
 
 // runtimeRelayClaimInto claims pending commands into inFlight.
@@ -3740,76 +3790,77 @@ func TestHarnessRestartingInterruptsInFlightCommands(t *testing.T) {
 			})
 		}
 		runtimeRelayClaimInto(t, durable, inFlight)
-		relay := NewRelayCell(durable)
+		relay := newTestRelayCell(t, durable)
 		runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventHarnessRestarting{
 			Message: "ACP bridge exited; reloading the native session",
 		})
 		if len(inFlight) != 0 {
 			t.Fatalf("%s: in flight = %#v", control, inFlight)
 		}
-		locked := relay.Lock()
-		events := runtimeRelayEvents(t, locked.DurableRelay)
-		interrupted := slices.IndexFunc(events, func(event core.RelayEvent) bool {
-			observation, ok := event.Observation.(core.RelayObservationCommandInterrupted)
-			return ok && observation.CommandID == "prompt-1"
-		})
-		restarted := slices.IndexFunc(events, func(event core.RelayEvent) bool {
-			_, ok := event.Observation.(core.RelayObservationSessionRestarted)
-			return ok
-		})
-		if interrupted < 0 || restarted < 0 || interrupted >= restarted {
-			t.Fatalf("%s: interrupted at %d, restarted at %d", control, interrupted, restarted)
-		}
-		if slices.ContainsFunc(events, func(event core.RelayEvent) bool {
-			started, ok := event.Observation.(core.RelayObservationCommandStarted)
-			return ok && core.IsRestartContinuation(started.CommandID)
-		}) {
-			t.Fatalf("%s: a restart continuation started before the session was configured", control)
-		}
-		claimed, err := locked.ClaimPendingCommands(false)
-		runtimeRelayMust(t, err)
-		if len(claimed) != 0 {
-			t.Fatalf("%s: claimed before configuration: %#v", control, claimed)
-		}
-		locked.Unlock()
-		runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-		locked = relay.Lock()
-		claimed, err = locked.ClaimPendingCommands(true)
-		runtimeRelayMust(t, err)
-		if control == "cancel" {
+		var claimed []core.ClaimedRelayCommand
+		relay.Write(func(locked *DurableRelay) {
+			events := runtimeRelayEvents(t, locked)
+			interrupted := slices.IndexFunc(events, func(event core.RelayEvent) bool {
+				observation, ok := event.Observation.(core.RelayObservationCommandInterrupted)
+				return ok && observation.CommandID == "prompt-1"
+			})
+			restarted := slices.IndexFunc(events, func(event core.RelayEvent) bool {
+				_, ok := event.Observation.(core.RelayObservationSessionRestarted)
+				return ok
+			})
+			if interrupted < 0 || restarted < 0 || interrupted >= restarted {
+				t.Fatalf("%s: interrupted at %d, restarted at %d", control, interrupted, restarted)
+			}
+			if slices.ContainsFunc(events, func(event core.RelayEvent) bool {
+				started, ok := event.Observation.(core.RelayObservationCommandStarted)
+				return ok && core.IsRestartContinuation(started.CommandID)
+			}) {
+				t.Fatalf("%s: a restart continuation started before the session was configured", control)
+			}
+			claimed, err = locked.ClaimPendingCommands(false)
+			runtimeRelayMust(t, err)
 			if len(claimed) != 0 {
-				t.Fatalf("a pending cancel must survive restart ordering: %#v", claimed)
+				t.Fatalf("%s: claimed before configuration: %#v", control, claimed)
 			}
-		} else {
-			if len(claimed) != 1 {
-				t.Fatalf("%s: claimed = %#v", control, claimed)
-			}
-			if !strings.HasPrefix(claimed[0].CommandID, "auto-continue-restart-") {
-				t.Fatalf("%s: claimed %q", control, claimed[0].CommandID)
-			}
-			projection := core.MaterializedSessionEmpty(runtimeRelayTestsSessionID)
-			for _, event := range runtimeRelayEvents(t, locked.DurableRelay) {
-				projected, err := transcript.ProjectRelayEvent(&projection, &event)
-				runtimeRelayMust(t, err)
-				runtimeRelayMust(t, transcript.ApplyCommittedProjectionEvent(&projection, &event, projected.Mutation))
-			}
-			if projection.ActiveTurn == nil || projection.ActiveTurn.CommandID != claimed[0].CommandID {
-				t.Fatalf("%s: active turn = %#v", control, projection.ActiveTurn)
-			}
-			if _, ok := projection.Execution.(core.MaterializedExecutionStateRunning); !ok {
-				t.Fatalf("%s: execution = %#v", control, projection.Execution)
-			}
-			if control == "steer" {
-				state := locked.OperationalState()
-				if state.QueuedPrompts[0].CommandID != "queued-input" {
-					t.Fatalf("queued = %#v", state.QueuedPrompts)
+		})
+		runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+		relay.Write(func(locked *DurableRelay) {
+			claimed, err = locked.ClaimPendingCommands(true)
+			runtimeRelayMust(t, err)
+			if control == "cancel" {
+				if len(claimed) != 0 {
+					t.Fatalf("a pending cancel must survive restart ordering: %#v", claimed)
 				}
-				if state.Steering == nil || state.Steering.Status != core.SteeringStatusUnconfirmed {
-					t.Fatalf("steering = %#v", state.Steering)
+			} else {
+				if len(claimed) != 1 {
+					t.Fatalf("%s: claimed = %#v", control, claimed)
+				}
+				if !strings.HasPrefix(claimed[0].CommandID, "auto-continue-restart-") {
+					t.Fatalf("%s: claimed %q", control, claimed[0].CommandID)
+				}
+				projection := core.MaterializedSessionEmpty(runtimeRelayTestsSessionID)
+				for _, event := range runtimeRelayEvents(t, locked) {
+					projected, err := transcript.ProjectRelayEvent(&projection, &event)
+					runtimeRelayMust(t, err)
+					runtimeRelayMust(t, transcript.ApplyCommittedProjectionEvent(&projection, &event, projected.Mutation))
+				}
+				if projection.ActiveTurn == nil || projection.ActiveTurn.CommandID != claimed[0].CommandID {
+					t.Fatalf("%s: active turn = %#v", control, projection.ActiveTurn)
+				}
+				if _, ok := projection.Execution.(core.MaterializedExecutionStateRunning); !ok {
+					t.Fatalf("%s: execution = %#v", control, projection.Execution)
+				}
+				if control == "steer" {
+					state := locked.OperationalState()
+					if state.QueuedPrompts[0].CommandID != "queued-input" {
+						t.Fatalf("queued = %#v", state.QueuedPrompts)
+					}
+					if state.Steering == nil || state.Steering.Status != core.SteeringStatusUnconfirmed {
+						t.Fatalf("steering = %#v", state.Steering)
+					}
 				}
 			}
-		}
-		locked.Unlock()
+		})
 	}
 }
 
@@ -3817,7 +3868,7 @@ func TestHarnessRestartingRetiresDeadQuestionsBeforeALiveCut(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-1", runtimeRelayTestsPrompt("go"))
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	inFlight := map[string]core.RelayCommand{"prompt-1": runtimeRelayTestsPrompt("go")}
 
 	// Hard-won: d9dcf7c: interruption exposed a cut with a dead question responder.
@@ -3826,16 +3877,17 @@ func TestHarnessRestartingRetiresDeadQuestionsBeforeALiveCut(t *testing.T) {
 	}))
 	runtimeRelayMust(t, err)
 	{
-		owner := relay.Lock()
-		_, err := owner.ClaimPendingCommands(true)
-		runtimeRelayMust(t, err)
-		_, err = owner.RecordObservation(core.RelayObservationElicitationRequested{Request: question})
-		runtimeRelayMust(t, err)
-		owner.Unlock()
+		relay.Write(func(owner *DurableRelay) {
+			_, err := owner.ClaimPendingCommands(true)
+			runtimeRelayMust(t, err)
+			_, err = owner.RecordObservation(core.RelayObservationElicitationRequested{Request: question})
+			runtimeRelayMust(t, err)
+		})
 	}
-	locked := relay.Lock()
-	cut := locked.ReserveLiveBaseline()
-	locked.Unlock()
+	var cut *LiveBaselineReceiver
+	relay.Write(func(locked *DurableRelay) {
+		cut = locked.ReserveLiveBaseline()
+	})
 	if _, ok := cut.TryRecv(); ok {
 		t.Fatal("the cut was taken while a turn ran")
 	}
@@ -3921,9 +3973,10 @@ func TestTerminalLifecycleJournalsAFallbackToolAndTailCappedOutput(t *testing.T)
 	output := builder.String()
 	produced := len(output)
 
-	locked := relay.Lock()
-	cut := locked.ReserveLiveBaseline()
-	locked.Unlock()
+	var cut *LiveBaselineReceiver
+	relay.Write(func(locked *DurableRelay) {
+		cut = locked.ReserveLiveBaseline()
+	})
 	if _, ok := cut.TryRecv(); ok {
 		t.Fatal("the cut was taken while the terminal ran")
 	}
@@ -3941,9 +3994,10 @@ func TestTerminalLifecycleJournalsAFallbackToolAndTailCappedOutput(t *testing.T)
 		t.Fatal("the live cut was not taken once the terminal closed")
 	}
 	runtimeRelayMust(t, result.Err)
-	locked = relay.Lock()
-	completedFrontier := locked.LatestOrdinal()
-	locked.Unlock()
+	var completedFrontier uint64
+	relay.Write(func(locked *DurableRelay) {
+		completedFrontier = locked.LatestOrdinal()
+	})
 	if result.Baseline.State.LatestOrdinal != completedFrontier {
 		t.Fatalf("cut at %d, frontier %d", result.Baseline.State.LatestOrdinal, completedFrontier)
 	}
@@ -3952,18 +4006,19 @@ func TestTerminalLifecycleJournalsAFallbackToolAndTailCappedOutput(t *testing.T)
 		Command:     "cargo test",
 		StartedAtMs: 1_000,
 	})
-	locked = relay.Lock()
-	if locked.LatestOrdinal() != completedFrontier {
-		t.Fatalf("a late start was journaled: %d != %d", locked.LatestOrdinal(), completedFrontier)
-	}
-	if !locked.ToolsInFlight().IsEmpty() {
-		t.Fatal("a late start reopened a tool")
-	}
-	if terminals := locked.OperationalState().ActiveAgentTerminals; len(terminals) != 0 {
-		t.Fatalf("the provisional activity disappears as soon as the child exits: %#v", terminals)
-	}
-	events := runtimeRelayEvents(t, locked.DurableRelay)
-	locked.Unlock()
+	var events []core.RelayEvent
+	relay.Write(func(locked *DurableRelay) {
+		if locked.LatestOrdinal() != completedFrontier {
+			t.Fatalf("a late start was journaled: %d != %d", locked.LatestOrdinal(), completedFrontier)
+		}
+		if !locked.ToolsInFlight().IsEmpty() {
+			t.Fatal("a late start reopened a tool")
+		}
+		if terminals := locked.OperationalState().ActiveAgentTerminals; len(terminals) != 0 {
+			t.Fatalf("the provisional activity disappears as soon as the child exits: %#v", terminals)
+		}
+		events = runtimeRelayEvents(t, locked)
+	})
 
 	index := slices.IndexFunc(events, func(event core.RelayEvent) bool {
 		_, ok := event.Observation.(core.RelayObservationTerminalOutput)
@@ -4070,7 +4125,7 @@ func runtimeRelayClaudeTurnRelay(t *testing.T, root string) *RelayCell {
 	t.Helper()
 	durable := runtimeRelayOpen(t, root, "1.0.0")
 	durable.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
-	return NewRelayCell(durable)
+	return newTestRelayCell(t, durable)
 }
 
 func runtimeRelayQueued(state core.RelayOperationalState, commandID string) bool {
@@ -4085,10 +4140,10 @@ func runtimeRelayQueued(state core.RelayOperationalState, commandID string) bool
 func TestASelfStartedTurnHoldsPromptPromotionAndCheckpointAdmission(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayClaudeTurnRelay(t, temp)
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -4161,10 +4216,10 @@ func TestASelfStartedTurnHoldsPromptPromotionAndCheckpointAdmission(t *testing.T
 func TestABridgeRestartReleasesAHeldPromptAfterSessionReadiness(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayClaudeTurnRelay(t, temp)
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelayEmit(t, events, runtimeRelayTestsAgentOutput("working through a task", "restart-turn"))
@@ -4199,10 +4254,10 @@ func TestABridgeRestartReleasesAHeldPromptAfterSessionReadiness(t *testing.T) {
 func TestHarnessExitDuringATurnReleasesHeldPromptAfterWorkerRecovery(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayClaudeTurnRelay(t, temp)
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelayEmit(t, events, runtimeRelayTestsAgentOutput("working through a task", "exit-turn"))
@@ -4220,15 +4275,16 @@ func TestHarnessExitDuringATurnReleasesHeldPromptAfterWorkerRecovery(t *testing.
 		t.Fatal("Stopped leaves recovery to close the turn")
 	}
 
+	relay.Close()
 	recovered := runtimeRelayOpen(t, temp, "1.0.0")
 	recovered.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
 	_, err := recovered.RecordObservation(core.RelayObservationSessionRestarted{})
 	runtimeRelayMust(t, err)
-	relay = NewRelayCell(recovered)
-	events, eventRx = runtimeEventChannel()
+	relay = newTestRelayCell(t, recovered)
+	events, _ = runtimeEventChannel()
 	wakes = newDispatchWakeChannel()
 	commands = newCommandChannel(4)
-	coordinator, stopRecovered := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stopRecovered := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stopRecovered()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-after-exit", "continue after harness exit")
@@ -4246,10 +4302,10 @@ func TestHarnessExitDuringATurnReleasesHeldPromptAfterWorkerRecovery(t *testing.
 func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayClaudeTurnRelay(t, temp)
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelayEmit(t, events, runtimeRelayTestsAgentOutput("Reviewing what the agent found", "follow-up-1"))
@@ -4257,9 +4313,11 @@ func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing
 
 	runtimeRelaySubmitLocked(t, relay, "prompt-after-stop", runtimeRelayTestsPrompt("continue with this"))
 	{
-		locked := relay.Lock()
-		claimed, err := locked.ClaimPendingCommands(true)
-		locked.Unlock()
+		var claimed []core.ClaimedRelayCommand
+		var err error
+		relay.Write(func(locked *DurableRelay) {
+			claimed, err = locked.ClaimPendingCommands(true)
+		})
 		runtimeRelayMust(t, err)
 		if len(claimed) != 0 {
 			t.Fatalf("claimed during the harness turn: %#v", claimed)
@@ -4271,16 +4329,18 @@ func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing
 
 	var startOrdinal uint64
 	{
-		state := relay.Lock()
-		interrupt := state.OperationalState().TurnControls.Interrupt
-		exact, ok := interrupt.(core.RelayCommandCancelTurnTarget)
-		autonomous, isAutonomous := exact.Target.(core.TurnInterruptTargetAutonomous)
-		if !ok || !isAutonomous {
-			state.Unlock()
-			t.Fatalf("Claude must publish its autonomous turn ordinal: %#v", interrupt)
-		}
-		runtimeRelayTestsSubmit(t, state.DurableRelay, "stop-harness-turn", interrupt)
-		state.Unlock()
+		var autonomous core.TurnInterruptTargetAutonomous
+		relay.Write(func(state *DurableRelay) {
+			interrupt := state.OperationalState().TurnControls.Interrupt
+			exact, ok := interrupt.(core.RelayCommandCancelTurnTarget)
+			var isAutonomous bool
+			autonomous, isAutonomous = exact.Target.(core.TurnInterruptTargetAutonomous)
+			if !ok || !isAutonomous {
+
+				t.Fatalf("Claude must publish its autonomous turn ordinal: %#v", interrupt)
+			}
+			runtimeRelayTestsSubmit(t, state, "stop-harness-turn", interrupt)
+		})
 		startOrdinal = autonomous.StartOrdinal
 	}
 	runtimeRelayMust(t, wakes.trySend())
@@ -4341,10 +4401,10 @@ func TestAModelChangeAnswerOpensNoTurnAndAnUnansweredStopEndsOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		temp := t.TempDir()
 		relay := runtimeRelayClaudeTurnRelay(t, temp)
-		events, eventRx := runtimeEventChannel()
+		events, _ := runtimeEventChannel()
 		wakes := newDispatchWakeChannel()
 		commands := newCommandChannel(4)
-		coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+		coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 		defer stop()
 		runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
@@ -4387,10 +4447,11 @@ func TestAModelChangeAnswerOpensNoTurnAndAnUnansweredStopEndsOne(t *testing.T) {
 		}
 		runtimeRelayEmit(t, events, core.RuntimeEventCancelApplied{RequestID: cancel.RequestID})
 		waitUntil(t, func() bool {
-			locked := relay.Lock()
-			defer locked.Unlock()
-			_, ok := locked.UnansweredHarnessTurnStop()
-			return ok
+			return RelayWriteValue(relay, func(locked *DurableRelay) bool {
+
+				_, ok := locked.UnansweredHarnessTurnStop()
+				return ok
+			})
 		}, "the applied stop was not recorded")
 		if !harnessTurnOpen(relay) {
 			t.Fatal("the harness may still answer the stop with its result")
@@ -4410,16 +4471,17 @@ func TestCheckpointWaitsForCurrentSessionConfigurationThenStaysLocal(t *testing.
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "checkpoint-1", core.RelayCommandBeginCheckpoint{Reason: runtimeRelayString("test")})
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(1)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 
-	locked := relay.Lock()
-	beforeConnection := locked.LatestOrdinal()
-	locked.Unlock()
+	var beforeConnection uint64
+	relay.Write(func(locked *DurableRelay) {
+		beforeConnection = locked.LatestOrdinal()
+	})
 	protocol := acpschema.ProtocolVersion(1)
 	name, version := "test-agent", "1"
 	runtimeRelayEmit(t, events, core.RuntimeEventConnected{
@@ -4449,11 +4511,11 @@ func TestCheckpointWaitsForAnInFlightConfigCommand(t *testing.T) {
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "config-before", core.RelayCommandSetConfig{Key: "model", Value: "test-model"})
 	runtimeRelayTestsSubmit(t, durable, "barrier-after-config", core.RelayCommandBeginCheckpoint{Reason: runtimeRelayString("after config")})
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(2)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
@@ -4474,15 +4536,17 @@ func TestCheckpointWaitsForAnInFlightConfigCommand(t *testing.T) {
 	// observation before admitting the waiting checkpoint.
 	deadline := time.Now().Add(time.Second)
 	for {
-		locked := relay.Lock()
-		state := locked.OperationalState()
-		configuredEvents := 0
-		for _, event := range runtimeRelayEvents(t, locked.DurableRelay) {
-			if _, ok := event.Observation.(core.RelayObservationSessionConfigured); ok {
-				configuredEvents++
+		var state core.RelayOperationalState
+		var configuredEvents int
+		relay.Write(func(locked *DurableRelay) {
+			state = locked.OperationalState()
+			configuredEvents = 0
+			for _, event := range runtimeRelayEvents(t, locked) {
+				if _, ok := event.Observation.(core.RelayObservationSessionConfigured); ok {
+					configuredEvents++
+				}
 			}
-		}
-		locked.Unlock()
+		})
 		if runtimeRelayIs(state.CheckpointBarrier, "barrier-after-config") && configuredEvents == 2 {
 			ready := state.CheckpointReady
 			if ready == nil {
@@ -4499,9 +4563,10 @@ func TestCheckpointWaitsForAnInFlightConfigCommand(t *testing.T) {
 		runtime.Gosched()
 	}
 
-	locked := relay.Lock()
-	_, _, err := locked.CancelCheckpointBarrierOnDisconnect("barrier-after-config")
-	locked.Unlock()
+	var err error
+	relay.Write(func(locked *DurableRelay) {
+		_, _, err = locked.CancelCheckpointBarrierOnDisconnect("barrier-after-config")
+	})
 	runtimeRelayMust(t, err)
 	runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
 	events.close()
@@ -4527,7 +4592,7 @@ func TestAReleasedCheckpointBarrierIsNotCancelledWhenItsConnectionDrops(t *testi
 	_, err = durable.RecordCheckpointReady("released-barrier")
 	runtimeRelayMust(t, err)
 	floorBefore := durable.OperationalState().RecoveryFloorOrdinal
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 
 	client, server := runtimeRelayPair(t)
 	wake := newDispatchWakeChannel()
@@ -4553,35 +4618,36 @@ func TestAReleasedCheckpointBarrierIsNotCancelledWhenItsConnectionDrops(t *testi
 	client.Close()
 	runtimeRelayJoinOk(t, served, "serve the checkpoint connection")
 
-	locked := relay.Lock()
-	defer locked.Unlock()
-	state := locked.OperationalState()
-	if state.CheckpointBarrier != nil {
-		t.Fatalf("barrier = %q", *state.CheckpointBarrier)
-	}
-	if state.RecoveryFloorOrdinal != floorBefore {
-		t.Fatalf("recovery floor = %d, want %d", state.RecoveryFloorOrdinal, floorBefore)
-	}
-	if slices.ContainsFunc(runtimeRelayEvents(t, locked.DurableRelay), func(event core.RelayEvent) bool {
-		interrupted, ok := event.Observation.(core.RelayObservationCommandInterrupted)
-		return ok && interrupted.CommandID == "released-barrier"
-	}) {
-		t.Fatal("the dropped connection cancelled a barrier it had already released")
-	}
-	next, err := locked.ClaimPendingCommands(true)
-	runtimeRelayMust(t, err)
-	if len(next) != 1 || next[0].CommandID != "queued-during-transfer" {
-		t.Fatalf("next = %#v", next)
-	}
+	relay.Write(func(locked *DurableRelay) {
+
+		state := locked.OperationalState()
+		if state.CheckpointBarrier != nil {
+			t.Fatalf("barrier = %q", *state.CheckpointBarrier)
+		}
+		if state.RecoveryFloorOrdinal != floorBefore {
+			t.Fatalf("recovery floor = %d, want %d", state.RecoveryFloorOrdinal, floorBefore)
+		}
+		if slices.ContainsFunc(runtimeRelayEvents(t, locked), func(event core.RelayEvent) bool {
+			interrupted, ok := event.Observation.(core.RelayObservationCommandInterrupted)
+			return ok && interrupted.CommandID == "released-barrier"
+		}) {
+			t.Fatal("the dropped connection cancelled a barrier it had already released")
+		}
+		next, err := locked.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+		if len(next) != 1 || next[0].CommandID != "queued-during-transfer" {
+			t.Fatalf("next = %#v", next)
+		}
+	})
 }
 
 func TestCheckpointWakeRecordsAlreadyQueuedRuntimeEventsFirst(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayCell(t, temp, "1.0.0")
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(1)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	waitForRelayState(t, relay, func(state core.RelayOperationalState) bool { return state.LatestOrdinal >= 1 })
@@ -4592,8 +4658,18 @@ func TestCheckpointWakeRecordsAlreadyQueuedRuntimeEventsFirst(t *testing.T) {
 	waitForRelayState(t, relay, func(state core.RelayOperationalState) bool { return state.CheckpointReady != nil })
 
 	{
-		locked := relay.Lock()
-		state := locked.OperationalState()
+		var state core.RelayOperationalState
+		var warningOrdinal *uint64
+		relay.Read(func(locked *DurableRelay) {
+			state = locked.OperationalState()
+			for _, event := range runtimeRelayEvents(t, locked) {
+				if warning, ok := event.Observation.(core.RelayObservationWarning); ok && warning.Message == "queued before checkpoint wake" {
+					ordinal := event.Ordinal
+					warningOrdinal = &ordinal
+					break
+				}
+			}
+		})
 		ready := state.CheckpointReady
 		if ready == nil {
 			t.Fatal("checkpoint is ready")
@@ -4601,15 +4677,6 @@ func TestCheckpointWakeRecordsAlreadyQueuedRuntimeEventsFirst(t *testing.T) {
 		if ready.Ordinal != state.LatestOrdinal || ready.Digest != state.LatestDigest {
 			t.Fatalf("ready at %#v, latest %d %s", ready, state.LatestOrdinal, state.LatestDigest)
 		}
-		var warningOrdinal *uint64
-		for _, event := range runtimeRelayEvents(t, locked.DurableRelay) {
-			if warning, ok := event.Observation.(core.RelayObservationWarning); ok && warning.Message == "queued before checkpoint wake" {
-				ordinal := event.Ordinal
-				warningOrdinal = &ordinal
-				break
-			}
-		}
-		locked.Unlock()
 		if warningOrdinal == nil {
 			t.Fatal("queued warning was recorded")
 		}
@@ -4618,13 +4685,93 @@ func TestCheckpointWakeRecordsAlreadyQueuedRuntimeEventsFirst(t *testing.T) {
 		}
 	}
 
-	locked := relay.Lock()
-	_, _, err := locked.CancelCheckpointBarrierOnDisconnect("checkpoint-after-queued-event")
-	locked.Unlock()
+	var err error
+	relay.Write(func(locked *DurableRelay) {
+		_, _, err = locked.CancelCheckpointBarrierOnDisconnect("checkpoint-after-queued-event")
+	})
 	runtimeRelayMust(t, err)
 	runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
 	events.close()
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
+}
+
+func TestCheckpointSubmittedAfterEarlierWakeWaitsForQueuedRuntimeEvent(t *testing.T) {
+	temp := t.TempDir()
+	durable := runtimeRelayOpen(t, temp, "1.0.0")
+	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "before earlier wake"}); err != nil {
+		t.Fatal(err)
+	}
+	earlierWatermark := durable.LatestOrdinal()
+	relay := newTestRelayCell(t, durable)
+	t.Cleanup(relay.Close)
+	events, eventRx := runtimeEventChannel()
+	commands := newCommandChannel(1)
+	userShells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(newRuntimeEventQueue(1)))
+	inFlight := map[string]core.RelayCommand{}
+
+	// After an earlier wake sampled earlierWatermark, a runtime event enters
+	// the queue and a separate connection submits a new BeginCheckpoint.
+	runtimeRelayMust(t, events.send(core.RuntimeEventWarning{Message: "queued before later checkpoint"}))
+	relay.Write(func(guard *DurableRelay) {
+		runtimeRelayTestsSubmit(t, guard, "later-checkpoint", core.RelayCommandBeginCheckpoint{Reason: runtimeRelayString("watermark test")})
+	})
+
+	checkpointWatermark := earlierWatermark
+
+	// The earlier wake's watermark must not claim the later checkpoint while
+	// the runtime event ahead of it is still buffered.
+	runtimeRelayMust(t, dispatchPendingAsync(&checkpointWatermark, eventRx, relay, commands, inFlight, true, userShells))
+	state := RelayReadValue(relay, func(guard *DurableRelay) core.RelayOperationalState { return guard.OperationalState() })
+	if state.CheckpointBarrier != nil || state.CheckpointReady != nil {
+		t.Fatal("later checkpoint must not reuse an earlier wake's drained prefix")
+	}
+
+	// Once the queued event is drained and recorded, the checkpoint can seal
+	// a cut strictly after that warning, even if a fresh event arrives before
+	// the next dispatch attempt once the watermark advances past the checkpoint.
+	select {
+	case queued := <-eventRx:
+		if _, ok := queued.(core.RuntimeEventWarning); !ok {
+			t.Fatalf("queued event %T", queued)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the queued warning is gone")
+	}
+	runtimeRelayMust(t, RelayWriteValue(relay, func(guard *DurableRelay) error {
+		_, err := guard.RecordObservation(core.RelayObservationWarning{Message: "queued before later checkpoint"})
+		return err
+	}))
+	checkpointWatermark = RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.LatestOrdinal() })
+	runtimeRelayMust(t, events.send(core.RuntimeEventWarning{Message: "flood event after checkpoint prefix drained"}))
+	runtimeRelayMust(t, dispatchPendingAsync(&checkpointWatermark, eventRx, relay, commands, inFlight, true, userShells))
+	type snapshot struct {
+		state  core.RelayOperationalState
+		events []core.RelayEvent
+	}
+	seen := RelayReadValue(relay, func(guard *DurableRelay) snapshot {
+		return snapshot{guard.OperationalState(), runtimeRelayEvents(t, guard)}
+	})
+	if seen.state.CheckpointBarrier == nil || *seen.state.CheckpointBarrier != "later-checkpoint" {
+		t.Fatalf("checkpoint barrier %v", seen.state.CheckpointBarrier)
+	}
+	ready := seen.state.CheckpointReady
+	if ready == nil {
+		t.Fatal("checkpoint becomes ready once queued events drain")
+	}
+	var warningOrdinal *uint64
+	for _, event := range seen.events {
+		if warning, ok := event.Observation.(core.RelayObservationWarning); ok && warning.Message == "queued before later checkpoint" {
+			ordinal := event.Ordinal
+			warningOrdinal = &ordinal
+			break
+		}
+	}
+	if warningOrdinal == nil {
+		t.Fatal("warning recorded before ready cut")
+	}
+	if *warningOrdinal >= ready.Ordinal {
+		t.Fatalf("warning at %d, cut at %d", *warningOrdinal, ready.Ordinal)
+	}
 }
 
 func TestCheckpointWakeIsNotStarvedByARuntimeEventFlood(t *testing.T) {
@@ -4633,8 +4780,9 @@ func TestCheckpointWakeIsNotStarvedByARuntimeEventFlood(t *testing.T) {
 	runtimeRelayTestsSubmit(t, durable, "checkpoint-during-event-flood", core.RelayCommandBeginCheckpoint{
 		Reason: runtimeRelayString("event flood fairness"),
 	})
-	relay := NewRelayCell(durable)
-	events := make(chan core.RuntimeEvent, 8)
+	relay := newTestRelayCell(t, durable)
+	eventsQueue := newRuntimeEventQueue(8)
+	events := eventsQueue.out
 	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
 	for sequence := range 7 {
 		events <- core.RuntimeEventWarning{Message: fmt.Sprintf("queued flood event %d", sequence)}
@@ -4654,7 +4802,7 @@ func TestCheckpointWakeIsNotStarvedByARuntimeEventFlood(t *testing.T) {
 			sequence++
 		}
 	})
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands)
 	defer stop()
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -4668,9 +4816,10 @@ func TestCheckpointWakeIsNotStarvedByARuntimeEventFlood(t *testing.T) {
 
 	close(floodStop)
 	runtimeRelayJoin(t, flood, "event flood")
-	locked := relay.Lock()
-	_, _, err := locked.CancelCheckpointBarrierOnDisconnect("checkpoint-during-event-flood")
-	locked.Unlock()
+	var err error
+	relay.Write(func(locked *DurableRelay) {
+		_, _, err = locked.CancelCheckpointBarrierOnDisconnect("checkpoint-during-event-flood")
+	})
 	runtimeRelayMust(t, err)
 	events <- core.RuntimeEventStopped{}
 	close(events)
@@ -4682,11 +4831,11 @@ func TestCheckpointFreezesEffectfulCommandsSubmittedAfterTheBarrier(t *testing.T
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "barrier-before-config", core.RelayCommandBeginCheckpoint{Reason: runtimeRelayString("freeze later work")})
 	runtimeRelayTestsSubmit(t, durable, "config-after", core.RelayCommandSetConfig{Key: "model", Value: "later-model"})
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(2)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
@@ -4722,7 +4871,7 @@ func TestARemovedWorkerRootReportsAFatalFailureToTheDaemon(t *testing.T) {
 	runtimeRelayMust(t, err)
 	through := durable.LatestOrdinal()
 	digest := durable.LatestDigest()
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	wake := newDispatchWakeChannel()
 	fatal, fatalReceiver := fatalReports()
 	server, client := runtimeRelayPair(t)
@@ -4740,7 +4889,19 @@ func TestARemovedWorkerRootReportsAFatalFailureToTheDaemon(t *testing.T) {
 			ThroughDigest:  digest,
 		},
 	})
-	if failure := runtimeRelayError(t, response, "acknowledging after teardown must fail"); failure.Code != core.RelayErrorCodeInternal {
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("%#v", response.Body)
+	}
+	// ACK is deferred; the next durable command exposes the removed root.
+	response = runtimeRelayExchange(t, lines, client, core.RelayRequestEnvelope{
+		RequestID:       "submit-after-teardown",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestSubmit{
+			CommandID: "notice-after-teardown",
+			Command:   core.RelayCommandRecordNotice{Text: "after teardown"},
+		},
+	})
+	if failure := runtimeRelayError(t, response, "submitting after teardown must fail"); failure.Code != core.RelayErrorCodeInternal {
 		t.Fatalf("%#v", response.Body)
 	}
 
@@ -4832,10 +4993,10 @@ func TestClientDisconnectDuringMemoryIoReleasesCheckpointAndRunsQueuedPrompt(t *
 			mutatesMemory := mode == "queued_write" || mode == "started_write" || mode == "failed_write"
 			temp := t.TempDir()
 			relay := runtimeRelayCell(t, temp, "1.0.0")
-			events, eventRx := runtimeEventChannel()
+			events, _ := runtimeEventChannel()
 			wakes := newDispatchWakeChannel()
 			commands := newCommandChannel(1)
-			coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+			coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 			defer stop()
 			runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 			server, client := runtimeRelayPair(t)
@@ -5137,10 +5298,10 @@ func TestAnUnknownRelayMethodIsNamedInItsRejection(t *testing.T) {
 func TestDisconnectBetweenCloseAndCheckpointCompletionDispatchesClose(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayCell(t, temp, "1.0.0")
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(1)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	server, client := runtimeRelayPair(t)
@@ -5195,10 +5356,10 @@ func TestDisconnectBetweenCloseAndCheckpointCompletionDispatchesClose(t *testing
 func TestRelayV1ClientDisconnectDoesNotOwnCommandExecution(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayCell(t, temp, "1.0.0")
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(1)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	server, client := runtimeRelayPair(t)
@@ -5272,7 +5433,7 @@ func runtimeRelayClosedRelay(t *testing.T, root, barrierID, barrierReason, close
 func TestClosedRelayStaysAttachableAfterTheAcpRuntimeStops(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayClosedRelay(t, temp, "barrier-before-close", "close test", "close-command")
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 
 	socket := filepath.Join(temp, "closed-relay.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
@@ -5349,6 +5510,7 @@ func TestDaemonRestartServesAClosedRelayWithoutStartingAcp(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayClosedRelay(t, temp, "barrier-before-restart-close", "closed restart test", "close-before-daemon-restart")
 	closedFrontier := durable.LatestOrdinal()
+	durable.Shutdown()
 
 	config := launchConfig("profile-home-that-must-not-be-used")
 	config.BridgeCommand = filepath.Join(temp, "missing-acp-bridge")
@@ -5420,6 +5582,7 @@ func TestDaemonRestartRecordsOneMarkerAfterRecoveringInFlightWork(t *testing.T) 
 		t.Fatalf("claimed = %#v", claimed)
 	}
 
+	relay.Shutdown()
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.Cwd = temp
 	expectDaemonLaunchFailure(t, root, config)
@@ -5564,6 +5727,8 @@ func TestARestoredNeverPromptedSessionMayReplaceItsNativeSession(t *testing.T) {
 			if got := relay.NativeSessionMayHaveHistory(); got != !nativeSessionUnused {
 				t.Fatalf("unused=%v: may have history = %v", nativeSessionUnused, got)
 			}
+			// The worker's relay goes out of scope when its start ends.
+			relay.Shutdown()
 		}
 
 		relay := runtimeRelayOpen(t, root, "1.0.0")
@@ -5631,6 +5796,7 @@ func TestACodexResumeLaunchesItsBridgeOnTheAcceptedModel(t *testing.T) {
 		[2]string{"deepseek-flash", "Flash"},
 		[2]string{"deepseek-v4-pro", "Pro"},
 	), "deepseek-flash")
+	relay.Shutdown()
 
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.Cwd = temp
@@ -5665,6 +5831,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 				[2]string{*accepted, "Accepted"},
 				[2]string{"gpt-6-luna", "Luna"},
 			), *accepted)
+			relay.Shutdown()
 		}
 		config := launchConfig(filepath.Join(temp, "profile"))
 		config.Cwd = temp
@@ -6056,11 +6223,29 @@ func TestALiveWorkerStopsASecondDaemonBeforeItTouchesDurableState(t *testing.T) 
 	relay := runtimeRelayOpen(t, root, "1.0.0")
 	_, err := relay.RecordObservation(core.RelayObservationWarning{Message: "recorded by the live worker"})
 	runtimeRelayMust(t, err)
+	relay.Shutdown()
 
-	// A torn tail is exactly what a startup recovery would rewrite.
-	journal := filepath.Join(root, core.RelayJournalDir, "active.jsonl")
-	torn := append(runtimeRelayReadFile(t, journal), []byte("{\"ordinal\":2,\"truncated\"")...)
-	runtimeRelayWriteFile(t, journal, torn)
+	paths := []string{"relay.db", "relay.db-wal", core.RelayStateFile}
+	type durableFile struct {
+		contents []byte
+		modified time.Time
+		present  bool
+	}
+	snapshotFiles := func() []durableFile {
+		files := make([]durableFile, len(paths))
+		for index, name := range paths {
+			path := filepath.Join(root, name)
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			info, err := os.Stat(path)
+			runtimeRelayMust(t, err)
+			files[index] = durableFile{contents: contents, modified: info.ModTime(), present: true}
+		}
+		return files
+	}
+	before := snapshotFiles()
 	exitRecord := filepath.Join(root, "worker-exit.json")
 	runtimeRelayWriteFile(t, exitRecord, []byte("{\"reason\":\"earlier life\"}"))
 	live, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(root, "control.sock"), Net: "unix"})
@@ -6072,8 +6257,8 @@ func TestALiveWorkerStopsASecondDaemonBeforeItTouchesDurableState(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "a worker is already running") {
 		t.Fatalf("%v", err)
 	}
-	if got := runtimeRelayReadFile(t, journal); !bytes.Equal(got, torn) {
-		t.Fatal("the second daemon recovered a live worker's journal")
+	if after := snapshotFiles(); !reflect.DeepEqual(before, after) {
+		t.Fatal("the second daemon touched durable relay state")
 	}
 	if !runtimeRelayExists(exitRecord) {
 		t.Fatal("the live worker's exit record was cleared")
@@ -6423,7 +6608,9 @@ func TestAUsedNativeSessionIsReportedAsUsedAfterAWorkerRestart(t *testing.T) {
 	runtimeRelaySessionOpened(t, relay, "used", false)
 	// What the ACP layer reports when the agent sends content or a prompt is
 	// transmitted.
-	runtimeRelayRecord(t, NewRelayCell(relay), map[string]core.RelayCommand{}, core.RuntimeEventNativeSessionUsed{})
+	cell := newTestRelayCell(t, relay)
+	runtimeRelayRecord(t, cell, map[string]core.RelayCommand{}, core.RuntimeEventNativeSessionUsed{})
+	cell.Close()
 	reopened := runtimeRelayOpen(t, temp, "1.0.0")
 	if !reopened.NativeSessionMayHaveHistory() {
 		t.Fatal("a used native session was forgotten across a restart")
@@ -6488,18 +6675,18 @@ func liveRecorderStart(relay *RelayCell) *LiveRecorder {
 		worstWait := time.Duration(0)
 		for !stopping.Load() {
 			waiting := time.Now()
-			guard := relay.Lock()
-			worstWait = max(worstWait, time.Since(waiting))
-			if samples%samplesPerRecord == 0 && recorded < recordLimit {
-				if _, err := guard.RecordObservation(core.RelayObservationWarning{
-					Message: fmt.Sprintf("live-%d", recorded),
-				}); err != nil {
-					guard.Unlock()
-					panic(err)
+			relay.Write(func(guard *DurableRelay) {
+				worstWait = max(worstWait, time.Since(waiting))
+				if samples%samplesPerRecord == 0 && recorded < recordLimit {
+					if _, err := guard.RecordObservation(core.RelayObservationWarning{
+						Message: fmt.Sprintf("live-%d", recorded),
+					}); err != nil {
+
+						panic(err)
+					}
+					recorded++
 				}
-				recorded++
-			}
-			guard.Unlock()
+			})
 			samples++
 			time.Sleep(200 * time.Microsecond)
 		}
@@ -6527,7 +6714,7 @@ func TestAReplayingControllerDoesNotStallLiveEventRecording(t *testing.T) {
 	temp := t.TempDir()
 	durable := pagedRelayHistory(t, temp, 80)
 	frontier := durable.LatestOrdinal()
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 
 	client, served := runtimeRelayServeClient(t, relay)
 
@@ -6575,42 +6762,41 @@ func TestAReplayingControllerDoesNotStallLiveEventRecording(t *testing.T) {
 	runtimeRelayJoinOk(t, served, "serve the catch-up connection")
 }
 
-// Sealing the active segment moves events into a file no captured replay
-// plan names, and a busy session seals one per megabyte of transcript. A
-// controller catching up through that must still get its pages: the relay
-// plans again against the journal as it now stands instead of handing the
-// controller a failure it did nothing to cause.
-func TestACatchUpCompletesWhileTheJournalKeepsSealingUnderIt(t *testing.T) {
+// Catch-up must continue making progress while new events are recorded.
+func TestACatchUpCompletesWhileLiveEventsAreRecorded(t *testing.T) {
 	temp := t.TempDir()
 	durable := pagedRelayHistory(t, temp, 96)
 	target := durable.LatestOrdinal()
-	generation := durable.JournalGeneration()
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 
-	// Events large enough to seal a segment every few appends, written as
-	// fast as the durable path allows.
+	// Write large events as fast as the durable path allows.
 	var stop atomic.Bool
+	started := make(chan struct{})
 	writer := core.SpawnBlocking(func() uint64 {
+		var signalled sync.Once
 		written := uint64(0)
 		for !stop.Load() && written < 24 {
-			guard := relay.Lock()
-			_, err := guard.RecordObservation(core.RelayObservationWarning{
-				Message: fmt.Sprintf("%04d:%s", written, strings.Repeat("y", 256*1024)),
+			var err error
+			relay.Write(func(guard *DurableRelay) {
+				_, err = guard.RecordObservation(core.RelayObservationWarning{
+					Message: fmt.Sprintf("%04d:%s", written, strings.Repeat("y", 256*1024)),
+				})
 			})
-			guard.Unlock()
 			if err != nil {
 				panic(err)
 			}
 			written++
+			signalled.Do(func() { close(started) })
 		}
 		return written
 	})
 
+	<-started
 	cursorOrdinal, cursorDigest := uint64(0), core.RelayEventGenesisDigest
 	pages := 0
 	for cursorOrdinal < target {
 		response, err := handleRequest(context.Background(), relay, core.RelayRequestEnvelope{
-			RequestID:       fmt.Sprintf("sealing-page-%d", pages),
+			RequestID:       fmt.Sprintf("concurrent-page-%d", pages),
 			ProtocolVersion: core.RelayProtocolVersion,
 			Request: core.RelayRequestAttach{
 				AfterOrdinal:     cursorOrdinal,
@@ -6623,23 +6809,33 @@ func TestACatchUpCompletesWhileTheJournalKeepsSealingUnderIt(t *testing.T) {
 		attached, ok := body.Payload.(core.RelayResponsePayloadAttached)
 		if !ok {
 			stop.Store(true)
-			t.Fatalf("page %d of a catch-up under a sealing journal failed: %#v", pages, response.Body)
+			t.Fatalf("page %d of a catch-up under concurrent recording failed: %#v", pages, response.Body)
 		}
 		if attached.ThroughOrdinal <= cursorOrdinal {
 			stop.Store(true)
 			t.Fatalf("page %d made no progress from event %d", pages, cursorOrdinal)
 		}
 		cursorOrdinal, cursorDigest = attached.ThroughOrdinal, attached.ThroughDigest
+		acknowledged, err := handleRequest(context.Background(), relay, core.RelayRequestEnvelope{
+			RequestID:       fmt.Sprintf("concurrent-ack-%d", pages),
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestAcknowledge{
+				ThroughOrdinal: cursorOrdinal,
+				ThroughDigest:  cursorDigest,
+			},
+		}, nil)
+		runtimeRelayMust(t, err)
+		if _, ok := acknowledged.Body.(core.RelayResponseBodyOk); !ok {
+			stop.Store(true)
+			t.Fatalf("%#v", acknowledged.Body)
+		}
 		pages++
 	}
 	stop.Store(true)
-	runtimeRelayJoin(t, writer, "sealing writer")
+	runtimeRelayJoin(t, writer, "concurrent writer")
 
-	locked := relay.Lock()
-	sealed := locked.JournalGeneration() > generation
-	locked.Unlock()
-	if !sealed {
-		t.Fatal("the journal never sealed, so this run proved nothing")
+	if pages <= 1 {
+		t.Fatal("catch-up did not require multiple pages")
 	}
 }
 
@@ -6657,7 +6853,7 @@ func TestCatchUpRecordingThroughput(t *testing.T) {
 		temp := t.TempDir()
 		durable := pagedRelayHistory(t, temp, historyEvents)
 		frontier := durable.LatestOrdinal()
-		relay := NewRelayCell(durable)
+		relay := newTestRelayCell(t, durable)
 		recorder := liveRecorderStart(relay)
 
 		started := time.Now()
@@ -6680,9 +6876,9 @@ func TestCatchUpRecordingThroughput(t *testing.T) {
 				runtimeRelayMust(t, err)
 			} else {
 				// The coupled policy: the whole read runs under the lock.
-				guard := relay.Lock()
-				response = guard.Handle(envelope)
-				guard.Unlock()
+				relay.Write(func(guard *DurableRelay) {
+					response = guard.Handle(envelope)
+				})
 			}
 			body, _ := response.Body.(core.RelayResponseBodyOk)
 			attached, ok := body.Payload.(core.RelayResponsePayloadAttached)
@@ -7383,9 +7579,10 @@ func TestLargePhotoTransferIsVerifiedWithoutJournalingImageBytes(t *testing.T) {
 	if !bytes.Equal(decoded, image) {
 		t.Fatal("the photo did not round-trip")
 	}
-	locked := relay.Lock()
-	latest := locked.LatestOrdinal()
-	locked.Unlock()
+	var latest uint64
+	relay.Write(func(locked *DurableRelay) {
+		latest = locked.LatestOrdinal()
+	})
 	if latest != 0 {
 		t.Fatalf("image traffic was journaled: latest ordinal %d", latest)
 	}
@@ -7484,17 +7681,18 @@ func TestCapacityRetryDispatchesWithoutAControllerAfterTheDeadline(t *testing.T)
 			t.Fatalf("%#v", facts)
 		}
 		configuredOrdinal := state.LatestOrdinal()
-		relay := NewRelayCell(state)
-		events, eventRx := runtimeEventChannel()
+		relay := newTestRelayCell(t, state)
+		events, _ := runtimeEventChannel()
 		wakes := newDispatchWakeChannel()
 		commands := newCommandChannel(4)
-		coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+		coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 		defer stop()
 		runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 		for {
-			locked := relay.Lock()
-			latest := locked.LatestOrdinal()
-			locked.Unlock()
+			var latest uint64
+			relay.Write(func(locked *DurableRelay) {
+				latest = locked.LatestOrdinal()
+			})
 			if latest > configuredOrdinal {
 				break
 			}
@@ -7555,6 +7753,78 @@ func runtimeRelayStatusOf(t *testing.T, body core.RelayResponseBody) core.RelayO
 	return status.State
 }
 
+// Go-only: Rust drops the runtime and the last RelayCell before the worker
+// binary writes its exit record and releases its root, so everything queued
+// on the relay, including the detached writes a guard queues while the worker
+// is torn down, has run and the database is closed by then. The Go run joins
+// its relay writer the same way before it returns.
+func TestAWorkerRunFinishesTheRelayWritesQueuedDuringTeardownBeforeItReturns(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "worker")
+	durable := runtimeRelayOpen(t, root, "1.0.0")
+	runtimeRelaySessionOpened(t, durable, "saved-native-session", true)
+	durable.Shutdown()
+	config := launchConfig("profile-that-must-not-be-used")
+	config.RunMode = core.WorkerRunModeCheckpointOnly
+	config.HarnessRuntime = core.HarnessRuntimePolicyManaged
+	config.BridgeCommand = filepath.Join(temp, "nonexistent-harness")
+	config.Cwd = temp
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	runDaemonTeardownTestHook = func(cell *RelayCell) {
+		cell.WriteDetached(func(relay *DurableRelay) {
+			close(started)
+			<-release
+			if _, err := relay.RecordObservation(core.RelayObservationNotice{Message: "queued during teardown"}); err != nil {
+				panic(err)
+			}
+		})
+	}
+	t.Cleanup(func() { runDaemonTeardownTestHook = nil })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, runtimeRelayCloneLaunch(config)) })
+	stream := runtimeRelayConnectWhileRunning(t, root, daemon, 10*time.Second, "checkpoint-only startup failed")
+	defer stream.Close()
+	cancel()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the teardown never queued its write")
+	}
+	// The write is running on the writer, so the run has not finished: it is
+	// waiting to join the writer.
+	select {
+	case <-daemon.Done():
+		t.Fatal("the run returned while its relay writer was still running a write")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	runtimeRelayAbort(t, daemon, cancel)
+	if _, err := daemon.Join(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the run returns to is the exit record, which only the worker
+	// binary writes, after this: the file is still the space reserved for it.
+	if record := strings.TrimSpace(string(runtimeRelayReadFile(t, filepath.Join(root, core.WorkerExitFile)))); record != "null" {
+		t.Fatalf("the exit record was written before the run returned: %q", record)
+	}
+	events, err := ReadRelayEvents(root)
+	runtimeRelayMust(t, err)
+	if !slices.ContainsFunc(events, func(event core.RelayEvent) bool {
+		notice, ok := event.Observation.(core.RelayObservationNotice)
+		return ok && notice.Message == "queued during teardown"
+	}) {
+		t.Fatal("the write queued during teardown is not on disk")
+	}
+	// The database is closed: the next owner opens it at once.
+	reopened := runtimeRelayOpenForCheckpoint(t, root)
+	reopened.Shutdown()
+}
+
 func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) {
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker")
@@ -7568,6 +7838,7 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	runtimeRelayTestsSubmit(t, durable, "queued-model", core.RelayCommandSetConfig{Key: "model", Value: "withdrawn-model"})
 	shellMarker := filepath.Join(temp, "shell-ran")
 	runtimeRelayTestsSubmit(t, durable, "queued-shell", core.RelayCommandRunUserShell{Command: "touch " + shellMarker})
+	durable.Shutdown()
 	config := launchConfig("profile-that-must-not-be-used")
 	config.RunMode = core.WorkerRunModeCheckpointOnly
 	config.HarnessRuntime = core.HarnessRuntimePolicyManaged
@@ -7654,8 +7925,26 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	default:
 	}
 	runtimeRelayAbort(t, daemon, cancel)
-	reopened, err := DurableRelayOpenForCheckpoint(root, runtimeRelayTestsSessionID, "1.0.0")
-	runtimeRelayMust(t, err)
+	// The closed client lets the daemon release the relay writer; until it
+	// has, the database is busy.
+	var reopened *DurableRelay
+	deadline := time.Now().Add(5 * time.Second)
+	for reopened == nil {
+		var err error
+		reopened, err = DurableRelayOpenForCheckpoint(root, runtimeRelayTestsSessionID, "1.0.0")
+		if err == nil {
+			break
+		}
+		var failure *sqlite.Error
+		if !errors.As(err, &failure) || (failure.Code()&0xff != sqlite3.SQLITE_BUSY && failure.Code()&0xff != sqlite3.SQLITE_LOCKED) {
+			t.Fatalf("reopen checkpoint relay: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("closed client should release the relay writer")
+		}
+		runtime.Gosched()
+	}
+	t.Cleanup(reopened.Shutdown)
 	if got := reopened.OperationalState().Execution; got != core.RelayExecutionStateClosed {
 		t.Fatalf("reopened execution = %q", got)
 	}
@@ -7678,13 +7967,14 @@ func runtimeRelayOpenForCheckpoint(t *testing.T, root string) *DurableRelay {
 
 func TestCheckpointOnlyRestartReleasesAnAbandonedBarrierAndPreservesAnAcceptedClose(t *testing.T) {
 	temp := t.TempDir()
-	runtimeRelayOpen(t, temp, "1.0.0")
+	runtimeRelayOpen(t, temp, "1.0.0").Shutdown()
 	relay := runtimeRelayOpenForCheckpoint(t, temp)
 	runtimeRelayTestsSubmit(t, relay, "abandoned-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
 	runtimeRelayMust(t, relay.DispatchCheckpointOnly())
 	if relay.OperationalState().CheckpointReady == nil {
 		t.Fatal("the barrier is not ready")
 	}
+	relay.Shutdown()
 	relay = runtimeRelayOpenForCheckpoint(t, temp)
 	if relay.OperationalState().CheckpointReady != nil {
 		t.Fatal("a restart kept the abandoned barrier")
@@ -7703,6 +7993,7 @@ func TestCheckpointOnlyRestartReleasesAnAbandonedBarrierAndPreservesAnAcceptedCl
 	if got := relay.OperationalState().Execution; got != core.RelayExecutionStateClosing {
 		t.Fatalf("execution = %q", got)
 	}
+	relay.Shutdown()
 	relay = runtimeRelayOpenForCheckpoint(t, temp)
 	runtimeRelayMust(t, relay.DispatchCheckpointOnly())
 	if got := relay.OperationalState().Execution; got != core.RelayExecutionStateClosed {
@@ -7775,11 +8066,31 @@ func TestCheckpointOnlyStartRefusesMissingOrCorruptStateWithoutStartingAHarness(
 	if exit := runtimeRelayJoin(t, release, "release the forked child"); exit != nil {
 		t.Fatalf("the forked child failed: %v", exit)
 	}
-	if err == nil || !strings.Contains(err.Error(), "parse") {
+	if err == nil || !strings.Contains(err.Error(), "expected value") {
 		t.Fatalf("%v", err)
 	}
 	if got := runtimeRelayReadFile(t, state); string(got) != "corrupt state" {
 		t.Fatalf("state = %q", got)
+	}
+	if runtimeRelayExists(filepath.Join(root, "control.sock")) {
+		t.Fatal("a refused start bound its control socket")
+	}
+	if runtimeRelayExists(filepath.Join(root, "acp-supervisor.json")) {
+		t.Fatal("a refused start wrote an ACP supervisor spec")
+	}
+	owner.Release()
+	runtimeRelayMust(t, os.Remove(state))
+	database := filepath.Join(root, "relay.db")
+	runtimeRelayWriteFile(t, database, []byte("corrupt database"))
+	config = launchConfig("unused-profile")
+	config.RunMode = core.WorkerRunModeCheckpointOnly
+	config.Cwd = temp
+	err = RunDaemon(context.Background(), root, runtimeRelayCloneLaunch(config))
+	if err == nil || err.Error() == "" {
+		t.Fatalf("%v", err)
+	}
+	if got := runtimeRelayReadFile(t, database); string(got) != "corrupt database" {
+		t.Fatalf("database = %q", got)
 	}
 	if runtimeRelayExists(filepath.Join(root, "control.sock")) {
 		t.Fatal("a refused start bound its control socket")
@@ -7954,6 +8265,7 @@ func TestAWorkerBindsItsSocketsUnderARootLongerThanSunPath(t *testing.T) {
 	// record one observation to write it.
 	durable := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelaySessionOpened(t, durable, "saved-native-session", true)
+	durable.Shutdown()
 
 	config := launchConfig("profile-home-that-must-not-be-used")
 	config.RunMode = core.WorkerRunModeCheckpointOnly
@@ -8270,11 +8582,11 @@ func coordinatorBehindAReadyBarrier(t *testing.T, temp string, capacity int) (*R
 	t.Helper()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "checkpoint-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	events := newRuntimeEventQueue(capacity)
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, runtimeEventReceiverFrom(events), wakes, commands)
 	t.Cleanup(stop)
 	sendTestEvent(events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	waitUntil(t, func() bool { return runtimeRelayOperationalState(relay).CheckpointReady != nil },
@@ -8284,19 +8596,20 @@ func coordinatorBehindAReadyBarrier(t *testing.T, temp string, capacity int) (*R
 }
 
 func journaledNotices(relay *RelayCell) []string {
-	locked := relay.Lock()
-	defer locked.Unlock()
-	events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
-	if err != nil {
-		panic(err)
-	}
-	notices := []string{}
-	for _, event := range events {
-		if notice, ok := event.Observation.(core.RelayObservationNotice); ok {
-			notices = append(notices, notice.Message)
+	return RelayWriteValue(relay, func(locked *DurableRelay) []string {
+
+		events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
+		if err != nil {
+			panic(err)
 		}
-	}
-	return notices
+		notices := []string{}
+		for _, event := range events {
+			if notice, ok := event.Observation.(core.RelayObservationNotice); ok {
+				notices = append(notices, notice.Message)
+			}
+		}
+		return notices
+	})
 }
 
 // Holding the worker's writes behind a ready barrier must not stop the
@@ -8331,9 +8644,10 @@ func TestAReadyBarrierKeepsDrainingRuntimeEventsPastTheChannelCapacity(t *testin
 		if len(events.receiver()) != 0 {
 			return false
 		}
-		observed := relay.Observe()
-		defer observed.Unlock()
-		return len(observed.heldWrites) == len(sent)
+		return RelayReadValue(relay, func(observed *DurableRelay) bool {
+
+			return len(observed.heldWrites) == len(sent)
+		})
 	}, "the coordinator never drained the channel")
 	if got := runtimeRelayOperationalState(relay).LatestOrdinal; got != cut.Ordinal {
 		t.Fatalf("latest ordinal = %d, cut at %d", got, cut.Ordinal)
@@ -8385,9 +8699,10 @@ func TestAQuestionDuringAReadyBarrierIsJournaledAtOnce(t *testing.T) {
 	if notices := journaledNotices(relay); !slices.Equal(notices, []string{"before the question"}) {
 		t.Fatalf("notices = %q", notices)
 	}
-	locked := relay.Lock()
-	held := locked.WorkerWritesHeld()
-	locked.Unlock()
+	var held bool
+	relay.Write(func(locked *DurableRelay) {
+		held = locked.WorkerWritesHeld()
+	})
 	if held {
 		t.Fatal("the question left the worker's writes held")
 	}
@@ -8399,10 +8714,10 @@ func TestAQuestionDuringAReadyBarrierIsJournaledAtOnce(t *testing.T) {
 func TestExpiredMailboxHookLeaseStartsIdleWakeWithoutAnotherRequest(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayCell(t, temp, "1.0.0")
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	waitUntil(t, func() bool {
@@ -8421,16 +8736,17 @@ func TestExpiredMailboxHookLeaseStartsIdleWakeWithoutAnotherRequest(t *testing.T
 		Body:        core.MailboxEventBodyParentMessage{Text: "Wake after the hook lease expires."},
 	}
 	{
-		locked := relay.Lock()
-		runtimeRelayTestsSubmit(t, locked.DurableRelay, "mailbox-lease-timer-event", core.RelayCommandDeliverMailboxEvent{Event: event})
-		_, err := locked.RecordObservation(core.RelayObservationMailboxHookLeaseCreated{Lease: core.MailboxHookLease{
-			LeaseID:     "mailbox-hook-timer-test",
-			Events:      []core.MailboxEvent{event},
-			HookEvent:   "PostToolUse",
-			ExpiresAtMs: core.EpochMillis() + 2_000,
-			Steering:    nil,
-		}})
-		locked.Unlock()
+		var err error
+		relay.Write(func(locked *DurableRelay) {
+			runtimeRelayTestsSubmit(t, locked, "mailbox-lease-timer-event", core.RelayCommandDeliverMailboxEvent{Event: event})
+			_, err = locked.RecordObservation(core.RelayObservationMailboxHookLeaseCreated{Lease: core.MailboxHookLease{
+				LeaseID:     "mailbox-hook-timer-test",
+				Events:      []core.MailboxEvent{event},
+				HookEvent:   "PostToolUse",
+				ExpiresAtMs: core.EpochMillis() + 2_000,
+				Steering:    nil,
+			}})
+		})
 		runtimeRelayMust(t, err)
 	}
 	runtimeRelayMust(t, wakeDispatch(relay, wakes))
@@ -8447,9 +8763,11 @@ func TestExpiredMailboxHookLeaseStartsIdleWakeWithoutAnotherRequest(t *testing.T
 		})
 	}, "the active turn did not finish before the mailbox lease expired")
 	{
-		locked := relay.Lock()
-		deadline, ok := locked.MailboxHookLeaseDeadline()
-		locked.Unlock()
+		var deadline int64
+		var ok bool
+		relay.Write(func(locked *DurableRelay) {
+			deadline, ok = locked.MailboxHookLeaseDeadline()
+		})
 		if !ok || deadline <= core.EpochMillis() {
 			t.Fatal("the turn must finish while the hook lease is still live")
 		}
@@ -8525,9 +8843,10 @@ func TestCpuUsageAnswersFromTheSamplerWithoutJournaling(t *testing.T) {
 		default:
 			t.Fatalf("%#v", response.Body)
 		}
-		locked := relay.Lock()
-		latest := locked.LatestOrdinal()
-		locked.Unlock()
+		var latest uint64
+		relay.Write(func(locked *DurableRelay) {
+			latest = locked.LatestOrdinal()
+		})
 		if latest != 0 {
 			t.Fatalf("CPU usage was journaled: latest ordinal %d", latest)
 		}
@@ -8538,19 +8857,19 @@ func TestCpuUsageAnswersFromTheSamplerWithoutJournaling(t *testing.T) {
 
 // runCapturingCoordinator is a sub-agent's coordinator: it observes its
 // agent's work when a prompt ends.
-func runCapturingCoordinator(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, wakes *dispatchWakeChannel, commands *commandChannel, observer WorkObserver) error {
+func runCapturingCoordinator(ctx context.Context, relay *RelayCell, events *runtimeEventReceiver, wakes *dispatchWakeChannel, commands *commandChannel, observer WorkObserver) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
 	shellEventsQueue := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, shellEventsQueue)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 	return runRelayCoordinatorWithVerdict(ctx, relay, events, wakes, commands, shells, nil, nil, &observer)
 }
 
 // runtimeRelaySpawnCapturingCoordinator spawns a capturing coordinator;
 // cancel stops it (Rust: abort).
-func runtimeRelaySpawnCapturingCoordinator(t *testing.T, relay *RelayCell, events <-chan core.RuntimeEvent, wakes *dispatchWakeChannel, commands *commandChannel, observer WorkObserver) *core.JoinHandle[error] {
+func runtimeRelaySpawnCapturingCoordinator(t *testing.T, relay *RelayCell, events *runtimeEventReceiver, wakes *dispatchWakeChannel, commands *commandChannel, observer WorkObserver) *core.JoinHandle[error] {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -8563,18 +8882,23 @@ func runtimeRelaySpawnCapturingCoordinator(t *testing.T, relay *RelayCell, event
 // it is published: published false is Rust's None, and a nil facts with
 // published true is an outcome without any (Some(None)).
 func promptOutcomeFacts(relay *RelayCell) (facts *core.WorkFacts, published bool) {
-	locked := relay.Lock()
-	defer locked.Unlock()
-	events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
-	if err != nil {
-		panic(err)
+	type outcomeFacts struct {
+		facts     *core.WorkFacts
+		published bool
 	}
-	for _, event := range events {
-		if outcome, ok := runtimeRelayPromptOutcome(event); ok {
-			return outcome.WorkFacts, true
+	found := RelayReadValue(relay, func(locked *DurableRelay) outcomeFacts {
+		events, err := locked.EventsAfter(0, core.RelayEventGenesisDigest)
+		if err != nil {
+			panic(err)
 		}
-	}
-	return nil, false
+		for _, event := range events {
+			if outcome, ok := runtimeRelayPromptOutcome(event); ok {
+				return outcomeFacts{outcome.WorkFacts, true}
+			}
+		}
+		return outcomeFacts{}
+	})
+	return found.facts, found.published
 }
 
 // gatedGit is a fake `git` whose `status` announces itself and then waits
@@ -8603,16 +8927,17 @@ esac
 }
 
 func captureObserver(relay *RelayCell, directory string, git string) WorkObserver {
-	locked := relay.Lock()
-	defer locked.Unlock()
-	return WorkObserver{
-		SessionID:      runtimeRelayTestsSessionID,
-		WorkerPID:      uint32(os.Getpid()),
-		Directory:      directory,
-		Git:            git,
-		HarnessReadyMs: locked.HarnessReadyClock(),
-		Children:       &ObserverChildren{},
-	}
+	return RelayWriteValue(relay, func(locked *DurableRelay) WorkObserver {
+
+		return WorkObserver{
+			SessionID:      runtimeRelayTestsSessionID,
+			WorkerPID:      uint32(os.Getpid()),
+			Directory:      directory,
+			Git:            git,
+			HarnessReadyMs: locked.HarnessReadyClock(),
+			Children:       &ObserverChildren{},
+		}
+	})
 }
 
 // runtimeRelayWaitForCaptureStart waits for the gated Git read to begin.
@@ -8646,13 +8971,13 @@ func TestASubAgentsPromptOutcomeCarriesItsFactsAndTheNextPromptWaitsForThem(t *t
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-first", runtimeRelayTestsPrompt("first"))
 	runtimeRelayTestsSubmit(t, durable, "prompt-second", runtimeRelayTestsPrompt("second"))
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	git := gatedGit(t, work, true)
 	observer := captureObserver(relay, work, git)
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, eventRx, wakes, commands, observer)
+	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, events.receiver(), wakes, commands, observer)
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-first", "first")
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
@@ -8701,14 +9026,14 @@ func TestACaptureCancelledByTheHarnessStoppingPublishesUnavailableFacts(t *testi
 	work := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-only", runtimeRelayTestsPrompt("only"))
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	// A Git read that never ends: only the stop can end the capture.
 	git := gatedGit(t, work, false)
 	observer := captureObserver(relay, work, git)
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, eventRx, wakes, commands, observer)
+	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, events.receiver(), wakes, commands, observer)
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-only", "only")
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
@@ -8744,13 +9069,13 @@ func TestACancellationAcceptedDuringACaptureEndsIt(t *testing.T) {
 	work := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-only", runtimeRelayTestsPrompt("only"))
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	git := gatedGit(t, work, false)
 	observer := captureObserver(relay, work, git)
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, eventRx, wakes, commands, observer)
+	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, events.receiver(), wakes, commands, observer)
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-only", "only")
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
@@ -8786,13 +9111,13 @@ func TestACancellationAcceptedBeforeACaptureStartsEndsIt(t *testing.T) {
 	work := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-only", runtimeRelayTestsPrompt("only"))
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	git := gatedGit(t, work, false)
 	observer := captureObserver(relay, work, git)
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, eventRx, wakes, commands, observer)
+	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, events.receiver(), wakes, commands, observer)
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-only", "only")
 	// Accepted with no wake sent, then the turn finishes: the cancellation is
@@ -8822,11 +9147,11 @@ func TestAnOrdinarySessionsPromptOutcomeCarriesNoFacts(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-only", runtimeRelayTestsPrompt("only"))
-	relay := NewRelayCell(durable)
-	events, eventRx := runtimeEventChannel()
+	relay := newTestRelayCell(t, durable)
+	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-only", "only")
@@ -9087,9 +9412,10 @@ func TestAChangeWaitAnswersOnARelayChangeOrAtItsBound(t *testing.T) {
 		changing := wait(ordinal, digest)
 		time.Sleep(time.Second)
 		{
-			locked := relay.Lock()
-			_, err := locked.RecordObservation(core.RelayObservationWarning{Message: "something happened"})
-			locked.Unlock()
+			var err error
+			relay.Write(func(locked *DurableRelay) {
+				_, err = locked.RecordObservation(core.RelayObservationWarning{Message: "something happened"})
+			})
 			runtimeRelayMust(t, err)
 		}
 		changed := runtimeRelayJoin(t, changing, "the change wait")
@@ -9132,11 +9458,11 @@ func TestAChangeWaitAnswersOnARelayChangeOrAtItsBound(t *testing.T) {
 func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteering(t *testing.T) {
 	durable, err := DurableRelayOpen(t.TempDir(), runtimeRelayTestsSessionID, "1.0.0")
 	runtimeRelayMust(t, err)
-	relay := NewRelayCell(durable)
-	guard := relay.Lock()
-	setVerdictHarness(t, guard.DurableRelay, core.HarnessKindAntigravity)
-	guard.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
-	guard.Unlock()
+	relay := newTestRelayCell(t, durable)
+	relay.Write(func(guard *DurableRelay) {
+		setVerdictHarness(t, guard, core.HarnessKindAntigravity)
+		guard.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
+	})
 	agentName, agentVersion := "antigravity", "1.5.11"
 	protocolVersion := acpschema.ProtocolVersion(1)
 	supported := true
@@ -9150,53 +9476,54 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 	})
 	runtimeRelayMust(t, err)
 
-	locked := relay.Lock()
-	defer locked.Unlock()
-	if supported := locked.OperationalState().SteeringSupported; supported == nil || !*supported {
-		t.Fatalf("published steering support = %v, want true", supported)
-	}
-	// Verify automatic steering is enabled by starting a turn and queueing a
-	// follow-up prompt.
-	locked.setAcpReady(true)
-	_, err = locked.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "agy-conv-connected"})
-	runtimeRelayMust(t, err)
-	submit := func(id, text string) {
-		t.Helper()
-		response := locked.Handle(core.RelayRequestEnvelope{
-			RequestID:       id,
-			ProtocolVersion: core.RelayProtocolVersion,
-			Request: core.RelayRequestSubmit{CommandID: id, Command: core.RelayCommandPrompt{
-				Prompt: []acpschema.ContentBlock{relayTextBlock(text)},
-			}},
-		})
-		if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
-			t.Fatalf("%#v", response)
+	relay.Write(func(locked *DurableRelay) {
+
+		if supported := locked.OperationalState().SteeringSupported; supported == nil || !*supported {
+			t.Fatalf("published steering support = %v, want true", supported)
 		}
-	}
-	submit("agy-connected-first", "first")
-	claimed, err := locked.ClaimPendingCommands(true)
-	runtimeRelayMust(t, err)
-	if len(claimed) != 1 {
-		t.Fatalf("claimed %d commands", len(claimed))
-	}
-	submit("agy-connected-steer", "steer me")
-	claimed, err = locked.ClaimPendingCommands(true)
-	runtimeRelayMust(t, err)
-	if len(claimed) != 1 || claimed[0].SteeringPrompt == nil || claimed[0].SteeringPrompt.QueuedCommandID != "agy-connected-steer" {
-		t.Fatalf("claimed %#v", claimed)
-	}
-	answer, err := locked.DrainMailbox("PostToolBatch", nil)
-	runtimeRelayMust(t, err)
-	drained, ok := answer.(core.RelayResponsePayloadMailboxDrained)
-	if !ok || drained.LeaseID != nil || drained.Count != 0 {
-		t.Fatalf("drain = %#v", answer)
-	}
+		// Verify automatic steering is enabled by starting a turn and queueing a
+		// follow-up prompt.
+		locked.setAcpReady(true)
+		_, err = locked.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "agy-conv-connected"})
+		runtimeRelayMust(t, err)
+		submit := func(id, text string) {
+			t.Helper()
+			response := locked.Handle(core.RelayRequestEnvelope{
+				RequestID:       id,
+				ProtocolVersion: core.RelayProtocolVersion,
+				Request: core.RelayRequestSubmit{CommandID: id, Command: core.RelayCommandPrompt{
+					Prompt: []acpschema.ContentBlock{relayTextBlock(text)},
+				}},
+			})
+			if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+				t.Fatalf("%#v", response)
+			}
+		}
+		submit("agy-connected-first", "first")
+		claimed, err := locked.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+		if len(claimed) != 1 {
+			t.Fatalf("claimed %d commands", len(claimed))
+		}
+		submit("agy-connected-steer", "steer me")
+		claimed, err = locked.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+		if len(claimed) != 1 || claimed[0].SteeringPrompt == nil || claimed[0].SteeringPrompt.QueuedCommandID != "agy-connected-steer" {
+			t.Fatalf("claimed %#v", claimed)
+		}
+		answer, err := locked.DrainMailbox("PostToolBatch", nil)
+		runtimeRelayMust(t, err)
+		drained, ok := answer.(core.RelayResponsePayloadMailboxDrained)
+		if !ok || drained.LeaseID != nil || drained.Count != 0 {
+			t.Fatalf("drain = %#v", answer)
+		}
+	})
 }
 
 func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "checkpoint-context")
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	server, client := runtimeRelayPair(t)
 	wakes := newDispatchWakeChannel()
 	fatal, _ := fatalReports()
@@ -9240,9 +9567,10 @@ func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing
 	if len(pending) <= core.MaxFrameBytes {
 		t.Fatalf("context is %d bytes", len(pending))
 	}
-	guard := relay.Lock()
-	cut := readyCheckpoint(guard.DurableRelay, "context-barrier")
-	guard.Unlock()
+	var cut core.RelayCursor
+	relay.Write(func(guard *DurableRelay) {
+		cut = readyCheckpoint(guard, "context-barrier")
+	})
 	read := func(barrier string, offset *uint64) core.RelayRequest {
 		return core.RelayRequestReadCheckpointNativeUse{BarrierCommandID: barrier, Cut: cut, PendingContextOffset: offset}
 	}
@@ -9415,9 +9743,10 @@ func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *t
 	if !bytes.Equal(decoded, data) {
 		t.Fatal("the file did not round-trip")
 	}
-	locked := relay.Lock()
-	latest := locked.LatestOrdinal()
-	locked.Unlock()
+	var latest uint64
+	relay.Write(func(locked *DurableRelay) {
+		latest = locked.LatestOrdinal()
+	})
 	if latest != 0 {
 		t.Fatalf("file traffic was journaled: latest ordinal %d", latest)
 	}
@@ -9430,9 +9759,9 @@ func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *t
 	client.Close()
 	runtimeRelayJoinOk(t, serving, "relay client")
 
-	events, eventRx := runtimeEventChannel()
+	events, _ := runtimeEventChannel()
 	commands := newCommandChannel(1)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	attachments, isAttachments := runtimeRelayCommandWithin(t, commands, ioTimeout).(CommandRequestPromptAttachments)
@@ -9471,6 +9800,7 @@ func runtimeRelayOpenParkedMove(t *testing.T, root string, parked *core.ParkedMo
 	t.Helper()
 	relay, err := DurableRelayOpenForHarnessWithParkedMove(root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, parked)
 	runtimeRelayMust(t, err)
+	t.Cleanup(relay.Shutdown)
 	return relay
 }
 
@@ -9486,11 +9816,24 @@ func runtimeRelayQueue(t *testing.T, relay *DurableRelay, commandID, text string
 }
 
 // runtimeRelayStoredSnapshot is the relay state the journal last committed.
-func runtimeRelayStoredSnapshot(t *testing.T, path string) core.RelaySnapshot {
+// runtimeRelayStoredLegacySnapshot is the snapshot in a legacy relay-state.json.
+func runtimeRelayStoredLegacySnapshot(t *testing.T, path string) core.RelaySnapshot {
 	t.Helper()
 	snapshot, err := readRelaySnapshot(path)
 	runtimeRelayMust(t, err)
 	return snapshot
+}
+
+// runtimeRelayStoredSnapshot is the snapshot the closed relay in root holds
+// (Rust's inspect_read_only(root, false).unwrap().unwrap().0).
+func runtimeRelayStoredSnapshot(t *testing.T, root string) core.RelaySnapshot {
+	t.Helper()
+	image, err := relayDBInspectReadOnly(root, false)
+	runtimeRelayMust(t, err)
+	if image == nil {
+		t.Fatal("the root holds no relay database")
+	}
+	return image.snapshot
 }
 
 func runtimeRelayStoredContext(t *testing.T, snapshot core.RelaySnapshot) string {
@@ -9506,20 +9849,6 @@ func runtimeRelayDestinationOpened(t *testing.T, relay *DurableRelay) {
 	runtimeRelaySessionOpened(t, relay, "destination-thread", false)
 }
 
-// runtimeRelayBlockSnapshot moves the stored snapshot aside and puts a
-// directory in its place, so the next snapshot commit fails; the returned
-// function puts the snapshot back.
-func runtimeRelayBlockSnapshot(t *testing.T, path, backup string) func() {
-	t.Helper()
-	runtimeRelayMust(t, os.Rename(path, backup))
-	runtimeRelayMust(t, os.Mkdir(path, 0o755))
-	return func() {
-		t.Helper()
-		runtimeRelayMust(t, os.Remove(path))
-		runtimeRelayMust(t, os.Rename(backup, path))
-	}
-}
-
 func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *testing.T) {
 	root := t.TempDir()
 	relay := runtimeRelayOpen(t, root, "1.0.0")
@@ -9531,6 +9860,7 @@ func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *t
 		DiscardQueuedPrompts:   true,
 		QuotaContinuation:      nil,
 	}
+	relay.Shutdown()
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	before := relay.LatestOrdinal()
 	claimed, err := relay.ClaimPendingCommands(true)
@@ -9544,7 +9874,7 @@ func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *t
 	if queued := relay.OperationalState().QueuedPrompts; len(queued) != 1 {
 		t.Fatalf("queued prompts %#v", queued)
 	}
-	if stored := runtimeRelayStoredSnapshot(t, filepath.Join(root, core.RelayStateFile)); stored.PendingPromptContext != nil {
+	if stored := runtimeRelayStoredSnapshot(t, root); stored.PendingPromptContext != nil {
 		t.Fatalf("pending prompt context %#v", *stored.PendingPromptContext)
 	}
 	runtimeRelayDestinationOpened(t, relay)
@@ -9555,6 +9885,7 @@ func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *t
 		t.Fatalf("claimed %#v", claimed)
 	}
 	runtimeRelayQueue(t, relay, "new-queued-prompt", "new queued work")
+	relay.Shutdown()
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(parked))
 	claimed, err = relay.ClaimPendingCommands(true)
@@ -9572,7 +9903,6 @@ func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *t
 
 func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T) {
 	root := t.TempDir()
-	statePath := filepath.Join(root, core.RelayStateFile)
 	relay := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelayQueue(t, relay, "retained-prompt", "retained queued work")
 	runtimeRelayMust(t, relay.InstallPromptContext("pre-existing context"))
@@ -9587,11 +9917,13 @@ func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T)
 			Optional:  false,
 		},
 	}
+	relay.Shutdown()
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	if queued := relay.OperationalState().QueuedPrompts; len(queued) == 0 || queued[0].CommandID != "retained-prompt" {
 		t.Fatalf("queued prompts %#v", queued)
 	}
-	if text := runtimeRelayStoredContext(t, runtimeRelayStoredSnapshot(t, statePath)); text != "pre-existing context" {
+	relay.Shutdown()
+	if text := runtimeRelayStoredContext(t, runtimeRelayStoredSnapshot(t, root)); text != "pre-existing context" {
 		t.Fatalf("stored context %q", text)
 	}
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
@@ -9603,13 +9935,15 @@ func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T)
 	runtimeRelayDestinationOpened(t, relay)
 	runtimeRelayMust(t, relay.CompletePendingParkedMove())
 	runtimeRelayMust(t, relay.CompletePendingParkedMove())
-	stored := runtimeRelayStoredSnapshot(t, statePath)
+	relay.Shutdown()
+	stored := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := stored.HandledCommands["parked-move:quota-move"]; !ok {
 		t.Fatal("the parked Move receipt is not stored")
 	}
 	if text := stored.FrozenPromptContexts["quota-continuation"]; text != "pre-existing context\n\nsource native prior handoff" {
 		t.Fatalf("stored context %q", text)
 	}
+	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
 	runtimeRelayMust(t, err)
 	if len(claimed) != 1 {
@@ -9629,6 +9963,7 @@ func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T)
 	})
 	runtimeRelayMust(t, err)
 	runtimeRelayQueue(t, relay, "later-queued-prompt", "later work")
+	relay.Shutdown()
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(parked))
 	claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
@@ -9649,6 +9984,7 @@ func TestParkedMoveLaunchWaitsForSessionStartedRuntimeEvent(t *testing.T) {
 	source := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelayQueue(t, source, "source-queued-prompt", "source queued input")
 	frontierOrdinal, frontierDigest := source.LatestOrdinal(), source.LatestDigest()
+	source.Shutdown()
 	parked := &core.ParkedMoveLaunch{
 		OperationID:            "destination-ready",
 		DiscardNativeSessionID: nil,
@@ -9665,7 +10001,7 @@ func TestParkedMoveLaunchWaitsForSessionStartedRuntimeEvent(t *testing.T) {
 	if len(claimed) != 0 {
 		t.Fatalf("claimed %#v", claimed)
 	}
-	relay := NewRelayCell(boot)
+	relay := newTestRelayCell(t, boot)
 	_, err = recordRuntimeEvent(relay, map[string]core.RelayCommand{}, core.RuntimeEventSessionStarted{
 		NativeSessionID:               "destination-thread",
 		Resumed:                       false,
@@ -9674,17 +10010,21 @@ func TestParkedMoveLaunchWaitsForSessionStartedRuntimeEvent(t *testing.T) {
 		ReplacedUnusedNativeSessionID: nil,
 	})
 	runtimeRelayMust(t, err)
-	ready := relay.Lock()
-	defer ready.Unlock()
-	if queued := ready.OperationalState().QueuedPrompts; len(queued) != 0 {
-		t.Fatalf("queued prompts %#v", queued)
-	}
-	claimed, err = ready.ClaimPendingCommands(true)
-	runtimeRelayMust(t, err)
-	if len(claimed) != 0 {
-		t.Fatalf("claimed %#v", claimed)
-	}
-	stored := runtimeRelayStoredSnapshot(t, filepath.Join(root, core.RelayStateFile))
+	relay.Write(func(ready *DurableRelay) {
+
+		if queued := ready.OperationalState().QueuedPrompts; len(queued) != 0 {
+			t.Fatalf("queued prompts %#v", queued)
+		}
+		claimed, err = ready.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+		if len(claimed) != 0 {
+			t.Fatalf("claimed %#v", claimed)
+		}
+	})
+	relay.Close()
+	reopened := runtimeRelayOpen(t, root, "1.0.0")
+	exportLegacyRoot(reopened)
+	stored := runtimeRelayStoredLegacySnapshot(t, filepath.Join(root, core.RelayStateFile))
 	if _, ok := stored.HandledCommands["parked-move:destination-ready"]; !ok {
 		t.Fatal("the parked Move receipt is not stored")
 	}
@@ -9697,6 +10037,7 @@ func TestParkedMoveLaunchContextAndMarkerSurviveSnapshotFailureAtomically(t *tes
 	root := t.TempDir()
 	source := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelayMust(t, source.InstallPromptContext("earlier context"))
+	source.Shutdown()
 	parked := &core.ParkedMoveLaunch{
 		OperationID:            "atomic-context",
 		DiscardNativeSessionID: nil,
@@ -9707,22 +10048,22 @@ func TestParkedMoveLaunchContextAndMarkerSurviveSnapshotFailureAtomically(t *tes
 	relay := runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.BeginPendingParkedMove())
 	runtimeRelayDestinationOpened(t, relay)
-	path := filepath.Join(root, core.RelayStateFile)
-	backup := filepath.Join(root, "snapshot-before-context.json")
-	restore := runtimeRelayBlockSnapshot(t, path, backup)
+	relay.injectCommitWriteFault()
 	if err := relay.CompletePendingParkedMove(); err == nil {
 		t.Fatal("completing the Move must fail while the snapshot cannot be written")
 	}
-	before := runtimeRelayStoredSnapshot(t, backup)
+	relay.Shutdown()
+	before := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := before.HandledCommands["parked-move:atomic-context"]; ok {
 		t.Fatal("the parked Move receipt was stored without its context")
 	}
 	if text := runtimeRelayStoredContext(t, before); text != "earlier context" {
 		t.Fatalf("stored context %q", text)
 	}
-	restore()
+	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.CompletePendingParkedMove())
-	after := runtimeRelayStoredSnapshot(t, path)
+	relay.Shutdown()
+	after := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := after.HandledCommands["parked-move:atomic-context"]; !ok {
 		t.Fatal("the parked Move receipt is not stored")
 	}
@@ -9731,7 +10072,8 @@ func TestParkedMoveLaunchContextAndMarkerSurviveSnapshotFailureAtomically(t *tes
 	}
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.CompletePendingParkedMove())
-	if text := runtimeRelayStoredContext(t, runtimeRelayStoredSnapshot(t, path)); text != "earlier context\n\nnew handoff" {
+	relay.Shutdown()
+	if text := runtimeRelayStoredContext(t, runtimeRelayStoredSnapshot(t, root)); text != "earlier context\n\nnew handoff" {
 		t.Fatalf("replayed context %q", text)
 	}
 }
@@ -9741,6 +10083,7 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 	source := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelayQueue(t, source, "source-queued-input", "source queued input")
 	runtimeRelayMust(t, source.InstallPromptContext("source context"))
+	source.Shutdown()
 	parked := &core.ParkedMoveLaunch{
 		OperationID:            "failed-prefix",
 		DiscardNativeSessionID: nil,
@@ -9755,13 +10098,12 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 	relay := runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.BeginPendingParkedMove())
 	runtimeRelayDestinationOpened(t, relay)
-	path := filepath.Join(root, core.RelayStateFile)
-	backup := filepath.Join(root, "snapshot-before-prefix.json")
-	restore := runtimeRelayBlockSnapshot(t, path, backup)
+	relay.injectCommitWriteFault()
 	if err := relay.CompletePendingParkedMove(); err == nil {
 		t.Fatal("completing the Move must fail while the snapshot cannot be written")
 	}
-	before := runtimeRelayStoredSnapshot(t, backup)
+	relay.Shutdown()
+	before := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := before.HandledCommands["parked-move-started:failed-prefix"]; !ok {
 		t.Fatal("the started receipt is not stored")
 	}
@@ -9771,7 +10113,7 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 	if text := runtimeRelayStoredContext(t, before); text != "source context" {
 		t.Fatalf("stored context %q", text)
 	}
-	restore()
+
 	destination := runtimeRelayOpenParkedMove(t, root, parked)
 	claimed, err := destination.ClaimPendingCommands(true)
 	runtimeRelayMust(t, err)
@@ -9779,7 +10121,8 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 		t.Fatalf("claimed %#v", claimed)
 	}
 	runtimeRelayMust(t, destination.CompletePendingParkedMove())
-	completed := runtimeRelayStoredSnapshot(t, path)
+	destination.Shutdown()
+	completed := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := completed.HandledCommands["parked-move-started:failed-prefix"]; !ok {
 		t.Fatal("the started receipt is not stored")
 	}
@@ -9815,10 +10158,8 @@ func TestParkedMoveLaunchStartedReceiptFailurePreventsDestinationIdentity(t *tes
 	}
 	boot := runtimeRelayOpenParkedMove(t, root, parked)
 	frontier := boot.LatestOrdinal()
-	relay := NewRelayCell(boot)
-	path := filepath.Join(root, core.RelayStateFile)
-	backup := filepath.Join(root, "snapshot-before-start.json")
-	restore := runtimeRelayBlockSnapshot(t, path, backup)
+	relay := newTestRelayCell(t, boot)
+	relay.Write(func(boot *DurableRelay) { boot.injectCommitWriteFault() })
 	if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, core.RuntimeEventSessionStarted{
 		NativeSessionID:               "must-not-be-recorded",
 		Resumed:                       false,
@@ -9828,15 +10169,14 @@ func TestParkedMoveLaunchStartedReceiptFailurePreventsDestinationIdentity(t *tes
 	}); err == nil {
 		t.Fatal("the session start must fail while the started receipt cannot be written")
 	}
-	guard := relay.Lock()
-	if got := guard.LatestOrdinal(); got != frontier {
-		t.Fatalf("latest ordinal %d, want %d", got, frontier)
-	}
-	if native := guard.OperationalState().NativeSessionID; native != nil {
-		t.Fatalf("native session id %q", *native)
-	}
-	guard.Unlock()
-	restore()
+	relay.Write(func(guard *DurableRelay) {
+		if got := guard.LatestOrdinal(); got != frontier {
+			t.Fatalf("latest ordinal %d, want %d", got, frontier)
+		}
+		if native := guard.OperationalState().NativeSessionID; native != nil {
+			t.Fatalf("native session id %q", *native)
+		}
+	})
 }
 
 // runtimeRelayQuotaConfigured opens the fixture relay in root with its ACP
@@ -9908,7 +10248,6 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 		t.Fatalf("claimed %#v, %v", claimed, err)
 	}
 	relay.Shutdown()
-	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	for _, entry := range [][2]string{{"compact-command", "/compact"}, {"slash-command", "/review"}} {
 		id, command := entry[0], entry[1]
@@ -9936,7 +10275,6 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	_, err := relay.RecordCommandInterrupted(second.CommandID, core.OutcomeReasonWorkerRestarted, "test restart")
 	runtimeRelayMust(t, err)
 	relay.Shutdown()
-	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	recovered := runtimeRelayClaimOne(t, relay)
 	expectOnce(recovered)
@@ -10276,7 +10614,6 @@ func TestPromptContextArrivingAfterStartWaitsForNextTurnAndReplays(t *testing.T)
 	}
 	runtimeRelayFinishPrompt(t, relay, "started-prompt", "end_turn")
 	relay.Shutdown()
-	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	runtimeRelayTestsSubmit(t, relay, "next-prompt", runtimeRelayTestsPrompt("second"))
 	second := runtimeRelayClaimOne(t, relay)
@@ -10653,9 +10990,10 @@ func TestTurnMemoryProtocolGatesOldPeersReportsBusyAndPagesDelivery(t *testing.T
 	runtimeRelayMust(t, core.RenderMemoryTree(memory.BaselineRoot, &tree, false))
 	runtimeRelayMust(t, core.RenderMemoryTree(memory.Root, &tree, false))
 	relay := runtimeRelayCell(t, filepath.Join(directory, "relay"), "test")
-	guard := relay.Lock()
-	tools := guard.ToolsInFlight()
-	guard.Unlock()
+	var tools *core.ToolsInFlight
+	relay.Write(func(guard *DurableRelay) {
+		tools = guard.ToolsInFlight()
+	})
 	endpoint := newProjectMemoryEndpoint(&memory)
 	client, serverTask := projectMemorySocket(t, relay, endpoint)
 	lines := bufio.NewReader(client)
@@ -10749,9 +11087,10 @@ func TestDeliverDecodesUploadedTreeBeforeBusyCheck(t *testing.T) {
 		}
 	}
 	relay := runtimeRelayCell(t, filepath.Join(directory, "relay"), "test")
-	guard := relay.Lock()
-	tools := guard.ToolsInFlight()
-	guard.Unlock()
+	var tools *core.ToolsInFlight
+	relay.Write(func(guard *DurableRelay) {
+		tools = guard.ToolsInFlight()
+	})
 	kind := acpschema.ToolKindExecute
 	status := acpschema.ToolCallStatusInProgress
 	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
@@ -10912,60 +11251,63 @@ func kimiCompletedOrdinal(t *testing.T, events []core.RelayEvent, commandID stri
 func TestKimiNativeWireTurnOpensAndSettlesTheRelayTurn(t *testing.T) {
 	temp := t.TempDir()
 	home, wire := kimiWireRuntimeFixture(t, temp)
-	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
-	guard := relay.Lock()
-	open := guard.OperationalState().HarnessTurn != nil
-	guard.Unlock()
+	var open bool
+	relay.Write(func(guard *DurableRelay) {
+		open = guard.OperationalState().HarnessTurn != nil
+	})
 	if open {
 		t.Fatal("no turn before the wire opens one")
 	}
 
 	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, 1_000))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
-	guard = relay.Lock()
-	operational := guard.OperationalState()
-	if operational.HarnessTurn == nil {
-		guard.Unlock()
-		t.Fatal("the driverless wire turn opens a harness turn")
-	}
-	if !guard.turnInProgress() || operational.SafeToReplace(core.HarnessKindKimi) {
-		guard.Unlock()
-		t.Fatal("an open turn blocks replacement")
-	}
-	if started := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))); started != 1 {
-		guard.Unlock()
-		t.Fatalf("%d starts", started)
-	}
-	guard.Unlock()
+	var operational core.RelayOperationalState
+	relay.Write(func(guard *DurableRelay) {
+		operational = guard.OperationalState()
+		if operational.HarnessTurn == nil {
+
+			t.Fatal("the driverless wire turn opens a harness turn")
+		}
+		if !guard.turnInProgress() || operational.SafeToReplace(core.HarnessKindKimi) {
+
+			t.Fatal("an open turn blocks replacement")
+		}
+		if started := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard))); started != 1 {
+
+			t.Fatalf("%d starts", started)
+		}
+	})
 
 	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, false, 1_100))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
-	guard = relay.Lock()
-	defer guard.Unlock()
-	operational = guard.OperationalState()
-	if operational.HarnessTurn != nil || operational.Execution != core.RelayExecutionStateIdle {
-		t.Fatalf("operational %#v", operational)
-	}
-	settled := 0
-	for _, event := range runtimeRelayEvents(t, guard.DurableRelay) {
-		if observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled); ok && observation.Origin != nil &&
-			*observation.Origin == "kimi" && observation.Autonomous != nil && observation.Autonomous.StopReason == "end_turn" {
-			settled++
+	relay.Write(func(guard *DurableRelay) {
+
+		operational = guard.OperationalState()
+		if operational.HarnessTurn != nil || operational.Execution != core.RelayExecutionStateIdle {
+			t.Fatalf("operational %#v", operational)
 		}
-	}
-	if settled != 1 {
-		t.Fatalf("%d settles", settled)
-	}
+		settled := 0
+		for _, event := range runtimeRelayEvents(t, guard) {
+			if observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled); ok && observation.Origin != nil &&
+				*observation.Origin == "kimi" && observation.Autonomous != nil && observation.Autonomous.StopReason == "end_turn" {
+				settled++
+			}
+		}
+		if settled != 1 {
+			t.Fatalf("%d settles", settled)
+		}
+	})
 }
 
 func TestKimiNativeWireFailureSettlesWithTheErrorStopReason(t *testing.T) {
 	temp := t.TempDir()
 	home, wire := kimiWireRuntimeFixture(t, temp)
-	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
@@ -10974,24 +11316,25 @@ func TestKimiNativeWireFailureSettlesWithTheErrorStopReason(t *testing.T) {
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
 	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, true, 1_100))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
-	guard := relay.Lock()
-	defer guard.Unlock()
-	if guard.OperationalState().HarnessTurn != nil {
-		t.Fatal("the failed turn settled")
-	}
-	if !slices.ContainsFunc(runtimeRelayEvents(t, guard.DurableRelay), func(event core.RelayEvent) bool {
-		observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled)
-		return ok && observation.Origin != nil && *observation.Origin == "kimi" &&
-			observation.Autonomous != nil && observation.Autonomous.StopReason == "error"
-	}) {
-		t.Fatal("the failure settles with the error stop reason")
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		if guard.OperationalState().HarnessTurn != nil {
+			t.Fatal("the failed turn settled")
+		}
+		if !slices.ContainsFunc(runtimeRelayEvents(t, guard), func(event core.RelayEvent) bool {
+			observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled)
+			return ok && observation.Origin != nil && *observation.Origin == "kimi" &&
+				observation.Autonomous != nil && observation.Autonomous.StopReason == "error"
+		}) {
+			t.Fatal("the failure settles with the error stop reason")
+		}
+	})
 }
 
 func TestKimiNativeWireReplacementBatchSettlesThenOpensInOrder(t *testing.T) {
 	temp := t.TempDir()
 	home, wire := kimiWireRuntimeFixture(t, temp)
-	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
@@ -11003,49 +11346,50 @@ func TestKimiNativeWireReplacementBatchSettlesThenOpensInOrder(t *testing.T) {
 		t.Fatal("the notification turn started")
 	}
 	first := starts[len(starts)-1]
-	guard := relay.Lock()
-	runtimeRelayTestsSubmit(t, guard.DurableRelay, "queued-followup", runtimeRelayTestsPrompt("next"))
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		runtimeRelayTestsSubmit(t, guard, "queued-followup", runtimeRelayTestsPrompt("next"))
+	})
 
 	// One append batch: Kimi's notification turn ends and the deferred
 	// mailbox-wake input opens a normal turn of its own.
 	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, false, 1_100), kimiWirePromptTurn(2, 1_101))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
-	guard = relay.Lock()
-	defer guard.Unlock()
-	events := runtimeRelayEvents(t, guard.DurableRelay)
-	settledOrdinal, found := uint64(0), false
-	for _, event := range events {
-		if observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled); ok &&
-			observation.Autonomous != nil && observation.Autonomous.StartOrdinal == first {
-			settledOrdinal, found = event.Ordinal, true
-			break
+	relay.Write(func(guard *DurableRelay) {
+
+		events := runtimeRelayEvents(t, guard)
+		settledOrdinal, found := uint64(0), false
+		for _, event := range events {
+			if observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled); ok &&
+				observation.Autonomous != nil && observation.Autonomous.StartOrdinal == first {
+				settledOrdinal, found = event.Ordinal, true
+				break
+			}
 		}
-	}
-	if !found {
-		t.Fatal("the notification turn settled")
-	}
-	starts = kimiStartedOrdinals(events)
-	if len(starts) == 0 {
-		t.Fatal("the deferred turn started")
-	}
-	if !(settledOrdinal < slices.Max(starts)) {
-		t.Fatalf("settled %d, starts %v", settledOrdinal, starts)
-	}
-	if guard.OperationalState().HarnessTurn == nil {
-		t.Fatal("the deferred turn is the open harness turn")
-	}
-	if !guard.turnInProgress() {
-		t.Fatal("the deferred turn is in progress")
-	}
-	if queued := guard.OperationalState().QueuedPrompts; len(queued) == 0 || queued[0].CommandID != "queued-followup" {
-		t.Fatalf("queued %#v", queued)
-	}
-	claimed, err := guard.ClaimPendingCommands(true)
-	runtimeRelayMust(t, err)
-	if len(claimed) != 0 {
-		t.Fatal("queued work must wait for the deferred turn to settle")
-	}
+		if !found {
+			t.Fatal("the notification turn settled")
+		}
+		starts = kimiStartedOrdinals(events)
+		if len(starts) == 0 {
+			t.Fatal("the deferred turn started")
+		}
+		if !(settledOrdinal < slices.Max(starts)) {
+			t.Fatalf("settled %d, starts %v", settledOrdinal, starts)
+		}
+		if guard.OperationalState().HarnessTurn == nil {
+			t.Fatal("the deferred turn is the open harness turn")
+		}
+		if !guard.turnInProgress() {
+			t.Fatal("the deferred turn is in progress")
+		}
+		if queued := guard.OperationalState().QueuedPrompts; len(queued) == 0 || queued[0].CommandID != "queued-followup" {
+			t.Fatalf("queued %#v", queued)
+		}
+		claimed, err := guard.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+		if len(claimed) != 0 {
+			t.Fatal("queued work must wait for the deferred turn to settle")
+		}
+	})
 }
 
 func TestKimiNativePromptBoundaryHoldsTheWireSuccessor(t *testing.T) {
@@ -11059,16 +11403,17 @@ func TestKimiNativePromptBoundaryHoldsTheWireSuccessor(t *testing.T) {
 		t.Fatalf("claimed %d", len(claimed))
 	}
 	started := durable.OperationalState().ActivePrompt.StartedAtMs
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
 	// An earlier poll sees the prompt's own turn open.
 	appendKimiRuntimeWire(t, wire, kimiWirePromptTurn(1, started))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
-	guard := relay.Lock()
-	open := guard.OperationalState().HarnessTurn != nil
-	guard.Unlock()
+	var open bool
+	relay.Write(func(guard *DurableRelay) {
+		open = guard.OperationalState().HarnessTurn != nil
+	})
 	if open {
 		t.Fatal("the prompt owns its own turn")
 	}
@@ -11077,10 +11422,11 @@ func TestKimiNativePromptBoundaryHoldsTheWireSuccessor(t *testing.T) {
 	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, false, started+10), kimiWireNotificationTurn(2, started+11))
 	var event core.RuntimeEvent = core.RuntimeEventPromptFinished{RequestID: "wake-prompt", StopReason: "end_turn"}
 	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
-	guard = relay.Lock()
-	open = guard.OperationalState().HarnessTurn != nil
-	startedEarly := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))) != 0
-	guard.Unlock()
+	var startedEarly bool
+	relay.Write(func(guard *DurableRelay) {
+		open = guard.OperationalState().HarnessTurn != nil
+		startedEarly = len(kimiStartedOrdinals(runtimeRelayEvents(t, guard))) != 0
+	})
 	if open {
 		t.Fatal("the successor stays held until the prompt boundary")
 	}
@@ -11089,20 +11435,21 @@ func TestKimiNativePromptBoundaryHoldsTheWireSuccessor(t *testing.T) {
 	}
 	_, err = recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
 	runtimeRelayMust(t, err)
-	guard = relay.Lock()
-	defer guard.Unlock()
-	if guard.OperationalState().HarnessTurn == nil {
-		t.Fatal("the held successor opens after Completion")
-	}
-	events := runtimeRelayEvents(t, guard.DurableRelay)
-	completed := kimiCompletedOrdinal(t, events, "wake-prompt")
-	starts := kimiStartedOrdinals(events)
-	if len(starts) == 0 {
-		t.Fatal("the held successor started")
-	}
-	if !(starts[len(starts)-1] > completed) {
-		t.Fatalf("started %v, completed %d", starts, completed)
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		if guard.OperationalState().HarnessTurn == nil {
+			t.Fatal("the held successor opens after Completion")
+		}
+		events := runtimeRelayEvents(t, guard)
+		completed := kimiCompletedOrdinal(t, events, "wake-prompt")
+		starts := kimiStartedOrdinals(events)
+		if len(starts) == 0 {
+			t.Fatal("the held successor started")
+		}
+		if !(starts[len(starts)-1] > completed) {
+			t.Fatalf("started %v, completed %d", starts, completed)
+		}
+	})
 }
 
 func TestKimiNativeWireSplitStartedThenOriginIsHeld(t *testing.T) {
@@ -11116,17 +11463,18 @@ func TestKimiNativeWireSplitStartedThenOriginIsHeld(t *testing.T) {
 		t.Fatalf("claimed %d", len(claimed))
 	}
 	started := durable.OperationalState().ActivePrompt.StartedAtMs
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
 	noStart := func(what string) {
 		t.Helper()
-		guard := relay.Lock()
-		defer guard.Unlock()
-		if guard.OperationalState().HarnessTurn != nil || len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))) != 0 {
-			t.Fatalf("no harness turn may start: %s", what)
-		}
+		relay.Write(func(guard *DurableRelay) {
+
+			if guard.OperationalState().HarnessTurn != nil || len(kimiStartedOrdinals(runtimeRelayEvents(t, guard))) != 0 {
+				t.Fatalf("no harness turn may start: %s", what)
+			}
+		})
 	}
 	// The turn is announced first with no origin (normal ownership).
 	appendKimiRuntimeWire(t, wire, kimiWireStartedTurn(1, started))
@@ -11141,20 +11489,21 @@ func TestKimiNativeWireSplitStartedThenOriginIsHeld(t *testing.T) {
 	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
 	_, err = recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
 	runtimeRelayMust(t, err)
-	guard := relay.Lock()
-	defer guard.Unlock()
-	if guard.OperationalState().HarnessTurn == nil {
-		t.Fatal("the split notification turn opens after the boundary")
-	}
-	events := runtimeRelayEvents(t, guard.DurableRelay)
-	completed := kimiCompletedOrdinal(t, events, "wake-prompt")
-	starts := kimiStartedOrdinals(events)
-	if len(starts) == 0 {
-		t.Fatal("the held successor started")
-	}
-	if !(starts[len(starts)-1] > completed) {
-		t.Fatalf("started %v, completed %d", starts, completed)
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		if guard.OperationalState().HarnessTurn == nil {
+			t.Fatal("the split notification turn opens after the boundary")
+		}
+		events := runtimeRelayEvents(t, guard)
+		completed := kimiCompletedOrdinal(t, events, "wake-prompt")
+		starts := kimiStartedOrdinals(events)
+		if len(starts) == 0 {
+			t.Fatal("the held successor started")
+		}
+		if !(starts[len(starts)-1] > completed) {
+			t.Fatalf("started %v, completed %d", starts, completed)
+		}
+	})
 }
 
 func TestKimiNativeFirstScanHoldsAnAlreadyOpenNotificationTurn(t *testing.T) {
@@ -11171,14 +11520,16 @@ func TestKimiNativeFirstScanHoldsAnAlreadyOpenNotificationTurn(t *testing.T) {
 	// Kimi already opened its notification turn before the monitor's first
 	// scan, so the complete scan materializes it as baseline.
 	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, started))
-	relay := NewRelayCell(durable)
+	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
-	guard := relay.Lock()
-	open := guard.OperationalState().HarnessTurn != nil
-	startedEarly := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))) != 0
-	guard.Unlock()
+	var open bool
+	var startedEarly bool
+	relay.Write(func(guard *DurableRelay) {
+		open = guard.OperationalState().HarnessTurn != nil
+		startedEarly = len(kimiStartedOrdinals(runtimeRelayEvents(t, guard))) != 0
+	})
 	if open || startedEarly {
 		t.Fatal("the baseline successor waits for the boundary")
 	}
@@ -11186,20 +11537,21 @@ func TestKimiNativeFirstScanHoldsAnAlreadyOpenNotificationTurn(t *testing.T) {
 	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
 	_, err = recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
 	runtimeRelayMust(t, err)
-	guard = relay.Lock()
-	defer guard.Unlock()
-	if guard.OperationalState().HarnessTurn == nil {
-		t.Fatal("the first-scan baseline successor opens after the boundary")
-	}
-	events := runtimeRelayEvents(t, guard.DurableRelay)
-	completed := kimiCompletedOrdinal(t, events, "wake-prompt")
-	starts := kimiStartedOrdinals(events)
-	if len(starts) == 0 {
-		t.Fatal("the held successor started")
-	}
-	if !(starts[len(starts)-1] > completed) {
-		t.Fatalf("started %v, completed %d", starts, completed)
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		if guard.OperationalState().HarnessTurn == nil {
+			t.Fatal("the first-scan baseline successor opens after the boundary")
+		}
+		events := runtimeRelayEvents(t, guard)
+		completed := kimiCompletedOrdinal(t, events, "wake-prompt")
+		starts := kimiStartedOrdinals(events)
+		if len(starts) == 0 {
+			t.Fatal("the held successor started")
+		}
+		if !(starts[len(starts)-1] > completed) {
+			t.Fatalf("started %v, completed %d", starts, completed)
+		}
+	})
 }
 
 func TestKimiNativeTerminationAndOpenerInOneScanLeaveNoIdleGap(t *testing.T) {
@@ -11218,14 +11570,15 @@ func TestKimiNativeTerminationAndOpenerInOneScanLeaveNoIdleGap(t *testing.T) {
 			{Key: "agentId", Value: "main"},
 		}},
 	})
-	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
-	guard := relay.Lock()
-	commands := len(guard.OperationalState().BackgroundCommands)
-	guard.Unlock()
+	var commands int
+	relay.Write(func(guard *DurableRelay) {
+		commands = len(guard.OperationalState().BackgroundCommands)
+	})
 	if commands != 1 {
 		t.Fatalf("%d background commands", commands)
 	}
@@ -11244,21 +11597,22 @@ func TestKimiNativeTerminationAndOpenerInOneScanLeaveNoIdleGap(t *testing.T) {
 		}},
 	}, kimiWireNotificationTurn(1, 1_001))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
-	guard = relay.Lock()
-	defer guard.Unlock()
-	operational := guard.OperationalState()
-	if operational.HarnessTurn == nil {
-		t.Fatal("the notification turn is open when the tasks report empty")
-	}
-	if len(operational.BackgroundCommands) != 0 {
-		t.Fatalf("background %#v", operational.BackgroundCommands)
-	}
-	if guard.ActivityFacts().TaskSettledAtMs != nil {
-		t.Fatal("the open turn covers the terminated task, so no imminent window is needed")
-	}
-	if started := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))); started != 1 {
-		t.Fatalf("%d starts", started)
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		operational := guard.OperationalState()
+		if operational.HarnessTurn == nil {
+			t.Fatal("the notification turn is open when the tasks report empty")
+		}
+		if len(operational.BackgroundCommands) != 0 {
+			t.Fatalf("background %#v", operational.BackgroundCommands)
+		}
+		if guard.ActivityFacts().TaskSettledAtMs != nil {
+			t.Fatal("the open turn covers the terminated task, so no imminent window is needed")
+		}
+		if started := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard))); started != 1 {
+			t.Fatalf("%d starts", started)
+		}
+	})
 }
 
 func kimiWireTaskRecord(kind, taskID string, time int64) any {
@@ -11306,7 +11660,7 @@ func kimiWireNotificationTurnFor(taskID string, turnID uint64, time int64) any {
 func TestKimiNativeWireTaskThatStartsAndEndsBetweenScansArmsTheGap(t *testing.T) {
 	temp := t.TempDir()
 	home, wire := kimiWireRuntimeFixture(t, temp)
-	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
@@ -11319,9 +11673,10 @@ func TestKimiNativeWireTaskThatStartsAndEndsBetweenScansArmsTheGap(t *testing.T)
 		kimiWireTaskRecord("started", "bash-one-scan", 1_000),
 		kimiWireTaskRecord("terminated", "bash-one-scan", 1_001))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
-	guard := relay.Lock()
-	operational := guard.OperationalState()
-	guard.Unlock()
+	var operational core.RelayOperationalState
+	relay.Write(func(guard *DurableRelay) {
+		operational = guard.OperationalState()
+	})
 	if len(operational.BackgroundCommands) != 0 {
 		t.Fatalf("background %#v", operational.BackgroundCommands)
 	}
@@ -11334,15 +11689,16 @@ func TestKimiNativeWireTaskThatStartsAndEndsBetweenScansArmsTheGap(t *testing.T)
 
 	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurnFor("bash-one-scan", 1, 1_002))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
-	guard = relay.Lock()
-	defer guard.Unlock()
-	operational = guard.OperationalState()
-	if operational.HarnessTurn == nil {
-		t.Fatal("the matching notification turn opens")
-	}
-	if operational.TaskSettledAtMs != nil {
-		t.Fatal("the notification turn answers the termination")
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		operational = guard.OperationalState()
+		if operational.HarnessTurn == nil {
+			t.Fatal("the matching notification turn opens")
+		}
+		if operational.TaskSettledAtMs != nil {
+			t.Fatal("the notification turn answers the termination")
+		}
+	})
 }
 
 func TestSubmitPeerMailboxSocketAcceptanceWakesDispatch(t *testing.T) {
@@ -11515,5 +11871,85 @@ func TestLiveCkptSeedRunningPromptRestart(t *testing.T) {
 		return ok && agent.Streaming
 	}) {
 		t.Fatal("no streaming agent item after the restart")
+	}
+}
+
+// Hard-won: 538c97179: reading quiescence through the relay writer stalled an
+// empty hook drain behind a sync write.
+func TestInjectedSyncStallDoesNotBlockEmptyClaudeOrCodexHook(t *testing.T) {
+	for _, tc := range []struct {
+		policy HarnessTurnPolicy
+		hook   string
+	}{
+		{HarnessTurnPolicyClaudeAdapter, "PostToolBatch"},
+		{HarnessTurnPolicyCodexAdapter, "PostToolUse"},
+	} {
+		temp := t.TempDir()
+		durable := runtimeRelayOpen(t, temp, "test")
+		durable.SetHarnessTurnPolicy(tc.policy)
+		durable.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+		relay := newTestRelayCell(t, durable)
+		server, client := runtimeRelayPair(t)
+		wake := newDispatchWakeChannel()
+		fatal, _ := fatalReports()
+		task := core.Spawn(func() error {
+			return serveClient(context.Background(), server, relay, wake, testCredentials(), nil, fatal)
+		})
+		held := make(chan struct{})
+		release := make(chan struct{})
+		holderDone := make(chan struct{})
+		go func() {
+			defer close(holderDone)
+			relay.Write(func(guard *DurableRelay) {
+
+				close(held)
+				<-release
+			})
+		}()
+		<-held
+		lines := bufio.NewReader(client)
+		payload := delegationExchange(t, lines, client, core.RelayRequestDrainMailbox{
+			HookEvent:       tc.hook,
+			ConversationID:  nil,
+			InitialNumSteps: nil,
+		})
+		if drained, ok := payload.(core.RelayResponsePayloadMailboxDrained); !ok || drained.LeaseID != nil || drained.Count != 0 {
+			t.Fatalf("%s: %#v", tc.hook, payload)
+		}
+		client.Close()
+		runtimeRelayJoinOk(t, task, "serve the hook connection")
+		close(release)
+		<-holderDone
+	}
+}
+
+func TestCoalescingDeadlineFlushesWithoutAnotherEvent(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayCell(t, temp, "test")
+	events, _ := runtimeEventChannel()
+	wakes := newDispatchWakeChannel()
+	commands := newCommandChannel(4)
+	coordinator, stopCoordinator := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
+	defer stopCoordinator()
+	update, err := json.Marshal(acpschema.SessionUpdate{
+		Kind:              acpschema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &acpschema.ContentChunk{Content: runtimeRelayTextBlock("timer")},
+	})
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, events.send(core.RuntimeEventSessionUpdate{Update: update}))
+	waitUntil(t, func() bool {
+		return RelayWriteValue(relay, func(guard *DurableRelay) bool {
+
+			journaled, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
+			runtimeRelayMust(t, err)
+			return slices.ContainsFunc(journaled, func(event core.RelayEvent) bool {
+				update, ok := event.Observation.(core.RelayObservationSessionUpdate)
+				return ok && update.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk
+			})
+		})
+	}, "coalesced chunk did not flush on its timer")
+	events.close()
+	if value, joinErr := coordinator.Join(context.Background()); joinErr != nil || value != nil {
+		t.Fatalf("coordinator ended with %v, %v", value, joinErr)
 	}
 }

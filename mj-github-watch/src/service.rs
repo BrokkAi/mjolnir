@@ -2108,7 +2108,7 @@ mod tests {
         Json(comments).into_response()
     }
 
-    async fn start_fake_github(fake: FakeGithub) -> (GithubApi, tokio::task::JoinHandle<()>) {
+    async fn start_fake_github(fake: FakeGithub) -> (GithubApi, mj_core::runtime::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()

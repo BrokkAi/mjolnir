@@ -379,11 +379,18 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		pushSystemWithID(mutation, event,
 			fmt.Sprintf("%s%d", core.SessionRestartItemPrefix, event.Ordinal), core.SessionRestartText)
 		if current.ActiveTurn == nil {
-			var start *uint64
-			if _, idle := current.Execution.(core.MaterializedExecutionStateIdle); idle {
-				zero := uint64(0)
-				start = &zero
-			} else if start = index.runningTurnStart(current); start == nil {
+			// Settlement starts at the running turn, or the open autonomous
+			// turn and its adopted start, and otherwise at the markerless
+			// boundary. An idle session has no running turn, so an older
+			// completed turn's pending tool stays pending.
+			start := index.runningTurnStart(current)
+			if start == nil {
+				if open := index.openAutonomousTurnBefore(current, event.Ordinal); open != nil {
+					adopted := index.adoptedAutonomousStart(current, *open)
+					start = &adopted
+				}
+			}
+			if start == nil {
 				adopted := index.adoptedAutonomousStart(current, event.Ordinal)
 				start = &adopted
 			}
@@ -582,7 +589,16 @@ func projectCommandQueued(
 		return nil
 	case core.RelayCommandClearContext:
 		setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: observation.CreatedAtMs})
-		pushSystem(mutation, event, "Clearing context…")
+		// Keyed by command id, not by ordinal: the command's completion
+		// reads this row's position as the acceptance ordinal that
+		// answers a caller waiting on it.
+		upsert(mutation, core.TranscriptItem{
+			StableID:        clearContextQueuedItemID(commandID),
+			Position:        event.Ordinal,
+			CreatedAtMs:     observation.CreatedAtMs,
+			LastChangedAtMs: observation.CreatedAtMs,
+			Body:            core.TranscriptBodySystem{Text: "Clearing context…"},
+		})
 		return nil
 	}
 	// Every command that carries a prompt starts a user turn, so the
@@ -1283,6 +1299,14 @@ func deliveredMessages(index *ProjectionIndex, delivery *core.RelayEvent, events
 
 func userShellItemID(commandID string) string {
 	return "shell:" + commandID
+}
+
+// clearContextQueuedItemID is the stable id of the transcript row that
+// records a queued `/clear`. Unlike the generic system rows, it is keyed by
+// command id, so the command's own completion can read back the acceptance
+// ordinal the row's position carries without a full transcript walk.
+func clearContextQueuedItemID(commandID string) string {
+	return "clear-queued:" + commandID
 }
 
 // PlanProposalItemID is the stable id of the captured plan proposal created

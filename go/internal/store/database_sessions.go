@@ -61,7 +61,7 @@ func SaveImportedSession(session *core.SessionRecord, materialized *core.Materia
 		if err := insertSession(tx, &sessionCopy, configuredSessionsRoot()); err != nil {
 			return unitResult{}, err
 		}
-		if err := writeMaterializedSession(tx, &materializedCopy); err != nil {
+		if err := writeMaterializedSession(tx, &materializedCopy, false, false); err != nil {
 			return unitResult{}, err
 		}
 		return unitResult{}, tx.Commit()
@@ -430,21 +430,25 @@ func loadSubagentWith(connection Queryer, childSessionID string) (*core.Subagent
 
 func SetSubagentResumeWithParent(childSessionID string, resumeWithParent bool) error {
 	_, err := submitDatabaseWrite("set_subagent_resume_with_parent", func(connection *Connection) (unitResult, error) {
-		changed, err := changedRows(connection.Exec(`UPDATE subagent_sessions
-             SET record_json = CASE WHEN ?2
-                 THEN json_set(record_json, '$.resume_with_parent', json('true'))
-                 ELSE json_remove(record_json, '$.resume_with_parent')
-             END WHERE child_session_id = ?1`,
-			childSessionID, resumeWithParent))
-		if err != nil {
-			return unitResult{}, err
-		}
-		if changed != 1 {
-			return unitResult{}, fmt.Errorf("unknown sub-agent session %s", childSessionID)
-		}
-		return unitResult{}, nil
+		return unitResult{}, setSubagentResumeWithParentWith(connection, childSessionID, resumeWithParent)
 	})
 	return err
+}
+
+func setSubagentResumeWithParentWith(connection Queryer, childSessionID string, resumeWithParent bool) error {
+	changed, err := changedRows(connection.Exec(`UPDATE subagent_sessions
+         SET record_json = CASE WHEN ?2
+             THEN json_set(record_json, '$.resume_with_parent', json('true'))
+             ELSE json_remove(record_json, '$.resume_with_parent')
+         END WHERE child_session_id = ?1`,
+		childSessionID, resumeWithParent))
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return fmt.Errorf("unknown sub-agent session %s", childSessionID)
+	}
+	return nil
 }
 
 // SubagentHasHandedBack is whether a sub-agent child has handed back its
@@ -1297,6 +1301,30 @@ func SaveLifecycleSession(session *core.SessionRecord) error {
 	return err
 }
 
+// SaveCheckpointRollback publishes a source rollback and releases its final
+// generation atomically.
+func SaveCheckpointRollback(session *core.SessionRecord) error {
+	sessionCopy := *session
+	_, err := submitDatabaseWrite("save checkpoint rollback", func(connection *Connection) (unitResult, error) {
+		if err := validateSessionRecord(&sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID); err != nil {
+			return unitResult{}, err
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
 // AdoptionCut is the optional current-state cut an adoption installs: Rust's
 // `(MaterializedSession, LiveSessionBaseline)`.
 type AdoptionCut struct {
@@ -1307,13 +1335,13 @@ type AdoptionCut struct {
 // EnqueueAdoptedSession claims the worker and installs its optional cut as
 // Disconnected in one writer transaction. Ordinary attachment later owns all
 // post-cut replay.
-func EnqueueAdoptedSession[G any](ctx context.Context, expected core.SessionRecord, cut *AdoptionCut, updatedAt string, guard G) (*AcceptedDatabaseWrite[core.SessionRecord, G], error) {
+func EnqueueAdoptedSession[G any](ctx context.Context, expected core.SessionRecord, cut *AdoptionCut, expectedGeneration *uint64, updatedAt string, guard G) (*AcceptedDatabaseWrite[core.SessionRecord, G], error) {
 	return enqueueDatabaseWrite(ctx, "install adopted session", guard, func(connection *Connection) (core.SessionRecord, error) {
-		return installAdoptedSessionWith(connection, expected, cut, updatedAt)
+		return installAdoptedSessionWith(connection, expected, cut, expectedGeneration, updatedAt)
 	})
 }
 
-func installAdoptedSessionWith(connection *Connection, expected core.SessionRecord, cut *AdoptionCut, updatedAt string) (core.SessionRecord, error) {
+func installAdoptedSessionWith(connection *Connection, expected core.SessionRecord, cut *AdoptionCut, expectedGeneration *uint64, updatedAt string) (core.SessionRecord, error) {
 	if err := core.ReachTestHook("adoption_install_write_accepted"); err != nil {
 		return core.SessionRecord{}, err
 	}
@@ -1322,6 +1350,22 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		return core.SessionRecord{}, err
 	}
 	defer tx.Rollback()
+	if cut != nil {
+		durable, present, err := generationIfPresentWith(tx, expected.ID)
+		if err != nil {
+			return core.SessionRecord{}, err
+		}
+		if expectedGeneration != nil && present && *expectedGeneration != durable {
+			return core.SessionRecord{}, &ProjectionSupersededError{
+				SessionID:          expected.ID,
+				ExpectedGeneration: *expectedGeneration,
+				DurableGeneration:  durable,
+			}
+		}
+		if present != (expectedGeneration != nil) || (present && durable != *expectedGeneration) {
+			return core.SessionRecord{}, fmt.Errorf("session %s changed before adoption cut installation", expected.ID)
+		}
+	}
 	var workspaceExists bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)", expected.WorkspaceID).Scan(&workspaceExists); err != nil {
 		return core.SessionRecord{}, err
@@ -1367,7 +1411,11 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		if cut.Projection.SessionID != expected.ID {
 			return core.SessionRecord{}, errors.New("adoption cut belongs to another session")
 		}
-		if _, err := installLiveSessionBaselineWith(tx, &cut.Projection, &cut.Baseline); err != nil {
+		generation := uint64(0)
+		if expectedGeneration != nil {
+			generation = *expectedGeneration
+		}
+		if _, err := installLiveSessionBaselineWith(tx, &cut.Projection, &cut.Baseline, generation); err != nil {
 			return core.SessionRecord{}, err
 		}
 	}
@@ -1471,11 +1519,7 @@ func refuseAdoptionWith(connection *Connection, expected *core.SessionRecord, de
 		return core.SessionRecord{}, err
 	}
 	current.Target = nil
-	hasCheckpoint, err := hasCheckpointWith(tx, current.ID)
-	if err != nil {
-		return core.SessionRecord{}, err
-	}
-	if hasCheckpoint {
+	if current.HasRecoveryCopy() {
 		current.State = core.SessionStateError
 	} else {
 		current.State = core.SessionStateLost
@@ -1586,25 +1630,79 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 	})
 }
 
+// closingConsentRecord is what sessions.closing_consent stores: the consent
+// and the origins the capture accepted.
+type closingConsentRecord struct {
+	Consent         core.SuspendConsent            `json:"consent"`
+	AcceptedOrigins map[string]core.AcceptedOrigin `json:"accepted_origins,omitempty"`
+}
+
+// decodeClosingConsent reads a stored value: the current record, or the bare
+// consent older builds wrote (serde's untagged `Stored`).
+func decodeClosingConsent(text string) (closingConsentRecord, error) {
+	var syntax json.RawMessage
+	if err := json.Unmarshal([]byte(text), &syntax); err != nil {
+		return closingConsentRecord{}, err
+	}
+	var current closingConsentRecord
+	if err := core.SerdeDecodeStruct([]byte(text), &current, false); err == nil {
+		return current, nil
+	}
+	var legacy core.SuspendConsent
+	if err := json.Unmarshal([]byte(text), &legacy); err == nil {
+		return closingConsentRecord{Consent: legacy}, nil
+	}
+	return closingConsentRecord{}, errors.New("data did not match any variant of untagged enum Stored")
+}
+
 // SaveSuspensionIntent: acceptance of Suspend owns its intent, readiness and
 // Closing publication.
 func SaveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent) error {
+	return SaveSuspensionIntentWithOrigins(session, readyMove, consent, nil, false, nil)
+}
+
+// SaveSuspensionIntentWithOrigins is SaveSuspensionIntent that also records
+// the origins the capture accepted. requireIdleQueues refuses the suspend
+// while the session has queued startup prompts or undelivered mailbox events;
+// a non-nil resumeWithParent sets the sub-agent's resume flag in the same
+// transaction.
+func SaveSuspensionIntentWithOrigins(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool) error {
 	sessionCopy := *session
 	if consent != nil {
 		if err := consent.Validate(); err != nil {
 			return err
 		}
 	}
-	consentJSON, err := optionalJSONColumn(consent)
-	if err != nil {
-		return err
+	var consentJSON any
+	if consent != nil {
+		encoded, err := databaseMarshalJSON(closingConsentRecord{Consent: *consent, AcceptedOrigins: acceptedOrigins})
+		if err != nil {
+			return err
+		}
+		consentJSON = string(encoded)
 	}
-	_, err = submitDatabaseWrite("save suspension intent", func(connection *Connection) (unitResult, error) {
+	_, err := submitDatabaseWrite("save suspension intent", func(connection *Connection) (unitResult, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return unitResult{}, err
 		}
 		defer tx.Rollback()
+		if requireIdleQueues {
+			pending, err := hasPendingStartupDeliveryWith(tx, sessionCopy.ID)
+			if err != nil {
+				return unitResult{}, err
+			}
+			if pending {
+				return unitResult{}, core.RefusalPrecondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
+			}
+			undelivered, err := sessionHasUndeliveredMailboxEventsWith(tx, sessionCopy.ID)
+			if err != nil {
+				return unitResult{}, err
+			}
+			if undelivered {
+				return unitResult{}, core.RefusalPrecondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
+			}
+		}
 		operation, err := loadMoveOperationWith(tx, sessionCopy.ID)
 		if err != nil {
 			return unitResult{}, err
@@ -1641,6 +1739,11 @@ func SaveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return unitResult{}, err
 		}
+		if resumeWithParent != nil {
+			if err := setSubagentResumeWithParentWith(tx, sessionCopy.ID, *resumeWithParent); err != nil {
+				return unitResult{}, err
+			}
+		}
 		if _, err := tx.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", sessionCopy.ID, consentJSON); err != nil {
 			return unitResult{}, err
 		}
@@ -1665,11 +1768,77 @@ func LoadClosingConsent(sessionID string) (*core.SuspendConsent, error) {
 	if err != nil || raw == nil {
 		return nil, err
 	}
-	consent := new(core.SuspendConsent)
-	if err := json.Unmarshal([]byte(*raw), consent); err != nil {
+	record, err := decodeClosingConsent(*raw)
+	if err != nil {
 		return nil, fmt.Errorf("decode sessions.closing_consent: %w", err)
 	}
-	return consent, nil
+	return &record.Consent, nil
+}
+
+// LoadClosingAcceptedOrigins reads the origins the capture accepted for a
+// session currently in Closing.
+func LoadClosingAcceptedOrigins(sessionID string) (map[string]core.AcceptedOrigin, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	var raw *string
+	err = connection.QueryRow("SELECT closing_consent FROM sessions WHERE session_id=?1", sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && raw == nil) {
+		return map[string]core.AcceptedOrigin{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	record, err := decodeClosingConsent(*raw)
+	if err != nil {
+		return nil, err
+	}
+	if record.AcceptedOrigins == nil {
+		return map[string]core.AcceptedOrigin{}, nil
+	}
+	return record.AcceptedOrigins, nil
+}
+
+// RollbackSuspensionAcceptance undoes acceptance that failed before the
+// target stop was accepted.
+func RollbackSuspensionAcceptance(previous *core.SessionRecord, parent bool) error {
+	previousCopy := *previous
+	_, err := submitDatabaseWrite("rollback suspension acceptance", func(connection *Connection) (unitResult, error) {
+		if err := validateSessionRecord(&previousCopy); err != nil {
+			return unitResult{}, err
+		}
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		var state string
+		if err := tx.QueryRow("SELECT state FROM sessions WHERE session_id=?1", previousCopy.ID).Scan(&state); err != nil {
+			return unitResult{}, err
+		}
+		if state != "closing" {
+			return unitResult{}, errors.New("suspension no longer owns the session")
+		}
+		if err := updateLifecycleFields(tx, &previousCopy); err != nil {
+			return unitResult{}, err
+		}
+		if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", previousCopy.ID); err != nil {
+			return unitResult{}, err
+		}
+		if parent {
+			changed, err := changedRows(tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.resume_with_parent') WHERE child_session_id=?1", previousCopy.ID))
+			if err != nil {
+				return unitResult{}, err
+			}
+			if changed != 1 {
+				return unitResult{}, fmt.Errorf("unknown sub-agent session %s", previousCopy.ID)
+			}
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
 }
 
 func SaveFailedClose(session *core.SessionRecord, preserveCloseIntent bool) (core.SessionRecord, error) {
@@ -1777,6 +1946,29 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool) error {
 				readyMove = nil
 			}
 		}
+		if sessionCopy.State == core.SessionStateStopped {
+			var generation int64
+			err := tx.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID).Scan(&generation)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return unitResult{}, err
+			}
+			// Older daemons could persist zero before publishing. It is not a
+			// generation to seal; recovery verifies a new capture or archive.
+			if err == nil && generation > 0 {
+				sealed, err := SealPublishedGeneration(tx, sessionCopy.ID, generation)
+				if err != nil {
+					return unitResult{}, err
+				}
+				if !sealed {
+					return unitResult{}, errors.New("suspend generation is no longer published")
+				}
+			}
+			if suspended {
+				if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID); err != nil {
+					return unitResult{}, err
+				}
+			}
+		}
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return unitResult{}, err
 		}
@@ -1822,6 +2014,9 @@ func SaveSuspendedSession(session *core.SessionRecord) error {
 		}
 		defer tx.Rollback()
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID); err != nil {
 			return unitResult{}, err
 		}
 		purged, err := purgeBorrowedDescendantsInTx(tx, sessionCopy.ID, nil)
@@ -2097,7 +2292,26 @@ func MarkSessionTargetMissingIfCurrent(sessionID string, detail string, updatedA
 	return result.state, result.ok, err
 }
 
+// ReconfirmSessionTargetMissingIfCurrent reconfirms an Error placement for an
+// explicit Resume while its caller holds the configuration lock. Background
+// observations never use this entry point.
+func ReconfirmSessionTargetMissingIfCurrent(sessionID string, detail string, updatedAt string, observedUpdatedAt string) (core.SessionState, bool, error) {
+	type marked struct {
+		state core.SessionState
+		ok    bool
+	}
+	result, err := submitDatabaseWrite("reconfirm_session_target_missing_if_current", func(*Connection) (marked, error) {
+		state, ok, err := markSessionTargetMissingIfCurrentWithErrorTo(DatabasePath(), sessionID, detail, updatedAt, &observedUpdatedAt, true)
+		return marked{state, ok}, err
+	})
+	return result.state, result.ok, err
+}
+
 func markSessionTargetMissingIfCurrentTo(path string, sessionID string, detail string, updatedAt string, observedUpdatedAt *string) (core.SessionState, bool, error) {
+	return markSessionTargetMissingIfCurrentWithErrorTo(path, sessionID, detail, updatedAt, observedUpdatedAt, false)
+}
+
+func markSessionTargetMissingIfCurrentWithErrorTo(path string, sessionID string, detail string, updatedAt string, observedUpdatedAt *string, includeError bool) (core.SessionState, bool, error) {
 	connection, err := open(path)
 	if err != nil {
 		return "", false, err
@@ -2129,8 +2343,8 @@ func markSessionTargetMissingIfCurrentTo(path string, sessionID string, detail s
              updated_at = ?3
          WHERE session_id = ?1
            AND (?4 IS NULL OR updated_at = ?4)
-           AND state IN ('running', 'disconnected')`,
-		sessionID, detail, updatedAt, observedUpdatedAt, hasCheckpoint))
+           AND (state IN ('running', 'disconnected') OR (?6 AND state = 'error'))`,
+		sessionID, detail, updatedAt, observedUpdatedAt, hasCheckpoint, includeError))
 	if err != nil {
 		return "", false, err
 	}
@@ -2197,6 +2411,103 @@ func setSessionNotificationsIgnoredTo(path string, sessionID string, ignored boo
 	}
 	defer connection.Close()
 	return updateOneSession(connection, sessionID, "UPDATE sessions SET notifications_ignored = ?2 WHERE session_id = ?1", sessionID, ignored)
+}
+
+// NativeConversationKey is a native conversation: Rust's `(HarnessKind,
+// String)`.
+type NativeConversationKey struct {
+	Harness         core.HarnessKind
+	NativeSessionID string
+}
+
+// NativeConversations is every native conversation a session's row has been
+// overwritten from, by session id, each with the sequence the store released
+// it at: a larger sequence means the session stopped holding that
+// conversation later. A row's `native_session_id` names only the identity as
+// of its last lifecycle handoff, so a session that ran `/clear` since owns
+// two conversations; this log keeps both.
+type NativeConversations map[string]map[NativeConversationKey]int64
+
+// SessionNativeConversations is the conversation log, read from the store. A
+// reader that pairs it with session records must read the records first: an
+// overwrite committing in between has then already logged the identity it
+// replaced.
+func SessionNativeConversations() (NativeConversations, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return sessionNativeConversationsWith(connection)
+}
+
+func sessionNativeConversationsWith(connection Queryer) (NativeConversations, error) {
+	rows, err := connection.Query(`SELECT session_id, harness_kind, native_session_id, released_seq
+         FROM session_native_conversations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	conversations := NativeConversations{}
+	for rows.Next() {
+		var sessionID, harnessText, nativeSessionID string
+		var releasedSeq int64
+		if err := rows.Scan(&sessionID, &harnessText, &nativeSessionID, &releasedSeq); err != nil {
+			return nil, err
+		}
+		// A harness this release no longer supports can still own rows an
+		// earlier release logged; they own nothing now.
+		harness, err := core.ParseHarnessKind(harnessText)
+		if err != nil {
+			slog.Warn("ignoring a logged native conversation for a harness that is no longer supported",
+				"harness", harnessText, "session_id", sessionID)
+			continue
+		}
+		if conversations[sessionID] == nil {
+			conversations[sessionID] = map[NativeConversationKey]int64{}
+		}
+		conversations[sessionID][NativeConversationKey{Harness: harness, NativeSessionID: nativeSessionID}] = releasedSeq
+	}
+	return conversations, rows.Err()
+}
+
+// AdoptedNativeSessions is every native conversation Mjolnir's sessions have
+// adopted: the identity each session's row names now, and every identity a
+// row has been overwritten from. One statement, so SQLite answers from one
+// snapshot. A reader that took the rows and the log in two statements could
+// miss an identity a park or Move replaced between them, because the
+// replaced value is in neither the rows as it read them nor the log as it
+// read it.
+func AdoptedNativeSessions() (map[NativeConversationKey]struct{}, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	rows, err := connection.Query(`SELECT harness_kind, native_session_id FROM sessions WHERE native_session_id IS NOT NULL
+         UNION
+         SELECT harness_kind, native_session_id FROM session_native_conversations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	adopted := map[NativeConversationKey]struct{}{}
+	for rows.Next() {
+		var harnessText, nativeSessionID string
+		if err := rows.Scan(&harnessText, &nativeSessionID); err != nil {
+			return nil, err
+		}
+		// A harness this release no longer supports can still own rows an
+		// earlier release wrote; they own nothing now.
+		harness, err := core.ParseHarnessKind(harnessText)
+		if err != nil {
+			slog.Warn("ignoring an adopted native conversation for a harness that is no longer supported",
+				"harness", harnessText, "native_session_id", nativeSessionID)
+			continue
+		}
+		adopted[NativeConversationKey{Harness: harness, NativeSessionID: nativeSessionID}] = struct{}{}
+	}
+	return adopted, rows.Err()
 }
 
 // HiddenNativeSession is one entry of the hidden native session set: Rust's
@@ -2353,9 +2664,9 @@ func setSessionTitleOverrideTo(path string, sessionID string, title string, upda
 // materialized relay view. The writer checks the projection frontier in the
 // same statement as the update, so a delayed observation cannot overwrite a
 // title from a newer view.
-func SetSessionACPTitleAtProjection(sessionID string, appliedOrdinal uint64, appliedDigest string, title *string) error {
+func SetSessionACPTitleAtProjection(sessionID string, expectedGeneration uint64, appliedOrdinal uint64, appliedDigest string, title *string) error {
 	_, err := submitDatabaseWrite("set_session_acp_title_at_projection", func(connection *Connection) (unitResult, error) {
-		return unitResult{}, setSessionACPTitleAtProjectionWith(connection, sessionID, appliedOrdinal, appliedDigest, title)
+		return unitResult{}, setSessionACPTitleAtProjectionWith(connection, sessionID, expectedGeneration, appliedOrdinal, appliedDigest, title)
 	})
 	return err
 }
@@ -2372,12 +2683,12 @@ func normalizedSessionTitle(title *string) *string {
 	return &normalized
 }
 
-func setSessionACPTitleAtProjectionWith(connection Queryer, sessionID string, appliedOrdinal uint64, appliedDigest string, title *string) error {
+func setSessionACPTitleAtProjectionWith(connection Queryer, sessionID string, expectedGeneration uint64, appliedOrdinal uint64, appliedDigest string, title *string) error {
 	_, err := connection.Exec(`UPDATE sessions SET acp_session_title = ?2
          WHERE session_id = ?1 AND acp_session_title IS NOT ?2 AND EXISTS (
              SELECT 1 FROM materialized_sessions
-             WHERE session_id = ?1 AND applied_event_ordinal = ?3 AND applied_event_digest = ?4
-         )`, sessionID, normalizedSessionTitle(title), appliedOrdinal, appliedDigest)
+             WHERE session_id = ?1 AND applied_event_ordinal = ?3 AND applied_event_digest = ?4 AND projection_generation = ?5
+         )`, sessionID, normalizedSessionTitle(title), appliedOrdinal, appliedDigest, expectedGeneration)
 	return err
 }
 

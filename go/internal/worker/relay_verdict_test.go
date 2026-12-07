@@ -340,6 +340,7 @@ func TestGlideCompletedTurnTransportAndReplayPreserveActionWithoutContinue(t *te
 		if parsed := snapshotTestDecode[core.Probabilities](t, journalTestJSON(t, legacy)); parsed.Attention != nil {
 			t.Fatal("a legacy distribution grew an attention answer")
 		}
+		relay.Shutdown()
 		replay := verdictOpen(t, temp, "glide-replay")
 		replayed := replay.snapshot.Assessment
 		if !verdictSameAction(replayed.Action, assessment.Action) {
@@ -375,6 +376,7 @@ func TestGlideLateBackgroundInventoryRefreshesOnceAfterRestart(t *testing.T) {
 		verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, verdictParse(t, answer))
 		action := relay.snapshot.Assessment.Action
 		if restart {
+			relay.Shutdown()
 			relay = verdictOpen(t, temp, "late-background")
 			relay.setAcpReady(true)
 			setVerdictHarness(t, relay, core.HarnessKindClaude)
@@ -614,6 +616,7 @@ func TestManagedChildCompletionAndSilentTurnNeverRequestClassification(t *testin
 				t.Fatalf("question message = %v", question)
 			}
 		}
+		relay.Shutdown()
 		relay = verdictOpen(t, temp, "child-verdict-test")
 		if relay.snapshot.ManagedSubagent != managed {
 			t.Fatal("the managed flag did not survive reopening")
@@ -628,6 +631,7 @@ func TestManagedChildCompletionAndSilentTurnNeverRequestClassification(t *testin
 	submitRelay(relay, "old-turn", prompt("Work"))
 	journalTestClaim(t, relay)
 	finishPrompt(relay, "old-turn")
+	relay.Shutdown()
 	relay = verdictOpen(t, temp, "legacy-child")
 	if err := relay.setManagedSubagent(true); err != nil {
 		t.Fatal(err)
@@ -833,6 +837,7 @@ func TestFinishedReplyOverridesOldTasksWithoutLosingInventoryOrSafety(t *testing
 		t.Fatal("an inferred-idle session with background tasks is quiet")
 	}
 	verdictNonePending(t, relay)
+	relay.Shutdown()
 	reopened := verdictOpen(t, temp, "jev-test")
 	if reopened.ActivityFacts().InferredIdleSinceMs != nil {
 		t.Fatal("a process-local inference survived reopening")
@@ -945,6 +950,7 @@ func TestPersonInputFrontierFencesLateAssessmentsAndLocatorsAcrossReplay(t *test
 			}
 			if replayBeforeLate {
 				settledRemoveState(t, dir)
+				relay.Shutdown()
 				relay = settledClaudeRelay(t, dir)
 				if relay.snapshot.PersonInputThrough != frontier {
 					t.Fatalf("replayed frontier %d, want %d", relay.snapshot.PersonInputThrough, frontier)
@@ -969,6 +975,7 @@ func TestPersonInputFrontierFencesLateAssessmentsAndLocatorsAcrossReplay(t *test
 				t.Fatal("a late assessment reopened the answered request")
 			}
 			settledRemoveState(t, dir)
+			relay.Shutdown()
 			relay = settledClaudeRelay(t, dir)
 			if relay.snapshot.PersonInputThrough != frontier {
 				t.Fatalf("replayed frontier %d, want %d", relay.snapshot.PersonInputThrough, frontier)
@@ -1006,6 +1013,7 @@ func TestOpenRequestSurvivesAgentOnlyCompletionReplayAndOriginalDismissal(t *tes
 	if journalTestJSON(t, relay.snapshot.OpenRequest()) != journalTestJSON(t, request) {
 		t.Fatalf("open request = %+v", relay.snapshot.OpenRequest())
 	}
+	relay.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	if journalTestJSON(t, relay.snapshot.OpenRequest()) != journalTestJSON(t, request) {
 		t.Fatalf("open request after reopening = %+v", relay.snapshot.OpenRequest())
@@ -1014,6 +1022,7 @@ func TestOpenRequestSurvivesAgentOnlyCompletionReplayAndOriginalDismissal(t *tes
 	if relay.snapshot.OpenRequest() != nil {
 		t.Fatal("the dismissed request is still open")
 	}
+	relay.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	if relay.snapshot.OpenRequest() != nil {
 		t.Fatal("the dismissal did not survive reopening")
@@ -1033,6 +1042,7 @@ func TestOpenRequestSurvivesAgentOnlyCompletionReplayAndOriginalDismissal(t *tes
 	if relay.snapshot.OpenRequest() != nil {
 		t.Fatal("the answer did not close the request")
 	}
+	relay.Shutdown()
 	if settledClaudeRelay(t, dir).snapshot.OpenRequest() != nil {
 		t.Fatal("the answer did not survive reopening")
 	}
@@ -1131,7 +1141,9 @@ func checkNotificationStackAfterUpgrade(t *testing.T, replyID *string) {
 	legacy.Set("format_version", json.Number("26"))
 	legacy.Delete("notification_stack")
 	legacy.Delete("notifications_read_through")
+	exportLegacyRoot(relay)
 	journalTestWriteFile(t, filepath.Join(dir, core.RelayStateFile), []byte(journalTestJSON(t, legacy)))
+	relay.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	relay.setAcpReady(true)
 	var expected core.EntryMessage = core.EntryMessageNone{}
@@ -1188,9 +1200,12 @@ func checkNotificationStackAfterUpgrade(t *testing.T, replyID *string) {
 		stack.Entries[1].Kind != core.NotificationKindNeedsInput || !reflect.DeepEqual(stack.Entries[1].Message, core.EntryMessage(core.EntryMessageNone{})) {
 		t.Fatalf("stack = %+v", stack.Entries)
 	}
-	if journalTestJSON(t, settledReopen(t, dir).snapshot.NotificationStack) != journalTestJSON(t, stack) {
+	relay.Shutdown()
+	replayed := settledReopen(t, dir)
+	if journalTestJSON(t, replayed.snapshot.NotificationStack) != journalTestJSON(t, stack) {
 		t.Fatal("replay changed the notification stack")
 	}
+	replayed.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	relay.setAcpReady(true)
 
@@ -1229,6 +1244,7 @@ func checkNotificationStackAfterUpgrade(t *testing.T, replyID *string) {
 	if relay.snapshot.ActivePrompt == nil {
 		t.Fatal("the clear ended the automated turn")
 	}
+	relay.Shutdown()
 	relay = settledReopen(t, dir)
 	if len(relay.snapshot.NotificationStack.Entries) != 0 || relay.snapshot.OpenRequest() != nil {
 		t.Fatal("the clear did not survive replay")
@@ -1285,6 +1301,7 @@ func TestDismissedQuestionsSurviveJournalReplayAndRejectStaleRequests(t *testing
 	// Force reconstruction from the journal, rather than merely reading the
 	// latest snapshot, to exercise serialization and replay together.
 	settledRemoveState(t, dir)
+	relay.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	relay.setAcpReady(true)
 	if relay.snapshot.OpenRequest() != nil {
@@ -1365,6 +1382,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 	settledReply(t, relay, "Deployed.")
 	finishPrompt(relay, "deploy-turn")
 	settledRemoveState(t, dir)
+	relay.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	var texts []string
 	for _, message := range relay.snapshot.AuthorizationContext().Messages {
@@ -1377,6 +1395,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 	// A turn that ends with no text after the answer still names its reply
 	// as the question message.
 	dir = t.TempDir()
+	relay.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	relay.setAcpReady(true)
 	submitRelay(relay, "silent-turn", prompt("Deploy it."))
@@ -1394,6 +1413,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 	// A harness that reuses one message id before and after the answer: the
 	// later entry shares the id, and a dismissal sets both aside.
 	dir = t.TempDir()
+	relay.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	relay.setAcpReady(true)
 	journalTestSessionConfigured(t, relay)
@@ -1402,6 +1422,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 	settledReplyWithID(t, relay, settledID("m1"), "Should I deploy?")
 	settledAnswerElicitation(t, relay)
 	settledReplyWithID(t, relay, settledID("m1"), "Deployed. Want me to also tag it?")
+	rtNoErr(relay.flushPendingTextChunk())
 	if replies := settledVisibleReplies(relay); !slices.Equal(replies, []string{"Deploy it.", "Deployed. Want me to als"}) {
 		t.Fatalf("the answer set aside only the question: %q", replies)
 	}
@@ -1414,6 +1435,8 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 		t.Fatalf("visible replies after the dismissal = %q", replies)
 	}
 	settledReplyWithID(t, relay, settledID("m1"), "Later news.")
+	rtNoErr(relay.flushForCleanShutdown())
+	relay.Shutdown()
 	relay = settledReopen(t, dir)
 	if replies := settledVisibleReplies(relay); !slices.Equal(replies, []string{"Deploy it.", "Later news."}) {
 		t.Fatalf("visible replies after replay = %q", replies)
@@ -1421,6 +1444,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 
 	// Eviction after the fence is set keeps it on the same entries.
 	dir = t.TempDir()
+	relay.Shutdown()
 	relay = settledClaudeRelay(t, dir)
 	relay.setAcpReady(true)
 	submitRelay(relay, "evict-turn", prompt("Deploy it."))
@@ -1431,6 +1455,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 	settledAnswerElicitation(t, relay)
 	settledReplyWithID(t, relay, settledID("c"), block("C"))
 	settledReplyWithID(t, relay, settledID("d"), block("D"))
+	rtNoErr(relay.flushPendingTextChunk())
 	// 20,000 bytes exceed the 16 KiB budget: A was evicted, B stays stored.
 	stored := func(relay *DurableRelay) string {
 		var letters strings.Builder
@@ -1457,6 +1482,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 		t.Fatalf("visible replies %q", got)
 	}
 	settledReplyWithID(t, relay, settledID("e"), block("E"))
+	rtNoErr(relay.flushPendingTextChunk())
 	// E's arrival evicts B, the last set-aside entry; the fence reaches 0.
 	if got := stored(relay); got != "CDE" {
 		t.Fatalf("stored replies %q", got)
@@ -1464,6 +1490,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 	if got := letters(relay); got != "CDE" {
 		t.Fatalf("visible replies %q", got)
 	}
+	relay.Shutdown()
 	relay = settledReopen(t, dir)
 	if got := stored(relay); got != "CDE" {
 		t.Fatalf("stored replies after replay %q", got)
@@ -1642,6 +1669,7 @@ func TestARestartedWorkerAsksAgainAboutLeftoverProcessesOnce(t *testing.T) {
 	legacy.Attention = nil
 	verdictStore(t, relay, legacy)
 
+	relay.Shutdown()
 	relay = restart(dir)
 	verdictSetAirTasks(t, relay, []AirTaskFixture{settledTask("srv")})
 	if relay.ActivityFacts().BackgroundNeeded != nil {
@@ -1666,6 +1694,7 @@ func TestARestartedWorkerAsksAgainAboutLeftoverProcessesOnce(t *testing.T) {
 	}
 
 	// The next restart asks once more, and a confident answer applies.
+	relay.Shutdown()
 	relay = restart(dir)
 	verdictSetAirTasks(t, relay, []AirTaskFixture{settledTask("srv")})
 	verdictPrepare(t, relay)
@@ -1763,5 +1792,67 @@ func TestStoppedTasksDoNotAnticipateANotificationTurn(t *testing.T) {
 	relay.forgetHarnessProcesses()
 	if relay.ActivityFacts().TaskSettledAtMs != nil {
 		t.Fatal("the settle survived forgetting the harness's processes")
+	}
+}
+
+// Hard-won: #1751: a retryable stale MiniMax runtime turn was treated as user input.
+func TestMcodeStaleTurnRetryRequiresCurrentTypedEvidenceAndNoQuestion(t *testing.T) {
+	for _, row := range []struct {
+		harness   core.HarnessKind
+		confirmed bool
+		required  bool
+		suppress  bool
+		expected  core.AssessmentAction
+	}{
+		{core.HarnessKindMcode, true, false, false, core.AssessmentActionRetryProvider},
+		{core.HarnessKindMcode, false, false, false, core.AssessmentActionAwaitInput},
+		{core.HarnessKindMcode, true, true, false, core.AssessmentActionAwaitInput},
+		{core.HarnessKindCodex, true, false, false, core.AssessmentActionAwaitInput},
+		{core.HarnessKindMcode, true, false, true, core.AssessmentActionRetryProvider},
+	} {
+		temp := t.TempDir()
+		relay := verdictOpen(t, temp, "mcode-stale")
+		relay.setAcpReady(true)
+		setVerdictHarness(t, relay, row.harness)
+		submitRelay(relay, "turn-0001", prompt("Complete the task"))
+		journalTestClaim(t, relay)
+		if row.confirmed {
+			relay.recordMcodeStaleTurn("turn-0001")
+		}
+		diagnostic := core.TurnDiagnosticFromACP(acpTestsRPCError(rpcCodeInternalError, "Internal error", map[string]any{
+			"code": "local_session_busy", "retryable": row.confirmed, "reason": "turn-wait-timeout",
+		}))
+		journalTestComplete(t, relay, "turn-0001", core.RelayCommandOutcomePrompt{
+			StopReason: "error",
+			Diagnostic: &diagnostic,
+		})
+		verdictPrepare(t, relay)
+		revision := verdictPending(t, relay).Generation
+		if row.suppress {
+			relay.snapshot.AssessmentQuestions = []string{"pending-question"}
+		}
+		glide := glideAnswer("await_input", nil)
+		glide.Failure.Probabilities.Other = 1.0
+		glide.Failure.Probabilities.None = 0.0
+		glide.Failure.Probabilities.TransientProvider = 0.0
+		glide.Failure.Probabilities.Quota = 0.0
+		if row.required {
+			glide.Input.Probabilities.None, glide.Input.Probabilities.Required = 0.0, 1.0
+		} else {
+			glide.Input.Probabilities.None, glide.Input.Probabilities.Required = 1.0, 0.0
+		}
+		verdictApplyGlide(t, relay, revision, glide)
+		assessment := relay.snapshot.Assessment
+		if assessment == nil || assessment.Action == nil || *assessment.Action != row.expected {
+			t.Fatalf("%+v: action %+v, want %v", row, assessment, row.expected)
+		}
+		if row.suppress {
+			if assessment.Status != core.StatusSuperseded {
+				t.Fatalf("%+v: status %v", row, assessment.Status)
+			}
+			if _, armed := relay.CapacityRetryDeadline(); armed {
+				t.Fatalf("%+v: a suppressed retry stayed armed", row)
+			}
+		}
 	}
 }

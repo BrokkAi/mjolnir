@@ -181,7 +181,9 @@ pub(crate) async fn handle_request_with_gate(
     let started = std::time::Instant::now();
     let method = envelope.request.method_name();
     if empty_drain {
-        if relay.read(|relay| relay.is_quiesced()).await {
+        // Read the published gate: a relay write can be stalled for the whole
+        // sync, and an empty hook drain must still answer without the writer.
+        if relay.drain_gate().quiesced {
             return Ok(RelayResponseEnvelope {
                 request_id: envelope.request_id,
                 protocol_version: envelope.protocol_version,
@@ -348,9 +350,15 @@ pub(crate) async fn review_capture_response(
 ) -> RelayResponseEnvelope {
     let body = match capture {
         Some(capture) => {
-            let RelayRequest::Reviewer { request, .. } = envelope.request else {
+            let RelayRequest::Reviewer { mut request, .. } = envelope.request else {
                 unreachable!("review_capture_response only serves capture requests");
             };
+            if envelope.protocol_version < mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL
+                && let mj_core::relay::ReviewerRequest::CaptureDelta { default_base, .. } =
+                    &mut request
+            {
+                *default_base = true;
+            }
             match capture.handle(request).await {
                 Ok(body) => body,
                 Err(error) => compaction_error(RelayErrorCode::InvalidState, &format!("{error:#}")),

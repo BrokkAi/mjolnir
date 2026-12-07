@@ -402,6 +402,8 @@ fn old_store(storage: &common::DaemonStorage) -> std::path::PathBuf {
          PRAGMA writable_schema=RESET;
          ALTER TABLE sessions ADD COLUMN container_cpus TEXT;
          ALTER TABLE sessions ADD COLUMN container_memory TEXT;
+         ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json;
+         ALTER TABLE sessions DROP COLUMN close_kind;
          DELETE FROM schema_migrations WHERE version > 43;
          UPDATE schema_compatibility SET minimum_compatible_version = 43;
          PRAGMA user_version = 43;",
@@ -538,6 +540,15 @@ fn wait_for_daemon_exit_test(mut ready: impl FnMut() -> bool, failure: &str) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+#[cfg(unix)]
+fn wait_for_manual_daemon_ready(mut ready: impl FnMut() -> bool, failure: &str) {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready() {
+        assert!(Instant::now() < deadline, "{failure}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 
 #[cfg(unix)]
 fn daemon_diagnostic_log(data: &std::path::Path, pid: u32) -> std::path::PathBuf {
@@ -548,7 +559,7 @@ fn daemon_diagnostic_log(data: &std::path::Path, pid: u32) -> std::path::PathBuf
             path.file_name()
                 .and_then(|name| name.to_str())
                 .and_then(mj_core::logging::parse_daemon_log_name)
-                .is_some_and(|name| name.pid == pid && !name.crashed)
+                .is_some_and(|name| name.pid == Some(pid) && !name.crashed)
         })
         .unwrap()
 }
@@ -609,8 +620,14 @@ fn daemon_waiter_records_sigkill_and_successor_reports_it_once() {
             warnings[0]
         );
     }
+    let archived_log = previous_log
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| mj_core::logging::crashed_daemon_log_name(name, Some(&launch.launch_id)))
+        .map(|name| previous_log.with_file_name(name))
+        .unwrap();
     assert!(!previous_log.exists());
-    assert!(previous_log.with_extension("crashed.log").exists());
+    assert!(archived_log.exists());
     assert!(!path.exists());
 }
 
@@ -818,7 +835,7 @@ fn daemon_startup_without_launch_id_keeps_manual_launch_compatible() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_for_daemon_exit_test(
+    wait_for_manual_daemon_ready(
         || data.join("daemon.json").exists(),
         "manual daemon did not publish metadata",
     );
@@ -929,7 +946,7 @@ fn daemon_stop_ignores_a_predecessors_sidecar_for_a_manual_daemon() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_for_daemon_exit_test(
+    wait_for_manual_daemon_ready(
         || layout.daemon_json().exists(),
         "manual daemon did not publish metadata",
     );

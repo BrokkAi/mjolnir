@@ -579,7 +579,7 @@ impl DashboardContext {
                         .wait_for_session(&session_id, attachment::ATTACH_TIMEOUT)
                         .await
                         .map_err(|error| format!("{error:#}"))?;
-                    tokio_util::task::AbortOnDropHandle::new(mj_core::runtime::spawn_blocking(
+                    mj_core::runtime::AbortOnDropHandle::new(mj_core::runtime::spawn_blocking(
                         move || {
                             mj_chat::chat::ActiveChat::prepare_with_persistence(
                                 managed.client(),

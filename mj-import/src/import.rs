@@ -160,7 +160,9 @@ pub fn recent_project_directories(
                 errors: Vec::new(),
             });
         }
-        HarnessKind::Muse => return muse::recent_directories(home, limit, executor),
+        HarnessKind::Muse | HarnessKind::MuseNative => {
+            return muse::recent_directories(home, limit, executor);
+        }
         // OpenCode sessions live in a SQLite database that Mjolnir cannot read
         // yet, and no reader of dsh-acp's session records exists yet, so the
         // catalog has no histories to seed from this home.
@@ -216,7 +218,9 @@ pub fn native_project_directory(
         let cwd = match harness {
             HarnessKind::Codex => record.get("payload").and_then(|payload| payload.get("cwd")),
             HarnessKind::Claude => record.get("cwd"),
-            HarnessKind::Muse => record.pointer("/payload/record/workspace_root"),
+            HarnessKind::Muse | HarnessKind::MuseNative => {
+                record.pointer("/payload/record/workspace_root")
+            }
             _ => None,
         }
         .and_then(Value::as_str);

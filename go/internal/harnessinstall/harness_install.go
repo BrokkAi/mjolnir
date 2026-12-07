@@ -27,6 +27,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -67,6 +68,10 @@ var (
 	claudePackageJSON []byte
 	//go:embed assets/harnesses/claude/package-lock.json
 	claudePackageLock []byte
+	//go:embed assets/harnesses/mcode/package.json
+	mcodePackageJSON []byte
+	//go:embed assets/harnesses/mcode/package-lock.json
+	mcodePackageLock []byte
 	//go:embed assets/harnesses/dsh/package.json
 	dshPackageJSON []byte
 	//go:embed assets/harnesses/dsh/package-lock.json
@@ -413,6 +418,8 @@ func imagePrograms(harness core.HarnessKind) (string, string, string) {
 		return "claude-agent-acp", "claude-agent-acp", "claude"
 	case core.HarnessKindMuse:
 		return "muse-acp", "muse", "muse"
+	case core.HarnessKindMuseNative:
+		return "muse", "muse", "muse"
 	case core.HarnessKindKimi:
 		return "kimi", "kimi", "kimi"
 	case core.HarnessKindGrok:
@@ -423,6 +430,8 @@ func imagePrograms(harness core.HarnessKind) (string, string, string) {
 		return "agy", "agy", "agy"
 	case core.HarnessKindDsh:
 		return "dsh-acp", "dsh-acp", "dsh-acp"
+	case core.HarnessKindMcode:
+		return "mcode", "mcode", "mcode"
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
@@ -495,7 +504,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
 		}
-	case core.HarnessKindKimi, core.HarnessKindGrok:
+	case core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindMcode, core.HarnessKindMuseNative:
 		command = bridge
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
@@ -571,6 +580,8 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		command = "grok"
 	case core.HarnessKindOpenCode:
 		command = "opencode"
+	case core.HarnessKindMuseNative:
+		command = "muse"
 	default:
 		return false, nil
 	}
@@ -588,6 +599,8 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		homeSuffix = ".kimi-code/bin/kimi"
 	case core.HarnessKindOpenCode:
 		homeSuffix = ".opencode/bin/opencode"
+	case core.HarnessKindMuseNative:
+		homeSuffix = ".local/bin/muse"
 	}
 	if hasHome && homeSuffix != "" && EntrypointIsExecutable(filepath.Join(home, homeSuffix)) {
 		return true, nil
@@ -1034,12 +1047,14 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		err = installKimi(ctx, staging, environment)
 	case core.HarnessKindGrok:
 		err = installGrok(ctx, staging, environment)
-	case core.HarnessKindMuse:
-		err = installMuseNative(ctx, staging, environment)
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		err = installMuseBinary(ctx, staging, environment)
 	case core.HarnessKindOpenCode:
 		err = installOpencode(ctx, staging, environment)
 	case core.HarnessKindAntigravity:
 		err = installAntigravity(ctx, staging, environment)
+	case core.HarnessKindMcode:
+		err = installNpm(ctx, staging, mcodePackageJSON, mcodePackageLock, harness, environment)
 	case core.HarnessKindDsh:
 		err = installNpm(ctx, staging, dshPackageJSON, dshPackageLock, harness, environment)
 	}
@@ -1357,13 +1372,12 @@ func installAntigravityFromMetadata(ctx context.Context, staging string, environ
 	return os.Chmod(executable, 0o755)
 }
 
-// installMuseNative installs the native Muse server a managed Muse session
-// drives.
-//
-// The `@brokkai/muse-acp` adapter comes from its pinned npm package, which
-// carries the adapter only; the `muse` executable it drives keeps its own
-// verified download.
-func installMuseNative(ctx context.Context, staging string, environment map[string]string) error {
+// installMuseBinary installs the native Muse server a managed Muse session
+// drives, for either ACP adapter. The `@brokkai/muse-acp` adapter comes from
+// its pinned npm package and carries the adapter only; the `muse` executable
+// keeps its own verified download. The native adapter runs that executable
+// directly.
+func installMuseBinary(ctx context.Context, staging string, environment map[string]string) error {
 	metadata, err := runtimeManifest("muse")
 	if err != nil {
 		return err
@@ -1794,7 +1808,12 @@ func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*Man
 // EnsureNodeRuntimeFor is EnsureNodeRuntime for a harness whose Node.js floor
 // may be higher than the default.
 func EnsureNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string) (*ManagedNodeRuntime, error) {
-	return ensureNodeRuntimeWithMinimum(ctx, environment, core.HarnessNodeMinimumVersion(harness))
+	var maximumMajorExclusive, excludedMajor *uint64
+	if harness == core.HarnessKindMcode {
+		maximum, excluded := uint64(27), uint64(23)
+		maximumMajorExclusive, excludedMajor = &maximum, &excluded
+	}
+	return ensureNodeRuntimeWithRange(ctx, environment, core.HarnessNodeMinimumVersion(harness), maximumMajorExclusive, excludedMajor)
 }
 
 // bakedHarnessRootForTests is set by this package's own tests, as Rust's
@@ -1849,6 +1868,10 @@ func bakedNodeIsUsable(path, minimum string, metadata any) (bool, error) {
 }
 
 func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]string, minimumVersion string) (*ManagedNodeRuntime, error) {
+	return ensureNodeRuntimeWithRange(ctx, environment, minimumVersion, nil, nil)
+}
+
+func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) (*ManagedNodeRuntime, error) {
 	metadata, err := runtimeManifest("node")
 	if err != nil {
 		return nil, err
@@ -1871,7 +1894,7 @@ func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]st
 			}
 		}
 	}
-	if systemNodeIsCompatible(ctx, environment, minimumVersion) {
+	if systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor) {
 		return nil, nil
 	}
 	root, cacheErr := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
@@ -1909,15 +1932,6 @@ func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]st
 		}
 	}
 	return installManagedNode(ctx, root, environment, metadata, minimumVersion)
-}
-
-// ensureNodeRuntimeFromMetadata is Rust's test-only
-// ensure_node_runtime_from_metadata.
-func ensureNodeRuntimeFromMetadata(ctx context.Context, root string, environment map[string]string, metadata any) (*ManagedNodeRuntime, error) {
-	if systemNodeIsCompatible(ctx, environment, core.NodeMinimumVersion) {
-		return nil, nil
-	}
-	return installManagedNode(ctx, root, environment, metadata, core.NodeMinimumVersion)
 }
 
 func installManagedNode(ctx context.Context, root string, environment map[string]string, metadata any, minimumVersion string) (*ManagedNodeRuntime, error) {
@@ -2162,7 +2176,21 @@ func ensureNodeArtifactPlatform(platform any) error {
 	return nil
 }
 
-func systemNodeIsCompatible(ctx context.Context, environment map[string]string, minimumVersion string) bool {
+// nodeMajorVersion is the major version of `node --version` output: the text
+// before the first dot, after the optional `v`, parsed as Rust's
+// `str::parse::<u64>` does (decimal digits with an optional leading `+`).
+func nodeMajorVersion(version string) (uint64, bool) {
+	version = strings.TrimLeft(strings.TrimSpace(version), "v")
+	part, _, _ := strings.Cut(version, ".")
+	part = strings.TrimPrefix(part, "+")
+	if part == "" || part[0] < '0' || part[0] > '9' {
+		return 0, false
+	}
+	major, err := strconv.ParseUint(part, 10, 64)
+	return major, err == nil
+}
+
+func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
 	path, hasPath := environment["PATH"]
 	if _, ok := FindProgramOnPath("node", path, hasPath); !ok {
 		return false
@@ -2175,7 +2203,12 @@ func systemNodeIsCompatible(ctx context.Context, environment map[string]string, 
 		return false
 	}
 	success := output.Status != nil && output.Status.Success()
-	if !success || !core.NodeVersionIsAtLeast(strings.TrimSpace(strings.ToValidUTF8(string(output.Stdout), "�")), minimumVersion) {
+	version := strings.ToValidUTF8(string(output.Stdout), "�")
+	major, hasMajor := nodeMajorVersion(version)
+	if !success ||
+		(maximumMajorExclusive != nil && (!hasMajor || major >= *maximumMajorExclusive)) ||
+		(excludedMajor != nil && hasMajor && major == *excludedMajor) ||
+		!core.NodeVersionIsAtLeast(strings.TrimSpace(version), minimumVersion) {
 		if !success {
 			slog.Warn("system Node.js exists but its version probe exited unsuccessfully; using Mjolnir's managed runtime", "status", harnessExitStatus(output.Status))
 		}

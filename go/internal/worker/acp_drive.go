@@ -28,6 +28,29 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// terminalSpawnTestGate stops a client terminal's spawn after its start was
+// recorded and announced, until the test releases it (Rust: cfg(test)
+// TERMINAL_SPAWN_TEST_GATE). reached is closed when a spawn arrives;
+// release is closed by the test to let it go on.
+type terminalSpawnTestGate struct {
+	reached chan struct{}
+	release chan struct{}
+}
+
+var (
+	terminalSpawnTestGateMu sync.Mutex
+	terminalSpawnGate       *terminalSpawnTestGate
+)
+
+// takeTerminalSpawnTestGate takes the installed gate, if any.
+func takeTerminalSpawnTestGate() *terminalSpawnTestGate {
+	terminalSpawnTestGateMu.Lock()
+	defer terminalSpawnTestGateMu.Unlock()
+	gate := terminalSpawnGate
+	terminalSpawnGate = nil
+	return gate
+}
+
 // cancelAckTimeout is how long a `session/cancel` may take to settle
 // `session/prompt` before Hel kills the bridge and reloads the native
 // session. A cooperative cancel can flush thinking; this bound is for the
@@ -59,7 +82,7 @@ type BridgeOwned struct {
 type bridgeDriver struct {
 	spec *LaunchSpec
 	// events is the relay's event FIFO.
-	events *runtimeEventQueue
+	events *RuntimeEventSender
 	// bridgeCtx ends when the driver ends: the handlers that run on the
 	// connection's reader stop waiting for room in events then, as Rust's
 	// dispatch loop is dropped with its connection.
@@ -154,7 +177,7 @@ func (d *bridgeDriver) observeRequest(method string, params json.RawMessage) {
 	}
 }
 
-func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, owned BridgeOwned) (SessionRestart, error) {
+func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, owned BridgeOwned) (SessionRestart, error) {
 	bridgeCtx, endBridge := context.WithCancel(ctx)
 	defer endBridge()
 	pendingElicitations := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
@@ -741,13 +764,13 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	reserveCtx, stopReserve := context.WithCancel(d.taskCtx)
 	stopOnWithdrawal := context.AfterFunc(ticket.withdrawnCtx, stopReserve)
 	stopOnCancel := context.AfterFunc(ctx, stopReserve)
-	journal, reserveErr := d.events.reserve(reserveCtx)
+	journal, reserveErr := d.events.Reserve(reserveCtx)
 	stopOnWithdrawal()
 	stopOnCancel()
 	stopReserve()
 	if ticket.withdrawnCtx.Err() != nil || ctx.Err() != nil {
 		if reserveErr == nil {
-			journal.release()
+			journal.Release()
 		}
 		return cancelledPermissionResponse(), "", nil, true, nil
 	}
@@ -772,7 +795,7 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 		ticket.settle(func(withdrawn bool) {
 			withdrawn = withdrawn || ctx.Err() != nil
 			if withdrawn {
-				journal.release()
+				journal.Release()
 				withdrawnBeforeSettle = true
 				return
 			}
@@ -791,7 +814,7 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	ticket.settle(func(withdrawn bool) {
 		withdrawn = withdrawn || ctx.Err() != nil
 		if withdrawn {
-			journal.release()
+			journal.Release()
 			result = cancelledPermissionResponse()
 			return
 		}
@@ -939,20 +962,31 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 	}
 	registered := false
 	announced := false
+	// The mutation guard keeps a quiescence from cutting between the
+	// terminal's registration and its spawn.
+	var mutationGuard *quiesceMutationGuard
+	defer func() {
+		if mutationGuard != nil {
+			mutationGuard.release()
+		}
+	}()
 	spawned, err := func() (string, error) {
 		if ownerErr != nil {
 			return "", ownerErr
 		}
 		if owner != nil {
-			registered = true
-			relay := owner.Lock()
-			err := relay.AgentTerminalStarted(core.ActiveAgentTerminal{
+			if mutationGuard = owner.mutationGate.tryEnter(); mutationGuard == nil {
+				return "", errors.New("relay session is quiescing")
+			}
+			terminal := core.ActiveAgentTerminal{
 				TerminalID: terminalID, Command: command, StartedAtMs: startedAtMs,
-			})
-			relay.Unlock()
-			if err != nil {
+			}
+			if err := RelayWriteValue(owner, func(relay *DurableRelay) error {
+				return relay.AgentTerminalStarted(terminal)
+			}); err != nil {
 				return "", err
 			}
+			registered = true
 		}
 		if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventTerminalStarted{
 			TerminalID: terminalID, Command: command, StartedAtMs: startedAtMs,
@@ -961,11 +995,27 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 		}
 		announced = true
 		if registered {
+			if gate := takeTerminalSpawnTestGate(); gate != nil {
+				close(gate.reached)
+				<-gate.release
+			}
 			if err := core.ReachTestHook("adoption_terminal_admitted_before_spawn"); err != nil {
 				return "", err
 			}
 		}
-		return d.terminals.createWithID(terminalID, spawn, d.events)
+		spawnedID, err := d.terminals.createWithID(terminalID, spawn, d.events)
+		if err != nil {
+			return "", err
+		}
+		if owner != nil {
+			RelayWriteValue(owner, func(relay *DurableRelay) struct{} {
+				if err := relay.spoilCheckpointCut(); err != nil {
+					slog.Warn("could not invalidate checkpoint cut after starting terminal", "error", err)
+				}
+				return struct{}{}
+			})
+		}
+		return spawnedID, nil
 	}()
 	if err == nil {
 		return schema.CreateTerminalResponse{TerminalID: schema.TerminalId(spawned)}, nil
@@ -976,9 +1026,10 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 	failureQueued := announced &&
 		emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventTerminalStartFailed{TerminalID: terminalID}) == nil
 	if registered && !failureQueued && owner != nil {
-		relay := owner.Lock()
-		cleanup := relay.AgentTerminalClosed(terminalID)
-		relay.Unlock()
+		cleanupID := terminalID
+		cleanup := RelayWriteValue(owner, func(relay *DurableRelay) error {
+			return relay.AgentTerminalClosed(cleanupID)
+		})
 		if cleanup != nil {
 			err = fmt.Errorf("could not withdraw failed terminal inventory: %v: %w", cleanup, err)
 		}
@@ -1193,6 +1244,11 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 		}
 		slog.Warn("salvaged an unrepresentable ACP tool update as a failed settle", "error", err)
 		update = *salvaged
+	}
+	if update.ConfigOptionUpdate != nil {
+		if err := normalizeConfigOptions(harness, &update.ConfigOptionUpdate.ConfigOptions); err != nil {
+			return acpInternalError("normalize ACP config options: " + err.Error())
+		}
 	}
 	if !d.liveHistoryEnabled.Load() {
 		if !core.SessionUpdateIsSessionState(&update) {
@@ -1544,8 +1600,25 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 // `cancelled`. ACP requires that order of a client that cancels a turn, and
 // reserves `cancelled` for it.
 func cancelPromptTurn(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, pending *PendingElicitations) error {
+	beginPromptCancel(terminals, pending)
+	return finishPromptCancel(ctx, connection, sessionID, pending)
+}
+
+// beginPromptCancel is the part of cancelPromptTurn that never waits, so it
+// may run on the relay writer: it stops the turn's terminals and marks the
+// turn withdrawn before the agent is told of the cancel.
+func beginPromptCancel(terminals *TerminalRegistry, pending *PendingElicitations) {
 	terminals.KillLive()
 	pending.beginWithdrawal()
+}
+
+// finishPromptCancel is the rest of cancelPromptTurn: it sends
+// `session/cancel` and then withdraws the tool permission requests. Notify
+// returns once the frame is written to the harness's stdin, which does not
+// happen while the harness leaves a full pipe unread, so this must never run
+// on the relay writer. Rust's send_notification only queues the frame, which
+// is why its whole cancel can; acp-go has no public queue-only send.
+func finishPromptCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, pending *PendingElicitations) error {
 	sent := connection.Notify(context.WithoutCancel(ctx), "session/cancel", schema.CancelNotification{SessionID: sessionID})
 	// Some agents (Kimi, I2-15) never withdraw the request themselves, which
 	// left the form open on an idle session.
@@ -1995,7 +2068,7 @@ func promptReturnedWithoutUpdates(stopReason schema.StopReason, updatesBefore, u
 	return stopReason == schema.StopReasonEndTurn && updatesBefore == updatesAfter
 }
 
-func driveConnection(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func driveConnection(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
 	// Terminals belong to the connection. However the session ends —
 	// closed, failed, or with its command channel dropped — their process
 	// groups must not outlive it.
@@ -2009,14 +2082,14 @@ func driveConnection(ctx context.Context, connection *acp.Connection, spec *Laun
 
 // applyCancel cancels the turn and reports it. It returns the error the
 // cancel notification failed to send with, when it did.
-func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events *runtimeEventQueue, terminals *TerminalRegistry, pending *PendingElicitations) (*string, error) {
+func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events *RuntimeEventSender, terminals *TerminalRegistry, pending *PendingElicitations) (*string, error) {
 	outcome := cancelPromptTurn(ctx, connection, sessionID, terminals, pending)
 	return reportCancel(ctx, events, cancelID, outcome)
 }
 
 // reportCancel reports how sending a cancel notification went, and returns
 // the error it failed with, when it did.
-func reportCancel(ctx context.Context, events *runtimeEventQueue, cancelID string, outcome error) (*string, error) {
+func reportCancel(ctx context.Context, events *RuntimeEventSender, cancelID string, outcome error) (*string, error) {
 	if err := outcome; err != nil {
 		slog.Warn("failed to send ACP cancel notification", "error", acpErrorDisplay(err), "request_id", cancelID)
 		sendError := acpErrorDisplay(err)
@@ -2221,7 +2294,7 @@ func jsonValueDebug(value any) string {
 
 // settleSteer reports a steering request's outcome: the bridge's answer, or
 // the error it failed with.
-func settleSteer(ctx context.Context, events *runtimeEventQueue, pending PendingSteer, outcome asyncResult[any]) error {
+func settleSteer(ctx context.Context, events *RuntimeEventSender, pending PendingSteer, outcome asyncResult[any]) error {
 	var status *string
 	if outcome.err == nil {
 		status, _ = jsonGetString(outcome.value, "outcome")
@@ -2274,7 +2347,7 @@ func settleSteer(ctx context.Context, events *runtimeEventQueue, pending Pending
 // without it within two seconds, delivery is reported as unconfirmed and the
 // queued input is held. pendingSteer is Rust's `&mut Option<PendingSteer>`:
 // it is taken.
-func settleSteerAtTurnEnd(ctx context.Context, events *runtimeEventQueue, pendingSteer **PendingSteer) error {
+func settleSteerAtTurnEnd(ctx context.Context, events *RuntimeEventSender, pendingSteer **PendingSteer) error {
 	pending := *pendingSteer
 	if pending == nil {
 		return nil
@@ -2370,11 +2443,11 @@ func harnessReportsMissingNativeSession(spec *LaunchSpec, err error) bool {
 
 // recordDelegatedQuestion: the original ACP responder closes the form; no
 // later RPC can cancel a reused id.
-func recordDelegatedQuestion(ctx context.Context, events *runtimeEventQueue, request core.ElicitationRequest) error {
+func recordDelegatedQuestion(ctx context.Context, events *RuntimeEventSender, request core.ElicitationRequest) error {
 	return recordRefusedQuestion(ctx, events, request, "cancel")
 }
 
-func recordRefusedQuestion(ctx context.Context, events *runtimeEventQueue, request core.ElicitationRequest, action string) error {
+func recordRefusedQuestion(ctx context.Context, events *RuntimeEventSender, request core.ElicitationRequest, action string) error {
 	elicitationID := request.ID
 	if emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationRequested{Request: request}) != nil {
 		return relayEventChannelError()

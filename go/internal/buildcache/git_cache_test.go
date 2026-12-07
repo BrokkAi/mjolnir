@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -184,7 +185,7 @@ func TestPreparingTheCacheLeavesTheOrphanCleanupToTheCaller(t *testing.T) {
 
 // A host that cannot list containers still gets its cleanup, restricted to
 // the launching session, and the failure is not silent.
-func TestTheOrphanCleanupKeepsTheLaunchingSessionWhenContainersCannotBeListed(t *testing.T) {
+func TestTheOrphanCleanupSkipsSessionPruningWhenContainersCannotBeListed(t *testing.T) {
 	gc := PendingCloneCacheGc{
 		host:      CacheHost{},
 		cacheRoot: "/home/test/.cache/mjolnir/git",
@@ -201,8 +202,16 @@ func TestTheOrphanCleanupKeepsTheLaunchingSessionWhenContainersCannotBeListed(t 
 	if len(recording.commands) != 2 {
 		t.Fatalf("%d commands", len(recording.commands))
 	}
-	if !slices.Contains(recording.commands[1].Args, "session-12345678") {
-		t.Fatalf("%q", recording.commands[1].Args)
+	// Script args are: [..., cache_root, limit_kib, engine, prune_sessions].
+	args := recording.commands[1].Args
+	if len(args) == 0 || args[len(args)-1] != "0" {
+		t.Fatalf("%q", args)
+	}
+	if !slices.Contains(args, "podman") {
+		t.Fatalf("%q", args)
+	}
+	if slices.Contains(args, "session-12345678") {
+		t.Fatalf("%q", args)
 	}
 }
 
@@ -215,6 +224,7 @@ func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 	_ = prepareRepository(
 		CacheHost{},
 		"/home/test/.cache/mjolnir/git",
+		"podman",
 		"abc123",
 		"https://github.com/example/app.git",
 		"/home/test/.cache/mjolnir/git/sessions/session-12345678/abc123.git",
@@ -304,6 +314,85 @@ func directoryKib(t *testing.T, path string) uint64 {
 	return size
 }
 
+func TestCutoffGcExpiresOldEntriesAndSharesTheMirrorBudget(t *testing.T) {
+	skipOnWindows(t, "runs sh and touch on the controller")
+	root := t.TempDir()
+	cutoff := filepath.Join(root, "cutoffs/old")
+	mirror := filepath.Join(root, "mirrors/new")
+	mkdirAll(t, cutoff, mirror)
+	writeFile := func(path string, contents []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, contents, 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(cutoff, "objects"), slices.Repeat([]byte{42}, 32768))
+	writeFile(filepath.Join(cutoff, "last-used"), nil)
+	writeFile(filepath.Join(mirror, "objects"), slices.Repeat([]byte{43}, 32768))
+	writeFile(filepath.Join(mirror, "last-used"), nil)
+	run := func(command core.CommandSpec) {
+		t.Helper()
+		if _, err := checked(mustRun(t, command), &command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	touch := core.NewCommandSpec("touch", []string{"-t", "202001010000", filepath.Join(cutoff, "last-used")})
+	run(touch)
+	// Lock-governed staging cleanup: an abandoned cutoff partial without a
+	// lock is reaped, while a locked partial (even old) is preserved.
+	abandonedPartial := filepath.Join(root, "cutoffs/abandoned.partial-1-aaaaaa")
+	activePartial := filepath.Join(root, "cutoffs/active.partial-2-bbbbbb")
+	activeLock := filepath.Join(root, "locks/cutoff-active")
+	mkdirAll(t, abandonedPartial, activePartial, filepath.Join(root, "locks"))
+	writeFile(activeLock, []byte(strconv.Itoa(os.Getpid())+"\n"))
+	run(core.NewCommandSpec("touch", []string{"-t", "202001010000", activePartial}))
+
+	if err := collectGarbageWithLimit(CacheHost{}, root, "podman", &[]string{}, math.MaxUint64, core.ProcessExecutor{}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(cutoff) {
+		t.Fatal("the old cutoff entry was not expired")
+	}
+	if !exists(mirror) {
+		t.Fatal("the mirror was evicted")
+	}
+	if exists(abandonedPartial) {
+		t.Fatal("an unlocked cutoff partial was not reaped")
+	}
+	if !exists(activePartial) {
+		t.Fatal("a locked cutoff partial was reaped")
+	}
+	if err := os.Remove(activeLock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(activePartial); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(filepath.Join(root, "last-gc")); err != nil {
+		t.Fatal(err)
+	}
+	mkdirAll(t, cutoff)
+	writeFile(filepath.Join(cutoff, "objects"), slices.Repeat([]byte{42}, 32768))
+	writeFile(filepath.Join(cutoff, "last-used"), nil)
+	run(touch)
+	// Keep the cutoff fresh enough for the age pass, but older than the mirror.
+	touch = core.NewCommandSpec("touch", []string{"-r", filepath.Join(mirror, "last-used"), filepath.Join(cutoff, "last-used")})
+	run(touch)
+	time.Sleep(time.Second)
+	run(core.NewCommandSpec("touch", []string{filepath.Join(mirror, "last-used")}))
+	limit := directoryKib(t, filepath.Join(root, "mirrors")) + directoryKib(t, filepath.Join(root, "cutoffs")) - 1
+	if err := collectGarbageWithLimit(CacheHost{}, root, "podman", &[]string{}, limit, core.ProcessExecutor{}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(cutoff) {
+		t.Fatal("the cutoff entry survived the shared budget")
+	}
+	if !exists(mirror) {
+		t.Fatal("the newer mirror was evicted")
+	}
+}
+
 // Hard-won: 932a8969f: interrupted GC left its eviction lock.
 // Hard-won: 13c4fc559: interrupted eviction left a partial mirror.
 func TestCacheGcEvictsTheOldestMirrorToMeetItsSoftCap(t *testing.T) {
@@ -340,7 +429,7 @@ func TestCacheGcEvictsTheOldestMirrorToMeetItsSoftCap(t *testing.T) {
 	}
 	limit := total - (oldest+1)/2
 
-	if err := collectGarbageWithLimit(CacheHost{}, cacheRoot, nil, limit, core.ProcessExecutor{}); err != nil {
+	if err := collectGarbageWithLimit(CacheHost{}, cacheRoot, "podman", &[]string{}, limit, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -391,7 +480,7 @@ exec /bin/rm "$@"
 		"CACHE_TEST_MIRRORS":       mirrors,
 		"CACHE_TEST_EVICTION_LOCK": evictionLock,
 	})
-	err := collectGarbageWithLimit(CacheHost{}, cacheRoot, nil, 0, executor)
+	err := collectGarbageWithLimit(CacheHost{}, cacheRoot, "podman", &[]string{}, 0, executor)
 	if err == nil || !strings.Contains(err.Error(), "status 143") {
 		t.Fatalf("error = %v", err)
 	}
@@ -435,7 +524,7 @@ exec /bin/rm "$@"
 	core.InstallFakeCommand(wrappers, "sleep",
 		"#!/bin/sh\necho 'preparation unexpectedly waited for the eviction lock' >&2\nexit 99\n")
 	snapshot := filepath.Join(cacheRoot, "sessions/new/recent.git")
-	if err := prepareRepository(CacheHost{}, cacheRoot, "recent", source, snapshot, nil, nil, nil, executor); err != nil {
+	if err := prepareRepository(CacheHost{}, cacheRoot, "podman", "recent", source, snapshot, nil, nil, nil, executor); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(filepath.Join(snapshot, "HEAD")); err != nil || !info.Mode().IsRegular() {
@@ -448,7 +537,7 @@ exec /bin/rm "$@"
 		t.Fatal("the eviction lock remains")
 	}
 
-	if err := collectGarbage(CacheHost{}, cacheRoot, nil, core.ProcessExecutor{}); err != nil {
+	if err := collectGarbage(CacheHost{}, cacheRoot, "podman", &[]string{}, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 	if exists(trash) {
@@ -466,29 +555,69 @@ func TestCacheGcRemovesOnlyOldOrphanSessionSnapshots(t *testing.T) {
 	orphan := filepath.Join(cacheRoot, "sessions/orphan-session")
 	live := filepath.Join(cacheRoot, "sessions/live-session")
 	starting := filepath.Join(cacheRoot, "sessions/starting-session")
-	mkdirAll(t, orphan, live)
+	otherEngine := filepath.Join(cacheRoot, "sessions/docker-session")
+	legacy := filepath.Join(cacheRoot, "sessions/legacy-session")
+	engines := filepath.Join(cacheRoot, "session-engines")
+	mkdirAll(t, orphan, live, otherEngine, legacy, engines)
+	for name, engine := range map[string]string{
+		"orphan-session":    "podman\n",
+		"live-session":      "podman\n",
+		"starting-session":  "podman\n",
+		"docker-session":    "docker\n",
+		"already-destroyed": "podman\n",
+	} {
+		if err := os.WriteFile(filepath.Join(engines, name), []byte(engine), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// A just-prepared snapshot whose container does not exist yet.
 	inherited := filepath.Join(starting, "repository.git/objects/pack/old.pack")
 	mkdirAll(t, filepath.Dir(inherited))
 	if err := os.WriteFile(inherited, nil, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{orphan, live, inherited} {
+	for _, path := range []string{orphan, live, otherEngine, legacy, inherited} {
 		command := core.NewCommandSpec("touch", []string{"-t", "200001010000", path}).WithPurpose("age test clone-cache snapshot")
 		if _, err := checked(mustRun(t, command), &command); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if err := collectGarbageWithLimit(CacheHost{}, cacheRoot, []string{"live-session"}, cacheMaxKib, core.ProcessExecutor{}); err != nil {
+	// Without a live-container inventory, GC must leave every session
+	// snapshot intact so running shared checkouts never lose their objects.
+	if err := collectGarbageWithLimit(CacheHost{}, cacheRoot, "podman", nil, cacheMaxKib, core.ProcessExecutor{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kept := range []string{orphan, live, otherEngine, legacy, inherited} {
+		if !exists(kept) {
+			t.Fatalf("%s was pruned without a container inventory", kept)
+		}
+	}
+
+	if err := os.Remove(filepath.Join(cacheRoot, "last-gc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectGarbageWithLimit(CacheHost{}, cacheRoot, "podman", &[]string{"live-session"}, cacheMaxKib, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 
 	if exists(orphan) {
 		t.Fatal("an old orphan snapshot remains")
 	}
+	if exists(filepath.Join(engines, "orphan-session")) {
+		t.Fatal("the pruned session's engine record remains")
+	}
+	if exists(filepath.Join(engines, "already-destroyed")) {
+		t.Fatal("the engine record of a missing session remains")
+	}
 	if !exists(live) {
 		t.Fatal("a live session's snapshot was removed")
+	}
+	if !exists(otherEngine) {
+		t.Fatal("podman GC must not prune docker snapshots")
+	}
+	if !exists(legacy) {
+		t.Fatal("GC must not prune snapshots with unknown engine ownership")
 	}
 	// Hard-won: #1567: a just-prepared snapshot with no container yet was
 	// collected because its hardlinked mirror objects carry old times.

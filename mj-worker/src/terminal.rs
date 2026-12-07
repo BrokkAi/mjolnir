@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
+use mj_core::runtime::JoinHandle;
 use tokio::io::AsyncReadExt;
 #[cfg(test)]
 use tokio::sync::mpsc;
 use tokio::sync::watch;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 
 use crate::acp::RuntimeEvent;
 

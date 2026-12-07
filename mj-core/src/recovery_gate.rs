@@ -1,4 +1,5 @@
 //! Per-session coordination between foreground operations and background recovery.
+use crate::state::move_machine::{self, CloseKind};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -140,6 +141,8 @@ impl Default for RecoveryGate {
 #[derive(Default)]
 struct RecoveryGateState {
     closed: bool,
+    next_close_token: u64,
+    close_holds: BTreeMap<String, Vec<(u64, CloseKind)>>,
     /// In-flight work per session, each holder with the cancel flag its
     /// executor watches, so a foreground lifecycle operation can preempt it
     /// instead of waiting. A session's entry is never empty.
@@ -266,6 +269,73 @@ impl ProjectMemorySyncSlot {
             }
             changed.await;
         }
+    }
+}
+
+pub struct CloseKindGuard {
+    gate: Arc<RecoveryGate>,
+    session_id: String,
+    token: u64,
+}
+
+impl Drop for CloseKindGuard {
+    fn drop(&mut self) {
+        let mut state = self.gate.state.lock().unwrap();
+        let holds = state
+            .close_holds
+            .get_mut(&self.session_id)
+            .expect("close hold exists");
+        holds.retain(|(token, _)| *token != self.token);
+        if holds.is_empty() {
+            state.close_holds.remove(&self.session_id);
+        }
+    }
+}
+
+impl RecoveryGateState {
+    fn close_kind(&self, session_id: &str) -> Option<CloseKind> {
+        move_machine::active_close_kind(
+            self.close_holds
+                .get(session_id)
+                .into_iter()
+                .flatten()
+                .map(|(_, kind)| *kind),
+        )
+    }
+}
+
+impl RecoveryGate {
+    pub fn acquire_close_kind(
+        self: &Arc<Self>,
+        session_id: &str,
+        kind: CloseKind,
+    ) -> CloseKindGuard {
+        let mut state = self.state.lock().unwrap();
+        let token = state.next_close_token;
+        state.next_close_token = token.checked_add(1).expect("close token overflow");
+        state
+            .close_holds
+            .entry(session_id.to_owned())
+            .or_default()
+            .push((token, kind));
+        CloseKindGuard {
+            gate: self.clone(),
+            session_id: session_id.to_owned(),
+            token,
+        }
+    }
+
+    pub fn close_kind(&self, session_id: &str) -> Option<CloseKind> {
+        self.state.lock().unwrap().close_kind(session_id)
+    }
+
+    pub fn close_snapshot(&self) -> BTreeMap<String, CloseKind> {
+        let state = self.state.lock().unwrap();
+        state
+            .close_holds
+            .keys()
+            .filter_map(|id| state.close_kind(id).map(|kind| (id.clone(), kind)))
+            .collect()
     }
 }
 
@@ -1343,6 +1413,27 @@ impl<T> ObservationReceiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_holds_use_per_operation_tokens_and_preserve_dominant_kind() {
+        let gate = Arc::new(RecoveryGate::default());
+        assert_eq!(gate.close_kind("child"), None);
+        let restart = gate.acquire_close_kind("child", CloseKind::Restart);
+        assert_eq!(gate.close_kind("child"), Some(CloseKind::Restart));
+        let suspend = gate.acquire_close_kind("child", CloseKind::Suspend);
+        assert_eq!(gate.close_kind("child"), Some(CloseKind::Suspend));
+        let close = gate.acquire_close_kind("child", CloseKind::Close);
+        let preempting_close = gate.acquire_close_kind("child", CloseKind::Close);
+        drop(suspend);
+        drop(close);
+        assert_eq!(gate.close_kind("child"), Some(CloseKind::Close));
+        assert_eq!(gate.close_snapshot().get("child"), Some(&CloseKind::Close));
+        drop(preempting_close);
+        assert_eq!(gate.close_kind("child"), Some(CloseKind::Restart));
+        drop(restart);
+        assert_eq!(gate.close_kind("child"), None);
+        assert!(gate.close_snapshot().is_empty());
+    }
 
     #[tokio::test]
     async fn lifecycle_reservation_preempts_background_work_before_releasing_admission() {

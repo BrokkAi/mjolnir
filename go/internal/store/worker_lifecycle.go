@@ -107,6 +107,22 @@ func Require(ctx context.Context, sessionID string) (*WorkerPermit, error) {
 	return nil, fmt.Errorf("worker mutation for %s has no lifecycle owner", sessionID)
 }
 
+// RestoredNativeSessionAccepted: a replacement may open a different native
+// session only when it identifies the previous one as unused and therefore
+// safely replaceable.
+func RestoredNativeSessionAccepted(previous, opened string, replacedUnused *string) bool {
+	return core.NativeSessionAccepted(previous, opened, replacedUnused)
+}
+
+// AdoptReplacementNativeSession records the native session a replacement
+// opened. ctx must carry the session's worker permit.
+func AdoptReplacementNativeSession(ctx context.Context, sessionID, opened string) error {
+	if _, err := Require(ctx, sessionID); err != nil {
+		return err
+	}
+	return AdoptNativeSessionID(sessionID, opened)
+}
+
 // ObserveWorkerRestartOutcome observes a completed boot while holding
 // ownership through the snapshot read. A live swap retains its owner; an
 // abandoned failed boot can be retried.
@@ -117,17 +133,17 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	if err != nil {
 		return err
 	}
-	if intent == nil || !workerLifecycleSameTarget(intent.Target, target) {
+	if intent == nil {
 		return nil
 	}
 	operational := snapshot.Operational.Get()
 	if operational == nil {
 		operational = &core.RelayOperationalState{}
 	}
-	failed := operational.HarnessPreparationFailed()
-	ready := operational.NativeSessionIsReady() || operational.CheckpointOnly ||
-		operational.Execution == core.RelayExecutionStateClosed
-	if !ready && !failed {
+	ready, failed := core.SnapshotReadiness(operational)
+	// Preserve the early return: a foreign or incomplete snapshot must not
+	// trigger a phase read or settle another target's intent.
+	if !core.WorkerRestartMachineIsObservable(workerLifecycleSameTarget(intent.Target, target), ready, failed) {
 		return nil
 	}
 	if failed {
@@ -138,11 +154,8 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	if err != nil {
 		return err
 	}
-	prepared := phase != nil && *phase == WorkerRestartPhasePrepared
-	if !failed && !prepared && intent.DesiredBuild != "" &&
-		(snapshot.WorkerBuild == nil || *snapshot.WorkerBuild != intent.DesiredBuild) {
-		// Handoff can interrupt a swap before the old process stops. A ready
-		// old worker is an aborted swap, not a pending boot to kill.
+	outcome := core.WorkerRestartMachineStep(true, ready, failed, phase, intent.DesiredBuild, snapshot.WorkerBuild)
+	if outcome == core.WorkerRestartMachineEffectRetireIntent && !failed && (phase == nil || *phase != WorkerRestartPhasePrepared) {
 		actual := "None"
 		if snapshot.WorkerBuild != nil {
 			actual = "Some(" + core.RustDebugString(*snapshot.WorkerBuild) + ")"
@@ -150,11 +163,20 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 		slog.Warn("ready worker did not reach replacement build; releasing failed intent",
 			"session_id", sessionID, "expected", intent.DesiredBuild, "actual", actual)
 	}
-	if !failed && !prepared &&
-		(intent.DesiredBuild == "" || (snapshot.WorkerBuild != nil && *snapshot.WorkerBuild == intent.DesiredBuild)) {
+	switch outcome {
+	case core.WorkerRestartMachineEffectWait:
+		return nil
+	case core.WorkerRestartMachineEffectActivateIntent:
+		if opened := operational.NativeSessionID; opened != nil {
+			if err := AdoptReplacementNativeSession(ctx, sessionID, *opened); err != nil {
+				return err
+			}
+		}
 		return ActivateWorkerRestart(ctx, sessionID, intent.OperationID)
+	case core.WorkerRestartMachineEffectRetireIntent:
+		return FinishWorkerRestart(ctx, sessionID, intent.OperationID)
 	}
-	return FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+	panic("observation returned an unrelated effect")
 }
 
 func (p *WorkerPermit) VerifyCachedTarget(state *core.StateState) error {

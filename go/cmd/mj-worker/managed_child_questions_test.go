@@ -204,6 +204,7 @@ for line in sys.stdin:
 		Request:         core.RelayRequestSubmit{CommandID: "child-prompt", Command: textPrompt("run a command")},
 	})
 	acceptedOk(t, accepted, true)
+	relay.Shutdown() // drop(relay): the worker started below takes the root's lock.
 
 	harnessHome := filepath.Join(temp, "harness-home")
 	if err := os.MkdirAll(harnessHome, 0o777); err != nil {

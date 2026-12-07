@@ -1638,14 +1638,25 @@ pull_policy = "never"
             raise ScenarioFailure(f"suspend preflight returned {status}: {preflight!r}")
         if any(preflight.get(key) for key in ("untracked", "nested_repositories", "untracked_stashes", "keep_dir_entries")):
             raise ScenarioFailure(f"expected clean suspend inventory: {preflight!r}")
+        # A review's own turn can still be settling when start-review answers.
+        # Suspend refuses a running or starting turn with the documented
+        # "retry later" hint, so retry that transient refusal and fail on
+        # anything else or once the deadline passes.
         # Hard-won: 356497937: checkpoint capture overflowed the daemon stack during suspend.
-        status, value = self.request(
-            "POST",
-            "/api/v1/actions",
-            {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False},
-        )
-        if status != 202:
-            raise ScenarioFailure(f"close action returned {status}: {value!r}")
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            status, value = self.request(
+                "POST",
+                "/api/v1/actions",
+                {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False},
+            )
+            if status == 202:
+                break
+            if status != 409 or "a turn is running or starting" not in repr(value):
+                raise ScenarioFailure(f"close action returned {status}: {value!r}")
+            if time.monotonic() >= deadline:
+                raise ScenarioFailure(f"close action returned {status}: {value!r}")
+            time.sleep(0.1)
         self.record_action("close", session_id=session_id)
         self.wait_snapshot(
             lambda value: (self.session(value, session_id) or {}).get("state") == "suspended",

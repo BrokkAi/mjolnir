@@ -9,10 +9,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -47,26 +45,29 @@ func localReportChildEndpoint(t *testing.T, pair workerPair) (*SubagentEndpoint,
 
 func localReportStartTurn(t *testing.T, relay *RelayCell, commandID, text string) {
 	t.Helper()
-	owner := relay.Lock()
-	defer owner.Unlock()
-	submitRelay(owner.DurableRelay, commandID, prompt(text))
-	rtMust(owner.ClaimPendingCommands(true))
-	if origin, ok := owner.originatingCommandID(); !ok || origin != commandID {
-		t.Fatalf("%s must be the running turn", commandID)
-	}
+	relay.Write(func(owner *DurableRelay) {
+
+		submitRelay(owner, commandID, prompt(text))
+		rtMust(owner.ClaimPendingCommands(true))
+		if origin, ok := owner.originatingCommandID(); !ok || origin != commandID {
+			t.Fatalf("%s must be the running turn", commandID)
+		}
+	})
 }
 
 func localReportFinishTurn(t *testing.T, relay *RelayCell, commandID string) {
 	t.Helper()
-	owner := relay.Lock()
-	defer owner.Unlock()
-	rtMust(owner.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+	relay.Write(func(owner *DurableRelay) {
+
+		rtMust(owner.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+	})
 }
 
 func localReportSetReviewOpen(relay *RelayCell, commandID string, open bool) {
-	owner := relay.Lock()
-	defer owner.Unlock()
-	submitRelay(owner.DurableRelay, commandID, core.RelayCommandSetReviewOpen{Open: open})
+	relay.Write(func(owner *DurableRelay) {
+
+		submitRelay(owner, commandID, core.RelayCommandSetReviewOpen{Open: open})
+	})
 }
 
 // localReportCall is a socket call in flight: abort is Rust's task abort.
@@ -154,9 +155,10 @@ var localReportAlreadyDelivered = map[string]any{
 }
 
 func localReportRecordedHandbacks(relay *RelayCell) []core.SubagentHandback {
-	owner := relay.Lock()
-	defer owner.Unlock()
-	return slices.Clone(owner.recordedHandbacks())
+	return RelayWriteValue(relay, func(owner *DurableRelay) []core.SubagentHandback {
+
+		return slices.Clone(owner.recordedHandbacks())
+	})
 }
 
 func localReportQueued(endpoint *SubagentEndpoint, requestID string) bool {
@@ -349,11 +351,12 @@ func localReportWaitForReceipt(t *testing.T, endpoint *SubagentEndpoint, ordinal
 	t.Helper()
 	for range 200 {
 		if endpoint.relay != nil {
-			owner := endpoint.relay.Lock()
-			recorded := slices.ContainsFunc(owner.locallyReportedFinishes(), func(receipt core.LocalFinishReceipt) bool {
-				return receipt.CompletedOrdinal == ordinal
+			var recorded bool
+			endpoint.relay.Write(func(owner *DurableRelay) {
+				recorded = slices.ContainsFunc(owner.locallyReportedFinishes(), func(receipt core.LocalFinishReceipt) bool {
+					return receipt.CompletedOrdinal == ordinal
+				})
 			})
-			owner.Unlock()
 			if recorded {
 				return
 			}
@@ -399,10 +402,11 @@ func TestAPlainChildDeliversACompletedReportAndRecordsTheReceipt(t *testing.T) {
 		t.Fatal("the report carries facts")
 	}
 	localReportWaitForReceipt(t, endpoint, 7)
-	owner := endpoint.relay.Lock()
-	receipts := owner.locallyReportedFinishes()
-	receipt := receipts[len(receipts)-1]
-	owner.Unlock()
+	var receipt core.LocalFinishReceipt
+	endpoint.relay.Write(func(owner *DurableRelay) {
+		receipts := owner.locallyReportedFinishes()
+		receipt = receipts[len(receipts)-1]
+	})
 	if receipt.ParentAcceptedOrdinal == nil || *receipt.ParentAcceptedOrdinal != 1 {
 		t.Fatalf("the parent relay's acceptance ordinal becomes the parent-side receipt: %v", receipt.ParentAcceptedOrdinal)
 	}
@@ -514,6 +518,7 @@ func TestRetryingACompletedHandbackReturnsTheOriginalReply(t *testing.T) {
 
 // A handback that already fell through to the daemon queue keeps that
 // binding: a retry must not answer it locally when the review closes.
+// Hard-won: 47391324352: fixed yields let the test inspect the queue before insertion.
 func TestAQueuedHandbackRetryStaysWithTheDaemonQueue(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	endpoint, relay := localReportChildEndpoint(t, pair)
@@ -523,17 +528,37 @@ func TestAQueuedHandbackRetryStaysWithTheDaemonQueue(t *testing.T) {
 	localReportWaitForQueued(t, endpoint, "report-1")
 	call.abort()
 	localReportSetReviewOpen(relay, "review-closed-turn", false)
-	// Retry the same request id while its queued copy waits for the daemon.
-	// Rust yields fifty times before it aborts the call; here the call is
-	// given time to answer, and an answer within it would be a local one.
-	call = localReportStartCall(t, endpoint, localReportHandbackRequest("report-1", "done"))
-	if err := call.client.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
-		t.Fatal(err)
+	// Run the retry through admission until it waits for the daemon. The gate
+	// is held through the local decision and enqueue, so an unlocked gate and
+	// a registered waiter establish that boundary.
+	type retried struct {
+		reply socketReply
+		err   error
 	}
-	if line, err := bufio.NewReader(call.client).ReadString('\n'); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the retried call answered before the daemon did: %q, %v", line, err)
+	retry := make(chan retried, 1)
+	go func() {
+		reply, err := subagentsExecuteRequest(t.Context(), localReportHandbackRequest("report-1", "done"), endpoint)
+		retry <- retried{reply, err}
+	}()
+	deadline := time.Now().Add(ioTimeout)
+	for {
+		waiting := false
+		endpoint.state.mu.Lock()
+		waiting = endpoint.state.state.liveWaiters["report-1"] == 1
+		endpoint.state.mu.Unlock()
+		if waiting && len(endpoint.handbackGate.slot) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the retry never waited for the daemon")
+		}
+		time.Sleep(time.Millisecond)
 	}
-	call.abort()
+	select {
+	case outcome := <-retry:
+		t.Fatalf("the retry must wait for the daemon: %#v, %v", outcome.reply, outcome.err)
+	default:
+	}
 	queued, completions := endpoint.snapshot()
 	if !slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == "report-1" }) {
 		t.Fatal("the retried request stays in the daemon queue")
@@ -543,6 +568,22 @@ func TestAQueuedHandbackRetryStaysWithTheDaemonQueue(t *testing.T) {
 	}
 	if len(localReportRecordedHandbacks(relay)) != 0 {
 		t.Fatal("nothing is recorded locally")
+	}
+	if _, err := endpoint.Complete(core.SubagentToolResult{
+		RequestID: "report-1", CompletedAtMs: 1, IsError: false, Message: "daemon reply",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case outcome := <-retry:
+		if outcome.err != nil {
+			t.Fatal(outcome.err)
+		}
+		if outcome.reply.Result == nil || outcome.reply.Result.Message != "daemon reply" {
+			t.Fatalf("the retry received %#v", outcome.reply)
+		}
+	case <-time.After(ioTimeout):
+		t.Fatal("the retry never received the daemon reply")
 	}
 }
 

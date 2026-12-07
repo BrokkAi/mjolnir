@@ -5,12 +5,32 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// lockFileMatchesPath is whether file is still the file at path: one that
+// was unlinked or replaced is no longer the launch's waiter lock.
+func lockFileMatchesPath(file *os.File, path string) (bool, error) {
+	pathInfo, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect daemon launch waiter path: %w", err)
+	}
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return false, fmt.Errorf("inspect daemon launch waiter file: %w", err)
+	}
+	return os.SameFile(fileInfo, pathInfo), nil
+}
 
 // configureWaiterChild has nothing to add on Unix.
 func configureWaiterChild(*exec.Cmd) {}

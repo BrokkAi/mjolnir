@@ -1035,6 +1035,9 @@ func (c *apiClient) suspend(ctx context.Context, sessionID string, consent *core
 		{Key: "without_checkpoint", Value: consent.WithoutCheckpoint},
 		{Key: "history_only", Value: consent.HistoryOnly},
 	}
+	if consent.Interrupt {
+		payload.Set("interrupt", true)
+	}
 	if consent.ConfirmNoCheckpoint {
 		payload.Set("confirm_no_checkpoint", true)
 	}

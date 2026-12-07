@@ -30,7 +30,7 @@ Deliver the smallest change that satisfies the user's literal request using
 existing mechanisms before starting adjacent improvements. Avoid stopgap fixes
 when planned work will soon remove the defect's cause; record and reproduce it
 for the real fix instead, unless waiting causes wrong answers, data loss, or
-growing operational harm. Fix legitimate P2 bugs when the design is sound; never override real bugs to save a round. Three consecutive non-clean review rounds trigger a design-fragility check-in: `request_review` and `override_review` pause until the user approves how to proceed, or the parent approves after an orchestrator calls `handback`, even when a redesign is already needed. Among the options at that check-in, consider pushing a clean subset first: split out the changes with no open findings, review and push them on their own, and keep iterating only on the tricky pieces.
+growing operational harm. Fix legitimate P2 bugs when the design is sound; never override real bugs to save a round. Three consecutive non-clean review rounds trigger a design-fragility check-in: `request_review` and `override_review` pause until the user approves how to proceed, or the parent approves after an orchestrator calls `handback`, even when a redesign is already needed. One option worth weighing is pushing a clean subset first while the tricky pieces keep iterating.
 
 Prefer spawned children for bounded slices; create a helper session only when
 work fans out to multiple children or needs a target or bundle a child cannot

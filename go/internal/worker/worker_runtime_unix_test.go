@@ -28,6 +28,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -188,9 +189,10 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 	if pending := memory.history.Requests(); len(pending) != 0 {
 		t.Fatalf("abandoned history requests remain: %#v", pending)
 	}
-	guard := relay.Lock()
-	sessionID := guard.OperationalState().SessionID
-	guard.Unlock()
+	var sessionID string
+	relay.Write(func(guard *DurableRelay) {
+		sessionID = guard.OperationalState().SessionID
+	})
 	if sessionID != "history-test" {
 		t.Fatal(sessionID)
 	}
@@ -309,6 +311,40 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
 		}
 	}
+	config.Harness = core.HarnessKindMcode
+	config.Environment = map[string]string{core.HarnessKindMcode.HomeEnv(): home}
+	mcodeConfig := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(mcodeConfig, []byte("defaultModel: minimax_api/MiniMax-M4\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if got := core.SubagentPolicyDefaultFor(core.HarnessKindMcode); got.Mode != core.SubagentPolicyNative {
+		t.Fatalf("mcode's default policy is %+v", got)
+	}
+	for _, policy := range []core.SubagentPolicy{
+		{Mode: core.SubagentPolicyNone},
+		{Mode: core.SubagentPolicyNative},
+		{Mode: core.SubagentPolicyMjolnir, Orchestrators: false, Straightforward: nil, Subtle: nil},
+	} {
+		config.Subagents = policy
+		apply(&config)
+		written, err := os.ReadFile(mcodeConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var document map[string]any
+		if err := yaml.Unmarshal(written, &document); err != nil {
+			t.Fatal(err)
+		}
+		if document["defaultModel"] != "minimax_api/MiniMax-M4" {
+			t.Fatalf("%+v: defaultModel %v", policy, document["defaultModel"])
+		}
+		features := document["agents"].(map[string]any)["default"].(map[string]any)["features"].(map[string]any)
+		for _, feature := range []string{"delegation", "mavis"} {
+			if features[feature] != !policy.SuppressesNative() {
+				t.Fatalf("%s under %+v: %v", feature, policy, features[feature])
+			}
+		}
+	}
 }
 
 func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *testing.T) {
@@ -333,23 +369,24 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 					t.Fatalf("%#v", response)
 				}
 			}
-			guard := relay.Lock()
-			if _, err := guard.ClaimPendingCommands(true); err != nil {
-				t.Fatal(err)
-			}
-			guard.Unlock()
+			relay.Write(func(guard *DurableRelay) {
+				if _, err := guard.ClaimPendingCommands(true); err != nil {
+					t.Fatal(err)
+				}
+			})
 			response := server.request(t, "cut", core.RelayRequestBeginLiveBaseline{})
 			if _, ok := runtimeUnixPayload(t, response).(core.RelayResponsePayloadLiveBaselineWaiting); !ok {
 				t.Fatalf("%#v", response)
 			}
 			claimShells := func() []core.ClaimedRelayCommand {
-				guard := relay.Lock()
-				defer guard.Unlock()
-				claimed, err := guard.ClaimPendingUserShellCommandsUpTo(1)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return claimed
+				return RelayWriteValue(relay, func(guard *DurableRelay) []core.ClaimedRelayCommand {
+
+					claimed, err := guard.ClaimPendingUserShellCommandsUpTo(1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return claimed
+				})
 			}
 			if claimed := claimShells(); len(claimed) != 0 {
 				t.Fatalf("queued work ran during the adoption wait: %#v", claimed)
@@ -383,11 +420,11 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 					return struct{}{}
 				})
 			} else {
-				guard := relay.Lock()
-				if _, err := guard.RecordCommandCompleted("running-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"}); err != nil {
-					t.Fatal(err)
-				}
-				guard.Unlock()
+				relay.Write(func(guard *DurableRelay) {
+					if _, err := guard.RecordCommandCompleted("running-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"}); err != nil {
+						t.Fatal(err)
+					}
+				})
 				started := runtimeUnixReceive(t, reader, conn)
 				if _, ok := runtimeUnixPayload(t, started).(core.RelayResponsePayloadLiveBaselineStarted); !ok {
 					t.Fatalf("%#v", started)
@@ -425,13 +462,15 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 					cut.State.ActiveUserShells[0].StartedAtMs != nil {
 					t.Errorf("shells %#v", cut.State.ActiveUserShells)
 				}
-				guard = relay.Lock()
-				if _, err := guard.ClaimPendingCommands(true); err != nil {
-					t.Fatal(err)
-				}
-				state := guard.OperationalState()
-				latest := guard.LatestOrdinal()
-				guard.Unlock()
+				var state core.RelayOperationalState
+				var latest uint64
+				relay.Write(func(guard *DurableRelay) {
+					if _, err := guard.ClaimPendingCommands(true); err != nil {
+						t.Fatal(err)
+					}
+					state = guard.OperationalState()
+					latest = guard.LatestOrdinal()
+				})
 				if state.ActivePrompt == nil || state.ActivePrompt.CommandID != "next-prompt" {
 					t.Errorf("active prompt %#v", state.ActivePrompt)
 				}
@@ -490,26 +529,28 @@ func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
 						t.Fatalf("%#v", response)
 					}
 				}
-				guard := relay.Lock()
-				if _, err := guard.ClaimPendingCommands(true); err != nil {
-					guard.Unlock()
-					t.Fatal(err)
-				}
-				// A live harness terminal keeps the wait going once the turn
-				// ends, without holding the queue itself.
-				if err := guard.AgentTerminalStarted(core.ActiveAgentTerminal{TerminalID: "terminal", Command: "sleep 600", StartedAtMs: 1}); err != nil {
-					guard.Unlock()
-					t.Fatal(err)
-				}
-				guard.Unlock()
+				relay.Write(func(guard *DurableRelay) {
+					if _, err := guard.ClaimPendingCommands(true); err != nil {
+
+						t.Fatal(err)
+					}
+					// A live harness terminal keeps the wait going once the turn
+					// ends, without holding the queue itself.
+					if err := guard.AgentTerminalStarted(core.ActiveAgentTerminal{TerminalID: "terminal", Command: "sleep 600", StartedAtMs: 1}); err != nil {
+
+						t.Fatal(err)
+					}
+				})
 				response := server.request(t, "cut", core.RelayRequestBeginLiveBaseline{})
 				if _, ok := runtimeUnixPayload(t, response).(core.RelayResponsePayloadLiveBaselineWaiting); !ok {
 					t.Fatalf("%#v", response)
 				}
-				guard = relay.Lock()
-				_, err := guard.RecordCommandCompleted("running-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
-				queued := len(guard.snapshot.QueuedPrompts)
-				guard.Unlock()
+				var err error
+				var queued int
+				relay.Write(func(guard *DurableRelay) {
+					_, err = guard.RecordCommandCompleted("running-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+					queued = len(guard.snapshot.QueuedPrompts)
+				})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -528,18 +569,22 @@ func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
 				awaitGoroutineParkedIn(t, "the live baseline wait", "worker.awaitLiveBaseline(")
 			}
 			// Observe, unlike Lock, is not a release that would wake the wait.
-			observer := relay.Observe()
-			before := observer.LatestOrdinal()
-			observer.Unlock()
+			var before uint64
+			relay.Read(func(observer *DurableRelay) {
+				before = observer.LatestOrdinal()
+			})
 
 			server.abort()
 			joinAbortedAcceptLoop(t, server)
 
-			guard := relay.Lock()
-			after := guard.LatestOrdinal()
-			barrier := guard.snapshot.CheckpointBarrier
-			queued := len(guard.snapshot.QueuedPrompts)
-			guard.Unlock()
+			var after uint64
+			var barrier *string
+			var queued int
+			relay.Write(func(guard *DurableRelay) {
+				after = guard.LatestOrdinal()
+				barrier = guard.snapshot.CheckpointBarrier
+				queued = len(guard.snapshot.QueuedPrompts)
+			})
 			if after != before {
 				t.Fatalf("the aborted connection wrote to the relay: ordinal %d became %d", before, after)
 			}
@@ -589,66 +634,68 @@ func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) 
 		t.Fatal("installation planned")
 	}
 	install.run(context.Background(), root, relay)
-	guard := relay.Lock()
-	defer guard.Unlock()
-	payload, err := guard.DrainMailbox("PostToolBatch", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
-	if !ok || drained.Text == nil {
-		t.Fatalf("drain returned another payload: %#v", payload)
-	}
-	text := *drained.Text
-	if drained.Count != 2 {
-		t.Fatalf("%d items: %s", drained.Count, text)
-	}
-	started := strings.Index(text, "being installed in the background")
-	finished := strings.Index(text, "did not finish")
-	if started < 0 || finished < 0 || started >= finished {
-		t.Fatal(text)
-	}
-	if !strings.Contains(text, "mise.toml") || !strings.Contains(text, "second message") {
-		t.Fatal(text)
-	}
-	if !strings.Contains(text, "42") || !strings.Contains(text, "project-tools.log") || !strings.Contains(text, "rerun `mise install`") {
-		t.Fatal(text)
-	}
-	events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var notices []string
-	for _, event := range events {
-		if notice, ok := event.Observation.(core.RelayObservationNotice); ok {
-			notices = append(notices, notice.Message)
+	relay.Write(func(guard *DurableRelay) {
+
+		payload, err := guard.DrainMailbox("PostToolBatch", nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if len(notices) != 2 {
-		t.Fatalf("notices %#v", notices)
-	}
-	found := false
-	for _, message := range notices {
-		found = found || (strings.Contains(message, "mise install") && strings.Contains(message, "42") && strings.Contains(message, "project-tools.log"))
-	}
-	if !found {
-		t.Fatalf("notices %#v", notices)
-	}
-	log, err := os.ReadFile(filepath.Join(root, projectToolsLogFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(log) <= 262144 {
-		t.Fatalf("the log holds %d bytes", len(log))
-	}
-	if !strings.Contains(string(log), "recipe failed") {
-		t.Fatal("the log lacks the recipe's stderr")
-	}
+		drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
+		if !ok || drained.Text == nil {
+			t.Fatalf("drain returned another payload: %#v", payload)
+		}
+		text := *drained.Text
+		if drained.Count != 2 {
+			t.Fatalf("%d items: %s", drained.Count, text)
+		}
+		started := strings.Index(text, "being installed in the background")
+		finished := strings.Index(text, "did not finish")
+		if started < 0 || finished < 0 || started >= finished {
+			t.Fatal(text)
+		}
+		if !strings.Contains(text, "mise.toml") || !strings.Contains(text, "second message") {
+			t.Fatal(text)
+		}
+		if !strings.Contains(text, "42") || !strings.Contains(text, "project-tools.log") || !strings.Contains(text, "rerun `mise install`") {
+			t.Fatal(text)
+		}
+		events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notices []string
+		for _, event := range events {
+			if notice, ok := event.Observation.(core.RelayObservationNotice); ok {
+				notices = append(notices, notice.Message)
+			}
+		}
+		if len(notices) != 2 {
+			t.Fatalf("notices %#v", notices)
+		}
+		found := false
+		for _, message := range notices {
+			found = found || (strings.Contains(message, "mise install") && strings.Contains(message, "42") && strings.Contains(message, "project-tools.log"))
+		}
+		if !found {
+			t.Fatalf("notices %#v", notices)
+		}
+		log, err := os.ReadFile(filepath.Join(root, projectToolsLogFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(log) <= 262144 {
+			t.Fatalf("the log holds %d bytes", len(log))
+		}
+		if !strings.Contains(string(log), "recipe failed") {
+			t.Fatal("the log lacks the recipe's stderr")
+		}
+	})
 }
 
 func preparationStartedServices(t *testing.T, root string, relay *RelayCell, commands *commandChannel) preparedConnectionServices {
 	return preparedConnectionServices{
 		commands: commands,
+		quiesce:  newQuiesceQueue(),
 		reviewer: &reviewCapture{
 			SessionID:             "preparation-test",
 			Cwd:                   root,
@@ -731,12 +778,13 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 	if stop, err := prep.Join(context.Background()); err != nil || stop != nil {
 		t.Fatalf("preparation stopped with %#v, %v", stop, err)
 	}
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
+	events := eventsQueue.out
 	shellEventsQueue := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(root, map[string]string{}, shellEventsQueue)
+	shells := NewUserShellRegistry(root, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 	coordinatorCtx, abort := context.WithCancel(context.Background())
 	coordinator := core.Spawn(func() error {
-		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, events, dispatchWake, commands, shells, nil, nil, nil)
+		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, runtimeEventReceiverFrom(eventsQueue), dispatchWake, commands, shells, nil, nil, nil)
 	})
 	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
 	select {
@@ -939,13 +987,14 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 			} else {
 				// Accepted, as by a handler that has not yet taken the lock
 				// again to cancel preparation.
-				guard := relay.Lock()
-				closed := guard.Handle(core.RelayRequestEnvelope{
-					ProtocolVersion: core.RelayProtocolVersion,
-					RequestID:       "close",
-					Request:         closeRequest,
+				var closed core.RelayResponseEnvelope
+				relay.Write(func(guard *DurableRelay) {
+					closed = guard.Handle(core.RelayRequestEnvelope{
+						ProtocolVersion: core.RelayProtocolVersion,
+						RequestID:       "close",
+						Request:         closeRequest,
+					})
 				})
-				guard.Unlock()
 				if _, ok := closed.Body.(core.RelayResponseBodyOk); !ok {
 					t.Fatalf("%#v", closed)
 				}
@@ -1106,9 +1155,10 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 		return client, bufio.NewReader(client), task
 	}
 	connection, reader, server := connect()
-	observer := relay.Observe()
-	state := observer.OperationalState()
-	observer.Unlock()
+	var state core.RelayOperationalState
+	relay.Read(func(observer *DurableRelay) {
+		state = observer.OperationalState()
+	})
 	digest, err := core.RelayStateDigest(&state)
 	if err != nil {
 		t.Fatal(err)
@@ -1229,9 +1279,10 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 	if requests := relay.guardian.Requests(); len(requests) != 0 {
 		t.Fatalf("requests left: %#v", requests)
 	}
-	observer = relay.Observe()
-	latest := observer.OperationalState().LatestOrdinal
-	observer.Unlock()
+	var latest uint64
+	relay.Read(func(observer *DurableRelay) {
+		latest = observer.OperationalState().LatestOrdinal
+	})
 	if latest != state.LatestOrdinal {
 		t.Fatalf("guardian traffic journaled events: %d != %d", latest, state.LatestOrdinal)
 	}
@@ -1239,9 +1290,10 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 
 func TestReleasingInPlaceMoveHoldWakesDispatch(t *testing.T) {
 	relay := preparationTestRelay(t, t.TempDir())
-	guard := relay.Lock()
-	storeID := *guard.OperationalState().StoreID
-	guard.Unlock()
+	var storeID string
+	relay.Write(func(guard *DurableRelay) {
+		storeID = *guard.OperationalState().StoreID
+	})
 	server, client := runtimeUnixStreamPair(t)
 	wake := newDispatchWakeChannel()
 	fatal := make(chan error, 1)
@@ -1309,9 +1361,10 @@ func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T)
 		t.Fatal(err)
 	}
 	relay := preparationTestRelay(t, root)
-	guard := relay.Lock()
-	before := guard.OperationalState()
-	guard.Unlock()
+	var before core.RelayOperationalState
+	relay.Write(func(guard *DurableRelay) {
+		before = guard.OperationalState()
+	})
 	server, client := runtimeUnixStreamPair(t)
 	wake := newDispatchWakeChannel()
 	fatal := make(chan error, 1)
@@ -1343,9 +1396,10 @@ func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T)
 	if _, err := os.Stat(filepath.Join(root, "retired-logins/move.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the receipt survived its acknowledgement: %v", err)
 	}
-	guard = relay.Lock()
-	after := guard.OperationalState()
-	guard.Unlock()
+	var after core.RelayOperationalState
+	relay.Write(func(guard *DurableRelay) {
+		after = guard.OperationalState()
+	})
 	if !reflect.DeepEqual(after, before) {
 		t.Fatalf("retired login requests changed relay state:\n%#v\n%#v", after, before)
 	}
@@ -1453,9 +1507,10 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
 	relay := preparationTestRelay(t, temp)
-	guard := relay.Lock()
-	storeID := *guard.OperationalState().StoreID
-	guard.Unlock()
+	var storeID string
+	relay.Write(func(guard *DurableRelay) {
+		storeID = *guard.OperationalState().StoreID
+	})
 	server, client := runtimeUnixStreamPair(t)
 	wake := newDispatchWakeChannel()
 	fatal := make(chan error, 1)
@@ -1529,9 +1584,10 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		t.Fatal(err)
 	}
 	relay := NewRelayCell(durable)
-	guard := relay.Lock()
-	storeID := *guard.OperationalState().StoreID
-	guard.Unlock()
+	var storeID string
+	relay.Write(func(guard *DurableRelay) {
+		storeID = *guard.OperationalState().StoreID
+	})
 
 	startupConfig := launch
 	startupConfig.Environment = maps.Clone(launch.Environment)
@@ -1580,13 +1636,13 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	}
 	tokenBefore := readFile(tokenPath)
 
-	guard = relay.Lock()
-	_ = guard.Handle(core.RelayRequestEnvelope{
-		RequestID:       "hold",
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+	relay.Write(func(guard *DurableRelay) {
+		_ = guard.Handle(core.RelayRequestEnvelope{
+			RequestID:       "hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+		})
 	})
-	guard.Unlock()
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
 	launch.NoGithubCredentials = rejectOptOut
@@ -1789,14 +1845,15 @@ func exerciseTimedOutPreparationWriterRefusal(
 		t.Fatalf("first writer still owns its files: %v", err)
 	}
 
-	guard := relay.Lock()
-	storeID := *guard.OperationalState().StoreID
-	_ = guard.Handle(core.RelayRequestEnvelope{
-		RequestID:       "hold",
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-bc", ExpectedStoreID: storeID},
+	var storeID string
+	relay.Write(func(guard *DurableRelay) {
+		storeID = *guard.OperationalState().StoreID
+		_ = guard.Handle(core.RelayRequestEnvelope{
+			RequestID:       "hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-bc", ExpectedStoreID: storeID},
+		})
 	})
-	guard.Unlock()
 	launch := launchConfig(root)
 	launch.Cwd = root
 	endpoint, endpointErr := credentialEndpoint(&launch)
@@ -1943,9 +2000,10 @@ func changeWaitPass() (watcher string, parked bool) {
 func TestLiveSyncRefChangeSurvivesBetweenWaitsPerConnection(t *testing.T) {
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
-	observer := relay.Observe()
-	state := observer.OperationalState()
-	observer.Unlock()
+	var state core.RelayOperationalState
+	relay.Read(func(observer *DurableRelay) {
+		state = observer.OperationalState()
+	})
 	state.HarnessPreparation = nil
 	digest, err := core.RelayStateDigest(&state)
 	if err != nil {
@@ -2009,6 +2067,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	preparation := core.NewWatch(preparationSnapshot{
 		services: &preparedConnectionServices{
 			commands: newCommandChannel(1),
+			quiesce:  newQuiesceQueue(),
 			reviewer: &reviewCapture{
 				SessionID:             "session-1",
 				Cwd:                   root,
@@ -2017,9 +2076,10 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 			},
 		},
 	})
-	observer := relay.Observe()
-	state := observer.OperationalState()
-	observer.Unlock()
+	var state core.RelayOperationalState
+	relay.Read(func(observer *DurableRelay) {
+		state = observer.OperationalState()
+	})
 	state.HarnessPreparation = nil
 	digest, err := core.RelayStateDigest(&state)
 	if err != nil {
@@ -2126,9 +2186,10 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay := NewRelayCell(durable)
-	guard := relay.Lock()
-	storeID := *guard.OperationalState().StoreID
-	guard.Unlock()
+	var storeID string
+	relay.Write(func(guard *DurableRelay) {
+		storeID = *guard.OperationalState().StoreID
+	})
 	config := launchConfig(root)
 	config.Cwd = root
 	config.Harness = core.HarnessKindAntigravity
@@ -2148,13 +2209,13 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 			},
 		}
 	}
-	guard = relay.Lock()
-	_ = guard.Handle(core.RelayRequestEnvelope{
-		RequestID:       "hold",
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+	relay.Write(func(guard *DurableRelay) {
+		_ = guard.Handle(core.RelayRequestEnvelope{
+			RequestID:       "hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+		})
 	})
-	guard.Unlock()
 	shared := &sharedSubagents{}
 	shutdown := &sharedSubagentsShutdownGuard{owner: shared}
 	defer shutdown.Release()
@@ -2163,6 +2224,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		state: core.HarnessPreparationStarted{},
 		services: &preparedConnectionServices{
 			commands: commands,
+			quiesce:  newQuiesceQueue(),
 			reviewer: &reviewCapture{
 				SessionID:             "session-1",
 				Cwd:                   root,
@@ -2383,9 +2445,10 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		t.Fatal(err)
 	}
 	relay := NewRelayCell(durable)
-	guard := relay.Lock()
-	storeID := *guard.OperationalState().StoreID
-	guard.Unlock()
+	var storeID string
+	relay.Write(func(guard *DurableRelay) {
+		storeID = *guard.OperationalState().StoreID
+	})
 
 	// No hold active -> rejected without touching acp-supervisor.json or
 	// credentials.
@@ -2394,14 +2457,15 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	initialCredentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
 	shared := newSharedCredentials(initialCredentials)
 	{
-		state := relay.Lock()
-		state.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
-		if err := state.retireHarnessProcessState(); err != nil {
-			state.Unlock()
-			t.Fatal(err)
-		}
-		known := state.OperationalState().BackgroundWorkKnown
-		state.Unlock()
+		var known *bool
+		relay.Write(func(state *DurableRelay) {
+			state.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
+			if err := state.retireHarnessProcessState(); err != nil {
+
+				t.Fatal(err)
+			}
+			known = state.OperationalState().BackgroundWorkKnown
+		})
 		if known == nil || *known {
 			t.Fatalf("background work known %v, want Some(false)", known)
 		}
@@ -2444,13 +2508,13 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 
 	// Hold active, but ACP rejects the reload -> still does not overwrite
 	// acp-supervisor.json.
-	guard = relay.Lock()
-	guard.Handle(core.RelayRequestEnvelope{
-		RequestID:       "r-hold",
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-op-1", ExpectedStoreID: storeID},
+	relay.Write(func(guard *DurableRelay) {
+		guard.Handle(core.RelayRequestEnvelope{
+			RequestID:       "r-hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-op-1", ExpectedStoreID: storeID},
+		})
 	})
-	guard.Unlock()
 	rejector := core.Spawn(func() struct{} {
 		if reload, ok := (<-commands.receiver()).(CommandRequestReloadLaunchConfig); ok {
 			reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"})
@@ -2571,18 +2635,19 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		t.Fatal(err)
 	}
 	steering := true
-	guard = relay.Lock()
-	guard.SetSteeringSupported(&steering)
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		guard.SetSteeringSupported(&steering)
+	})
 	okResponse := restartOn(okCommands, "r-restart-ok", updatedLaunch)
 	if accepted, ok := okResponse.Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatalf("response = %#v", okResponse.Body)
 	} else if _, ok := accepted.Payload.(core.RelayResponsePayloadHarnessRestartedInPlace); !ok {
 		t.Fatalf("payload = %#v", accepted.Payload)
 	}
-	guard = relay.Lock()
-	known := guard.OperationalState().BackgroundWorkKnown
-	guard.Unlock()
+	var known *bool
+	relay.Write(func(guard *DurableRelay) {
+		known = guard.OperationalState().BackgroundWorkKnown
+	})
 	if known != nil {
 		t.Fatalf("background work known %v after the restart, want None", *known)
 	}
@@ -2600,9 +2665,10 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	if refreshed.endpoint.Harness != core.HarnessKindClaude || refreshed.endpoint.Home != destHome || refreshed.endpoint.Marker != destMarker {
 		t.Fatalf("refreshed endpoint = %#v", refreshed.endpoint)
 	}
-	observed := relay.Observe()
-	loginIdentity := observed.loginIdentity
-	observed.Unlock()
+	var loginIdentity *ClaudeLoginIdentity
+	relay.Read(func(observed *DurableRelay) {
+		loginIdentity = observed.loginIdentity
+	})
 	credState := credentialResponse(context.Background(), core.RelayRequestEnvelope{
 		RequestID:       "r-cred-state",
 		ProtocolVersion: core.RelayProtocolVersion,
@@ -2613,10 +2679,12 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	} else if state, ok := stated.Payload.(core.RelayResponsePayloadCredentialState); !ok || !state.Present {
 		t.Fatalf("credential state payload = %#v", stated.Payload)
 	}
-	guard = relay.Lock()
-	loginPath := guard.authenticationLoginPath
-	steeringSupported := guard.OperationalState().SteeringSupported
-	guard.Unlock()
+	var loginPath *string
+	var steeringSupported *bool
+	relay.Write(func(guard *DurableRelay) {
+		loginPath = guard.authenticationLoginPath
+		steeringSupported = guard.OperationalState().SteeringSupported
+	})
 	if loginPath == nil || *loginPath != destMarker {
 		t.Fatalf("authentication login path = %v", loginPath)
 	}
@@ -2677,15 +2745,18 @@ func TestInPlaceHarnessRestartGuardClearsReservationWhenCompleteFails(t *testing
 		t.Fatal(err)
 	}
 	relay := NewRelayCell(durable)
-	guard := relay.Lock()
-	storeID := *guard.OperationalState().StoreID
-	guard.Handle(core.RelayRequestEnvelope{
-		RequestID:       "r-hold",
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-op-1", ExpectedStoreID: storeID},
+	var storeID string
+	var decision InPlaceHarnessRestartDecision
+	var refusal *core.RelayProtocolError
+	relay.Write(func(guard *DurableRelay) {
+		storeID = *guard.OperationalState().StoreID
+		guard.Handle(core.RelayRequestEnvelope{
+			RequestID:       "r-hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-op-1", ExpectedStoreID: storeID},
+		})
+		decision, refusal = guard.admitInPlaceHarnessRestart("move-op-1", storeID)
 	})
-	decision, refusal := guard.admitInPlaceHarnessRestart("move-op-1", storeID)
-	guard.Unlock()
 	if refusal != nil || decision != InPlaceHarnessRestartProceed {
 		t.Fatalf("admission = %v %#v", decision, refusal)
 	}
@@ -2696,9 +2767,9 @@ func TestInPlaceHarnessRestartGuardClearsReservationWhenCompleteFails(t *testing
 	restartGuard.Close()
 	// Close must have cleared the in-flight reservation so a retry can
 	// proceed.
-	guard = relay.Lock()
-	decision, refusal = guard.admitInPlaceHarnessRestart("move-op-1", storeID)
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		decision, refusal = guard.admitInPlaceHarnessRestart("move-op-1", storeID)
+	})
 	if refusal != nil || decision != InPlaceHarnessRestartProceed {
 		t.Fatalf("retry admission = %v %#v", decision, refusal)
 	}
@@ -2714,9 +2785,9 @@ func TestADaemonReturnWakeIsJournaledOnceWhenBothQueuesResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay := NewRelayCell(durable)
-	guard := relay.Lock()
-	_, err = guard.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		_, err = guard.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2798,9 +2869,10 @@ func waitForChangeConnection(t *testing.T, name string) (*core.JoinHandle[error]
 		return serveClientWithMemory(context.Background(), server, relay, wake,
 			credentialEndpointResult{err: errors.New("no credentials")}, defaultConnectionRuntime(), fatal)
 	})
-	observer := relay.Observe()
-	state := observer.OperationalState()
-	observer.Unlock()
+	var state core.RelayOperationalState
+	relay.Read(func(observer *DurableRelay) {
+		state = observer.OperationalState()
+	})
 	digest, err := core.RelayStateDigest(&state)
 	if err != nil {
 		t.Fatal(err)
@@ -2926,5 +2998,49 @@ func TestDaemonReturnWakeSeparatesRetryableAndUnknownOutcomeTools(t *testing.T) 
 	}
 	if !strings.Contains(text, "before retrying a mutation") {
 		t.Fatal(text)
+	}
+}
+
+func TestControlSocketModeAndLongPathGuardCleanup(t *testing.T) {
+	// The test changes the working directory, so it runs alone in a child
+	// process of the test binary, as the Rust test runs current_exe.
+	if _, inChild := quiesceChildModes(t, "TestControlSocketModeAndLongPathGuardCleanup",
+		"MJ_SOCKET_GUARD_TEST_CHILD", "1"); !inChild {
+		return
+	}
+	temp := t.TempDir()
+	if err := os.Chdir(temp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("control.sock", []byte("keep"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	root := temp
+	for len(root) < 200 {
+		root = filepath.Join(root, "nested-directory-component")
+	}
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(root, "control.sock")
+	listener, guard, err := publishControlSocket(root, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("mode %o", mode)
+	}
+	// The listener and the guard are dropped in Rust's order.
+	listener.Close()
+	guard.Drop()
+	if _, err := os.Stat(socket); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the socket outlived its guard: %v", err)
+	}
+	if kept, err := os.ReadFile("control.sock"); err != nil || string(kept) != "keep" {
+		t.Fatalf("the relative control.sock was touched: %q, %v", kept, err)
 	}
 }

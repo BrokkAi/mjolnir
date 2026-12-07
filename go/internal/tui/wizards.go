@@ -759,6 +759,27 @@ const (
 	ResumeSourceArchive
 )
 
+// PreparationIssue is why a Move preparation is not ready: a failure, which
+// the review shows after "Move preparation failed:", or a recovery hint,
+// which it shows alone.
+type PreparationIssue interface {
+	// Text is the failure or the hint as it was reported.
+	Text() string
+	isPreparationIssue()
+}
+
+// PreparationIssueFailed is a preparation that failed with this error.
+type PreparationIssueFailed string
+
+// PreparationIssueRecoveryHint is what a person can do about a Move that
+// cannot be prepared.
+type PreparationIssueRecoveryHint string
+
+func (i PreparationIssueFailed) Text() string            { return string(i) }
+func (i PreparationIssueRecoveryHint) Text() string      { return string(i) }
+func (PreparationIssueFailed) isPreparationIssue()       {}
+func (PreparationIssueRecoveryHint) isPreparationIssue() {}
+
 // ResumeWizard is the resume and move wizard's draft.
 type ResumeWizard struct {
 	subagents *SubagentDraft
@@ -784,7 +805,7 @@ type ResumeWizard struct {
 	preparationRequestID *uint64
 	// preparationError is a failed preparation, which remains visible in the
 	// review modal so retry is an explicit, single action.
-	preparationError *string
+	preparationError PreparationIssue
 	preflightError   *string
 	step             WizardStep
 
@@ -817,7 +838,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		w.preparing == other.preparing &&
 		wizardOptionalEqual(w.preparationRequestID, other.preparationRequestID) &&
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
-		wizardOptionalStringsEqual(w.preparationError, other.preparationError) &&
+		w.preparationError == other.preparationError &&
 		w.step == other.step &&
 		w.profile == other.profile &&
 		w.target == other.target &&

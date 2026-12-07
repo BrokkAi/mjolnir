@@ -26,7 +26,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 		Env:             [][2]string{{"SESSION_SETTING", "explicit"}},
 		Cwd:             cwd,
 		OutputByteLimit: 4096,
-	}, eventsQueue)
+	}, RuntimeEventSenderFrom(eventsQueue))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 	if !ok || snapshot.Output != "unset|unset|explicit" {
 		t.Fatalf("output = %q", snapshot.Output)
 	}
-	registry.Shutdown(context.Background(), eventsQueue)
+	registry.Shutdown(context.Background(), RuntimeEventSenderFrom(eventsQueue))
 }
 
 // A harness restart or worker replacement opens a new ACP connection with a
@@ -71,7 +71,7 @@ func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 		t.Fatal(err)
 	}
 	create := func(registry *TerminalRegistry) string {
-		id, err := registry.Create(spawn(), eventsQueue)
+		id, err := registry.Create(spawn(), RuntimeEventSenderFrom(eventsQueue))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,6 +84,6 @@ func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 	if first == second || first == restarted || second == restarted {
 		t.Fatalf("ids repeat: %s %s %s", first, second, restarted)
 	}
-	beforeRestart.Shutdown(context.Background(), eventsQueue)
-	afterRestart.Shutdown(context.Background(), eventsQueue)
+	beforeRestart.Shutdown(context.Background(), RuntimeEventSenderFrom(eventsQueue))
+	afterRestart.Shutdown(context.Background(), RuntimeEventSenderFrom(eventsQueue))
 }

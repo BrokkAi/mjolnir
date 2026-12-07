@@ -731,6 +731,7 @@ fn removing_runtime_identity_upgrades_existing_sessions_and_preserves_receipt_hi
     schema::restore_review_state_schema(&connection, 65);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
             "ALTER TABLE sessions ADD COLUMN expected_runtime_identity TEXT;
@@ -807,6 +808,7 @@ fn exact_checkout_migration_preserves_history_and_lifecycle_updates_preserve_sel
     schema::restore_review_state_schema(&connection, 53);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
         "ALTER TABLE sessions DROP COLUMN checkout_json;
@@ -910,6 +912,7 @@ fn clone_publication_evidence_round_trips_and_migration_preserves_old_rows() {
     schema::restore_review_state_schema(&connection, 46);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
             "ALTER TABLE sessions DROP COLUMN publication_json;
@@ -5709,6 +5712,8 @@ fn old_review_rows_load_without_findings_and_recovery_keeps_new_findings() {
     assert!(state.push_findings.is_empty());
     assert!(state.open_reviews.is_empty());
     state.push_findings = vec![mj_core::storage::PushFindingsRecord {
+        base_commits: [(std::path::PathBuf::from("/workspace/app"), "base-1".into())].into(),
+        stacked: Default::default(),
         review_id: "review-1".into(),
         trees: [(
             std::path::PathBuf::from("/workspace/app"),
@@ -5751,6 +5756,7 @@ fn review_partials_commit_with_outcomes_and_are_not_repeated_after_reload() {
         ["/workspace/app", "/workspace/other"]
             .into_iter()
             .map(|root| mj_core::relay::RepoDelta {
+                stacked: None,
                 root: root.into(),
                 base_commit: Some("basecommit".into()),
                 head_commit: Some("headcommit".into()),
@@ -5907,6 +5913,8 @@ fn review_state_migration_moves_the_open_review_and_findings_into_lists() {
     );
     let mut state = TurnReviewState {
         push_findings: vec![mj_core::storage::PushFindingsRecord {
+            base_commits: Default::default(),
+            stacked: Default::default(),
             review_id: "earlier".into(),
             trees: [(PathBuf::from("/workspace"), ("tree".into(), "head".into()))].into(),
             synthesis: "a finding".into(),
@@ -5947,6 +5955,7 @@ fn review_state_migration_moves_the_open_review_and_findings_into_lists() {
     schema::restore_pre145_review_columns(&connection);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
             "DELETE FROM schema_migrations WHERE version >= 145;
@@ -6091,6 +6100,7 @@ fn a_finished_review_keeps_each_reviewers_output_after_its_session_is_destroyed(
         std::num::NonZeroUsize::new(2).unwrap(),
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -6353,6 +6363,7 @@ fn a_failed_reviewer_keeps_no_handback_from_another_command() {
         std::num::NonZeroUsize::MIN,
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -6428,6 +6439,7 @@ fn a_cancelled_review_keeps_the_host_decision_over_its_stored_verdict() {
         std::num::NonZeroUsize::MIN,
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -7765,6 +7777,7 @@ fn quota_recovery_migration_advances_the_breaking_floor_and_preserves_cache() {
     schema::restore_review_state_schema(&raw, 43);
     schema::restore_github_v166_schema(&raw);
     schema::restore_pre153_transcript_layout(&raw);
+    schema::restore_pre185_materialized_sessions(&raw);
     raw.execute_batch(
         "DROP TABLE quota_reset_cache;
         DELETE FROM schema_migrations WHERE version >= 44;
@@ -8787,6 +8800,7 @@ fn the_parked_state_migration_keeps_every_session_and_refuses_older_builds() {
     schema::restore_review_state_schema(&raw, 52);
     schema::restore_github_v166_schema(&raw);
     schema::restore_pre153_transcript_layout(&raw);
+    schema::restore_pre185_materialized_sessions(&raw);
     raw.execute_batch(
         "PRAGMA writable_schema = ON;
          UPDATE sqlite_schema
@@ -9457,6 +9471,7 @@ fn obsolete_turn_review_rows_are_retired_before_recovery() {
     schema::drop_environment_schema(&connection);
     schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
+    schema::restore_pre185_materialized_sessions(&connection);
     connection
         .execute_batch(
             "ALTER TABLE sessions DROP COLUMN no_github_credentials;
@@ -10052,6 +10067,7 @@ fn closing_one_of_two_open_reviews_finishes_only_that_review() {
             std::num::NonZeroUsize::new(1).unwrap(),
         );
         driver.delta_captured(vec![mj_core::relay::RepoDelta {
+            stacked: None,
             root: root.into(),
             base_commit: Some("base".into()),
             head_commit: Some("head".into()),
@@ -12260,4 +12276,81 @@ fn superseded_protocol_and_tool_spill_leave_replacement_state_intact() {
     let error = spill_and_trim_settled_tools_versioned("session-1", stale, 2).unwrap_err();
     assert!(error.is::<ProjectionSupersededError>());
     assert_eq!(load_materialized_session("session-1").unwrap(), before);
+}
+
+#[test]
+fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
+    const ENV: &str = "MJ_TEST_PERMANENT_CHILD_CLOSE";
+    if std::env::var_os(ENV).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "record_permanent_child_close_intent_preserves_live_states_and_parks",
+        ))
+        .env(ENV, "1")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = install_isolated_test_writer();
+    save_session(&session("parent", "project")).unwrap();
+    for (id, initial, expected) in [
+        (
+            "disconnected",
+            SessionState::Disconnected,
+            SessionState::Disconnected,
+        ),
+        (
+            "checkpointing",
+            SessionState::Checkpointing,
+            SessionState::Checkpointing,
+        ),
+        ("borrower", SessionState::Parked, SessionState::Destroying),
+        ("owner", SessionState::Parked, SessionState::Closing),
+        ("error", SessionState::Error, SessionState::Error),
+        ("closing", SessionState::Closing, SessionState::Closing),
+        ("stopped", SessionState::Stopped, SessionState::Stopped),
+    ] {
+        let mut child = session(id, "project");
+        child.state = initial;
+        child.target = Some(Box::new(TargetLocator::LocalBare {
+            worker_root: PathBuf::from(format!("/worker/{id}")),
+        }));
+        save_session(&child).unwrap();
+        let connection = open(&database_path()).unwrap();
+        let mut relation = test_subagent("parent", id);
+        relation.resume_with_parent = true;
+        connection.execute("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,'parent',?1,?2)", params![id, serde_json::to_string(&relation).unwrap()]).unwrap();
+        if id == "borrower" {
+            connection.execute("UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id=?1", [id]).unwrap();
+        }
+        record_permanent_child_close_intent(id).unwrap();
+        let expected_kind = if matches!(
+            expected,
+            SessionState::Disconnected
+                | SessionState::Checkpointing
+                | SessionState::Error
+                | SessionState::Closing
+        ) {
+            None
+        } else {
+            Some(mj_core::state::move_machine::CloseKind::Close)
+        };
+        for _ in 0..2 {
+            let snapshot = actor_submission_check(id, None).unwrap();
+            assert_eq!(snapshot.state, Some(expected), "{id}");
+            assert_eq!(snapshot.close_kind, expected_kind, "{id}");
+            assert!(!snapshot.resume_with_parent, "{id}");
+            if expected_kind.is_none() {
+                save_lifecycle_session(&load_session_record(id).unwrap().unwrap()).unwrap();
+            }
+        }
+    }
+    let mut rolled_back = load_session_record("closing").unwrap().unwrap();
+    rolled_back.state = SessionState::Error;
+    save_lifecycle_session(&rolled_back).unwrap();
+    assert_eq!(
+        actor_submission_check("closing", None).unwrap().close_kind,
+        None
+    );
 }

@@ -988,7 +988,7 @@ func TestBridgeLaunchFailureIsReportedBeforeTheRuntimeStops(t *testing.T) {
 		spec := acpTestsSpec(core.HarnessKindKimi, launch.bridge, launch.cwd)
 		spec.ExecutionPolicy = core.ExecutionPolicyUnconstrained
 
-		err := Run(spec, requests, eventsQueue)
+		err := Run(spec, requests, RuntimeEventSenderFrom(eventsQueue))
 		if err == nil {
 			t.Fatalf("launching %s in %s must fail", launch.bridge, launch.cwd)
 		}
@@ -1114,6 +1114,7 @@ func assertUnusedNativeSessionIsReplaced(t *testing.T, harness core.HarnessKind,
 	if _, err := relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "missing-thread"}); err != nil {
 		t.Fatal(err)
 	}
+	relay.Shutdown()
 	statePath := filepath.Join(root, core.RelayStateFile)
 	contents, err := os.ReadFile(statePath)
 	if err != nil {
@@ -1263,11 +1264,10 @@ for line in sys.stdin:
 	requests := make(chan CommandRequest, 1)
 	close(requests)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
 	wakes := newDispatchWakeChannel()
 	unusedCommands := newCommandChannel(1)
 	shellEventsQueue := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(temp, map[string]string{}, shellEventsQueue)
+	shells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 	coordinatorContext, stopCoordinator := context.WithCancel(context.Background())
 	defer stopCoordinator()
 	coordinator := make(chan error, 1)
@@ -1277,7 +1277,7 @@ for line in sys.stdin:
 				coordinator <- fmt.Errorf("the coordinator panicked: %v", panicked)
 			}
 		}()
-		coordinator <- runRelayCoordinatorWithVerdict(coordinatorContext, relay, events, wakes, unusedCommands, shells, nil, nil, nil)
+		coordinator <- runRelayCoordinatorWithVerdict(coordinatorContext, relay, runtimeEventReceiverFrom(eventsQueue), wakes, unusedCommands, shells, nil, nil, nil)
 	}()
 	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
@@ -1292,22 +1292,23 @@ for line in sys.stdin:
 	if coordinatorErr != nil {
 		t.Fatal(coordinatorErr)
 	}
-	state := relay.Lock()
-	defer state.Unlock()
-	if terminals := state.OperationalState().ActiveAgentTerminals; len(terminals) != 0 {
-		t.Fatalf("the retired bridge left terminals: %#v", terminals)
-	}
-	recorded, err := state.EventsAfter(0, core.RelayEventGenesisDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(recorded, func(event core.RelayEvent) bool {
-		_, opened := event.Observation.(core.RelayObservationSessionOpened)
-		return opened
-	}) {
-		t.Fatal("the session open reached the relay")
-	}
-	goruntime.KeepAlive(relay)
+	relay.Write(func(state *DurableRelay) {
+
+		if terminals := state.OperationalState().ActiveAgentTerminals; len(terminals) != 0 {
+			t.Fatalf("the retired bridge left terminals: %#v", terminals)
+		}
+		recorded, err := state.EventsAfter(0, core.RelayEventGenesisDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(recorded, func(event core.RelayEvent) bool {
+			_, opened := event.Observation.(core.RelayObservationSessionOpened)
+			return opened
+		}) {
+			t.Fatal("the session open reached the relay")
+		}
+		goruntime.KeepAlive(relay)
+	})
 }
 
 // Hard-won: cd79f2d22: canceled Tokio blocking reads still held runtime shutdown open.
@@ -1526,9 +1527,9 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 	toolsInFlight := &core.ToolsInFlight{}
 	if terminalOwner != nil {
 		if owner := terminalOwner.Value(); owner != nil {
-			guard := owner.Lock()
-			toolsInFlight = guard.ToolsInFlight()
-			guard.Unlock()
+			owner.Write(func(guard *DurableRelay) {
+				toolsInFlight = guard.ToolsInFlight()
+			})
 		}
 	}
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
@@ -1664,9 +1665,10 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 	terminal := createTerminal(t, &runner.agent, map[string]any{
 		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "sleep 600"},
 	})
-	guard := owner.Lock()
-	cut := guard.ReserveLiveBaseline()
-	guard.Unlock()
+	var cut *LiveBaselineReceiver
+	owner.Write(func(guard *DurableRelay) {
+		cut = guard.ReserveLiveBaseline()
+	})
 	if _, ready := cut.TryRecv(); ready {
 		t.Fatal("inventory blocks the cut before the FIFO is drained")
 	}
@@ -1675,9 +1677,11 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 	if result := acpTestsReceive(t, cut.C(), answerTimeout, "the cut follows the drained FIFO"); result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	guard = owner.Lock()
-	events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
-	guard.Unlock()
+	var events []core.RelayEvent
+	var err error
+	owner.Write(func(guard *DurableRelay) {
+		events, err = guard.EventsAfter(0, core.RelayEventGenesisDigest)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1703,17 +1707,18 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
 	root := t.TempDir()
 	owner := acpTestsRelayCell(t, root, "terminal-adoption")
-	guard := owner.Lock()
-	setVerdictHarness(t, guard.DurableRelay, core.HarnessKindClaude)
-	guard.Unlock()
+	owner.Write(func(guard *DurableRelay) {
+		setVerdictHarness(t, guard, core.HarnessKindClaude)
+	})
 	weakOwner := weak.Make(owner)
 	runner := startScriptedRuntimeWithOwner(t, &weakOwner)
 	terminal := createTerminal(t, &runner.agent, map[string]any{
 		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "sleep 600"},
 	})
-	guard = owner.Lock()
-	cut := guard.ReserveLiveBaseline()
-	guard.Unlock()
+	var cut *LiveBaselineReceiver
+	owner.Write(func(guard *DurableRelay) {
+		cut = guard.ReserveLiveBaseline()
+	})
 	if _, ready := cut.TryRecv(); ready {
 		t.Fatal("the live terminal holds the cut")
 	}
@@ -1725,9 +1730,10 @@ func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
 		t.Fatalf("a spawn in a missing directory fails: %v", failed)
 	}
 	activeTerminals := func() int {
-		guard := owner.Lock()
-		defer guard.Unlock()
-		return len(guard.OperationalState().ActiveAgentTerminals)
+		return RelayWriteValue(owner, func(guard *DurableRelay) int {
+
+			return len(guard.OperationalState().ActiveAgentTerminals)
+		})
 	}
 	deadline := time.Now().Add(answerTimeout)
 	for activeTerminals() != 1 {
@@ -1753,9 +1759,10 @@ func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
 	if terminals := result.Baseline.State.ActiveAgentTerminals; len(terminals) != 0 {
 		t.Fatalf("the cut holds terminals: %#v", terminals)
 	}
-	guard = owner.Lock()
-	idle := guard.ToolsInFlight().IsEmpty()
-	guard.Unlock()
+	var idle bool
+	owner.Write(func(guard *DurableRelay) {
+		idle = guard.ToolsInFlight().IsEmpty()
+	})
 	if !idle {
 		t.Fatal("no tool call is left in flight")
 	}
@@ -2411,7 +2418,7 @@ for line in sys.stdin:
         res = {"protocolVersion": 1}
     elif req["method"] == "session/new":
         Path("mcp.json").write_text(json.dumps(req["params"]["mcpServers"]))
-        res = {"sessionId": "reload-tools", "modes": {"currentModeId": "agent", "availableModes": [{"id": "auto", "name": "Auto"}, {"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}]}}
+        res = {"sessionId": "reload-tools", "configOptions": [{"id":"model", "name":"Model", "category":"model", "type":"select", "currentValue":"m:minimax:MiniMax-M4:v:", "options":[{"value":"m:minimax:MiniMax-M4:v:","name":"M4"},{"value":"m:minimax:MiniMax-M4:v:thinking","name":"M4 · thinking"}]}], "modes": {"currentModeId": "agent", "availableModes": [{"id": "auto", "name": "Auto"}, {"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}]}}
     else:
         res = {}
     print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
@@ -2424,13 +2431,14 @@ for line in sys.stdin:
 	socket := workerSocket(core.SubagentMcpRoleParent)
 	socket.ReviewTools = true
 	socket.ProfileRegistration = true
+	socket.Path = filepath.Join(temp, "mcp.sock")
 	initial := socket
 	spec.SubagentMCPSocket = &initial
 	requests := make(chan CommandRequest, 8)
 	eventsQueue := newRuntimeEventQueue(32)
 	events := eventsQueue.receiver()
 	runtime := acpTestsStartRun(spec, requests, eventsQueue)
-	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindAntigravity, core.HarnessKindCodex} {
+	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindAntigravity, core.HarnessKindCodex, core.HarnessKindMcode} {
 		if harness != core.HarnessKindClaude {
 			config := launchConfig(temp)
 			config.Cwd = temp
@@ -2449,7 +2457,7 @@ for line in sys.stdin:
 				Resolved:              newReloadAck(resolution),
 			}
 			if outcome := acpTestsAwaitResolution(t, resolution, "the reload did not resolve"); outcome.Kind != ReloadResolutionStarted {
-				t.Fatalf("%+v", outcome)
+				t.Fatalf("%s: %+v", harness, outcome)
 			}
 		}
 		for {
@@ -2457,7 +2465,18 @@ for line in sys.stdin:
 			if closed || timedOut {
 				t.Fatalf("%s: the session was not configured", harness)
 			}
-			if _, ok := event.(core.RuntimeEventSessionConfigured); ok {
+			if configured, ok := event.(core.RuntimeEventSessionConfigured); ok {
+				choices := core.SessionConfigChoices(configured.ConfigOptions, "model")
+				if len(choices) < 2 {
+					t.Fatalf("%s: model choices %+v", harness, choices)
+				}
+				if harness == core.HarnessKindMcode {
+					if choices[0].Name != "M4 · default" || choices[1].Name != "M4" {
+						t.Fatalf("%s: model names %q, %q", harness, choices[0].Name, choices[1].Name)
+					}
+				} else if choices[0].Name != "M4" || choices[1].Name != "M4 · thinking" {
+					t.Fatalf("%s: model names %q, %q", harness, choices[0].Name, choices[1].Name)
+				}
 				break
 			}
 		}
@@ -2477,7 +2496,7 @@ for line in sys.stdin:
 					break
 				}
 			}
-			if (server != nil) != (harness == core.HarnessKindAntigravity) {
+			if (server != nil) != (harness == core.HarnessKindAntigravity || harness == core.HarnessKindMcode) {
 				t.Fatalf("%s: %s offered %v: %s", harness, name, server != nil, written)
 			}
 			if harness != core.HarnessKindAntigravity {

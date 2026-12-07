@@ -40,9 +40,10 @@ func mailboxTestProcess(pid uint32, elapsedSecs uint64, command string, detached
 
 func mailboxTestTree(changed []ChangedPath, modified, untracked, total uint32) WorktreeFacts {
 	branch := "task/8019-finish"
+	head := NewHeadCommit("1a2b3c4d5e6f")
 	return WorktreeFacts{
 		Directory: "/work/task",
-		Head:      &HeadCommit{Sha: "1a2b3c4d5e6f", Subject: ObservedKnown("Fix parser")},
+		Head:      &head,
 		Branch:    &branch,
 		Changed:   total,
 		Modified:  modified,
@@ -194,6 +195,18 @@ func TestGoldenMailboxAgentContext(t *testing.T) {
 		verdict("clean-review", ReviewVerdictClean{}),
 		verdict("findings-review", ReviewVerdictFindings{
 			Synthesis: "Independent reviewer reports may overlap.\n\nReviewer 1 (session reviewer-one)\nFix the parser race.\n\nReviewer 2 (session reviewer-two)\nPreserve requests during retries.",
+		}),
+		verdict("round-review", ReviewVerdictFindings{
+			Synthesis: "Fix the parser race.",
+			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(2))},
+		}),
+		verdict("user-checkin", ReviewVerdictFindings{
+			Synthesis: "Fix the parser race.",
+			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(3)), Checkin: mailboxTestPtr(ReviewCheckinTargetUser)},
+		}),
+		verdict("parent-checkin", ReviewVerdictFindings{
+			Synthesis: "Fix the parser race.",
+			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(3)), Checkin: mailboxTestPtr(ReviewCheckinTargetParent)},
 		}),
 		verdict("incomplete-review", ReviewVerdictFindings{
 			Synthesis: "Reviewer 1 (session reviewer-one)\nFix the parser race.\n\nReviewer 2 (session reviewer-two)\nReview failed: worker disconnected",
@@ -368,3 +381,5 @@ func TestHostileMailboxTextCannotCloseTheUntrustedWrapper(t *testing.T) {
 		t.Fatal(rendered)
 	}
 }
+
+func mailboxTestPtr[T any](value T) *T { return &value }

@@ -89,8 +89,8 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	testSupportGit(repo, "add", "committed")
 	testSupportGit(repo, "commit", "-m", "primary")
 	repositories := []core.SyncRepository{
-		{ID: "primary", Checkout: repo, Primary: true, OriginOverride: nil, Cutoff: nil},
-		{ID: "second", Checkout: secondRepo, Primary: false, OriginOverride: nil, Cutoff: nil},
+		{ID: "primary", Checkout: repo, Primary: true, Managed: false, OriginOverride: nil, AcceptedOrigin: core.AcceptedOrigin{}, Cutoff: nil},
+		{ID: "second", Checkout: secondRepo, Primary: false, Managed: false, OriginOverride: nil, AcceptedOrigin: core.AcceptedOrigin{}, Cutoff: nil},
 	}
 	subdirectory := filepath.Join(repo, "nested")
 	if err := os.MkdirAll(subdirectory, 0o777); err != nil {
@@ -154,7 +154,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	prepare := func(known []core.KnownFile, repositories []core.SyncRepository) (*preparedSync, core.RelayResponsePayloadSyncPrepared) {
 		t.Helper()
 		lock.Lock()
-		prepared, reply, err := prepareLiveSync(root, known, repositories, fields, &id, newLiveSyncPermit(lock))
+		prepared, reply, err := prepareLiveSync(root, known, repositories, nil, fields, &id, newLiveSyncPermit(lock))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,6 +285,15 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	}
 	second, reply := prepare([]core.KnownFile{known}, []core.SyncRepository{})
 	secondID, files := reply.PrepareID, reply.Files
+	if len(reply.Git) != 0 {
+		t.Fatalf("git %#v", reply.Git)
+	}
+	if !slices.ContainsFunc(files, func(file core.SyncFile) bool { return file.Path == "fields.json" }) {
+		t.Fatalf("files %#v", files)
+	}
+	if slices.ContainsFunc(files, func(file core.SyncFile) bool { return strings.HasPrefix(file.Path, "git/") }) {
+		t.Fatalf("files %#v", files)
+	}
 	if _, err := readLiveSync(second, prepareID, "fields.json", 0, 0); err == nil {
 		t.Fatal("a stale prepare id read a file")
 	}
@@ -296,11 +305,94 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 		t.Fatalf("appended bytes %q", got)
 	}
 	second.drop()
+	// captureOf is the Git capture reported for repository id.
+	captureOf := func(reply core.RelayResponsePayloadSyncPrepared, id string) core.GitCapture {
+		t.Helper()
+		for _, entry := range reply.Git {
+			if entry.ID == id {
+				return entry.Capture
+			}
+		}
+		t.Fatalf("no capture for %s among %#v", id, reply.Git)
+		return nil
+	}
+	// A local-only checkout survives Restart in place; no Git part may be sent
+	// as if it could reconstruct that checkout elsewhere.
+	testSupportGit(repositories[1].Checkout, "remote", "remove", "origin")
+	retained, reply := prepare([]core.KnownFile{}, slices.Clone(repositories))
+	canonicalSecond, err := core.Canonicalize(repositories[1].Checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capture, ok := captureOf(reply, "second").(core.GitCaptureRetained); !ok || capture.Checkout != canonicalSecond {
+		t.Fatalf("a local-only checkout reported %#v", captureOf(reply, "second"))
+	}
+	for path := range retained.paths {
+		if strings.HasPrefix(path, "git/second/") {
+			t.Fatalf("a retained checkout staged %s", path)
+		}
+	}
+	retained.drop()
+	accepted := slices.Clone(repositories)
+	accepted[1].AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: origin}
+	withOrigin, reply := prepare([]core.KnownFile{}, slices.Clone(accepted))
+	if _, ok := captureOf(reply, "second").(core.GitCaptureCaptured); !ok {
+		t.Fatalf("an accepted origin URL reported %#v", captureOf(reply, "second"))
+	}
+	withOrigin.drop()
+	testSupportGit(repositories[1].Checkout, "remote", "add", "origin", origin)
+	accepted[1].AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
+	withoutOrigin, reply := prepare([]core.KnownFile{}, slices.Clone(accepted))
+	if _, ok := captureOf(reply, "second").(core.GitCaptureRetained); !ok {
+		t.Fatalf("an accepted absence of an origin reported %#v", captureOf(reply, "second"))
+	}
+	withoutOrigin.drop()
+	cutoff := slices.Clone(repositories)
+	cutoff[1].AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
+	cutoff[1].Cutoff = &[]string{}
+	cutoffSync, reply := prepare([]core.KnownFile{}, cutoff)
+	if _, ok := captureOf(reply, "second").(core.GitCaptureCaptured); !ok {
+		t.Fatalf("a cutoff checkout reported %#v", captureOf(reply, "second"))
+	}
+	cutoffSync.drop()
+	testSupportGit(repositories[1].Checkout, "remote", "remove", "origin")
+	unknown := slices.Clone(repositories)
+	unknown[1].AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindPresentURLUnknown}
+	failed, reply := prepare([]core.KnownFile{}, unknown)
+	if _, ok := captureOf(reply, "second").(core.GitCaptureFailed); !ok {
+		t.Fatalf("an origin that is no longer configured reported %#v", captureOf(reply, "second"))
+	}
+	failed.drop()
 	launch["environment"] = map[string]string{core.SessionManagedSubagentEnv: "1"}
+	launch["handback_tool"] = true
+	reportDirectory := filepath.Join(temp, "previous-layout/child-a")
+	if err := os.MkdirAll(reportDirectory, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reportDirectory, "report.txt"), []byte("report from the owned environment"), 0o666); err != nil {
+		t.Fatal(err)
+	}
 	writeLaunch()
-	third, reply := prepare([]core.KnownFile{}, []core.SyncRepository{})
-	if _, ok := reply.Git[0].Capture.(core.GitCaptureBorrowed); !ok {
+	lock.Lock()
+	third, thirdPayload, err := prepareLiveSync(root, []core.KnownFile{}, []core.SyncRepository{}, &[]string{reportDirectory}, fields, &id, newLiveSyncPermit(lock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, ok = thirdPayload.(core.RelayResponsePayloadSyncPrepared)
+	if !ok {
+		t.Fatalf("expected a prepared sync, got %#v", thirdPayload)
+	}
+	if len(reply.Git) != 0 {
 		t.Fatalf("git %#v", reply.Git)
+	}
+	if !slices.ContainsFunc(reply.Files, func(file core.SyncFile) bool {
+		return file.Path == "native/mj-agent-reports/child-a/report.txt"
+	}) {
+		t.Fatalf("files %#v", reply.Files)
+	}
+	const reportText = "report from the owned environment"
+	if got := liveSyncReadBytes(t, third, reply.PrepareID, "native/mj-agent-reports/child-a/report.txt", 0, uint64(len(reportText))); string(got) != reportText {
+		t.Fatalf("report bytes %q", got)
 	}
 	third.drop()
 	stale := filepath.Join(root, "sync-staging/stale/file")

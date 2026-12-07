@@ -1,5 +1,4 @@
-// Port of mj-server/src/server/api/types.rs (the request and response types
-// so far; the handler-side helpers arrive with the Go daemon).
+// Port of mj-server/src/server/api/types.rs.
 
 package server
 
@@ -219,8 +218,8 @@ type StartSessionRequest struct {
 	// NoLaterHistory starts the workspace, with At, with At, Base and their
 	// ancestors only: no `origin` remote, remote-tracking refs, tags, or
 	// clone-cache objects. Base must then be a full commit object ID, and
-	// the bundle must hold one repository. The session cannot be resumed or
-	// moved.
+	// the bundle must hold one repository. Resume and Move keep this limit:
+	// the workspace gets back only that history and the session's own work.
 	NoLaterHistory bool `json:"no_later_history,omitempty" serde:"default"`
 	// Subagents omitted tries Mjolnir and may fall back to the selected
 	// harness's default.
@@ -807,4 +806,171 @@ func ResolveLaunchChoices(
 type LaunchDefault struct {
 	ProfileID string `json:"profile_id"`
 	TargetID  string `json:"target_id"`
+}
+
+// toV1Elicitation: HTTP API v1 clients reject the call ID in a permission
+// form, so the API writes it removed.
+func toV1Elicitation(request *core.ElicitationRequest) {
+	panic("unported: mj-server/src/server/api/types.rs to_v1_elicitation")
+}
+
+// v1Elicitations is the requests as the API writes them (`serialize_with =
+// "serialize_v1_elicitations"` on ApiSession and WaitResponse): each through
+// toV1Elicitation, on a copy.
+func v1Elicitations(requests []core.ElicitationRequest) []core.ElicitationRequest {
+	panic("unported: mj-server/src/server/api/types.rs v1_elicitations")
+}
+
+// GithubTokenQuery selects the GitHub App installation whose token should be
+// returned.
+type GithubTokenQuery struct {
+	Owner *string
+	Repo  []string
+}
+
+// DiffOptions is the comparison and representation requested for a session's
+// working-tree diff. Rust: deny_unknown_fields.
+type DiffOptions struct {
+	Base  *string  `json:"base"`
+	JSON  bool     `json:"json" serde:"default"`
+	Paths []string `json:"paths" serde:"default"`
+}
+
+// ApiSessionFromViewer is `From<&ViewerSession> for ApiSession`.
+func ApiSessionFromViewer(session *ViewerSession) ApiSession {
+	panic("unported: mj-server/src/server/api/types.rs ApiSession::from")
+}
+
+// SpawnSubagentRequest is the body of a sub-agent spawn. Rust:
+// deny_unknown_fields.
+type SpawnSubagentRequest struct {
+	// NoGithubCredentials withholds credentials from this child; a parent's
+	// opt-out is always inherited.
+	NoGithubCredentials bool                   `json:"no_github_credentials,omitempty" serde:"default"`
+	TaskName            string                 `json:"task_name"`
+	Instructions        string                 `json:"instructions"`
+	TaskType            *core.SubagentTaskType `json:"task_type" serde:"default"`
+	WorkingDirectory    *string                `json:"working_directory" serde:"default"`
+}
+
+// SubagentView is one sub-agent as the API lists it.
+type SubagentView struct {
+	ParentSessionID string     `json:"parent_session_id"`
+	TaskName        string     `json:"task_name"`
+	Session         ApiSession `json:"session"`
+}
+
+// SubagentListResponse answers `GET /sessions/{id}/subagents`.
+type SubagentListResponse struct {
+	Subagents []SubagentView `json:"subagents"`
+}
+
+// DefaultTranscriptLimit is how many transcript items a page carries when the
+// caller names no limit, and MaxTranscriptLimit the most it may ask for. A
+// caller that asks for more gets the ceiling rather than an error: paging is
+// the point, and refusing a large limit would only make the caller retry with
+// a smaller one.
+const (
+	DefaultTranscriptLimit = 200
+	MaxTranscriptLimit     = 1_000
+)
+
+// TranscriptQuery is the query of `GET /sessions/{id}/transcript`. Its
+// deserializer is hand-written in Rust (`role` may repeat, `finished_only`
+// reads as a bool): TranscriptQuery decodes through UnmarshalQuery.
+type TranscriptQuery struct {
+	Role []core.TranscriptRole `json:"role"`
+	// FinishedOnly returns only closed agent messages and keeps the cursor
+	// before any open one.
+	FinishedOnly bool `json:"finished_only"`
+	// AfterSeq resumes from the highest sequence the caller has already seen.
+	AfterSeq *uint64 `json:"after_seq"`
+	Limit    *int    `json:"limit"`
+}
+
+// UnmarshalQuery reads the query pairs as Rust's hand-written
+// `Deserialize for TranscriptQuery` does.
+func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
+	panic("unported: mj-server/src/server/api/types.rs TranscriptQuery::deserialize")
+}
+
+// TurnState is where a session stands turn by turn, read from the durable
+// projection when no live actor holds the session.
+type TurnState struct {
+	LastCommandResult *core.CommandResult
+	Execution         core.MaterializedExecutionState
+	ActiveTurn        *core.MaterializedTurn
+	LastTurnOutcome   *core.MaterializedTurnOutcome
+	QueuedCommandIDs  []string
+}
+
+// BundleExport is a git bundle of the session's work.
+type BundleExport struct {
+	Repository string
+	Bytes      []byte
+}
+
+// ExportError is why an export could not be produced. Served in M4.
+//
+// ExportErrorRefused is the session in a state where this export is not
+// possible; the caller can act on it, so it answers 409. ExportErrorFailed is
+// the export attempted and failed.
+type ExportError interface {
+	error
+	isExportError()
+}
+
+type ExportErrorRefused struct{ Message string }
+type ExportErrorFailed struct{ Err error }
+
+func (ExportErrorRefused) isExportError() {}
+func (ExportErrorFailed) isExportError()  {}
+
+func (e ExportErrorRefused) Error() string { return e.Message }
+func (e ExportErrorFailed) Error() string  { return e.Err.Error() }
+func (e ExportErrorFailed) Unwrap() error  { return e.Err }
+
+// ApiFailureFromExportError is `From<ExportError> for ApiFailure`.
+func ApiFailureFromExportError(err ExportError) *ApiFailure {
+	panic("unported: mj-server/src/server/api/types.rs From<ExportError> for ApiFailure")
+}
+
+// FileQuery says which path on the session's target to read or list.
+type FileQuery struct {
+	// Path is relative to the directory the session's agent runs in, or
+	// absolute.
+	Path string `json:"path"`
+	// List answers a JSON listing of the path instead of its content.
+	List bool `json:"list" serde:"default"`
+}
+
+// FinishedReviewQuery selects the finished review `GET
+// /sessions/{id}/reviews` returns. Without Review, the most recently finished
+// review is returned. Rust: deny_unknown_fields.
+type FinishedReviewQuery struct {
+	Review *string `json:"review" serde:"default"`
+}
+
+// WikiSearchQuery is the query of the wiki search. Rust: deny_unknown_fields.
+type WikiSearchQuery struct {
+	Q     *string `json:"q" serde:"default"`
+	Limit *int    `json:"limit" serde:"default"`
+}
+
+// WikiBriefQuery is the query of the wiki brief. Rust: deny_unknown_fields.
+type WikiBriefQuery struct {
+	MaxChars *int `json:"max_chars" serde:"default"`
+}
+
+// WikiBriefResponse is a session briefing.
+type WikiBriefResponse struct {
+	Markdown string `json:"markdown"`
+}
+
+// WikiHitsQuery is the query for the matching passages of one indexed
+// session. Rust: deny_unknown_fields.
+type WikiHitsQuery struct {
+	Q               string `json:"q"`
+	ContextMessages *int   `json:"context_messages" serde:"default"`
+	PerMessageChars *int   `json:"per_message_chars" serde:"default"`
 }

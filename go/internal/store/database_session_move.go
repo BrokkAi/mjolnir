@@ -102,6 +102,74 @@ func SaveMoveOperation(operation *core.MoveOperation) error {
 	return err
 }
 
+// FinishMoveQueueAdmission completes queue admission and releases the source
+// generation atomically.
+func FinishMoveQueueAdmission(operation *core.MoveOperation) error {
+	if !operation.QueueAdmissionFinished {
+		return errors.New("Move queue admission is not finished")
+	}
+	operationCopy := *operation
+	_, err := submitDatabaseWrite("finish Move queue admission", func(connection *Connection) (struct{}, error) {
+		return struct{}{}, finishMoveQueueAdmissionWith(connection, &operationCopy)
+	})
+	return err
+}
+
+// CommitMoveSourceRetired commits source retirement and seals the final
+// generation together.
+func CommitMoveSourceRetired(operation *core.MoveOperation) error {
+	if operation.Phase != core.MovePhaseSourceRetired {
+		return errors.New("Move source is not retired")
+	}
+	operationCopy := *operation
+	_, err := submitDatabaseWrite("commit Move source retirement", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		var generation int64
+		err = tx.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id=?1", operationCopy.Selection.SessionID).Scan(&generation)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return struct{}{}, err
+		}
+		if err == nil {
+			sealed, err := SealPublishedGeneration(tx, operationCopy.Selection.SessionID, generation)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if !sealed {
+				return struct{}{}, errors.New("Move generation is no longer published")
+			}
+		}
+		if err := saveMoveOperationWith(tx, &operationCopy); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
+	return err
+}
+
+func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOperation) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := saveMoveOperationWith(tx, operation); err != nil {
+		return err
+	}
+	if operation.Queue == core.ResumeQueueDispositionDiscard {
+		if err := replaceMaterializedQueue(tx, operation.Selection.SessionID, nil); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", operation.Selection.SessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // AcceptMoveOperation records the person's requests atomically with
 // acceptance of the Move intent.
 func AcceptMoveOperation(operation *core.MoveOperation) error {
@@ -364,7 +432,7 @@ func resolveCancelledMoveForCloseWith(connection Queryer, sessionID, operationID
 	if operation.OperationID != operationID || operation.Phase != core.MovePhaseCancelled || operation.QueueAdmissionStarted {
 		return errors.New("superseded Move no longer permits close settlement")
 	}
-	operation.QueueAdmissionFinished = true
+	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindQueueAdmissionFinished})
 	operation.UpdatedAt = updatedAt
 	encoded, err := databaseMarshalJSON(operation)
 	if err != nil {
@@ -633,31 +701,23 @@ func CommitInPlaceDispatchReleased(operation *core.MoveOperation) error {
 	return err
 }
 
-// exactMoveCloseIntent reads Move and close intent together; an
-// unmatched/stale close ID is inert.
-func exactMoveCloseIntent(decodedID, rowID string, closeID *string) bool {
-	return decodedID == rowID && closeID != nil && *closeID == rowID
-}
+// exactMoveCloseIntent is the Move machine's reading of Move and close
+// intent together; an unmatched/stale close ID is inert.
+var exactMoveCloseIntent = core.ExactMoveCloseIntent
 
 // MoveRecoveryOwner is the durable owner of an interrupted Move, shared by
-// startup and intent GC.
-type MoveRecoveryOwner int
+// startup and intent GC (the Move machine's).
+type MoveRecoveryOwner = core.MoveRecoveryOwner
 
 const (
-	MoveRecoveryOwnerMove MoveRecoveryOwner = iota
-	MoveRecoveryOwnerClose
+	MoveRecoveryOwnerMove  = core.MoveRecoveryOwnerMove
+	MoveRecoveryOwnerClose = core.MoveRecoveryOwnerClose
 )
 
 // MoveRecoveryOwnerFor is Rust's move_recovery_owner, renamed because the
 // type takes the name. False means no owner.
 func MoveRecoveryOwnerFor(state *core.SessionState, exactCloseIntent bool) (MoveRecoveryOwner, bool) {
-	if exactCloseIntent {
-		return MoveRecoveryOwnerClose, true
-	}
-	if state != nil && (*state == core.SessionStateClosing || *state == core.SessionStateDestroying) {
-		return MoveRecoveryOwnerMove, true
-	}
-	return 0, false
+	return core.MoveRecoveryOwnerOf(state, exactCloseIntent)
 }
 
 // LoadMoveRecovery is every decodable intent and the operation IDs whose
@@ -844,33 +904,35 @@ func RequestMoveCancellationForOperation(sessionID, operationID string) error {
 
 func requestMoveCancellationFor(sessionID string, operationID *string) error {
 	_, err := submitDatabaseWrite("request_move_cancellation", func(connection *Connection) (struct{}, error) {
-		var err error
-		if operationID != nil {
-			_, err = connection.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND operation_id=?2 AND (
-                     json_extract(operation_json, '$.phase') IN (
-                         'capturing','transferring','restoring','destination_starting',
-                         'destination_owns','source_retired','queue_admitted','dispatch_released',
-                         'preparing','closing_source','resuming_destination','starting_queue'
-                     )
-                     OR (json_extract(operation_json, '$.phase') = 'failed'
-                         AND json_extract(operation_json, '$.in_place') = 1
-                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
-                 )`, sessionID, *operationID)
-		} else {
-			_, err = connection.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND (
-                     json_extract(operation_json, '$.phase') IN (
-                         'capturing','transferring','restoring','destination_starting',
-                         'destination_owns','source_retired','queue_admitted','dispatch_released',
-                         'preparing','closing_source','resuming_destination','starting_queue'
-                     )
-                     OR (json_extract(operation_json, '$.phase') = 'failed'
-                         AND json_extract(operation_json, '$.in_place') = 1
-                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
-                 )`, sessionID)
+		// The read, decision, and update share one write transaction so the
+		// selected operation cannot be replaced between them.
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
 		}
-		return struct{}{}, err
+		defer tx.Rollback()
+		var selectedID string
+		var phase *string
+		var inPlace, fenced bool
+		err = tx.QueryRow(`SELECT operation_id,
+                    CASE WHEN typeof(json_extract(operation_json, '$.phase')) = 'text'
+                         THEN json_extract(operation_json, '$.phase') END,
+                    COALESCE(json_extract(operation_json, '$.in_place') = 1, 0),
+                    json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL
+             FROM session_moves
+             WHERE session_id=?1 AND (?2 IS NULL OR operation_id=?2)`, sessionID, operationID).
+			Scan(&selectedID, &phase, &inPlace, &fenced)
+		found := err == nil
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return struct{}{}, err
+		}
+		if found && phase != nil && core.CancellationIsRecordable(*phase, inPlace, fenced) {
+			if _, err := tx.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
+                 WHERE session_id=?1 AND operation_id=?2`, sessionID, selectedID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, tx.Commit()
 	})
 	return err
 }

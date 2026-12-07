@@ -821,7 +821,7 @@ pub fn begin_session_destroy(session_id: &str) -> Result<Vec<String>> {
     submit_database_write("begin session destroy", move |connection| {
         let transaction = connection.transaction()?;
         transaction.execute(
-            "UPDATE sessions SET state='destroying' WHERE session_id=?1",
+            "UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id=?1",
             [&id],
         )?;
         transaction.execute(
@@ -1381,6 +1381,7 @@ mod tests {
         super::super::schema::drop_environment_schema(&connection);
         super::super::schema::restore_github_v166_schema(&connection);
         super::super::schema::restore_pre153_transcript_layout(&connection);
+        super::super::schema::restore_pre185_materialized_sessions(&connection);
         connection.execute_batch("DELETE FROM schema_migrations WHERE version>=122;
             UPDATE schema_compatibility SET minimum_compatible_version=121;
             PRAGMA user_version=121;

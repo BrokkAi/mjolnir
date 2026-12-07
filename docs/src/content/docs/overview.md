@@ -97,6 +97,7 @@ These are the integrations shipped with Mjolnir 2.x today:
 | Kimi Code | `kimi` | Yes | Yes | Yes | Yes (Mjolnir guardian) |
 | Grok Build | `grok` | Yes | Yes | Yes | Yes |
 | Muse Code | `muse` | Yes | Yes | Yes | Yes |
+| Muse Code (native ACP) | `muse-native` | Yes | Yes | Yes | Yes (Muse's approval judge) |
 | OpenCode | `open-code` | Yes | No | Yes | Yes (Mjolnir guardian) |
 | DSH | `dsh` | API key | No (usage-priced, shows `API`) | Yes | Yes (Mjolnir guardian) |
 | Antigravity | `antigravity` | Google login | Yes | Yes | Yes (Antigravity guardian) |
@@ -110,9 +111,10 @@ Antigravity uses its own guardian and reviewer on raw targets.
 Kimi Code, OpenCode, and DSH have no reviewer of their own and run commands on
 the host without a sandbox. On a raw target that keeps configured approvals
 the [Mjolnir guardian](/security/#the-mjolnir-guardian) reviews each action
-they ask about, using the same harness and model. Muse Code currently accepts one workspace root, so use
-either a one-repository bundle or one bare project directory, without attached
-directories.
+they ask about, using the same harness and model. The `muse` adapter currently
+accepts one workspace root, so use either a one-repository bundle or one bare
+project directory, without attached directories; `muse-native` accepts
+additional roots.
 
 ## Supported machines and runtimes
 

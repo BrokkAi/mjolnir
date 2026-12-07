@@ -198,6 +198,7 @@ impl Controller {
         has_before_close: bool,
         harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
         owning_suspend: bool,
+        settlement: SuspendSettlement,
         mirror_suspend: bool,
         exclusivity: LatchExclusivity,
         relay_sealed: &mut bool,
@@ -586,6 +587,7 @@ impl Controller {
                         session_id,
                         previous.checkpoint.as_deref(),
                         executor,
+                        settlement,
                     )
                     .map(Some);
             }
@@ -677,6 +679,7 @@ impl Controller {
         before_close: Option<BeforeClose>,
         harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
         owning_suspend: bool,
+        settlement: SuspendSettlement,
         exclusivity: LatchExclusivity,
         relay_sealed: &mut bool,
     ) -> Result<FinalCheckpointOutcome> {
@@ -692,6 +695,7 @@ impl Controller {
                 before_close.is_some(),
                 harness_failure,
                 owning_suspend,
+                settlement,
                 true,
                 exclusivity,
                 relay_sealed,
@@ -702,13 +706,15 @@ impl Controller {
         }
         let attempt = origin_delta.as_ref();
         ensure!(attempt.is_some(), "final suspend sync requires quiescence");
-        if let Err(error) = self.check_origin_delta_preflight(
-            session_id,
-            consent,
-            move_keep,
-            Some(accepted_origins),
-            executor,
-        ) {
+        if let Err(error) = mj_core::runtime::off_async_worker(|| {
+            self.check_origin_delta_preflight(
+                session_id,
+                consent,
+                move_keep,
+                Some(accepted_origins),
+                executor,
+            )
+        }) {
             return Err(self
                 .rollback_final_capture(
                     admission, session_id, executor, manager, attempt, previous, held_relay, error,
@@ -2074,7 +2080,7 @@ impl Controller {
             })
             .await;
         }
-        if settlement == SuspendSettlement::Suspend {
+        if settlement.is_suspend_like() {
             self.ensure_suspend_target_running(admission, session_id, executor)?;
         }
         let export_policy = if consent.history_only {
@@ -2190,7 +2196,7 @@ impl Controller {
         harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
         settlement: SuspendSettlement,
     ) -> Result<bool> {
-        let owning_suspend = settlement == SuspendSettlement::Suspend
+        let owning_suspend = settlement.is_suspend_like()
             && move_intent.is_none()
             && disposition == SourceTargetDisposition::Destroy;
         let plain_directory = owning_suspend
@@ -2247,13 +2253,15 @@ impl Controller {
                     } else {
                         crate::database::load_closing_accepted_origins(session_id)?
                     };
-                    self.check_origin_delta_preflight(
-                        session_id,
-                        consent,
-                        capture_consent.move_keep.as_ref(),
-                        (!accepted_origins.is_empty()).then_some(&accepted_origins),
-                        executor,
-                    )?;
+                    mj_core::runtime::off_async_worker(|| {
+                        self.check_origin_delta_preflight(
+                            session_id,
+                            consent,
+                            capture_consent.move_keep.as_ref(),
+                            (!accepted_origins.is_empty()).then_some(&accepted_origins),
+                            executor,
+                        )
+                    })?;
                 }
                 Ok(capture_consent)
             })();
@@ -2373,6 +2381,7 @@ impl Controller {
                         before_close,
                         harness_failure,
                         owning_suspend,
+                        settlement,
                         exclusivity,
                         &mut relay_sealed,
                     )
@@ -2940,7 +2949,7 @@ impl Controller {
             state == SessionState::Closing,
             "session {session_id} has no relay close to recover"
         );
-        if settlement == SuspendSettlement::Suspend {
+        if settlement.is_suspend_like() {
             self.ensure_suspend_target_running(admission, session_id, executor)?;
         }
         let cancelled = executor.cancellation_requested() && !executor.shutdown_interrupted();
@@ -2973,7 +2982,7 @@ impl Controller {
                 };
             anyhow::Ok((policy, resume_origin))
         };
-        let (policy, resume_origin) = if settlement == SuspendSettlement::Suspend {
+        let (policy, resume_origin) = if settlement.is_suspend_like() {
             prepare().context(LifecycleFailureReason::SuspendPending)?
         } else {
             prepare()?
@@ -3058,7 +3067,7 @@ impl Controller {
                 RelayExecutionState::Closing => {
                     let _closing = ProvisionStageGuard::new(executor, ProvisionStage::Closing);
                     let wait = wait_for_relay_closed(relay.connection_mut()).await;
-                    if settlement == SuspendSettlement::Suspend {
+                    if settlement.is_suspend_like() {
                         wait.context(LifecycleFailureReason::SuspendPending)?;
                     } else {
                         wait?;
@@ -3088,8 +3097,8 @@ impl Controller {
                 }
             }
             relay.release();
-            if settlement == SuspendSettlement::Suspend {
-                return self.finish_observed_sealed_suspend(session_id, verified.as_deref(), executor);
+            if settlement.is_suspend_like() {
+                return self.finish_observed_sealed_suspend(session_id, verified.as_deref(), executor, settlement);
             }
             let verified = verified.context("closed relay has no verified checkpoint")?;
             // The relay is sealed already, so this close can only go forward.
@@ -3566,6 +3575,7 @@ impl Controller {
         session_id: &str,
         verified: Option<&CheckpointMetadata>,
         executor: &(impl CommandExecutor + Sync),
+        settlement: SuspendSettlement,
     ) -> Result<bool> {
         // Close was accepted only after before_close had completed. Replaying
         // that callback cannot change the seal's authority to finish cleanup.
@@ -3577,14 +3587,11 @@ impl Controller {
                         session_id,
                         verified,
                         &executor.shutdown_only(),
-                        SuspendSettlement::Suspend,
+                        settlement,
                     )
                 } else {
                     self.destroy_after_verified_checkpoint(
-                        session_id,
-                        verified,
-                        executor,
-                        SuspendSettlement::Suspend,
+                        session_id, verified, executor, settlement,
                     )
                 }
             });
@@ -4872,20 +4879,37 @@ impl DestroyOutcome {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SuspendSettlement {
     Suspend,
+    PermanentClose,
     TemporaryStop,
 }
 
 impl SuspendSettlement {
+    pub const fn is_suspend_like(self) -> bool {
+        matches!(self, Self::Suspend | Self::PermanentClose)
+    }
+
+    pub const fn close_kind(self) -> mj_core::state::move_machine::CloseKind {
+        use mj_core::state::move_machine::CloseKind;
+        match self {
+            Self::PermanentClose => CloseKind::Close,
+            Self::Suspend | Self::TemporaryStop => CloseKind::Suspend,
+        }
+    }
+
     fn without_checkpoint(self, record: &SessionRecord) -> Result<()> {
         match self {
-            Self::Suspend => crate::database::save_suspended_session(record),
+            Self::Suspend | Self::PermanentClose => {
+                crate::database::save_suspended_session_with_close_kind(record, self.close_kind())
+            }
             Self::TemporaryStop => crate::database::save_lifecycle_session(record),
         }
     }
 
     fn with_checkpoint(self, record: &SessionRecord) -> Result<()> {
         match self {
-            Self::Suspend => crate::database::save_closed_session(record),
+            Self::Suspend | Self::PermanentClose => {
+                crate::database::save_closed_session_with_close_kind(record, self.close_kind())
+            }
             Self::TemporaryStop => crate::database::save_temporary_close(record),
         }
     }

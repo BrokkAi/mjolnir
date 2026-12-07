@@ -14,6 +14,37 @@ func storageEntry(finding, reason string) ReviewOverride {
 	return ReviewOverride{Finding: finding, Reason: reason}
 }
 
+func TestReviewChainDeduplicatesRetriesAndRearmsAfterCheckin(t *testing.T) {
+	var state TurnReviewState
+	a, b := "/a", "/b"
+	for _, id := range []string{"1", "1", "2", "3"} {
+		state.RecordFindingsRound([]string{a}, id)
+	}
+	state.RecordFindingsRound([]string{b}, "1")
+	if got, want := state.ArmedRoots([]string{a, b}), []ArmedReviewRoot{{Root: a, Round: 3}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("armed %v, want %v", got, want)
+	}
+	if !state.RecordSupervisorCheckin() {
+		t.Fatal("the armed chain did not check in")
+	}
+	if state.RecordSupervisorCheckin() {
+		t.Fatal("a chain checked in twice")
+	}
+	for _, id := range []string{"4", "5", "6"} {
+		state.RecordFindingsRound([]string{a}, id)
+	}
+	if got, want := state.ArmedRoots([]string{a, b}), []ArmedReviewRoot{{Root: a, Round: 6}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("armed %v, want %v", got, want)
+	}
+	state.AdvanceReviewBases([]string{a})
+	if got := state.ArmedRoots([]string{a, b}); len(got) != 0 {
+		t.Fatalf("armed after the base moved: %v", got)
+	}
+	if round := state.ReviewChains[b].Round; round != 1 {
+		t.Fatalf("the other repository's round = %d", round)
+	}
+}
+
 // Hard-won: 9ebd246b2: clearing one repository erased other ranges.
 func TestABaseMoveStopsCoveringOnlyItsOwnRepository(t *testing.T) {
 	var state TurnReviewState

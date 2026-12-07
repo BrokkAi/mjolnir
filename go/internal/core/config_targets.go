@@ -46,8 +46,9 @@ func (g ContainerGpus) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string][]string{"Devices": devices})
 }
 
-// UnmarshalJSON reads what serde reads: the unit variant as a string, or a
-// map holding only Devices, a list of strings.
+// UnmarshalJSON reads what serde reads: the unit variant as a string, or as a
+// map holding only All with null, or a map holding only Devices, a list of
+// strings.
 func (g *ContainerGpus) UnmarshalJSON(data []byte) error {
 	var unit string
 	if json.Unmarshal(data, &unit) == nil {
@@ -65,6 +66,15 @@ func (g *ContainerGpus) UnmarshalJSON(data []byte) error {
 		return errors.New("invalid type: map, expected map with a single key")
 	}
 	raw, ok := members["Devices"]
+	if all, isAll := members["All"]; isAll && !ok {
+		// serde_json also reads the unit variant from its map form, the
+		// variant's name holding null.
+		if string(all) != "null" {
+			return fmt.Errorf("invalid type: %s, expected unit", serdeUnexpected(all))
+		}
+		*g = ContainerGpus{All: true}
+		return nil
+	}
 	if !ok {
 		for variant := range members {
 			return serdeUnknownVariant(variant, "All", "Devices")

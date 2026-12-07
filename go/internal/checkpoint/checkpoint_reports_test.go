@@ -501,6 +501,8 @@ func TestCheckpointCarriesSubagentReportsAndRestoresThemBesideTheRepositories(t 
 		// reports.
 		checkpointWriteFile(t, filepath.Join(spec.RelayRoot, "launch.json"), []byte(`{"handback_tool":true}`))
 		child := spec
+		// Explicit parent-owned report paths do not belong to the child.
+		child.ReportDirectories = nil
 		child.OutputPath = filepath.Join(spec.RelayRoot, "child.zip")
 		checkpointMust(ExportCheckpoint(&child))(t)
 		childArchive := checkpointMust(ReadArchiveVerified(child.OutputPath))(t)

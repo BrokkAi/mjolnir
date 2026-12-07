@@ -108,6 +108,56 @@ func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 	return RunControlCommand(executor, locator, sessionID, &command)
 }
 
+// InspectWorkerReceipts reads command receipts with the root's own current
+// worker or the daemon's staged control worker while the caller holds
+// lifecycle ownership for the root.
+func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, commandIDs []string) (map[string]bool, error) {
+	args := []string{
+		"worker",
+		"inspect-root",
+		"--root",
+		workerRoot,
+		"--mode",
+		"receipt-check",
+	}
+	for _, id := range commandIDs {
+		args = append(args, "--command-id", id)
+	}
+	sessionWorker := core.PosixQuote(core.Text(core.Join(workerRoot, "hel")))
+	controlWorker := core.PosixQuote(targets.ControlWorkerPath(workerRoot))
+	build := core.PosixQuote(core.WorkerBuildID())
+	script := fmt.Sprintf("if [ -x %s ] && [ \"$(%s worker build-id 2>/dev/null)\" = %s ]; then "+
+		"worker=%s; "+
+		"elif [ -x %s ] && [ \"$(%s worker build-id 2>/dev/null)\" = %s ]; then "+
+		"worker=%s; "+
+		"else exit 78; fi\nexec \"$worker\" %s",
+		sessionWorker, sessionWorker, build, sessionWorker,
+		controlWorker, controlWorker, build, controlWorker,
+		core.JoinRemoteCommand(args))
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
+		WithPurpose("inspect worker command receipts")
+	output, err := RunControlCommand(executor, locator, sessionID, &command)
+	if err != nil {
+		return nil, err
+	}
+	output, err = core.CheckedCommandOutput(&command, output)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		HandledCommands map[string]bool `json:"handled_commands"`
+	}
+	if err := core.SerdeDecodeStruct(output.Stdout, &result, false); err != nil {
+		return nil, fmt.Errorf("parse relay receipt inspection: %w", err)
+	}
+	for _, id := range commandIDs {
+		if _, ok := result.HandledCommands[id]; !ok {
+			return nil, fmt.Errorf("inspection omitted receipt %s", id)
+		}
+	}
+	return result.HandledCommands, nil
+}
+
 // StopWorkerAfterTargetRecovery restores a stopped Podman target before
 // signaling its worker. Checkpoint recovery uses this instead of assuming
 // every persisted target is running. ctx carries the session's worker
@@ -187,10 +237,14 @@ func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory stri
 }
 
 const findListedEntry = `hel_lists() {
+  hel_entries=$1
+  shift
   while IFS= read -r hel_entry; do
-    case "$hel_entry" in "$2"|"$3") return 0 ;; esac
+    for hel_name in "$@"; do
+      if [ "$hel_entry" = "$hel_name" ]; then return 0; fi
+    done
   done <<MJ_ENTRIES
-$1
+$hel_entries
 MJ_ENTRIES
   return 1
 };`
@@ -219,9 +273,13 @@ func directoryProbeCommand(locator *core.TargetsTargetLocator, directory string,
 	missing := provePathAbsent(directory, "absent")
 	present := "printf 'present\\n';"
 	if relayContents {
+		artifacts := make([]string, len(core.RelayRootDurableArtifacts))
+		for i, name := range core.RelayRootDurableArtifacts {
+			artifacts[i] = core.PosixQuote(name)
+		}
 		present = "if hel_lists \"$entries\" resume-checkout-recovery.json resume-checkout-recovery.json; then printf 'checkout-partial\\n'; " +
 			"elif hel_lists \"$entries\" resume-parent-recovery.json resume-parent-recovery.json; then printf 'partial\\n'; " +
-			"elif hel_lists \"$entries\" " + core.PosixQuote(core.RelayStateFile) + " " + core.PosixQuote(core.RelayJournalDir) + "; then " +
+			"elif hel_lists \"$entries\" " + strings.Join(artifacts, " ") + "; then " +
 			"printf 'recoverable\\n'; else printf 'nothing\\n'; fi;"
 	}
 	script := "root=" + core.PosixQuote(directory) + "; " +
@@ -393,26 +451,55 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return err
 	}
 	id := owner.SessionID()
+	// launchEffect is the launch machine's decision on the stored intent's
+	// phase (Rust's `worker_restart_machine::launch(worker_restart_phase(id)?,
+	// same_operation, false)`).
+	launchEffect := func(sameOperation bool) (core.WorkerRestartMachineEffect, error) {
+		phase, err := store.WorkerRestartPhaseOf(id)
+		if err != nil {
+			return core.WorkerRestartMachineEffect{}, err
+		}
+		var machinePhase *core.WorkerRestartMachinePhase
+		if phase != nil {
+			value := core.WorkerRestartMachinePhase(*phase)
+			machinePhase = &value
+		}
+		return core.WorkerRestartMachineLaunch(machinePhase, sameOperation, false), nil
+	}
 	intent, err := store.LoadWorkerRestart(id)
 	if err != nil {
 		return err
 	}
-	if intent != nil && intent.OperationID != owner.OperationID() {
-		output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)
+	if intent != nil {
+		effect, err := launchEffect(intent.OperationID == owner.OperationID())
 		if err != nil {
 			return err
 		}
-		if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
-			return errors.New("another worker replacement is still booting")
+		if effect == core.WorkerRestartMachineEffectProbeDeadAndSettle {
+			output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)
+			if err != nil {
+				return err
+			}
+			if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
+				return errors.New("another worker replacement is still booting")
+			}
+			if err := owner.SettleDeadRestart(ctx, target); err != nil {
+				return err
+			}
 		}
-		if err := owner.SettleDeadRestart(ctx, target); err != nil {
+	}
+	existing, err := store.LoadWorkerRestart(id)
+	if err != nil {
+		return err
+	}
+	// With no intent the machine sees no phase, so it asks for one.
+	effect := core.WorkerRestartMachineLaunch(nil, true, false)
+	if existing != nil {
+		if effect, err = launchEffect(true); err != nil {
 			return err
 		}
 	}
-	if intent, err = store.LoadWorkerRestart(id); err != nil {
-		return err
-	}
-	if intent == nil {
+	if effect == core.WorkerRestartMachineEffectWriteIntent {
 		if err := owner.BeginRestart(ctx, target, ""); err != nil {
 			return err
 		}
@@ -426,19 +513,18 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if intent.OperationID != owner.OperationID() {
 		return errors.New("another worker replacement is still pending")
 	}
-	phase, err := store.WorkerRestartPhaseOf(id)
-	if err != nil {
+	if effect, err = launchEffect(true); err != nil {
 		return err
 	}
-	if phase != nil && *phase == store.WorkerRestartPhasePrepared {
-		if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+	if effect == core.WorkerRestartMachineEffectAdvancePhase(core.WorkerRestartMachinePhaseSwapping) {
+		if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(core.WorkerRestartMachinePhaseSwapping)); err != nil {
 			return err
 		}
 	}
-	if phase, err = store.WorkerRestartPhaseOf(id); err != nil {
+	if effect, err = launchEffect(true); err != nil {
 		return err
 	}
-	if phase == nil || *phase != store.WorkerRestartPhaseSwapping {
+	if effect != core.WorkerRestartMachineEffectStartWorker {
 		return errors.New("worker replacement has already launched")
 	}
 	if stagedAwsProfile != nil {
@@ -446,10 +532,14 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			return err
 		}
 	}
-	if err := StartWorker(owner, executor, locator, workerRoot, github); err != nil {
+	before := core.WorkerRestartMachineBeforeStartWorker()
+	if before.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {
+		panic("worker launch returned an unrelated effect")
+	}
+	if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(before.Phase)); err != nil {
 		return err
 	}
-	return store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhaseAwaitingReadiness)
+	return StartWorker(owner, executor, locator, workerRoot, github)
 }
 
 func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {

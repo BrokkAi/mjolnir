@@ -1127,9 +1127,9 @@ func (k SessionOperationKind) TransitionKind() *core.SessionTransitionKind {
 
 // Focus is which part of the combined surface owns the keyboard.
 //
-// Workspaces, the four support panes, and the composer share a Tab ring; the
-// transcript is not a stop on it, because it is read with the wheel and
-// PageUp/PageDown rather than driven from the keyboard.
+// Workspaces, the four support panes, the transcript, and the composer share
+// a Tab ring. The transcript is a stop so it can be read and scrolled without
+// the pointer, and while it has focus the composer keeps its draft untouched.
 type Focus uint8
 
 const (
@@ -1138,6 +1138,7 @@ const (
 	FocusQuota
 	FocusTargets
 	FocusNotifications
+	FocusTranscript
 	FocusPrompt
 )
 
@@ -1165,7 +1166,7 @@ func (p SupportPane) Focus() Focus {
 }
 
 // SupportPane is the support pane this focus stands for; ok is false for
-// Workspaces and Prompt.
+// Workspaces, the transcript and Prompt.
 func (f Focus) SupportPane() (pane SupportPane, ok bool) {
 	switch f {
 	case FocusSessions:
@@ -1181,15 +1182,17 @@ func (f Focus) SupportPane() (pane SupportPane, ok bool) {
 	}
 }
 
-// focusOrder is the Tab order: Workspaces, then Sessions, the composer, and
-// the remaining support panes. Shift-Tab walks it backwards.
-var focusOrder = [6]Focus{
+// focusOrder is the Tab order: Tab visits Workspaces, Sessions, the
+// transcript, Notifications, the composer, Targets and Profiles. Shift-Tab
+// reverses it.
+var focusOrder = [7]Focus{
 	FocusWorkspaces,
 	FocusSessions,
+	FocusTranscript,
+	FocusNotifications,
 	FocusPrompt,
 	FocusTargets,
 	FocusQuota,
-	FocusNotifications,
 }
 
 // Mode is the dialog, wizard or overlay that owns the dashboard, or

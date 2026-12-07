@@ -3,6 +3,8 @@
 package store
 
 import (
+	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -21,6 +23,127 @@ func loadedSession(record *core.SessionRecord, err error) core.SessionRecord {
 		panic("session record is missing")
 	}
 	return *record
+}
+
+func TestClosingConsentReadsLegacyRowsAndRoundTripsAcceptedOrigins(t *testing.T) {
+	for _, legacy := range []string{"{}", `{"without_checkpoint":true}`} {
+		decoded, err := decodeClosingConsent(legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(decoded.AcceptedOrigins) != 0 {
+			t.Fatalf("%s: accepted origins %v", legacy, decoded.AcceptedOrigins)
+		}
+		var consent core.SuspendConsent
+		if err := json.Unmarshal([]byte(legacy), &consent); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded.Consent, consent) {
+			t.Fatalf("%s: consent %+v, want %+v", legacy, decoded.Consent, consent)
+		}
+	}
+	record := closingConsentRecord{
+		Consent: core.SuspendConsent{},
+		AcceptedOrigins: map[string]core.AcceptedOrigin{
+			"repo": {Kind: core.AcceptedOriginKindURL, URL: "https://example.test/repo"},
+		},
+	}
+	encoded, err := databaseMarshalJSON(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeClosingConsent(string(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded.Consent, record.Consent) {
+		t.Fatalf("consent %+v", decoded.Consent)
+	}
+	if !reflect.DeepEqual(decoded.AcceptedOrigins, record.AcceptedOrigins) {
+		t.Fatalf("accepted origins %+v, want %+v", decoded.AcceptedOrigins, record.AcceptedOrigins)
+	}
+	var strict core.SuspendConsent
+	if json.Unmarshal([]byte(`{"accepted_origins":{}}`), &strict) == nil {
+		t.Fatal("a bare consent accepted an unknown member")
+	}
+}
+
+func TestAdoptionCutIsRejectedIfProjectionWasReplacedWhileWaiting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "adoption-generation.sqlite3")
+	record := session("adoption-generation", "project")
+	record.State = core.SessionStateDisconnected
+	record.NativeSessionID = nil
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/adoption-generation"}
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	projection := core.MaterializedSessionEmpty(record.ID)
+	snapshot := core.NewRelaySnapshot(record.ID)
+	baseline := core.LiveSessionBaseline{
+		DeliveredInitialPrompts: []core.LiveQueuedCommand{},
+		State:                   snapshot.OperationalState(),
+		Queue:                   []core.LiveQueuedCommand{},
+		Questions:               []core.ElicitationRequest{},
+	}
+	if err := SaveMaterializedSessionTo(path, &projection); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	expectedGeneration := uint64(0)
+	_, err = installAdoptedSessionWith(connection, record, &AdoptionCut{Projection: projection, Baseline: baseline},
+		&expectedGeneration, "2030-01-01T00:00:00Z")
+	var superseded *ProjectionSupersededError
+	if !errors.As(err, &superseded) {
+		t.Fatalf("install = %v, want a superseded projection", err)
+	}
+}
+
+func TestAdoptionRebuildsAMissingProjectionRowForAnExistingSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "adoption-missing-projection.sqlite3")
+	record := session("adoption-missing-projection", "project")
+	record.State = core.SessionStateDisconnected
+	record.NativeSessionID = nil
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/adoption-missing-projection"}
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if _, err := connection.Exec("DELETE FROM materialized_sessions WHERE session_id = ?1", record.ID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := core.NewRelaySnapshot(record.ID)
+	state := snapshot.OperationalState()
+	state.LatestOrdinal = 4
+	state.LatestDigest = EventDigest(4)
+	baseline := core.LiveSessionBaseline{
+		DeliveredInitialPrompts: []core.LiveQueuedCommand{},
+		State:                   state,
+		Queue:                   []core.LiveQueuedCommand{},
+		Questions:               []core.ElicitationRequest{},
+	}
+	projection := core.MaterializedSessionEmpty(record.ID)
+	projection.AppliedEventOrdinal = 4
+	projection.AppliedEventDigest = EventDigest(4)
+	if _, err := installAdoptedSessionWith(connection, record, &AdoptionCut{Projection: projection, Baseline: baseline},
+		nil, "2030-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	var ordinal, generation uint64
+	if err := connection.QueryRow("SELECT applied_event_ordinal, projection_generation FROM materialized_sessions WHERE session_id = ?1", record.ID).
+		Scan(&ordinal, &generation); err != nil {
+		t.Fatal(err)
+	}
+	if ordinal != 4 || generation != 0 {
+		t.Fatalf("(%d, %d), want (4, 0)", ordinal, generation)
+	}
 }
 
 // The unguarded catch-up must not resurrect a lifecycle that won before
@@ -82,7 +205,7 @@ func TestSessionMirrorLossWritersPreserveCheckpoints(t *testing.T) {
 			}
 		}
 		if kind == "mirror" {
-			exec("INSERT INTO session_mirrors VALUES ('session', 1, 1, 'now', 'build', '{}')")
+			exec("INSERT INTO session_mirrors VALUES ('session', 1, 1, '2026-01-01T00:00:00Z', 'build', '{}')")
 		} else if kind == "legacy" {
 			exec("INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('session', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1)")
 		}
@@ -137,6 +260,7 @@ func TestLegacyAdoptionRefusalPreservesConcurrentEditsAndResourceOwnership(t *te
 	expected := session("legacy-owner", "project")
 	expected.State = core.SessionStateDisconnected
 	expected.NativeSessionID = nil
+	expected.Checkpoint = nil
 	diagnosis := "previous diagnosis"
 	expected.LastError = &diagnosis
 	expected.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + expected.ID}
@@ -349,4 +473,14 @@ func TestResumeAndRollbackPreserveEditsCommittedAfterTheirSnapshot(t *testing.T)
 	if rolledBack.ViewedThroughEventOrdinal != 99 {
 		t.Fatalf("viewed through = %d, want 99", rolledBack.ViewedThroughEventOrdinal)
 	}
+}
+
+// setSessionACPTitleAtProjectionTest is Rust's
+// set_session_acp_title_at_projection_test.
+func setSessionACPTitleAtProjectionTest(connection Queryer, sessionID string, ordinal uint64, digest string, title *string) error {
+	generation, err := generationWith(connection, sessionID)
+	if err != nil {
+		return err
+	}
+	return setSessionACPTitleAtProjectionWith(connection, sessionID, generation, ordinal, digest, title)
 }

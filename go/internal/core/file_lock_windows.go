@@ -18,6 +18,14 @@ func fileUnlock(file *os.File) error {
 	return windows.UnlockFileEx(windows.Handle(file.Fd()), 0, ^uint32(0), ^uint32(0), new(windows.Overlapped))
 }
 
+// lockFileBlocking takes an exclusive lock on file, waiting for its holder
+// (Rust's File::lock, LockFileEx with LOCKFILE_EXCLUSIVE_LOCK).
+func lockFileBlocking(file *os.File) error {
+	overlapped := new(windows.Overlapped)
+	return windows.LockFileEx(windows.Handle(file.Fd()),
+		windows.LOCKFILE_EXCLUSIVE_LOCK, 0, ^uint32(0), ^uint32(0), overlapped)
+}
+
 // tryLockFileShared takes a shared lock on file without waiting. False when
 // another handle holds it exclusively.
 func tryLockFileShared(file *os.File) (bool, error) {

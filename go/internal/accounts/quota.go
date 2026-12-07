@@ -712,6 +712,20 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 	panic(fmt.Sprintf("unknown grant refresh %T", refresh))
 }
 
+// minimaxProfileQuota is an mcode profile's quota report from the M Plan
+// windows (Rust's `minimax_profile_quota`).
+func minimaxProfileQuota(profileID string, refreshedAtEpochSeconds uint64, windows []client.QuotaWindow) client.ProfileQuota {
+	if windows == nil {
+		windows = []client.QuotaWindow{}
+	}
+	return client.ProfileQuota{
+		ProfileID:               profileID,
+		Harness:                 core.HarnessKindMcode,
+		Windows:                 windows,
+		RefreshedAtEpochSeconds: refreshedAtEpochSeconds,
+	}
+}
+
 // refreshProfileWithCacheRoot runs one profile's quota check. logger is the
 // check's (see QuotaManager.StartProbe): the lines below that name no profile
 // of their own go through it.
@@ -912,7 +926,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			Resets:               quotaFormatResetLocalSecondsOf(grok.ResetsAt),
 			ResetsAtEpochSeconds: grok.ResetsAt,
 		}})
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		var muse MuseUsageReport
 		muse, err = MuseUsageQuery(ctx, logger, sourceHome, environment)
 		if err != nil {
@@ -955,6 +969,12 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 	// dsh-acp talks to DeepSeek's API, which bills by usage.
 	case core.HarnessKindDsh:
 		report = usagePriced()
+	case core.HarnessKindMcode:
+		var windows []client.QuotaWindow
+		windows, err = MinimaxUsageQuery(ctx, environment)
+		if err == nil {
+			report = minimaxProfileQuota(profileID, refreshedAtEpochSeconds, windows)
+		}
 	case core.HarnessKindAntigravity:
 		var windows []client.QuotaWindow
 		windows, err = AntigravityUsageQuery(ctx, sourceHome, environment)

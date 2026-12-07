@@ -4,18 +4,14 @@
 package worker
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -28,13 +24,6 @@ import (
 
 func (r *DurableRelay) retainedEventBodyCount() int {
 	return len(r.hotEvents)
-}
-
-// setSealByteLimitOverride sets (or, with nil, clears) the active-segment seal
-// threshold. Rust scopes it to the current test thread; see
-// sealByteLimitOverride.
-func setSealByteLimitOverride(limit *uint64) {
-	sealByteLimitOverride.Store(limit)
 }
 
 // --- helpers for the journal tests ---
@@ -185,37 +174,6 @@ func journalTestWriteFile(t *testing.T, path string, body []byte) {
 	}
 }
 
-func journalTestGzFiles(t *testing.T, journal string) []string {
-	t.Helper()
-	entries, err := os.ReadDir(journal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sealed []string
-	for _, entry := range entries {
-		path := filepath.Join(journal, entry.Name())
-		if relayJournalIsGz(path) {
-			sealed = append(sealed, path)
-		}
-	}
-	slices.Sort(sealed)
-	return sealed
-}
-
-// journalTestBreakState replaces relay-state.json with a directory, so every
-// later snapshot write fails.
-func journalTestBreakState(t *testing.T, root string) string {
-	t.Helper()
-	statePath := filepath.Join(root, core.RelayStateFile)
-	if err := os.Remove(statePath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(statePath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return statePath
-}
-
 func journalTestSignedEvent(t *testing.T, event core.RelayEvent) core.RelayEvent {
 	t.Helper()
 	digest, err := core.RelayEventDigest(&event)
@@ -232,13 +190,6 @@ func journalTestWriteEvent(t *testing.T, file *os.File, event core.RelayEvent) {
 	if _, err := file.WriteString(encoded + "\n"); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func journalTestVisit(path string, mode JournalReadMode, seen *[]uint64) ([]RelayJournalGap, error) {
-	return visitRelayJournalFile(path, mode, func(event core.RelayEvent, _ int) (bool, error) {
-		*seen = append(*seen, event.Ordinal)
-		return false, nil
-	})
 }
 
 func journalTestHasRestartContinuation(relay *DurableRelay) bool {
@@ -306,10 +257,11 @@ func TestGuardianReviewsSurviveJournalReplayWithoutDuplicatingPendingVerdicts(t 
 		t.Fatalf("durable reviews %#v, want %#v", got, expected)
 	}
 
-	relay.Shutdown()
+	exportLegacyRoot(relay)
 	if err := os.Remove(filepath.Join(temp, core.RelayStateFile)); err != nil {
 		t.Fatal(err)
 	}
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "test")
 	if got := relay.TurnContext().PriorGuardianReviews(); !reflect.DeepEqual(got, expected) {
 		t.Fatalf("replayed live reviews %#v, want %#v", got, expected)
@@ -361,171 +313,17 @@ func TestCurrentTurnWorkReceiptSurvivesAcknowledgedControlFloodAndRestart(t *tes
 	}
 	through := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "ack-work-notices", through)
+	rtNoErr(relay.flushForCleanShutdown())
 	if _, found := relay.snapshot.HandledCommands["work-notice-0"]; found {
 		t.Fatal("the oldest notice receipt should have been pruned")
 	}
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "new")
 	_, identities, _ := relay.watchedWork()
 	if !reflect.DeepEqual(identities, []core.ProcessIdentity{process}) {
 		t.Fatalf("watched processes = %+v", identities)
 	}
-}
-
-// Hard-won: 806b123: a crash during ACK cleanup left sealed history below the durable cut.
-func TestAcknowledgedWorkerReopensAfterInterruptedSealedSegmentCleanup(t *testing.T) {
-	for _, replacementInstalled := range []bool{false, true} {
-		temp := t.TempDir()
-		_, active := journalTestPath(temp)
-		relay := journalTestOpen(t, temp, session, "new")
-		for range 40 {
-			journalTestWarning(t, relay, strings.Repeat("x", 64*1024))
-		}
-		oldSegment := relay.journalSpans[0].path
-		if filepath.Ext(oldSegment) != ".gz" {
-			t.Fatalf("oldest span %s is not sealed", oldSegment)
-		}
-		leftover := journalTestReadFile(t, oldSegment)
-		oldActive := journalTestReadFile(t, active)
-		frontier := relay.LatestOrdinal()
-		digest := relay.LatestDigest()
-		response := acknowledgeRelay(relay, "collect-before-crash", frontier)
-		if _, ok := journalTestAcknowledged(response.Body); !ok {
-			t.Fatalf("acknowledgement failed: %#v", response.Body)
-		}
-		if size := journalTestFileSize(t, active); size != 0 {
-			t.Fatalf("active segment has %d bytes after collection", size)
-		}
-		// The snapshot and empty active replacement are durable, but deletion
-		// of this already covered sealed file did not finish before the
-		// worker died.
-		journalTestWriteFile(t, oldSegment, leftover)
-		if !replacementInstalled {
-			journalTestWriteFile(t, active, oldActive)
-		}
-		relay = journalTestOpen(t, temp, session, "new")
-		if relay.LatestOrdinal() != frontier || relay.LatestDigest() != digest {
-			t.Fatalf("reopened at %d/%s, want %d/%s", relay.LatestOrdinal(), relay.LatestDigest(), frontier, digest)
-		}
-		retried := acknowledgeRelay(relay, "retry-identical-ack", frontier)
-		if _, ok := journalTestAcknowledged(retried.Body); !ok {
-			t.Fatalf("retried acknowledgement failed: %#v", retried.Body)
-		}
-		if relayPathExists(oldSegment) {
-			t.Fatal("the same ACK must remove physical leftovers after reopen")
-		}
-		if size := journalTestFileSize(t, active); size != 0 {
-			t.Fatalf("active segment has %d bytes after the retried collection", size)
-		}
-		journalTestWarning(t, relay, "after restart")
-		if events := journalTestEventsAfter(t, relay, frontier, digest); events[0].Ordinal != frontier+1 {
-			t.Fatalf("first event after the frontier is %d", events[0].Ordinal)
-		}
-	}
-}
-
-// Hard-won: 581ae9e: catch-up ACK decompressed damaged segments already covered by its cursor.
-func TestAcknowledgementDiscardsUnreadableCoveredSegmentsWithoutReadingThem(t *testing.T) {
-	temp := t.TempDir()
-	relay := journalTestOpen(t, temp, session, "new")
-	for range 80 {
-		journalTestWarning(t, relay, strings.Repeat("x", 64*1024))
-	}
-	covered := relay.journalSpans[0]
-	if filepath.Ext(covered.path) != ".gz" {
-		t.Fatalf("oldest span %s is not sealed", covered.path)
-	}
-	through := relay.LatestOrdinal() - 1
-	digest, found, err := relay.digestAt(through)
-	if err != nil || !found {
-		t.Fatalf("digest at %d: %v %v", through, found, err)
-	}
-	journalTestWriteFile(t, covered.path, []byte("damaged compressed history"))
-	response := relay.Handle(relayRequest("ack-damaged-prefix", core.RelayRequestAcknowledge{
-		ThroughOrdinal: through,
-		ThroughDigest:  digest,
-	}))
-	if _, ok := journalTestAcknowledged(response.Body); !ok {
-		t.Fatalf("%#v", response)
-	}
-
-	relay = journalTestOpen(t, temp, session, "new")
-	events := journalTestEventsAfter(t, relay, through, digest)
-	if events[0].Ordinal != through+1 || events[len(events)-1].Ordinal != 80 {
-		t.Fatalf("events span %d..%d", events[0].Ordinal, events[len(events)-1].Ordinal)
-	}
-}
-
-// TestStreamedChunkAppendCost measures streamed chunk cost both ways in one
-// process so a loaded machine cannot flatter either policy. Run with
-// `go test -run TestStreamedChunkAppendCost -v` and MJ_RUN_TIMING_TESTS=1.
-func TestStreamedChunkAppendCost(t *testing.T) {
-	if os.Getenv("MJ_RUN_TIMING_TESTS") == "" {
-		t.Skip("timing measurement, not a behavior assertion")
-	}
-	const backlog = 40
-	const chunks = 200
-	const rounds = 3
-
-	streamChunks := func(stageEveryAppend bool) (time.Duration, int) {
-		temp := t.TempDir()
-		relay := journalTestOpen(t, temp, session, "1.0.0")
-		// Give the snapshot the weight a real session carries: a queue of
-		// prompts the checkpoint has not pruned yet.
-		for index := range backlog {
-			submitRelay(relay, fmt.Sprintf("backlog-command-%04d", index), prompt(strings.Repeat("q", 4096)))
-		}
-		snapshotBytes := len(journalTestReadFile(t, filepath.Join(temp, core.RelayStateFile)))
-		relay.stageSnapshotEveryAppend = stageEveryAppend
-
-		chunk := strings.Repeat("token ", 40)
-		started := time.Now()
-		for range chunks {
-			journalTestSessionUpdate(t, relay, journalTestTextChunk(chunk))
-		}
-		return time.Since(started), snapshotBytes
-	}
-
-	var amortized, everyAppend time.Duration
-	snapshotBytes := 0
-	for range rounds {
-		elapsed, size := streamChunks(false)
-		amortized += elapsed
-		snapshotBytes = size
-		elapsed, _ = streamChunks(true)
-		everyAppend += elapsed
-	}
-
-	// What one redundant snapshot write costs: the collection that follows an
-	// advancing acknowledgement used to pay exactly this.
-	temp := t.TempDir()
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	for index := range backlog {
-		submitRelay(relay, fmt.Sprintf("backlog-command-%04d", index), prompt(strings.Repeat("q", 4096)))
-	}
-	started := time.Now()
-	for range chunks {
-		if err := relay.persistSnapshot(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	persists := time.Since(started)
-
-	appends := time.Duration(chunks * rounds)
-	t.Logf("snapshot %d bytes, %d chunk appends per policy\n  "+
-		"snapshot per append: %v (%v/append)\n  "+
-		"amortized:           %v (%v/append)\n  "+
-		"one snapshot write:  %v",
-		snapshotBytes, chunks*rounds, everyAppend, everyAppend/appends, amortized, amortized/appends, persists/chunks)
-}
-
-func persistedRelaySnapshot(t *testing.T, root string) core.RelaySnapshot {
-	t.Helper()
-	var snapshot core.RelaySnapshot
-	if err := json.Unmarshal(journalTestReadFile(t, filepath.Join(root, core.RelayStateFile)), &snapshot); err != nil {
-		t.Fatal(err)
-	}
-	return snapshot
 }
 
 // journalTestSnapshotValue is serde_json::to_value of a fresh snapshot, as an
@@ -599,7 +397,7 @@ func TestRevision16SnapshotAndJournalReplayLegacyMailboxText(t *testing.T) {
 }
 
 // A relay that dies mid-turn keeps every chunk it acknowledged, and the relay
-// that reopens republishes the frontier it replayed.
+// that reopens recovers its committed frontier.
 // Hard-won: ce467bc6f: restoring tails closed an open reply and lost its prefix on the next chunk.
 func TestARelayThatDiesMidStreamRecoversItsUnpersistedChunks(t *testing.T) {
 	temp := t.TempDir()
@@ -611,9 +409,11 @@ func TestARelayThatDiesMidStreamRecoversItsUnpersistedChunks(t *testing.T) {
 	for index := range 8 {
 		journalTestSessionUpdate(t, relay, journalTestTextChunk(fmt.Sprintf("chunk %d", index)))
 	}
+	rtNoErr(relay.flushPendingTextChunk())
 	frontier := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
 	// No teardown: the process is gone before anything else is written.
+	relay.Shutdown()
 
 	reopened := journalTestOpen(t, temp, session, "1.0.0")
 	if reopened.LatestOrdinal() != frontier || reopened.LatestDigest() != digest {
@@ -622,10 +422,8 @@ func TestARelayThatDiesMidStreamRecoversItsUnpersistedChunks(t *testing.T) {
 	if events := journalTestEventsAfter(t, reopened, 0, core.RelayEventGenesisDigest); uint64(len(events)) != frontier {
 		t.Fatalf("%d events retained, want %d", len(events), frontier)
 	}
-	if latest := persistedRelaySnapshot(t, temp).LatestOrdinal; latest != frontier {
-		t.Fatalf("recovery must republish the frontier it replayed: %d != %d", latest, frontier)
-	}
 	journalTestSessionUpdate(t, reopened, journalTestTextChunk("chunk 8"))
+	rtNoErr(reopened.flushPendingTextChunk())
 	facts := core.ActivityFacts{}
 	evidence := reopened.TurnContext().Evidence(core.HarnessKindCodex, core.TurnPhaseRunning, &facts, 0)
 	var expected strings.Builder
@@ -652,7 +450,7 @@ func TestAnAcknowledgementWithNothingToCollectDoesNotRewriteTheSnapshot(t *testi
 	acknowledgeRelay(relay, "ack-catch-up", through)
 
 	// From here any snapshot write fails, so a redundant one is visible.
-	journalTestBreakState(t, temp)
+	relay.injectCommitWriteFault()
 	repeated := acknowledgeRelay(relay, "ack-catch-up-again", through)
 	if acknowledged, ok := journalTestAcknowledged(repeated.Body); !ok || acknowledged.ThroughOrdinal != through {
 		t.Fatalf("history collection rewrote an unchanged snapshot: %#v", repeated.Body)
@@ -670,6 +468,7 @@ func TestRestartFinishesADurablyAcceptedQueueRemoval(t *testing.T) {
 		CreatedAtMs: core.EpochMillis(),
 	})
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	if queued := relay.OperationalState().QueuedPrompts; len(queued) != 0 {
 		t.Fatalf("queued prompts = %+v", queued)
@@ -698,6 +497,7 @@ func TestRestartFinishesADurablyAcceptedQueueClear(t *testing.T) {
 		CreatedAtMs: core.EpochMillis(),
 	})
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	if queued := relay.OperationalState().QueuedPrompts; len(queued) != 0 {
 		t.Fatalf("queued prompts = %+v", queued)
@@ -724,6 +524,7 @@ func TestRestartFinishesCheckpointCompletionBeforeReleasingOwnerlessBarriers(t *
 		CreatedAtMs: core.EpochMillis(),
 	})
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	if relay.snapshot.RecoveryFloorOrdinal != ready.Ordinal {
 		t.Fatalf("recovery floor %d, want %d", relay.snapshot.RecoveryFloorOrdinal, ready.Ordinal)
@@ -745,6 +546,7 @@ func TestRestartInterruptsOwnerlessCheckpointButPreservesAcceptedClose(t *testin
 	expected := readyCheckpoint(relay, "close-barrier")
 	submitRelay(relay, "accepted-close", core.RelayCommandClose{BarrierCommandID: "close-barrier", Expected: expected})
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	if !journalTestAnyEvent(relay, func(observation core.RelayObservation) bool {
 		interrupted, ok := observation.(core.RelayObservationCommandInterrupted)
@@ -768,7 +570,9 @@ func TestRestartInterruptsOwnerlessCheckpointButPreservesAcceptedClose(t *testin
 
 func TestRelayCommandSubmissionIsIdempotentAcrossRestart(t *testing.T) {
 	temp := t.TempDir()
-	firstOrdinal := submitRelay(journalTestOpen(t, temp, session, "1.0.0"), "stable-command", prompt("once"))
+	first := journalTestOpen(t, temp, session, "1.0.0")
+	firstOrdinal := submitRelay(first, "stable-command", prompt("once"))
+	first.Shutdown()
 	relay := journalTestOpen(t, temp, session, "1.0.0")
 	if repeated := submitRelay(relay, "stable-command", prompt("once")); repeated != firstOrdinal {
 		t.Fatalf("repeated submit accepted at %d, want %d", repeated, firstOrdinal)
@@ -866,6 +670,7 @@ func TestOnlyTheNewestTerminalCommandIDsSurviveCollection(t *testing.T) {
 		t.Fatalf("512 retained receipts must stay far below the snapshot budget: %d bytes", size)
 	}
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	retainedID := fmt.Sprintf("filler-command-%d", retainedTerminalCommands-2)
 	accepted := relay.snapshot.HandledCommands[retainedID].AcceptedOrdinal
@@ -896,6 +701,7 @@ func TestRestartRedispatchesAPromotedConfigurationChange(t *testing.T) {
 		t.Fatalf("queued = %v", queued)
 	}
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	claimed := journalTestClaim(t, relay)
 	if len(claimed) != 1 || claimed[0].CommandID != "config-command" {
@@ -913,6 +719,8 @@ func TestRestartAdoptsAConfigAcceptedOutsideTheDurableQueue(t *testing.T) {
 	// active instead of interrupting it.
 	submitRelay(relay, "active-prompt", prompt("running"))
 	submitRelay(relay, "config-queued", setConfig("model", "sonnet"))
+
+	exportLegacyRoot(relay)
 
 	// Rewrite the durable snapshot the way an older relay wrote it: the
 	// configuration change is accepted, but not in the command queue.
@@ -934,6 +742,7 @@ func TestRestartAdoptsAConfigAcceptedOutsideTheDurableQueue(t *testing.T) {
 	state.Set("queued_prompts", kept)
 	journalTestWriteFile(t, statePath, []byte(journalTestJSON(t, state)))
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	if queued := queuedCommandIDs(relay); !slices.Equal(queued, []string{"config-queued"}) {
 		t.Fatalf("queued = %v", queued)
@@ -974,6 +783,7 @@ func TestAcknowledgementGarbageCollectsWithoutACheckpoint(t *testing.T) {
 		}
 	}
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	stale := attachRelay(relay, "attach-stale", 0)
 	failed, isError := journalTestProtocolError(stale.Body)
@@ -981,335 +791,6 @@ func TestAcknowledgementGarbageCollectsWithoutACheckpoint(t *testing.T) {
 	if !isError || failed.Code != core.RelayErrorCodeDesynchronized || !desynchronized ||
 		detail.EarliestAvailable != ready.Ordinal {
 		t.Fatalf("stale attach = %#v", stale.Body)
-	}
-}
-
-func TestRelayRecoversAnEventFsyncedBeforeItsSnapshot(t *testing.T) {
-	temp := t.TempDir()
-	journalTestOpen(t, temp, session, "1.0.0")
-	event := journalTestSignedEvent(t, core.RelayEvent{
-		Format:         core.RelayEventFormatV1,
-		Ordinal:        1,
-		PreviousDigest: core.RelayEventGenesisDigest,
-		RecordedAtMs:   core.EpochMillis(),
-		Observation:    core.RelayObservationWarning{Message: "after journal fsync"},
-	})
-	_, path := journalTestPath(temp)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	journalTestWriteEvent(t, file, event)
-	if err := file.Sync(); err != nil {
-		t.Fatal(err)
-	}
-	file.Close()
-
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	if relay.LatestOrdinal() != 1 {
-		t.Fatalf("latest ordinal %d", relay.LatestOrdinal())
-	}
-	events := journalTestEventsAfter(t, relay, 0, core.RelayEventGenesisDigest)
-	if journalTestJSON(t, events) != journalTestJSON(t, []core.RelayEvent{event}) {
-		t.Fatalf("events = %+v", events)
-	}
-}
-
-// Hard-won: #1608: retrying after a short write joined the next event to the torn record.
-func TestFailedJournalAppendRestoresTheBoundaryBeforeRetry(t *testing.T) {
-	for _, fault := range []journalAppendFault{
-		{kind: journalAppendFaultPartialWrite},
-		{kind: journalAppendFaultDirectorySync},
-	} {
-		temp := t.TempDir()
-		relay := journalTestOpen(t, temp, session, "1.0.0")
-		active := filepath.Join(temp, core.RelayJournalDir, core.RelayActiveSegment)
-		observation := core.RelayObservationWarning{Message: "retryable observation"}
-		var before []byte
-		var operation string
-		var failures int
-		switch fault.kind {
-		case journalAppendFaultPartialWrite:
-			rtMust(relay.RecordObservation(observation))
-			before = rtMust(os.ReadFile(active))
-			operation, failures = "write record", 1
-		case journalAppendFaultDirectorySync:
-			// Check that an empty file left by the first rollback still
-			// needs a directory sync on the second attempt.
-			before, operation, failures = []byte{}, "sync journal directory", 2
-		}
-		frontier := relay.LatestOrdinal()
-		digest := relay.LatestDigest()
-
-		for range failures {
-			injected := fault
-			relay.journalAppendFault = &injected
-			_, err := relay.RecordObservation(observation)
-			if !errors.Is(err, syscall.ENOSPC) {
-				t.Fatalf("error %v is not a full disk", err)
-			}
-			if want := fmt.Sprintf("append relay event %d to %s: %s", frontier+1, active, operation); !strings.Contains(err.Error(), want) {
-				t.Fatalf("error %q does not contain %q", err, want)
-			}
-			after, readErr := os.ReadFile(active)
-			if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
-				t.Fatal(readErr)
-			}
-			if !bytes.Equal(after, before) {
-				t.Fatalf("active segment %q, want %q", after, before)
-			}
-			rtEqual(t, relay.LatestOrdinal(), frontier)
-			rtEqual(t, relay.LatestDigest(), digest)
-		}
-
-		rtEqual(t, rtMust(relay.RecordObservation(observation)), frontier+1)
-		rtEqual(t, rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: "after retry"})), frontier+2)
-		lenAfterAppend := rtMust(os.Stat(active)).Size()
-
-		relay = journalTestOpen(t, temp, session, "1.0.0")
-		attach := attachRelay(relay, "attach-after-append-failure", 0)
-		ok, isOk := attach.Body.(core.RelayResponseBodyOk)
-		attached, isAttached := ok.Payload.(core.RelayResponsePayloadAttached)
-		if !isOk || !isAttached {
-			t.Fatalf("expected attach to succeed, got %#v", attach.Body)
-		}
-		ordinals := []uint64{}
-		for _, event := range attached.Events {
-			ordinals = append(ordinals, event.Ordinal)
-		}
-		want := []uint64{}
-		for ordinal := uint64(1); ordinal <= frontier+2; ordinal++ {
-			want = append(want, ordinal)
-		}
-		rtEqual(t, ordinals, want)
-		rtEqual(t, rtMust(os.Stat(active)).Size(), lenAfterAppend)
-	}
-}
-
-// Hard-won: #1608: an unknown journal boundary after failed rollback must fence the writer.
-func TestFailedJournalAppendRollbackFencesLaterAppends(t *testing.T) {
-	temp := t.TempDir()
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	observation := core.RelayObservationWarning{Message: "journal observation"}
-	rtMust(relay.RecordObservation(observation))
-	active := filepath.Join(temp, core.RelayJournalDir, core.RelayActiveSegment)
-	before := rtMust(os.ReadFile(active))
-	frontier := relay.LatestOrdinal()
-	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: true}
-	_, err := relay.RecordObservation(observation)
-	if !errors.Is(err, syscall.ENOSPC) {
-		t.Fatalf("error %v is not a full disk", err)
-	}
-	failure := err.Error()
-	if !strings.Contains(failure, "rollback failed") || !strings.Contains(failure, "truncate active segment: permission denied") {
-		t.Fatalf("failure = %q", failure)
-	}
-	torn := rtMust(os.ReadFile(active))
-	if !bytes.HasPrefix(torn, before) || len(torn) <= len(before) {
-		t.Fatalf("torn segment %q does not extend %q", torn, before)
-	}
-	if bytes.HasSuffix(torn, []byte("\n")) {
-		t.Fatal("the torn record ends with a newline")
-	}
-
-	_, err = relay.RecordObservation(observation)
-	if err == nil || !strings.Contains(err.Error(), "appends disabled") || !strings.Contains(err.Error(), failure) {
-		t.Fatalf("later append error = %v", err)
-	}
-	rtEqual(t, rtMust(os.ReadFile(active)), torn)
-	rtEqual(t, relay.LatestOrdinal(), frontier)
-}
-
-func TestRelayTruncatesATornActiveTailBeforeAppendingAgain(t *testing.T) {
-	temp := t.TempDir()
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	journalTestWarning(t, relay, "durable prefix")
-	_, active := journalTestPath(temp)
-	durableLen := journalTestFileSize(t, active)
-
-	file, err := os.OpenFile(active, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := file.WriteString(`{"ordinal":2,"previous_digest":`); err != nil {
-		t.Fatal(err)
-	}
-	file.Sync()
-	file.Close()
-	if journalTestFileSize(t, active) <= durableLen {
-		t.Fatal("the torn tail was not written")
-	}
-
-	relay = journalTestOpen(t, temp, session, "1.0.0")
-	if relay.LatestOrdinal() != 1 {
-		t.Fatalf("latest ordinal %d", relay.LatestOrdinal())
-	}
-	if size := journalTestFileSize(t, active); size != durableLen {
-		t.Fatalf("active segment is %d bytes, want %d", size, durableLen)
-	}
-	journalTestWarning(t, relay, "after repair")
-
-	relay = journalTestOpen(t, temp, session, "1.0.0")
-	if relay.LatestOrdinal() != 2 || len(retainedEvents(relay)) != 2 {
-		t.Fatalf("latest ordinal %d, %d retained", relay.LatestOrdinal(), len(retainedEvents(relay)))
-	}
-}
-
-// Hard-won: 97bd9199: a torn writer append previously aborted read-only attach replay.
-func TestAReadOnlyReplayToleratesATornActiveTailAndServesTheNewestRecord(t *testing.T) {
-	// An attach serving the hot segment can read it while the worker is
-	// mid-append, catching a final record with no trailing newline. That
-	// partial write must not fail the replay: every complete record —
-	// including the most recent — has to be delivered, and the live file must
-	// be left untouched for the writer to finish.
-	temp := t.TempDir()
-	path := filepath.Join(temp, core.RelayActiveSegment)
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	previousDigest := core.RelayEventGenesisDigest
-	for ordinal := uint64(1); ordinal <= 3; ordinal++ {
-		event := journalTestSignedEvent(t, core.RelayEvent{
-			Format:         core.RelayEventFormatV1,
-			Ordinal:        ordinal,
-			PreviousDigest: previousDigest,
-			RecordedAtMs:   core.EpochMillis(),
-			Observation:    core.RelayObservationWarning{Message: fmt.Sprintf("event %d", ordinal)},
-		})
-		previousDigest = event.Digest
-		journalTestWriteEvent(t, file, event)
-	}
-	// A torn, in-flight fourth record: content began but the closing bytes
-	// and newline are not on disk yet.
-	if _, err := file.WriteString(`{"ordinal":4,"previous_digest":`); err != nil {
-		t.Fatal(err)
-	}
-	file.Sync()
-	file.Close()
-	lenBefore := journalTestFileSize(t, path)
-
-	var seen []uint64
-	if _, err := journalTestVisit(path, JournalReadModeStrict, &seen); err != nil {
-		t.Fatalf("a read-only replay must tolerate a torn tail: %v", err)
-	}
-	if !slices.Equal(seen, []uint64{1, 2, 3}) {
-		t.Fatalf("every complete record, including the most recent, must be served: %v", seen)
-	}
-	if size := journalTestFileSize(t, path); size != lenBefore {
-		t.Fatalf("a read-only replay must not truncate the live segment: %d != %d", size, lenBefore)
-	}
-}
-
-func TestRecoverModeSkipsACorruptRecordAndRecoversItsNeighbours(t *testing.T) {
-	temp := t.TempDir()
-	path := filepath.Join(temp, core.RelayActiveSegment)
-	writeEvent := func(file *os.File, ordinal uint64, previousDigest *string) {
-		event := journalTestSignedEvent(t, core.RelayEvent{
-			Format:         core.RelayEventFormatV1,
-			Ordinal:        ordinal,
-			PreviousDigest: *previousDigest,
-			RecordedAtMs:   int64(ordinal),
-			Observation:    core.RelayObservationWarning{Message: fmt.Sprintf("event %d", ordinal)},
-		})
-		*previousDigest = event.Digest
-		journalTestWriteEvent(t, file, event)
-	}
-
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	previousDigest := core.RelayEventGenesisDigest
-	writeEvent(file, 1, &previousDigest)
-	info, err := file.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-	corruptOffset := info.Size()
-	// A corrupt interior record: terminated (has its newline) but not valid
-	// JSON, so its bytes are unrecoverable.
-	file.WriteString(`{"ordinal":2,"observation": BROKEN` + "\n")
-	writeEvent(file, 3, &previousDigest)
-	file.Sync()
-	file.Close()
-
-	// Strict aborts on the corrupt record.
-	var ignored []uint64
-	_, err = journalTestVisit(path, JournalReadModeStrict, &ignored)
-	if err == nil {
-		t.Fatal("strict reads must not pass a corrupt record")
-	}
-	if want := fmt.Sprintf("parse relay journal %s at byte offset %d", path, corruptOffset); !strings.Contains(err.Error(), want) {
-		t.Fatalf("error %q does not contain %q", err, want)
-	}
-
-	// Recover skips it and delivers both intact neighbours, reporting one gap.
-	var seen []uint64
-	gaps, err := journalTestVisit(path, JournalReadModeRecover, &seen)
-	if err != nil {
-		t.Fatalf("recovery must not fail on a corrupt record: %v", err)
-	}
-	if !slices.Equal(seen, []uint64{1, 3}) {
-		t.Fatalf("records either side of the corruption must be recovered: %v", seen)
-	}
-	if len(gaps) != 1 {
-		t.Fatalf("the one corrupt record is reported as a gap: %v", gaps)
-	}
-}
-
-func TestRecoveryIsolatesACorruptRecordAtEveryPosition(t *testing.T) {
-	// "Recover everything that isn't actively corrupted": whichever single
-	// record is corrupt, all the others come back and exactly one gap is
-	// reported.
-	const count = 6
-	for corruptIndex := uint64(1); corruptIndex <= count; corruptIndex++ {
-		temp := t.TempDir()
-		path := filepath.Join(temp, core.RelayActiveSegment)
-		file, err := os.Create(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for ordinal := uint64(1); ordinal <= count; ordinal++ {
-			if ordinal == corruptIndex {
-				file.WriteString(`{"ordinal":0,"observation": BROKEN` + "\n")
-				continue
-			}
-			// v2 records self-hash; they carry no running frontier.
-			event := journalTestSignedEvent(t, core.RelayEvent{
-				Format:       core.RelayEventFormatV2,
-				Ordinal:      ordinal,
-				RecordedAtMs: int64(ordinal),
-				Observation:  core.RelayObservationWarning{Message: fmt.Sprintf("event %d", ordinal)},
-			})
-			journalTestWriteEvent(t, file, event)
-		}
-		file.Sync()
-		file.Close()
-
-		var seen []uint64
-		gaps, err := visitRelayJournalFile(path, JournalReadModeRecover, func(event core.RelayEvent, _ int) (bool, error) {
-			if err := core.ValidateRelayEventSelf(&event); err != nil {
-				t.Fatalf("recovered record %d fails self-validation: %v", event.Ordinal, err)
-			}
-			seen = append(seen, event.Ordinal)
-			return false, nil
-		})
-		if err != nil {
-			t.Fatalf("recovery must not fail on a corrupt record: %v", err)
-		}
-		var expected []uint64
-		for ordinal := uint64(1); ordinal <= count; ordinal++ {
-			if ordinal != corruptIndex {
-				expected = append(expected, ordinal)
-			}
-		}
-		if !slices.Equal(seen, expected) {
-			t.Fatalf("every intact record must survive corruption at index %d: %v", corruptIndex, seen)
-		}
-		if len(gaps) != 1 {
-			t.Fatalf("one gap for corruption at index %d: %v", corruptIndex, gaps)
-		}
 	}
 }
 
@@ -1327,13 +808,11 @@ func TestFailedGCPersistenceKeepsCommandIdempotencyInMemory(t *testing.T) {
 	relay.snapshot.AcknowledgedDigest = digest
 	relay.snapshot.RecoveryFloorOrdinal = terminal
 	relay.snapshot.RecoveryFloorDigest = digest
-	if err := relay.persistSnapshot(); err != nil {
-		t.Fatal(err)
-	}
+	relay.acknowledgementGCPending = true
 
-	journalTestBreakState(t, temp)
+	relay.injectCommitWriteFault()
 	err := relay.garbageCollectRelayHistory()
-	if err == nil || !strings.Contains(err.Error(), "relay-state.json") {
+	if err == nil || err.Error() == "" {
 		t.Fatalf("collection error = %v", err)
 	}
 	if _, found := relay.snapshot.HandledCommands["keep-idempotent"]; !found {
@@ -1347,7 +826,7 @@ func TestFailedGCPersistenceKeepsCommandIdempotencyInMemory(t *testing.T) {
 func TestRetryResumesARelayLocalCommandAfterSnapshotPersistenceFailure(t *testing.T) {
 	temp := t.TempDir()
 	relay := journalTestOpen(t, temp, session, "1.0.0")
-	statePath := journalTestBreakState(t, temp)
+	relay.injectCommitWriteFault()
 	command := core.RelayCommandClearQueuedPrompts{}
 
 	failed := relay.Handle(relayRequest("first-local-attempt", core.RelayRequestSubmit{
@@ -1357,19 +836,13 @@ func TestRetryResumesARelayLocalCommandAfterSnapshotPersistenceFailure(t *testin
 	if !journalTestErrorCode(failed.Body, core.RelayErrorCodeInternal) {
 		t.Fatalf("first attempt = %#v", failed.Body)
 	}
-	if state := relay.snapshot.Dispatches["retry-local"].State; state != core.RelayDispatchStateQueued {
-		t.Fatalf("dispatch state = %v", state)
+	if _, found := relay.snapshot.Dispatches["retry-local"]; found {
+		t.Fatal("the failed attempt left a dispatch")
 	}
-	if !slices.ContainsFunc(retainedEvents(relay), func(event core.RelayEvent) bool {
-		_, queued := event.Observation.(core.RelayObservationCommandQueued)
-		return queued && event.CommandID != nil && *event.CommandID == "retry-local"
-	}) {
-		t.Fatal("the failed attempt did not journal its acceptance")
+	if _, found := relay.snapshot.HandledCommands["retry-local"]; found {
+		t.Fatal("the failed attempt left a receipt")
 	}
 
-	if err := os.Remove(statePath); err != nil {
-		t.Fatal(err)
-	}
 	retried := relay.Handle(relayRequest("retry-local-attempt", core.RelayRequestSubmit{
 		CommandID: "retry-local",
 		Command:   command,
@@ -1386,73 +859,29 @@ func TestRetryResumesARelayLocalCommandAfterSnapshotPersistenceFailure(t *testin
 	}
 }
 
-func TestDuplicateAcknowledgementRetriesIncompleteJournalGC(t *testing.T) {
+func TestFailedAckPersistenceDoesNotAdvanceDurableCursor(t *testing.T) {
 	temp := t.TempDir()
 	relay := journalTestOpen(t, temp, session, "1.0.0")
-	journalTestWarning(t, relay, "collect after retry")
+	journalTestWarning(t, relay, "retain until durable")
 	through := relay.LatestOrdinal()
-	digest := relay.LatestDigest()
-	relay.snapshot.AcknowledgedThrough = through
-	relay.snapshot.AcknowledgedDigest = digest
-	relay.snapshot.RecoveryFloorOrdinal = through
-	relay.snapshot.RecoveryFloorDigest = digest
-	// The snapshot stays unpersisted, so the collection below has to make the
-	// retained frontier durable before it drops history under it.
-
-	statePath := journalTestBreakState(t, temp)
-	failed := relay.Handle(relayRequest("gc-fails-after-ack", core.RelayRequestAcknowledge{
-		ThroughOrdinal: through,
-		ThroughDigest:  digest,
-	}))
-	if !journalTestErrorCode(failed.Body, core.RelayErrorCodeInternal) {
-		t.Fatalf("first acknowledgement = %#v", failed.Body)
+	acknowledgeRelay(relay, "deferred-ack", through)
+	relay.injectCommitWriteFault()
+	if relay.flushForCleanShutdown() == nil {
+		t.Fatal("the flush must fail while the snapshot cannot be written")
 	}
-
-	if err := os.Remove(statePath); err != nil {
-		t.Fatal(err)
+	if relay.durableAcknowledgedThrough != 0 {
+		t.Fatalf("durable acknowledgement = %d", relay.durableAcknowledgedThrough)
 	}
-	retried := relay.Handle(relayRequest("gc-retry-after-ack", core.RelayRequestAcknowledge{
-		ThroughOrdinal: through,
-		ThroughDigest:  digest,
-	}))
-	if acknowledged, ok := journalTestAcknowledged(retried.Body); !ok || acknowledged.ThroughOrdinal != through {
-		t.Fatalf("retried acknowledgement = %#v", retried.Body)
+	if len(relay.hotEvents) != 1 {
+		t.Fatalf("%d hot events", len(relay.hotEvents))
+	}
+	acknowledgeRelay(relay, "retry-ack", through)
+	rtNoErr(relay.flushForCleanShutdown())
+	if relay.durableAcknowledgedThrough != through {
+		t.Fatalf("durable acknowledgement = %d, want %d", relay.durableAcknowledgedThrough, through)
 	}
 	if count := relay.retainedEventBodyCount(); count != 0 {
 		t.Fatalf("%d hot events retained", count)
-	}
-	if events := journalTestEventsAfter(t, relay, through, digest); len(events) != 0 {
-		t.Fatalf("events after the acknowledgement: %+v", events)
-	}
-}
-
-func TestFailedAckPersistenceDoesNotAdvanceTheLiveCursor(t *testing.T) {
-	temp := t.TempDir()
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	journalTestWarning(t, relay, "retain until ACK is durable")
-	digest := relay.LatestDigest()
-	statePath := journalTestBreakState(t, temp)
-
-	failed := relay.Handle(relayRequest("ack-persistence-fails", core.RelayRequestAcknowledge{
-		ThroughOrdinal: 1,
-		ThroughDigest:  digest,
-	}))
-	if !journalTestErrorCode(failed.Body, core.RelayErrorCodeInternal) {
-		t.Fatalf("acknowledgement = %#v", failed.Body)
-	}
-	if relay.AcknowledgedThrough() != 0 || len(retainedEvents(relay)) != 1 {
-		t.Fatalf("acknowledged through %d, %d retained", relay.AcknowledgedThrough(), len(retainedEvents(relay)))
-	}
-
-	if err := os.Remove(statePath); err != nil {
-		t.Fatal(err)
-	}
-	retry := relay.Handle(relayRequest("ack-persistence-retry", core.RelayRequestAcknowledge{
-		ThroughOrdinal: 1,
-		ThroughDigest:  digest,
-	}))
-	if acknowledged, ok := journalTestAcknowledged(retry.Body); !ok || acknowledged.ThroughOrdinal != 1 {
-		t.Fatalf("retry = %#v", retry.Body)
 	}
 }
 
@@ -1463,7 +892,7 @@ func TestFailedClaimPersistenceLeavesTheCommandClaimable(t *testing.T) {
 	if state := relay.snapshot.Dispatches["claim-retry"].State; state != core.RelayDispatchStatePending {
 		t.Fatalf("dispatch state = %v", state)
 	}
-	statePath := journalTestBreakState(t, temp)
+	relay.injectCommitWriteFault()
 
 	if _, err := relay.ClaimPendingCommands(true); err == nil {
 		t.Fatal("claim succeeded without a durable snapshot")
@@ -1472,9 +901,6 @@ func TestFailedClaimPersistenceLeavesTheCommandClaimable(t *testing.T) {
 		t.Fatalf("dispatch state after the failed claim = %v", state)
 	}
 
-	if err := os.Remove(statePath); err != nil {
-		t.Fatal(err)
-	}
 	claimed := journalTestClaim(t, relay)
 	if len(claimed) != 1 || claimed[0].CommandID != "claim-retry" {
 		t.Fatalf("claimed = %+v", claimed)
@@ -1492,127 +918,17 @@ func TestATruncatedEventCanBeReadBackAfterReopening(t *testing.T) {
 	relay := journalTestOpen(t, temp, session, "1.0.0")
 	journalTestSessionUpdate(t, relay, journalTestTextChunk(strings.Repeat("y", 3*1024*1024)))
 
+	relay.Shutdown()
 	if reopened := journalTestOpen(t, temp, session, "1.0.0"); reopened.LatestOrdinal() != 1 {
 		t.Fatalf("latest ordinal %d", reopened.LatestOrdinal())
 	}
 }
 
-func TestSealedRelaySegmentsReplayAndAreRemovedAfterAcknowledgement(t *testing.T) {
-	temp := t.TempDir()
-	journal, _ := journalTestPath(temp)
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	journalTestWarning(t, relay, "sealed")
-	index := slices.IndexFunc(relay.journalSpans, func(span RelayJournalSpan) bool {
-		return filepath.Base(span.path) == core.RelayActiveSegment
-	})
-	metadata := relay.journalSpans[index]
-	if err := sealActiveRelaySegment(journal, &metadata); err != nil {
-		t.Fatal(err)
-	}
-	if len(journalTestGzFiles(t, journal)) == 0 {
-		t.Fatal("no sealed segment was written")
-	}
-
-	relay = journalTestOpen(t, temp, session, "1.0.0")
-	if events := journalTestEventsAfter(t, relay, 0, core.RelayEventGenesisDigest); len(events) != 1 {
-		t.Fatalf("%d events replayed", len(events))
-	}
-	attachRelay(relay, "attach-sealed", 0)
-	acknowledgeRelay(relay, "ack-sealed", 1)
-	if sealed := journalTestGzFiles(t, journal); len(sealed) != 0 {
-		t.Fatalf("sealed segments survived acknowledgement: %v", sealed)
-	}
-}
-
-func TestReopeningPreservesAStaleActiveCopyBeforeAppending(t *testing.T) {
-	temp := t.TempDir()
-	journal, active := journalTestPath(temp)
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	for _, message := range []string{"first", "second"} {
-		journalTestWarning(t, relay, message)
-	}
-	if err := relay.persistSnapshot(); err != nil {
-		t.Fatal(err)
-	}
-
-	activeBytes := journalTestReadFile(t, active)
-	firstLineEnd := bytes.IndexByte(activeBytes, '\n') + 1
-	staleBytes := slices.Clone(activeBytes[:firstLineEnd])
-	metadata, err := inspectRelayJournalFile(active, false)
-	if err != nil || metadata == nil {
-		t.Fatalf("inspect active: %v", err)
-	}
-	if err := sealActiveRelaySegment(journal, metadata); err != nil {
-		t.Fatal(err)
-	}
-	journalTestWriteFile(t, active, staleBytes)
-
-	relay = journalTestOpen(t, temp, session, "1.0.0")
-	if relay.LatestOrdinal() != 2 {
-		t.Fatalf("latest ordinal %d", relay.LatestOrdinal())
-	}
-	if len(journalTestReadFile(t, active)) != 0 {
-		t.Fatal("the stale active segment was not replaced")
-	}
-	entries, err := os.ReadDir(journal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	archived := ""
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "stale-active-") {
-			archived = filepath.Join(journal, entry.Name())
-			break
-		}
-	}
-	if archived == "" {
-		t.Fatal("stale active journal was not preserved")
-	}
-	if !bytes.Equal(journalTestReadFile(t, archived), staleBytes) {
-		t.Fatal("the preserved copy differs from the stale active segment")
-	}
-
-	journalTestWarning(t, relay, "third")
-	if relay.LatestOrdinal() != 3 {
-		t.Fatalf("latest ordinal %d", relay.LatestOrdinal())
-	}
-}
-
-func TestReplayLazilyResolvesAnOldSealedSegmentBoundary(t *testing.T) {
-	temp := t.TempDir()
-	journal, active := journalTestPath(temp)
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	firstDigest := ""
-	for index := 0; index <= core.RelayHotEventCapacity; index++ {
-		journalTestWarning(t, relay, fmt.Sprintf("event %d", index))
-		if index == 0 {
-			firstDigest = relay.LatestDigest()
-		}
-		span := slices.IndexFunc(relay.journalSpans, func(span RelayJournalSpan) bool { return span.path == active })
-		if err := sealActiveRelaySegment(journal, &relay.journalSpans[span]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := relay.persistSnapshot(); err != nil {
-		t.Fatal(err)
-	}
-
-	relay = journalTestOpen(t, temp, session, "1.0.0")
-	events, err := relay.EventsAfter(1, firstDigest)
-	if err != nil {
-		t.Fatalf("old segment boundary should resolve from the next sealed segment: %v", err)
-	}
-	if events[0].Ordinal != 2 {
-		t.Fatalf("first event %d", events[0].Ordinal)
-	}
-}
-
-func TestLargeRelayHistoryStaysDiskBackedAndReplaysAcrossSegments(t *testing.T) {
+func TestLargeRelayHistoryStaysDiskBackedAndReplaysAcrossPages(t *testing.T) {
 	const eventCount = 80
 	const messageBytes = 64 * 1024
 
 	temp := t.TempDir()
-	journal, _ := journalTestPath(temp)
 	relay := journalTestOpen(t, temp, session, "1.0.0")
 	for index := range eventCount {
 		journalTestWarning(t, relay, fmt.Sprintf("%04d:%s", index, strings.Repeat("x", messageBytes)))
@@ -1620,12 +936,11 @@ func TestLargeRelayHistoryStaysDiskBackedAndReplaysAcrossSegments(t *testing.T) 
 	if count := relay.retainedEventBodyCount(); count != core.RelayHotEventCapacity {
 		t.Fatalf("%d hot events", count)
 	}
-	if sealed := journalTestGzFiles(t, journal); len(sealed) < 2 {
-		t.Fatal("test history did not cross multiple sealed journal files")
-	}
 	expectedLatest := relay.LatestOrdinal()
 	expectedDigest := relay.LatestDigest()
+	relay.Shutdown()
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	if relay.LatestOrdinal() != expectedLatest || relay.LatestDigest() != expectedDigest {
 		t.Fatalf("reopened at %d", relay.LatestOrdinal())
@@ -1673,54 +988,6 @@ func TestLargeRelayHistoryStaysDiskBackedAndReplaysAcrossSegments(t *testing.T) 
 	}
 }
 
-func TestReopeningDoesNotDecompressHistoricalSealedSegments(t *testing.T) {
-	const eventCount = 80
-	const messageBytes = 64 * 1024
-
-	temp := t.TempDir()
-	journal, _ := journalTestPath(temp)
-	relay := journalTestOpen(t, temp, session, "1.0.0")
-	for index := range eventCount {
-		journalTestWarning(t, relay, fmt.Sprintf("%04d:%s", index, strings.Repeat("x", messageBytes)))
-	}
-
-	sealed := journalTestGzFiles(t, journal)
-	if len(sealed) < 3 {
-		t.Fatal("test history did not seal enough segments")
-	}
-	journalTestWriteFile(t, sealed[0], []byte("not a gzip stream"))
-
-	relay, err := DurableRelayOpen(temp, session, "1.0.0")
-	if err != nil {
-		t.Fatalf("current snapshot should open without reading old transcript segments: %v", err)
-	}
-	response := relay.Handle(relayRequest("attach-corrupt-history", core.RelayRequestAttach{
-		AfterOrdinal: 0,
-		AfterDigest:  core.RelayEventGenesisDigest,
-	}))
-	failed, isError := journalTestProtocolError(response.Body)
-	if !isError {
-		t.Fatalf("corrupt history was served: %#v", response)
-	}
-	// Corrupt history is never served as valid data. Because readable history
-	// exists past the corrupt segment, the relay answers with a recovery
-	// cursor so the controller resynchronizes forward instead of retrying the
-	// unreadable bytes forever.
-	if failed.Code != core.RelayErrorCodeDesynchronized {
-		t.Fatalf("error code %v", failed.Code)
-	}
-	detail, ok := failed.Detail.(core.RelayErrorDetailDesynchronized)
-	if !ok {
-		t.Fatalf("expected a desync recovery cursor: %#v", failed)
-	}
-	if detail.EarliestAvailable == 0 {
-		t.Fatalf("recovery cursor must skip the corrupt segment, got %d", detail.EarliestAvailable)
-	}
-	if detail.EarliestAvailable >= detail.Latest {
-		t.Fatalf("newer readable history must remain available: %d < %d", detail.EarliestAvailable, detail.Latest)
-	}
-}
-
 const journalTestFrontierDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 // Hard-won: ce467bc6f: absent restored assessment history erased evidence replayed from the journal.
@@ -1741,11 +1008,13 @@ func TestRestoredRelayContinuesAfterCanonicalEventFrontier(t *testing.T) {
 		t.Fatalf("warning recorded at %d", ordinal)
 	}
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "1.0.0")
 	if events := journalTestEventsAfter(t, relay, 41, journalTestFrontierDigest); events[0].Ordinal != 42 {
 		t.Fatalf("first event %d", events[0].Ordinal)
 	}
 	// Hard-won: 7211dfd7b: an unavailable saved prompt became an initialized empty tail.
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "recovery-still-queued")
 	recovery := relay.snapshot.QueuedPrompts[0].CommandID
 	journalTestSessionConfigured(t, relay)
@@ -1762,6 +1031,8 @@ func TestRestoredRelayContinuesAfterCanonicalEventFrontier(t *testing.T) {
 	if relay.snapshot.AssessmentContext != nil {
 		t.Fatal("the restored relay has assessment context")
 	}
+	rtNoErr(relay.flushPendingTextChunk())
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "reopened-without-assessment")
 	evidence := relay.TurnContext().Evidence(core.HarnessKindCodex, core.TurnPhaseRunning, &facts, 0)
 	if evidence.UserPromptTail != "new work after restoration" ||
@@ -1808,14 +1079,15 @@ func TestRelayWritesFailInsteadOfRecreatingADeletedWorkerRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Acknowledging writes the snapshot and nothing else, so this is the path
-	// that used to recreate the root behind teardown's back.
 	acknowledged := relay.Handle(relayRequest("acknowledge-after-teardown", core.RelayRequestAcknowledge{
 		ThroughOrdinal: through,
 		ThroughDigest:  digest,
 	}))
-	if !journalTestErrorCode(acknowledged.Body, core.RelayErrorCodeInternal) {
-		t.Fatalf("acknowledging into a removed root must fail: %#v", acknowledged.Body)
+	if _, ok := acknowledged.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("acknowledging only advances the in-memory cursor: %#v", acknowledged.Body)
+	}
+	if relay.flushForCleanShutdown() == nil {
+		t.Fatal("flushing into a removed root must fail")
 	}
 	if relayPathExists(root) {
 		t.Fatal("the snapshot write resurrected the root")
@@ -1909,7 +1181,8 @@ func TestOversizedLegacyTerminalLedgerOpensAndPersistsCompactly(t *testing.T) {
 	if relay.LatestOrdinal() != 660 {
 		t.Fatalf("latest ordinal %d", relay.LatestOrdinal())
 	}
-	journalTestOpen(t, temp, session, "1.0.0")
+	relay.Shutdown()
+	journalTestOpen(t, temp, session, "1.0.0").Shutdown()
 }
 
 // journalTestValue is serde_json::to_value: value as an order-preserving
@@ -1943,14 +1216,16 @@ func TestRevision29MigratesLivePayloadsAndLegacyReceiptsThroughReplay(t *testing
 	path := filepath.Join(temp, core.RelayStateFile)
 	relay := journalTestOpen(t, temp, session, "test")
 	// An otherwise unchanged open still commits the migration.
+	exportLegacyRoot(relay)
 	var idle jsonvalue.Object
 	if err := json.Unmarshal(journalTestReadFile(t, path), &idle); err != nil {
 		t.Fatal(err)
 	}
 	idle.Set("format_version", int64(29))
 	journalTestWriteFile(t, path, []byte(journalTestJSON(t, idle)))
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "test")
-	if version := persistedRelaySnapshot(t, temp).FormatVersion; version != core.RelayStateVersion {
+	if version := relay.snapshot.FormatVersion; version != core.RelayStateVersion {
 		t.Fatalf("persisted format version %d", version)
 	}
 
@@ -2026,8 +1301,10 @@ func TestRevision29MigratesLivePayloadsAndLegacyReceiptsThroughReplay(t *testing
 	tailOrdinal := journalTestRecord(t, relay, core.RelayObservationWarning{
 		Message: "journal record after the legacy snapshot",
 	})
+	exportLegacyRoot(relay)
 	journalTestWriteFile(t, path, []byte(journalTestJSON(t, legacy)))
 
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "test")
 	if relay.LatestOrdinal() != tailOrdinal {
 		t.Fatalf("latest ordinal %d, want %d", relay.LatestOrdinal(), tailOrdinal)
@@ -2036,10 +1313,10 @@ func TestRevision29MigratesLivePayloadsAndLegacyReceiptsThroughReplay(t *testing
 		t.Fatalf("queued %q", ids)
 	}
 	var stored jsonvalue.Object
-	if err := json.Unmarshal(journalTestReadFile(t, path), &stored); err != nil {
+	if err := json.Unmarshal(rtMust(core.SerdeJSON(&relay.snapshot)), &stored); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := persistedRelaySnapshot(t, temp)
+	snapshot := relay.snapshot.Clone()
 	if snapshot.FormatVersion != core.RelayStateVersion {
 		t.Fatalf("format version %d", snapshot.FormatVersion)
 	}
@@ -2139,6 +1416,7 @@ func TestRestartContinuationRecoveryIsIdempotentAndPreservesNeverDeliveredBlocks
 			})
 		}
 		for range 2 {
+			relay.Shutdown()
 			relay = journalTestOpen(t, temp, session, "1.0.0")
 			before := relay.LatestOrdinal()
 			if _, err := relay.RecordCommandInterrupted(originalID, core.OutcomeReasonWorkerRestarted, "repeated recovery"); err != nil {
@@ -2148,6 +1426,7 @@ func TestRestartContinuationRecoveryIsIdempotentAndPreservesNeverDeliveredBlocks
 				t.Fatalf("recovery mode %d: a repeated interruption appended an event", cut)
 			}
 		}
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "1.0.0")
 		continued := 0
 		for _, event := range retainedEvents(relay) {
@@ -2187,6 +1466,7 @@ func TestRestartContinuationRecoveryIsIdempotentAndPreservesNeverDeliveredBlocks
 
 		// A second restart interrupts recovery itself: it gets its own wake,
 		// still ahead of the user's queued work, without a retry budget.
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "1.0.0")
 		journalTestSessionConfigured(t, relay)
 		second := journalTestClaim(t, relay)
@@ -2219,6 +1499,7 @@ func TestRestartContinuationHonorsCancellationEvenWhenTheWorkerDiesBeforeAck(t *
 		} else if _, err := relay.RecordCommandInterrupted("interrupted-turn", core.OutcomeReasonRequestedCancellation, "user pressed Esc"); err != nil {
 			t.Fatal(err)
 		}
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "1.0.0")
 		if claimed := journalTestClaim(t, relay); len(claimed) != 0 {
 			t.Fatalf("claimed %+v after cancellation %#v", claimed, cancel)
@@ -2265,6 +1546,7 @@ func TestPermissionCancellationPreventsRestartContinuationBeforePromptSettles(t 
 			t.Fatalf("%+v: cancelling prompt = %v", testCase, cancelling)
 		}
 		// The prompt has not acknowledged cancellation. Crash now.
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "test")
 		_, continued := relay.snapshot.HandledCommands[core.RestartContinuationID(target)]
 		if continued != !testCase.stopped {
@@ -2285,6 +1567,7 @@ func TestInterruptQueuedRecoveryFinishesLocallyAcrossPartialCompletion(t *testin
 		submitRelay(relay, "original-turn", prompt("first task"))
 		journalTestClaim(t, relay)
 		submitRelay(relay, "later-prompt", prompt("second task"))
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "test")
 		target := core.RestartContinuationID("original-turn")
 		if relay.isAcpReady() {
@@ -2317,6 +1600,7 @@ func TestInterruptQueuedRecoveryFinishesLocallyAcrossPartialCompletion(t *testin
 				}
 			}
 		}
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "test")
 		if _, cancelled := relay.snapshot.HandledCommands["interrupt-reload"].Outcome.(core.RelayCommandOutcomeCancelled); !cancelled {
 			t.Fatalf("cut %d: interrupt outcome = %#v", cut, relay.snapshot.HandledCommands["interrupt-reload"].Outcome)
@@ -2373,6 +1657,7 @@ func TestRestartContinuationPreservesOrdinaryUserWorkAlongsideANativeGoal(t *tes
 		journalTestSessionUpdate(t, relay, update)
 		submitRelay(relay, "interrupted-turn", prompt("Write the requested documentation"))
 		journalTestClaim(t, relay)
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "1.0.0")
 		journalTestSessionConfigured(t, relay)
 		recovered := journalTestClaim(t, relay)
@@ -2400,13 +1685,18 @@ func TestRestartContinuationMovesAMaximumRequestWithMoreThan16MibQueued(t *testi
 	for index := range queued {
 		submitRelay(relay, fmt.Sprintf("queued-large-request-%d", index), original)
 	}
-	if info, err := os.Stat(filepath.Join(temp, core.RelayStateFile)); err != nil {
-		t.Fatal(err)
-	} else if info.Size() <= 16*1024*1024 {
-		t.Fatalf("relay state is only %d bytes", info.Size())
+	var stored int64
+	for _, name := range []string{"relay.db", "relay.db-wal"} {
+		if info, err := os.Stat(filepath.Join(temp, name)); err == nil {
+			stored += info.Size()
+		}
+	}
+	if stored <= 16*1024*1024 {
+		t.Fatalf("relay state is only %d bytes", stored)
 	}
 	// Claim is durable, but ACP never received this request.
 	for range 3 {
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "1.0.0")
 		journalTestSessionConfigured(t, relay)
 		recovered := journalTestClaim(t, relay)
@@ -2454,6 +1744,7 @@ func TestRestartContinuationPreservesMailboxWakeContentWithoutRedeliveringItsEve
 	originalCommand := journalTestJSON(t, claimed[0].Command)
 	deliveries := core.DeepClone(relay.snapshot.DeliveredMailboxEventKeys)
 	for attempt := range 2 {
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "1.0.0")
 		journalTestSessionConfigured(t, relay)
 		recovered := journalTestClaim(t, relay)
@@ -2499,6 +1790,7 @@ func TestRestartContinuationKeepsAnExistingMailboxClaimAndLeavesNewMailPending(t
 	claimed := journalTestClaim(t, relay)
 	originalContext := claimed[0].HiddenPromptContext
 	submitRelay(relay, "deliver-second", core.RelayCommandDeliverMailboxEvent{Event: event("second")})
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "test")
 	journalTestSessionConfigured(t, relay)
 	recovery := journalTestClaim(t, relay)
@@ -2534,6 +1826,7 @@ func TestRemovingAQueuedRestartContinuationReleasesItsMailboxContext(t *testing.
 	}})
 	journalTestClaim(t, relay)
 	// Reopen without readiness, so the recovery stays queued.
+	relay.Shutdown()
 	relay = journalTestOpen(t, temp, session, "test")
 	recovery := relay.snapshot.QueuedPrompts[0].CommandID
 	if !core.IsRestartContinuation(recovery) {
@@ -2585,7 +1878,8 @@ func TestRestartContinuationReportsOperationalQueueExhaustion(t *testing.T) {
 	}) {
 		t.Fatal("queue exhaustion was not reported")
 	}
-	journalTestOpen(t, temp, session, "test")
+	relay.Shutdown()
+	journalTestOpen(t, temp, session, "test").Shutdown()
 }
 
 // Hard-won: d2f26b4c6: adding a note changed slash-command routing after restart.
@@ -2595,6 +1889,7 @@ func TestRestartContinuationPreservesSlashCommandRouting(t *testing.T) {
 		relay := journalTestOpen(t, temp, session, "test")
 		submitRelay(relay, "slash-command", prompt(text))
 		journalTestClaim(t, relay)
+		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "test")
 		journalTestSessionConfigured(t, relay)
 		recovery := journalTestClaim(t, relay)
@@ -2606,4 +1901,263 @@ func TestRestartContinuationPreservesSlashCommandRouting(t *testing.T) {
 			t.Fatalf("%s no longer routes as a slash command", text)
 		}
 	}
+}
+
+func TestAcknowledgeDefersPersistenceAndCoalescingIgnoresAttach(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	journalTestWarning(t, relay, "first")
+	through := relay.LatestOrdinal()
+	rtNoErr(relay.persistSnapshot())
+	before := relay.timing.snapshotPersists
+	acknowledgeRelay(relay, "ack", through)
+	rtEqual(t, relay.timing.snapshotPersists, before)
+	rtEqual(t, relay.durableAcknowledgedThrough, uint64(0))
+	rtEqual(t, relay.retainedEventBodyCount(), 1)
+	for range 100 {
+		journalTestSessionUpdate(t, relay, journalTestTextChunk("a"))
+	}
+	latest := relay.LatestOrdinal()
+	if _, ok := relay.pendingTextChunkDeadline(); !ok {
+		t.Fatal("buffered text has no deadline")
+	}
+	relay.Handle(relayRequest("status", core.RelayRequestStatus{}))
+	relay.Handle(relayRequest("attach", core.RelayRequestAttach{
+		AfterOrdinal:     through,
+		AfterDigest:      relay.LatestDigest(),
+		KnownStateDigest: nil,
+	}))
+	rtEqual(t, relay.LatestOrdinal(), latest)
+	rtEqual(t, relay.durableAcknowledgedThrough, uint64(0))
+	if relay.pendingTextChunk == nil {
+		t.Fatal("a status or attach request flushed the buffered text")
+	}
+	rtNoErr(relay.flushForCleanShutdown())
+	rtEqual(t, relay.durableAcknowledgedThrough, through)
+	rtEqual(t, relay.LatestOrdinal(), latest+1)
+	last := relay.hotEvents[len(relay.hotEvents)-1]
+	update, ok := last.Observation.(core.RelayObservationSessionUpdate)
+	if !ok || update.Update.Kind != acpschema.SessionUpdateKindAgentMessageChunk ||
+		update.Update.AgentMessageChunk.Content.Kind != acpschema.ContentBlockKindText {
+		t.Fatalf("expected a message text chunk: %#v", last.Observation)
+	}
+	rtEqual(t, update.Update.AgentMessageChunk.Content.Text.Text, strings.Repeat("a", 100))
+	relay.Shutdown()
+	reopened := journalTestOpen(t, temp, session, "test")
+	rtEqual(t, reopened.snapshot.AcknowledgedThrough, through)
+	rtEqual(t, reopened.LatestOrdinal(), latest+1)
+}
+
+func TestCoalescingFlushesOnSizeAndNonmergeableBoundary(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	journalTestSessionUpdate(t, relay, journalTestTextChunk(strings.Repeat("a", 16*1024)))
+	if relay.pendingTextChunk != nil {
+		t.Fatal("a chunk of the flush size must not be buffered")
+	}
+	first := relay.LatestOrdinal()
+	journalTestSessionUpdate(t, relay, journalTestTextChunk("message"))
+	thought := acpschema.ContentChunk{Content: journalTestTextBlock("thought")}
+	journalTestSessionUpdate(t, relay, acpschema.SessionUpdate{
+		Kind:              acpschema.SessionUpdateKindAgentThoughtChunk,
+		AgentThoughtChunk: &thought,
+	})
+	rtEqual(t, relay.LatestOrdinal(), first+1)
+	// An expired pending chunk flushes immediately even when another mergeable
+	// chunk arrives continuously without a quiet pause.
+	relay.pendingTextChunk.firstBufferedAt = relay.pendingTextChunk.firstBufferedAt.Add(-60 * time.Millisecond)
+	continued := acpschema.ContentChunk{Content: journalTestTextBlock(" continued")}
+	journalTestSessionUpdate(t, relay, acpschema.SessionUpdate{
+		Kind:              acpschema.SessionUpdateKindAgentThoughtChunk,
+		AgentThoughtChunk: &continued,
+	})
+	if relay.pendingTextChunk != nil {
+		t.Fatal("an expired chunk must flush when the next one arrives")
+	}
+	rtEqual(t, relay.LatestOrdinal(), first+2)
+}
+
+func TestSeedAssessmentContextFlushesBufferedTextBeforeCursorCheck(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	submitRelay(relay, "seed-prompt-1", prompt("hello"))
+	journalTestClaim(t, relay)
+	staleCursor := core.RelayCursor{Ordinal: relay.LatestOrdinal(), Digest: relay.LatestDigest()}
+	journalTestSessionUpdate(t, relay, journalTestTextChunk("buffered reply"))
+	if relay.pendingTextChunk == nil {
+		t.Fatal("the reply is buffered")
+	}
+	seedContext := core.DefaultContextHistory()
+	seedContext.User("seed-prompt-1", []acpschema.ContentBlock{journalTestTextBlock("hello")})
+	seedContext.Assistant(nil, staleCursor.Ordinal, "older reply")
+	rejected := relay.Handle(relayRequest("seed-stale-cursor", core.RelayRequestSubmit{
+		CommandID: "seed-assessment-stale",
+		Command: core.RelayCommandSeedAssessmentContext{
+			Expected: staleCursor,
+			Context:  seedContext,
+		},
+	}))
+	if !journalTestErrorCode(rejected.Body, core.RelayErrorCodeInvalidState) {
+		t.Fatalf("seeding at a stale cursor = %#v", rejected.Body)
+	}
+	if relay.pendingTextChunk != nil {
+		t.Fatal("the buffered text was not flushed")
+	}
+	authorization := relay.snapshot.AuthorizationContext()
+	if authorization == nil || !slices.ContainsFunc(authorization.Messages, func(message core.EvidenceMessage) bool {
+		return message.Role == "assistant" && strings.Contains(message.Text, "buffered reply")
+	}) {
+		t.Fatalf("authorization context = %#v", authorization)
+	}
+}
+
+func TestRoutinePreparePendingAssessmentDoesNotFlushBufferedText(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	before := relay.LatestOrdinal()
+	journalTestRecord(t, relay, core.RelayObservationSessionUpdate{Update: journalTestTextChunk("hello")})
+	rtEqual(t, relay.LatestOrdinal(), before)
+	rtEqual(t, relay.durableAcknowledgedThrough, uint64(0))
+	if relay.pendingTextChunk == nil {
+		t.Fatal("the chunk is buffered")
+	}
+	rtNoErr(relay.preparePendingAssessment())
+	if relay.LatestOrdinal() != before {
+		t.Fatal("routine assessment polling during streaming must not flush buffered chunks")
+	}
+	if relay.pendingTextChunk == nil {
+		t.Fatal("the chunk is still buffered")
+	}
+}
+
+func TestFrontierOnlyEventsCommitWithoutStagingAndRestoreAckOnWriteFailure(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	inProgress := acpschema.ToolCallStatusInProgress
+	updates := []core.RelayObservation{
+		core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{
+			Kind:     acpschema.SessionUpdateKindToolCall,
+			ToolCall: &acpschema.ToolCall{ToolCallID: "frontier-tool", Title: "build", Status: &inProgress},
+		}},
+		core.RelayObservationNotice{Message: "notice"},
+		core.RelayObservationNativeAgent{Event: core.NativeAgentEventUpdate{
+			SessionID: "child",
+			Update:    journalTestTextChunk("child output"),
+		}},
+	}
+	for index, observation := range updates {
+		previousDigest := relay.snapshot.LatestDigest
+		journalTestRecord(t, relay, observation)
+		if relay.snapshot.LatestOrdinal != uint64(index)+1 {
+			t.Fatalf("latest ordinal %d, want %d", relay.snapshot.LatestOrdinal, index+1)
+		}
+		if relay.snapshot.LatestDigest == previousDigest {
+			t.Fatalf("the digest did not move for observation %d", index)
+		}
+		if !core.ValueEqual(*relay.db.committedSnapshot(), relay.snapshot) {
+			t.Fatalf("the committed snapshot differs from the relay's after observation %d", index)
+		}
+	}
+	if len(relay.foregroundTools.Snapshot()) == 0 {
+		t.Fatal("the tool call is not in flight")
+	}
+	if relay.timing.stageCloneUs != 0 {
+		t.Fatalf("stage clone time %d, want 0", relay.timing.stageCloneUs)
+	}
+	if relay.timing.budgetSerializeUs != 0 {
+		t.Fatalf("budget serialize time %d, want 0", relay.timing.budgetSerializeUs)
+	}
+	expectedOrdinal := relay.snapshot.LatestOrdinal
+	expectedDigest := relay.snapshot.LatestDigest
+	relay.Shutdown()
+	relay = journalTestOpen(t, temp, session, "test")
+	if relay.snapshot.LatestOrdinal != expectedOrdinal {
+		t.Fatalf("reopened ordinal %d, want %d", relay.snapshot.LatestOrdinal, expectedOrdinal)
+	}
+	if relay.snapshot.LatestDigest != expectedDigest {
+		t.Fatalf("reopened digest %s, want %s", relay.snapshot.LatestDigest, expectedDigest)
+	}
+	through := relay.LatestOrdinal()
+	digest := relay.LatestDigest()
+	acknowledgeRelay(relay, "frontier-ack", through)
+	if relay.snapshot.AcknowledgedThrough != through {
+		t.Fatalf("acknowledged through %d, want %d", relay.snapshot.AcknowledgedThrough, through)
+	}
+	if relay.snapshot.AcknowledgedDigest != digest {
+		t.Fatalf("acknowledged digest %s, want %s", relay.snapshot.AcknowledgedDigest, digest)
+	}
+	relay.injectCommitWriteFault()
+	if _, err := relay.RecordObservation(core.RelayObservationNotice{Message: "must roll back"}); err == nil {
+		t.Fatal("the failed write was accepted")
+	}
+	if relay.snapshot.LatestOrdinal != through {
+		t.Fatalf("latest ordinal %d after rollback, want %d", relay.snapshot.LatestOrdinal, through)
+	}
+	if relay.snapshot.LatestDigest != digest {
+		t.Fatalf("latest digest %s after rollback, want %s", relay.snapshot.LatestDigest, digest)
+	}
+	if relay.snapshot.AcknowledgedThrough != through {
+		t.Fatalf("acknowledged through %d after rollback, want %d", relay.snapshot.AcknowledgedThrough, through)
+	}
+	if relay.snapshot.AcknowledgedDigest != digest {
+		t.Fatalf("acknowledged digest %s after rollback, want %s", relay.snapshot.AcknowledgedDigest, digest)
+	}
+}
+
+func TestFrontierCommitSyncsCommittedCacheWhenCheckpointHoldFlushesDirtyNativeUse(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	journalTestRecord(t, relay, core.RelayObservationSessionOpened{NativeSessionID: "native-1"})
+	checkpointReason := "checkpoint"
+	submitRelay(relay, "checkpoint-1", core.RelayCommandBeginCheckpoint{
+		Reason:                     &checkpointReason,
+		PreservesUncertainSteering: false,
+	})
+	claimed := journalTestClaim(t, relay)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands, want 1", len(claimed))
+	}
+	if _, err := relay.RecordCheckpointReady("checkpoint-1"); err != nil {
+		t.Fatal(err)
+	}
+	if relay.snapshot.CheckpointReadyThrough == nil {
+		t.Fatal("the checkpoint is not ready")
+	}
+
+	// Queue a frontier-only notice behind the ready checkpoint hold.
+	journalTestRecord(t, relay, core.RelayObservationNotice{Message: "buffered during checkpoint hold"})
+	// Mutating native-use evidence spoils the cut and replays the buffered
+	// notice before the explicit snapshot save; the committed cache must
+	// capture both.
+	if err := relay.MarkNativeSessionUsed(); err != nil {
+		t.Fatal(err)
+	}
+	usedEvidence := func() {
+		t.Helper()
+		if !relay.snapshot.NativeSessionUsed {
+			t.Fatal("the native session is not marked used")
+		}
+		evidence := relay.snapshot.NativeUseEvidence
+		if evidence == nil || evidence.Usage != core.NativeSessionUseUsed {
+			t.Fatalf("native use evidence %+v", evidence)
+		}
+	}
+	usedEvidence()
+	if !core.ValueEqual(*relay.db.committedSnapshot(), relay.snapshot) {
+		t.Fatal("the committed snapshot differs from the relay's")
+	}
+
+	// Both a rolled-back write and a fatal sync failure afterward must
+	// preserve the committed native-use evidence.
+	relay.injectCommitWriteFault()
+	if _, err := relay.RecordObservation(core.RelayObservationNotice{Message: "rolled back after native use"}); err == nil {
+		t.Fatal("the failed write was accepted")
+	}
+	usedEvidence()
+	relay.injectCommitSyncFault()
+	if _, err := relay.RecordObservation(core.RelayObservationNotice{Message: "sync failure after native use"}); err == nil {
+		t.Fatal("the failed sync was accepted")
+	}
+	usedEvidence()
 }

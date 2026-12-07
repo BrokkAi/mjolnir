@@ -70,6 +70,9 @@ type RepliedVerdictState struct {
 	// restarted worker asks once more about a turn it has not asked about
 	// itself.
 	askedTurn *TurnAssessmentIdentity
+	// mcodeStaleTurn is typed ACP evidence that belongs to this worker and
+	// is never journaled.
+	mcodeStaleTurn *string
 }
 
 // blocked names the foreground fact that keeps a completed-turn decision from
@@ -137,6 +140,10 @@ func glideAttention(glide *core.Probabilities, action core.AssessmentAction) *co
 		return &important
 	}
 	return nil
+}
+
+func (r *DurableRelay) recordMcodeStaleTurn(commandID string) {
+	r.repliedVerdict.mcodeStaleTurn = &commandID
 }
 
 func (r *DurableRelay) classifiesTurns() bool {
@@ -241,6 +248,9 @@ func (r *DurableRelay) preparePendingAssessment() error {
 		if e := a.Evidence; e != nil &&
 			((a.Glide == nil && e.BackgroundCommands != facts.BackgroundCommands) ||
 				e.QueuedCommands != facts.QueuedCommands) {
+			if err := r.flushPendingTextChunk(); err != nil {
+				return err
+			}
 			a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 			if err := r.storeAssessment(a); err != nil {
 				return err
@@ -269,6 +279,9 @@ func (r *DurableRelay) preparePendingAssessment() error {
 	a := *current
 	if r.verdictHarness == nil {
 		return nil
+	}
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
 	}
 	facts := r.ActivityFacts()
 	evidence := r.turnContext.Evidence(*r.verdictHarness, core.TurnPhaseReplied, &facts, core.EpochMillis())
@@ -311,6 +324,9 @@ func verdictGlideAnswers(glide *core.Probabilities) (any, error) {
 // completed actions keep their authority while the background judgment
 // refreshes.
 func (r *DurableRelay) requestBackgroundRefresh(a core.TurnAssessment) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if a.Action != nil && (*a.Action == core.AssessmentActionWait || *a.Action == core.AssessmentActionUncertain) {
 		a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	} else {
@@ -408,6 +424,9 @@ func (r *DurableRelay) reclassifyAssessmentWithGeneratedAuthorization() error {
 		return nil
 	}
 	a := *current
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	a.Failures = 0
 	a.RetryAtMs = nil
@@ -482,6 +501,9 @@ func (r *DurableRelay) automaticActionSuppressed() bool {
 }
 
 func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabilities) (string, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return "", err
+	}
 	current := r.snapshot.Assessment
 	if current == nil || current.Revision != ordinal || !current.Current() {
 		return "stale_turn", nil
@@ -492,6 +514,28 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 		panic(fmt.Sprintf("typed probabilities serialize: %v", err))
 	}
 	action := core.Action(answers)
+	// Only typed evidence from this worker's ACP response permits recovery; a
+	// replay without that evidence retains the normal Jev decision.
+	busyDiagnostic := a.Completion.Diagnostic != nil && a.Completion.Diagnostic.Code != nil &&
+		*a.Completion.Diagnostic.Code == "local_session_busy"
+	staleTurnRecorded := r.repliedVerdict.mcodeStaleTurn != nil && *r.repliedVerdict.mcodeStaleTurn == a.TurnID
+	mcode := r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindMcode
+	if mcode &&
+		action == core.AssessmentActionAwaitInput &&
+		staleTurnRecorded &&
+		busyDiagnostic &&
+		glide.Failure.Probabilities.Other >= core.FailureFloor &&
+		glide.Input.Probabilities.None >= core.SafeInputNone &&
+		glide.Input.Probabilities.Required < core.RequiredInput {
+		action = core.AssessmentActionRetryProvider
+	} else if mcode &&
+		action == core.AssessmentActionRetryProvider &&
+		busyDiagnostic &&
+		!staleTurnRecorded {
+		// The bridge was not restarted for this failure, so another provider
+		// retry cannot make progress on the local runtime turn.
+		action = core.AssessmentActionAwaitInput
+	}
 	// The quiet judgment is separate from the action: it only ever says
 	// whether the listed leftover processes still matter, and only when the
 	// request listed some.
@@ -614,6 +658,9 @@ func (r *DurableRelay) repliedVerdictIsCurrent(generation uint64) bool {
 // state reads. Jev's verdict on the turn is its assessment record, or the
 // stop reason a classifier handoff ended it with.
 func (r *DurableRelay) applyRepliedDecision(generation uint64, decision core.Decision, sinceMs int64) (string, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return "", err
+	}
 	facts := r.ActivityFacts()
 	if generation != r.turnContext.Generation() {
 		return "stale_generation", nil
@@ -653,6 +700,9 @@ type PreparedHandbackCheck struct {
 // Reminders and provider retries do not replace it, so all their handbacks
 // consume the original assignment.
 func (r *DurableRelay) prepareHandbackCheck(report string) (*PreparedHandbackCheck, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return nil, err
+	}
 	if core.DisabledByEnvironment() {
 		return nil, nil
 	}

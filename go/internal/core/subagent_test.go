@@ -1056,7 +1056,7 @@ func TestDurableLegacySpawnSelectorsAreIgnoredAndTaskTypeDefaults(t *testing.T) 
 		request := `{"action":"spawn","params":{"task_name":"legacy","instructions":"report","task_type":"` + spelling + `"}}`
 		action := subagentTestDecodeAction(t, request)
 		spawn, ok := action.(SubagentToolActionSpawn)
-		if !ok || spawn.TaskType != SubagentTaskTypeOrchestrator {
+		if !ok || spawn.SpawnWorktree != nil || spawn.TaskType != SubagentTaskTypeOrchestrator {
 			t.Fatalf("%s: got %#v", spelling, action)
 		}
 		params, _ := transcriptGet(transcriptParse(subagentTestEncode(t, action)), "params")

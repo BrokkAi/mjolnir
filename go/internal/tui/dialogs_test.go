@@ -154,7 +154,8 @@ func dialogsDebugConsent(consent core.SuspendConsent) string {
 		}
 	}
 	return fmt.Sprintf(
-		"SuspendConsent { discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
+		"SuspendConsent { interrupt: %t, discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
+		consent.Interrupt,
 		kind(consent.DiscardUntracked.Kind, consent.DiscardUntracked.Shown),
 		kind(consent.AbortOperations.Kind, consent.AbortOperations.Shown),
 		consent.WithoutCheckpoint,
@@ -1081,6 +1082,8 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	targets := dashboardWithSession(runningSession())
 	targets.CycleFocus(false)
 	targets.CycleFocus(false)
+	targets.CycleFocus(false)
+	targets.CycleFocus(false)
 	action := targets.HandleKey(key('e'))
 	fmt.Fprintf(&output, "action: %s\n", dialogsDebugAction(action))
 	lines := drawn(targets, 120, 34)
@@ -1250,19 +1253,6 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	usage := dashboardWithSession(runningSession())
 	usage.beginSupportPaneMenu(SupportPaneQuota)
 	appendDialogRender(&output, "Profiles menu with usage report", 120, 36, drawn(usage, 120, 36))
-	usageConfig := usage.config.Mut()
-	usageProfiles := maps.Clone(usageConfig.Profiles)
-	claudeProfile := usageProfiles["claude-1"]
-	codexProfile := usageProfiles["codex-1"]
-	usageProfiles["claude"] = claudeProfile
-	usageProfiles["codex"] = codexProfile
-	usageProfiles["claude-idle"] = claudeProfile
-	for id, profile := range usageProfiles {
-		profile.Enabled = id == "claude" || id == "claude-idle" || id == "codex"
-		usageProfiles[id] = profile
-	}
-	usageConfig.Profiles = usageProfiles
-	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
 	usage.HandleKey(key('3'))
 	appendDialogRender(&output, "Usage Dashboard loading", 120, 36, drawn(usage, 120, 36))
 	first, query, ok := usage.SessionUsageRequest()
@@ -1279,7 +1269,12 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		CostUsdTicks:    core.KnownCost(0),
 	}
 	report := core.SessionUsageReport{
-		Profiles:     []string{"claude", "codex"},
+		Profiles: []string{"claude", "codex"},
+		ProfileProviders: map[string]string{
+			"claude":      "Anthropic",
+			"claude-idle": "Anthropic",
+			"codex":       "OpenAI",
+		},
 		CostUsdTicks: core.CostUsdTicks{Unknown: true},
 		Sessions: []core.SessionUsageEstimate{
 			{
@@ -1361,6 +1356,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	usageReportCopy := func(report core.SessionUsageReport) core.SessionUsageReport {
 		report.ProfileUsage = slices.Clone(report.ProfileUsage)
 		report.QuotaUsage = slices.Clone(report.QuotaUsage)
+		report.ProfileProviders = maps.Clone(report.ProfileProviders)
 		return report
 	}
 	// Dollars per hour; the 20th bar also ran a model with no known rate,
@@ -1405,11 +1401,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		core.ProfileUsageEstimate{Profile: &retiredName, CostUsdTicks: core.KnownCost(5_000_000_000)},
 		core.ProfileUsageEstimate{Profile: nil, CostUsdTicks: core.CostUsdTicks{Unknown: true}},
 	)
-	usage.quotaProviders = ProviderDiscovery{}
 	usage.ApplySessionUsageResult(first, retained, nil)
-	appendDialogRender(&output, "Usage unresolved and retained provider labels", 120, 36, drawn(usage, 120, 36))
-	appendDialogRender(&output, "Usage unresolved and retained providers", 70, 17, drawn(usage, 70, 17))
-	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
+	appendDialogRender(&output, "Usage unattributed and retained provider labels", 120, 36, drawn(usage, 120, 36))
+	appendDialogRender(&output, "Usage unattributed and retained providers", 70, 17, drawn(usage, 70, 17))
 	now := int64(core.EpochSeconds())
 	forecastReport := report
 	resets, exhausts := now+54*3600+30, now+28*3600+30
@@ -1503,21 +1497,37 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage narrow last session", 70, 22, drawn(usage, 70, 22))
 	usage.HandleKey(key(tea.KeyHome))
 	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
-		mode.form.Focus(UsageControlProfile)
+		mode.form.Focus(UsageControlProvider)
 	}
 	drawn(usage, 120, 36)
 	usage.HandleKey(key(tea.KeyEnter))
+	appendDialogRender(&output, "Usage provider dropdown", 120, 36, drawn(usage, 120, 36))
+	usage.HandleKey(key(tea.KeyEnd))
+	refreshed := usageReportCopy(report)
+	refreshed.ProfileProviders["deepseek"] = "DeepSeek"
+	usage.ApplySessionUsageResult(first, refreshed, nil)
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyEnter))
+	providerRequest, query, _ := usage.SessionUsageRequest()
+	if query.Provider == nil || *query.Provider != "OpenAI" {
+		t.Fatalf("provider %v", query.Provider)
+	}
+	if query.Profile != nil {
+		t.Fatalf("profile %v", query.Profile)
+	}
+	if providerRequest == first {
+		t.Fatal("choosing a provider asks under a new request")
+	}
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyTab))
+	usage.HandleKey(key(tea.KeyEnter))
 	appendDialogRender(&output, "Usage profile dropdown", 120, 36, drawn(usage, 120, 36))
-	usageMode, ok := usage.mode.(ModeSessionUsageReport)
-	if !ok {
-		t.Fatalf("usage dialog closed, got %T", usage.mode)
-	}
-	codexIndex := slices.Index(usageMode.profiles, "codex") + 1
-	for range codexIndex {
-		usage.HandleKey(key(tea.KeyDown))
-	}
+	usage.HandleKey(key(tea.KeyDown))
 	usage.HandleKey(key(tea.KeyEnter))
 	profileRequest, query, _ := usage.SessionUsageRequest()
+	if query.Provider == nil || *query.Provider != "OpenAI" {
+		t.Fatalf("provider %v", query.Provider)
+	}
 	if query.Profile == nil || *query.Profile != "codex" {
 		t.Fatalf("profile %v", query.Profile)
 	}
@@ -1775,6 +1785,12 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	narrowBuffer := uv.NewBuffer(28, 36)
 	renderModal(chat.NewFrame(narrowBuffer), narrowBuffer.Bounds(), usage)
 	narrow := bufferLines(narrowBuffer)
+	if !slices.ContainsFunc(narrow, func(line string) bool { return strings.Contains(line, "Provider OpenAI ▾") }) {
+		t.Fatalf("no stacked Provider filter in the narrow dialog:\n%s", strings.Join(narrow, "\n"))
+	}
+	if !slices.ContainsFunc(narrow, func(line string) bool { return strings.Contains(line, "Profile codex ▾") }) {
+		t.Fatalf("no stacked Profile filter in the narrow dialog:\n%s", strings.Join(narrow, "\n"))
+	}
 	narrowRow := slices.IndexFunc(narrow, func(line string) bool { return strings.Contains(line, "$0 ") })
 	if narrowRow < 0 {
 		t.Fatal("no narrow graph base row")
@@ -1808,6 +1824,35 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage short terminal", 70, 17, drawn(usage, 70, 17))
 	usage.ApplySessionUsageResult(weeklyRequest, core.SessionUsageReport{}, errors.New("test store unavailable"))
 	appendDialogRender(&output, "Usage report failure", 120, 36, drawn(usage, 120, 36))
+	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
+		mode.form.Focus(UsageControlProvider)
+	}
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyEnter))
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyUp))
+	usage.HandleKey(key(tea.KeyEnter))
+	anthropicRequest, query, _ := usage.SessionUsageRequest()
+	if query.Provider == nil || *query.Provider != "Anthropic" {
+		t.Fatalf("provider %v", query.Provider)
+	}
+	if query.Profile != nil {
+		t.Fatalf("profile %v", query.Profile)
+	}
+	refreshed = usageReportCopy(report)
+	maps.DeleteFunc(refreshed.ProfileProviders, func(_, name string) bool { return name == "Anthropic" })
+	usage.ApplySessionUsageResult(anthropicRequest, refreshed, nil)
+	fallbackRequest, query, _ := usage.SessionUsageRequest()
+	if fallbackRequest == anthropicRequest {
+		t.Fatal("dropping the chosen provider asks again under a new request")
+	}
+	if query.Provider != nil {
+		t.Fatalf("provider %v", query.Provider)
+	}
+	if mode, ok := usage.mode.(ModeSessionUsageReport); !ok || mode.report != nil {
+		t.Fatal("the report of a provider that is gone was applied")
+	}
+	drawn(usage, 120, 36)
 	usage.HandleKey(key(tea.KeyEscape))
 	if _, _, ok := usage.SessionUsageRequest(); ok {
 		t.Fatal("closing the report ends its request")
@@ -2315,14 +2360,16 @@ func TestSuspendSafeFixEntersPendingStateAndRefreshRequiresConfirmation(t *testi
 		}
 		return suspend
 	}
-	if suspend := pending(); !suspend.ResolvingBlockers || suspend.Preflight != nil {
+	if suspend := pending(); !suspend.ResolvingBlockers || suspend.ConfirmingHistoryOnly ||
+		suspend.ConfirmingDiscardAllUntracked || suspend.Preflight != nil {
 		t.Fatalf("%+v", suspend)
 	}
 	action = dashboard.ApplySuspendPreflight(requestID, core.SuspendPreflight{SessionID: "session-1"})
 	if !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
 		t.Fatalf("%#v", action)
 	}
-	if suspend := pending(); suspend.ResolvingBlockers || suspend.Preflight == nil {
+	if suspend := pending(); suspend.ResolvingBlockers || suspend.ConfirmingHistoryOnly ||
+		suspend.ConfirmingDiscardAllUntracked || suspend.Preflight == nil {
 		t.Fatalf("%+v", suspend)
 	}
 	confirm, ok := dashboard.mode.(ModeConfirm)
@@ -2393,14 +2440,6 @@ func TestSuspendHistoryOnlyRequiresSecondConfirmationAndBackReturnsToBlockers(t 
 
 func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	usage := dashboardWithSession(runningSession())
-	timelineConfig := usage.config.Mut()
-	timelineProfiles := maps.Clone(timelineConfig.Profiles)
-	codexProfile := timelineProfiles["codex-1"]
-	timelineProfiles["codex"] = codexProfile
-	timelineProfiles["payg-codex"] = codexProfile
-	timelineConfig.Profiles = timelineProfiles
-	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
-	usage.quotaProviders.settle()
 	usage.beginSessionUsageReport(nil)
 	first, _, ok := usage.SessionUsageRequest()
 	if !ok {
@@ -2420,6 +2459,10 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 		SinceMs: hours[0].StartMs,
 		UntilMs: hours[23].StartMs + core.HourMs,
 		Hours:   slices.Clone(hours),
+		ProfileProviders: map[string]string{
+			"codex":      "OpenAI",
+			"payg-codex": "OpenAI",
+		},
 		QuotaUsage: []core.ProfileQuotaUsage{{
 			Profile:             "codex",
 			ConsumedBasisPoints: u64(2000),
@@ -2734,6 +2777,10 @@ func TestUsageDryForecastAtASafePaceIsStyledAsAWarning(t *testing.T) {
 	u32 := func(value uint32) *uint32 { return &value }
 	resets := now + 3*86_400
 	report := core.SessionUsageReport{
+		ProfileProviders: map[string]string{
+			"claude": "Anthropic",
+			"codex":  "OpenAI",
+		},
 		QuotaUsage: []core.ProfileQuotaUsage{
 			// Anthropic sorts ahead of OpenAI so OpenAI is not the selected
 			// row (row 0) whose selection highlight overrides cell
@@ -2756,5 +2803,143 @@ func TestUsageDryForecastAtASafePaceIsStyledAsAWarning(t *testing.T) {
 	position := point(bufferLines(terminal.buffer), "dry in")
 	if got, want := chat.CellStyle(terminal.buffer.CellAt(position.X, position.Y)).Fg, chat.ThemePalette().Warning; got != want {
 		t.Fatalf("dry forecast foreground %v, want %v", got, want)
+	}
+}
+
+// Hard-won: #1765: retrying an interrupt refusal must preserve the user's consent.
+func TestSuspendInterruptConfirmationPreservesConsentAndShortcuts(t *testing.T) {
+	consent := core.SuspendConsent{
+		DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentShown, Shown: []core.UntrackedItem{{
+			Kind:    core.UntrackedItemStash,
+			Commit:  "stash-commit",
+			Message: "untracked",
+		}}},
+		AbortOperations: core.OperationConsent{Kind: core.ConsentShown, Shown: []core.ShownOperation{{
+			Kind: core.GitOperationKindMerge,
+		}}},
+		HistoryOnly: true,
+	}
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.ShowSuspendInterruptConfirmation("session-1", "pass --interrupt", consent)
+	terminal := newDialogsTerminal(120, 30)
+	terminal.draw(dashboard)
+	text := strings.Join(bufferLines(terminal.buffer), "")
+	for _, expected := range []string{"pass --interrupt", "Cancel", "Retry", "Interrupt & suspend"} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("%q missing from %s", expected, text)
+		}
+	}
+	if action := dashboard.HandleKey(key('c')); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("%#v", action)
+	}
+	if _, ok := dashboard.mode.(ModeDashboard); !ok {
+		t.Fatalf("mode %#v", dashboard.mode)
+	}
+	dashboard.ShowSuspendInterruptConfirmation("session-1", "pass --interrupt", consent)
+	if action := dashboard.HandleKey(key('r')); !reflect.DeepEqual(action, DashboardAction(DashboardActionSuspend{
+		SessionID: "session-1",
+		Consent:   consent,
+	})) {
+		t.Fatalf("%#v", action)
+	}
+	dashboard.ShowSuspendInterruptConfirmation("session-1", "pass --interrupt", consent)
+	interrupting := consent
+	interrupting.Interrupt = true
+	if action := dashboard.HandleKey(key('i')); !reflect.DeepEqual(action, DashboardAction(DashboardActionSuspend{
+		SessionID: "session-1",
+		Consent:   interrupting,
+	})) {
+		t.Fatalf("%#v", action)
+	}
+}
+
+// Hard-won: #1765: history-only confirmation leaves interrupt unset so active work prompts explicitly.
+func TestSuspendHistoryOnlyConfirmationRequiresExplicitInterrupt(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dialog := newConfirmDialog(ConfirmationSuspendSession{
+		SessionID:             "session-1",
+		RequestID:             1,
+		ChildWarningTitles:    []string{},
+		Preflight:             &core.SuspendPreflight{Interrupting: true},
+		CanPrompt:             true,
+		ConfirmingHistoryOnly: true,
+	})
+	dashboard.mode = ModeConfirm{&dialog}
+	dashboard.HandleKey(key(tea.KeyRight))
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionSuspend{
+		SessionID: "session-1",
+		Consent:   core.SuspendConsent{Interrupt: false, HistoryOnly: true},
+	})) {
+		t.Fatalf("%#v", action)
+	}
+}
+
+// Hard-won: #1765: unreadable untracked files need explicit discard-all consent.
+func TestSuspendUnreadableRequiresDiscardAllConfirmation(t *testing.T) {
+	operation := core.GitOperation{Kind: core.GitOperationKindMerge}
+	preflight := core.SuspendPreflight{
+		Untracked: []core.UntrackedPath{{
+			Path:     "secret",
+			Bytes:    0,
+			Identity: core.NewFileIdentity("unreadable:secret"),
+		}},
+		Operations:   []core.GitOperation{operation},
+		Interrupting: true,
+	}
+	dashboard := dashboardWithSession(runningSession())
+	dialog := newConfirmDialog(ConfirmationSuspendSession{
+		SessionID:          "session-1",
+		RequestID:          1,
+		ChildWarningTitles: []string{},
+		Preflight:          &preflight,
+		CanPrompt:          true,
+	})
+	dashboard.mode = ModeConfirm{&dialog}
+	if text := strings.Join(drawn(dashboard, 120, 30), " "); !strings.Contains(text, "contents cannot be verified") {
+		t.Fatal(text)
+	}
+	current := func() Confirmation {
+		t.Helper()
+		confirm, ok := dashboard.mode.(ModeConfirm)
+		if !ok {
+			t.Fatalf("mode %#v", dashboard.mode)
+		}
+		return confirm.confirmation
+	}
+	if buttons := confirmationButtons(current()); !slices.Equal(buttons, []string{"Cancel", "Discard all untracked…"}) {
+		t.Fatalf("%q", buttons)
+	}
+	dashboard.HandleKey(key(tea.KeyRight))
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("%#v", action)
+	}
+	if text := strings.Join(drawn(dashboard, 120, 30), " "); !strings.Contains(text, "Confirming discards all untracked files across this session") {
+		t.Fatal(text)
+	}
+	if buttons := confirmationButtons(current()); !slices.Equal(buttons, []string{"Back", "Discard all untracked and suspend"}) {
+		t.Fatalf("%q", buttons)
+	}
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("%#v", action)
+	}
+	if suspend, ok := current().(ConfirmationSuspendSession); !ok || suspend.ConfirmingDiscardAllUntracked {
+		t.Fatalf("%#v", current())
+	}
+	dashboard.HandleKey(key(tea.KeyRight))
+	dashboard.HandleKey(key(tea.KeyEnter))
+	dashboard.HandleKey(key(tea.KeyRight))
+	suspend, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSuspend)
+	if !ok {
+		t.Fatal("the second confirmation suspends")
+	}
+	consent := suspend.Consent
+	if !reflect.DeepEqual(consent.DiscardUntracked, core.UntrackedConsent{Kind: core.ConsentAny}) {
+		t.Fatalf("%#v", consent.DiscardUntracked)
+	}
+	if !reflect.DeepEqual(consent.AbortOperations, core.OperationConsent{Kind: core.ConsentShown, Shown: []core.ShownOperation{operation}}) {
+		t.Fatalf("%#v", consent.AbortOperations)
+	}
+	if consent.Interrupt || consent.WithoutCheckpoint || consent.HistoryOnly {
+		t.Fatalf("%#v", consent)
 	}
 }

@@ -31,7 +31,7 @@ func eventsTestPageFor(t testing.TB, path string, sessionID string, observations
 	if current == nil {
 		t.Fatalf("session %s has no materialized projection", sessionID)
 	}
-	_, err = applyProjectionPageTo(path, sessionID, func(page *ProjectionPage) (struct{}, error) {
+	_, err = applyProjectionPageTest(path, sessionID, func(page *ProjectionPage) (struct{}, error) {
 		for _, observation := range observations {
 			event := core.RelayEvent{
 				Format:         core.RelayEventFormatV1,
@@ -189,7 +189,7 @@ func TestAPIEventsSurviveCoalescingRollbackAndReopen(t *testing.T) {
 		t.Fatal("a turn is still active")
 	}
 	// Re-delivery of the committed frontier must not insert a duplicate.
-	_, err := applyProjectionEventTo(path, "session-1", current.AppliedEventOrdinal, "", current.AppliedEventDigest, &core.MaterializedSessionMutation{})
+	_, err := applyProjectionEventTest(path, "session-1", current.AppliedEventOrdinal, "", current.AppliedEventDigest, &core.MaterializedSessionMutation{})
 	schemaTestMust(t, err)
 	if page := eventsTestLoad(t, path, core.ApiEventFilter{}, eventsTestSeq(0), 100); len(page.Events) != 2 {
 		t.Fatalf("events %v", eventsTestKinds(page))
@@ -497,7 +497,7 @@ func TestChildQuestionOutboxSurvivesCancellationReplayAndReusedIdsAndSkipsApprov
 	if len(current.PendingElicitations) != 0 {
 		t.Fatal("every form resolved in this same projection page")
 	}
-	_, err = applyProjectionEventTo(path, "session-1", current.AppliedEventOrdinal, "", current.AppliedEventDigest, &core.MaterializedSessionMutation{})
+	_, err = applyProjectionEventTest(path, "session-1", current.AppliedEventOrdinal, "", current.AppliedEventDigest, &core.MaterializedSessionMutation{})
 	schemaTestMust(t, err)
 	connection, err = open(path)
 	schemaTestMust(t, err)
@@ -1178,6 +1178,7 @@ func TestEventMigrationPreservesCursorsAndKeepsUnknownHistoryExplicit(t *testing
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 56)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	schemaTestExec(t, connection, `DROP TABLE checkpoint_operations; DELETE FROM schema_migrations WHERE version >= 57; UPDATE schema_compatibility SET minimum_compatible_version = 56; DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 56;`)
 	schemaTestMust(t, connection.Close())
 	forgetVerifiedSchema(path)

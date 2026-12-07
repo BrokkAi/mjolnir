@@ -121,6 +121,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.sqlite");
         let db = open(&path).unwrap();
+        super::super::schema::restore_pre185_materialized_sessions(&db);
         db.execute_batch("DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=171; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=170;").unwrap();
         drop(db);
         forget_verified_schema(&path);

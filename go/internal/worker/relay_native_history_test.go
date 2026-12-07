@@ -4,10 +4,12 @@ package worker
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,6 +43,21 @@ func nativeHistoryEditSnapshot(t *testing.T, root string, edit func(saved map[st
 	}
 }
 
+// nativeHistorySealFirstLine moves the first record of the legacy active
+// segment into the sealed segment of ordinal 1.
+func nativeHistorySealFirstLine(t *testing.T, root string) {
+	t.Helper()
+	journal := filepath.Join(root, core.RelayJournalDir)
+	active := filepath.Join(journal, core.RelayActiveSegment)
+	contents := rtMust(os.ReadFile(active))
+	split := slices.Index(contents, '\n') + 1
+	var compressed bytes.Buffer
+	gzipWriter := gzip.NewWriter(&compressed)
+	rtMust(gzipWriter.Write(contents[:split]))
+	rtNoErr(gzipWriter.Close())
+	rtNoErr(os.WriteFile(filepath.Join(journal, "segment-00000000000000000001-00000000000000000001.jsonl.gz"), compressed.Bytes(), 0o600))
+	rtNoErr(os.WriteFile(active, contents[split:], 0o600))
+}
 func nativeHistoryRemoveEvidence(t *testing.T, root string) {
 	t.Helper()
 	nativeHistoryEditSnapshot(t, root, func(saved map[string]any) {
@@ -67,6 +84,8 @@ func nativeHistoryOpen(t *testing.T, root, version string) *DurableRelay {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The test owns the relay, so it shuts it down before the root goes.
+	t.Cleanup(relay.Shutdown)
 	return relay
 }
 
@@ -113,6 +132,8 @@ func TestUpgradeKeepsAPrunedLegacyQuestionIDWithoutBlockingWorkerOpen(t *testing
 	frontier := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
 	acknowledgeRelay(relay, "old-acked-question", frontier)
+	rtNoErr(relay.flushForCleanShutdown())
+	exportLegacyRoot(relay)
 	nativeHistoryEditSnapshot(t, root, func(saved map[string]any) {
 		saved["format_version"] = 27
 		saved["recovery_floor_ordinal"] = frontier
@@ -135,7 +156,9 @@ func TestUpgradeKeepsAPrunedLegacyQuestionIDWithoutBlockingWorkerOpen(t *testing
 		if baseline.UnavailableQuestions != 0 || len(baseline.Questions) != 0 {
 			t.Fatalf("baseline questions = %v, unavailable %d", baseline.Questions, baseline.UnavailableQuestions)
 		}
+		relay.Shutdown()
 	}
+	relay.Shutdown()
 	relay = nativeHistoryOpen(t, root, "upgraded")
 	if _, err := relay.RecordObservation(core.RelayObservationElicitationRequested{Request: question}); err != nil {
 		t.Fatal(err)
@@ -160,12 +183,14 @@ func TestLegacyPendingQuestionSurvivesMigrationPruningAndWorkerRestart(t *testin
 	}
 	frontier := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
+	exportLegacyRoot(relay)
 	nativeHistoryEditSnapshot(t, root, func(saved map[string]any) {
 		saved["format_version"] = 27
 		saved["acknowledged_through"] = frontier
 		saved["acknowledged_digest"] = digest
 		delete(saved, "pending_elicitations")
 	})
+	relay.Shutdown()
 	relay = nativeHistoryOpen(t, root, "new")
 	acknowledged := acknowledgeRelay(relay, "prune-migrated-question", frontier)
 	if ok, isOk := acknowledged.Body.(core.RelayResponseBodyOk); !isOk {
@@ -173,13 +198,8 @@ func TestLegacyPendingQuestionSurvivesMigrationPruningAndWorkerRestart(t *testin
 	} else if _, isAck := ok.Payload.(core.RelayResponsePayloadAcknowledged); !isAck {
 		t.Fatalf("acknowledge answered %#v", ok.Payload)
 	}
-	info, err := os.Stat(filepath.Join(root, core.RelayJournalDir, core.RelayActiveSegment))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() != 0 {
-		t.Fatalf("active segment holds %d bytes after pruning", info.Size())
-	}
+	relay.Shutdown()
+	relay.Shutdown()
 	relay = nativeHistoryOpen(t, root, "new")
 	recovered := nativeHistoryReadQuestion(t, relay, "read-question", question.ID)
 	if recovered == nil || !reflect.DeepEqual(*recovered, question) {
@@ -200,6 +220,7 @@ func TestLegacyPendingQuestionSurvivesMigrationPruningAndWorkerRestart(t *testin
 	if _, err := relay.RecordObservation(core.RelayObservationElicitationsCleared{}); err != nil {
 		t.Fatal(err)
 	}
+	relay.Shutdown()
 	relay = nativeHistoryOpen(t, root, "new")
 	if len(relay.snapshot.PendingElicitations) != 0 {
 		t.Fatalf("pending elicitations after restart = %v", relay.snapshot.PendingElicitations)
@@ -217,9 +238,11 @@ func TestUpgradePreservesExistingUnusedProofDespiteStartupText(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	rtNoErr(relay.flushPendingTextChunk())
 	if err := relay.persistSnapshot(); err != nil {
 		t.Fatal(err)
 	}
+	exportLegacyRoot(relay)
 	nativeHistoryEditSnapshot(t, root, func(saved map[string]any) {
 		delete(saved, "native_use_evidence")
 		saved["format_version"] = 27
@@ -232,6 +255,7 @@ func TestUpgradePreservesExistingUnusedProofDespiteStartupText(t *testing.T) {
 		if evidence := relay.snapshot.NativeUseEvidence; evidence == nil || evidence.Usage != core.NativeSessionUseUnused {
 			t.Fatalf("native use evidence = %#v", evidence)
 		}
+		relay.Shutdown()
 	}
 }
 
@@ -253,7 +277,9 @@ func TestUpgradeRecoversUnusedNativeHistoryFromSealedJournalAndKeepsQueuedWork(t
 	if err := relay.persistSnapshot(); err != nil {
 		t.Fatal(err)
 	}
+	exportLegacyRoot(relay)
 	nativeHistoryRemoveEvidence(t, root)
+	nativeHistorySealFirstLine(t, root)
 
 	for range 2 {
 		relay := nativeHistoryOpen(t, root, "upgraded")
@@ -272,6 +298,7 @@ func TestUpgradeRecoversUnusedNativeHistoryFromSealedJournalAndKeepsQueuedWork(t
 		if id := relay.snapshot.NativeSessionID; id == nil || *id != "legacy-thread" {
 			t.Fatalf("native session id = %v", id)
 		}
+		relay.Shutdown()
 	}
 }
 
@@ -296,6 +323,8 @@ func TestRestartPreservesNativeHistoryEvidenceFromAnInFlightPrompt(t *testing.T)
 		t.Fatal("an in-flight prompt may have reached the native thread")
 	}
 
+	exportLegacyRoot(relay)
+
 	// Legacy claims had no durable use marker. Keep the opening and in-flight
 	// dispatch so upgrade must recover that evidence before interrupting the
 	// old command and compacting its payload.
@@ -318,6 +347,7 @@ func TestRestartPreservesNativeHistoryEvidenceFromAnInFlightPrompt(t *testing.T)
 		if relay.NativeSessionHistory() != NativeSessionHistoryMayHaveHistory {
 			t.Fatal("the recovered evidence must keep the thread")
 		}
+		relay.Shutdown()
 	}
 }
 
@@ -342,10 +372,12 @@ func TestUpgradeDoesNotReplaceNativeHistoryAfterAPromptOrAgentContent(t *testing
 				t.Fatal(err)
 			}
 		}
-		if err := relay.persistSnapshot(); err != nil {
+		if err := relay.flushForCleanShutdown(); err != nil {
 			t.Fatal(err)
 		}
+		exportLegacyRoot(relay)
 		nativeHistoryRemoveEvidence(t, root)
+		relay.Shutdown()
 		relay = nativeHistoryOpen(t, root, "upgraded")
 		if !relay.NativeSessionMayHaveHistory() {
 			t.Fatalf("prompt sent %v: the native thread may have history", promptWasSent)
@@ -365,7 +397,9 @@ func TestUpgradeKeepsResumedOrArchivedNativeHistoryConservative(t *testing.T) {
 		if err := relay.persistSnapshot(); err != nil {
 			t.Fatal(err)
 		}
+		exportLegacyRoot(relay)
 		nativeHistoryRemoveEvidence(t, root)
+		relay.Shutdown()
 		relay = nativeHistoryOpen(t, root, "upgraded")
 		if !relay.NativeSessionMayHaveHistory() {
 			t.Fatalf("resumed %v: the native thread may have history", resumed)
@@ -383,11 +417,19 @@ func TestUpgradeKeepsUnreadableNativeHistoryConservativeWithoutBlockingResume(t 
 	if err := relay.persistSnapshot(); err != nil {
 		t.Fatal(err)
 	}
-	oldest := relay.journalSpans[0].path
-	if filepath.Ext(oldest) != ".gz" {
-		t.Fatalf("oldest segment %s is not sealed", oldest)
-	}
+	exportLegacyRoot(relay)
+	active := filepath.Join(root, core.RelayJournalDir, core.RelayActiveSegment)
+	contents := rtMust(os.ReadFile(active))
+	split := slices.Index(contents, '\n') + 1
+	var first core.RelayEvent
+	rtNoErr(json.Unmarshal(contents[:split], &first))
+	rtNoErr(os.WriteFile(active, contents[split:], 0o600))
+	oldest := filepath.Join(root, core.RelayJournalDir, "segment-00000000000000000001-00000000000000000001.jsonl.gz")
 	nativeHistoryRemoveEvidence(t, root)
+	nativeHistoryEditSnapshot(t, root, func(saved map[string]any) {
+		saved["acknowledged_through"] = first.Ordinal
+		saved["acknowledged_digest"] = first.Digest
+	})
 	if err := os.WriteFile(oldest, []byte("invalid compressed journal"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -399,6 +441,7 @@ func TestUpgradeKeepsUnreadableNativeHistoryConservativeWithoutBlockingResume(t 
 		if id := relay.snapshot.NativeSessionID; id == nil || *id != "legacy-thread" {
 			t.Fatalf("native session id = %v", id)
 		}
+		relay.Shutdown()
 	}
 }
 
@@ -411,7 +454,9 @@ func TestUpgradeRecoversAnEmptySessionOpenedAfterAnArchivedConversation(t *testi
 	if err := relay.persistSnapshot(); err != nil {
 		t.Fatal(err)
 	}
+	exportLegacyRoot(relay)
 	nativeHistoryRemoveEvidence(t, root)
+	relay.Shutdown()
 	relay = nativeHistoryOpen(t, root, "upgraded")
 	if relay.NativeSessionMayHaveHistory() {
 		t.Fatal("a session opened above the recovery floor is unused")

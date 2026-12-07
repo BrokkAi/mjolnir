@@ -4305,6 +4305,7 @@ fn staging_leaves_harness_owned_skills_to_the_harness() {
             HarnessKind::Kimi
             | HarnessKind::Grok
             | HarnessKind::Muse
+            | HarnessKind::MuseNative
             | HarnessKind::OpenCode
             | HarnessKind::Dsh
             | HarnessKind::Antigravity
@@ -6336,7 +6337,7 @@ fn fixture_home_entries(kind: HarnessKind) -> &'static [(&'static str, bool)] {
             ("models_cache.json", false),
             ("memory-v2/store.json", false),
         ],
-        HarnessKind::Muse => &[
+        HarnessKind::Muse | HarnessKind::MuseNative => &[
             ("auth.json", true),
             ("settings.json", true),
             ("trust.json", true),
@@ -7212,7 +7213,12 @@ fn refreshing_profile_configuration_clears_every_aws_file_including_the_scope_re
 // Hard-won: 50785454b: read-only source instructions aborted staging; an index read before copying could differ from the replica.
 #[test]
 fn golden_session_instructions_are_appended_once_to_each_fresh_native_stage() {
-    for harness in [HarnessKind::Kimi, HarnessKind::OpenCode, HarnessKind::Grok] {
+    for harness in [
+        HarnessKind::Kimi,
+        HarnessKind::OpenCode,
+        HarnessKind::Grok,
+        HarnessKind::MuseNative,
+    ] {
         let source = tempfile::tempdir().unwrap();
         let own = "User's own instructions without a final newline";
         std::fs::write(source.path().join(harness.agent_instructions_file()), own).unwrap();

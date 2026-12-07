@@ -24,6 +24,12 @@ on:
           architectures, then uploads only short-lived Actions artifacts.
         type: string
         default: ''
+      preflight_commit:
+        description: >-
+          Exact commit to preflight with preflight_tag. Required for preflight
+          so a workflow dispatch cannot silently validate the wrong branch head.
+        type: string
+        default: ''
       notices_script_ref:
         description: >-
           Backfill only: generate the supplemental notices with the script
@@ -68,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.backfill_tag && format('refs/tags/{0}', inputs.backfill_tag) || github.sha }}
+          ref: ${{ inputs.backfill_tag && format('refs/tags/{0}', inputs.backfill_tag) || inputs.preflight_commit || github.sha }}
           persist-credentials: false
       # The planner belongs to this workflow; a backfilled tag predates it.
       - uses: actions/checkout@v6
@@ -77,6 +83,20 @@ jobs:
           sparse-checkout: scripts/plan-release.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - name: Validate exact preflight commit
+        if: inputs.preflight_tag != '' || inputs.preflight_commit != ''
+        shell: bash
+        env:
+          PREFLIGHT_TAG: ${{ inputs.preflight_tag }}
+          PREFLIGHT_COMMIT: ${{ inputs.preflight_commit }}
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+        run: |
+          set -euo pipefail
+          test -n "$PREFLIGHT_TAG"
+          test -z "$BACKFILL_TAG"
+          [[ "$PREFLIGHT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$PREFLIGHT_COMMIT"
 
       # A backfill reuses every part of the release that already exists: the
       # artifacts of the tag's completed release runs at this commit, the
@@ -235,6 +255,7 @@ jobs:
       contents: read
     with:
       force_platforms: ${{ inputs.preflight_tag != '' }}
+      commit: ${{ needs.verify-version.outputs.commit }}
 
   release-notices:
     name: Generate release notices
@@ -304,6 +325,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes musl-tools
 
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-worker-x64
+
       - name: Build static worker
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
@@ -351,6 +376,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes musl-tools
 
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-worker-arm64
+
       - name: Build static worker
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
@@ -397,6 +426,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes libasound2-dev
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-linux-x64-${{ hashFiles('scripts/setup-linux-cli-toolchain.sh') }}
+          workspaces: |
+            . -> target/release-cli
+            .
 
       - name: Install pinned Linux CLI toolchain
         run: bash scripts/setup-linux-cli-toolchain.sh
@@ -505,6 +541,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes libasound2-dev
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-linux-arm64-${{ hashFiles('scripts/setup-linux-cli-toolchain.sh') }}
+          workspaces: |
+            . -> target/release-cli
+            .
 
       - name: Install pinned Linux CLI toolchain
         run: bash scripts/setup-linux-cli-toolchain.sh
@@ -617,6 +660,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: ${{ matrix.target }}
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-macos-${{ matrix.target }}
 
       - name: Build native binaries
         run: cargo build --release --locked -p brokk-mjolnir -p brokk-mj-worker -p brokk-mj-voice-worker --target "$TARGET"
@@ -790,6 +837,10 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: x86_64-pc-windows-msvc
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-windows-x64
 
       - name: Build controller
         run: cargo build --release --locked -p brokk-mjolnir --target x86_64-pc-windows-msvc
@@ -983,7 +1034,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify publishing credentials
-        if: needs.verify-version.outputs.publish_release == 'true'
+        if: inputs.preflight_tag != '' || needs.verify-version.outputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

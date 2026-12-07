@@ -314,23 +314,37 @@ const (
 	reserveIdleProceedDirectly reserveIdleAntigravityCheck = iota
 	// reserveIdleRejectNow: the session is busy; no scan can make it idle.
 	reserveIdleRejectNow
+	// reserveIdleRefuseSuspend: a suspend reservation is refused for the
+	// reason the check returns beside it.
+	reserveIdleRefuseSuspend
 	// reserveIdleRefreshFirst: admit only after a fresh task scan.
 	reserveIdleRefreshFirst
 )
 
 // reserveIdleAntigravityCheck decides, under the relay lock, how an idle
-// reservation for commandID is admitted.
-func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string) reserveIdleAntigravityCheck {
-	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks || r.hasHandledCommand(commandID) {
-		return reserveIdleProceedDirectly
+// reservation for commandID is admitted. The reason is set for
+// reserveIdleRefuseSuspend only.
+func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string, suspend bool, preparation core.HarnessPreparation) (reserveIdleAntigravityCheck, core.SuspendBusyReason) {
+	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks ||
+		r.hasHandledCommand(commandID) ||
+		r.hasNoLiveHarness(preparation) {
+		return reserveIdleProceedDirectly, nil
 	}
-	if len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
-		return reserveIdleRejectNow
+	if suspend {
+		switch reason := r.suspendBusyReason(preparation); reason.(type) {
+		case nil, core.SuspendBusyReasonUnknownBackgroundWork:
+			return reserveIdleRefreshFirst, nil
+		default:
+			return reserveIdleRefuseSuspend, reason
+		}
+	}
+	if len(r.activeMonitors) != 0 || len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
+		return reserveIdleRejectNow, nil
 	}
 	if state := r.OperationalState(); !state.SafeToReplace(*r.verdictHarness) {
-		return reserveIdleRejectNow
+		return reserveIdleRejectNow, nil
 	}
-	return reserveIdleRefreshFirst
+	return reserveIdleRefreshFirst, nil
 }
 
 // SetBackgroundWorkPolicy chooses where commands the agent left running are
@@ -477,6 +491,9 @@ func (r *DurableRelay) airUpdateSettlesTurn(sessionID string, update core.AirTas
 // AirTaskChanged applies AIR lifecycle changes at the single owner of live
 // background work.
 func (r *DurableRelay) AirTaskChanged(sessionID string, update core.AirTaskUpdate) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if r.backgroundWork != BackgroundWorkPolicyAirTasks ||
 		r.snapshot.Execution == core.RelayExecutionStateClosing ||
 		r.snapshot.Execution == core.RelayExecutionStateClosed {
@@ -686,6 +703,9 @@ func (r *DurableRelay) KimiNativeAgentsChanged(agents map[string]KimiNativeAgent
 }
 
 func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, observedToolCallIDs, observedTaskIDs map[string]struct{}) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if r.backgroundWork != BackgroundWorkPolicyKimiTasks ||
 		r.snapshot.Execution == core.RelayExecutionStateClosing ||
 		r.snapshot.Execution == core.RelayExecutionStateClosed {
@@ -776,6 +796,9 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 }
 
 func (r *DurableRelay) KimiBackgroundTasksUnavailable() error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if r.backgroundWork == BackgroundWorkPolicyKimiTasks {
 		known := false
 		r.backgroundWorkKnown = &known
@@ -817,6 +840,9 @@ func (r *DurableRelay) antigravityPromptStarted() {
 }
 
 func (r *DurableRelay) antigravityPreInvocation(conversationID *string, initialNumSteps *int64) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if !r.matchesAntigravityConversation(conversationID) {
 		return nil
 	}
@@ -847,6 +873,9 @@ func (r *DurableRelay) antigravityPreInvocation(conversationID *string, initialN
 // sampled, otherwise the sampled row's digest, itself nil when no row was
 // on disk.
 func (r *DurableRelay) antigravityStop(conversationID *string, fullyIdle *bool, terminationReason *string, observedBaselineDigest **[32]byte) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if (r.backgroundWork != BackgroundWorkPolicyAntigravityTasks && r.harnessTurns != HarnessTurnPolicyAntigravity) ||
 		!r.matchesAntigravityConversation(conversationID) {
 		return nil
@@ -925,6 +954,9 @@ func (r *DurableRelay) AntigravityHookEpoch() uint64 {
 // reports false when a hook arrived after the scan began, so the scan's
 // cursor must not be committed.
 func (r *DurableRelay) AntigravitySnapshotChanged(snapshot AntigravitySnapshot, scanHookEpoch uint64) (bool, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return false, err
+	}
 	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks {
 		return true, nil
 	}
@@ -1039,6 +1071,9 @@ func antigravityDigestEqual(left, right *[32]byte) bool {
 }
 
 func (r *DurableRelay) AntigravityTasksUnavailable() error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if r.backgroundWork == BackgroundWorkPolicyAntigravityTasks {
 		known := false
 		r.backgroundWorkKnown = &known
@@ -1164,16 +1199,29 @@ func (r *DurableRelay) consumeClaudeStopAcknowledgement(sessionID *string, updat
 }
 
 func (r *DurableRelay) AgentTerminalStarted(terminal core.ActiveAgentTerminal) error {
+	if r.isQuiesced() {
+		return errors.New("relay session is quiescing")
+	}
 	_, err := r.registerAgentTerminal(terminal)
 	return err
 }
 
 func (r *DurableRelay) registerAgentTerminal(terminal core.ActiveAgentTerminal) (bool, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return false, err
+	}
 	if _, closed := r.closedAgentTerminals[terminal.TerminalID]; closed {
 		return false, nil
 	}
-	r.activeAgentTerminals[terminal.TerminalID] = terminal
+	id := terminal.TerminalID
+	previous, hadPrevious := r.activeAgentTerminals[id]
+	r.activeAgentTerminals[id] = terminal
 	if err := r.persistActivityTransition(); err != nil {
+		if hadPrevious {
+			r.activeAgentTerminals[id] = previous
+		} else {
+			delete(r.activeAgentTerminals, id)
+		}
 		return false, err
 	}
 	return true, nil
@@ -1214,6 +1262,9 @@ func (r *DurableRelay) agentTerminalStartFailed(id string) error {
 }
 
 func (r *DurableRelay) AgentTerminalClosed(terminalID string) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	delete(r.activeAgentTerminals, terminalID)
 	r.foregroundTools.RetireTerminal(terminalID)
 	r.closedAgentTerminals[terminalID] = struct{}{}
@@ -1224,6 +1275,9 @@ func (r *DurableRelay) AgentTerminalClosed(terminalID string) error {
 // connection. IDs already carry the registry's connection identity. An old
 // FIFO retirement must preserve a replacement's synchronous reservations.
 func (r *DurableRelay) retireAgentTerminalConnection(connectionID string) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	for id := range r.activeAgentTerminals {
 		if terminalRegistryOwnsTerminal(connectionID, id) {
 			r.foregroundTools.RetireTerminal(id)

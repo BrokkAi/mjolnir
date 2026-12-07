@@ -156,6 +156,8 @@ var observedTables = [][3]string{
 	{"session_mounts", "session", "session_id"},
 	{"session_mount_access", "session", "session_id"},
 	{"session_checkpoints", "session", "session_id"},
+	{"session_mirrors", "session", "session_id"},
+	{"session_suspend_generations", "session", "session_id"},
 	{"environment_bindings", "environment_owner", "session_id"},
 	{"environments", "environment", "owner_session_id"},
 	{"subagent_sessions", "relation", "child_session_id"},
@@ -239,6 +241,7 @@ func observeConnection(connection *Connection, path string) error {
                    OR OLD.running_started_at_ms IS NOT NEW.running_started_at_ms
                    OR OLD.active_turn_json IS NOT NEW.active_turn_json
                    OR OLD.last_turn_outcome_json IS NOT NEW.last_turn_outcome_json
+                   OR OLD.last_command_result_json IS NOT NEW.last_command_result_json
                    OR OLD.pending_elicitations_json IS NOT NEW.pending_elicitations_json`
 			}
 			if _, err := connection.Exec(fmt.Sprintf(
@@ -282,8 +285,9 @@ type CommittedState struct {
 }
 
 type CommittedTurn struct {
-	State            MaterializedTurnState
-	QueuedCommandIDs []string
+	State             MaterializedTurnState
+	QueuedCommandIDs  []string
+	LastCommandResult *core.CommandResult
 	// FailedMessage is read once when a failed turn changes, never on each
 	// observation.
 	FailedMessage    *string
@@ -297,6 +301,7 @@ func (t *CommittedTurn) Equal(other *CommittedTurn) bool {
 	}
 	return reflect.DeepEqual(t.State, other.State) &&
 		slices.Equal(t.QueuedCommandIDs, other.QueuedCommandIDs) &&
+		committedRecordEqual(t.LastCommandResult, other.LastCommandResult) &&
 		committedOptionalEqual(t.FailedMessage, other.FailedMessage) &&
 		maps.Equal(t.PendingFormTimes, other.PendingFormTimes)
 }
@@ -340,7 +345,7 @@ func committedStrings(connection Queryer, query string, args ...any) ([]string, 
 // when it has no projection row. previous is the published record, whose
 // failed message is reused while the failed turn is unchanged.
 func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (*CommittedTurn, error) {
-	state, err := readMaterializedTurnState(connection, id)
+	state, lastCommandResult, err := readMaterializedTurnAndCommandResult(connection, id)
 	if err != nil || state == nil {
 		return nil, err
 	}
@@ -391,10 +396,11 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 		return nil, err
 	}
 	return &CommittedTurn{
-		State:            *state,
-		QueuedCommandIDs: queuedCommandIDs,
-		FailedMessage:    failedMessage,
-		PendingFormTimes: pendingFormTimes,
+		State:             *state,
+		QueuedCommandIDs:  queuedCommandIDs,
+		LastCommandResult: lastCommandResult,
+		FailedMessage:     failedMessage,
+		PendingFormTimes:  pendingFormTimes,
 	}, nil
 }
 

@@ -506,11 +506,10 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 	chats := map[string]*chat.ActiveChat{"session-1": first, "session-2": secondChat}
 	terminal := newRatatuiTestTerminal(120, 44)
 	lines := terminal.drawCombined(dashboard, chats)
-	at := point(lines, chat.CheckboxMarker(false))
-	if at.Y >= dashboard.notificationsArea.Min.Y {
-		t.Fatal("the pressed control belongs to the conversation")
-	}
-	chats["session-2"].HandleEventResult(mouseAtCell(leftButtonDown, at.X, at.Y))
+	conversation := *dashboard.conversationAreaField
+	at := point(lines[conversation.Min.Y:conversation.Max.Y], chat.CheckboxMarker(false))
+	conversationCheckbox := uv.Pos(at.X, conversation.Min.Y+at.Y)
+	chats["session-2"].HandleEventResult(mouseAtCell(leftButtonDown, conversationCheckbox.X, conversationCheckbox.Y))
 	if owner, ok := dashboard.ConversationPointerSession(chats); !ok || owner != "session-2" {
 		t.Fatalf("conversation capture: %q %v", owner, ok)
 	}
@@ -575,8 +574,7 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 	// Put the competing conversation back before exercising its capture.
 	dashboard.SetCurrentSession(&current)
 	// Hard-won: e1b4abc81: lifecycle-owned conversation capture blocked an unrelated notification form.
-	at = point(lines, chat.CheckboxMarker(false))
-	chats["session-2"].HandleEventResult(mouseAtCell(leftButtonDown, at.X, at.Y))
+	chats["session-2"].HandleEventResult(mouseAtCell(leftButtonDown, conversationCheckbox.X, conversationCheckbox.Y))
 	if surface, ok := chats["session-2"].ElicitationPointerSurface(); !ok || surface != chat.ElicitationSurfaceConversation {
 		t.Fatal("the conversation holds its press")
 	}
@@ -2047,7 +2045,8 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if len(dashboard.notificationEntries()) != 3 {
 		t.Fatal("opening keeps every card")
 	}
-	dashboard.focus = FocusQuota
+	dashboard.focus = FocusSessions
+	dashboard.HandleKey(key(tea.KeyTab))
 	dashboard.HandleKey(key(tea.KeyTab))
 	if dashboard.focus != FocusNotifications {
 		t.Fatalf("focus %v", dashboard.focus)

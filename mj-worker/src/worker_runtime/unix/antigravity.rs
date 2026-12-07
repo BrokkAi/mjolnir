@@ -77,7 +77,7 @@ pub(crate) type AntigravityScanTaskOutcome = std::result::Result<
 >;
 
 struct InFlightAntigravityScan {
-    task: tokio::task::JoinHandle<(
+    task: mj_core::runtime::JoinHandle<(
         AntigravityStateFollower,
         Result<(AntigravitySnapshot, AntigravityRefreshCursor)>,
     )>,

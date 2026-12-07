@@ -449,7 +449,7 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 			return 0, false
 		}
 		return credentialCheckedMillis(seconds)
-	case HarnessKindMuse:
+	case HarnessKindMuse, HarnessKindMuseNative:
 		return museLoginExpiryMs(json)
 	case HarnessKindGrok:
 		grants, ok := json.(jsonvalue.Object)
@@ -495,7 +495,7 @@ func (kind HarnessKind) CredentialExpiryMs(json any) (int64, bool) {
 			return 0, false
 		}
 		return credentialCheckedMillis(seconds)
-	case HarnessKindMuse:
+	case HarnessKindMuse, HarnessKindMuseNative:
 		return museLoginExpiryMs(json)
 	}
 	// None of the others has a proactive-refresh path, so none reports an
@@ -513,9 +513,9 @@ func (kind HarnessKind) NativeLoginCommand() (string, []string) {
 	switch kind {
 	case HarnessKindClaude, HarnessKindOpenCode:
 		arguments = []string{"auth", "login"}
-	case HarnessKindCodex, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse:
+	case HarnessKindCodex, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative:
 		arguments = []string{"login"}
-	case HarnessKindDsh:
+	case HarnessKindDsh, HarnessKindMcode:
 		// dsh-acp has no login; its profiles authenticate with an API key,
 		// so LoginCommand refuses before this is reached.
 		arguments = []string{}

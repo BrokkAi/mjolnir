@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -212,6 +213,7 @@ func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testin
 	restoreReviewStateSchema(t, raw, 52)
 	restoreGithubV166Schema(t, raw)
 	restorePre153TranscriptLayout(t, raw)
+	restorePre185MaterializedSessions(t, raw)
 	dtExec(t, raw, `PRAGMA writable_schema = ON;
          UPDATE sqlite_schema
             SET sql = replace(replace(sql, '''startup-cleanup'',', ''), '''stopped'',''parked'',''lost'',', '''stopped'',''lost'',')
@@ -564,6 +566,7 @@ func TestObsoleteTurnReviewRowsAreRetiredBeforeRecovery(t *testing.T) {
 	dropEnvironmentSchema(t, connection)
 	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN no_github_credentials;
              DELETE FROM schema_migrations WHERE version >= 115;
              UPDATE schema_compatibility SET minimum_compatible_version = 114;
@@ -788,6 +791,13 @@ func TestLiveBaselineInstallRollsBackAndRetriesWithoutOverwritingAWinner(t *test
 	state := snapshot.OperationalState()
 	state.LatestOrdinal = 7
 	state.LatestDigest = EventDigest(7)
+	state.Steering = &core.SteeringOperation{
+		CommandID:      "hook-steer",
+		ActivePromptID: "active",
+		QueuedPromptID: "held",
+		Status:         core.SteeringStatusUnconfirmed,
+		Message:        dtPtr("hook lease lost"),
+	}
 	child := core.NativeAgent{
 		OwnerSessionID: "session-1",
 		SessionID:      "child",
@@ -816,7 +826,7 @@ func TestLiveBaselineInstallRollsBackAndRetriesWithoutOverwritingAWinner(t *test
 	projection := dtMust(transcript.MaterializedSessionFromLiveBaseline(&baseline))
 	dtEqual(t, projection.Execution, core.MaterializedExecutionState(core.MaterializedExecutionStateIdle{}))
 	// Fail after published identities were written but before the cut commits.
-	_, err := installLiveSessionBaselineTo(database, &projection, &baseline)
+	_, err := installLiveSessionBaselineTest(database, &projection, &baseline)
 	dtTrue(t, err != nil)
 	saved := dtMust(LoadMaterializedSessionFrom(database, "session-1"))
 	dtTrue(t, saved == nil || saved.AppliedEventOrdinal == 0)
@@ -828,8 +838,8 @@ func TestLiveBaselineInstallRollsBackAndRetriesWithoutOverwritingAWinner(t *test
 		dtTrue(t, !required)
 	}
 	baseline.NativeAgentReplay = &[]core.NativeAgent{child}
-	dtTrue(t, dtMust(installLiveSessionBaselineTo(database, &projection, &baseline)))
-	dtTrue(t, !dtMust(installLiveSessionBaselineTo(database, &projection, &baseline)))
+	dtTrue(t, dtMust(installLiveSessionBaselineTest(database, &projection, &baseline)))
+	dtTrue(t, !dtMust(installLiveSessionBaselineTest(database, &projection, &baseline)))
 	requiredEvents := dtMust(loadAPIEventsFrom(database, &filter, dtPtr(uint64(0)), 100))
 	matching := 0
 	for _, event := range requiredEvents.Events {
@@ -841,6 +851,17 @@ func TestLiveBaselineInstallRollsBackAndRetriesWithoutOverwritingAWinner(t *test
 	dtEqual(t, dtQuery[int64](t, connection,
 		"SELECT count(*) FROM operator_away_requests WHERE session_id='session-1' AND elicitation_id='recovered-question'"), int64(1))
 	dtEqual(t, dtMust(LoadMaterializedSessionFrom(database, "session-1")), &projection)
+	// The baseline is the worker's full state at this cut, so its steering is
+	// projected with it.
+	steering := dtMust(loadSessionSteeringFrom(database, "session-1"))
+	if steering == nil {
+		t.Fatal("the baseline records its steering")
+	}
+	dtEqual(t, steering.ThroughOrdinal, uint64(7))
+	if steering.Steering == nil {
+		t.Fatal("the hold is recorded")
+	}
+	dtEqual(t, steering.Steering.CommandID, "hook-steer")
 }
 
 // Dropping an unaccepted enqueue must not leave a blocked sender behind.
@@ -915,17 +936,17 @@ func TestProjectionRepairYieldsToAConcurrentCommittedFrontier(t *testing.T) {
 	replacement := dtCloneSession(observed)
 	// Both repairs observed the same broken cursor. The first repairs and
 	// catches up before the second reaches the serialized replacement write.
-	dtTrue(t, dtMust(repairMaterializedSessionIfCurrentTo(database, &replacement, observed.AppliedEventOrdinal, observed.AppliedEventDigest)))
+	dtTrue(t, dtMust(repairMaterializedSessionIfCurrentTest(database, &replacement, observed.AppliedEventOrdinal, observed.AppliedEventDigest)))
 	winner := dtCloneSession(observed)
 	winner.AppliedEventOrdinal++
 	winner.AppliedEventDigest = EventDigest(winner.AppliedEventOrdinal)
 	winner.SessionTitle = dtPtr("concurrent recovered transcript")
 	dtOK(t, SaveMaterializedSessionTo(database, &winner))
-	dtTrue(t, !dtMust(repairMaterializedSessionIfCurrentTo(database, &replacement, observed.AppliedEventOrdinal, observed.AppliedEventDigest)))
+	dtTrue(t, !dtMust(repairMaterializedSessionIfCurrentTest(database, &replacement, observed.AppliedEventOrdinal, observed.AppliedEventDigest)))
 	saved := dtMust(LoadMaterializedSessionFrom(database, "session-1"))
 	dtEqual(t, dtJSON(t, saved), dtJSON(t, &winner))
 	// A changed digest at the same ordinal is also a different owner state.
-	dtTrue(t, !dtMust(repairMaterializedSessionIfCurrentTo(database, &replacement, winner.AppliedEventOrdinal, observed.AppliedEventDigest)))
+	dtTrue(t, !dtMust(repairMaterializedSessionIfCurrentTest(database, &replacement, winner.AppliedEventOrdinal, observed.AppliedEventDigest)))
 }
 
 // Hard-won: c1da39f: a pending ACK could prune the good prefix after repair rewound its durable projection.
@@ -945,7 +966,7 @@ func TestProjectionRepairNeverRewindsAFrontierAnAttachmentCanAcknowledge(t *test
 		if ordinal > 0 {
 			candidate.AppliedEventDigest = EventDigest(ordinal)
 		}
-		_, err := repairMaterializedSessionIfCurrentTo(database, &candidate, durable.AppliedEventOrdinal, durable.AppliedEventDigest)
+		_, err := repairMaterializedSessionIfCurrentTest(database, &candidate, durable.AppliedEventOrdinal, durable.AppliedEventDigest)
 		err = dtErr(t, err)
 		dtTrue(t, strings.Contains(err.Error(), fmt.Sprintf("durable frontier %d:", durable.AppliedEventOrdinal)), err)
 		saved := dtMust(LoadMaterializedSessionFrom(database, "session-1"))
@@ -1421,7 +1442,7 @@ func TestMaterializedForegroundToolSettlesAfterActorReload(t *testing.T) {
 		event.Digest = dtMust(core.RelayEventDigest(&event))
 		projected := dtMust(transcript.ProjectRelayEvent(current, &event))
 		mutation := projected.Mutation
-		_, err = applyProjectionPageTo(path, sessionID, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+		_, err = applyProjectionPageTest(path, sessionID, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
 			return page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &mutation)
 		})
 		dtOK(t, err)
@@ -1543,7 +1564,7 @@ func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
 		Ordinal:          1,
 	})
 	mutation := core.MaterializedSessionMutation{MailboxDeliveries: facts}
-	_, aborted := applyProjectionPageTo(path, "session-1", func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+	_, aborted := applyProjectionPageTest(path, "session-1", func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
 		if _, err := page.Apply(1, core.RelayEventGenesisDigest, EventDigest(1), &mutation); err != nil {
 			return 0, err
 		}
@@ -1554,7 +1575,7 @@ func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
 	dtEqual(t, dtQuery[int64](t, connection, "SELECT count(*) FROM mailbox_delivery_state"), int64(0))
 	connection.Close()
 	apply := func() (core.ProjectionApplyOutcome, error) {
-		return applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation)
+		return applyProjectionEventTest(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation)
 	}
 	dtEqual(t, dtMust(apply()), core.ProjectionApplyOutcomeApplied)
 	dtEqual(t, dtMust(apply()), core.ProjectionApplyOutcomeAlreadyApplied)
@@ -1574,11 +1595,29 @@ func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
 		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at) VALUES (?1,'session-1',?2,1,'now',?3)",
 			event.Key, string(dtMust(databaseMarshalJSON(event))), acceptedAt)
 	}
+	for _, key := range []string{"outbox-0", "outbox-1", "outbox-3"} {
+		dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,updated_at_ms) VALUES ('session-1',?1,1,1)", key)
+	}
+	dtExec(t, connection, "UPDATE mailbox_outbox SET failure='fixture failure' WHERE event_key='outbox-3'")
 	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
+	for _, expected := range []struct {
+		key    string
+		status core.ProjectedMailboxStatus
+	}{
+		{"outbox-0", core.ProjectedMailboxStatusUnknown},
+		{"outbox-1", core.ProjectedMailboxStatusQueued},
+		{"outbox-3", core.ProjectedMailboxStatusFailed},
+	} {
+		index := slices.IndexFunc(deliveries, func(delivery ProjectedMailboxDelivery) bool { return delivery.EventKey == expected.key })
+		if index < 0 {
+			t.Fatalf("%s: no delivery", expected.key)
+		}
+		dtEqual(t, deliveries[index].Status, expected.status)
+	}
 	dtEqual(t, len(deliveries), 670)
 	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusSent)), 600)
 	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusUnknown)), 35)
-	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusQueued)), 35)
+	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusQueued)), 34)
 	// A create retry resets the projection frontier but retains its lineage.
 	dtExec(t, connection, "UPDATE materialized_sessions SET applied_event_ordinal=0, applied_event_digest=?2 WHERE session_id=?1", "session-1", core.RelayEventGenesisDigest)
 	connection.Close()
@@ -1590,7 +1629,7 @@ func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
 			Ordinal:          1,
 		},
 	}}
-	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &redelivery))
+	dtMust(applyProjectionEventTest(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &redelivery))
 	connection = dtOpen(t, path)
 	deliveries = dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
 	index := slices.IndexFunc(deliveries, func(delivery ProjectedMailboxDelivery) bool { return delivery.EventKey == keys[0] })
@@ -1624,7 +1663,7 @@ func TestMailboxDeliveryStateTurnHandbacksAndReportOrder(t *testing.T) {
 			Ordinal:          1,
 		},
 	}}
-	dtMust(applyProjectionEventTo(path, child.ID, 1, core.RelayEventGenesisDigest, EventDigest(1), &delivery))
+	dtMust(applyProjectionEventTest(path, child.ID, 1, core.RelayEventGenesisDigest, EventDigest(1), &delivery))
 	report := func(commandID, message string, recordedAtMs int64) *core.SubagentHandback {
 		return &core.SubagentHandback{CommandID: commandID, Message: message, RecordedAtMs: recordedAtMs}
 	}
@@ -1762,7 +1801,7 @@ func TestMailboxDeliveryStateDerivesTurnOutcomesAndExplicitAcknowledgements(t *t
 		Path:             core.ProjectedMailboxPathWake,
 		Ordinal:          1,
 	})
-	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1),
+	dtMust(applyProjectionEventTest(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1),
 		&core.MaterializedSessionMutation{MailboxDeliveries: facts}))
 	connection = dtOpen(t, path)
 	byKey := map[string]ProjectedMailboxDelivery{}
@@ -1823,7 +1862,7 @@ func TestMailboxDeliveryStateSurvivesCheckpointProjectionReplacement(t *testing.
 		},
 		QueuedPrompts: &queued,
 	}
-	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
+	dtMust(applyProjectionEventTest(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
 	snapshot := dtMust(LoadMaterializedSessionFrom(path, "session-1"))
 	if snapshot == nil {
 		t.Fatal("no projection")
@@ -1923,7 +1962,7 @@ func TestMailboxDeliveryStateInterruptedWakeWithEmptyRestartIsUnknown(t *testing
 			Ordinal:          1,
 		},
 	}}
-	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
+	dtMust(applyProjectionEventTest(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
 	mutation = core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
 		core.MaterializedMailboxDeliveryEventClaimedByCommand{
 			EventKeys:        []string{"key-2"},
@@ -1932,7 +1971,7 @@ func TestMailboxDeliveryStateInterruptedWakeWithEmptyRestartIsUnknown(t *testing
 			Ordinal:          2,
 		},
 	}}
-	dtMust(applyProjectionEventTo(path, "session-1", 2, EventDigest(1), EventDigest(2), &mutation))
+	dtMust(applyProjectionEventTest(path, "session-1", 2, EventDigest(1), EventDigest(2), &mutation))
 	connection = dtOpen(t, path)
 	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
 	status := func(key string) core.ProjectedMailboxStatus {
@@ -1984,7 +2023,7 @@ func TestMailboxDeliveryStateProjectsWorkerOriginWakeWithoutOutbox(t *testing.T)
 	}
 	event.Digest = dtMust(core.RelayEventDigest(&event))
 	mutation := dtMust(transcript.ProjectRelayEvent(&projection, &event)).Mutation
-	dtMust(applyProjectionEventTo(path, "session-1", 1, event.PreviousDigest, event.Digest, &mutation))
+	dtMust(applyProjectionEventTest(path, "session-1", 1, event.PreviousDigest, event.Digest, &mutation))
 	connection := dtOpen(t, path)
 	dtEqual(t, dtQuery[int64](t, connection, "SELECT count(*) FROM mailbox_outbox WHERE target_session_id='session-1'"), int64(0))
 	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
@@ -2012,7 +2051,7 @@ func TestMailboxDeliveryStateClearDiscardsOnlyPendingAndAllowsNewClaims(t *testi
 		if ordinal != 1 {
 			previous = EventDigest(ordinal - 1)
 		}
-		dtMust(applyProjectionEventTo(path, "session-1", ordinal, previous, EventDigest(ordinal), &mutation))
+		dtMust(applyProjectionEventTest(path, "session-1", ordinal, previous, EventDigest(ordinal), &mutation))
 	}
 	apply(1, core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
 		accepted("pending", 1),
@@ -2113,7 +2152,7 @@ func TestMailboxDeliveryStateRecoversPreUpgradeOutboxAttribution(t *testing.T) {
 			entry.key, string(dtMust(databaseMarshalJSON(event))))
 	}
 	connection.Close()
-	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &core.MaterializedSessionMutation{
+	dtMust(applyProjectionEventTest(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &core.MaterializedSessionMutation{
 		MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
 			core.MaterializedMailboxDeliveryEventClaimedByCommand{
 				EventKeys:        []string{"parent-prompt", "peer-prompt"},
@@ -2419,4 +2458,37 @@ func TestSyncSubagentHandbacksWritesOnlyMissingTurnsAndReadsFirst(t *testing.T) 
 	third := handback("turn-c", "c", 4)
 	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{first, third})), 1)
 	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{second})), 0)
+}
+
+func TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact(t *testing.T) {
+	const child = "MJ_TEST_SUPERSEDED_PROTOCOL_SPILL"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("database::tests",
+			"TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	_ = InstallIsolatedTestWriter()
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSession(&record))
+	cut := core.MaterializedSessionEmpty("session-1")
+	cut.AppliedEventOrdinal = 2
+	cut.AppliedEventDigest = EventDigest(2)
+	cut.Transcript = append(cut.Transcript, toolItem(t, 1, "file", "old", "new"))
+	dtOK(t, SaveMaterializedSession(&cut))
+	stale := dtMust(ReadProjectionGeneration("session-1"))
+	dtOK(t, SaveMaterializedSession(&cut))
+	dtOK(t, RecordOperatorAwayWorkerProtocol("session-1", stale+1, 42))
+	var superseded *ProjectionSupersededError
+	dtTrue(t, errors.As(dtErr(t, RecordOperatorAwayWorkerProtocol("session-1", stale, 7)), &superseded))
+	conn := dtOpenReader(t, DatabasePath())
+	var protocol uint32
+	dtOK(t, conn.QueryRow("SELECT protocol FROM operator_away_workers WHERE session_id='session-1'").Scan(&protocol))
+	dtEqual(t, protocol, uint32(42))
+	before := dtMust(LoadMaterializedSession("session-1"))
+	_, err := SpillAndTrimSettledToolsVersioned("session-1", stale, 2)
+	dtTrue(t, errors.As(dtErr(t, err), &superseded))
+	dtEqual(t, dtMust(LoadMaterializedSession("session-1")), before)
 }

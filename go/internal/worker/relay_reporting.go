@@ -367,6 +367,7 @@ func (r *DurableRelay) reportableLocalFinish(startPosition, completedOrdinal uin
 		len(r.snapshot.QueuedPrompts) != 0 ||
 		r.snapshot.ActivePrompt != nil ||
 		r.snapshot.MailboxHookLease != nil ||
+		r.activeHookLease != nil ||
 		wakeWaiting ||
 		r.snapshot.Goal.Running() ||
 		r.ClosePending() {
@@ -447,9 +448,11 @@ const (
 // ReviewOpen is whether the worker's relay currently considers a review
 // open.
 func (c *RelayCell) ReviewOpen() bool {
-	relay := c.Observe()
-	defer relay.Unlock()
-	return relay.ReviewOpen()
+	open, err := RelayTryReadValue(c, func(relay *DurableRelay) bool { return relay.ReviewOpen() })
+	if err != nil {
+		return true
+	}
+	return open
 }
 
 // recordLocalHandback records a handback this worker delivered to its
@@ -462,42 +465,43 @@ func (c *RelayCell) ReviewOpen() bool {
 // the journal submit, closes the window in which a review could open between
 // the check and the record.
 func (c *RelayCell) recordLocalHandback(commandID string, handback core.SubagentHandback, pendingReviewRequests func() bool) (LocalHandbackRecord, error) {
-	relay := c.Lock()
-	defer relay.Unlock()
-	if relay.snapshot.ReviewOpen || pendingReviewRequests() {
-		return LocalHandbackReviewOpen, nil
-	}
-	if slices.ContainsFunc(relay.snapshot.RecordedHandbacks, func(existing core.SubagentHandback) bool {
-		return core.ReportAnswers(existing.CommandID, handback.CommandID)
-	}) {
-		return LocalHandbackAlreadyDelivered, nil
-	}
-	_, refusal, err := relay.submitCommand(commandID, core.RelayCommandRecordLocalHandback{Handback: core.DeepClone(handback)})
-	if err != nil {
-		return 0, err
-	}
-	if refusal != nil {
-		return 0, fmt.Errorf("record local handback: %s", relayProtocolErrorDebug(refusal))
-	}
-	return LocalHandbackRecorded, nil
+	return RelayWriteResult(c, func(relay *DurableRelay) (LocalHandbackRecord, error) {
+		if relay.snapshot.ReviewOpen || pendingReviewRequests() {
+			return LocalHandbackReviewOpen, nil
+		}
+		if slices.ContainsFunc(relay.snapshot.RecordedHandbacks, func(existing core.SubagentHandback) bool {
+			return core.ReportAnswers(existing.CommandID, handback.CommandID)
+		}) {
+			return LocalHandbackAlreadyDelivered, nil
+		}
+		_, refusal, err := relay.submitCommand(commandID, core.RelayCommandRecordLocalHandback{Handback: core.DeepClone(handback)})
+		if err != nil {
+			return 0, err
+		}
+		if refusal != nil {
+			return 0, fmt.Errorf("record local handback: %s", relayProtocolErrorDebug(refusal))
+		}
+		return LocalHandbackRecorded, nil
+	})
 }
 
 // recordLocalFinish durably records that this worker delivered a completed
 // turn's report straight to its parent.
 func (c *RelayCell) recordLocalFinish(commandID string, receipt core.LocalFinishReceipt) error {
-	relay := c.Lock()
-	defer relay.Unlock()
-	if slices.ContainsFunc(relay.snapshot.LocallyReportedFinishes, func(existing core.LocalFinishReceipt) bool {
-		return existing.CompletedOrdinal == receipt.CompletedOrdinal
-	}) {
-		return nil
-	}
-	_, refusal, err := relay.submitCommand(commandID, core.RelayCommandRecordLocalFinish{Receipt: receipt})
-	if err != nil {
-		return err
-	}
-	if refusal != nil {
-		return fmt.Errorf("record local finish: %s", relayProtocolErrorDebug(refusal))
-	}
-	return nil
+	_, err := RelayWriteResult(c, func(relay *DurableRelay) (struct{}, error) {
+		if slices.ContainsFunc(relay.snapshot.LocallyReportedFinishes, func(existing core.LocalFinishReceipt) bool {
+			return existing.CompletedOrdinal == receipt.CompletedOrdinal
+		}) {
+			return struct{}{}, nil
+		}
+		_, refusal, err := relay.submitCommand(commandID, core.RelayCommandRecordLocalFinish{Receipt: receipt})
+		if err != nil {
+			return struct{}{}, err
+		}
+		if refusal != nil {
+			return struct{}{}, fmt.Errorf("record local finish: %s", relayProtocolErrorDebug(refusal))
+		}
+		return struct{}{}, nil
+	})
+	return err
 }

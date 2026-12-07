@@ -9,7 +9,10 @@ package worker
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -192,4 +195,75 @@ func (r *DurableRelay) liveBaselineWaitMessage() (string, bool) {
 		return "", false
 	}
 	return "waiting for " + strings.Join(blockers, "; "), true
+}
+
+// injectCommitWriteFault makes the next commit fail as a write that rolled
+// back.
+func (r *DurableRelay) injectCommitWriteFault() {
+	r.db.setFault(relayCommitFaultWrite)
+}
+
+// injectCommitSyncFault makes the next commit fail as a sync, which fences
+// every later write.
+func (r *DurableRelay) injectCommitSyncFault() {
+	r.db.setFault(relayCommitFaultSync)
+}
+
+// exportLegacyRoot closes the relay and rewrites its root as the legacy
+// engine left it: relay-state.json and a journal holding every retained
+// event, with no database.
+func exportLegacyRoot(relay *DurableRelay) {
+	root := relay.Root()
+	snapshot := relay.snapshot.Clone()
+	snapshot.FormatVersion = core.RelayStateVersion
+	events, err := relay.db.eventsAfter(snapshot.RetainedThrough(), snapshot.RetainedDigest(), snapshot.RetainedThrough(), snapshot.RetainedDigest())
+	if err != nil {
+		panic(fmt.Sprintf("called unwrap on an error: %v", err))
+	}
+	relay.Shutdown()
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		if err := os.Remove(filepath.Join(root, core.RelayDBFile+suffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			panic(fmt.Sprintf("remove legacy fixture database: %v", err))
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, core.RelayJournalDir), 0o777); err != nil {
+		panic(err)
+	}
+	var journal []byte
+	for _, event := range events {
+		encoded, err := core.SerdeJSON(event)
+		if err != nil {
+			panic(err)
+		}
+		journal = append(append(journal, encoded...), '\n')
+	}
+	if err := os.WriteFile(filepath.Join(root, core.RelayJournalDir, core.RelayActiveSegment), journal, 0o666); err != nil {
+		panic(err)
+	}
+	encoded, err := core.SerdeJSON(snapshot)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.RelayStateFile), encoded, 0o666); err != nil {
+		panic(err)
+	}
+}
+
+// persistRelaySnapshot persists the snapshot without ever recreating the
+// worker root. Session teardown deletes that directory while this daemon may
+// still be alive, and a recreated root holding only a snapshot cannot be
+// reopened: its frontier would run ahead of a journal that no longer exists.
+func persistRelaySnapshot(root string, snapshot *core.RelaySnapshot) error {
+	body, err := workerRuntimeMarshalJSON(snapshot)
+	if err != nil {
+		return err
+	}
+	return core.AtomicWriteExisting(filepath.Join(root, core.RelayStateFile), body)
+}
+
+// consumeTestClaudeStop is the acknowledgement of a Claude task stop, as the
+// adapter writes it.
+func consumeTestClaudeStop(relay *DurableRelay, sessionID string) bool {
+	update := standInSessionUpdate(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"**Task stopped by user:** sleeper."}}`)
+	return relay.consumeClaudeStopAcknowledgement(&sessionID, &update)
 }

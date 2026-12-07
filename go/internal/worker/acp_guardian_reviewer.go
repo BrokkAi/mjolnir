@@ -327,7 +327,7 @@ func guardianPriorReview(
 // session's live review history, in the journal through the event slot the
 // caller reserved before settling, and on the turn's denial breaker.
 // Returns whether this denial tripped the breaker.
-func (g *Guardian) recordSettledReview(review core.PriorGuardianReview, journal runtimeEventPermit) bool {
+func (g *Guardian) recordSettledReview(review core.PriorGuardianReview, journal *RuntimeEventPermit) bool {
 	denied := review.Outcome == core.OutcomeDeny
 	g.recordEscalatedReview(review, journal)
 	return g.recordBreakerOutcome(denied)
@@ -336,9 +336,9 @@ func (g *Guardian) recordSettledReview(review core.PriorGuardianReview, journal 
 // recordEscalatedReview records a verdict in the live history and the
 // journal without counting it on the turn's breaker: a denial the person is
 // asked about counts only once its answer is known.
-func (g *Guardian) recordEscalatedReview(review core.PriorGuardianReview, journal runtimeEventPermit) {
+func (g *Guardian) recordEscalatedReview(review core.PriorGuardianReview, journal *RuntimeEventPermit) {
 	g.spec.TurnContext.RecordPriorGuardianReview(review)
-	journal.send(core.RuntimeEventGuardianReviewed{Review: review})
+	journal.Send(core.RuntimeEventGuardianReviewed{Review: review})
 }
 
 // recordBreakerOutcome counts one answer on the turn's denial breaker and
@@ -526,6 +526,13 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 		supervisor, err := AcpSupervisorSpecRead(path)
 		if err != nil {
 			return ReviewerLaunch{}, err
+		}
+		// mcode's session instructions ride on the supervisor's arguments;
+		// the reviewer judges that session and must not inherit them.
+		if spec.Harness == core.HarnessKindMcode {
+			if index := slices.Index(supervisor.Args, "--append-system-prompt-file"); index >= 0 {
+				supervisor.Args = slices.Delete(supervisor.Args, index, min(index+2, len(supervisor.Args)))
+			}
 		}
 		if supervisor.Environment, err = reviewerEnvironment(spec.Harness, supervisor.Environment); err != nil {
 			return ReviewerLaunch{}, err
@@ -977,6 +984,9 @@ func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*Revi
 	session := &ReviewerSession{host: h, id: created.SessionID}
 	h.replies.open(string(session.id))
 	options := created.ConfigOptions
+	if err := normalizeConfigOptions(spec.Harness, &options); err != nil {
+		return nil, err
+	}
 	modes := created.Modes
 	// The reviewed session's policy, so whatever would ask there asks here
 	// and is refused.

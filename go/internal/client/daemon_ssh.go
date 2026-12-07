@@ -206,7 +206,7 @@ func Discover(ctx context.Context, placement core.DaemonConfig, remoteInstance *
 	if !output.Status.Success() {
 		stderr := strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "\uFFFD"))
 		if output.Status.ExitCode() == 127 {
-			return DaemonEndpoint{}, fmt.Errorf("[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release). SSH: %s",
+			return DaemonEndpoint{}, fmt.Errorf("[daemon] remote_command %s was not found on %s; install mj on that host through its own installation channel. SSH: %s",
 				sshDebugString(placement.RemoteCommandOrDefault()), host, stderr)
 		}
 		return DaemonEndpoint{}, fmt.Errorf("SSH daemon discovery failed (%s): %s", daemonExitStatus(output.Status), stderr)
@@ -215,15 +215,21 @@ func Discover(ctx context.Context, placement core.DaemonConfig, remoteInstance *
 	if err := json.Unmarshal(output.Stdout, &endpoint); err != nil {
 		return DaemonEndpoint{}, fmt.Errorf("parse SSH daemon endpoint JSON: %w", err)
 	}
-	remote, err := BuildIdentityParse(endpoint.BuildVersion)
-	if err != nil {
-		return DaemonEndpoint{}, err
-	}
-	if this := ThisBuild(); !this.SameSource(remote) {
-		return DaemonEndpoint{}, fmt.Errorf("SSH daemon build %s differs from client build %s; run scripts/dev-remote.ps1 or install the same release on both machines",
-			remote.Describe(), this.Describe())
-	}
 	return endpoint, nil
+}
+
+func ensureRemoteProtocol(endpoint *DaemonEndpoint, host string) error {
+	if !SameDaemonProtocol(endpoint.ProtocolVersion) {
+		var instruction string
+		if endpoint.ProtocolVersion < ProtocolVersion {
+			instruction = fmt.Sprintf("update mj on %s through its own installation", host)
+		} else {
+			instruction = "update this client through its normal installation or update path"
+		}
+		return fmt.Errorf("SSH daemon build %s (protocol %d) differs from client build %s (protocol %d); %s",
+			endpoint.BuildVersion, endpoint.ProtocolVersion, ThisBuild().Describe(), ProtocolVersion, instruction)
+	}
+	return nil
 }
 
 // sshDebugString formats text as Rust's `{:?}` does for a str.
@@ -437,6 +443,12 @@ func openWithPorts(
 		return nil, err
 	}
 	for {
+		if placement.Host == nil {
+			return nil, errors.New("missing SSH host")
+		}
+		if err := ensureRemoteProtocol(&endpoint, *placement.Host); err != nil {
+			return nil, err
+		}
 		var remoteAPI *sshRemoteAPI
 		if endpoint.APIAddress != nil && endpoint.APIToken != nil && *endpoint.APIToken != "" {
 			remoteAPI = &sshRemoteAPI{address: *endpoint.APIAddress, token: *endpoint.APIToken}

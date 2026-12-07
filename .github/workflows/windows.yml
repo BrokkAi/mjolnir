@@ -7,10 +7,19 @@ name: Windows
 # caller's name, so the group would collide with the caller's own.
 
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      commit:
+        description: Exact commit to validate; empty uses the caller's commit
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
+
+env:
+  CI_COMMIT: ${{ inputs.commit || github.sha }}
 
 jobs:
   windows:
@@ -37,6 +46,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
@@ -45,14 +55,10 @@ jobs:
         components: clippy
         targets: x86_64-pc-windows-msvc
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: cli-tests-x86_64-pc-windows-msvc
-        build-paths: |
-          target/debug
-          target/release
-          target/x86_64-pc-windows-msvc/debug
-          target/x86_64-pc-windows-msvc/release
+        lane: ci-windows-x64
+        cache-on-failure: 'true'
 
     - name: Run Clippy lints
       run: cargo clippy --all-targets --features brokk-mjolnir/test-hooks -- -D warnings

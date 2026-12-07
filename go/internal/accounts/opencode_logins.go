@@ -452,24 +452,7 @@ func opencodeOpen(path string) (*sql.DB, error) {
 // opencodeReadOnlyURI is the read-only SQLite URI of path, with rusqlite's
 // busy_timeout of five seconds.
 func opencodeReadOnlyURI(path string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for i := 0; i < len(slashed); i++ {
-		b := slashed[i]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
-	uri.WriteString("?mode=ro&_pragma=busy_timeout(5000)")
-	return uri.String()
+	return core.SQLiteFileURI(path, "mode=ro&_pragma=busy_timeout(5000)")
 }
 
 // opencodeExport is the `auth export` entries for logins. Each

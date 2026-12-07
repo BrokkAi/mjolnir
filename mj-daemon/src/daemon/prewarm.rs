@@ -276,7 +276,7 @@ async fn prewarm_host(
 pub(super) fn spawn(
     state: Arc<RuntimeState>,
     cancellation: CancellationToken,
-) -> tokio::task::JoinHandle<()> {
+) -> mj_core::runtime::JoinHandle<()> {
     mj_core::runtime::spawn(async move {
         let mut revisions = state.revisions();
         let mut ledger = Ledger::default();

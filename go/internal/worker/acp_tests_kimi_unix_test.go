@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,9 +61,10 @@ func waitForKimiRelay(t *testing.T, relay *RelayCell, description string, ready 
 	t.Helper()
 	deadline := time.Now().Add(ioTimeout)
 	for {
-		guard := relay.Lock()
-		readyNow := ready(guard.DurableRelay)
-		guard.Unlock()
+		var readyNow bool
+		relay.Write(func(guard *DurableRelay) {
+			readyNow = ready(guard)
+		})
 		if readyNow {
 			return
 		}
@@ -191,20 +193,34 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
 	submitRelay(durable, "kimi-initial", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpFeaturesText("initial")}})
 	relay := NewRelayCell(durable)
+	// The writer owns the journal, and the coordinator and the bridge drive
+	// it. Cleanups run last-registered first, and the temporary directory's
+	// was registered first: the coordinator and the drive are stopped and
+	// joined, then the writer is, and only then are the files removed. A
+	// goroutine left running would write into relay-journal while the
+	// directory is being removed.
+	t.Cleanup(relay.Close)
 
 	commands := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
 	wakes := newDispatchWakeChannel()
-	shells := NewUserShellRegistry(temp, map[string]string{}, newRuntimeEventQueue(1))
+	shells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(newRuntimeEventQueue(1)))
 	spec := reloadFallbackSpec(core.HarnessKindKimi)
 	spec.ResumeSession = nil
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var running sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		running.Wait()
+	})
+	running.Add(2)
 	go func() {
+		defer running.Done()
 		_, _ = drive(ctx, acpTestsTransport(client), spec, commands.receiver(), eventsQueue, NewShared[*OpenedSession](nil), false)
 	}()
 	go func() {
-		_ = runRelayCoordinatorWithVerdict(ctx, relay, eventsQueue.receiver(), wakes, commands, shells, newKimiTaskMonitor(kimiHome{path: home}), nil, nil)
+		defer running.Done()
+		_ = runRelayCoordinatorWithVerdict(ctx, relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands, shells, newKimiTaskMonitor(kimiHome{path: home}), nil, nil)
 	}()
 
 	// The spawn turn finishes normally; no harness turn may be opened for it.
@@ -220,29 +236,30 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 
 	// A mailbox wake starts a prompt; Kimi journals its own notification turn
 	// while that prompt is in flight and answers the prompt empty.
-	guard := relay.Lock()
-	if err := guard.DeliverAgentWake("parent", "note-1", "status please"); err != nil {
-		guard.Unlock()
-		t.Fatal(err)
-	}
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		if err := guard.DeliverAgentWake("parent", "note-1", "status please"); err != nil {
+
+			t.Fatal(err)
+		}
+	})
 	if got := nextKimiPrompt(t, observed); got != 2 {
 		t.Fatalf("prompt %d", got)
 	}
 	waitForKimiRelay(t, relay, "the notification turn is held open", func(state *DurableRelay) bool {
 		return kimiCountObservations[core.RelayObservationHarnessTurnStarted](kimiRelayEvents(t, state)) == 1
 	})
-	guard = relay.Lock()
-	operational := guard.OperationalState()
-	guard.Unlock()
+	var operational core.RelayOperationalState
+	relay.Write(func(guard *DurableRelay) {
+		operational = guard.OperationalState()
+	})
 	if operational.ActivePrompt != nil || operational.HarnessTurn == nil || operational.Execution != core.RelayExecutionStateRunning {
 		t.Fatalf("operational %#v", operational)
 	}
 
 	// A prompt queued during Kimi's own turn may not reach the bridge yet.
-	guard = relay.Lock()
-	submitRelay(guard.DurableRelay, "kimi-next", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpFeaturesText("next")}})
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		submitRelay(guard, "kimi-next", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpFeaturesText("next")}})
+	})
 	time.Sleep(800 * time.Millisecond)
 	select {
 	case prompt := <-observed:
@@ -273,9 +290,10 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 		t.Fatalf("prompt %d", got)
 	}
 
-	guard = relay.Lock()
-	journal := kimiRelayEvents(t, guard.DurableRelay)
-	guard.Unlock()
+	var journal []core.RelayEvent
+	relay.Write(func(guard *DurableRelay) {
+		journal = kimiRelayEvents(t, guard)
+	})
 	wakeCompleted := uint64(0)
 	foundWake := false
 	var starts []uint64

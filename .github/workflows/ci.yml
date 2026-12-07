@@ -12,11 +12,19 @@ on:
         required: false
         type: boolean
         default: false
+      commit:
+        description: Exact commit to validate; empty uses the caller's commit
+        required: false
+        type: string
+        default: ''
 
 # Jobs build and run pull-request code (build scripts, tests); none writes to
 # the repository, so the token is read-only and checkouts keep no credentials.
 permissions:
   contents: read
+
+env:
+  CI_COMMIT: ${{ inputs.commit || github.sha }}
 
 # A pull request keeps only the run for its newest commit. Every pushed commit
 # gets its own group and runs to completion: master receives pushes more often
@@ -36,6 +44,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@1.99.1
       with:
@@ -48,6 +57,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@1.99.1
     - name: Cache pinned cargo-machete
@@ -69,6 +79,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Test RunsOn launch-template helper
@@ -98,10 +109,10 @@ jobs:
     - name: Test daemon image build invariants
       run: node --test scripts/daemon-image.test.mjs
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: licenses-musl
-        build-paths: target/package
+        lane: licenses-registry
+        cache-targets: 'false'
 
     - name: Cache pinned license tool
       id: license-tool
@@ -159,6 +170,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
@@ -169,7 +181,7 @@ jobs:
 
     - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: clippy
+        lane: clippy-linux-x64
 
     - name: Run Clippy lints
       run: cargo clippy --all-targets -- -D warnings
@@ -229,6 +241,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
@@ -236,9 +249,14 @@ jobs:
       with:
         targets: x86_64-unknown-linux-gnu
 
+    # Each test selection resolves slightly different transitive dependency
+    # features (e.g. rustix/reqwest) per Cargo invocation, so each shard keeps
+    # its own dependency cache for zero third-party recompiles. Only the first
+    # controller shard writes tests-controller so the two shards do not race.
     - uses: ./.github/actions/cache-rust-dependencies
       with:
         lane: ${{ matrix.lane }}
+        read-only: ${{ matrix.name == 'controller, other modules' }}
 
     # A separate step, so the log shows how the wait divides between building
     # and running.
@@ -277,11 +295,15 @@ jobs:
     name: macOS
     if: ${{ github.ref_type == 'tag' || inputs.force_platforms }}
     uses: ./.github/workflows/macos.yml
+    with:
+      commit: ${{ inputs.commit }}
 
   windows:
     name: Windows
     if: ${{ github.ref_type == 'tag' || inputs.force_platforms }}
     uses: ./.github/workflows/windows.yml
+    with:
+      commit: ${{ inputs.commit }}
 
   portable-worker:
     name: Portable worker (x86_64-unknown-linux-musl)
@@ -289,6 +311,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@1.99.1
       with:
@@ -298,10 +321,10 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install --no-install-recommends --assume-yes musl-tools
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: portable-worker-musl
-        build-paths: target/worker
+        lane: portable-worker-musl-dev
+        workspaces: . -> target/worker
     - name: Check portable worker boundary
       run: cargo clippy --target-dir target/worker --target x86_64-unknown-linux-musl -p brokk-mj-worker --bin mj-worker -- -D warnings
     - name: Build portable worker
@@ -314,32 +337,40 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@1.99.1
       with:
-        targets: x86_64-unknown-linux-musl
+        targets: x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl
 
     - name: Install Linux musl tools
       run: |
         sudo apt-get update
         sudo apt-get install --no-install-recommends --assume-yes musl-tools
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
+      env:
+        CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
       with:
-        lane: reliability-smoke
-        build-paths: |
-          target/debug
-          target/worker
+        lane: tests-worker-cli
+        read-only: 'true'
+
+    - uses: ./.github/actions/cache-rust-dependencies
+      with:
+        lane: portable-worker-musl-dev
+        workspaces: . -> target/worker
+        read-only: 'true'
 
     - name: Build the isolated-test controller and portable worker
       run: |
-        cargo build --locked -p brokk-mjolnir
+        CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu cargo build --locked -p brokk-mjolnir
         cargo build --locked --target-dir target/worker --target x86_64-unknown-linux-musl -p brokk-mj-worker --bin mj-worker
+        ln -f target/worker/x86_64-unknown-linux-musl/debug/mj-worker target/x86_64-unknown-linux-gnu/debug/mj-worker-x86_64-unknown-linux-musl
 
     - name: Run deterministic daemon, two-TUI, and web scenario
-      run: tests/e2e/run-reliability.sh --scenario multi-client-happy-path --seed 1 ./target/debug/mj
+      run: tests/e2e/run-reliability.sh --scenario multi-client-happy-path --seed 1 ./target/x86_64-unknown-linux-gnu/debug/mj
 
     - name: Upload reliability evidence
       if: always()
@@ -358,6 +389,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
@@ -370,12 +402,9 @@ jobs:
         sudo apt-get update
         sudo apt-get install --no-install-recommends --assume-yes libasound2-dev
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: voice-x86_64-unknown-linux-gnu
-        build-paths: |
-          target/debug
-          target/x86_64-unknown-linux-gnu/debug
+        lane: voice-linux-x64
 
     - name: Check voice worker
       run: cargo clippy -p brokk-mj-voice-worker --all-targets -- -D warnings
@@ -397,6 +426,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ env.CI_COMMIT }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
@@ -406,12 +436,12 @@ jobs:
           node-version: 24
       - name: Test installer and ELF verification
         run: node --test scripts/linux-release.test.mjs
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: compatibility-${{ matrix.target }}-dev-${{ hashFiles('scripts/setup-linux-cli-toolchain.sh') }}
+          workspaces: . -> target/release-cli
       - name: Install pinned Linux CLI toolchain
         run: bash scripts/setup-linux-cli-toolchain.sh
-      - uses: ./.github/actions/cache-rust
-        with:
-          lane: compatibility-${{ matrix.target }}
-          build-paths: target/release-cli
       # The glibc floor and ELF checks do not depend on optimization, so CI
       # builds the dev profile; release.yml builds the shipped release binary.
       - name: Build and verify glibc 2.28 CLI
@@ -430,6 +460,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ env.CI_COMMIT }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:

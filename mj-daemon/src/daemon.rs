@@ -292,7 +292,7 @@ pub struct RuntimeState {
     /// Shared with the role-assignment sync task, which invalidates the
     /// owner's last persisted snapshot when a write fails.
     owner: Arc<Mutex<RuntimeStateOwner>>,
-    role_sync_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    role_sync_task: Mutex<Option<mj_core::runtime::JoinHandle<()>>>,
     /// Rebuilt by the delegation service when the API server starts; weak so
     /// the backend's ExportRuntime reference does not form an Arc cycle.
     pub(crate) report_backend:
@@ -624,7 +624,7 @@ struct StartupQueue {
     identity: Arc<()>,
     last_error: Option<String>,
     cancel: CancellationToken,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Option<mj_core::runtime::JoinHandle<()>>,
 }
 
 struct LifecycleProgress {
@@ -651,6 +651,7 @@ impl LifecycleProgress {
 }
 
 struct ActiveLifecycle {
+    permanent_close: bool,
     origin: lifecycle::LifecycleOrigin,
     move_operation_id: Option<String>,
     /// Durable intent bound by Restart admission; cleanup names this exact owner.
@@ -702,6 +703,7 @@ impl ActiveLifecycle {
         key: Option<&str>,
         workspace: Option<&str>,
         child_close: bool,
+        permanent_close: bool,
     ) -> Result<()> {
         use mj_core::state::move_machine::{JoinDecision, admit_join};
         match admit_join(
@@ -709,6 +711,7 @@ impl ActiveLifecycle {
             self.request_key.as_deref() == key,
             self.kind == kind,
             workspace.is_none() || self.resume_workspace_id.as_deref() == workspace,
+            !permanent_close || self.permanent_close,
         ) {
             JoinDecision::DifferentRequest => anyhow::bail!(
                 "another lifecycle request with different selections is already running for session {session_id}"

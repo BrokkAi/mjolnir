@@ -27,7 +27,7 @@ func TestOpencodeImportSnapshotKeepsOneSessionWithTriggersOffOnlyOnTheCopy(t *te
 	if err := os.MkdirAll(filepath.Dir(database), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	source, err := sql.Open("sqlite", sqliteURI(database, ""))
+	source, err := sql.Open("sqlite", core.SQLiteFileURI(database, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestOpencodeImportSnapshotKeepsOneSessionWithTriggersOffOnlyOnTheCopy(t *te
 	if err := os.WriteFile(snapshot, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	copy, err := sql.Open("sqlite", sqliteURI(snapshot, ""))
+	copy, err := sql.Open("sqlite", core.SQLiteFileURI(snapshot, ""))
 	if err != nil {
 		t.Fatal(err)
 	}

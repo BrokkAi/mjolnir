@@ -613,6 +613,7 @@ func finishCheckpointOperation(tx *Transaction, sessionID string, outcome core.C
 			Reason:            reason,
 			Message:           message,
 			RelatedCommandIDs: relatedCommandIDs,
+			AcceptedOrdinal:   nil,
 		},
 	}); err != nil {
 		return err

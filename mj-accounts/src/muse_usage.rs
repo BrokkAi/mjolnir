@@ -728,7 +728,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn spawn_server(state: ServerState) -> (String, tokio::task::JoinHandle<()>) {
+    async fn spawn_server(state: ServerState) -> (String, mj_core::runtime::JoinHandle<()>) {
         let app = Router::new()
             .route("/muse-code/key", post(usage_handler))
             .with_state(state);
@@ -1106,7 +1106,7 @@ mod tests {
     async fn spawn_meta(
         refreshes: Arc<Mutex<Vec<String>>>,
         minted_with: Arc<Mutex<Vec<String>>>,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    ) -> (String, mj_core::runtime::JoinHandle<()>) {
         let mint = {
             let minted_with = minted_with.clone();
             move |headers: HeaderMap| async move {

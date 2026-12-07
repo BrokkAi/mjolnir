@@ -28,11 +28,13 @@ import (
 func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) (SessionRestart, error) {
 	var firstReplacedUnusedNativeSessionID *string
 	var pendingReloadAck *reloadAck
+	mcodeStaleTurnRestarted := false
 	return driveBridge(ctx, transport, spec, requests, events, opened, BridgeSessionOpen{
 		replacingPreviousBridge:            replacingPreviousBridge,
 		replaceUnusedCodexThread:           shouldReplaceUnusedCodexThread(&spec),
 		firstReplacedUnusedNativeSessionID: &firstReplacedUnusedNativeSessionID,
 		pendingReloadAck:                   &pendingReloadAck,
+		mcodeStaleTurnRestarted:            &mcodeStaleTurnRestarted,
 	})
 }
 
@@ -42,7 +44,7 @@ func driveBridge(ctx context.Context, transport ByteStreams, spec LaunchSpec, re
 	if err != nil {
 		return nil, err
 	}
-	restart, err := driveWithTerminals(ctx, transport, spec, requests, events, opened, sessionOpen,
+	restart, err := driveWithTerminals(ctx, transport, spec, requests, RuntimeEventSenderFrom(events), opened, sessionOpen,
 		BridgeOwned{terminals: terminals, guardian: guardian})
 	if guardian != nil {
 		guardian.shutdown(context.WithoutCancel(ctx))
@@ -60,6 +62,7 @@ type acpDrivePipe struct {
 	capacity     int
 	writerClosed bool
 	readerClosed bool
+	held         bool
 }
 
 func newACPDrivePipe(capacity int) *acpDrivePipe {
@@ -71,7 +74,7 @@ func newACPDrivePipe(capacity int) *acpDrivePipe {
 func (p *acpDrivePipe) read(data []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for len(p.buffer) == 0 && !p.writerClosed && !p.readerClosed {
+	for (len(p.buffer) == 0 || p.held) && !p.writerClosed && !p.readerClosed {
 		p.changed.Wait()
 	}
 	if p.readerClosed {
@@ -103,6 +106,22 @@ func (p *acpDrivePipe) write(data []byte) (int, error) {
 		p.changed.Broadcast()
 	}
 	return written, nil
+}
+
+// hold stops the reader from taking data until it is released, as a process
+// that stops reading its stdin does; the writer then fills the buffer and waits.
+func (p *acpDrivePipe) hold(held bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.held = held
+	p.changed.Broadcast()
+}
+
+// full reports whether the buffer has no room left.
+func (p *acpDrivePipe) full() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.buffer) >= p.capacity
 }
 
 func (p *acpDrivePipe) closeWriter() {

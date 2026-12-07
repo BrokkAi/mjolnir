@@ -236,7 +236,7 @@ impl DashboardState {
             {
                 self.selected_session_id()?
             }
-            Focus::Prompt => self.current_session_id()?,
+            Focus::Prompt | Focus::Transcript => self.current_session_id()?,
             _ => return None,
         }
         .to_owned();

@@ -465,6 +465,7 @@ mod tests {
         super::super::legacy_schema::ensure_session_container_override_columns(&connection)?;
         super::super::schema::restore_github_v166_schema(&connection);
         super::super::schema::restore_pre153_transcript_layout(&connection);
+        super::super::schema::restore_pre185_materialized_sessions(&connection);
         connection.execute_batch(
             "DROP INDEX session_turn_usage_completed_time;
              DROP INDEX materialized_sessions_active_usage;
@@ -565,6 +566,7 @@ mod tests {
         let connection = open(&path)?;
         super::super::schema::restore_github_v166_schema(&connection);
         super::super::schema::restore_pre153_transcript_layout(&connection);
+        super::super::schema::restore_pre185_materialized_sessions(&connection);
         connection.execute_batch(
             "DROP TRIGGER subagent_accounting_kind_insert;
              DROP TRIGGER subagent_accounting_kind_update;

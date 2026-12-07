@@ -94,6 +94,7 @@ func TestAuthenticationRecoverySurvivesRestartAndNeverRetriesTheSameLogin(t *tes
 		}
 		through := relay.LatestOrdinal()
 		acknowledgeRelay(relay, "ack-auth-notices", through)
+		rtNoErr(relay.flushForCleanShutdown())
 		if _, ok := relay.snapshot.HandledCommands["auth-notice-0"]; ok {
 			t.Fatal("the oldest notice receipt is collected")
 		}
@@ -112,6 +113,7 @@ func TestAuthenticationRecoverySurvivesRestartAndNeverRetriesTheSameLogin(t *tes
 			t.Fatal("the same login is never retried")
 		}
 
+		relay.Shutdown()
 		relay = authenticationOpen(t, root)
 		if !authenticationRetry(t, relay, ordinal, "new-access-hash") {
 			t.Fatal("a new login retries the failed turn")
@@ -159,6 +161,7 @@ func TestAuthenticationRecoveryYieldsToNewInputCancellationAndCheckpoints(t *tes
 		"removed input",
 		"cancel",
 		"checkpoint",
+		"uncertain steer",
 		"harness turn",
 		"question",
 		"paused goal",
@@ -184,6 +187,17 @@ func TestAuthenticationRecoveryYieldsToNewInputCancellationAndCheckpoints(t *tes
 			submitRelay(relay, "new-request", prompt("stop and explain"))
 		case "checkpoint":
 			submitRelay(relay, "checkpoint-request", core.RelayCommandBeginCheckpoint{})
+		case "uncertain steer":
+			// The steer holds the queue until the person retries or removes
+			// the prompt, without counting as queued work.
+			message := "connection lost"
+			relay.snapshot.Steering = &core.SteeringOperation{
+				CommandID:      "steer-held",
+				ActivePromptID: "user-request",
+				QueuedPromptID: "held-prompt",
+				Status:         core.SteeringStatusUnconfirmed,
+				Message:        &message,
+			}
 		case "harness turn":
 			if _, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()}); err != nil {
 				t.Fatal(err)
@@ -208,11 +222,18 @@ func TestAuthenticationRecoveryYieldsToNewInputCancellationAndCheckpoints(t *tes
 		// The worker stops publishing it the moment the retry is no longer
 		// its to make. A checkpoint barrier only delays the submit.
 		want := "<none>"
-		if intervention == "checkpoint" {
+		if intervention == "checkpoint" || intervention == "uncertain steer" {
 			want = "old-access-hash"
 		}
 		if got := authenticationPublishedIntent(relay); got != want {
 			t.Fatalf("%s: published intent = %s, want %s", intervention, got, want)
+		}
+		if intervention == "uncertain steer" {
+			// The hold delays the submit; once resolved the retry can run.
+			relay.snapshot.Steering = nil
+			if !authenticationRetry(t, relay, ordinal, "new-access-hash") {
+				t.Fatalf("%s: the resolved hold lets the retry through", intervention)
+			}
 		}
 		if intervention == "checkpoint" {
 			authenticationClaim(t, relay)
@@ -260,6 +281,7 @@ func TestARevision24SnapshotWithTheQuotaFlagKeepsTheAuthRetryBlocked(t *testing.
 	continuation := legacy["continuation"].(map[string]any)
 	continuation["quota_suppressed"] = true
 	delete(continuation, "withdrawn_ordinal")
+	exportLegacyRoot(relay)
 	rewritten, err := json.Marshal(legacy)
 	if err != nil {
 		t.Fatal(err)
@@ -268,6 +290,7 @@ func TestARevision24SnapshotWithTheQuotaFlagKeepsTheAuthRetryBlocked(t *testing.
 		t.Fatal(err)
 	}
 
+	relay.Shutdown()
 	upgraded := authenticationOpen(t, root)
 	if withdrawn := upgraded.snapshot.Continuation.WithdrawnOrdinal; withdrawn == nil || *withdrawn != frontier {
 		t.Fatalf("withdrawn ordinal = %v, want %d", withdrawn, frontier)
@@ -286,6 +309,7 @@ func TestRestartRecoveryPreservesQueuedAuthenticationRetryIntent(t *testing.T) {
 	accepted := relay.snapshot.HandledCommands["prompt-original"].AcceptedOrdinal
 	submitRelay(relay, "prompt-queued", prompt("next task"))
 	latestInput := relay.snapshot.LatestPromptAcceptedOrdinal
+	relay.Shutdown()
 	relay = authenticationOpen(t, root)
 	claimed := authenticationClaim(t, relay)
 	if len(claimed) == 0 {

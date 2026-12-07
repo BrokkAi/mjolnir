@@ -1265,6 +1265,7 @@ pub(super) fn restored_native_relative_path(
         // native log has a per-workspace path key.
         HarnessKind::Codex
         | HarnessKind::Muse
+        | HarnessKind::MuseNative
         | HarnessKind::OpenCode
         | HarnessKind::Dsh
         | HarnessKind::Antigravity
@@ -1299,7 +1300,9 @@ enum NativeRelocation {
 /// The single owner of which native formats actually rewrite their contents.
 fn native_artifact_relocation(harness: HarnessKind, path: &Path) -> Option<NativeRelocation> {
     match harness {
-        HarnessKind::Muse if path.file_name().is_some_and(|name| name == "session.jsonl") => {
+        HarnessKind::Muse | HarnessKind::MuseNative
+            if path.file_name().is_some_and(|name| name == "session.jsonl") =>
+        {
             Some(NativeRelocation::Muse)
         }
         HarnessKind::Dsh if super::native_scan::is_dsh_native_log_path(path) => {

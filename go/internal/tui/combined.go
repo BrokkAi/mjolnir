@@ -3,10 +3,9 @@
 // The combined conversation surface.
 //
 // One screen holds all of Hel's terminal UI: a Sessions pane, the
-// transcript of the conversation on screen, the Prompt composer, and Targets
-// and Quota summaries under it, with a shared one-row footer. There is no
-// second screen to switch to, so nothing is ever hidden behind a navigation
-// step.
+// transcript of the conversation on screen, and the Prompt composer.
+// Notifications sit above the conversation, with Targets and Quota summaries
+// and a shared one-row footer below it.
 //
 // Rust's fixed `[(SupportPane, T); 4]` arrays are arrays of the small pair
 // types below, in the order Sessions, Targets, Quota, Notifications.
@@ -133,8 +132,8 @@ func (h CombinedHeights) pane(pane SupportPane) int {
 	}
 }
 
-// UpperNeeds is what the band above the support panes needs besides the
-// transcript's own minimum.
+// UpperNeeds is what the conversation needs besides the transcript's own
+// minimum.
 type UpperNeeds struct {
 	// desiredPrompt is the composer's preferred height.
 	desiredPrompt int
@@ -192,8 +191,8 @@ type supportPaneEnabled struct {
 // Every band starts at its minimum, and the surplus is then spent in a
 // fixed order: the composer first, because it is where the user is typing;
 // then workspace growth in the stacked Sessions band; then the one maximized
-// pane; then Standard Sessions, Targets, Quota and Notifications in screen
-// order. The transcript takes whatever is left. Focus never participates.
+// pane; then Standard Sessions, Targets, Quota and Notifications. The
+// transcript takes whatever is left. Focus never participates.
 func allocateCombinedHeights(frameHeight int, sessions, targets, quota, notifications PaneBand, upper UpperNeeds, sizes [4]supportPaneSize) CombinedAllocation {
 	otherMinimum := sessions.minimum + transcriptMinimum + promptMinimum +
 		targets.minimum + quota.minimum + footerHeight
@@ -550,8 +549,8 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		}
 		return nil
 	}
-	// Below the sidebar width the Sessions list stacks above the
-	// conversation in its compact form, and the support panes go under it.
+	// Below the sidebar width the compact Sessions list stacks above
+	// Notifications and the conversation.
 	narrow := area.Dx() < minimumTerminalWidth
 	dashboard.narrowLayout = narrow
 	if dialog, ok := dashboard.mode.(ModeResumeDialog); ok {
@@ -681,8 +680,11 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	// The Sessions pane is as wide as the sidebar; its rows are laid out
 	// once, for both the sizes asked here and the draw below.
 	sessionsLayout := newSessionsLayout(dashboard, max(sidebarArea.Dx()-2, 0))
+	// Targets, Profiles and Notifications use the full terminal width when
+	// the conversation column is too narrow for the support panes.
+	supportsAdjacent := !narrow && supportPanesFit(contentArea.Dx(), dashboard)
 	notificationWidth := area.Dx()
-	if supportPanesFit(contentArea.Dx(), dashboard) {
+	if supportsAdjacent {
 		notificationWidth = contentArea.Dx()
 	}
 	notificationEntries := dashboard.notificationEntries()
@@ -764,13 +766,9 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		full := compact + workspaceTarget
 		sessions = PaneBand{minimum: compact + paneMinimum, full: full, cap: full}
 	}
-	// Keep the support panes stacked together, using the space left by the
-	// current sidebar size to decide whether they fit beside Sessions.
-	supportsAdjacent := !narrow && supportPanesFit(contentArea.Dx(), dashboard)
 	upper := UpperNeeds{desiredPrompt: desiredPrompt}
-	// Wide but with the support panes below the sidebar: the sidebar is
-	// only as tall as the transcript and composer, and keeps the workspace
-	// pane and one Sessions row (see `sessionsFloor` below).
+	// With full-width support panes, the sidebar is as tall as the
+	// conversation and keeps the workspace pane and one Sessions row.
 	if !narrow && !supportsAdjacent {
 		upper.sidebarFloor = sidebarMinimum
 	}
@@ -808,15 +806,37 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		return nil
 	}
 
-	upperContentHeight := heights.transcript + heights.prompt
-	var sidebarHeight int
+	stackedSessionsHeight := 0
+	if narrow {
+		stackedSessionsHeight = heights.sessions
+	}
+	notificationsX := area.Min.X
+	if supportsAdjacent {
+		notificationsX = contentArea.Min.X
+	}
+	notificationsArea := uv.Rect(
+		notificationsX,
+		contentArea.Min.Y+stackedSessionsHeight,
+		notificationWidth,
+		heights.notifications,
+	)
+	// The whole conversation band, before it is divided into a transcript
+	// and a prompt. The tiled panes are laid out in this rectangle, so it is
+	// what a split or a directional pane move is measured against.
+	conversationArea := uv.Rect(
+		contentArea.Min.X,
+		notificationsArea.Max.Y,
+		contentArea.Dx(),
+		heights.transcript+heights.prompt,
+	)
+	var sidebarTop, sidebarHeight int
 	switch {
 	case narrow:
-		sidebarHeight = heights.sessions
+		sidebarTop, sidebarHeight = sidebarArea.Min.Y, stackedSessionsHeight
 	case supportsAdjacent:
-		sidebarHeight = max(area.Dy()-footerHeight, 0)
+		sidebarTop, sidebarHeight = sidebarArea.Min.Y, sidebarArea.Dy()
 	default:
-		sidebarHeight = upperContentHeight
+		sidebarTop, sidebarHeight = conversationArea.Min.Y, conversationArea.Dy()
 	}
 	var workspaceHeight int
 	if narrow {
@@ -832,22 +852,13 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			max(sidebarHeight-paneMinimum, 0),
 		)
 	}
-	workspaceArea := uv.Rect(sidebarArea.Min.X, sidebarArea.Min.Y, sidebarArea.Dx(), workspaceHeight)
+	workspaceArea := uv.Rect(sidebarArea.Min.X, sidebarTop, sidebarArea.Dx(), workspaceHeight)
 	sessionsArea := uv.Rect(
 		sidebarArea.Min.X,
-		sidebarArea.Min.Y+workspaceHeight,
+		workspaceArea.Max.Y,
 		sidebarArea.Dx(),
 		max(sidebarHeight-workspaceHeight, 0),
 	)
-	// Stacked, everything below the sidebar band moves down by its height.
-	stackedBand := 0
-	if narrow {
-		stackedBand = heights.sessions
-	}
-	// The whole conversation band, before it is divided into a transcript
-	// and a prompt. The tiled panes are laid out in this rectangle, so it is
-	// what a split or a directional pane move is measured against.
-	conversationArea := uv.Rect(contentArea.Min.X, contentArea.Min.Y+stackedBand, contentArea.Dx(), upperContentHeight)
 	dashboard.conversationAreaField = &conversationArea
 	panes := dashboard.ConversationPanes(conversationArea)
 	// One pane keeps the band heights the allocator computed for the whole
@@ -877,25 +888,19 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			prompt:     band.prompt,
 		})
 	}
-	supportX, supportWidth := area.Min.X, area.Dx()
-	if supportsAdjacent {
-		supportX, supportWidth = contentArea.Min.X, contentArea.Dx()
-	}
 	supportArea := uv.Rect(
-		supportX,
-		area.Min.Y+stackedBand+upperContentHeight,
-		supportWidth,
-		heights.targets+heights.quota+heights.notifications,
+		notificationsArea.Min.X,
+		conversationArea.Max.Y,
+		notificationsArea.Dx(),
+		heights.targets+heights.quota,
 	)
 	supportRows := chat.VerticalLayout(
 		chat.ConstraintLength(heights.targets),
 		chat.ConstraintLength(heights.quota),
-		chat.ConstraintLength(heights.notifications),
 	).Split(supportArea)
 	targetsArea, quotaArea := supportRows[0], supportRows[1]
 	renderWorkspaceTabs(frame, workspaceArea, dashboard)
 	footerArea := uv.Rect(area.Min.X, max(area.Max.Y-1, 0), area.Dx(), 1)
-	notificationsArea := supportRows[2]
 	dashboard.notificationsArea = &notificationsArea
 	var notificationChat *chat.ActiveChat
 	if session, ok := dashboard.NotificationFormSession(); ok {
@@ -972,6 +977,8 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	dashboard.frameSurfaces.Push(chat.SurfaceFrameFixed(chat.SurfaceIdDashboardPane(2), quotaContent))
 
 	promptFocused := dashboard.PromptHasFocus()
+	transcriptFocused := dashboard.TranscriptHasFocus()
+	chatFocused := promptFocused || transcriptFocused
 	// A focused border only says anything when there is another pane to
 	// tell it apart from, so the single-pane surface draws as it always has.
 	focusBorders := len(paneBands) > 1
@@ -1065,7 +1072,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 					),
 					TitleLead:   paneChromeWidth(dashboard, paneID, transcriptArea.Dx()),
 					PaneFocused: false,
-				}, false, false)
+				}, false, false, false)
 			default:
 				reason := EmptyConversationNoConversationOpen
 				if opening != nil {
@@ -1099,10 +1106,10 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 				transition:      selectedTransition.transition,
 				failed:          selectedTransition.failed,
 				paneID:          paneID,
-				highlightBorder: focusBorders,
+				highlightBorder: focusBorders || transcriptFocused,
 				titleLead:       paneChromeWidth(dashboard, paneID, transcriptArea.Dx()),
 			})
-			chatDrewFooter = false
+			chatDrewFooter = transcriptFocused
 		} else if active := chats[focusedChatSession]; hasFocusedChat && active != nil {
 			drawnSessions = append(drawnSessions, active.SessionID())
 			chords := footerCommands(dashboard, FooterGroupChord)
@@ -1126,7 +1133,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 				banner = &line
 			}
 			var footer *chat.ChatFooter
-			if promptFocused {
+			if chatFocused {
 				footer = &chat.ChatFooter{
 					Area:        footerArea,
 					Chords:      chordTexts,
@@ -1147,8 +1154,8 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 				),
 				TitleLead:   paneChromeWidth(dashboard, paneID, transcriptArea.Dx()),
 				PaneFocused: focusBorders,
-			}, promptFocused, transcriptSelected)
-			if promptFocused {
+			}, promptFocused, transcriptFocused, transcriptSelected)
+			if chatFocused {
 				// Draw the text the chat fitted into each area, not the
 				// host's hint: the first chord carries the prefix.
 				for _, command := range active.FooterCommandAreas() {
@@ -1161,7 +1168,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			// join the frame's rather than replacing them: the navigator and
 			// the other panes stay selectable.
 			dashboard.frameSurfaces.Append(active.FrameSurfaces())
-			chatDrewFooter = promptFocused
+			chatDrewFooter = promptFocused || transcriptFocused
 		} else {
 			_, opening := dashboard.OpeningSession()
 			// A selected session whose target failed has no worker to attach
@@ -1198,7 +1205,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 					transcriptArea.Dx(),
 					titleControls(closeChip)+zoomTitleControls(zoomChip),
 				),
-				focusBorders,
+				focusBorders || transcriptFocused,
 				dashboard.paneShowsPinHint(paneID),
 			)
 			pushFailureSurface(dashboard, paneID, failureBody)

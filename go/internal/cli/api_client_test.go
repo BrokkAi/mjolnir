@@ -485,6 +485,7 @@ func TestASuspendReadsTheSubAgentWarningAndAnEmptyAnswerAsNone(t *testing.T) {
 	}
 	older, err := client.suspend(t.Context(), "session-1", &core.SuspendConsent{
 		DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny},
+		Interrupt:        true,
 	})
 	check(t, err)
 	if older.SessionID != "session-1" {
@@ -499,8 +500,14 @@ func TestASuspendReadsTheSubAgentWarningAndAnEmptyAnswerAsNone(t *testing.T) {
 	if first["discard_untracked"] != "None" || first["abort_operations"] != "None" || first["without_checkpoint"] != false {
 		t.Fatalf("first body = %v", first)
 	}
+	if _, present := first["interrupt"]; present {
+		t.Fatalf("first body = %v, want no interrupt", first)
+	}
 	check(t, json.Unmarshal([]byte(sent[1]), &second))
 	if second["discard_untracked"] != "Any" || second["abort_operations"] != "None" || second["without_checkpoint"] != false {
+		t.Fatalf("second body = %v", second)
+	}
+	if second["interrupt"] != true {
 		t.Fatalf("second body = %v", second)
 	}
 }

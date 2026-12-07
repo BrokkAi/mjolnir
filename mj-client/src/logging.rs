@@ -358,9 +358,11 @@ pub fn daemon_log_path(data_dir: &Path, pid: u32) -> Result<Option<PathBuf>> {
 
 /// Resolve a recorded log basename without permitting paths or crash markers.
 pub fn named_daemon_log(data_dir: &Path, name: &str) -> Option<PathBuf> {
+    let parsed = mj_core::logging::parse_daemon_log_name(name)?;
     if Path::new(name).file_name()? != std::ffi::OsStr::new(name)
         || name.contains(['/', '\\'])
-        || mj_core::logging::parse_daemon_log_name(name)?.crashed
+        || parsed.crashed
+        || parsed.pid.is_none()
     {
         return None;
     }
@@ -425,7 +427,7 @@ pub fn daemon_log_path_since(
         else {
             continue;
         };
-        if parsed.crashed || parsed.pid != pid {
+        if parsed.crashed || parsed.pid != Some(pid) {
             continue;
         }
         let timestamp = daemon_log_started(&parsed.started);
@@ -472,12 +474,16 @@ fn prune_logs_since(
         // group a malformed-but-managed name would have landed in before
         // filenames carried a kind.
         let (kind, pid) = parse_log_filename(name).unwrap_or((ProcessKind::Cli, None));
-        if pid.is_some() && pid == protected_pid {
+        // An archived log belongs to a process that has already exited. A live
+        // process with the same PID is a different launch, so it must not keep
+        // the archived log alive through either check below.
+        let archived = kind == ProcessKind::CrashedDaemon;
+        if !archived && pid.is_some() && pid == protected_pid {
             // Never prune the current daemon's own log, regardless of kind
             // or age; it may still be writing to it.
             continue;
         }
-        if pid.is_some_and(crate::daemon::process_is_alive) {
+        if !archived && pid.is_some_and(crate::daemon::process_is_alive) {
             // A process that is still running may still be writing its log.
             continue;
         }
@@ -544,6 +550,9 @@ mod tests {
             ),
             None
         );
+        let launch_keyed = format!("mj-daemon-20261106T163501.626Z-{}.log", "a".repeat(64));
+        fs::write(logs.join(&launch_keyed), "log").unwrap();
+        assert_eq!(named_daemon_log(directory.path(), &launch_keyed), None);
     }
 
     #[test]
@@ -745,6 +754,37 @@ mod tests {
             RETAINED_LOGS - 1,
             "other daemon-kind logs beyond the retained window are still pruned"
         );
+    }
+
+    /// An archived log belongs to a process that already exited. Reusing its
+    /// old PID as the current daemon's PID must not protect it from pruning.
+    #[test]
+    fn prune_logs_does_not_protect_an_archived_log_through_a_reused_pid() {
+        let directory = tempfile::tempdir().unwrap();
+        let reused_pid = 4_242_424u32;
+        let legacy = format!("mj-daemon-20250101T000000.000Z-{reused_pid}.crashed.log");
+        let launch_keyed = format!(
+            "mj-daemon-20250101T000000.000Z-{}.crashed.log",
+            "a".repeat(64)
+        );
+        for name in [&legacy, &launch_keyed] {
+            fs::write(directory.path().join(name), "crashed").unwrap();
+        }
+
+        prune_logs_since(
+            directory.path(),
+            0,
+            Some(reused_pid),
+            "20260101T000000.000Z",
+        )
+        .unwrap();
+
+        for name in [&legacy, &launch_keyed] {
+            assert!(
+                !directory.path().join(name).exists(),
+                "{name} survived pruning"
+            );
+        }
     }
 
     /// Under a script that runs a command every second, the newest ten logs

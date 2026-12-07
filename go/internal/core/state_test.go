@@ -1588,9 +1588,35 @@ func TestSessionTitlesDropTerminalControlsAnAgentSupplies(t *testing.T) {
 	}
 }
 
+// stateExternalMailboxEventsPrompt is the exact prompt a mailbox wake sends:
+// rendered external events.
+func stateExternalMailboxEventsPrompt() string {
+	return RenderMailboxEvents([]MailboxEvent{{
+		Key:         "github:owner/repo#7:merged",
+		Source:      "github",
+		Wake:        true,
+		CreatedAtMs: 1,
+		Body: MailboxEventBodyGithubPullRequestLifecycle{
+			Change:    MailboxPullRequestChangeMerged,
+			Number:    7,
+			Title:     "Fix the parser",
+			Actor:     "dana",
+			Recipient: LifecycleRecipientInterested,
+			Repo:      nil,
+		},
+	}})
+}
+
 func TestProvisionalTitleIsCleanedAndBounded(t *testing.T) {
 	if title, _ := ProvisionalSessionTitle("<mj-project-memory>private</mj-project-memory> " +
 		"  fix the flaky\nresume test  "); title != "fix the flaky resume test" {
+		t.Fatalf("%q", title)
+	}
+	eventWrapper := stateExternalMailboxEventsPrompt()
+	if !strings.HasPrefix(eventWrapper, "<untrusted-mailbox-events>") {
+		t.Fatalf("%q", eventWrapper)
+	}
+	if title, ok := ProvisionalSessionTitle(eventWrapper); ok {
 		t.Fatalf("%q", title)
 	}
 	prompt := strings.Repeat("word ", 20) + "overflow"
@@ -1616,6 +1642,20 @@ func TestHarnessTitleElidesHiddenContextInsteadOfNamingTheSessionFromIt(t *testi
 		t.Fatalf("%q", title)
 	}
 	if title, ok := HarnessSessionTitle([]SequencedEvent{stateTitledEvent("<mj-project-memory>truncated")}); ok {
+		t.Fatalf("%q", title)
+	}
+
+	// A harness titles a new thread from the first prompt's text. A mailbox
+	// wake's prompt is the external-events wrapper, which names nothing.
+	eventWrapper := stateExternalMailboxEventsPrompt()
+	if title, ok := HarnessSessionTitle([]SequencedEvent{stateTitledEvent(eventWrapper)}); ok {
+		t.Fatalf("%q", title)
+	}
+	if title, ok := HarnessSessionTitle([]SequencedEvent{stateTitledEvent("<untrusted-mailbox-events> The following")}); ok {
+		t.Fatalf("%q", title)
+	}
+	combined := eventWrapper + " fix the flaky resume test"
+	if title, _ := HarnessSessionTitle([]SequencedEvent{stateTitledEvent(combined)}); title != "fix the flaky resume test" {
 		t.Fatalf("%q", title)
 	}
 }

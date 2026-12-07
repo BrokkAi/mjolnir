@@ -14,15 +14,52 @@ import (
 )
 
 const (
-	DaemonExitSchema   uint32 = 1
-	StoreOwnedExitCode int32  = 75
+	DaemonExitSchema         uint32 = 1
+	StoreOwnedExitCode       int32  = 75
+	SupersededLaunchExitCode int32  = 76
 )
+
+// SupersededDaemonLaunch is the error of a daemon launch that another launch
+// replaced; callers recognize it with errors.As.
+type SupersededDaemonLaunch struct{}
+
+func (SupersededDaemonLaunch) Error() string { return "daemon launch was superseded" }
+
+// DaemonLaunch is the current daemon's launch identity, separate from legacy
+// daemon.json.
+type DaemonLaunch struct {
+	Pid      uint32  `json:"pid"`
+	LaunchID string  `json:"launch_id"`
+	LogFile  *string `json:"log_file,omitempty"`
+}
+
+func (l *DaemonLaunch) UnmarshalJSON(data []byte) error {
+	type plain DaemonLaunch
+	return SerdeDecodeStruct(data, (*plain)(l), false)
+}
+
+// ValidLaunchID reports whether id is a daemon launch ID: 64 hexadecimal
+// digits.
+func ValidLaunchID(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	for index := 0; index < len(id); index++ {
+		c := id[index]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
 
 // DaemonExitRecord is the exit of one daemon process, as its waiter saw it.
 type DaemonExitRecord struct {
 	Schema     uint32  `json:"schema"`
 	Pid        uint32  `json:"pid"`
 	WaiterPid  *uint32 `json:"waiter_pid,omitempty"`
+	LaunchID   *string `json:"launch_id,omitempty"`
+	LogFile    *string `json:"log_file,omitempty"`
 	ExitedAt   string  `json:"exited_at"`
 	ExitCode   *int32  `json:"exit_code"`
 	Signal     *int32  `json:"signal"`
@@ -37,6 +74,8 @@ func (r *DaemonExitRecord) UnmarshalJSON(data []byte) error {
 		Schema     *uint32 `json:"schema"`
 		Pid        *uint32 `json:"pid"`
 		WaiterPid  *uint32 `json:"waiter_pid"`
+		LaunchID   *string `json:"launch_id"`
+		LogFile    *string `json:"log_file"`
 		ExitedAt   string  `json:"exited_at"`
 		ExitCode   *int32  `json:"exit_code"`
 		Signal     *int32  `json:"signal"`
@@ -53,6 +92,8 @@ func (r *DaemonExitRecord) UnmarshalJSON(data []byte) error {
 		Schema:     DaemonExitSchema,
 		Pid:        *wire.Pid,
 		WaiterPid:  wire.WaiterPid,
+		LaunchID:   wire.LaunchID,
+		LogFile:    wire.LogFile,
 		ExitedAt:   wire.ExitedAt,
 		ExitCode:   wire.ExitCode,
 		Signal:     wire.Signal,
@@ -69,11 +110,29 @@ func DaemonExitsDir(dataDir string) string {
 	return DataLayoutAt(dataDir).DaemonExitsDir()
 }
 
+// DaemonLaunchExitRecordPath is where the exit record of the launch with
+// launchID lives.
+func DaemonLaunchExitRecordPath(exitDir, launchID string) (string, error) {
+	if !ValidLaunchID(launchID) {
+		return "", errors.New("invalid daemon exit launch ID")
+	}
+	return filepath.Join(exitDir, "launch-"+launchID+".json"), nil
+}
+
 func WriteDaemonExitRecord(exitDir string, record *DaemonExitRecord) (string, error) {
 	if err := CreateOwnerOnlyDirectory(exitDir); err != nil {
 		return "", err
 	}
-	path := filepath.Join(exitDir, strconv.FormatUint(uint64(record.Pid), 10)+".json")
+	var path string
+	if record.LaunchID != nil {
+		launchPath, err := DaemonLaunchExitRecordPath(exitDir, *record.LaunchID)
+		if err != nil {
+			return "", err
+		}
+		path = launchPath
+	} else {
+		path = filepath.Join(exitDir, strconv.FormatUint(uint64(record.Pid), 10)+".json")
+	}
 	body, err := json.Marshal(record)
 	if err != nil {
 		return "", err

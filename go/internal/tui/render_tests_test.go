@@ -3783,13 +3783,41 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 	minimizeAllPanes(dashboard)
 	renderAppendDashboardGolden(&output, "paired weekly and five-hour quota", 160, 44, dashboard)
 
+	mirror := stoppedSession()
+	mirror.State = core.SessionStateError
+	title := "M"
+	mirror.ACPSessionTitle = &title
+	mirror.Checkpoint = nil
+	mirror.Target = nil
+	lastError := "checkpoint failed"
+	mirror.LastError = &lastError
+	checkpointError := "sync failed"
+	mirror.LastCheckpointError = &checkpointError
+	mirrorAtMs := (int64(renderNowSeconds()) - 9_000) * 1_000
+	mirror.PublishedMirrorAtMs = &mirrorAtMs
+	wireRecord, err := core.SerdeJSON(mirror)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dashboard = dashboardWithSession(mirror)
+	state := *dashboard.state.Get()
+	var wire core.SessionRecord
+	if err := json.Unmarshal(wireRecord, &wire); err != nil {
+		t.Fatal(err)
+	}
+	state.Sessions.Insert("session-1", wire)
+	dashboard.SetState(state)
+	renderAppendDashboardGolden(&output, "mirror recovery age", 120, 30, dashboard)
+	dashboard.HandleKey(key(tea.KeyEnter))
+	renderAppendDashboardGolden(&output, "mirror recovery dialog", 120, 30, dashboard)
+
 	core.AssertGolden(t, "testdata", "dashboard-session-render", output.String())
 }
 
 func TestGoldenDashboardLayoutRender(t *testing.T) {
 	var output strings.Builder
 	notifications := publishedDashboard()
-	renderAppendDashboardGolden(&output, "older important card before a newer question", 120, 44, notifications)
+	renderAppendDashboardGolden(&output, "older important card with full-width actions above the conversation", 80, 44, notifications)
 	notifications.notificationSkip()
 	for _, character := range "I'll investigate." {
 		notifications.HandleKey(key(character))

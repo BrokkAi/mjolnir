@@ -23,7 +23,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -129,25 +128,8 @@ type Staged struct {
 // opencodeDatabaseURI is the SQLite URI of path, with the busy timeout the
 // reconciliation waits for a lock (rusqlite's busy_timeout of five seconds).
 func opencodeDatabaseURI(path string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for i := 0; i < len(slashed); i++ {
-		b := slashed[i]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
 	// Foreign keys are enforced, as Rust's bundled SQLite does.
-	uri.WriteString("?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
-	return uri.String()
+	return core.SQLiteFileURI(path, "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 }
 
 // reconcileDatabaseLogins brings the logins of the session database under

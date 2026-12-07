@@ -870,15 +870,16 @@ func TestNestedHomeMappingKeepsConfigCredentialsAndSessionDataTogether(t *testin
 		credential string
 	}{
 		{HarnessKindMuse, "auth.json"},
+		{HarnessKindMuseNative, "auth.json"},
 		{HarnessKindOpenCode, ".data/opencode/mjolnir-credentials.json"},
 	} {
-		home := Join("/private/session", test.kind.ID())
+		home := Join("/private/session", test.kind.ProductLeaf())
 		environment := map[string]string{"XDG_DATA_HOME": "/unrelated"}
 		test.kind.ConfigureHomeEnvironment(home, environment)
 		if environment["XDG_CONFIG_HOME"] != "/private/session" {
 			t.Fatalf("%v config home %q", test.kind, environment["XDG_CONFIG_HOME"])
 		}
-		if want := fmt.Sprintf("/private/session/%s/.data", test.kind.ID()); environment["XDG_DATA_HOME"] != want {
+		if want := fmt.Sprintf("/private/session/%s/.data", test.kind.ProductLeaf()); environment["XDG_DATA_HOME"] != want {
 			t.Fatalf("%v data home %q", test.kind, environment["XDG_DATA_HOME"])
 		}
 		if got := test.kind.HomeFromEnvironment(environment["XDG_CONFIG_HOME"]); !samePath(got, home) {
@@ -887,6 +888,71 @@ func TestNestedHomeMappingKeepsConfigCredentialsAndSessionDataTogether(t *testin
 		if got := HarnessAuthenticationMarker(test.kind, home); !samePath(got, filepath.Join(home, test.credential)) {
 			t.Fatalf("%v marker %q", test.kind, got)
 		}
+	}
+}
+
+func TestNativeMuseSharesMuseCodeHomeAuthAndSessions(t *testing.T) {
+	home := "/private/instance/profiles/work/muse"
+	if got := HarnessKindMuseNative.ProductLeaf(); got != "muse" {
+		t.Fatalf("product leaf %q", got)
+	}
+	if got := HarnessKindMuseNative.DefaultHomeLeaf(); got != ".config/muse" {
+		t.Fatalf("default home leaf %q", got)
+	}
+	if got, want := HarnessKindMuseNative.ManagedProfileHomeIn("/config", "work"), "/config/profiles/work/muse"; !samePath(got, want) {
+		t.Fatalf("managed profile home %q, want %q", got, want)
+	}
+	if got, ok := HarnessKindMuseNative.NestedDataDir(home); !ok || !samePath(got, filepath.Join(home, ".data/muse")) {
+		t.Fatalf("nested data dir %q, %v", got, ok)
+	}
+	if got := HarnessKindMuseNative.NativeSessionDirs(); !slices.Equal(got, []string{".data/muse/sessions"}) {
+		t.Fatalf("native session dirs %v", got)
+	}
+	if got := HarnessKindMuseNative.BridgeArgs(ExecutionPolicyConfiguredApprovals); !slices.Equal(got, []string{"acp", "--trust-workspace"}) {
+		t.Fatalf("bridge args %v", got)
+	}
+	if got := HarnessKindMuseNative.BridgeArgs(ExecutionPolicyUnconstrained); !slices.Equal(got, []string{"acp", "--trust-workspace", "--disable-sandbox"}) {
+		t.Fatalf("unconstrained bridge args %v", got)
+	}
+	if _, ok := HarnessKindMuseNative.ExecutionEnforcement(ExecutionPolicyConfiguredApprovals); ok {
+		t.Fatal("configured approvals preserve Muse's own mode and approval judge")
+	}
+	isolated, ok := HarnessKindMuseNative.ExecutionEnforcement(ExecutionPolicyUnconstrained)
+	if !ok {
+		t.Fatal("isolated targets select Muse's allowAll mode")
+	}
+	if mode, ok := isolated.ACPMode(); !ok || mode != "allowAll" {
+		t.Fatalf("acp mode %q, %v", mode, ok)
+	}
+	if flag, ok := isolated.LaunchFlag(); !ok || flag != "--disable-sandbox" {
+		t.Fatalf("launch flag %q, %v", flag, ok)
+	}
+	if isolated.Label() != "allowAll / sandbox-off" {
+		t.Fatalf("label %q", isolated.Label())
+	}
+	if HarnessKindMuseNative.DiscoveredBySetup() {
+		t.Fatal("setup detects the native adapter")
+	}
+	if !HarnessKindMuse.DiscoveredBySetup() {
+		t.Fatal("setup does not detect Muse")
+	}
+}
+
+func TestNativeMuseProfileHomeEndsInMusesXdgLeaf(t *testing.T) {
+	config := DefaultConfig()
+	config.Profiles["work"] = NewHarnessProfile(HarnessKindMuseNative, "/profiles/work/muse")
+	if err := config.Validate(); err != nil {
+		t.Fatalf("the XDG leaf is muse, not the kind id: %v", err)
+	}
+	profile := config.Profiles["work"]
+	profile.Home = "/profiles/work/muse-native"
+	config.Profiles["work"] = profile
+	err := config.Validate()
+	if err == nil {
+		t.Fatal("a home that is not muse validated")
+	}
+	if !strings.Contains(err.Error(), "must end in /muse") {
+		t.Fatal(err.Error())
 	}
 }
 
@@ -916,7 +982,7 @@ func configTestSampleConfig() Config {
 func TestEveryHarnessIsPointedAtItsStagedHome(t *testing.T) {
 	for _, kind := range HarnessKindAll {
 		environment := map[string]string{}
-		home := filepath.Join("/private/session", kind.ID())
+		home := filepath.Join("/private/session", kind.ProductLeaf())
 		kind.ConfigureStagedHomeEnvironment(home, environment)
 		value, ok := environment[kind.HomeEnv()]
 		if !ok {
@@ -1071,7 +1137,7 @@ func TestUnconstrainedEnforcementSplitsAcpModesFromLaunchControls(t *testing.T) 
 func TestConfiguredApprovalsPreserveOtherProfilesAndSelectGuardians(t *testing.T) {
 	for _, kind := range HarnessKindAll {
 		stored := DefaultConfig()
-		profile := NewHarnessProfile(kind, filepath.Join("/profiles", kind.ID()))
+		profile := NewHarnessProfile(kind, filepath.Join("/profiles", kind.ProductLeaf()))
 		profile.MjolnirGuardian = false
 		stored.Profiles["p"] = profile
 		config := configTestFromTOML(t, configTestTOML(t, stored))
@@ -3617,6 +3683,19 @@ func TestContainerGpuAndShmParsing(t *testing.T) {
 	} {
 		if _, err := ParseContainerGpus(invalid); err == nil {
 			t.Fatalf("%q parsed", invalid)
+		}
+	}
+	// serde_json reads the unit variant from its map form too, with null.
+	for _, input := range []string{`"All"`, `{"All":null}`} {
+		var gpus ContainerGpus
+		if err := json.Unmarshal([]byte(input), &gpus); err != nil || !gpus.All || len(gpus.Devices) != 0 {
+			t.Fatalf("%s decoded as %+v, %v", input, gpus, err)
+		}
+	}
+	for _, invalid := range []string{`{"All":[]}`, `{"All":false}`, `{"All":null,"Devices":["0"]}`, `{"Devices":null}`} {
+		var gpus ContainerGpus
+		if err := json.Unmarshal([]byte(invalid), &gpus); err == nil {
+			t.Fatalf("%s decoded as %+v", invalid, gpus)
 		}
 	}
 	if size, err := ContainerShmSize("16g"); err != nil || size != int64(16)<<30 {

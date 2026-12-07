@@ -18,7 +18,8 @@ flag, OpenCode's `"permission": "allow"` config setting, or DSH's
 `permission_mode` `allow`.
 Muse stages `:ask-me`, selects `allowAll` approvals, turns muse-acp's auto-review
 off, and disables only the sandbox (`--disable-sandbox`), so it runs without
-permission checks like OpenCode. Every other harness's control approves every call. Note that Kimi Code's
+permission checks like OpenCode. The `muse-native` adapter selects its
+`allowAll` mode and starts `muse acp` with `--disable-sandbox`. Every other harness's control approves every call. Note that Kimi Code's
 mode is named `auto` but is not a guardian policy that approves only low-risk
 calls.
 

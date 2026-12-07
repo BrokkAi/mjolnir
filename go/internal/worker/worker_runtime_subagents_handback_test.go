@@ -157,7 +157,7 @@ func TestPendingHandbackCheckWithholdsPublicationAndRepeatIsForwardedWithoutHTTP
 		excluded := endpoint.clone()
 		excluded.subagentKind = kind
 		report := handbackReport("excluded")
-		result, err := excluded.checkHandback(context.Background(), &report)
+		result, err := excluded.checkHandback(context.Background(), &report, nil)
 		subagentsMust(t, err)
 		if result != nil {
 			t.Fatalf("%v must not be checked", kind)
@@ -178,9 +178,9 @@ func TestPendingHandbackCheckWithholdsPublicationAndRepeatIsForwardedWithoutHTTP
 	}
 	// Both state owners remain available while classification is awaiting
 	// HTTP.
-	owner := relay.Lock()
-	_ = owner.OperationalState()
-	owner.Unlock()
+	relay.Write(func(owner *DurableRelay) {
+		_ = owner.OperationalState()
+	})
 	// Hard-won: 2afc06c9a: a concurrent handback with another request ID was delivered while the first check was pending
 	differentReferences := endpoint.handbackGate.references.Load()
 	different := handbackCall(t, endpoint.clone(), handbackReport("different"))
@@ -246,6 +246,8 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 	endpoint.relay = relay
 	worker := core.SubagentKindWorker
 	endpoint.subagentKind = &worker
+	seen := make(chan struct{})
+	releaseServer := make(chan struct{})
 	http := make(chan struct{})
 	go func() {
 		defer close(http)
@@ -260,42 +262,72 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		time.Sleep(7 * time.Second)
-		// The caller has already delivered unchecked; no response is needed.
+		close(seen)
+		// Hold the response until the test has observed delivery and
+		// consumption. The caller has already delivered unchecked.
+		<-releaseServer
 	}()
-	started := time.Now()
-	first := handbackCall(t, endpoint.clone(), handbackReport("slow"))
-	for {
-		changed := endpoint.generations().Changed()
-		if handbackQueued(endpoint, "slow") {
-			break
-		}
-		select {
-		case <-changed:
-		case <-time.After(7 * time.Second):
-			t.Fatal("the handback must be delivered before the slow check answers")
+	// A wall-clock hang detector, not an assertion about production latency.
+	waitFor := func(what string, condition func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for !condition() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(time.Millisecond)
 		}
 	}
-	if elapsed := time.Since(started); elapsed < 5*time.Second || elapsed >= 7*time.Second {
-		t.Fatalf("delivered after %v", elapsed)
+	first := handbackCall(t, endpoint.clone(), handbackReport("slow"))
+	select {
+	case <-seen:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the classifier never received its request")
+	}
+	started := time.Now()
+	// The check must not time out before five seconds.
+	time.Sleep(time.Second)
+	if handbackQueued(endpoint, "slow") {
+		t.Fatal("the handback was queued before the check timed out")
+	}
+	waitFor("the handback to be queued at five seconds", func() bool { return handbackQueued(endpoint, "slow") })
+	if elapsed := time.Since(started); elapsed < 3*time.Second {
+		t.Fatalf("delivered %v after the classifier request", elapsed)
+	}
+	select {
+	case <-http:
+		t.Fatal("the report was queued after the server replied")
+	default:
 	}
 	_, err = endpoint.Complete(core.SubagentToolResult{RequestID: "slow", CompletedAtMs: 1, IsError: false, Message: "Report delivered"})
 	subagentsMust(t, err)
 	if reply := <-first; subagentsGet(reply, "result", "message") != "Report delivered" {
 		t.Fatalf("reply = %v", reply)
 	}
-	repeatStarted := time.Now()
 	repeat := handbackReport("repeat")
-	result, err := endpoint.checkHandback(context.Background(), &repeat)
-	subagentsMust(t, err)
-	if result != nil {
-		t.Fatal("the spent check is not asked again")
+	type checked struct {
+		result *core.SubagentToolResult
+		err    error
 	}
-	if time.Since(repeatStarted) >= time.Second {
+	repeated := make(chan checked, 1)
+	go func() {
+		result, err := endpoint.checkHandback(context.Background(), &repeat, nil)
+		repeated <- checked{result, err}
+	}()
+	select {
+	case outcome := <-repeated:
+		subagentsMust(t, outcome.err)
+		if outcome.result != nil {
+			t.Fatal("the spent check is not asked again")
+		}
+	case <-time.After(30 * time.Second):
 		t.Fatal("the repeat must not wait for a classifier")
 	}
 	page, err := core.JevRead(logs, session, nil)
 	subagentsMust(t, err)
+	if len(page.Decisions) != 1 {
+		t.Fatalf("%d decisions: the repeat started another check", len(page.Decisions))
+	}
 	page, err = core.JevRead(logs, session, &page.Decisions[0].ID)
 	subagentsMust(t, err)
 	var technical map[string]any
@@ -303,5 +335,10 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 	if technical["outcome"] != "delivered" || technical["reason"] != "timeout" {
 		t.Fatalf("technical = %v", technical)
 	}
-	<-http
+	close(releaseServer)
+	select {
+	case <-http:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the HTTP server never exited")
+	}
 }

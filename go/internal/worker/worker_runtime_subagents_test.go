@@ -1656,13 +1656,14 @@ func TestAdmissionStampsWorkerTurnAndReplayCannotRetargetIt(t *testing.T) {
 	subagentsMust(t, err)
 	relay := NewRelayCell(durable)
 	func() {
-		owner := relay.Lock()
-		defer owner.Unlock()
-		_, err := owner.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil})
-		subagentsMust(t, err)
-		submitRelay(owner.DurableRelay, "original-turn", prompt("first"))
-		_, err = owner.ClaimPendingCommands(true)
-		subagentsMust(t, err)
+		relay.Write(func(owner *DurableRelay) {
+
+			_, err := owner.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil})
+			subagentsMust(t, err)
+			submitRelay(owner, "original-turn", prompt("first"))
+			_, err = owner.ClaimPendingCommands(true)
+			subagentsMust(t, err)
+		})
 	}()
 	endpoint, err := SubagentEndpointOpen(root)
 	subagentsMust(t, err)
@@ -1674,13 +1675,14 @@ func TestAdmissionStampsWorkerTurnAndReplayCannotRetargetIt(t *testing.T) {
 	_, err = endpoint.enqueue(report)
 	subagentsMust(t, err)
 	func() {
-		owner := relay.Lock()
-		defer owner.Unlock()
-		_, err := owner.RecordCommandCompleted("original-turn", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
-		subagentsMust(t, err)
-		submitRelay(owner.DurableRelay, "replacement-turn", prompt("second"))
-		_, err = owner.ClaimPendingCommands(true)
-		subagentsMust(t, err)
+		relay.Write(func(owner *DurableRelay) {
+
+			_, err := owner.RecordCommandCompleted("original-turn", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+			subagentsMust(t, err)
+			submitRelay(owner, "replacement-turn", prompt("second"))
+			_, err = owner.ClaimPendingCommands(true)
+			subagentsMust(t, err)
+		})
 	}()
 	_, err = endpoint.enqueue(report)
 	subagentsMust(t, err)
@@ -1700,14 +1702,15 @@ func TestHandbackAdmissionOwnsTheHarnessTurnInEitherOrder(t *testing.T) {
 		subagentsMust(t, err)
 		relay := NewRelayCell(durable)
 		func() {
-			owner := relay.Lock()
-			defer owner.Unlock()
-			owner.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
-			_, err := owner.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil})
-			subagentsMust(t, err)
-			if opened {
-				subagentsMust(t, owner.openHarnessTurnIfAllowed())
-			}
+			relay.Write(func(owner *DurableRelay) {
+
+				owner.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
+				_, err := owner.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil})
+				subagentsMust(t, err)
+				if opened {
+					subagentsMust(t, owner.openHarnessTurnIfAllowed())
+				}
+			})
 		}()
 		endpoint, err := SubagentEndpointOpen(root)
 		subagentsMust(t, err)
@@ -1716,9 +1719,11 @@ func TestHandbackAdmissionOwnsTheHarnessTurnInEitherOrder(t *testing.T) {
 		report.Action = core.SubagentToolActionHandback{Message: "report"}
 		_, err = endpoint.enqueue(report)
 		subagentsMust(t, err)
-		owner := relay.Lock()
-		expected, ok := owner.originatingCommandID()
-		owner.Unlock()
+		var expected string
+		var ok bool
+		relay.Write(func(owner *DurableRelay) {
+			expected, ok = owner.originatingCommandID()
+		})
 		if !ok || !strings.HasPrefix(expected, "harness-turn-") {
 			t.Fatalf("origin = %q", expected)
 		}
@@ -2187,15 +2192,16 @@ func subagentsWoken(wake *dispatchWakeChannel) bool {
 
 // subagentsReturnedEvents are the journaled daemon-return wakes.
 func subagentsReturnedEvents(relay *RelayCell) []core.MailboxEvent {
-	owner := relay.Lock()
-	defer owner.Unlock()
-	var returned []core.MailboxEvent
-	for _, event := range owner.pendingMailboxEvents() {
-		if strings.HasPrefix(event.Key, "daemon-returned-") {
-			returned = append(returned, event)
+	return RelayWriteValue(relay, func(owner *DurableRelay) []core.MailboxEvent {
+
+		var returned []core.MailboxEvent
+		for _, event := range owner.pendingMailboxEvents() {
+			if strings.HasPrefix(event.Key, "daemon-returned-") {
+				returned = append(returned, event)
+			}
 		}
-	}
-	return returned
+		return returned
+	})
 }
 
 // A routine daemon upgrade takes up to 35 seconds and must stay invisible
@@ -2240,9 +2246,10 @@ func TestDaemonPresenceKeepsAThirtySecondUpgradeTransparentAtTheWorker(t *testin
 	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err == nil {
 		t.Fatal("no return notice is armed")
 	}
-	owner := relay.Lock()
-	pending := len(owner.pendingMailboxEvents())
-	owner.Unlock()
+	var pending int
+	relay.Write(func(owner *DurableRelay) {
+		pending = len(owner.pendingMailboxEvents())
+	})
 	if pending != 0 {
 		t.Fatalf("pending mailbox events = %d", pending)
 	}

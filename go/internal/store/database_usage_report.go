@@ -26,20 +26,23 @@ const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profil
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
     WHERE json_extract(u.body, '$.completed_at_ms') >= ?1
-    AND json_extract(u.body, '$.completed_at_ms') <= ?2
-    AND (?3 IS NULL OR s.profile=?3)`
+    AND json_extract(u.body, '$.completed_at_ms') <= ?2`
 
 const reportActiveSQL = `SELECT m.session_id, s.profile FROM materialized_sessions m
     LEFT JOIN session_turn_selections s ON s.session_id=m.session_id
-        AND s.command_id=json_extract(m.active_turn_json, '$.command_id')
+        AND s.command_id=COALESCE(json_extract(m.active_turn_json, '$.steered_into'),
+                                  json_extract(m.active_turn_json, '$.command_id'))
     WHERE m.active_turn_json IS NOT NULL
-    AND json_extract(m.active_turn_json, '$.started_at_ms') <= ?1
-    AND (?2 IS NULL OR s.profile=?2)`
+    AND COALESCE(s.started_at_ms,
+        CASE WHEN json_extract(m.active_turn_json, '$.steered_into') IS NOT NULL
+                  AND m.running_started_at_ms IS NOT NULL
+             THEN MIN(m.running_started_at_ms, json_extract(m.active_turn_json, '$.started_at_ms'))
+        END, json_extract(m.active_turn_json, '$.started_at_ms')) <= ?1`
 
 // LoadSessionUsageReport reads the report. models is each profile's newest
 // advertised model list, used to price model aliases.
-func LoadSessionUsageReport(query *core.SessionUsageQuery, models map[string][]core.SessionConfigChoice) (core.SessionUsageReport, error) {
-	return loadWith(DatabasePath(), query, time.Now().UnixMilli(), core.ModelCatalogs(models))
+func LoadSessionUsageReport(query *core.SessionUsageQuery, models map[string][]core.SessionConfigChoice, profileProviders map[string]string) (core.SessionUsageReport, error) {
+	return loadWith(DatabasePath(), query, time.Now().UnixMilli(), core.ModelCatalogs(models), profileProviders)
 }
 
 func childUsageRole(member string, category, kind *string) (core.UsageAgentRole, error) {
@@ -73,7 +76,7 @@ func childUsageRole(member string, category, kind *string) (core.UsageAgentRole,
 
 // loadFrom is the test entry point (cfg(test) in Rust): no model catalogs.
 func loadFrom(path string, query *core.SessionUsageQuery, nowMs int64) (core.SessionUsageReport, error) {
-	return loadWith(path, query, nowMs, core.ModelCatalogs{})
+	return loadWith(path, query, nowMs, core.ModelCatalogs{}, map[string]string{})
 }
 
 // usageModelKey is a model group's key, Rust's Option<String>.
@@ -190,7 +193,7 @@ var usageAgentRoles = []core.UsageAgentRole{
 	core.UsageAgentRoleUnclassifiedSubagent,
 }
 
-func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs core.ModelCatalogs) (core.SessionUsageReport, error) {
+func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs core.ModelCatalogs, profileProviders map[string]string) (core.SessionUsageReport, error) {
 	connection, err := openReader(path)
 	if err != nil {
 		return core.SessionUsageReport{}, err
@@ -215,12 +218,13 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		hours[n] = core.HourlyUsage{StartMs: graphStart + int64(n)*core.HourMs}
 	}
 	report := core.SessionUsageReport{
-		SinceMs:      sinceMs,
-		UntilMs:      untilMs,
-		Profiles:     []string{},
-		Sessions:     []core.SessionUsageEstimate{},
-		AgentUsage:   []core.AgentUsageEstimate{},
-		CostUsdTicks: core.KnownCost(0),
+		SinceMs:          sinceMs,
+		UntilMs:          untilMs,
+		ProfileProviders: profileProviders,
+		Profiles:         []string{},
+		Sessions:         []core.SessionUsageEstimate{},
+		AgentUsage:       []core.AgentUsageEstimate{},
+		CostUsdTicks:     core.KnownCost(0),
 	}
 	type root struct {
 		id, name, profile, state string
@@ -264,7 +268,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		profiles[profile] = struct{}{}
 	}
 	report.Profiles = slices.Sorted(maps.Keys(profiles))
-	wanted := query.Profile
+	includesProfile := func(profile *string) bool {
+		return query.IncludesProfile(profile, report.ProfileProviders)
+	}
 	type reportEntry struct {
 		estimate core.SessionUsageEstimate
 		models   usageModelGroups
@@ -361,7 +367,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 	}
 	var turnRows []turnRow
 	err = func() error {
-		rows, err := tx.Query(reportTurnsSQL, min(sinceMs, graphStart), nowMs, wanted)
+		rows, err := tx.Query(reportTurnsSQL, min(sinceMs, graphStart), nowMs)
 		if err != nil {
 			return err
 		}
@@ -380,6 +386,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		return core.SessionUsageReport{}, err
 	}
 	for _, row := range turnRows {
+		if !includesProfile(row.turnProfile) {
+			continue
+		}
 		index, ok := owners[row.member]
 		if !ok {
 			continue
@@ -533,7 +542,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		member  string
 		profile *string
 	}
-	running, err := valuesQueryMap(tx, reportActiveSQL, []any{untilMs, wanted}, func(rows *sql.Rows) (runningTurn, error) {
+	running, err := valuesQueryMap(tx, reportActiveSQL, []any{untilMs}, func(rows *sql.Rows) (runningTurn, error) {
 		var turn runningTurn
 		err := rows.Scan(&turn.member, &turn.profile)
 		return turn, err
@@ -545,6 +554,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		running = nil
 	}
 	for _, turn := range running {
+		if !includesProfile(turn.profile) {
+			continue
+		}
 		if index, ok := owners[turn.member]; ok {
 			entries[index].estimate.Coverage.UnfinishedTurns++
 			profileGroup(turn.profile).Coverage.UnfinishedTurns++
@@ -553,9 +565,8 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 	report.Hours = hours
 	for _, entry := range entries {
 		estimate := entry.estimate
-		// A profile selects its own parents and any parent whose tree ran a
-		// turn on it in the period; only that profile's turns are counted.
-		if wanted != nil && *wanted != estimate.Profile &&
+		// Keep matching parents and any parent whose tree ran a matching turn.
+		if profile := estimate.Profile; !includesProfile(&profile) &&
 			estimate.Coverage.RecordedTurns == 0 && estimate.Coverage.UnfinishedTurns == 0 {
 			continue
 		}

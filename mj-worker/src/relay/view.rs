@@ -8,6 +8,7 @@ pub(crate) struct DrainGateSnapshot {
     native_session_id: Option<String>,
     mailbox_delivery_mode: Option<MailboxDeliveryMode>,
     checkpoint_cut_or_closing: bool,
+    pub(crate) quiesced: bool,
     pub(crate) has_active_lease: bool,
     acp_steers_wake_pending: bool,
     reserve_codex_parent: bool,
@@ -60,6 +61,7 @@ impl DurableRelay {
             native_session_id: self.snapshot.native_session_id.clone(),
             mailbox_delivery_mode: self.mailbox_delivery_mode,
             checkpoint_cut_or_closing,
+            quiesced: self.is_quiesced(),
             has_active_lease,
             acp_steers_wake_pending,
             reserve_codex_parent,
@@ -84,6 +86,7 @@ impl DurableRelay {
             && current.native_session_id.as_deref() == self.snapshot.native_session_id.as_deref()
             && current.mailbox_delivery_mode == self.mailbox_delivery_mode
             && current.checkpoint_cut_or_closing == checkpoint_cut_or_closing
+            && current.quiesced == self.is_quiesced()
             && current.has_active_lease == has_active_lease
             && current.acp_steers_wake_pending == acp_steers_wake_pending
             && current.reserve_codex_parent == reserve_codex_parent
@@ -98,6 +101,7 @@ impl DurableRelay {
             native_session_id: self.snapshot.native_session_id.clone(),
             mailbox_delivery_mode: self.mailbox_delivery_mode,
             checkpoint_cut_or_closing,
+            quiesced: self.is_quiesced(),
             has_active_lease,
             acp_steers_wake_pending,
             reserve_codex_parent,
@@ -158,6 +162,7 @@ mod tests {
             native_session_id: Some("native".into()),
             mailbox_delivery_mode: Some(MailboxDeliveryMode::ToolBoundary),
             checkpoint_cut_or_closing: false,
+            quiesced: false,
             has_active_lease: false,
             acp_steers_wake_pending: false,
             reserve_codex_parent: false,
@@ -223,6 +228,14 @@ mod tests {
         relay.write_blocking(|relay| relay.set_harness_turn_policy(HarnessTurnPolicy::Antigravity));
         assert!(!Arc::ptr_eq(&before, &relay.drain_gate()));
         assert!(drain_needs_lock(&relay.drain_gate(), "PostToolBatch", None));
+        #[cfg(unix)]
+        {
+            let unquiesced = relay.drain_gate();
+            assert!(!unquiesced.quiesced);
+            relay.write_blocking(|relay| relay.set_quiesced_operation(Some("suspend".into())));
+            assert!(relay.drain_gate().quiesced);
+            assert!(!Arc::ptr_eq(&unquiesced, &relay.drain_gate()));
+        }
     }
     #[test]
     fn spoiling_a_live_checkpoint_cut_publishes_the_drain_gate() {

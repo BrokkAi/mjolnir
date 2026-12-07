@@ -2207,6 +2207,23 @@ fn hidden_prompt_context_is_removed_from_harness_visible_text() {
         strip_hidden_prompt_context("<user-request>keep me</user-request>"),
         "<user-request>keep me</user-request>"
     );
+
+    let mailbox = mj_core::mailbox::render_mailbox_events(&[mj_core::mailbox::MailboxEvent {
+        key: "api:plain".into(),
+        source: "api".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "A plain event.".into(),
+        },
+    }]);
+    assert!(mailbox.starts_with("<untrusted-mailbox-events>"));
+    assert_eq!(strip_hidden_prompt_context(&mailbox), "");
+    let with_prompt = format!("{mailbox}\n\nship the visible change");
+    assert_eq!(
+        strip_hidden_prompt_context(&with_prompt),
+        "ship the visible change"
+    );
 }
 
 /// Codex receives hidden context as an embedded resource, and codex-acp gives
@@ -11897,11 +11914,13 @@ fn push_review_requests_require_protocol_43_and_old_turn_captures_still_decode()
     use mj_core::relay::{CaptureScope, ReviewerRequest};
     for request in [
         ReviewerRequest::CaptureDelta {
+            default_base: false,
             repositories: None,
             baselines: Default::default(),
             scope: CaptureScope::PushableCommits,
         },
         ReviewerRequest::RecordReviewed {
+            stacked: Default::default(),
             trees: Default::default(),
         },
     ] {
@@ -11915,6 +11934,7 @@ fn push_review_requests_require_protocol_43_and_old_turn_captures_still_decode()
     let scoped = mj_core::relay::RelayRequest::Reviewer {
         role: None,
         request: ReviewerRequest::CaptureDelta {
+            default_base: false,
             repositories: Some(vec![std::path::PathBuf::from("/worktree")]),
             baselines: Default::default(),
             scope: CaptureScope::PushableCommits,
@@ -11923,6 +11943,7 @@ fn push_review_requests_require_protocol_43_and_old_turn_captures_still_decode()
     assert!(!scoped.supported_at(48));
     assert!(scoped.supported_at(49));
     let legacy = ReviewerRequest::CaptureDelta {
+        default_base: false,
         repositories: None,
         baselines: Default::default(),
         scope: CaptureScope::PushableCommits,
@@ -11939,6 +11960,7 @@ fn push_review_requests_require_protocol_43_and_old_turn_captures_still_decode()
     assert!(matches!(
         old,
         ReviewerRequest::CaptureDelta {
+            default_base: false,
             repositories: None,
             scope: CaptureScope::PushableCommits,
             ..

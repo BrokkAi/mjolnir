@@ -23,6 +23,9 @@ type SessionMirrorRecord struct {
 	PublishedAt    string
 	BuildDir       string
 	ManifestJSON   string
+	// IsSealed: the published generation is the one a lifecycle transition
+	// sealed as final.
+	IsSealed bool
 }
 
 // PublishOutcome is the result of publishing a generation: PublishOutcomePublished
@@ -30,8 +33,13 @@ type SessionMirrorRecord struct {
 type PublishOutcome interface{ isPublishOutcome() }
 
 // PublishOutcomePublished is a publication that took effect; ReplacedBuildDir
-// is the build directory of the generation it replaced.
-type PublishOutcomePublished struct{ ReplacedBuildDir *string }
+// is the build directory of the generation it replaced, and Generation and
+// PublishedAtMs identify the publication that was stored.
+type PublishOutcomePublished struct {
+	ReplacedBuildDir *string
+	Generation       int64
+	PublishedAtMs    int64
+}
 
 // PublishOutcomeStale is a publication refused because the stored generation
 // is the same or newer.
@@ -42,18 +50,30 @@ func (PublishOutcomeStale) isPublishOutcome()     {}
 
 // PublishGeneration records generation as the session's published mirror
 // unless the stored one is the same or newer.
-func PublishGeneration(sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string) (PublishOutcome, error) {
+func PublishGeneration(sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string, isFinal bool) (PublishOutcome, error) {
 	return submitDatabaseWrite("publish session mirror", func(connection *Connection) (PublishOutcome, error) {
-		return publishWith(connection, sessionID, generation, captureOrdinal, buildDir, manifestJSON)
+		return publishWith(connection, sessionID, generation, captureOrdinal, buildDir, manifestJSON, isFinal)
 	})
 }
 
-func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string) (PublishOutcome, error) {
+func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string, isFinal bool) (PublishOutcome, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	// A rollback may restart the source before its Running transition clears
+	// the intent. Capturing may retry a final sync; later Move phases can
+	// retry the destination because no prompt is admitted before Running.
+	if !isFinal {
+		var intent bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=?1)", sessionID).Scan(&intent); err != nil {
+			return nil, err
+		}
+		if intent {
+			return PublishOutcomeStale{}, nil
+		}
+	}
 	var oldGeneration int64
 	var oldBuildDir string
 	err = tx.QueryRow("SELECT generation, build_dir FROM session_mirrors WHERE session_id=?1", sessionID).
@@ -65,18 +85,89 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 	if found && oldGeneration >= generation {
 		return PublishOutcomeStale{}, nil
 	}
+	publishedAtMs := time.Now().UnixMilli()
+	publishedAtTime := time.UnixMilli(publishedAtMs)
+	if seconds := publishedAtTime.Unix(); seconds < core.ChronoMinUnix || seconds > core.ChronoMaxUnix {
+		return nil, errors.New("mirror publication timestamp out of range")
+	}
+	publishedAt := core.FormatChronoRFC3339(publishedAtTime)
 	if _, err := tx.Exec("INSERT INTO session_mirrors (session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, capture_ordinal=excluded.capture_ordinal, published_at=excluded.published_at, build_dir=excluded.build_dir, manifest_json=excluded.manifest_json WHERE excluded.generation > session_mirrors.generation",
-		sessionID, generation, captureOrdinal, core.FormatChronoRFC3339(time.Now()), buildDir, manifestJSON); err != nil {
+		sessionID, generation, captureOrdinal, publishedAt, buildDir, manifestJSON); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	published := PublishOutcomePublished{}
+	published := PublishOutcomePublished{Generation: generation, PublishedAtMs: publishedAtMs}
 	if found {
 		published.ReplacedBuildDir = &oldBuildDir
 	}
 	return published, nil
+}
+
+// SealPublishedGeneration seals only the currently published generation, in
+// the lifecycle owner's transaction. False when generation is no longer the
+// published one.
+func SealPublishedGeneration(tx Queryer, sessionID string, generation int64) (bool, error) {
+	changed, err := changedRows(tx.Exec("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=?1 AND generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionID, generation))
+	return changed != 0, err
+}
+
+// SuspendGeneration is the final generation a suspend recorded: Rust's enum
+// has the single variant Published, the published generation's number and
+// whether it is a history-only capture.
+type SuspendGeneration struct {
+	Generation  int64
+	HistoryOnly bool
+}
+
+// RecordSuspendGeneration persists the final publication identity, only while
+// the session is closing.
+func RecordSuspendGeneration(sessionID string, generation int64, historyOnly bool) error {
+	if generation <= 0 {
+		return errors.New("invalid suspend generation")
+	}
+	_, err := submitDatabaseWrite("record suspend generation", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		changed, err := changedRows(tx.Exec("INSERT INTO session_suspend_generations (session_id, generation, history_only) SELECT s.session_id, m.generation, ?3 FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=?1 AND s.state IN ('closing','destroying') AND m.generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, history_only=excluded.history_only", sessionID, generation, historyOnly))
+		if err != nil {
+			return unitResult{}, err
+		}
+		if changed != 1 {
+			return unitResult{}, errors.New("suspend generation is no longer published or session is not closing")
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
+// LoadSuspendGeneration is the generation recorded as the session's final
+// publication, if any.
+func LoadSuspendGeneration(sessionID string) (*SuspendGeneration, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	var generation int64
+	var historyOnly bool
+	err = connection.QueryRow("SELECT generation, history_only FROM session_suspend_generations WHERE session_id=?1", sessionID).Scan(&generation, &historyOnly)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Zero was the unpublished intent written by older daemons. Recovery
+	// treats it like an absent publication and repeats the capture.
+	if generation <= 0 {
+		return nil, nil
+	}
+	return &SuspendGeneration{Generation: generation, HistoryOnly: historyOnly}, nil
 }
 
 // LoadPublishedGeneration is the session's published mirror, if it has one.
@@ -87,8 +178,8 @@ func LoadPublishedGeneration(sessionID string) (*SessionMirrorRecord, error) {
 	}
 	defer connection.Close()
 	var record SessionMirrorRecord
-	err = connection.QueryRow("SELECT session_id, generation, capture_ordinal, published_at, build_dir, manifest_json FROM session_mirrors WHERE session_id=?1", sessionID).
-		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.ManifestJSON)
+	err = connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation) FROM session_mirrors m WHERE m.session_id=?1", sessionID).
+		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.ManifestJSON, &record.IsSealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -4,8 +4,8 @@ use std::{future::Future, pin::Pin, time::Duration};
 
 use anyhow::{Context, Result};
 use crossterm::event::Event;
+use mj_core::runtime::JoinHandle;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
 
 const MIN_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 const REPORT_TIMEOUT: Duration = Duration::from_secs(30);

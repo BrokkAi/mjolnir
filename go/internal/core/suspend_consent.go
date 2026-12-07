@@ -12,6 +12,20 @@ import (
 	"strings"
 )
 
+// UnreadableIdentityPrefix marks fallback metadata identities for unreadable
+// untracked files.
+const UnreadableIdentityPrefix = "unreadable:"
+
+// InterruptRefusalHint is the shared hint token for suspend refusals that
+// explicit interrupt consent bypasses.
+const InterruptRefusalHint = "pass --interrupt"
+
+// IsInterruptSuspendRefusal reports whether a suspend refusal is one that
+// explicit interrupt consent bypasses.
+func IsInterruptSuspendRefusal(err string) bool {
+	return strings.Contains(err, InterruptRefusalHint)
+}
+
 type CheckoutKey struct {
 	RepositoryID string `json:"repository_id"`
 	CheckoutPath string `json:"checkout_path"`
@@ -66,6 +80,16 @@ type UntrackedItem struct {
 	Identity FileIdentity
 	Commit   string
 	Message  string
+}
+
+// HasUnreadableIdentity reports whether this item's identity is the fallback
+// for a file that could not be read, which no shown consent can authorize.
+func (i UntrackedItem) HasUnreadableIdentity() bool {
+	switch i.Kind {
+	case UntrackedItemPath, UntrackedItemNestedRepository, UntrackedItemKeepDirFile:
+		return strings.HasPrefix(i.Identity.AsStr(), UnreadableIdentityPrefix)
+	}
+	return false
 }
 
 type untrackedItemFile struct {
@@ -225,6 +249,9 @@ func (c *UntrackedConsent) Covers(item *UntrackedItem) bool {
 	case ConsentAny:
 		return true
 	case ConsentShown:
+		if item.HasUnreadableIdentity() {
+			return false
+		}
 		for _, shown := range c.Shown {
 			if shown.Equal(*item) {
 				return true
@@ -346,6 +373,7 @@ type CaptureConsent struct {
 // when a suspend is accepted, and sent over the daemon wire and HTTP API.
 // Serialized with deny_unknown_fields.
 type SuspendConsent struct {
+	Interrupt           bool             `json:"interrupt,omitempty"`
 	DiscardUntracked    UntrackedConsent `json:"discard_untracked"`
 	AbortOperations     OperationConsent `json:"abort_operations"`
 	WithoutCheckpoint   bool             `json:"without_checkpoint"`
@@ -626,6 +654,8 @@ type WorkerPreflightRepo struct {
 	ExcludeCommits *[]string `json:"exclude_commits,omitempty"`
 	KeepDir        *string   `json:"keep_dir,omitempty"`
 	OriginOverride *string   `json:"origin_override,omitempty"`
+	// AcceptedOriginOverride is serialized only when set.
+	AcceptedOriginOverride bool `json:"accepted_origin_override,omitempty"`
 }
 
 func (r *WorkerPreflightRepo) UnmarshalJSON(data []byte) error {
@@ -643,6 +673,8 @@ type WorkerSuspendPreflightSpec struct {
 	SessionID    string                `json:"session_id"`
 	Repositories []WorkerPreflightRepo `json:"repositories"`
 	DryRun       bool                  `json:"dry_run"`
+	// IncludeOrigins is serialized only when set.
+	IncludeOrigins bool `json:"include_origins,omitempty"`
 }
 
 func (s WorkerSuspendPreflightSpec) MarshalJSON() ([]byte, error) {
@@ -663,6 +695,9 @@ func (s *WorkerSuspendPreflightSpec) UnmarshalJSON(data []byte) error {
 
 // WorkerSuspendPreflightResult is serialized with deny_unknown_fields.
 type WorkerSuspendPreflightResult struct {
+	// AcceptedOrigins is serialized only when present; a value is null for a
+	// repository with no origin.
+	AcceptedOrigins    *map[string]*string     `json:"accepted_origins,omitempty"`
 	Untracked          []UntrackedPath         `json:"untracked"`
 	NestedRepositories []UntrackedPath         `json:"nested_repositories"`
 	UntrackedStashes   []SuspendUntrackedStash `json:"untracked_stashes"`
@@ -697,6 +732,8 @@ func (r *WorkerSuspendPreflightResult) UnmarshalJSON(data []byte) error {
 
 // SuspendPreflight is serialized with deny_unknown_fields.
 type SuspendPreflight struct {
+	// AcceptedOrigins is never serialized.
+	AcceptedOrigins         map[string]AcceptedOrigin  `json:"-"`
 	SessionID               string                     `json:"session_id"`
 	Untracked               []UntrackedPath            `json:"untracked"`
 	NestedRepositories      []UntrackedPath            `json:"nested_repositories"`
@@ -746,6 +783,30 @@ func OwningChildrenSuspendWarning(count uint64) (string, bool) {
 }
 
 func (p *SuspendPreflight) HasBlockers() bool { return len(p.Blockers) > 0 }
+
+// HasUnreadableUntracked reports whether a non-raw preflight lists an
+// untracked item whose identity is the unreadable-file fallback.
+func (p *SuspendPreflight) HasUnreadableUntracked() bool {
+	if p.Raw {
+		return false
+	}
+	for _, entry := range p.Untracked {
+		if strings.HasPrefix(entry.Identity.AsStr(), UnreadableIdentityPrefix) {
+			return true
+		}
+	}
+	for _, entry := range p.NestedRepositories {
+		if strings.HasPrefix(entry.Identity.AsStr(), UnreadableIdentityPrefix) {
+			return true
+		}
+	}
+	for _, entry := range p.KeepDirEntries {
+		if strings.HasPrefix(entry.Identity.AsStr(), UnreadableIdentityPrefix) {
+			return true
+		}
+	}
+	return false
+}
 
 func (p *SuspendPreflight) UntrackedCount() int {
 	return len(p.Untracked) + len(p.NestedRepositories) + len(p.UntrackedStashes) + len(p.KeepDirEntries)
@@ -803,6 +864,7 @@ func (p *SuspendPreflight) ShownOperationConsent() OperationConsent {
 
 func (p *SuspendPreflight) ShownConsent() SuspendConsent {
 	return SuspendConsent{
+		Interrupt:        false,
 		DiscardUntracked: p.ShownUntrackedConsent(),
 		AbortOperations:  p.ShownOperationConsent(),
 	}

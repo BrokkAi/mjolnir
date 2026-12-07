@@ -197,13 +197,13 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 func TestRuntimeEventDeliveryWaitsForBoundedChannelCapacity(t *testing.T) {
 	eventsQueue := newRuntimeEventQueue(1)
 	events := eventsQueue.receiver()
-	if err := emitRuntimeEvent(context.Background(), eventsQueue, core.RuntimeEventWarning{Message: "first"}); err != nil {
+	if err := emitRuntimeEvent(context.Background(), RuntimeEventSenderFrom(eventsQueue), core.RuntimeEventWarning{Message: "first"}); err != nil {
 		t.Fatal(err)
 	}
 
 	blocked := make(chan error, 1)
 	go func() {
-		blocked <- emitRuntimeEvent(context.Background(), eventsQueue, core.RuntimeEventWarning{Message: "second"})
+		blocked <- emitRuntimeEvent(context.Background(), RuntimeEventSenderFrom(eventsQueue), core.RuntimeEventWarning{Message: "second"})
 	}()
 	time.Sleep(20 * time.Millisecond)
 	if _, finished := acpTestsTryRecv(blocked); finished {

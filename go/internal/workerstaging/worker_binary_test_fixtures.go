@@ -141,7 +141,7 @@ func LoginBytes(kind core.HarnessKind, generation int64) []byte {
 			"refresh_token": refresh,
 			"expires_at":    fmt.Sprintf("2026-10-%02dT09:00:00Z", 10+generation),
 		}}
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		login = map[string]any{
 			"schema_version": 1,
 			"providers": map[string]any{"meta": map[string]any{
@@ -173,6 +173,8 @@ func LoginBytes(kind core.HarnessKind, generation int64) []byte {
 		}}
 	case core.HarnessKindDsh:
 		panic("DSH keeps no login; its key comes from DEEPSEEK_API_KEY")
+	case core.HarnessKindMcode:
+		panic("MiniMax Code uses MINIMAX_API_KEY")
 	default:
 		panic(fmt.Sprintf("no login fixture for %s", kind))
 	}

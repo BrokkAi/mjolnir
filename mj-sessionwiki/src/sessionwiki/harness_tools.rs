@@ -12,7 +12,7 @@ pub(super) const fn tool_name(kind: HarnessKind) -> &'static str {
         HarnessKind::Codex => "codex",
         HarnessKind::Kimi => "kimi-code",
         HarnessKind::Grok => "grok-build",
-        HarnessKind::Muse => "muse",
+        HarnessKind::Muse | HarnessKind::MuseNative => "muse",
         HarnessKind::OpenCode => "opencode",
         HarnessKind::Dsh => "dsh",
         HarnessKind::Antigravity => "antigravity",

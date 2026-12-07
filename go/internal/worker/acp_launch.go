@@ -285,6 +285,9 @@ type LaunchSpec struct {
 	// bridge starts.
 	ImportedLogins  *ImportedLogins
 	ExecutionPolicy core.ExecutionPolicy
+	// Discovery: a discovery probe enumerates choices without selecting a
+	// policy mode.
+	Discovery bool
 	// ApprovalChoices are the profile's approval choices from the launch
 	// config: the Claude permission mode, read only through
 	// sessionEnforcement, and whether the Mjolnir guardian reviews, read only

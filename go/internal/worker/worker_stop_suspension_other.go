@@ -9,6 +9,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -22,7 +23,7 @@ func waitForSuspend(ctx context.Context, _ *SuspendSignal) (core.SuspendRequest,
 	return core.SuspendRequest{}, ctx.Err()
 }
 
-func finishSuspend(context.Context, string, string, core.SuspendRequest) error {
+func finishSuspend(context.Context, string, string, core.SuspendRequest, *string) error {
 	panic("unreachable: an unsupported suspend signal is always pending")
 }
 
@@ -30,4 +31,16 @@ func finishSuspend(context.Context, string, string, core.SuspendRequest) error {
 // checkout quiet.
 func quiesceCheckpointCheckout(string, string, *core.SuspendCapture) error {
 	return core.RefusalPrecondition("Managed checkout quiescence requires Linux or macOS")
+}
+
+// FencedSuspendRequest is the error context of a failed suspend publication;
+// no publication happens on this platform.
+type FencedSuspendRequest struct{ Request core.SuspendRequest }
+
+func (*FencedSuspendRequest) Error() string { return "suspend request may have been published" }
+
+// requestQuiescenceOnHost refuses: only Linux and macOS can quiesce a
+// managed checkout.
+func requestQuiescenceOnHost(string, string, string, []string, func(bool)) (*core.SuspendRequest, error) {
+	return nil, errors.New("managed checkout quiescence requires Linux or macOS")
 }

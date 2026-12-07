@@ -193,7 +193,7 @@ fn project_memory_socket(
     endpoint: unix::ProjectMemoryEndpoint,
 ) -> (
     tokio::net::UnixStream,
-    tokio::task::JoinHandle<anyhow::Result<()>>,
+    mj_core::runtime::JoinHandle<anyhow::Result<()>>,
 ) {
     let (server, client) = tokio::net::UnixStream::pair().unwrap();
     let (wake, _) = mpsc::channel(1);
@@ -8576,7 +8576,7 @@ fn attach_frame(request_id: &str, after_ordinal: u64, after_digest: &str) -> Vec
 /// fsync is deliberately left out of it.
 struct LiveRecorder {
     stop: Arc<std::sync::atomic::AtomicBool>,
-    task: tokio::task::JoinHandle<(u64, std::time::Duration)>,
+    task: mj_core::runtime::JoinHandle<(u64, std::time::Duration)>,
 }
 
 impl LiveRecorder {
@@ -10815,7 +10815,7 @@ async fn coordinator_behind_a_ready_barrier(
     Arc<RelayCell>,
     mpsc::Sender<RuntimeEvent>,
     mpsc::Sender<()>,
-    tokio::task::JoinHandle<anyhow::Result<()>>,
+    mj_core::runtime::JoinHandle<anyhow::Result<()>>,
     mj_core::relay::RelayCursor,
 ) {
     let mut durable = DurableRelay::open(temp.path(), SESSION_ID, "1.0.0").unwrap();
@@ -14406,6 +14406,8 @@ async fn submit_peer_mailbox_socket_acceptance_wakes_dispatch() {
     server_task.await.unwrap().unwrap();
 }
 
+// Hard-won: 538c97179: reading quiescence through the relay writer stalled an
+// empty hook drain behind a sync write.
 #[tokio::test(flavor = "current_thread")]
 async fn injected_sync_stall_does_not_block_empty_claude_or_codex_hook() {
     use crate::relay::HarnessTurnPolicy;

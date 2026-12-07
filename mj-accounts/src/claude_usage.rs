@@ -1494,7 +1494,7 @@ Last 7d · 5966 requests · 78 sessions
 
     async fn spawn_usage_server(
         reject_first: bool,
-    ) -> (String, UsageServerState, tokio::task::JoinHandle<()>) {
+    ) -> (String, UsageServerState, mj_core::runtime::JoinHandle<()>) {
         let state = UsageServerState {
             reject_first,
             authorizations: Arc::new(Mutex::new(Vec::new())),
@@ -1635,7 +1635,7 @@ Last 7d · 5966 requests · 78 sessions
     async fn usage_status_only(
         status: StatusCode,
         retry_after: Option<&'static str>,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    ) -> (String, mj_core::runtime::JoinHandle<()>) {
         let app = Router::new().route(
             "/usage",
             get(move || async move {

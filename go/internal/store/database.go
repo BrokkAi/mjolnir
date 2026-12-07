@@ -24,7 +24,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-const schemaVersion int64 = 172
+const mirrorSealRevision int64 = 173
+const spawnWorktreeRevision int64 = 176
+const historyOnlyIntentRevision int64 = 178
+const mailboxAttemptRevision int64 = 179
+const lifecycleMirrorIntentRevision int64 = 180
+const ProjectionGenerationRevision int64 = 181
+const turnSelectionStartRevision int64 = 182
+const nativeConversationLogRevision int64 = 183
+const interruptConsentRevision int64 = 184
+const commandResultsRevision int64 = 185
+const schemaVersion int64 = commandResultsRevision
 
 // StoreSchemaVersion is the schema revision this build reads and writes,
 // for migration peers to compare.

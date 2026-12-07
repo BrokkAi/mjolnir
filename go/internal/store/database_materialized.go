@@ -32,6 +32,184 @@ func LoadMaterializedSession(sessionID string) (*core.MaterializedSession, error
 	return LoadMaterializedSessionFrom(DatabasePath(), sessionID)
 }
 
+// ProjectionSupersededError is the failure of a projection write whose
+// generation is no longer the durable one.
+type ProjectionSupersededError struct {
+	SessionID          string
+	ExpectedGeneration uint64
+	DurableGeneration  uint64
+}
+
+func (e *ProjectionSupersededError) Error() string {
+	return fmt.Sprintf("projection for %s was superseded (expected generation %d, durable generation %d)",
+		e.SessionID, e.ExpectedGeneration, e.DurableGeneration)
+}
+
+func generationWith(connection Queryer, sessionID string) (uint64, error) {
+	generation, present, err := generationIfPresentWith(connection, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if !present {
+		return 0, fmt.Errorf("missing projection for %s", sessionID)
+	}
+	return generation, nil
+}
+
+func generationIfPresentWith(connection Queryer, sessionID string) (uint64, bool, error) {
+	var generation uint64
+	err := connection.QueryRow("SELECT projection_generation FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return generation, true, nil
+}
+
+func checkGeneration(connection Queryer, sessionID string, expected uint64) error {
+	durable, err := generationWith(connection, sessionID)
+	if err != nil {
+		return err
+	}
+	if durable != expected {
+		return &ProjectionSupersededError{SessionID: sessionID, ExpectedGeneration: expected, DurableGeneration: durable}
+	}
+	return nil
+}
+
+func ReadProjectionGeneration(sessionID string) (uint64, error) {
+	tx, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return 0, err
+	}
+	defer done()
+	return generationWith(tx, sessionID)
+}
+
+func ReadProjectionGenerationIfPresent(sessionID string) (uint64, bool, error) {
+	tx, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return 0, false, err
+	}
+	defer done()
+	return generationIfPresentWith(tx, sessionID)
+}
+
+// LoadMaterializedSessionWithGeneration loads a projection and its
+// generation from one snapshot. The session is nil when it has none.
+func LoadMaterializedSessionWithGeneration(sessionID string) (*core.MaterializedSession, uint64, error) {
+	tx, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, 0, err
+	}
+	defer done()
+	projection, err := loadMaterializedSessionWith(tx, sessionID)
+	if err != nil || projection == nil {
+		return nil, 0, err
+	}
+	generation, err := generationWith(tx, sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return projection, generation, nil
+}
+
+// AdvanceProjectionGenerationIfFrontier supersedes the projection's
+// generation when its frontier is still the one the caller observed. A
+// non-nil replaceQueue replaces the queue in the same transaction.
+func AdvanceProjectionGenerationIfFrontier(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt) (bool, error) {
+	var queue *[]core.MaterializedQueuedPrompt
+	if replaceQueue != nil {
+		cloned := slices.Clone(*replaceQueue)
+		queue = &cloned
+	}
+	return submitDatabaseWrite("advance projection generation if frontier matches", func(connection *Connection) (bool, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		matched, err := advanceProjectionGenerationIfFrontierWith(tx, sessionID, expectedOrdinal, expectedDigest, queue)
+		if err != nil {
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return matched, nil
+	})
+}
+
+func advanceProjectionGenerationIfFrontierWith(tx *sql.Tx, sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt) (bool, error) {
+	result, err := tx.Exec("UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3",
+		sessionID, expectedOrdinal, expectedDigest)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if changed == 0 {
+		return false, nil
+	}
+	if replaceQueue != nil {
+		if err := replaceMaterializedQueue(tx, sessionID, *replaceQueue); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// ProjectedSteering is the worker-reported steering state at the projection
+// frontier. Present only when a projection page committed the state for that
+// exact frontier; an older or missing row leaves the caller to fall back to
+// its recovery copy.
+type ProjectedSteering struct {
+	ThroughOrdinal uint64
+	ThroughDigest  string
+	Steering       *core.SteeringOperation
+}
+
+// LoadSessionSteering reads the projected steering state; nil when the
+// session has none.
+func LoadSessionSteering(sessionID string) (*ProjectedSteering, error) {
+	return loadSessionSteeringFrom(DatabasePath(), sessionID)
+}
+
+func loadSessionSteeringFrom(path string, sessionID string) (*ProjectedSteering, error) {
+	connection, done, err := openReadSnapshot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return readSessionSteering(connection, sessionID)
+}
+
+func readSessionSteering(connection Queryer, sessionID string) (*ProjectedSteering, error) {
+	var throughOrdinal uint64
+	var throughDigest, steeringJSON string
+	err := connection.QueryRow(`SELECT through_ordinal, through_digest, steering_json
+             FROM session_steering WHERE session_id = ?1`, sessionID).Scan(&throughOrdinal, &throughDigest, &steeringJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The sidecar is advisory: a value this build cannot read (a newer status,
+	// or storage damage) leaves the state unknown so the caller falls back to
+	// its recovery copy instead of failing the repair.
+	var steering *core.SteeringOperation
+	if err := json.Unmarshal([]byte(steeringJSON), &steering); err != nil {
+		slog.Warn("ignoring unreadable projected steering state", "session_id", sessionID, "error", err)
+		return nil, nil
+	}
+	return &ProjectedSteering{ThroughOrdinal: throughOrdinal, ThroughDigest: throughDigest, Steering: steering}, nil
+}
+
 // LoadMaterializedSessionSummary loads only the projection fields needed by
 // dashboard session summaries. Transcript bodies for tools, plans, thoughts,
 // and old messages stay in SQLite, which keeps dashboard startup independent
@@ -500,11 +678,13 @@ func LoadMaterializedTurnOutcome(sessionID string) (*MaterializedTurnState, erro
 	return loadMaterializedTurnOutcomeFrom(DatabasePath(), sessionID)
 }
 
-// MaterializedTurnWithQueue is a session's turn state and the command IDs
-// queued behind it, in order (Rust returns them as a pair).
+// MaterializedTurnWithQueue is a session's turn state, the command IDs
+// queued behind it in order, and the last command result (Rust returns them
+// as a triple).
 type MaterializedTurnWithQueue struct {
-	State            MaterializedTurnState
-	QueuedCommandIDs []string
+	State             MaterializedTurnState
+	QueuedCommandIDs  []string
+	LastCommandResult *core.CommandResult
 }
 
 // LoadMaterializedTurnWithQueue reads the turn and its queued continuations
@@ -520,7 +700,7 @@ func loadMaterializedTurnWithQueueFrom(path string, sessionID string) (*Material
 		return nil, err
 	}
 	defer done()
-	state, err := readMaterializedTurnState(connection, sessionID)
+	state, result, err := readMaterializedTurnAndCommandResult(connection, sessionID)
 	if err != nil || state == nil {
 		return nil, err
 	}
@@ -528,7 +708,7 @@ func loadMaterializedTurnWithQueueFrom(path string, sessionID string) (*Material
 	if err != nil {
 		return nil, err
 	}
-	return &MaterializedTurnWithQueue{State: *state, QueuedCommandIDs: queuedCommandIDs}, nil
+	return &MaterializedTurnWithQueue{State: *state, QueuedCommandIDs: queuedCommandIDs, LastCommandResult: result}, nil
 }
 
 // LoadPromptAcceptance reconciles a replayed input after the worker has
@@ -731,6 +911,40 @@ func readMaterializedTurnState(connection Queryer, sessionID string) (*Materiali
 		return nil, err
 	}
 	return state, nil
+}
+
+// readMaterializedTurnAndCommandResult is readMaterializedTurnState with the
+// session's last command result, from the same row.
+func readMaterializedTurnAndCommandResult(connection Queryer, sessionID string) (*MaterializedTurnState, *core.CommandResult, error) {
+	var execution string
+	var started *int64
+	var active, last, command *string
+	err := connection.QueryRow(`SELECT execution_state, running_started_at_ms, active_turn_json, last_turn_outcome_json, last_command_result_json
+         FROM materialized_sessions WHERE session_id=?1`, sessionID).Scan(&execution, &started, &active, &last, &command)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	state := &MaterializedTurnState{}
+	if state.Execution, err = parseMaterializedExecution(execution, started); err != nil {
+		return nil, nil, err
+	}
+	if state.ActiveTurn, err = decodeMaterializedTurn(active, sessionID); err != nil {
+		return nil, nil, err
+	}
+	if state.LastTurnOutcome, err = decodeLastTurnOutcome(last, sessionID); err != nil {
+		return nil, nil, err
+	}
+	var result *core.CommandResult
+	if command != nil {
+		result = new(core.CommandResult)
+		if err := json.Unmarshal([]byte(*command), result); err != nil {
+			return nil, nil, err
+		}
+	}
+	return state, result, nil
 }
 
 // LoadMaterializedFinishedTurnMessage is the answer a session's last
@@ -1029,11 +1243,13 @@ type SpilledToolBody struct {
 }
 
 func SpillAndTrimSettledToolsThrough(sessionID string, frontierOrdinal uint64) ([]SpilledToolBody, error) {
-	items, err := SpillAndTrimSettledToolsVersioned(sessionID, frontierOrdinal)
+	batch, err := drainToolDetailBatches(func(after *ToolDetailCursor) (spilledToolBatch, error) {
+		return submitToolDetailBatch(sessionID, nil, frontierOrdinal, after.clone())
+	})
 	if err != nil {
 		return nil, err
 	}
-	return spilledBodies(items), nil
+	return spilledBodies(batch.items), nil
 }
 
 func SpillAndTrimSettledToolsThroughFrom(path string, sessionID string, frontierOrdinal uint64) ([]SpilledToolBody, error) {
@@ -1043,7 +1259,7 @@ func SpillAndTrimSettledToolsThroughFrom(path string, sessionID string, frontier
 	}
 	defer connection.Close()
 	batch, err := drainToolDetailBatches(func(after *ToolDetailCursor) (spilledToolBatch, error) {
-		return spillToolDetailBatch(connection, dataDirFrom(path), sessionID, frontierOrdinal, after, retentionBatchItems)
+		return spillToolDetailBatch(connection, dataDirFrom(path), sessionID, nil, frontierOrdinal, after, retentionBatchItems)
 	})
 	if err != nil {
 		return nil, err
@@ -1062,9 +1278,9 @@ func spilledBodies(items []core.TranscriptItem) []SpilledToolBody {
 // SpillAndTrimSettledToolsVersioned returns the durable identity and version
 // with each changed body so actors can reconcile the result with their own
 // committed window.
-func SpillAndTrimSettledToolsVersioned(sessionID string, frontierOrdinal uint64) ([]core.TranscriptItem, error) {
+func SpillAndTrimSettledToolsVersioned(sessionID string, expectedGeneration uint64, frontierOrdinal uint64) ([]core.TranscriptItem, error) {
 	batch, err := drainToolDetailBatches(func(after *ToolDetailCursor) (spilledToolBatch, error) {
-		return submitToolDetailBatch(sessionID, frontierOrdinal, after.clone())
+		return submitToolDetailBatch(sessionID, &expectedGeneration, frontierOrdinal, after.clone())
 	})
 	if err != nil {
 		return nil, err
@@ -1073,7 +1289,7 @@ func SpillAndTrimSettledToolsVersioned(sessionID string, frontierOrdinal uint64)
 }
 
 func CompactMaterializedTranscriptThrough(sessionID string, eventFrontier uint64) (core.TranscriptRetention, error) {
-	batch, err := submitToolDetailBatch(sessionID, eventFrontier, nil)
+	batch, err := submitToolDetailBatch(sessionID, nil, eventFrontier, nil)
 	if err != nil {
 		return core.TranscriptRetention{}, err
 	}
@@ -1082,7 +1298,7 @@ func CompactMaterializedTranscriptThrough(sessionID string, eventFrontier uint64
 
 func CompactMaterializedTranscriptAllThrough(sessionID string, eventFrontier uint64) (core.TranscriptRetention, error) {
 	batch, err := drainToolDetailBatches(func(after *ToolDetailCursor) (spilledToolBatch, error) {
-		batch, err := submitToolDetailBatch(sessionID, eventFrontier, after.clone())
+		batch, err := submitToolDetailBatch(sessionID, nil, eventFrontier, after.clone())
 		batch.items = nil
 		return batch, err
 	})
@@ -1099,7 +1315,7 @@ func compactMaterializedTranscriptIn(path string, sessionID string, eventFrontie
 		return core.TranscriptRetention{}, err
 	}
 	defer connection.Close()
-	batch, err := spillToolDetailBatch(connection, dataDirFrom(path), sessionID, eventFrontier, nil, retentionBatchItems)
+	batch, err := spillToolDetailBatch(connection, dataDirFrom(path), sessionID, nil, eventFrontier, nil, retentionBatchItems)
 	if err != nil {
 		return core.TranscriptRetention{}, err
 	}
@@ -1114,7 +1330,7 @@ func compactMaterializedTranscriptAllIn(path string, sessionID string, eventFron
 	}
 	defer connection.Close()
 	batch, err := drainToolDetailBatches(func(after *ToolDetailCursor) (spilledToolBatch, error) {
-		return spillToolDetailBatch(connection, dataDirFrom(path), sessionID, eventFrontier, after, batchSize)
+		return spillToolDetailBatch(connection, dataDirFrom(path), sessionID, nil, eventFrontier, after, batchSize)
 	})
 	if err != nil {
 		return core.TranscriptRetention{}, err
@@ -1161,9 +1377,9 @@ func drainToolDetailBatches(spill func(after *ToolDetailCursor) (spilledToolBatc
 	}
 }
 
-func submitToolDetailBatch(sessionID string, frontierOrdinal uint64, after *ToolDetailCursor) (spilledToolBatch, error) {
+func submitToolDetailBatch(sessionID string, expectedGeneration *uint64, frontierOrdinal uint64, after *ToolDetailCursor) (spilledToolBatch, error) {
 	return submitDatabaseWrite("spill_tool_details", func(connection *Connection) (spilledToolBatch, error) {
-		return spillToolDetailBatch(connection, dataDirFrom(DatabasePath()), sessionID, frontierOrdinal, after, retentionBatchItems)
+		return spillToolDetailBatch(connection, dataDirFrom(DatabasePath()), sessionID, expectedGeneration, frontierOrdinal, after, retentionBatchItems)
 	})
 }
 
@@ -1200,14 +1416,14 @@ func NextToolDetailBackfillSession(after string) (string, uint64, bool, error) {
 // BackfillToolDetailsBatch spills one maintenance batch, releasing the writer
 // before scanning again.
 func BackfillToolDetailsBatch(sessionID string, frontier uint64, after *ToolDetailCursor) (*ToolDetailCursor, error) {
-	batch, err := submitToolDetailBatch(sessionID, frontier, after)
+	batch, err := submitToolDetailBatch(sessionID, nil, frontier, after)
 	if err != nil {
 		return nil, err
 	}
 	return batch.next, nil
 }
 
-func spillToolDetailBatch(connection *Connection, dataDir string, sessionID string, frontier uint64, after *ToolDetailCursor, batchSize int) (spilledToolBatch, error) {
+func spillToolDetailBatch(connection *Connection, dataDir string, sessionID string, expectedGeneration *uint64, frontier uint64, after *ToolDetailCursor, batchSize int) (spilledToolBatch, error) {
 	// Hold the SQLite write reservation across selection and append even when
 	// working against an explicit database without the daemon's writer queue.
 	transaction, err := connection.BeginWith(TransactionImmediate)
@@ -1215,6 +1431,11 @@ func spillToolDetailBatch(connection *Connection, dataDir string, sessionID stri
 		return spilledToolBatch{}, err
 	}
 	defer transaction.Rollback()
+	if expectedGeneration != nil {
+		if err := checkGeneration(transaction, sessionID, *expectedGeneration); err != nil {
+			return spilledToolBatch{}, err
+		}
+	}
 	var unsettledTool bool
 	if err := transaction.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
          WHERE session_id = ?1 AND settled = 0 AND item_kind = 'tool')`, sessionID).Scan(&unsettledTool); err != nil {
@@ -1512,6 +1733,12 @@ func LoadMaterializedActorProjection(sessionID string) (*core.MaterializedSessio
 	return loadMaterializedActorProjectionFrom(DatabasePath(), sessionID)
 }
 
+// LoadMaterializedActorProjectionWithGeneration is the actor projection and
+// the generation it was read at, from one snapshot.
+func LoadMaterializedActorProjectionWithGeneration(sessionID string) (*core.MaterializedSession, *core.ProjectionWindow, uint64, error) {
+	return loadMaterializedActorProjectionWithGenerationFrom(DatabasePath(), sessionID)
+}
+
 // materializedProvisionalTitle is the provisional title derived from the oldest user
 // message, if any.
 func materializedProvisionalTitle(connection Queryer, sessionID string) (*string, error) {
@@ -1542,28 +1769,38 @@ func materializedFromFields(sessionID string, fields *materializedSessionFields,
 		PendingElicitations: fields.pendingElicitations,
 		ActiveTurn:          fields.activeTurn,
 		LastTurnOutcome:     fields.lastTurnOutcome,
+		LastCommandResult:   fields.lastCommandResult,
 	}
 }
 
 func loadMaterializedActorProjectionFrom(path string, sessionID string) (*core.MaterializedSession, *core.ProjectionWindow, error) {
+	projection, window, _, err := loadMaterializedActorProjectionWithGenerationFrom(path, sessionID)
+	return projection, window, err
+}
+
+func loadMaterializedActorProjectionWithGenerationFrom(path string, sessionID string) (*core.MaterializedSession, *core.ProjectionWindow, uint64, error) {
 	connection, done, err := openReadSnapshot(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	defer done()
 	fields, err := readMaterializedSessionFields(connection, sessionID)
 	if err != nil || fields == nil {
-		return nil, nil, err
+		return nil, nil, 0, err
+	}
+	generation, err := generationWith(connection, sessionID)
+	if err != nil {
+		return nil, nil, 0, err
 	}
 	latestTurn, err := lastMaterializedTurnStart(connection, sessionID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	var desired uint64
 	err = connection.QueryRow(`SELECT position FROM materialized_transcript_items WHERE session_id=?1
          ORDER BY position DESC, stable_id DESC LIMIT 1 OFFSET ?2`, sessionID, ProjectionTailItems-1).Scan(&desired)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	boundary := desired
 	if latestTurn == nil {
@@ -1574,7 +1811,7 @@ func loadMaterializedActorProjectionFrom(path string, sessionID string) (*core.M
 	var start uint64
 	if err := connection.QueryRow(fmt.Sprintf(`SELECT COALESCE(MAX(position),0) FROM materialized_transcript_items
              WHERE session_id=?1 AND position<=?2 AND %s`, turnStartSQL()), sessionID, boundary).Scan(&start); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	// Find old unsettled turns, then read only their distinct ranges.
 	type span struct{ begin, end uint64 }
@@ -1595,7 +1832,7 @@ func loadMaterializedActorProjectionFrom(path string, sessionID string) (*core.M
 		return rows.Err()
 	}()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	ranges := slices.SortedFunc(maps.Keys(rangeSet), func(a, b span) int {
 		if a.begin != b.begin {
@@ -1617,38 +1854,38 @@ func loadMaterializedActorProjectionFrom(path string, sessionID string) (*core.M
 		before := &core.TranscriptCursor{Position: r.end, StableID: ""}
 		items, err := readTranscriptRange(connection, sessionID, r.begin, before, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		transcriptItems = append(transcriptItems, items...)
 	}
 	tail, err := readTranscriptRange(connection, sessionID, start, nil, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	transcriptItems = append(transcriptItems, tail...)
 	var total int
 	if err := connection.QueryRow("SELECT COUNT(*) FROM materialized_transcript_items WHERE session_id=?1", sessionID).Scan(&total); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	window := &core.ProjectionWindow{
 		OmittedItems:            total - len(transcriptItems),
 		LatestTurnStartPosition: latestTurn,
 	}
 	if window.LatestUnreadEventOrdinal, err = readLatestUnreadEventOrdinal(connection, sessionID); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if window.ProvisionalTitle, err = materializedProvisionalTitle(connection, sessionID); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	queued, err := readMaterializedQueuedPrompts(connection, sessionID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	materialized := materializedFromFields(sessionID, fields, transcriptItems, queued)
 	if err := materialized.Validate(); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
-	return &materialized, window, nil
+	return &materialized, window, generation, nil
 }
 
 func LoadTranscriptHistory(sessionID string, before *core.TranscriptCursor, limit int) (*core.TranscriptHistoryPage, error) {
@@ -1873,10 +2110,12 @@ func replaceMaterializedQueuedPromptsIn(path string, sessionID string, queuedPro
 // which live conversations have moved since it last looked, and loading each
 // one's transcript to find out would cost the whole corpus every sync.
 func LoadTranscribedSessionActivity() (map[string]*int64, error) {
-	return loadTranscribedSessionActivityFrom(DatabasePath())
+	return LoadTranscribedSessionActivityFrom(DatabasePath())
 }
 
-func loadTranscribedSessionActivityFrom(path string) (map[string]*int64, error) {
+// LoadTranscribedSessionActivityFrom is LoadTranscribedSessionActivity over
+// the database at path.
+func LoadTranscribedSessionActivityFrom(path string) (map[string]*int64, error) {
 	connection, err := openReader(path)
 	if err != nil {
 		return nil, err
@@ -2116,20 +2355,21 @@ type materializedSessionFields struct {
 	pendingElicitations []core.ElicitationRequest
 	activeTurn          *core.MaterializedTurn
 	lastTurnOutcome     *core.MaterializedTurnOutcome
+	lastCommandResult   *core.CommandResult
 }
 
 func readMaterializedSessionFields(connection Queryer, sessionID string) (*materializedSessionFields, error) {
 	var fields materializedSessionFields
 	var execution, configurationJSON, pendingElicitationsJSON string
 	var runningStartedAtMs *int64
-	var activeTurnJSON, lastTurnOutcomeJSON *string
+	var activeTurnJSON, lastTurnOutcomeJSON, lastCommandResultJSON *string
 	err := connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms,
                     execution_state, running_started_at_ms, session_title, configuration_json,
-                    pending_elicitations_json, active_turn_json, last_turn_outcome_json
+                    pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json
              FROM materialized_sessions WHERE session_id = ?1`, sessionID).
 		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &execution,
 			&runningStartedAtMs, &fields.sessionTitle, &configurationJSON, &pendingElicitationsJSON,
-			&activeTurnJSON, &lastTurnOutcomeJSON)
+			&activeTurnJSON, &lastTurnOutcomeJSON, &lastCommandResultJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -2138,6 +2378,12 @@ func readMaterializedSessionFields(connection Queryer, sessionID string) (*mater
 	}
 	// Rust's cfg(test) hook between the frontier and transcript reads.
 	afterMaterializedFrontierRead()
+	if lastCommandResultJSON != nil {
+		fields.lastCommandResult = new(core.CommandResult)
+		if err := json.Unmarshal([]byte(*lastCommandResultJSON), fields.lastCommandResult); err != nil {
+			return nil, err
+		}
+	}
 	if fields.execution, err = parseMaterializedExecution(execution, runningStartedAtMs); err != nil {
 		return nil, err
 	}
@@ -2224,6 +2470,16 @@ func readMaterializedQueuedPrompts(connection Queryer, sessionID string) ([]core
 	return prompts, nil
 }
 
+// LoadSessionQueuedPrompts is a session's queued prompts, in queue order.
+func LoadSessionQueuedPrompts(sessionID string) ([]core.MaterializedQueuedPrompt, error) {
+	connection, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return readMaterializedQueuedPrompts(connection, sessionID)
+}
+
 // SaveMaterializedSession replaces a complete projection, primarily when
 // seeding a restored checkpoint. Operational SessionRecord metadata and read
 // receipts are not modified.
@@ -2235,17 +2491,49 @@ func SaveMaterializedSession(materialized *core.MaterializedSession) error {
 	return err
 }
 
+// SaveMoveMaterializedSession rebuilds a Move destination's projection
+// without taking ownership of its queue.
+func SaveMoveMaterializedSession(materialized *core.MaterializedSession) error {
+	materializedCopy := *materialized
+	_, err := submitDatabaseWrite("save Move projection", func(connection *Connection) (unitResult, error) {
+		return unitResult{}, saveMoveMaterializedSessionWith(connection, &materializedCopy)
+	})
+	return err
+}
+
+func saveMoveMaterializedSessionWith(connection *Connection, materialized *core.MaterializedSession) error {
+	if err := materialized.Validate(); err != nil {
+		return err
+	}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	exists, err := sessionExists(tx, materialized.SessionID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("unknown session %s", materialized.SessionID)
+	}
+	if err := writeMaterializedSession(tx, materialized, true, true); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // RepairMaterializedSessionIfCurrent repairs only the projection whose exact
 // cursor the caller observed. A concurrent projector owns its committed
 // history, even when repair rewinds.
-func RepairMaterializedSessionIfCurrent(materialized *core.MaterializedSession, expectedOrdinal uint64, expectedDigest string) (bool, error) {
+func RepairMaterializedSessionIfCurrent(materialized *core.MaterializedSession, expectedGeneration uint64, expectedOrdinal uint64, expectedDigest string) (bool, error) {
 	materializedCopy := *materialized
 	return submitDatabaseWrite("repair_materialized_session_if_current", func(*Connection) (bool, error) {
-		return repairMaterializedSessionIfCurrentTo(DatabasePath(), &materializedCopy, expectedOrdinal, expectedDigest)
+		return repairMaterializedSessionIfCurrentTo(DatabasePath(), &materializedCopy, expectedGeneration, expectedOrdinal, expectedDigest)
 	})
 }
 
-func repairMaterializedSessionIfCurrentTo(path string, materialized *core.MaterializedSession, expectedOrdinal uint64, expectedDigest string) (bool, error) {
+func repairMaterializedSessionIfCurrentTo(path string, materialized *core.MaterializedSession, expectedGeneration uint64, expectedOrdinal uint64, expectedDigest string) (bool, error) {
 	if err := materialized.Validate(); err != nil {
 		return false, err
 	}
@@ -2259,6 +2547,9 @@ func repairMaterializedSessionIfCurrentTo(path string, materialized *core.Materi
 		return false, err
 	}
 	defer tx.Rollback()
+	if err := checkGeneration(tx, materialized.SessionID, expectedGeneration); err != nil {
+		return false, err
+	}
 	currentOrdinal, currentDigest := uint64(0), core.RelayEventGenesisDigest
 	err = tx.QueryRow("SELECT applied_event_ordinal, applied_event_digest FROM materialized_sessions WHERE session_id=?1",
 		materialized.SessionID).Scan(&currentOrdinal, &currentDigest)
@@ -2285,7 +2576,7 @@ func repairMaterializedSessionIfCurrentTo(path string, materialized *core.Materi
 	if !exists {
 		return false, fmt.Errorf("unknown session %s", materialized.SessionID)
 	}
-	if err := writeMaterializedSession(tx, materialized); err != nil {
+	if err := writeMaterializedSession(tx, materialized, false, false); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -2315,7 +2606,7 @@ func SaveMaterializedSessionTo(path string, materialized *core.MaterializedSessi
 	if !exists {
 		return fmt.Errorf("unknown session %s", materialized.SessionID)
 	}
-	if err := writeMaterializedSession(tx, materialized); err != nil {
+	if err := writeMaterializedSession(tx, materialized, false, true); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2324,14 +2615,14 @@ func SaveMaterializedSessionTo(path string, materialized *core.MaterializedSessi
 // InstallLiveSessionBaseline installs one current-state cut only before any
 // attachment establishes history. The notice, live owner state, and both
 // native replay phases commit together.
-func InstallLiveSessionBaseline(materialized *core.MaterializedSession, baseline core.LiveSessionBaseline) (bool, error) {
+func InstallLiveSessionBaseline(materialized *core.MaterializedSession, baseline core.LiveSessionBaseline, expectedGeneration uint64) (bool, error) {
 	materializedCopy := *materialized
 	return submitDatabaseWrite("install_live_session_baseline", func(*Connection) (bool, error) {
-		return installLiveSessionBaselineTo(DatabasePath(), &materializedCopy, &baseline)
+		return installLiveSessionBaselineTo(DatabasePath(), &materializedCopy, &baseline, expectedGeneration)
 	})
 }
 
-func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline) (bool, error) {
+func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64) (bool, error) {
 	connection, err := open(path)
 	if err != nil {
 		return false, err
@@ -2342,7 +2633,7 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 		return false, err
 	}
 	defer tx.Rollback()
-	installed, err := installLiveSessionBaselineWith(tx, materialized, baseline)
+	installed, err := installLiveSessionBaselineWith(tx, materialized, baseline, expectedGeneration)
 	if err != nil {
 		return false, err
 	}
@@ -2355,7 +2646,18 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 	return installed, nil
 }
 
-func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline) (bool, error) {
+func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64) (bool, error) {
+	durable, _, err := generationIfPresentWith(tx, materialized.SessionID)
+	if err != nil {
+		return false, err
+	}
+	if durable != expectedGeneration {
+		return false, &ProjectionSupersededError{
+			SessionID:          materialized.SessionID,
+			ExpectedGeneration: expectedGeneration,
+			DurableGeneration:  durable,
+		}
+	}
 	if err := materialized.Validate(); err != nil {
 		return false, err
 	}
@@ -2391,7 +2693,22 @@ func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedS
 			return false, err
 		}
 	}
-	if err := writeMaterializedSession(tx, materialized); err != nil {
+	if err := writeMaterializedSession(tx, materialized, false, false); err != nil {
+		return false, err
+	}
+	// The baseline carries the worker's full operational state at this cut, so
+	// its steering is known even when no steering event was projected yet.
+	steeringJSON, err := databaseMarshalJSON(baseline.State.Steering)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(session_id) DO UPDATE SET
+             through_ordinal = excluded.through_ordinal,
+             through_digest = excluded.through_digest,
+             steering_json = excluded.steering_json`,
+		materialized.SessionID, baseline.State.LatestOrdinal, baseline.State.LatestDigest, string(steeringJSON)); err != nil {
 		return false, err
 	}
 	var turnID *uint64
@@ -2438,6 +2755,15 @@ type ProjectionPage struct {
 	// events can overwrite it.
 	usageConfiguration core.SessionConfiguration
 	pendingEvents      []pendingAPIEvent
+	// steering is the worker-owned steering state at this page's committed
+	// frontier, and queuedCommandIDs the queue the fold uses to resolve a
+	// hold whose prompt is gone. Until a page has observed a steering
+	// lifecycle, the projection does not know the state and must not claim
+	// it.
+	steering         *core.SteeringOperation
+	steeringKnown    bool
+	steeringObserved bool // false once an event has been applied without its steering transition
+	queuedCommandIDs []string
 }
 
 type pendingTranscriptMutation struct {
@@ -2594,6 +2920,10 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		}
 	}
 	if mutation.QueuedPrompts != nil {
+		p.queuedCommandIDs = make([]string, 0, len(*mutation.QueuedPrompts))
+		for _, queued := range *mutation.QueuedPrompts {
+			p.queuedCommandIDs = append(p.queuedCommandIDs, queued.CommandID)
+		}
 		queued := append([]core.MaterializedQueuedPrompt(nil), (*mutation.QueuedPrompts)...)
 		p.pending.QueuedPrompts = &queued
 	}
@@ -2604,8 +2934,9 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 	p.pending.ConfigResults = append(p.pending.ConfigResults, mutation.ConfigResults...)
 	if mutation.ActiveTurn != nil {
 		turn := *mutation.ActiveTurn
-		if turn != nil {
-			if err := recordTurnSelection(p.transaction, sessionID, turn.CommandID, &p.usageConfiguration); err != nil {
+		if turn != nil && turn.SteeredInto == nil {
+			startedAtMs := turn.StartedAtMs
+			if err := recordTurnSelectionAt(p.transaction, sessionID, turn.CommandID, &p.usageConfiguration, &startedAtMs); err != nil {
 				return 0, err
 			}
 		}
@@ -2624,6 +2955,10 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		outcome := *mutation.LastTurnOutcome
 		p.pendingTurns = append(p.pendingTurns, outcome)
 		p.pending.LastTurnOutcome = &outcome
+	}
+	if mutation.LastCommandResult != nil {
+		result := *mutation.LastCommandResult
+		p.pending.LastCommandResult = &result
 	}
 	if mutation.ProviderCost != nil {
 		cost := *mutation.ProviderCost
@@ -2648,8 +2983,33 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 	}
 	p.appliedOrdinal = eventOrdinal
 	p.appliedDigest = eventDigest
+	// The caller must follow with ApplySteering before the page flushes, or
+	// the sidecar stays at its previous frontier.
+	p.steeringObserved = false
 	p.dirty = true
 	return core.ProjectionApplyOutcomeApplied, nil
+}
+
+// ApplySteering folds one event's steering transition into the page. Call
+// after Apply so a queue removal in the same event resolves a hold.
+func (p *ProjectionPage) ApplySteering(transition core.SteeringEvent) {
+	p.steeringObserved = true
+	if transition != nil {
+		// An unconfirmed delivery or interrupted steer names an operation
+		// this projection never saw queued (its state predates the
+		// projection); without the operation there is no held prompt to
+		// record, so the state stays unknown. Every other transition is an
+		// outcome whose result the projection can state.
+		if !p.steeringKnown {
+			switch transition.(type) {
+			case core.SteeringEventDeliveryUnconfirmed, core.SteeringEventInterrupted:
+			default:
+				p.steeringKnown = true
+			}
+		}
+		p.steering = core.SteeringEventApply(transition, p.steering)
+	}
+	p.steering = core.SteeringEventFinalize(p.steering, p.queuedCommandIDs)
 }
 
 // SetResolvedTitle publishes a session title with the same SQLite commit as
@@ -2787,6 +3147,30 @@ func (p *ProjectionPage) Flush() error {
 			return err
 		}
 	}
+	if p.pending.LastCommandResult != nil {
+		result, err := databaseMarshalJSON(p.pending.LastCommandResult)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE materialized_sessions SET last_command_result_json = ?2 WHERE session_id = ?1", sessionID, string(result)); err != nil {
+			return err
+		}
+	}
+	if p.steeringKnown && p.steeringObserved {
+		steering, err := databaseMarshalJSON(p.steering)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id) DO UPDATE SET
+                     through_ordinal = excluded.through_ordinal,
+                     through_digest = excluded.through_digest,
+                     steering_json = excluded.steering_json`,
+			sessionID, p.appliedOrdinal, p.appliedDigest, string(steering)); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(`UPDATE materialized_sessions
              SET last_activity_at_ms = CASE
                      WHEN ?2 IS NULL THEN last_activity_at_ms
@@ -2807,24 +3191,24 @@ func (p *ProjectionPage) Flush() error {
 // changes and the event frontier commit together only when fill succeeds, so
 // callers may acknowledge the page's last ordinal to the relay after this
 // returns.
-func ApplyProjectionPage[T any](sessionID string, fill func(*ProjectionPage) (T, error)) (T, error) {
+func ApplyProjectionPage[T any](sessionID string, expectedGeneration uint64, fill func(*ProjectionPage) (T, error)) (T, error) {
 	return submitDatabaseWrite("apply_projection_page", func(connection *Connection) (T, error) {
-		return applyProjectionPageWith(connection, sessionID, fill)
+		return applyProjectionPageWith(connection, sessionID, expectedGeneration, fill)
 	})
 }
 
 // applyProjectionPageTo is test-only in Rust.
-func applyProjectionPageTo[T any](path string, sessionID string, fill func(*ProjectionPage) (T, error)) (T, error) {
+func applyProjectionPageTo[T any](path string, sessionID string, expectedGeneration uint64, fill func(*ProjectionPage) (T, error)) (T, error) {
 	connection, err := open(path)
 	if err != nil {
 		var zero T
 		return zero, err
 	}
 	defer connection.Close()
-	return applyProjectionPageWith(connection, sessionID, fill)
+	return applyProjectionPageWith(connection, sessionID, expectedGeneration, fill)
 }
 
-func applyProjectionPageWith[T any](connection *Connection, sessionID string, fill func(*ProjectionPage) (T, error)) (T, error) {
+func applyProjectionPageWith[T any](connection *Connection, sessionID string, expectedGeneration uint64, fill func(*ProjectionPage) (T, error)) (T, error) {
 	var zero T
 	transaction, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
@@ -2833,7 +3217,7 @@ func applyProjectionPageWith[T any](connection *Connection, sessionID string, fi
 	// Rolling back on failure leaves the projection at the frontier the relay
 	// last saw acknowledged.
 	defer transaction.Rollback()
-	page, err := loadProjectionPage(transaction, sessionID)
+	page, err := loadProjectionPage(transaction, sessionID, expectedGeneration)
 	if err != nil {
 		return zero, err
 	}
@@ -2869,7 +3253,10 @@ func commitProjectionPage(page *ProjectionPage) error {
 	return nil
 }
 
-func loadProjectionPage(transaction *sql.Tx, sessionID string) (*ProjectionPage, error) {
+func loadProjectionPage(transaction *sql.Tx, sessionID string, expectedGeneration uint64) (*ProjectionPage, error) {
+	if err := checkGeneration(transaction, sessionID, expectedGeneration); err != nil {
+		return nil, err
+	}
 	page := &ProjectionPage{sessionID: sessionID, transaction: transaction, pendingTranscript: map[string]*pendingTranscriptMutation{}}
 	err := transaction.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, input_required_event_frontier, operator_away_event_frontier
              FROM materialized_sessions WHERE session_id = ?1`, sessionID).
@@ -2891,21 +3278,39 @@ func loadProjectionPage(transaction *sql.Tx, sessionID string) (*ProjectionPage,
 		return nil, errors.New("projection session disappeared")
 	}
 	page.usageConfiguration = fields.configuration
+	storedSteering, err := readSessionSteering(transaction, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	page.steeringKnown = storedSteering != nil &&
+		storedSteering.ThroughOrdinal == page.appliedOrdinal && storedSteering.ThroughDigest == page.appliedDigest
+	if page.steeringKnown {
+		page.steering = storedSteering.Steering
+	}
+	queued, err := readMaterializedQueuedPrompts(transaction, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	page.queuedCommandIDs = make([]string, 0, len(queued))
+	for _, prompt := range queued {
+		page.queuedCommandIDs = append(page.queuedCommandIDs, prompt.CommandID)
+	}
+	page.steeringObserved = true
 	return page, nil
 }
 
 // ApplyProjectionEvent applies exactly one relay event, as a page of one.
-func ApplyProjectionEvent(sessionID string, eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
+func ApplyProjectionEvent(sessionID string, expectedGeneration uint64, eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
 	return submitDatabaseWrite("apply_projection_event", func(connection *Connection) (core.ProjectionApplyOutcome, error) {
-		return applyProjectionPageWith(connection, sessionID, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+		return applyProjectionPageWith(connection, sessionID, expectedGeneration, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
 			return page.Apply(eventOrdinal, previousEventDigest, eventDigest, mutation)
 		})
 	})
 }
 
 // applyProjectionEventTo is test-only in Rust.
-func applyProjectionEventTo(path string, sessionID string, eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
-	return applyProjectionPageTo(path, sessionID, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+func applyProjectionEventTo(path string, sessionID string, expectedGeneration uint64, eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
+	return applyProjectionPageTo(path, sessionID, expectedGeneration, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
 		return page.Apply(eventOrdinal, previousEventDigest, eventDigest, mutation)
 	})
 }
@@ -3312,8 +3717,10 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		case row.discarded != nil:
 			reason = row.discarded
 			status = core.ProjectedMailboxStatusFailed
-		default:
+		case row.acceptedOrdinal != nil:
 			status = core.ProjectedMailboxStatusAccepted
+		default:
+			status = core.ProjectedMailboxStatusUnknown
 		}
 		deliveries[row.eventKey] = ProjectedMailboxDelivery{
 			EventKey:         row.eventKey,
@@ -3360,6 +3767,19 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 				existing.SenderSessionID = senderSessionID
 			}
 			existing.FromParent = existing.FromParent || event.IsParentMessage()
+			if existing.AcceptedOrdinal == nil &&
+				existing.CarrierCommandID == nil &&
+				existing.Status == core.ProjectedMailboxStatusUnknown {
+				switch {
+				case row.failure != nil:
+					existing.Status = core.ProjectedMailboxStatusFailed
+				case row.accepted:
+					existing.Status = core.ProjectedMailboxStatusUnknown
+				default:
+					existing.Status = core.ProjectedMailboxStatusQueued
+				}
+				existing.Reason = row.failure
+			}
 			if existing.AcceptedOrdinal == nil {
 				existing.AcceptedOrdinal = row.acceptedOrdinal
 			}

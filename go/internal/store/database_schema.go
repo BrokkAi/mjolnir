@@ -94,7 +94,7 @@ func OpenConnection(path string) (*Connection, error) {
 // compiled with SQLITE_DEFAULT_FOREIGN_KEYS=1 (libsqlite3-sys 0.40.0
 // build.rs:171), so every rusqlite connection does.
 func openConnectionWith(path string, query string) (*Connection, error) {
-	db, err := sql.Open("sqlite", sqliteURI(path, query+"&_txlock=immediate&_pragma=foreign_keys(1)"))
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, query+"&_txlock=immediate&_pragma=foreign_keys(1)"))
 	if err != nil {
 		return nil, err
 	}
@@ -105,30 +105,6 @@ func openConnectionWith(path string, query string) (*Connection, error) {
 		return nil, err
 	}
 	return &Connection{db: db, conn: conn}, nil
-}
-
-// sqliteURI is a `file:` URI naming path, with query appended, that SQLite
-// reads back as path whatever bytes it holds.
-func sqliteURI(path string, query string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for i := 0; i < len(slashed); i++ {
-		b := slashed[i]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
-	uri.WriteByte('?')
-	uri.WriteString(query)
-	return uri.String()
 }
 
 // Exec runs one or more statements without results: rusqlite's execute and
@@ -5039,6 +5015,377 @@ PRAGMA user_version=171;`); err != nil {
         );
         INSERT INTO schema_migrations(version, applied_at) VALUES (172, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
         PRAGMA user_version=172;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Revision 173 is breaking: once suspend stops writing archives, older
+	// daemons would see a mirror-only suspended session as having no
+	// checkpoint. The narrow sidecar keeps the seal separate from the large
+	// manifest and identifies its generation.
+	if version < mirrorSealRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_mirror_seals (
+            session_id TEXT PRIMARY KEY REFERENCES session_mirrors(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS session_suspend_generations (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL
+        );
+        UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+        INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, mirrorSealRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Revision 174 is compatible: an additive sidecar that records the
+	// worker-owned steering state at the projection frontier, so a dead
+	// worker's uncertain hold is known without re-deriving its state machine.
+	// Older writers leave it untouched; a stale frontier falls back.
+	if version < 174 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS session_steering (
+                 session_id TEXT PRIMARY KEY REFERENCES materialized_sessions(session_id) ON DELETE CASCADE,
+                 through_ordinal INTEGER NOT NULL CHECK(through_ordinal >= 0),
+                 through_digest TEXT NOT NULL
+                     CHECK(length(through_digest) = 64 AND through_digest NOT GLOB '*[^0-9a-f]*'),
+                 steering_json TEXT NOT NULL
+             ) STRICT;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (174, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=174;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 175 is compatible: an additive queue of public failure
+	// notices that survives worker replacement. Older builds ignore it; the
+	// rows remain for a newer build to deliver.
+	if version < 175 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS session_notices (
+                 command_id TEXT PRIMARY KEY,
+                 session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                 text TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS session_notices_session
+                 ON session_notices(session_id, created_at_ms);
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (175, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=175;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Breaking: older SubagentRecord and spawn-action readers reject the new
+	// provenance JSON field; older work-fact readers also require the removed
+	// HEAD subject. No table rewrite or live data scan is needed.
+	if version < spawnWorktreeRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;`, spawnWorktreeRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 177 is compatible: old explicit-column writers preserve this column.
+	if version < 177 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			present, err := tableHasColumn(transaction, "turn_review_state", "review_chains")
+			if err != nil {
+				return err
+			}
+			addColumn := "ALTER TABLE turn_review_state ADD COLUMN review_chains TEXT;"
+			if present {
+				addColumn = ""
+			}
+			if _, err := transaction.Exec(addColumn + `
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (177, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=177;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 178 is breaking: older readers cannot complete a history-only suspend intent.
+	if version < historyOnlyIntentRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			present, err := tableHasColumn(transaction, "session_suspend_generations", "history_only")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := transaction.Exec("ALTER TABLE session_suspend_generations ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0;"); err != nil {
+					return err
+				}
+			}
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, historyOnlyIntentRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 179 is breaking relative to floor 178: an older daemon's SQL
+	// can mark an attempted row accepted without checking its attempt ID,
+	// including after restore supersedes it, suppressing the needed re-offer.
+	// This narrow sidecar leaves the large outbox payload layout untouched.
+	if version < mailboxAttemptRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS mailbox_delivery_attempts (
+            event_key TEXT PRIMARY KEY REFERENCES mailbox_outbox(event_key) ON DELETE CASCADE,
+            attempt_id TEXT NOT NULL,
+            command_id TEXT NOT NULL,
+            uncertain_reason TEXT
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS mailbox_delivery_attempts_uncertain ON mailbox_delivery_attempts(uncertain_reason) WHERE uncertain_reason IS NOT NULL;
+        UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+        INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, mailboxAttemptRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Breaking: older readers cannot recover mirror-only Move and Restart intents.
+	if version < lifecycleMirrorIntentRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, lifecycleMirrorIntentRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Breaking: older writers can apply pages without checking the generation.
+	if version < ProjectionGenerationRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			present, err := tableHasColumn(transaction, "materialized_sessions", "projection_generation")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := transaction.Exec("ALTER TABLE materialized_sessions ADD COLUMN projection_generation INTEGER NOT NULL DEFAULT 0;"); err != nil {
+					return err
+				}
+			}
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, ProjectionGenerationRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Compatible: nullable metadata; older named-column writers leave it NULL.
+	if version < turnSelectionStartRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			present, err := tableHasColumn(transaction, "session_turn_selections", "started_at_ms")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := transaction.Exec("ALTER TABLE session_turn_selections ADD COLUMN started_at_ms INTEGER;"); err != nil {
+					return err
+				}
+			}
+			if _, err := transaction.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, turnSelectionStartRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Compatible: an additive log table and the trigger that is its only
+	// writer. Older daemons neither read nor write the table, their session
+	// deletes still cascade into it, and every reader also unions the session
+	// row, so a conversation an older daemon recorded only in the row is still
+	// recognized. The trigger makes "every value the row ever held is in the
+	// log" structural: whatever overwrites a row's native identity — this
+	// build, an older daemon, the generic session upsert — logs the value it
+	// replaced in the same transaction, so no overwrite can lose it. It
+	// guards the insert with NOT EXISTS rather than a conflict clause because
+	// an upsert's ABORT policy overrides OR IGNORE inside a trigger: an upsert
+	// that replaced an already-logged value would fail with UNIQUE.
+	// It fires on either column, so the old pair is logged the moment either
+	// one changes, whatever order a writer uses: the resume writer sets the
+	// harness in one statement and the identity in another, and a trigger that
+	// watched only the identity would see the destination harness already in
+	// place and log the source conversation under it. The second statement
+	// then adds (destination harness, old identity) as well, which is harmless
+	// because native IDs are unique across harnesses: no other harness owns
+	// that conversation.
+	// Each entry carries `released_seq`, the order the store released
+	// conversations in, so a reader can tell which session most recently
+	// stopped holding a conversation: backfilled rows sit at 0 and every
+	// release takes the next sequence. A conversation released again therefore
+	// moves to the newest sequence instead of keeping the one it had. The
+	// trigger bumps an existing entry and inserts a missing one in two
+	// statements with no conflict clause, because conflict clauses are
+	// overridden under an upsert just as OR IGNORE is.
+	if version < nativeConversationLogRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_native_conversations(
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                harness_kind TEXT NOT NULL,
+                native_session_id TEXT NOT NULL,
+                released_seq INTEGER NOT NULL,
+                PRIMARY KEY(session_id, harness_kind, native_session_id)
+            ) WITHOUT ROWID, STRICT;
+            CREATE INDEX IF NOT EXISTS session_native_conversations_released_seq
+                ON session_native_conversations(released_seq);
+            INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
+                SELECT session_id, harness_kind, native_session_id, 0 FROM sessions WHERE native_session_id IS NOT NULL;
+            CREATE TRIGGER IF NOT EXISTS sessions_log_replaced_native_conversation
+            AFTER UPDATE OF native_session_id, harness_kind ON sessions
+            WHEN OLD.native_session_id IS NOT NULL
+              AND (OLD.native_session_id IS NOT NEW.native_session_id
+                   OR OLD.harness_kind IS NOT NEW.harness_kind)
+            BEGIN
+                UPDATE session_native_conversations
+                    SET released_seq = (SELECT coalesce(max(released_seq), 0) + 1 FROM session_native_conversations)
+                    WHERE session_id = OLD.session_id
+                      AND harness_kind = OLD.harness_kind
+                      AND native_session_id = OLD.native_session_id;
+                INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
+                    SELECT OLD.session_id, OLD.harness_kind, OLD.native_session_id,
+                           (SELECT coalesce(max(released_seq), 0) + 1 FROM session_native_conversations)
+                    WHERE NOT EXISTS (SELECT 1 FROM session_native_conversations
+                        WHERE session_id = OLD.session_id
+                          AND harness_kind = OLD.harness_kind
+                          AND native_session_id = OLD.native_session_id);
+            END;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;`, nativeConversationLogRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Breaking, O(1): closing_consent JSON may contain interrupt, which older
+	// daemons reject via deny_unknown_fields during crash recovery.
+	if version < interruptConsentRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, interruptConsentRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Breaking, O(1): revision-184 writers can rewind without clearing the result.
+	if version < commandResultsRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`ALTER TABLE materialized_sessions ADD COLUMN last_command_result_json TEXT;
+             UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, commandResultsRevision)); err != nil {
 				return err
 			}
 			return transaction.Commit()

@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -127,7 +128,7 @@ func checkpointSamePaths(left, right []string) bool {
 // open write-ahead log hold for its whole life.
 func openTestDatabase(t testing.TB, path string) *sql.DB {
 	t.Helper()
-	db := checkpointMust(sql.Open("sqlite", sqliteURI(path, "")))(t)
+	db := checkpointMust(sql.Open("sqlite", core.SQLiteFileURI(path, "")))(t)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
@@ -396,6 +397,110 @@ func TestAnOpencodeCheckpointKeepsLiveSessionsAndNoLoginSecret(t *testing.T) {
 		if rows != 0 {
 			t.Fatalf("%s holds %d rows", table, rows)
 		}
+	}
+}
+
+// MiniMax Code 0.8.2 keeps a conversation's messages in a dated directory
+// named by the encoded session ID, and its session record, which names that
+// directory, in a shared SQLite database. A checkpoint keeps that session's
+// directories and the database, the record still only in the write-ahead log
+// included, and never another session's directories or the database's
+// backups. mcode loads a session only in the workspace its record names, so
+// a restore at a new workspace path records the new one.
+// Hard-won: #1736: mcode sessions could not suspend because the checkpoint scanned none of mcode's storage.
+func TestAnMcodeCheckpointKeepsTheConversationAndItsSessionRecord(t *testing.T) {
+	// An ID and the directory mcode 0.8.2 created for it.
+	const (
+		id        = "mvs_35bce7a8a3e74b1e93e9d2c044e8375b"
+		directory = "v2/sessions/2026/12/03/18-15-32-153-session_bXZzXzM1YmNlN2E4YTNlNzRiMWU5M2U5ZDJjMDQ0ZTgzNzVi"
+		database  = "v2/sqlite/runtime-state.sqlite"
+	)
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	spec.Session.HarnessKind = core.HarnessKindMcode
+	spec.Session.NativeSessionID = id
+	home := filepath.Join(temp, "minimax")
+	spec.HarnessHome = home
+	files := []string{
+		directory + "/manifest.json",
+		directory + "/messages.jsonl",
+		directory + "/reports/tool-outputs/call.txt",
+		"sessions/" + id + "/permission.json",
+		// Another session's files, the backup and the login stay behind.
+		"v2/sessions/2026/12/03/18-20-00-000-session_bXZzX290aGVy/messages.jsonl",
+		"sessions/mvs_other/permission.json",
+		"v2/sqlite/backups/runtime-state-before-v2-migration.sqlite",
+		"config.yaml",
+	}
+	for _, file := range files {
+		path := filepath.Join(home, file)
+		checkpointMkdirAll(t, filepath.Dir(path))
+		checkpointWriteFile(t, path, []byte("{}\n"))
+	}
+	checkpointMkdirAll(t, filepath.Join(home, "v2/sqlite"))
+	live := openTestDatabase(t, filepath.Join(home, database))
+	execTestDatabase(t, live, "PRAGMA journal_mode = WAL")
+	execTestDatabase(t, live, "PRAGMA wal_autocheckpoint = 0")
+	execTestDatabase(t, live, `CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY,
+             record_json TEXT NOT NULL, workspace_dir TEXT, project_workspace_dir TEXT,
+             history_relative_dir TEXT)`)
+	execTestDatabase(t, live, "PRAGMA wal_checkpoint(TRUNCATE)")
+	execTestDatabase(t, live, `INSERT INTO local_runtime_sessions VALUES
+             (?1, '{"workspaceDir":"/old/app","title":"t"}', '/old/app', '/old/app', ?2)`,
+		id, strings.TrimPrefix(directory, "v2/sessions/"))
+	if info := checkpointMust(os.Stat(filepath.Join(home, "v2/sqlite/runtime-state.sqlite-wal")))(t); info.Size() == 0 {
+		t.Fatal("the session record is not in the log")
+	}
+
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	checkpointNoError(t, live.Close())
+
+	archive := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t)
+	if !ArchiveHoldsNativeConversation(&archive.Manifest) {
+		t.Fatal("the archive holds no native conversation")
+	}
+	var native []string
+	for _, descriptor := range archive.Manifest.Payloads {
+		if descriptor.Role.Kind == core.PayloadRoleNativeArtifact {
+			native = append(native, descriptor.Role.RelativePath)
+		}
+	}
+	expected := append(slices.Clone(files[:4]), database)
+	slices.Sort(expected)
+	if !checkpointSamePaths(native, expected) {
+		t.Fatalf("native artifacts = %v, want %v", native, expected)
+	}
+
+	restored := filepath.Join(temp, "restored")
+	moved := filepath.Join(temp, "moved workspace")
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ArchivePath:           spec.OutputPath,
+		WorkspaceRoot:         spec.WorkspaceRoot,
+		RelayRoot:             filepath.Join(temp, "restored-relay"),
+		HarnessHome:           restored,
+		RestoreRepositories:   false,
+		RestoreNative:         true,
+		QueuePolicy:           QueueRestorePolicyRestore,
+		PrimaryRepositoryRoot: &moved,
+	}, SystemGit{}))
+
+	reopened := openTestDatabase(t, filepath.Join(restored, database))
+	defer reopened.Close()
+	var historyDirectory, workspace, project, record string
+	checkpointNoError(t, reopened.QueryRow(
+		`SELECT history_relative_dir, workspace_dir, project_workspace_dir, record_json
+             FROM local_runtime_sessions WHERE session_id = ?1`, id).
+		Scan(&historyDirectory, &workspace, &project, &record))
+	if workspace != moved || project != moved {
+		t.Fatalf("workspace = %q, project = %q, want %q", workspace, project, moved)
+	}
+	var recorded map[string]any
+	checkpointNoError(t, json.Unmarshal([]byte(record), &recorded))
+	if !reflect.DeepEqual(recorded, map[string]any{"workspaceDir": moved, "title": "t"}) {
+		t.Fatalf("record = %v", recorded)
+	}
+	if info, err := os.Stat(filepath.Join(restored, "v2/sessions", historyDirectory, "messages.jsonl")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("messages.jsonl was not restored: %v", err)
 	}
 }
 

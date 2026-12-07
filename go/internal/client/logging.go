@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,6 +24,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -78,6 +80,14 @@ func (k ProcessKind) label() string {
 // Close is Rust's Drop of its guard.
 type ControllerLog struct {
 	writerGuard *reliableWorkerGuard
+	path        string
+}
+
+// FileName is the base name of this process's log file, or false when it is
+// not UTF-8.
+func (l *ControllerLog) FileName() (string, bool) {
+	name := filepath.Base(l.path)
+	return name, utf8.ValidString(name)
 }
 
 // Close flushes the log before exit.
@@ -285,7 +295,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	if filterError != nil {
 		slog.Warn("ignored invalid RUST_LOG filter", "target", "mj::logging", "error", *filterError)
 	}
-	return &ControllerLog{writerGuard: writerGuard}, nil
+	return &ControllerLog{writerGuard: writerGuard, path: path}, nil
 }
 
 // controllerLogInstalled is whether StartControllerLog has set the
@@ -373,6 +383,156 @@ func logTimestamp(name string) (string, bool) {
 // DaemonLogPath is the newest diagnostic log of the daemon with pid under
 // dataDir, or false when there is none.
 func DaemonLogPath(dataDir string, pid uint32) (string, bool, error) {
+	return DaemonLogPathSince(dataDir, pid, nil, map[string]struct{}{})
+}
+
+// NamedDaemonLog resolves a recorded log basename without permitting paths or
+// crash markers.
+func NamedDaemonLog(dataDir string, name string) (string, bool) {
+	parsed := core.ParseDaemonLogName(name)
+	if parsed == nil {
+		return "", false
+	}
+	if filepath.Base(name) != name || strings.ContainsAny(name, "/\\") || parsed.Crashed || parsed.Pid == nil {
+		return "", false
+	}
+	path := filepath.Join(core.DataLayoutAt(dataDir).LogsDir(), name)
+	if !isRegularFile(path) {
+		return "", false
+	}
+	return path, true
+}
+
+// isRegularFile is Path::is_file: the path names a regular file, following
+// links.
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// ExistingDaemonLogNames snapshots the names already present before starting
+// a daemon.
+func ExistingDaemonLogNames(dataDir string) map[string]struct{} {
+	names := map[string]struct{}{}
+	entries, err := os.ReadDir(core.DataLayoutAt(dataDir).LogsDir())
+	if err != nil {
+		return names
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !utf8.ValidString(name) {
+			continue
+		}
+		if parsed := core.ParseDaemonLogName(name); parsed != nil && !parsed.Crashed {
+			names[name] = struct{}{}
+		}
+	}
+	return names
+}
+
+// daemonLogStarted is the start time in a daemon log name, which is written
+// as `%Y%m%dT%H%M%S%.3fZ` and read as chrono's
+// `NaiveDateTime::parse_from_str` does with `%Y%m%dT%H%M%S%.fZ`: each number
+// may follow whitespace, and the fraction is optional. A leap second reads
+// as unparsed.
+func daemonLogStarted(started string) (time.Time, bool) {
+	s := started
+	number := func(width int, signed bool) (int64, bool) {
+		s = strings.TrimLeftFunc(s, unicode.IsSpace)
+		negative := false
+		if signed && len(s) > 0 && (s[0] == '-' || s[0] == '+') {
+			negative = s[0] == '-'
+			s = s[1:]
+			width = math.MaxInt
+		}
+		var value int64
+		count := 0
+		for count < len(s) && count < width && s[count] >= '0' && s[count] <= '9' {
+			digit := int64(s[count] - '0')
+			if value > (math.MaxInt64-digit)/10 {
+				return 0, false
+			}
+			value = value*10 + digit
+			count++
+		}
+		if count == 0 {
+			return 0, false
+		}
+		s = s[count:]
+		if negative {
+			value = -value
+		}
+		return value, true
+	}
+	literal := func(r byte) bool {
+		if len(s) == 0 || s[0] != r {
+			return false
+		}
+		s = s[1:]
+		return true
+	}
+	year, ok := number(4, true)
+	if !ok {
+		return time.Time{}, false
+	}
+	month, ok := number(2, false)
+	if !ok {
+		return time.Time{}, false
+	}
+	day, ok := number(2, false)
+	if !ok || !literal('T') {
+		return time.Time{}, false
+	}
+	hour, ok := number(2, false)
+	if !ok {
+		return time.Time{}, false
+	}
+	minute, ok := number(2, false)
+	if !ok {
+		return time.Time{}, false
+	}
+	second, ok := number(2, false)
+	if !ok {
+		return time.Time{}, false
+	}
+	var nanosecond int64
+	if len(s) > 0 && s[0] == '.' {
+		s = s[1:]
+		digits := 0
+		for digits < len(s) && s[digits] >= '0' && s[digits] <= '9' {
+			if digits < 9 {
+				nanosecond = nanosecond*10 + int64(s[digits]-'0')
+			}
+			digits++
+		}
+		if digits == 0 {
+			return time.Time{}, false
+		}
+		for scaled := min(digits, 9); scaled < 9; scaled++ {
+			nanosecond *= 10
+		}
+		s = s[digits:]
+	}
+	if !literal('Z') || s != "" {
+		return time.Time{}, false
+	}
+	if year < core.ChronoMinYear || year > core.ChronoMaxYear || month < 1 || month > 12 || day < 1 ||
+		hour > 23 || minute > 59 || second > 59 {
+		return time.Time{}, false
+	}
+	built := time.Date(int(year), time.Month(month), int(day), int(hour), int(minute), int(second), int(nanosecond), time.UTC)
+	// time.Date normalizes a day the month does not have.
+	if built.Day() != int(day) {
+		return time.Time{}, false
+	}
+	return built, true
+}
+
+// DaemonLogPathSince finds a daemon log created for this launch, excluding
+// earlier filenames: the newest by start time (a name that reads as no time
+// is the oldest, then by path), not started before startedAt when it is
+// given, and not named in excluded.
+func DaemonLogPathSince(dataDir string, pid uint32, startedAt *time.Time, excluded map[string]struct{}) (string, bool, error) {
 	directory := core.DataLayoutAt(dataDir).LogsDir()
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -381,23 +541,50 @@ func DaemonLogPath(dataDir string, pid uint32) (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("find the launched daemon's diagnostic log: %w", err)
 	}
-	latest := ""
+	var minStarted *time.Time
+	if startedAt != nil {
+		truncated := time.UnixMilli(startedAt.UnixMilli()).UTC()
+		minStarted = &truncated
+	}
+	var latestTime *time.Time
+	latestPath := ""
 	found := false
 	for _, entry := range entries {
 		name := entry.Name()
-		if !utf8.ValidString(name) {
+		if _, skip := excluded[name]; skip || !utf8.ValidString(name) {
 			continue
 		}
-		kind, entryPID, ok := parseLogFilename(name)
-		if !ok || kind != ProcessKindDaemon || entryPID == nil || *entryPID != pid {
+		parsed := core.ParseDaemonLogName(name)
+		if parsed == nil || parsed.Crashed || parsed.Pid == nil || *parsed.Pid != pid {
+			continue
+		}
+		var timestamp *time.Time
+		if started, ok := daemonLogStarted(parsed.Started); ok {
+			timestamp = &started
+		}
+		if minStarted != nil && (timestamp == nil || timestamp.Before(*minStarted)) {
 			continue
 		}
 		path := filepath.Join(directory, name)
-		if !found || path > latest {
-			latest, found = path, true
+		if !found || daemonLogCandidateAfter(timestamp, path, latestTime, latestPath) {
+			latestTime, latestPath, found = timestamp, path, true
 		}
 	}
-	return latest, found, nil
+	return latestPath, found, nil
+}
+
+// daemonLogCandidateAfter is `candidate > previous` over Rust's
+// `(Option<DateTime<Utc>>, PathBuf)`: a missing time orders before any time.
+func daemonLogCandidateAfter(candidate *time.Time, path string, previousTime *time.Time, previousPath string) bool {
+	switch {
+	case candidate == nil && previousTime != nil:
+		return false
+	case candidate != nil && previousTime == nil:
+		return true
+	case candidate != nil && !candidate.Equal(*previousTime):
+		return candidate.After(*previousTime)
+	}
+	return path > previousPath
 }
 
 func pruneLogs(directory string, retain int, protectedPID *uint32) error {
@@ -430,12 +617,16 @@ func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent s
 		if !ok {
 			kind, pid = ProcessKindCli, nil
 		}
-		if pid != nil && protectedPID != nil && *pid == *protectedPID {
+		// An archived log belongs to a process that has already exited. A live
+		// process with the same PID is a different launch, so it must not keep
+		// the archived log alive through either check below.
+		archived := kind == ProcessKindCrashedDaemon
+		if !archived && pid != nil && protectedPID != nil && *pid == *protectedPID {
 			// Never prune the current daemon's own log, regardless of kind
 			// or age; it may still be writing to it.
 			continue
 		}
-		if pid != nil && ProcessIsAlive(*pid) {
+		if !archived && pid != nil && ProcessIsAlive(*pid) {
 			// A process that is still running may still be writing its log.
 			continue
 		}

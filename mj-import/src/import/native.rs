@@ -223,7 +223,7 @@ pub fn locate_native_session(
 ) -> Result<LocatedNativeSession> {
     let (native_session_id, source_path, modified_at) = match harness {
         HarnessKind::Mcode => bail!("MiniMax Code native session import is unsupported"),
-        HarnessKind::Muse => {
+        HarnessKind::Muse | HarnessKind::MuseNative => {
             return muse::locate(&mj_checkpoint::native::muse_sessions_root(home)?, selection);
         }
         HarnessKind::Codex => {
@@ -317,7 +317,7 @@ pub fn read_native_transcript(
 ) -> Result<ClaudeTranscript> {
     match harness {
         HarnessKind::Mcode => bail!("MiniMax Code native session import is unsupported"),
-        HarnessKind::Muse => {
+        HarnessKind::Muse | HarnessKind::MuseNative => {
             super::adapter_transcript::read_muse_transcript(source_path, source_path)
         }
         HarnessKind::Codex => read_codex_transcript(source_path),
@@ -377,7 +377,7 @@ pub fn scan_native_sessions(
     };
     match harness {
         HarnessKind::Mcode => Ok(()),
-        HarnessKind::Muse => muse::scan(
+        HarnessKind::Muse | HarnessKind::MuseNative => muse::scan(
             &mj_checkpoint::native::muse_sessions_root(home)?,
             |progress| {
                 forward(progress.scanned, progress.total, progress.session);

@@ -104,6 +104,15 @@ func (authorizedKeysCommandReconcile) isAuthorizedKeysCommand() {}
 // `--kebab-case` options, in declaration order.
 type workerCommand interface{ isWorkerCommand() }
 
+// workerCommandInspectRoot inspects a stopped worker root without modifying
+// it.
+type workerCommandInspectRoot struct {
+	root string
+	mode string
+	// commandIDs is the repeatable `--command-id`.
+	commandIDs []string
+}
+
 // workerCommandAuthorizedKeys is the locked `~/.ssh/authorized_keys` editor
 // for direct Move transfers (hidden).
 type workerCommandAuthorizedKeys struct{ authorizedKeysArgs }
@@ -394,6 +403,7 @@ type workerCommandPushBranch struct {
 	branch     string
 }
 
+func (workerCommandInspectRoot) isWorkerCommand()            {}
 func (workerCommandAuthorizedKeys) isWorkerCommand()         {}
 func (workerCommandExportMoveStream) isWorkerCommand()       {}
 func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
@@ -583,6 +593,9 @@ func Main() int {
 		return reportMainError(err)
 	}
 	args := parsed.command.(commandWorker)
+	if inspect, ok := args.command.(workerCommandInspectRoot); ok {
+		return runInspectRoot(inspect)
+	}
 	var owner *worker.WorkerRootOwner
 	if run, ok := args.command.(workerCommandRun); ok {
 		owner, err = acquireRootOwner(run.root, parsed.workerRootLockFD, parsed.loginEnvironmentReady)
@@ -640,6 +653,47 @@ func Main() int {
 		return reportMainError(err)
 	}
 	return 0
+}
+
+// runInspectRoot answers `worker inspect-root` on standard output, before any
+// runtime starts or any root is owned: the JSON the inspection produced, or
+// an `error` object with the status the caller reads (a root a live worker
+// holds leaves with worker.InspectRootInUseExitCode).
+func runInspectRoot(inspect workerCommandInspectRoot) int {
+	// println! panics when standard output cannot be written; here the
+	// failure is reported and is the exit status.
+	finish := func(data []byte, status int) int {
+		if err := writeStdout(append(data, '\n')); err != nil {
+			return reportMainError(err)
+		}
+		return status
+	}
+	object := func(value any) []byte {
+		encoded, err := serdeJSON(value)
+		if err != nil {
+			panic(err)
+		}
+		return encoded
+	}
+	result, err := worker.InspectRoot(inspect.root, inspect.mode, inspect.commandIDs)
+	var unsupported worker.InspectUnsupportedError
+	switch {
+	case err == nil:
+		return finish(result, 0)
+	case errors.Is(err, worker.ErrInspectRootInUse):
+		return finish(object(struct {
+			Error string `json:"error"`
+		}{"root_in_use_by_live_worker"}), worker.InspectRootInUseExitCode)
+	case errors.As(err, &unsupported):
+		return finish(object(struct {
+			Error         string `json:"error"`
+			FormatVersion uint32 `json:"format_version"`
+		}{"unsupported_schema_version", unsupported.Version}), 1)
+	default:
+		return finish(object(struct {
+			Error string `json:"error"`
+		}{err.Error()}), 1)
+	}
 }
 
 // harnessStartupFailure is the WorkerHarnessStartupFailure err carries, if
@@ -700,6 +754,8 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwner) error {
 	args := parsed.(commandWorker)
 	switch command := args.command.(type) {
+	case workerCommandInspectRoot:
+		panic("inspection is handled before runtime startup")
 	case workerCommandRun:
 		worker.LeadProcessGroup()
 		if err := startOrphanReaper(); err != nil {

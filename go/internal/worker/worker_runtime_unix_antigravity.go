@@ -41,9 +41,10 @@ func handleAntigravityStop(ctx context.Context, relay *RelayCell, envelope core.
 
 	var baseline **[32]byte
 	if (stop.FullyIdle == nil || !*stop.FullyIdle) && home != nil && stop.ConversationID != nil {
-		guard := relay.Lock()
-		matches := guard.matchesAntigravityConversation(stop.ConversationID)
-		guard.Unlock()
+		conversationID := stop.ConversationID
+		matches := RelayReadValue(relay, func(guard *DurableRelay) bool {
+			return guard.matchesAntigravityConversation(conversationID)
+		})
 		if matches {
 			homePath, id := *home, *stop.ConversationID
 			type sample struct {
@@ -58,7 +59,11 @@ func handleAntigravityStop(ctx context.Context, relay *RelayCell, envelope core.
 				return sample{digest: digest, err: err}
 			}).Join(ctx)
 			switch {
-			case joinErr != nil && ctx.Err() != nil:
+			case ctx.Err() != nil:
+				// Join picks at random when the sample has finished and the
+				// connection was aborted at the same time. Rust's dropped
+				// future runs nothing after the await it was dropped at, so
+				// an abort wins whatever the sample returned.
 				return core.RelayResponseEnvelope{}, ctx.Err()
 			case joinErr != nil:
 				slog.Warn("could not read Antigravity Stop baseline",
@@ -72,9 +77,9 @@ func handleAntigravityStop(ctx context.Context, relay *RelayCell, envelope core.
 		}
 	}
 
-	guard := relay.Lock()
-	defer guard.Unlock()
-	return guard.handleWithAntigravityStopBaseline(envelope, baseline), nil
+	return RelayWriteValue(relay, func(guard *DurableRelay) core.RelayResponseEnvelope {
+		return guard.handleWithAntigravityStopBaseline(envelope, baseline)
+	}), nil
 }
 
 // antigravityRefreshCapacity is how many idle reservations may queue for a
@@ -312,9 +317,10 @@ func (m *AntigravityTaskMonitor) startPeriodicPoll(relay *RelayCell) error {
 		return nil
 	}
 	if m.nextErrorRetryAt == nil && m.lastSuccessAt != nil && now.Sub(*m.lastSuccessAt) < antigravityTaskIdlePollInterval {
-		guard := relay.Lock()
-		fast := guard.antigravityNeedsFastPoll(m.lastSyncedHookEpoch)
-		guard.Unlock()
+		lastEpoch := m.lastSyncedHookEpoch
+		fast := RelayReadValue(relay, func(guard *DurableRelay) bool {
+			return guard.antigravityNeedsFastPoll(lastEpoch)
+		})
 		if !fast {
 			return nil
 		}
@@ -372,6 +378,9 @@ func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attempt
 		answerAntigravityWaiters(waiters, nil)
 		return nil
 	}
+	// The epoch is read before the follower is taken out of the monitor, so
+	// a wait that is abandoned here never loses the follower.
+	hookEpoch := RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.AntigravityHookEpoch() })
 	follower := m.follower
 	m.follower = nil
 	if follower == nil {
@@ -381,9 +390,6 @@ func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attempt
 		}
 		follower = NewAntigravityStateFollower(m.home.path, *m.nativeSessionID)
 	}
-	guard := relay.Lock()
-	hookEpoch := guard.AntigravityHookEpoch()
-	guard.Unlock()
 	task := core.SpawnBlocking(func() antigravityScan {
 		// A panic loses the follower to SpawnBlocking's recovery, so close
 		// its connections first, as Rust's unwinding drops it.
@@ -451,9 +457,9 @@ func (m *AntigravityTaskMonitor) finishInFlightScanInner(relay *RelayCell, start
 		m.retryDelay = antigravityTaskPollInterval
 		m.busySince = nil
 		m.lastWarning = nil
-		guard := relay.Lock()
-		applied, err := guard.AntigravitySnapshotChanged(result.snapshot, scan.hookEpoch)
-		guard.Unlock()
+		applied, err := RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
+			return guard.AntigravitySnapshotChanged(result.snapshot, scan.hookEpoch)
+		})
 		if err != nil {
 			result.follower.Close()
 			return err
@@ -490,9 +496,7 @@ func (m *AntigravityTaskMonitor) recordFailure(relay *RelayCell, cause error) er
 	retryAt := now.Add(m.retryDelay)
 	m.nextErrorRetryAt = &retryAt
 	m.retryDelay = min(m.retryDelay*2, antigravityTaskMaxRetryDelay)
-	guard := relay.Lock()
-	defer guard.Unlock()
-	if err := guard.AntigravityTasksUnavailable(); err != nil {
+	if err := RelayWriteValue(relay, func(guard *DurableRelay) error { return guard.AntigravityTasksUnavailable() }); err != nil {
 		return err
 	}
 	if isSqliteBusy(cause) {
@@ -508,7 +512,11 @@ func (m *AntigravityTaskMonitor) recordFailure(relay *RelayCell, cause error) er
 	}
 	message := fmt.Sprintf("Antigravity background task tracking is unavailable; worker replacement is blocked: %v", cause)
 	if m.lastWarning == nil || *m.lastWarning != message {
-		if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
+		warning := message
+		if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
+			_, err := guard.RecordObservation(core.RelayObservationWarning{Message: warning})
+			return err
+		}); err != nil {
 			return err
 		}
 		m.lastWarning = &message
@@ -539,18 +547,14 @@ func prepareAntigravityRuntimeEvent(ctx context.Context, monitor *AntigravityTas
 	// SessionConfigured is also emitted for later config changes, so attach
 	// keeps the existing follower when that ID has not changed.
 	case core.RuntimeEventSessionConfigured:
-		guard := relay.Lock()
-		id := guard.OperationalState().NativeSessionID
-		guard.Unlock()
+		id := RelayReadValue(relay, func(guard *DurableRelay) *string { return guard.OperationalState().NativeSessionID })
 		if id != nil {
 			return monitor.attach(ctx, *id, relay)
 		}
 		return nil
 	case core.RuntimeEventHarnessRestarting, core.RuntimeEventContextClearing:
 		monitor.detach()
-		guard := relay.Lock()
-		defer guard.Unlock()
-		return guard.resetAntigravityState()
+		return RelayWriteValue(relay, func(guard *DurableRelay) error { return guard.resetAntigravityState() })
 	case core.RuntimeEventPromptFinished:
 		return monitor.refresh(ctx, relay, true)
 	}

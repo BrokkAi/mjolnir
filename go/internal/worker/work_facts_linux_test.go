@@ -146,9 +146,9 @@ func TestTheWatcherCountsRealProcessesAndIgnoresAReusedPid(t *testing.T) {
 		<-watcher
 	}()
 	alive := func() core.WorkLiveness {
-		guard := cell.Observe()
-		defer guard.Unlock()
-		return *guard.OperationalState().WorkLiveness
+		return RelayReadValue(cell, func(guard *DurableRelay) core.WorkLiveness {
+			return *guard.OperationalState().WorkLiveness
+		})
 	}
 	waitFor := func(want uint32) {
 		t.Helper()
@@ -173,9 +173,7 @@ func TestTheWatcherCountsRealProcessesAndIgnoresAReusedPid(t *testing.T) {
 func TestTheObserversOwnGitIsNotReportedAsTheAgentsWork(t *testing.T) {
 	directory := t.TempDir()
 	slowGit := filepath.Join(directory, "fake-git-for-the-observer-test")
-	if err := os.WriteFile(slowGit, []byte("#!/bin/sh\nsleep 1\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(directory, "fake-git-for-the-observer-test", "sleep 1\nexit 1\n")
 	observer := WorkObserver{
 		SessionID: fmt.Sprintf("observer-git-%d", os.Getpid()),
 		// This test process stands in for the worker, so a git the collector

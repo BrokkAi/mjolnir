@@ -94,6 +94,10 @@ const (
 	layoutSSH                    = "ssh"
 	layoutControllerLock         = "controller.lock"
 	layoutDaemonStartLock        = "daemon-start.lock"
+	layoutDaemonStoreFenceLock   = "daemon-store-fence.lock"
+	layoutDaemonWaiterLock       = "daemon-waiter.lock"
+	layoutDaemonLaunchSidecar    = "daemon-launch"
+	layoutDaemonLaunches         = "daemon-launches"
 	layoutSetupLock              = "setup.lock"
 	layoutSetupState             = "setup-state"
 	layoutDaemonJSON             = "daemon.json"
@@ -174,6 +178,10 @@ var dataEntries = []layoutEntry{
 	{layoutSSH, MigrateActionRecreate},
 	{layoutControllerLock, MigrateActionSkip},
 	{layoutDaemonStartLock, MigrateActionSkip},
+	{layoutDaemonStoreFenceLock, MigrateActionSkip},
+	{layoutDaemonWaiterLock, MigrateActionSkip},
+	{layoutDaemonLaunchSidecar, MigrateActionSkip},
+	{layoutDaemonLaunches, MigrateActionSkip},
 	{layoutSetupLock, MigrateActionSkip},
 	{layoutSetupState, MigrateActionSkip},
 	{layoutDaemonJSON, MigrateActionSkip},
@@ -409,10 +417,19 @@ func (l DataLayout) WorkerRoot(sessionID string) string {
 // ProfilesDir holds per-session nested harness homes of local workers.
 func (l DataLayout) ProfilesDir() string { return l.entry(layoutProfiles) }
 
-func (l DataLayout) ViewerDir() string              { return l.entry(layoutViewer) }
-func (l DataLayout) SSHDir() string                 { return l.entry(layoutSSH) }
-func (l DataLayout) ControllerLock() string         { return l.entry(layoutControllerLock) }
-func (l DataLayout) DaemonStartLock() string        { return l.entry(layoutDaemonStartLock) }
+func (l DataLayout) ViewerDir() string            { return l.entry(layoutViewer) }
+func (l DataLayout) SSHDir() string               { return l.entry(layoutSSH) }
+func (l DataLayout) ControllerLock() string       { return l.entry(layoutControllerLock) }
+func (l DataLayout) DaemonStartLock() string      { return l.entry(layoutDaemonStartLock) }
+func (l DataLayout) DaemonStoreFenceLock() string { return l.entry(layoutDaemonStoreFenceLock) }
+func (l DataLayout) DaemonLaunchesDir() string    { return l.entry(layoutDaemonLaunches) }
+func (l DataLayout) DaemonLaunchLock(id string) string {
+	return filepath.Join(l.DaemonLaunchesDir(), "launch-"+id+".lock")
+}
+func (l DataLayout) DaemonLaunchWaiterLock(id string) string {
+	return filepath.Join(l.DaemonLaunchesDir(), "launch-"+id+".waiter.lock")
+}
+func (l DataLayout) DaemonLaunchSidecar() string    { return l.entry(layoutDaemonLaunchSidecar) }
 func (l DataLayout) SetupLock() string              { return l.entry(layoutSetupLock) }
 func (l DataLayout) SetupState() string             { return l.entry(layoutSetupState) }
 func (l DataLayout) DaemonJSON() string             { return l.entry(layoutDaemonJSON) }

@@ -1580,6 +1580,7 @@ mod tests {
             HarnessKind::Kimi
             | HarnessKind::Grok
             | HarnessKind::Muse
+            | HarnessKind::MuseNative
             | HarnessKind::OpenCode
             | HarnessKind::Dsh
             | HarnessKind::Antigravity

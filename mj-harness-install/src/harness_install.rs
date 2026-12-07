@@ -115,8 +115,8 @@ pub fn spawn_gc_on(
     runtime: &tokio::runtime::Handle,
     root: PathBuf,
     harness: HarnessKind,
-) -> tokio::task::JoinHandle<()> {
-    runtime.spawn(async move {
+) -> mj_core::runtime::JoinHandle<()> {
+    mj_core::runtime::spawn_on(runtime, async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
         interval.tick().await;
         loop {
@@ -345,6 +345,7 @@ fn image_programs(harness: HarnessKind) -> (&'static str, &'static str, &'static
         HarnessKind::Codex => ("codex-acp", "codex-acp", "codex"),
         HarnessKind::Claude => ("claude-agent-acp", "claude-agent-acp", "claude"),
         HarnessKind::Muse => ("muse-acp", "muse", "muse"),
+        HarnessKind::MuseNative => ("muse", "muse", "muse"),
         HarnessKind::Kimi => ("kimi", "kimi", "kimi"),
         HarnessKind::Grok => ("grok", "grok", "grok"),
         HarnessKind::OpenCode => ("opencode", "opencode", "opencode"),
@@ -428,7 +429,7 @@ async fn locate_in_image(
                 native_acp_args(harness, execution_policy, environment)?,
             )
         }
-        HarnessKind::Kimi | HarnessKind::Grok | HarnessKind::Mcode => (
+        HarnessKind::Kimi | HarnessKind::Grok | HarnessKind::Mcode | HarnessKind::MuseNative => (
             bridge,
             native_acp_args(harness, execution_policy, environment)?,
         ),
@@ -530,6 +531,7 @@ fn target_native_harness_is_available(
         HarnessKind::Kimi => "kimi",
         HarnessKind::Grok => "grok",
         HarnessKind::OpenCode => "opencode",
+        HarnessKind::MuseNative => "muse",
         HarnessKind::Codex
         | HarnessKind::Claude
         | HarnessKind::Muse
@@ -548,6 +550,7 @@ fn target_native_harness_is_available(
     let home_suffix = match harness {
         HarnessKind::Kimi => Some(Path::new(".kimi-code/bin/kimi")),
         HarnessKind::OpenCode => Some(Path::new(".opencode/bin/opencode")),
+        HarnessKind::MuseNative => Some(Path::new(".local/bin/muse")),
         _ => None,
     };
     if let (Some(home), Some(suffix)) = (home, home_suffix)
@@ -994,7 +997,9 @@ async fn install_into(
         }
         HarnessKind::Kimi => install_kimi(staging.path(), environment).await?,
         HarnessKind::Grok => install_grok(staging.path(), environment).await?,
-        HarnessKind::Muse => install_muse_native(staging.path(), environment).await?,
+        HarnessKind::Muse | HarnessKind::MuseNative => {
+            install_muse_binary(staging.path(), environment).await?
+        }
         HarnessKind::OpenCode => install_opencode(staging.path(), environment).await?,
         HarnessKind::Antigravity => install_antigravity(staging.path(), environment).await?,
         HarnessKind::Mcode => {
@@ -1259,12 +1264,11 @@ async fn install_antigravity_from_metadata(
     Ok(())
 }
 
-/// Install the native Muse server a managed Muse session drives.
-///
-/// The `@brokkai/muse-acp` adapter comes from its pinned npm package, which
-/// carries the adapter only; the `muse` executable it drives keeps its own
-/// verified download.
-async fn install_muse_native(staging: &Path, environment: &BTreeMap<String, String>) -> Result<()> {
+/// Install the native Muse server a managed Muse session drives, for either
+/// ACP adapter. The `@brokkai/muse-acp` adapter comes from its pinned npm
+/// package and carries the adapter only; the `muse` executable keeps its own
+/// verified download. The native adapter runs that executable directly.
+async fn install_muse_binary(staging: &Path, environment: &BTreeMap<String, String>) -> Result<()> {
     use mj_core::harness_runtime::MUSE_VERSION;
     let metadata: serde_json::Value = crate::runtime_manifests::manifest("muse")?;
     anyhow::ensure!(
@@ -3739,6 +3743,19 @@ exit "$MJ_NPM_STATUS"
             selected.display_version,
             format!("muse-acp {MUSE_ACP_VERSION} + Muse Code {MUSE_VERSION}")
         );
+        let native = pin(HarnessKind::MuseNative);
+        assert_eq!(
+            native.install_id,
+            format!("muse-native-{MUSE_VERSION}"),
+            "the native adapter installs only the pinned Muse binary"
+        );
+        assert_eq!(
+            native.display_version,
+            format!("Muse Code {MUSE_VERSION} (native ACP)")
+        );
+        assert_eq!(native.entrypoint, "bin/muse");
+        assert_eq!(native.cli_entrypoint, "bin/muse");
+        assert!(mj_core::harness_runtime::npm_bridge(HarnessKind::MuseNative).is_none());
     }
 
     #[test]
@@ -4032,14 +4049,19 @@ ln -s '{dispatcher}' "$cli"
     #[test]
     fn ambient_native_launches_use_target_tools_and_keep_custom_commands() {
         let tools = tempfile::tempdir().unwrap();
-        for command in ["kimi", "grok", "opencode"] {
+        for command in ["kimi", "grok", "opencode", "muse"] {
             mj_core::test_hooks::install_fake_command(tools.path(), command, "#!/bin/sh\nexit 0\n");
         }
         let environment = BTreeMap::from([(
             "PATH".to_owned(),
             tools.path().to_string_lossy().into_owned(),
         )]);
-        for harness in [HarnessKind::Kimi, HarnessKind::Grok, HarnessKind::OpenCode] {
+        for harness in [
+            HarnessKind::Kimi,
+            HarnessKind::Grok,
+            HarnessKind::OpenCode,
+            HarnessKind::MuseNative,
+        ] {
             assert!(
                 target_native_harness_is_available(harness, &environment).unwrap(),
                 "{} should reuse its target-provided executable",
@@ -4091,6 +4113,46 @@ ln -s '{dispatcher}' "$cli"
                 harness.display_name()
             );
         }
+    }
+
+    #[test]
+    fn managed_native_muse_runs_the_pinned_binary_with_acp_args() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache_home = temp.path().join("cache");
+        let cache = managed_harness_cache_root(Some(cache_home.as_os_str()), None).unwrap();
+        let selected = pin(HarnessKind::MuseNative);
+        complete_fake(
+            &cache.join(HarnessKind::MuseNative.id()),
+            HarnessKind::MuseNative,
+            selected.install_id,
+            selected.entrypoint,
+        );
+        let environment = BTreeMap::from([
+            (
+                "XDG_CACHE_HOME".to_owned(),
+                cache_home.to_string_lossy().into_owned(),
+            ),
+            (
+                "HOME".to_owned(),
+                temp.path().join("home").to_string_lossy().into_owned(),
+            ),
+        ]);
+        let managed = run_async(resolve_at_async(
+            &cache,
+            HarnessKind::MuseNative,
+            ExecutionPolicy::ConfiguredApprovals,
+            &environment,
+        ))
+        .unwrap();
+        let install = cache
+            .join(HarnessKind::MuseNative.id())
+            .join(selected.install_id);
+        assert_eq!(managed.command, install.join("bin/muse"));
+        assert_eq!(managed.args, ["acp", "--trust-workspace"]);
+        assert!(
+            !managed.environment.contains_key("MUSE_CLI"),
+            "the native adapter runs the executable directly, not through muse-acp"
+        );
     }
 
     // Hard-won: #1477: upgrading a retained container's worker left its older Claude bridge in use.

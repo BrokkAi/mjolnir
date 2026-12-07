@@ -52,6 +52,7 @@ CREATE TABLE prompt_history (
 
 CREATE TABLE materialized_sessions (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    projection_generation INTEGER NOT NULL DEFAULT 0,
     applied_event_ordinal INTEGER NOT NULL DEFAULT 0 CHECK(applied_event_ordinal >= 0),
     applied_event_digest TEXT NOT NULL
     DEFAULT '0000000000000000000000000000000000000000000000000000000000000000'

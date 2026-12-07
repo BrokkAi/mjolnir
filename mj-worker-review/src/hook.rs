@@ -16,6 +16,27 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
 trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff"' 0
 trap 'exit 1' HUP INT TERM
 cat > "$tmp" || exit 1
+is_non_relative_remote_url() {
+  case "$1" in
+    ''|file://*)
+      case "$1" in file:///*) return 0 ;; *) return 1 ;; esac ;;
+    /*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) return 0 ;;
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:*) return 1 ;;
+  esac
+  case "$1" in
+    *://*)
+      url_scheme=${1%%://*}
+      case "$url_scheme" in ''|[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-]*) ;; *) return 0 ;; esac ;;
+  esac
+  case "$1" in
+    *:*)
+      url_host=${1%%:*}
+      url_path=${1#*:}
+      case "$url_host" in ''|*/*|*\\*) return 1 ;; esac
+      [ -n "$url_path" ] ;;
+    *) return 1 ;;
+  esac
+}
 # Let Git match paths, including names containing whitespace or newlines.
 # Disable renames so moving code to a documentation name still exposes its deletion.
 documentation_only() {
@@ -60,21 +81,32 @@ documentation_only() {
   ' "$tmp.diff"
 }
 documentation_only_push() {
+  doc_refs="refs/mj/reviewed/ refs/mj/overridden/"
+  if [ -n "$push_url_id" ]; then
+    doc_refs="$doc_refs refs/mj/reviewed-stacked/$push_url_id/ refs/mj/overridden-stacked/$push_url_id/"
+  fi
   case "$2" in
     *[!0]*)
       documentation_only "$2" "$1" && return 0
       # A reviewed comparison point must cover the destination's existing history.
       git for-each-ref --merged="$1" --contains="$2" --format='%(objectname)' \
-        refs/mj/reviewed/ refs/mj/overridden/ > "$tmp.bases" || return 1
+        ${doc_refs} > "$tmp.bases" || return 1
       ;;
     *)
       # A new branch can build on published history or a reviewed ancestor.
       git for-each-ref --merged="$1" --format='%(objectname)' \
-        refs/mj/reviewed/ refs/mj/overridden/ > "$tmp.bases" || return 1
+        ${doc_refs} > "$tmp.bases" || return 1
       # Fetch history describes the push destination only when their URLs agree.
-      if fetch_url=$(git remote get-url "$3" 2>/dev/null) && [ "$fetch_url" = "$4" ]; then
-        git for-each-ref --merged="$1" --format='%(objectname)' \
-          "refs/remotes/$3/" >> "$tmp.bases" || return 1
+      if fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) && [ "$fetch_url" = "$4" ]; then
+        if [ "$5" = true ]; then
+          doc_default=$(remote_default_branch "$3") || doc_default=
+          if [ -n "$doc_default" ] && git merge-base --is-ancestor "$doc_default" "$1"; then
+            printf '%s\n' "$doc_default" >> "$tmp.bases"
+          fi
+        elif is_non_relative_remote_url "$4"; then
+          git for-each-ref --merged="$1" --format='%(objectname)' \
+            "refs/remotes/$3/" >> "$tmp.bases" || return 1
+        fi
       fi
       ;;
   esac
@@ -92,71 +124,125 @@ documentation_only_push() {
 }
 # The branch the remote's last fetch recorded as its default; never a local branch.
 remote_default_branch() {
-  for cm_candidate in "refs/remotes/$1/HEAD" "refs/remotes/$1/main" "refs/remotes/$1/master"; do
+  if valid_remote_head "$1"; then
+    git rev-parse --verify --quiet "$default_target^{commit}" 2>/dev/null && return 0
+  fi
+  for cm_candidate in "refs/remotes/$1/main" "refs/remotes/$1/master"; do
     git rev-parse --verify --quiet "$cm_candidate^{commit}" 2>/dev/null && return 0
   done
   return 1
 }
-# Accept a two-parent merge whose whole tree is exactly what Git makes by merging
-# one reviewed point with upstream history: no resolution or extra edit is present.
-# Arguments: pushed object, its tree, destination tip, remote name, remote URL.
-# The cm_ names keep the caller's loop variables intact. Anything unproven fails.
+# Treat conventional and configured default branch names as protected.
+valid_remote_head() {
+  default_target=$(git symbolic-ref -q "refs/remotes/$1/HEAD" 2>/dev/null) || return 1
+  case "$default_target" in "refs/remotes/$1/"*) ;; *) return 1 ;; esac
+  git rev-parse --verify --quiet "$default_target^{commit}" >/dev/null 2>&1
+}
+is_default_remote_ref() {
+  case "$2" in refs/heads/*) ;; *) return 0 ;; esac
+  case "$2" in refs/heads/main|refs/heads/master) return 0 ;; esac
+  valid_remote_head "$1" || return 0
+  [ "$default_target" = "refs/remotes/$1/${2#refs/heads/}" ]
+}
+has_review_receipt() {
+  git show-ref --verify --quiet "refs/mj/reviewed/$1" && return 0
+  git show-ref --verify --quiet "refs/mj/overridden/$1" && return 0
+  [ -n "$2" ] || return 1
+  git show-ref --verify --quiet "refs/mj/reviewed-stacked/$2/$1" && return 0
+  git show-ref --verify --quiet "refs/mj/overridden-stacked/$2/$1"
+}
+has_commit_review_receipt() {
+  cr_commit=$1
+  cr_tree=$2
+  cr_default=$3
+  cr_refs="refs/mj/reviewed/$cr_tree refs/mj/overridden/$cr_tree"
+  if [ -n "$cr_default" ]; then
+    cr_refs="$cr_refs refs/mj/reviewed-stacked/$cr_default/$cr_tree refs/mj/overridden-stacked/$cr_default/$cr_tree"
+  fi
+  for cr_ref in $cr_refs; do
+    cr_target=$(git rev-parse --verify --quiet "$cr_ref^{commit}" 2>/dev/null) || continue
+    [ "$cr_target" = "$cr_commit" ] && return 0
+  done
+  return 1
+}
+is_published_upstream() {
+  [ -n "$2" ] && [ "$1" = "$2" ] && return 0
+  if [ "$5" = false ]; then is_non_relative_remote_url "$4" || return 1; fi
+  pu_fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) || return 1
+  [ "$pu_fetch_url" = "$4" ] || return 1
+  if [ "$5" = true ]; then
+    pu_default=$(remote_default_branch "$3") || return 1
+    git merge-base --is-ancestor "$1" "$pu_default" 2>/dev/null
+  else
+    # An empty remote ref set must not make every commit appear published.
+    git for-each-ref --format='%(objecttype) %(objectname) %(*objecttype) %(*objectname)' \
+      "refs/remotes/$3/" > "$tmp.bases" || return 1
+    awk '$1 == "commit" {print "^" $2} $3 == "commit" {print "^" $4}' "$tmp.bases" > "$tmp.diff" || return 1
+    mv "$tmp.diff" "$tmp.bases" || return 1
+    [ -s "$tmp.bases" ] || return 1
+    pu_remaining=$(git rev-list --stdin -n 1 "$1" < "$tmp.bases" 2>/dev/null) || return 1
+    [ -z "$pu_remaining" ]
+  fi
+}
+published_feature_push() {
+  [ "$5" = false ] || return 1
+  pf_local=$(git rev-parse --verify --quiet "$1^{commit}" 2>/dev/null) || return 1
+  case "$2" in
+    *[!0]*)
+      pf_remote=$(git rev-parse --verify --quiet "$2^{commit}" 2>/dev/null) || return 1
+      git merge-base --is-ancestor "$pf_remote" "$pf_local" 2>/dev/null || return 1 ;;
+  esac
+  is_published_upstream "$pf_local" "" "$3" "$4" false
+}
+# Walk first parents, proving each merge is clean and its second parent published.
 clean_upstream_merge_push() {
   cm_local_sha=$1
-  cm_tree=$2
   cm_remote_sha=$3
   cm_remote_name=$4
   cm_remote_url=$5
+  cm_is_default=$6
+  cm_push_url_id=$7
   cm_remote_commit=
-  cm_local_commit=$(git rev-parse --verify --quiet "$cm_local_sha^{commit}" 2>/dev/null) || return 1
-  cm_parents=$(git rev-list --parents -n 1 "$cm_local_commit" 2>/dev/null) || return 1
-  # shellcheck disable=SC2086
-  set -- $cm_parents
-  [ "$#" -eq 3 ] || return 1
-  cm_parent1=$2
-  cm_parent2=$3
-  # An update must keep the destination's history.
+  cm_cur=$(git rev-parse --verify --quiet "$cm_local_sha^{commit}" 2>/dev/null) || return 1
   case "$cm_remote_sha" in
     *[!0]*)
       cm_remote_commit=$(git rev-parse --verify --quiet "$cm_remote_sha^{commit}" 2>/dev/null) || return 1
-      git merge-base --is-ancestor "$cm_remote_commit" "$cm_local_commit" 2>/dev/null || return 1
-      ;;
+      git merge-base --is-ancestor "$cm_remote_commit" "$cm_cur" 2>/dev/null || return 1 ;;
   esac
-  # The second parent must already be published: the destination's tip, or
-  # history in the default branch last fetched from the same URL.
-  if [ -n "$cm_remote_commit" ] && [ "$cm_parent2" = "$cm_remote_commit" ]; then
-    :
-  elif cm_fetch_url=$(git remote get-url -- "$cm_remote_name" 2>/dev/null) && [ "$cm_fetch_url" = "$cm_remote_url" ]; then
-    cm_default_ref=$(remote_default_branch "$cm_remote_name") || return 1
-    git merge-base --is-ancestor "$cm_parent2" "$cm_default_ref" 2>/dev/null || return 1
-  else
-    return 1
-  fi
-  # A reviewed or overridden point must lead into the first parent and not yet
-  # be part of upstream history.
-  cm_bases=$(git for-each-ref --merged="$cm_parent1" --no-merged="$cm_parent2" \
-    --format='%(objectname)' refs/mj/reviewed/ refs/mj/overridden/) || return 1
-  [ -n "$cm_bases" ] || return 1
-  # shellcheck disable=SC2086
-  set -- $cm_bases
-  if [ "$#" -gt 1 ]; then
-    cm_bases=$(git merge-base --independent "$@") || return 1
+  cm_merged_any=false
+  cm_anchor_p2=
+  while :; do
+    cm_parents=$(git rev-list --parents -n 1 "$cm_cur" 2>/dev/null) || return 1
     # shellcheck disable=SC2086
-    set -- $cm_bases
-  fi
-  [ "$#" -eq 1 ] || return 1
-  cm_reviewed=$1
-  # A conflict exits 1: resolutions are new work that needs review.
-  cm_merged_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
-    "$cm_reviewed" "$cm_parent2" 2>/dev/null) || return 1
-  [ "$cm_merged_tree" = "$cm_tree" ] || return 1
-  # Unreviewed commits between the reviewed point and the first parent must not
-  # have needed a conflict resolution that happens to match upstream's side.
-  if [ "$cm_parent1" != "$cm_reviewed" ]; then
-    cm_actual_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
-      "$cm_parent1" "$cm_parent2" 2>/dev/null) || return 1
-    [ "$cm_actual_tree" = "$cm_tree" ] || return 1
-  fi
+    set -- $cm_parents
+    cm_tree=$(git rev-parse --verify "$cm_cur^{tree}" 2>/dev/null) || return 1
+    case "$#" in
+      3)
+        cm_parent1=$2
+        cm_parent2=$3
+        is_published_upstream "$cm_parent2" "$cm_remote_commit" "$cm_remote_name" "$cm_remote_url" "$cm_is_default" || return 1
+        cm_merged_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
+          "$cm_parent1" "$cm_parent2" 2>/dev/null) || return 1
+        [ "$cm_merged_tree" = "$cm_tree" ] || return 1
+        cm_merged_any=true
+        cm_anchor_p2=$cm_parent2 ;;
+      2)
+        [ "$cm_merged_any" = true ] || return 1
+        cm_parent1=$2
+        cm_parent_tree=$(git rev-parse --verify "$cm_parent1^{tree}" 2>/dev/null) || return 1
+        [ "$cm_tree" = "$cm_parent_tree" ] || return 1 ;;
+      *) return 1 ;;
+    esac
+    cm_cur=$cm_parent1
+    cm_cur_tree=$(git rev-parse --verify "$cm_cur^{tree}" 2>/dev/null) || return 1
+    if has_commit_review_receipt "$cm_cur" "$cm_cur_tree" "$cm_push_url_id" &&
+      ! git merge-base --is-ancestor "$cm_cur" "$cm_anchor_p2" 2>/dev/null; then
+      return 0
+    fi
+    if [ "$cm_is_default" = false ] && [ -n "$cm_remote_commit" ] && [ "$cm_cur" = "$cm_remote_commit" ]; then
+      return 0
+    fi
+  done
 }
 if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
   while read -r local_ref local_sha remote_ref remote_sha; do
@@ -165,14 +251,40 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
       *) continue ;;
     esac
     tree=$(git rev-parse --verify "$local_sha^{tree}") || exit 1
-    if ! git show-ref --verify --quiet "refs/mj/reviewed/$tree" && ! git show-ref --verify --quiet "refs/mj/overridden/$tree"; then
-      if clean_upstream_merge_push "$local_sha" "$tree" "$remote_sha" "$1" "$2"; then
+    is_default=false
+    if is_default_remote_ref "$1" "$remote_ref"; then is_default=true; fi
+    push_url_id=
+    if [ "$is_default" = false ] && is_non_relative_remote_url "$2" && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && [ "$fetch_url" = "$2" ]; then
+      push_url_id=$(printf '%s' "$2" | git hash-object --stdin 2>/dev/null) || exit 1
+      case "$push_url_id" in ''|*[!0-9a-f]*) exit 1 ;; esac
+    fi
+    if ! has_review_receipt "$tree" "$push_url_id"; then
+      if published_feature_push "$local_sha" "$remote_sha" "$1" "$2" "$is_default"; then
+        echo "mj: $local_ref is already published on $1; review is not required." >&2
+        continue
+      fi
+      if clean_upstream_merge_push "$local_sha" "$tree" "$remote_sha" "$1" "$2" "$is_default" "$push_url_id"; then
         echo "mj: $local_ref cleanly merges reviewed or overridden work with upstream history; review is not required." >&2
         continue
       fi
-      if documentation_only_push "$local_sha" "$remote_sha" "$1" "$2"; then
+      if documentation_only_push "$local_sha" "$remote_sha" "$1" "$2" "$is_default"; then
         echo "mj: $local_ref changes only plain documentation; review is not required." >&2
         continue
+      fi
+      case "$remote_ref" in
+        refs/heads/main|refs/heads/master) ;;
+        refs/heads/*)
+          if ! valid_remote_head "$1"; then
+            echo "mj: refs/remotes/$1/HEAD is not set to a valid remote branch, so $remote_ref is protected; run git remote set-head $1 --auto or call request_review with base: \"default\"." >&2
+          fi ;;
+      esac
+      stacked_refs=$(git for-each-ref --count=1 --format='%(refname)' "refs/mj/reviewed-stacked/*/$tree" "refs/mj/overridden-stacked/*/$tree") || exit 1
+      if [ -n "$stacked_refs" ]; then
+        echo "mj: $local_ref was reviewed only as a stacked branch against a non-default remote branch or different remote URL; call request_review with base: \"default\" before pushing to $remote_ref on $1." >&2
+        exit 1
+      fi
+      if [ "$is_default" = true ] && is_published_upstream "$local_sha" "" "$1" "$2" false; then
+        echo "mj: call request_review with base: \"default\" before pushing to $remote_ref on $1." >&2
       fi
       echo "mj: $local_ref (tree $tree) has not been reviewed." >&2
       echo "mj: call the mj-review request_review tool for the worktree \"$(git rev-parse --show-toplevel)\", wait for the verdict message, then push again." >&2
@@ -341,6 +453,22 @@ mod tests {
             .unwrap()
     }
 
+    fn remote_id(root: &Path) -> String {
+        let url = git(root, &["remote", "get-url", "origin"]);
+        let output = SystemGit
+            .run(
+                root,
+                &GitCommand {
+                    arguments: ["hash-object", "--stdin"].map(Into::into).to_vec(),
+                    stdin: url.as_bytes().to_vec(),
+                    env: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(output.status, 0);
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     fn reviewed(root: &Path) {
         let tree = git(root, &["rev-parse", "HEAD^{tree}"]);
         let head = git(root, &["rev-parse", "HEAD"]);
@@ -352,6 +480,621 @@ mod tests {
         fs::write(root.join(path), contents).unwrap();
         git(root, &["add", "--", path]);
         git(root, &["commit", "-qm", "change a file"]);
+    }
+
+    #[test]
+    fn remote_url_classification_matches_supported_git_destinations() {
+        use mj_core::targets::{CommandExecutor, CommandSpec, ProcessExecutor};
+        let start = SCRIPT.find("is_non_relative_remote_url() {").unwrap();
+        let end = SCRIPT.find("# Let Git match paths").unwrap();
+        let script = format!("{}\nis_non_relative_remote_url \"$1\"", &SCRIPT[start..end]);
+        for (url, expected) in [
+            ("git@github.com:org/repo.git", true),
+            ("https://example.com/repo", true),
+            ("file:///tmp/repo", true),
+            ("/tmp/repo", true),
+            ("C:/repo", true),
+            ("C:\\repo", true),
+            ("file://rel", false),
+            ("./origin.git", false),
+            ("../origin.git", false),
+            ("origin.git", false),
+            ("sub/origin.git", false),
+            ("C:repo.git", false),
+            ("", false),
+        ] {
+            let output = ProcessExecutor
+                .execute(&CommandSpec::new("/bin/sh", ["-c", &script, "test", url]))
+                .unwrap();
+            assert_eq!(output.status == 0, expected, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn relative_remote_does_not_exempt_stacked_published_or_merge_pushes() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        git(&root, &["remote", "set-url", "origin", "../origin.git"]);
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        let original_branch = git(&root, &["branch", "--show-current"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        commit_file(&root, "feature.txt", b"feature\n");
+        let feature = git(&root, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &feature,
+            ],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        assert_eq!(push(&root, false, &["HEAD:refs/heads/staging"]).status, 0);
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/published"]).status, 0);
+        commit_file(&root, "docs/notes.md", b"notes\n");
+        assert_ne!(
+            push(&root, true, &["HEAD:refs/heads/docs-feature"]).status,
+            0
+        );
+        git(&root, &["reset", "-q", "--hard", &feature]);
+        reviewed(&root);
+        git(&root, &["checkout", "-qb", "prerequisite", &base]);
+        commit_file(&root, "upstream.txt", b"published prerequisite\n");
+        assert_eq!(
+            push(&root, false, &["HEAD:refs/heads/prerequisite"]).status,
+            0
+        );
+        git(&root, &["checkout", "-q", &original_branch]);
+        git(&root, &["merge", "-q", "--no-edit", "origin/prerequisite"]);
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/merged"]).status, 0);
+    }
+
+    #[test]
+    fn published_feature_push_requires_matching_remote_and_preserved_destination() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(push(&root, false, &["HEAD:refs/heads/feature"]).status, 0);
+        commit_file(&root, "code.txt", b"published work\n");
+        let published = git(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(push(&root, false, &["HEAD:refs/heads/staging"]).status, 0);
+        let result = push(&root, true, &["HEAD:refs/heads/feature"]);
+        assert_eq!(
+            result.status,
+            0,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stderr).contains("already published on origin"));
+        let rejected = push(&root, true, &["HEAD:refs/heads/main"]);
+        assert_ne!(rejected.status, 0);
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("base: \"default\""));
+        git(
+            &root,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/another"]).status, 0);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        let other = temp.path().join("other.git");
+        git(
+            temp.path(),
+            &["init", "--bare", "-q", other.to_str().unwrap()],
+        );
+        git(
+            &root,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                other.to_str().unwrap(),
+            ],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/another"]).status, 0);
+        git(&root, &["config", "--unset", "remote.origin.pushurl"]);
+        git(
+            &root,
+            &["remote", "add", "elsewhere", other.to_str().unwrap()],
+        );
+        git(&root, &["update-ref", "refs/remotes/elsewhere/main", &base]);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/elsewhere/HEAD",
+                "refs/remotes/elsewhere/main",
+            ],
+        );
+        let output = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: ["push", "elsewhere", "HEAD:refs/heads/another"]
+                        .map(Into::into)
+                        .to_vec(),
+                    stdin: Vec::new(),
+                    env: vec![("MJ_REVIEW_GATE".into(), "1".into())],
+                },
+            )
+            .unwrap();
+        assert_ne!(output.status, 0);
+        git(&root, &["reset", "-q", "--hard", &base]);
+        commit_file(&root, "side.txt", b"different history\n");
+        assert_eq!(push(&root, false, &["HEAD:refs/heads/side"]).status, 0);
+        let rejected = push(&root, true, &["+HEAD:refs/heads/feature"]);
+        assert_ne!(rejected.status, 0);
+        assert_ne!(git(&root, &["rev-parse", "HEAD"]), published);
+    }
+
+    #[test]
+    fn stacked_receipt_cannot_cross_remote_urls_for_exact_docs_or_merges() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let other = temp.path().join("other.git");
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "--bare",
+                "-q",
+                temp.path().join("origin.git").to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        commit_file(&root, "code.txt", b"stacked code\n");
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &base,
+            ],
+        );
+        git(
+            &root,
+            &["remote", "add", "elsewhere", other.to_str().unwrap()],
+        );
+        let initial = git(&root, &["rev-parse", "origin/main"]);
+        git(
+            &root,
+            &["update-ref", "refs/remotes/elsewhere/main", &initial],
+        );
+        let push_other = |root: &Path| {
+            SystemGit
+                .run(
+                    root,
+                    &GitCommand {
+                        arguments: ["push", "elsewhere", "HEAD:refs/heads/feature"]
+                            .map(Into::into)
+                            .to_vec(),
+                        stdin: Vec::new(),
+                        env: vec![("MJ_REVIEW_GATE".into(), "1".into())],
+                    },
+                )
+                .unwrap()
+        };
+        assert_ne!(push_other(&root).status, 0);
+        git(
+            &root,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                other.to_str().unwrap(),
+            ],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        commit_file(&root, "docs/notes.md", b"notes\n");
+        assert_ne!(push_other(&root).status, 0);
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        git(&root, &["reset", "-q", "--hard", &base]);
+        git(&root, &["config", "--unset", "remote.origin.pushurl"]);
+        publish_upstream(temp.path(), "upstream.txt", b"default advance\n");
+        merge_upstream(&root);
+        let upstream = git(&root, &["rev-parse", "origin/main"]);
+        git(
+            &root,
+            &["update-ref", "refs/remotes/elsewhere/main", &upstream],
+        );
+        assert_ne!(push_other(&root).status, 0);
+        git(
+            &root,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                other.to_str().unwrap(),
+            ],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        git(&root, &["config", "--unset", "remote.origin.pushurl"]);
+        git(
+            &root,
+            &["remote", "set-url", "origin", other.to_str().unwrap()],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        git(&root, &["reset", "-q", "--hard", &base]);
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        commit_file(&root, "docs/notes.md", b"notes\n");
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+    }
+
+    #[test]
+    fn missing_remote_head_fails_closed_even_with_known_branch_refs() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["push", "-q", "origin", "HEAD:refs/heads/trunk"]);
+        git(&root, &["update-ref", "refs/remotes/origin/trunk", &base]);
+        git(
+            &root,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        git(&root, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        commit_file(&root, "feature.txt", b"feature\n");
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &head,
+            ],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        assert_eq!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/trunk"]).status, 0);
+        git(
+            &root,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        git(&root, &["update-ref", "refs/remotes/origin/master", &base]);
+        let rejected = push(&root, true, &["HEAD:refs/heads/another-feature"]);
+        assert_ne!(rejected.status, 0);
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("git remote set-head origin --auto")
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/master"]).status, 0);
+    }
+
+    #[test]
+    fn invalid_remote_head_protects_custom_defaults_and_multi_url_fetches() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["update-ref", "refs/remotes/origin/develop", &base]);
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        commit_file(&root, "feature.txt", b"feature\n");
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &head,
+            ],
+        );
+        for target in [
+            None,
+            Some("refs/remotes/origin/missing"),
+            Some("refs/heads/main"),
+        ] {
+            if let Some(target) = target {
+                git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", target]);
+            } else {
+                git(
+                    &root,
+                    &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+                );
+            }
+            for branch in ["develop", "feature"] {
+                let rejected = push(&root, true, &[&format!("HEAD:refs/heads/{branch}")]);
+                assert_ne!(
+                    rejected.status,
+                    0,
+                    "target={target:?} branch={branch} stderr={}",
+                    String::from_utf8_lossy(&rejected.stderr)
+                );
+                assert!(
+                    String::from_utf8_lossy(&rejected.stderr)
+                        .contains("git remote set-head origin --auto")
+                );
+            }
+        }
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        );
+        for branch in ["develop", "main", "master"] {
+            assert_ne!(
+                push(&root, true, &[&format!("HEAD:refs/heads/{branch}")]).status,
+                0
+            );
+        }
+        assert_eq!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        let url = git(&root, &["remote", "get-url", "origin"]);
+        git(&root, &["remote", "set-url", "--add", "origin", &url]);
+        assert_ne!(
+            push(&root, true, &["HEAD:refs/heads/other-feature"]).status,
+            0
+        );
+    }
+
+    #[test]
+    fn unknown_default_does_not_exempt_feature_merge_to_trunk() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let initial = git(&root, &["rev-parse", "HEAD"]);
+        let branch = git(&root, &["branch", "--show-current"]);
+        git(&root, &["push", "-q", "origin", "HEAD:refs/heads/trunk"]);
+        git(&root, &["checkout", "-qb", "prerequisite", &initial]);
+        commit_file(&root, "upstream.txt", b"published\n");
+        git(&root, &["push", "-q", "origin", "prerequisite"]);
+        git(&root, &["checkout", "-q", &branch]);
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        commit_file(&root, "feature.txt", b"reviewed\n");
+        reviewed(&root);
+        git(&root, &["merge", "-q", "--no-edit", "origin/prerequisite"]);
+        git(
+            &root,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        let rejected = push(&root, true, &["HEAD:refs/heads/trunk"]);
+        rejected_as_unreviewed(&rejected);
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("git remote set-head origin --auto")
+        );
+    }
+
+    #[test]
+    fn clean_merge_chain_skips_only_empty_first_parent_commits() {
+        let (temp, root, _) = reviewed_feature();
+        git(&root, &["commit", "--allow-empty", "-qm", "empty"]);
+        publish_upstream(temp.path(), "upstream.txt", b"first\n");
+        merge_upstream(&root);
+        accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/feature"]));
+        git(&root, &["commit", "--allow-empty", "-qm", "empty again"]);
+        publish_upstream(temp.path(), "upstream.txt", b"second\n");
+        merge_upstream(&root);
+        accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/feature"]));
+    }
+
+    #[test]
+    fn stacked_receipts_are_limited_to_feature_destinations() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["update-ref", "refs/remotes/origin/trunk", &base]);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        for tier in ["reviewed-stacked", "overridden-stacked"] {
+            commit_file(&root, "feature.txt", tier.as_bytes());
+            let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+            let head = git(&root, &["rev-parse", "HEAD"]);
+            git(
+                &root,
+                &[
+                    "update-ref",
+                    &format!("refs/mj/{tier}/{}/{tree}", remote_id(&root)),
+                    &head,
+                ],
+            );
+            assert_eq!(
+                push(&root, true, &[&format!("HEAD:refs/heads/{tier}")]).status,
+                0
+            );
+            for branch in ["main", "master", "trunk"] {
+                let output = push(&root, true, &[&format!("HEAD:refs/heads/{branch}")]);
+                assert_ne!(output.status, 0);
+                assert!(String::from_utf8_lossy(&output.stderr).contains("base: \"default\""));
+            }
+        }
+    }
+
+    #[test]
+    fn stacked_receipt_does_not_block_default_documentation_or_clean_merge() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        commit_file(&root, "docs/notes.md", b"notes\n");
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &head,
+            ],
+        );
+        let docs = push(&root, true, &["HEAD:refs/heads/main"]);
+        assert_eq!(docs.status, 0, "{}", String::from_utf8_lossy(&docs.stderr));
+        let (temp, root, _) = reviewed_feature();
+        publish_upstream(temp.path(), "upstream.txt", b"published\n");
+        merge_upstream(&root);
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/overridden-stacked/{}/{tree}", remote_id(&root)),
+                &head,
+            ],
+        );
+        accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/main"]));
+    }
+
+    #[test]
+    fn non_commit_remote_refs_do_not_break_published_merges_and_tags_are_protected() {
+        let (temp, root, base) = reviewed_feature();
+        publish_upstream(temp.path(), "upstream.txt", b"published\n");
+        let blob = git(&root, &["rev-parse", "HEAD:tracked.txt"]);
+        git(
+            &root,
+            &["update-ref", "refs/remotes/origin/stray-blob", &blob],
+        );
+        merge_upstream(&root);
+        accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/feature"]));
+        git(&root, &["reset", "-q", "--hard", &base]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &["update-ref", "-d", &format!("refs/mj/reviewed/{tree}")],
+        );
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &base,
+            ],
+        );
+        let tag = push(&root, true, &["HEAD:refs/tags/v1"]);
+        assert_ne!(tag.status, 0);
+        assert!(String::from_utf8_lossy(&tag.stderr).contains("base: \"default\""));
+    }
+
+    #[test]
+    fn chained_published_feature_and_default_merges_require_a_feature_destination() {
+        let (temp, root, _) = reviewed_feature();
+        let other = temp.path().join("other");
+        let origin = temp.path().join("origin.git");
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        git(&other, &["config", "user.name", "Test"]);
+        git(&other, &["config", "user.email", "test@example.test"]);
+        git(&other, &["checkout", "-qb", "prerequisite"]);
+        commit_file(&other, "prerequisite", b"upstream feature\n");
+        git(&other, &["push", "-q", "origin", "prerequisite"]);
+        git(&root, &["fetch", "-q", "origin"]);
+        let a2 = git(&root, &["rev-parse", "origin/prerequisite"]);
+        let tree = git(&root, &["rev-parse", "origin/prerequisite^{tree}"]);
+        record_reviewed_tree(&SystemGit, &root, &tree, &a2).unwrap();
+        git(&root, &["merge", "-q", "--no-edit", "origin/prerequisite"]);
+        git(&other, &["checkout", "-q", "main"]);
+        commit_file(&other, "default", b"default advance\n");
+        git(&other, &["push", "-q", "origin", "main"]);
+        git(&root, &["fetch", "-q", "origin"]);
+        merge_upstream(&root);
+        accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/feature"]));
+        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/main"]));
+        let published = push(&root, true, &["HEAD:refs/heads/second-feature"]);
+        assert_eq!(published.status, 0);
+        assert!(String::from_utf8_lossy(&published.stderr).contains("already published on origin"));
+    }
+
+    #[test]
+    fn stacked_receipt_allows_documentation_and_successor_merge_only_on_feature() {
+        let (temp, root, base) = reviewed_feature();
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &["update-ref", "-d", &format!("refs/mj/reviewed/{tree}")],
+        );
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &base,
+            ],
+        );
+        commit_file(&root, "docs/notes.md", b"notes\n");
+        assert_eq!(
+            push(&root, true, &["HEAD:refs/heads/docs-feature"]).status,
+            0
+        );
+        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/main"]));
+        git(&root, &["reset", "-q", "--hard", &base]);
+        assert_eq!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        git(
+            &root,
+            &[
+                "update-ref",
+                "-d",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+            ],
+        );
+        publish_upstream(temp.path(), "upstream.txt", b"published\n");
+        merge_upstream(&root);
+        accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/feature"]));
+        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/main"]));
+    }
+
+    #[test]
+    fn clean_published_feature_merge_is_not_a_default_branch_exemption() {
+        let (temp, root, _) = reviewed_feature();
+        let other = temp.path().join("other");
+        let origin = temp.path().join("origin.git");
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        git(&other, &["config", "user.name", "Test"]);
+        git(&other, &["config", "user.email", "test@example.test"]);
+        commit_file(
+            &other,
+            "prerequisite.txt",
+            b"published
+",
+        );
+        git(
+            &other,
+            &["push", "-q", "origin", "HEAD:refs/heads/prerequisite"],
+        );
+        git(&root, &["fetch", "-q", "origin"]);
+        git(&root, &["merge", "-q", "--no-edit", "origin/prerequisite"]);
+        accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/feature"]));
+        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/main"]));
     }
 
     #[test]
@@ -644,7 +1387,7 @@ mod tests {
         let hook = root.join(".git/hooks/pre-push");
         let old = SCRIPT
             .replace(
-                " && ! git show-ref --verify --quiet \"refs/mj/overridden/$tree\"",
+                "  git show-ref --verify --quiet \"refs/mj/overridden/$1\" && return 0\n",
                 "",
             )
             .replace("refs/mj/reviewed/ refs/mj/overridden/", "refs/mj/reviewed/");

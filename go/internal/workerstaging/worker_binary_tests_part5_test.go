@@ -577,7 +577,7 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 			{"models_cache.json", false},
 			{"memory-v2/store.json", false},
 		}
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return []fixtureEntry{
 			{"auth.json", true},
 			{"settings.json", true},
@@ -610,10 +610,21 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 			{"antigravity-cli/conversations/old.db", false},
 			{"settings.json", false},
 		}
+	case core.HarnessKindMcode:
+		return []fixtureEntry{
+			{"config.yaml", true},
+			{"preferences/mcode-region.json", true},
+			{"AGENTS.md", true},
+			{"skills/review/SKILL.md", true},
+			{"sessions/native/session.json", false},
+			{"auth/prod/en/mcode-public/auth.json", false},
+		}
 	case core.HarnessKindDsh:
 		// dsh-acp keeps only its sessions, written atomically through a
 		// temporary file beside each record.
 		return []fixtureEntry{
+			{"dsh-home/profiles/sdk/cordis.patch.yml", true},
+			{"dsh-home/cordis.patch.yml", false},
 			{"AGENTS.md", true},
 			{"skills/review/SKILL.md", true},
 			{"sessions/dsh-0123.json", false},
@@ -677,6 +688,18 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		for _, entry := range fixtureHomeEntries(kind) {
 			if entry.staged {
 				expected = append(expected, entry.path)
+			}
+		}
+		if kind == core.HarnessKindMcode {
+			config := readFixture(t, filepath.Join(staged, "config.yaml"))
+			if !strings.Contains(config, "minimaxModelSource: minimax_api_key") {
+				t.Fatalf("config.yaml %q", config)
+			}
+			if !strings.Contains(config, "${MINIMAX_API_KEY}") {
+				t.Fatalf("config.yaml %q", config)
+			}
+			if !strings.Contains(config, "defaultModel: minimax_api/MiniMax-M4") {
+				t.Fatalf("config.yaml %q", config)
 			}
 		}
 		if kind == core.HarnessKindOpenCode {
@@ -952,7 +975,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindOpenCode, core.HarnessKindGrok} {
+	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindMuseNative} {
 		source := t.TempDir()
 		const own = "User's own instructions without a final newline"
 		instructionPath := filepath.Join(source, harness.AgentInstructionsFile())

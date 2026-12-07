@@ -8686,7 +8686,7 @@ fn add_second_session(snapshot: &mut ViewerSnapshot) {
 fn spawn_wait(
     app: axum::Router,
     body: &'static str,
-) -> tokio::task::JoinHandle<Result<Response, std::convert::Infallible>> {
+) -> mj_core::runtime::JoinHandle<Result<Response, std::convert::Infallible>> {
     mj_core::runtime::spawn(
         app.oneshot(
             bearer(Request::post("/api/v1/sessions/session-1/wait"))
@@ -8923,7 +8923,7 @@ async fn a_review_that_cannot_start_is_a_conflict_with_its_reason() {
         "test-api-token",
     )
     .unwrap();
-    let server = tokio_util::task::AbortOnDropHandle::new(mj_core::runtime::spawn(async move {
+    let server = mj_core::runtime::AbortOnDropHandle::new(mj_core::runtime::spawn(async move {
         axum::serve(listener, app).await.unwrap()
     }));
     let response =
@@ -9256,6 +9256,7 @@ async fn finished_review_api_returns_reviewer_output_after_the_child_is_gone() {
         std::num::NonZeroUsize::new(1).unwrap(),
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),

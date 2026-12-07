@@ -923,7 +923,7 @@ impl ContainerCapacityProjection {
 pub(super) fn spawn_capacity_service(
     state: Arc<RuntimeState>,
     cancellation: CancellationToken,
-) -> tokio::task::JoinHandle<()> {
+) -> mj_core::runtime::JoinHandle<()> {
     let (targets_tx, storage_refresh, mut readings) =
         crate::pollers::spawn_daemon_capacity_poller();
     let (refresh, mut refresh_requests) = tokio::sync::watch::channel(0);

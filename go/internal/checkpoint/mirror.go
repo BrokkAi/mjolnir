@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -31,7 +33,15 @@ type Manifest struct {
 	// GitOrdinals is the relay ordinal of each repository's Git capture, by
 	// repository ID.
 	GitOrdinals map[string]uint64 `json:"git_ordinals" serde:"default"`
-	GitNotices  []string          `json:"git_notices"`
+	// RetainedCheckouts is written only when it has an entry.
+	RetainedCheckouts map[string]string `json:"retained_checkouts,omitempty" serde:"default"`
+	// GitCaptureTimes: capture times remain unchanged when Git parts are
+	// inherited. nil denotes a legacy manifest.
+	GitCaptureTimes *map[string]string `json:"git_capture_times" serde:"default"`
+	// HistoryOnly: this generation contains only native session history, with
+	// no Git capture.
+	HistoryOnly bool     `json:"history_only" serde:"default"`
+	GitNotices  []string `json:"git_notices"`
 }
 
 // MarshalJSON writes empty lists as [], as serde does.
@@ -47,6 +57,10 @@ func (m Manifest) MarshalJSON() ([]byte, error) {
 	if value.GitOrdinals == nil {
 		value.GitOrdinals = map[string]uint64{}
 	}
+	if value.GitCaptureTimes != nil && *value.GitCaptureTimes == nil {
+		empty := map[string]string{}
+		value.GitCaptureTimes = &empty
+	}
 	if value.GitNotices == nil {
 		value.GitNotices = []string{}
 	}
@@ -54,20 +68,23 @@ func (m Manifest) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON decodes as serde's derive does: every field but
-// repositories_covered, primary_repository and git_ordinals (which default)
-// and git_ordinal (an Option) is required, and git goes through its variant
-// decoder.
+// repositories_covered, primary_repository, git_ordinals, retained_checkouts,
+// git_capture_times and history_only (which default) and git_ordinal (an
+// Option) is required, and git goes through its variant decoder.
 func (m *Manifest) UnmarshalJSON(data []byte) error {
 	var decoded struct {
-		Files               []ManifestFile    `json:"files"`
-		RepositoriesCovered []string          `json:"repositories_covered" serde:"default"`
-		PrimaryRepository   *string           `json:"primary_repository" serde:"default"`
-		WorkerFieldsOrdinal uint64            `json:"worker_fields_ordinal"`
-		Trigger             string            `json:"trigger"`
-		Git                 json.RawMessage   `json:"git"`
-		GitOrdinal          *uint64           `json:"git_ordinal"`
-		GitOrdinals         map[string]uint64 `json:"git_ordinals" serde:"default"`
-		GitNotices          []string          `json:"git_notices"`
+		Files               []ManifestFile     `json:"files"`
+		RepositoriesCovered []string           `json:"repositories_covered" serde:"default"`
+		PrimaryRepository   *string            `json:"primary_repository" serde:"default"`
+		WorkerFieldsOrdinal uint64             `json:"worker_fields_ordinal"`
+		Trigger             string             `json:"trigger"`
+		Git                 json.RawMessage    `json:"git"`
+		GitOrdinal          *uint64            `json:"git_ordinal"`
+		GitOrdinals         map[string]uint64  `json:"git_ordinals" serde:"default"`
+		RetainedCheckouts   map[string]string  `json:"retained_checkouts" serde:"default"`
+		GitCaptureTimes     *map[string]string `json:"git_capture_times" serde:"default"`
+		HistoryOnly         bool               `json:"history_only" serde:"default"`
+		GitNotices          []string           `json:"git_notices"`
 	}
 	if err := core.SerdeDecodeStruct(data, &decoded, false); err != nil {
 		return err
@@ -85,6 +102,9 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 		Git:                 git,
 		GitOrdinal:          decoded.GitOrdinal,
 		GitOrdinals:         decoded.GitOrdinals,
+		RetainedCheckouts:   decoded.RetainedCheckouts,
+		GitCaptureTimes:     decoded.GitCaptureTimes,
+		HistoryOnly:         decoded.HistoryOnly,
 		GitNotices:          decoded.GitNotices,
 	}
 	return nil
@@ -458,6 +478,102 @@ func (a *TransientArchive) Close() error {
 	return os.RemoveAll(a.directory)
 }
 
+// VerifiedPublishedMirror is a published generation whose files were
+// verified under its owner's sync slot.
+type VerifiedPublishedMirror struct {
+	directory string
+	manifest  Manifest
+}
+
+// VerifyPublishedMirror verifies the files of the generation in directory.
+func VerifyPublishedMirror(directory string, manifest Manifest) (*VerifiedPublishedMirror, error) {
+	if err := ValidatePublishedFiles(directory, &manifest); err != nil {
+		return nil, err
+	}
+	return &VerifiedPublishedMirror{directory: directory, manifest: manifest}, nil
+}
+
+// Clone is Rust's `Clone` of the verified generation: the copy's manifest
+// can be narrowed without disturbing the original.
+func (v *VerifiedPublishedMirror) Clone() *VerifiedPublishedMirror {
+	manifest := v.manifest
+	manifest.Files = slices.Clone(v.manifest.Files)
+	manifest.RepositoriesCovered = slices.Clone(v.manifest.RepositoriesCovered)
+	manifest.GitOrdinals = maps.Clone(v.manifest.GitOrdinals)
+	manifest.RetainedCheckouts = maps.Clone(v.manifest.RetainedCheckouts)
+	if v.manifest.GitCaptureTimes != nil {
+		times := maps.Clone(*v.manifest.GitCaptureTimes)
+		manifest.GitCaptureTimes = &times
+	}
+	manifest.GitNotices = slices.Clone(v.manifest.GitNotices)
+	return &VerifiedPublishedMirror{directory: v.directory, manifest: manifest}
+}
+
+// RetainFiles keeps the files for which keep is true.
+func (v *VerifiedPublishedMirror) RetainFiles(keep func(*ManifestFile) bool) {
+	retained := v.manifest.Files[:0]
+	for index := range v.manifest.Files {
+		if keep(&v.manifest.Files[index]) {
+			retained = append(retained, v.manifest.Files[index])
+		}
+	}
+	v.manifest.Files = retained
+}
+
+// RetainRepositories keeps the Git files, coverage and capture records of the
+// repositories for which keep is true; primary names the repository the
+// primary-only layout belongs to.
+func (v *VerifiedPublishedMirror) RetainRepositories(primary string, keep func(string) bool) {
+	v.RetainFiles(func(file *ManifestFile) bool {
+		if strings.HasPrefix(file.Path, "git/") {
+			id, _, ok := GitPart(file.Path, primary)
+			return ok && keep(id)
+		}
+		return true
+	})
+	v.manifest.RepositoriesCovered = slices.DeleteFunc(v.manifest.RepositoriesCovered, func(id string) bool { return !keep(id) })
+	owner := func(id string) string {
+		if id == "" {
+			return primary
+		}
+		return id
+	}
+	maps.DeleteFunc(v.manifest.RetainedCheckouts, func(id string, _ string) bool { return !keep(owner(id)) })
+	maps.DeleteFunc(v.manifest.GitOrdinals, func(id string, _ uint64) bool { return !keep(owner(id)) })
+	if v.manifest.GitCaptureTimes != nil {
+		maps.DeleteFunc(*v.manifest.GitCaptureTimes, func(id string, _ string) bool { return !keep(owner(id)) })
+	}
+}
+
+// Manifest is the verified generation's manifest.
+func (v *VerifiedPublishedMirror) Manifest() *Manifest {
+	return &v.manifest
+}
+
+// RepositoryIDMapping renames the mirror's source repository to its
+// destination ID in a synthesized archive (Rust's
+// `Option<(&str, &str)>`).
+type RepositoryIDMapping struct {
+	Source      string
+	Destination string
+}
+
+// SynthesizeVerifiedMirrorArchive synthesizes from files already verified
+// while the publication slot is held.
+func SynthesizeVerifiedMirrorArchive(
+	verified *VerifiedPublishedMirror,
+	canonical core.CanonicalSessionSnapshot,
+	session core.SessionManifest,
+	target core.TargetManifest,
+	bundle core.BundleManifest,
+	repositoryTemplates []core.RepositoryMetadata,
+	repositoryIDMapping *RepositoryIDMapping,
+	outDir string,
+) (*TransientArchive, error) {
+	return synthesizeMirrorArchiveInner(verified.directory, &verified.manifest, canonical, session, target, bundle,
+		repositoryTemplates, repositoryIDMapping, outDir)
+}
+
 // SynthesizeMirrorArchive synthesizes the existing archive format
 // from a published generation: the native files (append logs trimmed to whole
 // records or frames), and, for each repository template, the Git capture the
@@ -472,11 +588,27 @@ func SynthesizeMirrorArchive(
 	target core.TargetManifest,
 	bundle core.BundleManifest,
 	repositoryTemplates []core.RepositoryMetadata,
+	repositoryIDMapping *RepositoryIDMapping,
 	outDir string,
 ) (*TransientArchive, error) {
 	if err := ValidatePublishedFiles(sessionMirrorDir, manifest); err != nil {
 		return nil, err
 	}
+	return synthesizeMirrorArchiveInner(sessionMirrorDir, manifest, canonical, session, target, bundle,
+		repositoryTemplates, repositoryIDMapping, outDir)
+}
+
+func synthesizeMirrorArchiveInner(
+	sessionMirrorDir string,
+	manifest *Manifest,
+	canonical core.CanonicalSessionSnapshot,
+	session core.SessionManifest,
+	target core.TargetManifest,
+	bundle core.BundleManifest,
+	repositoryTemplates []core.RepositoryMetadata,
+	repositoryIDMapping *RepositoryIDMapping,
+	outDir string,
+) (*TransientArchive, error) {
 	if err := os.MkdirAll(outDir, 0o777); err != nil {
 		return nil, err
 	}
@@ -496,7 +628,13 @@ func SynthesizeMirrorArchive(
 	for index := range manifest.Files {
 		file := &manifest.Files[index]
 		isNative := strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
-		repositoryID, name, isGit := GitPart(file.Path, bundle.PrimaryRepository)
+		sourcePrimary := bundle.PrimaryRepository
+		if manifest.PrimaryRepository != nil {
+			sourcePrimary = *manifest.PrimaryRepository
+		} else if repositoryIDMapping != nil {
+			sourcePrimary = repositoryIDMapping.Source
+		}
+		repositoryID, name, isGit := GitPart(file.Path, sourcePrimary)
 		if !isNative && !isGit {
 			continue
 		}
@@ -545,6 +683,26 @@ func SynthesizeMirrorArchive(
 	repositories := []RepositorySnapshotOf[stagedPayload]{}
 	for _, template := range repositoryTemplates {
 		metadata := template
+		if metadata.ReviewRefsMetadataOnly {
+			if repositoryIDMapping != nil && metadata.ID == repositoryIDMapping.Source {
+				metadata.ID = repositoryIDMapping.Destination
+			}
+			repositories = append(repositories, RepositorySnapshotOf[stagedPayload]{Metadata: metadata})
+			continue
+		}
+		if metadata.PlainDirectory {
+			snapshot, err := collectPlainDirectorySnapshotWith[stagedPayload](&GitCollectionSpec{
+				ID:                  metadata.ID,
+				RelativeDestination: metadata.RelativeDestination,
+				History:             GitHistoryModeNoBundle{},
+				OriginOverride:      nil,
+			})
+			if err != nil {
+				return nil, err
+			}
+			repositories = append(repositories, snapshot)
+			continue
+		}
 		files, found := git[metadata.ID]
 		if !found {
 			return nil, errors.New("mirror repository Git data missing")
@@ -562,6 +720,9 @@ func SynthesizeMirrorArchive(
 		}
 		if err := core.SerdeDecodeStruct(data, &checkout, false); err != nil {
 			return nil, err
+		}
+		if repositoryIDMapping != nil && metadata.ID == repositoryIDMapping.Source {
+			metadata.ID = repositoryIDMapping.Destination
 		}
 		metadata.CheckoutSubdirectory = checkout.CheckoutSubdirectory
 		if files.metadata == nil {

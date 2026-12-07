@@ -139,9 +139,9 @@ func RecentProjectDirectories(
 			directories = append(directories, candidate.cwd)
 		}
 		return NativeProjectSeed{Directories: directories, Errors: [][2]string{}}, nil
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return museRecentDirectories(home, limit, executor)
-	case core.HarnessKindOpenCode, core.HarnessKindDsh, core.HarnessKindAntigravity:
+	case core.HarnessKindOpenCode, core.HarnessKindDsh, core.HarnessKindAntigravity, core.HarnessKindMcode:
 		// OpenCode sessions live in a SQLite database that Mjolnir cannot
 		// read yet, and no reader of dsh-acp's session records exists yet,
 		// so the catalog has no histories to seed from this home.
@@ -221,7 +221,7 @@ func NativeProjectDirectory(
 			cwd, present = importJSONPointer(record, "payload", "cwd")
 		case core.HarnessKindClaude:
 			cwd, present = importJSONGet(record, "cwd")
-		case core.HarnessKindMuse:
+		case core.HarnessKindMuse, core.HarnessKindMuseNative:
 			cwd, present = importJSONPointer(record, "payload", "record", "workspace_root")
 		}
 		if text, ok := importJSONStr(cwd, present); ok {
@@ -367,12 +367,16 @@ func importHarnessDebug(kind core.HarnessKind) string {
 		return "Grok"
 	case core.HarnessKindMuse:
 		return "Muse"
+	case core.HarnessKindMuseNative:
+		return "MuseNative"
 	case core.HarnessKindOpenCode:
 		return "OpenCode"
 	case core.HarnessKindDsh:
 		return "Dsh"
 	case core.HarnessKindAntigravity:
 		return "Antigravity"
+	case core.HarnessKindMcode:
+		return "Mcode"
 	}
 	return string(kind)
 }

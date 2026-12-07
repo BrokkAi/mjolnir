@@ -1465,7 +1465,7 @@ pub(super) async fn serve_session(
                                             message: format!("Claude per-model usage could not be recorded; turn accounting is incomplete: {error:#}"),
                                         }).await?;
                                     }
-                                    if spec.harness == HarnessKind::Muse {
+                                    if spec.harness.is_muse() {
                                         usage = usage.map(|usage| muse_usage::attach_provider_details(usage, usage_meta.as_ref()));
                                     }
                                     if opencode_whole_turns

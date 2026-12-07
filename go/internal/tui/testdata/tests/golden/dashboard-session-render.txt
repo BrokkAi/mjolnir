@@ -1,45 +1,55 @@
 === grouped session summary (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│ default ✓1                         ≡ ││                               ✦  M J O L N I R                               │
-╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                  Select a session to open its conversation.                  │
-│ Create   Open   Filter: _____________││                                                                              │
-│hel ──────────────────────────────────││                                                                              │
-│› ✓ ACP pretty name               ◇ ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
-│  Idle [Q 1]  podman  codex-1         │╭ No conversation open ────────────────────────────────────────────────────────╮
-│  │ answer 1                          ││No conversation open.                                                         │
-│  │                                   ││Press Tab for Sessions, then Enter on the one to open.                        │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││Nothing needs you                                                             │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-=== Unicode unfiltered Sessions title (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ✓1                         ≡ ││Nothing needs you                                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
+│› ✓ ACP pretty name               ◇ ⋯ ││                                                                              │
+│  Idle [Q 1]  podman  codex-1         ││                                                                              │
+│  │ answer 1                          │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
+│                                      ││No conversation open.                                                         │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
+=== Unicode unfiltered Sessions title (120x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                  Select a session to open its conversation.                  │
+│  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -58,30 +68,30 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││Nothing needs you                                                             │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Unicode working filter (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions · working × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                  Select a session to open its conversation.                  │
+│  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│  Outside filter                      ││                                                                              │
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  Outside filter                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -99,30 +109,30 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││Nothing needs you                                                             │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Unicode blocked filter at wide size (240x40) ===
-╭ Workspaces ──────────────────────────────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default                                                                    ≡ ││                                                                                                                                                              │
+╭ Workspaces ──────────────────────────────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                                                                    ≡ ││Nothing needs you                                                                                                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯│                                                                                                                                                              │
 ╭ Sessions · blocked × ───────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                                              │
 │ Create   Open   Filter: ________________________                             ││                                                                                                                                                              │
-│hel ──────────────────────────────────────────────────────────────────────────││                                                                       ✦  M J O L N I R                                                                       │
+│hel ──────────────────────────────────────────────────────────────────────────││                                                                                                                                                              │
 │› · ACP pretty name                                                       ◇ ⋯ ││                                                                                                                                                              │
-│  Idle  podman  codex-1                                                       ││                                                          Select a session to open its conversation.                                                          │
+│  Idle  podman  codex-1                                                       ││                                                                                                                                                              │
 │  │ No messages yet                                                           ││                                                                                                                                                              │
-│  │                                                                           ││                                                                                                                                                              │
-│  Outside filter                                                              ││                                                                                                                                                              │
+│  │                                                                           │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│  Outside filter                                                              │╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                                                                              ││                                                                                                                                                              │
+│                                                                              ││                                                                                                                                                              │
+│                                                                              ││                                                                                                                                                              │
+│                                                                              ││                                                                                                                                                              │
+│                                                                              ││                                                                       ✦  M J O L N I R                                                                       │
+│                                                                              ││                                                                                                                                                              │
+│                                                                              ││                                                          Select a session to open its conversation.                                                          │
+│                                                                              ││                                                                                                                                                              │
+│                                                                              ││                                                                                                                                                              │
+│                                                                              ││                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                              │
@@ -140,29 +150,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                                              ││ + refreshing…                                                                                                                                                │
 │                                                                              ││OPENAI                                                                                                                                                        │
 │                                                                              ││ + 2 refreshing…                                                                                                                                              │
-│                                                                              │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                                                              │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                                                              ││Nothing needs you                                                                                                                                             │
-│                                                                              ││                                                                                                                                                              │
-│                                                                              ││                                                                                                                                                              │
-│                                                                              ││                                                                                                                                                              │
-│                                                                              ││                                                                                                                                                              │
-│                                                                              ││                                                                                                                                                              │
-│                                                                              ││                                                                                                                                                              │
-│                                                                              ││                                                                                                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · s settings · t rendering · : / ? palette
 === Unicode cleared filter (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                  Select a session to open its conversation.                  │
+│  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -181,30 +191,30 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││Nothing needs you                                                             │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 Unicode title markers: ('×', '·')
 === ASCII unfiltered Sessions title (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z ++ Browse | Conversation ---------------------------------------------- +   .---+
-| default                            = ||                                                                              |
++ Workspaces -------- * MJOLNIR vX.Y.Z ++ Notifications (0) ---------------------------------------------------- -   = +
+| default                            = ||Nothing needs you                                                             |
 +--------------------------------------+|                                                                              |
 + Sessions ----------------- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
-|hel ----------------------------------||                               *  M J O L N I R                               |
+|hel ----------------------------------||                                                                              |
 |> . ACP pretty name               + . ||                                                                              |
-|  Idle  podman  codex-1               ||                  Select a session to open its conversation.                  |
+|  Idle  podman  codex-1               ||                                                                              |
 |  | No messages yet                   ||                                                                              |
-|  |                                   ||                                                                              |
+|  |                                   |+------------------------------------------------------------------------------+
+|                                      |+ Browse | Conversation ---------------------------------------------- +   .---+
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                               *  M J O L N I R                               |
+|                                      ||                                                                              |
+|                                      ||                  Select a session to open its conversation.                  |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -223,30 +233,30 @@ Unicode title markers: ('×', '·')
 |                                      || + refreshing..                                                               |
 |                                      ||OPENAI                                                                        |
 |                                      || + 2 refreshing..                                                             |
-|                                      |+------------------------------------------------------------------------------+
-|                                      |+ Notifications (0) ---------------------------------------------------- -   = +
-|                                      ||Nothing needs you                                                             |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
 +--------------------------------------++------------------------------------------------------------------------------+
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - : / ? palette
 === ASCII working filter (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z ++ Browse | Conversation ---------------------------------------------- +   .---+
-| default                            = ||                                                                              |
++ Workspaces -------- * MJOLNIR vX.Y.Z ++ Notifications (0) ---------------------------------------------------- -   = +
+| default                            = ||Nothing needs you                                                             |
 +--------------------------------------+|                                                                              |
 + Sessions - working x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
-|hel ----------------------------------||                               *  M J O L N I R                               |
+|hel ----------------------------------||                                                                              |
 |> . ACP pretty name               + . ||                                                                              |
-|  Idle  podman  codex-1               ||                  Select a session to open its conversation.                  |
+|  Idle  podman  codex-1               ||                                                                              |
 |  | No messages yet                   ||                                                                              |
-|  |                                   ||                                                                              |
-|  Outside filter                      ||                                                                              |
+|  |                                   |+------------------------------------------------------------------------------+
+|  Outside filter                      |+ Browse | Conversation ---------------------------------------------- +   .---+
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                               *  M J O L N I R                               |
+|                                      ||                                                                              |
+|                                      ||                  Select a session to open its conversation.                  |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -264,30 +274,30 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 |                                      || + refreshing..                                                               |
 |                                      ||OPENAI                                                                        |
 |                                      || + 2 refreshing..                                                             |
-|                                      |+------------------------------------------------------------------------------+
-|                                      |+ Notifications (0) ---------------------------------------------------- -   = +
-|                                      ||Nothing needs you                                                             |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
 +--------------------------------------++------------------------------------------------------------------------------+
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - : / ? palette
 === ASCII blocked filter at wide size (240x40) ===
-+ Workspaces ------------------------------------------------ * MJOLNIR vX.Y.Z ++ Browse | Conversation ------------------------------------------------------------------------------------------------------------------------------ +   .---+
-| default                                                                    = ||                                                                                                                                                              |
++ Workspaces ------------------------------------------------ * MJOLNIR vX.Y.Z ++ Notifications (0) ------------------------------------------------------------------------------------------------------------------------------------ -   = +
+| default                                                                    = ||Nothing needs you                                                                                                                                             |
 +------------------------------------------------------------------------------+|                                                                                                                                                              |
 + Sessions - blocked x --------------------------------------------- -   =   + +|                                                                                                                                                              |
 | Create   Open   Filter: ________________________                             ||                                                                                                                                                              |
-|hel --------------------------------------------------------------------------||                                                                       *  M J O L N I R                                                                       |
+|hel --------------------------------------------------------------------------||                                                                                                                                                              |
 |> . ACP pretty name                                                       + . ||                                                                                                                                                              |
-|  Idle  podman  codex-1                                                       ||                                                          Select a session to open its conversation.                                                          |
+|  Idle  podman  codex-1                                                       ||                                                                                                                                                              |
 |  | No messages yet                                                           ||                                                                                                                                                              |
-|  |                                                                           ||                                                                                                                                                              |
-|  Outside filter                                                              ||                                                                                                                                                              |
+|  |                                                                           |+--------------------------------------------------------------------------------------------------------------------------------------------------------------+
+|  Outside filter                                                              |+ Browse | Conversation ------------------------------------------------------------------------------------------------------------------------------ +   .---+
+|                                                                              ||                                                                                                                                                              |
+|                                                                              ||                                                                                                                                                              |
+|                                                                              ||                                                                                                                                                              |
+|                                                                              ||                                                                                                                                                              |
+|                                                                              ||                                                                       *  M J O L N I R                                                                       |
+|                                                                              ||                                                                                                                                                              |
+|                                                                              ||                                                          Select a session to open its conversation.                                                          |
+|                                                                              ||                                                                                                                                                              |
+|                                                                              ||                                                                                                                                                              |
+|                                                                              ||                                                                                                                                                              |
 |                                                                              ||                                                                                                                                                              |
 |                                                                              ||                                                                                                                                                              |
 |                                                                              ||                                                                                                                                                              |
@@ -305,29 +315,29 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 |                                                                              || + refreshing..                                                                                                                                               |
 |                                                                              ||OPENAI                                                                                                                                                        |
 |                                                                              || + 2 refreshing..                                                                                                                                             |
-|                                                                              |+--------------------------------------------------------------------------------------------------------------------------------------------------------------+
-|                                                                              |+ Notifications (0) ------------------------------------------------------------------------------------------------------------------------------------ -   = +
-|                                                                              ||Nothing needs you                                                                                                                                             |
-|                                                                              ||                                                                                                                                                              |
-|                                                                              ||                                                                                                                                                              |
-|                                                                              ||                                                                                                                                                              |
-|                                                                              ||                                                                                                                                                              |
-|                                                                              ||                                                                                                                                                              |
-|                                                                              ||                                                                                                                                                              |
-|                                                                              ||                                                                                                                                                              |
 +------------------------------------------------------------------------------++--------------------------------------------------------------------------------------------------------------------------------------------------------------+
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - a read - b panes - q detach - u web - shift+r refresh - s settings - t rendering - : / ? palette
 === ASCII cleared filter (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z ++ Browse | Conversation ---------------------------------------------- +   .---+
-| default                            = ||                                                                              |
++ Workspaces -------- * MJOLNIR vX.Y.Z ++ Notifications (0) ---------------------------------------------------- -   = +
+| default                            = ||Nothing needs you                                                             |
 +--------------------------------------+|                                                                              |
 + Sessions ----------------- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
-|hel ----------------------------------||                               *  M J O L N I R                               |
+|hel ----------------------------------||                                                                              |
 |> . ACP pretty name               + . ||                                                                              |
-|  Idle  podman  codex-1               ||                  Select a session to open its conversation.                  |
+|  Idle  podman  codex-1               ||                                                                              |
 |  | No messages yet                   ||                                                                              |
-|  |                                   ||                                                                              |
+|  |                                   |+------------------------------------------------------------------------------+
+|                                      |+ Browse | Conversation ---------------------------------------------- +   .---+
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
+|                                      ||                               *  M J O L N I R                               |
+|                                      ||                                                                              |
+|                                      ||                  Select a session to open its conversation.                  |
+|                                      ||                                                                              |
+|                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -346,20 +356,20 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 |                                      || + refreshing..                                                               |
 |                                      ||OPENAI                                                                        |
 |                                      || + 2 refreshing..                                                             |
-|                                      |+------------------------------------------------------------------------------+
-|                                      |+ Notifications (0) ---------------------------------------------------- -   = +
-|                                      ||Nothing needs you                                                             |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
-|                                      ||                                                                              |
 +--------------------------------------++------------------------------------------------------------------------------+
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - : / ? palette
 ASCII title markers: ('x', '-')
 === expanded rows, 80 left (80x40) ===
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
 │ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
@@ -389,6 +399,8 @@ ASCII title markers: ('x', '-')
 │OPENAI                                                                        │
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+=== expanded rows, 80 right (80x40) ===
 ╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
 │Nothing needs you                                                             │
 │                                                                              │
@@ -399,8 +411,6 @@ ASCII title markers: ('x', '-')
 │                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
-=== expanded rows, 80 right (80x40) ===
 ╭ Browse | Conversation ────── ◇   ⋯───╮╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮
 │                                      ││ default                            ≡ │
 │                                      │╰──────────────────────────────────────╯
@@ -430,28 +440,28 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 │OPENAI                                                                        │
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                             │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
 === expanded rows, 120 left (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle [Q 1]  podman  codex-1         ││                  Select a session to open its conversation.                  │
+│  Idle [Q 1]  podman  codex-1         ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -470,29 +480,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││Nothing needs you                                                             │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === expanded rows, 120 right (120x40) ===
-╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮
-│                                                                              ││ default                            ≡ │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮
+│Nothing needs you                                                             ││ default                            ≡ │
 │                                                                              │╰──────────────────────────────────────╯
 │                                                                              │╭ Sessions ───────────────── ▁   ▄   □ ╮
 │                                                                              ││ Create   Open   Filter: _____________│
-│                               ✦  M J O L N I R                               ││hel ──────────────────────────────────│
+│                                                                              ││hel ──────────────────────────────────│
 │                                                                              ││› · ACP pretty name               ◇ ⋯ │
-│                  Select a session to open its conversation.                  ││  Idle [Q 1]  podman  codex-1         │
+│                                                                              ││  Idle [Q 1]  podman  codex-1         │
 │                                                                              ││  │ No messages yet                   │
-│                                                                              ││  │                                   │
+╰──────────────────────────────────────────────────────────────────────────────╯│  │                                   │
+╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮│                                      │
+│                                                                              ││                                      │
+│                                                                              ││                                      │
+│                                                                              ││                                      │
+│                                                                              ││                                      │
+│                               ✦  M J O L N I R                               ││                                      │
+│                                                                              ││                                      │
+│                  Select a session to open its conversation.                  ││                                      │
+│                                                                              ││                                      │
+│                                                                              ││                                      │
 │                                                                              ││                                      │
 │                                                                              ││                                      │
 │                                                                              ││                                      │
@@ -511,29 +521,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ + refreshing…                                                                ││                                      │
 │OPENAI                                                                        ││                                      │
 │ + 2 refreshing…                                                              ││                                      │
-╰──────────────────────────────────────────────────────────────────────────────╯│                                      │
-╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮│                                      │
-│Nothing needs you                                                             ││                                      │
-│                                                                              ││                                      │
-│                                                                              ││                                      │
-│                                                                              ││                                      │
-│                                                                              ││                                      │
-│                                                                              ││                                      │
-│                                                                              ││                                      │
-│                                                                              ││                                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === expanded rows, 180 left (180x40) ===
-╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default                                                ≡ ││                                                                                                                      │
+╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                                                ≡ ││Nothing needs you                                                                                                     │
 ╰──────────────────────────────────────────────────────────╯│                                                                                                                      │
 ╭ Sessions ───────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                      │
 │ Create   Open   Filter: ________________________         ││                                                                                                                      │
-│hel ──────────────────────────────────────────────────────││                                                   ✦  M J O L N I R                                                   │
+│hel ──────────────────────────────────────────────────────││                                                                                                                      │
 │› · ACP pretty name                                   ◇ ⋯ ││                                                                                                                      │
-│  Idle [Q 1]  podman  codex-1                             ││                                      Select a session to open its conversation.                                      │
+│  Idle [Q 1]  podman  codex-1                             ││                                                                                                                      │
 │  │ No messages yet                                       ││                                                                                                                      │
-│  │                                                       ││                                                                                                                      │
+│  │                                                       │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                                                          │╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                                                          ││                                                                                                                      │
+│                                                          ││                                                                                                                      │
+│                                                          ││                                                                                                                      │
+│                                                          ││                                                                                                                      │
+│                                                          ││                                                   ✦  M J O L N I R                                                   │
+│                                                          ││                                                                                                                      │
+│                                                          ││                                      Select a session to open its conversation.                                      │
+│                                                          ││                                                                                                                      │
+│                                                          ││                                                                                                                      │
 │                                                          ││                                                                                                                      │
 │                                                          ││                                                                                                                      │
 │                                                          ││                                                                                                                      │
@@ -552,29 +562,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                          ││ + refreshing…                                                                                                        │
 │                                                          ││OPENAI                                                                                                                │
 │                                                          ││ + 2 refreshing…                                                                                                      │
-│                                                          │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                                          │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                                          ││Nothing needs you                                                                                                     │
-│                                                          ││                                                                                                                      │
-│                                                          ││                                                                                                                      │
-│                                                          ││                                                                                                                      │
-│                                                          ││                                                                                                                      │
-│                                                          ││                                                                                                                      │
-│                                                          ││                                                                                                                      │
-│                                                          ││                                                                                                                      │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · : / ? palette
 === expanded rows, 180 right (180x40) ===
-╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮
-│                                                                                                                      ││ default                                                ≡ │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮
+│Nothing needs you                                                                                                     ││ default                                                ≡ │
 │                                                                                                                      │╰──────────────────────────────────────────────────────────╯
 │                                                                                                                      │╭ Sessions ───────────────────────────────────── ▁   ▄   □ ╮
 │                                                                                                                      ││ Create   Open   Filter: ________________________         │
-│                                                   ✦  M J O L N I R                                                   ││hel ──────────────────────────────────────────────────────│
+│                                                                                                                      ││hel ──────────────────────────────────────────────────────│
 │                                                                                                                      ││› · ACP pretty name                                   ◇ ⋯ │
-│                                      Select a session to open its conversation.                                      ││  Idle [Q 1]  podman  codex-1                             │
+│                                                                                                                      ││  Idle [Q 1]  podman  codex-1                             │
 │                                                                                                                      ││  │ No messages yet                                       │
-│                                                                                                                      ││  │                                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│  │                                                       │
+╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮│                                                          │
+│                                                                                                                      ││                                                          │
+│                                                                                                                      ││                                                          │
+│                                                                                                                      ││                                                          │
+│                                                                                                                      ││                                                          │
+│                                                   ✦  M J O L N I R                                                   ││                                                          │
+│                                                                                                                      ││                                                          │
+│                                      Select a session to open its conversation.                                      ││                                                          │
+│                                                                                                                      ││                                                          │
+│                                                                                                                      ││                                                          │
 │                                                                                                                      ││                                                          │
 │                                                                                                                      ││                                                          │
 │                                                                                                                      ││                                                          │
@@ -593,19 +603,19 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ + refreshing…                                                                                                        ││                                                          │
 │OPENAI                                                                                                                ││                                                          │
 │ + 2 refreshing…                                                                                                      ││                                                          │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│                                                          │
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮│                                                          │
-│Nothing needs you                                                                                                     ││                                                          │
-│                                                                                                                      ││                                                          │
-│                                                                                                                      ││                                                          │
-│                                                                                                                      ││                                                          │
-│                                                                                                                      ││                                                          │
-│                                                                                                                      ││                                                          │
-│                                                                                                                      ││                                                          │
-│                                                                                                                      ││                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · : / ? palette
 === minimized rows at 80 columns (80x40) ===
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default ▾      ≡ ││                                                          │
 ╰──────────────────╯│                                                          │
@@ -635,28 +645,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │OPENAI                                                                        │
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                             │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
 === expanded session row (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
+│  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -678,31 +689,31 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││Nothing needs you                                                             │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Sessions filter sync progress (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /quokka · searchi… × ─ ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: quokka ______││                                                                              │
 │Syncing Codex 2/3 ▕█████░░░░░▏ 50/100 ││                                                                              │
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
+│  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
-│  Outside filter                      ││                                                                              │
+│  │                                   ││                                                                              │
+│  Outside filter                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -723,31 +734,31 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││Nothing needs you                                                             │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Queued Sessions filter sync (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /quokka · searchi… × ─ ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: quokka ______││                                                                              │
 │? Waiting for session index sync…     ││                                                                              │
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
+│  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
-│  Outside filter                      ││                                                                              │
+│  │                                   ││                                                                              │
+│  Outside filter                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -768,29 +779,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││Nothing needs you                                                             │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized queued Sessions filter sync (120x44) ===
-╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default ▾      ≡ ││                                                                                                  │
+╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ▾      ≡ ││Nothing needs you                                                                                 │
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │? Waiting for ses…││                                                                                                  │
 │› · ACP pretty…◇  ││                                                                                                  │
-│  Idle            ││                                         ✦  M J O L N I R                                         │
+│  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                  │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
 │                  ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -813,29 +824,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  ││ + refreshing…                                                                                    │
 │                  ││OPENAI                                                                                            │
 │                  ││ + 2 refreshing…                                                                                  │
-│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                  │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││Nothing needs you                                                                                 │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized Sessions filter sync progress (120x44) ===
-╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default ▾      ≡ ││                                                                                                  │
+╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ▾      ≡ ││Nothing needs you                                                                                 │
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │▕████░░░░░▏ 50/100││                                                                                                  │
 │› · ACP pretty…◇  ││                                                                                                  │
-│  Idle            ││                                         ✦  M J O L N I R                                         │
+│  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                  │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
 │                  ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -858,29 +869,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  ││ + refreshing…                                                                                    │
 │                  ││OPENAI                                                                                            │
 │                  ││ + 2 refreshing…                                                                                  │
-│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                  │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││Nothing needs you                                                                                 │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized Sessions filter sync failure (120x44) ===
-╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default ▾      ≡ ││                                                                                                  │
+╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ▾      ≡ ││Nothing needs you                                                                                 │
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │database is locked││                                                                                                  │
 │› · ACP pretty…◇  ││                                                                                                  │
-│  Idle            ││                                         ✦  M J O L N I R                                         │
+│  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                  │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
 │                  ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -903,29 +914,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  ││ + refreshing…                                                                                    │
 │                  ││OPENAI                                                                                            │
 │                  ││ + 2 refreshing…                                                                                  │
-│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                  │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││Nothing needs you                                                                                 │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized Sessions filter final read (120x44) ===
-╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default ▾      ≡ ││                                                                                                  │
+╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ▾      ≡ ││Nothing needs you                                                                                 │
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │Searching…        ││                                                                                                  │
 │› · ACP pretty…◇  ││                                                                                                  │
-│  Idle            ││                                         ✦  M J O L N I R                                         │
+│  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                  │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
 │                  ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -948,29 +959,29 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  ││ + refreshing…                                                                                    │
 │                  ││OPENAI                                                                                            │
 │                  ││ + 2 refreshing…                                                                                  │
-│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                  │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││Nothing needs you                                                                                 │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized Sessions filter final read failure (120x44) ===
-╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default ▾      ≡ ││                                                                                                  │
+╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ▾      ≡ ││Nothing needs you                                                                                 │
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │final index read… ││                                                                                                  │
 │› · ACP pretty…◇  ││                                                                                                  │
-│  Idle            ││                                         ✦  M J O L N I R                                         │
+│  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                  │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
 │                  ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -993,22 +1004,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  ││ + refreshing…                                                                                    │
 │                  ││OPENAI                                                                                            │
 │                  ││ + 2 refreshing…                                                                                  │
-│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                  │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││Nothing needs you                                                                                 │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Conversation search failed: final index read failed
 === minimized session summaries (120x44) ===
-╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default ▾      ≡ ││                                                                                                  │
+╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ▾      ≡ ││Nothing needs you                                                                                 │
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
@@ -1017,9 +1017,9 @@ Conversation search failed: final index read failed
 │  Idle            ││                                                                                                  │
 │  · ACP pretty…◇  ││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│                  ││                                         ✦  M J O L N I R                                         │
-│[2] proj01 ───────││                                                                                                  │
-│  · ACP pretty…◇  ││                            Select a session to open its conversation.                            │
+│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│[2] proj01 ───────│╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│  · ACP pretty…◇  ││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  · ACP pretty…◇  ││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -1028,7 +1028,18 @@ Conversation search failed: final index read failed
 │  · ACP pretty…◇  ││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  · ACP pretty…◇  ││                                                                                                  │
-│  Idle            ││                                                                                                  │
+│  Idle            ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
+│                  ││                            Select a session to open its conversation.                            │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -1038,28 +1049,28 @@ Conversation search failed: final index read failed
 │                  ││Press Tab for Sessions, then Enter on the one to open.                                            │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │─ Targets ▾ ── none configured ───────────────────────────────────────────────────────────── ▁   ▄ ─
-│                  │─ Profiles ▾ ── claude-1 refreshing…, codex-1 refreshing…, codex-2 refreshing… ───────────── ▁   ▄ ─
-│                  │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││Nothing needs you                                                                                 │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╰──────────────────╯─ Profiles ▾ ── claude-1 refreshing…, codex-1 refreshing…, codex-2 refreshing… ───────────── ▁   ▄ ─
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === minimized CPU and weekly quota (120x44) ===
-╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default ▾      ≡ ││                                                                                                  │
+╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ▾      ≡ ││Nothing needs you                                                                                 │
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │hel ──────────────││                                                                                                  │
 │› · ACP pretty…◇  ││                                                                                                  │
 │  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                  │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                         ✦  M J O L N I R                                         │
@@ -1083,28 +1094,28 @@ Conversation search failed: final index read failed
 │                  ││Press Tab for Sessions, then Enter on the one to open.                                            │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │─ Targets ▾ ── local 42% ─────────────────────────────────────────────────────────────────── ▁   ▄ ─
-│                  │─ Profiles ▾ ── Anthropic ~63%, codex-1 refreshing…, codex-2 refreshing… ─────────────────── ▁   ▄ ─
-│                  │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││Nothing needs you                                                                                 │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-│                  ││                                                                                                  │
-╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╰──────────────────╯─ Profiles ▾ ── Anthropic ~63%, codex-1 refreshing…, codex-2 refreshing… ─────────────────── ▁   ▄ ─
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === paired weekly and five-hour quota (160x44) ===
-╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default ▾      ≡ ││                                                                                                                                          │
+╭ Workspaces ──────╮╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default ▾      ≡ ││Nothing needs you                                                                                                                         │
 ╰──────────────────╯│                                                                                                                                          │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                                                          │
 │ Create   Open    ││                                                                                                                                          │
 │hel ──────────────││                                                                                                                                          │
 │› · ACP pretty…◇  ││                                                                                                                                          │
 │  Idle            ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
+│                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                  │╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                  ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
 │                  ││                                                                                                                                          │
 │                  ││                                                                                                                                          │
 │                  ││                                                             ✦  M J O L N I R                                                             │
@@ -1128,16 +1139,67 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  ││Press Tab for Sessions, then Enter on the one to open.                                                                                    │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │─ Targets ▾ ── none configured ───────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
-│                  │─ Profiles ▾ ── Anthropic ~96%, OpenAI ~82% ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
-│                  │╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││Nothing needs you                                                                                                                         │
-│                  ││                                                                                                                                          │
-│                  ││                                                                                                                                          │
-│                  ││                                                                                                                                          │
-│                  ││                                                                                                                                          │
-│                  ││                                                                                                                                          │
-│                  ││                                                                                                                                          │
-│                  ││                                                                                                                                          │
-│                  ││                                                                                                                                          │
-╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╰──────────────────╯─ Profiles ▾ ── Anthropic ~96%, OpenAI ~82% ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
+=== mirror recovery age (120x30) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› · M  ! Recovery copy 2h old     ◇ ⋯ ││                                                                              │
+│  Error  podman  codex-1              ││                                                                              │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││ The session's target failed, so there is no conversation to open.            │
+│                                      ││                                                                              │
+│                                      ││ checkpoint failed                                                            │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Session failed ──────────────────────────────────────────────────────────────╮
+│                                      ││Enter in Sessions opens its transcript or recovers it on a fresh target.      │
+│                                      ││ctrl+b : then Delete session removes it for good.                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
+=== mirror recovery dialog (120x30) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│hel ──────────                                                                                                        │
+│› · M  ! Recov                                                                                                        │
+│  Error  podma  ╭ × Session failed ──────────────────────────────────────────────────────────────────╮                │
+│  │ No message  │Session: M                                                                          │  ──────────────╯
+│  │             │                                                                                    │  ───── ◇   ⋯───╮
+│                │Failed: checkpoint failed                                                           │                │
+│                │                                                                                    │  n.            │
+│                │Recover repairs the existing environment, or restores its recovery copy if absent.  │                │
+│                │Its transcript is readable either way; opening it changes nothing.                  │                │
+│                │                                                                                    │                │
+│                │c Cancel  ·  o Open transcript  ·  r Recover                                        │  ──────────────╯
+│                │                                                                                    │  ──────────────╮
+│                │                                                                                    │   target.      │
+│                │                                                                                    │                │
+│                │                                                                                    │  ──────────────╯
+│                │  Cancel     Open transcript     Recover                                            │  ─────── ▁   ▄ ╮
+│                ╰────────────────────────────────────────────────────────────────────────────────────╯                │
+│                                                                                                        ──────────────╯
+│                                                                                                        ─────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette

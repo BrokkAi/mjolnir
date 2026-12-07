@@ -105,6 +105,7 @@ pub fn discover_profiles(executor: &impl CommandExecutor) -> Vec<DiscoveredHome>
     let home = mj_core::path_input::user_home();
     let overrides = HarnessKind::ALL
         .into_iter()
+        .filter(|kind| kind.discovered_by_setup())
         .filter_map(|kind| {
             std::env::var_os(kind.home_env()).map(|path| (kind, kind.home_from_environment(path)))
         })
@@ -258,7 +259,10 @@ fn discover_installed_harnesses(
     executor: &impl CommandExecutor,
     api_key_is_set: impl Fn(&str) -> bool,
 ) {
-    for kind in HarnessKind::ALL {
+    for kind in HarnessKind::ALL
+        .into_iter()
+        .filter(|kind| kind.discovered_by_setup())
+    {
         if homes.iter().any(|home| home.kind == kind) {
             continue;
         }
@@ -324,6 +328,7 @@ pub fn discover_harness_homes_with_executor(
         candidates.extend(
             HarnessKind::ALL
                 .into_iter()
+                .filter(|kind| kind.discovered_by_setup())
                 .map(|kind| (kind, home.join(kind.default_home_leaf()), true)),
         );
     }

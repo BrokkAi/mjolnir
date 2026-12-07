@@ -1444,7 +1444,7 @@ mod tests {
     struct Consumer {
         to_adapter: mpsc::UnboundedSender<std::io::Result<String>>,
         from_adapter: mpsc::UnboundedReceiver<String>,
-        served: tokio::task::JoinHandle<Result<()>>,
+        served: mj_core::runtime::JoinHandle<Result<()>>,
     }
 
     impl Consumer {

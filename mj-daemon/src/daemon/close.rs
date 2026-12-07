@@ -5,6 +5,7 @@ pub(super) enum SuspendInvocation {
     Standalone,
     Workspace,
     Parent,
+    PermanentClose,
     Recovery,
 }
 
@@ -143,9 +144,17 @@ impl RuntimeState {
                 &ProcessExecutor,
             )
             .await?;
-        self.persist_suspension_intent(session_id, None, Default::default(), false, None)
-            .await
-            .map(drop)
+        self.persist_suspension_intent(
+            session_id,
+            None,
+            Default::default(),
+            false,
+            None,
+            mj_core::state::move_machine::CloseKind::Suspend,
+            None,
+        )
+        .await
+        .map(drop)
     }
 
     pub async fn resolve_suspend_blockers(
@@ -322,7 +331,8 @@ impl RuntimeState {
         .await
     }
 
-    async fn persist_suspension_intent(
+    #[allow(clippy::too_many_arguments)] // The commit control arbitrates the parked borrower transition.
+    pub(super) async fn persist_suspension_intent(
         self: &Arc<Self>,
         session_id: &str,
         consent: Option<&mj_core::suspend_consent::SuspendConsent>,
@@ -332,8 +342,11 @@ impl RuntimeState {
         >,
         require_idle_queues: bool,
         resume_with_parent: Option<bool>,
+        close_kind: mj_core::state::move_machine::CloseKind,
+        commit: Option<&LifecycleControl>,
     ) -> Result<SessionRecord> {
         let consent = consent.cloned();
+        let commit = commit.cloned();
         let previous = blocking({
             let session_id = session_id.to_owned();
             move || {
@@ -341,39 +354,15 @@ impl RuntimeState {
                     !mj_controller::controller::move_session::move_has_pending_queue(&session_id),
                     "Move queue admission is incomplete; retry Move on the same destination before suspending"
                 );
-                let mut controller = Controller::load()?;
-                let owns_environment = controller.state.owns_environment(&session_id)
-                    .context("session has no environment binding")?;
-                let record = controller
-                    .state
-                    .sessions
-                    .get_mut(&session_id)
+                let controller = Controller::load()?;
+                let record = controller.state.sessions.get(&session_id)
                     .with_context(|| format!("unknown session {session_id}"))?;
-                let previous = record.clone();
                 let ready_move = mj_controller::controller::move_session::move_destination_before_close(record)?;
-                if matches!(
-                    record.state,
-                    SessionState::Running
-                        | SessionState::Disconnected
-                        | SessionState::Checkpointing
-                ) || (record.state == SessionState::Parked && owns_environment
-                    && record.target.is_some() && consent.as_ref().is_some_and(|consent| !consent.without_checkpoint))
-                {
-                    record.state = SessionState::Closing;
-                    record.last_error = None;
-                    record.updated_at = chrono::Utc::now().to_rfc3339();
-                } else if record.public_error().is_some() {
-                    record.last_error = None;
-                }
-                mj_controller::database::save_suspension_intent_with_origins(
-                    record,
-                    ready_move.as_ref(),
-                    consent.as_ref(),
-                    accepted_origins,
-                    require_idle_queues,
-                    resume_with_parent,
-                )?;
-                Ok(previous)
+                mj_controller::database::save_suspension_intent_with_origins_with_commit(
+                    record, ready_move.as_ref(), consent.as_ref(), accepted_origins,
+                    require_idle_queues, resume_with_parent, close_kind,
+                    move || if let Some(control) = &commit { Self::commit_close(control) } else { Ok(()) },
+                )
             }
         })
         .await?;
@@ -476,21 +465,35 @@ impl RuntimeState {
                 !control.cancelled.load(Ordering::Acquire),
                 "phone action cancelled"
             );
-            let key = if invocation == SuspendInvocation::Parent {
+            let key = if matches!(
+                invocation,
+                SuspendInvocation::Parent | SuspendInvocation::PermanentClose
+            ) {
                 serde_json::to_string(&(&consent, invocation))?
             } else {
                 serde_json::to_string(&consent)?
             };
             let (accepted, acceptance) = tokio::sync::watch::channel(None);
-            self.admit_prepared_lifecycle(
-                session_id,
-                LifecycleKind::Suspend,
-                super::lifecycle::LifecycleStart {
-                    origin,
-                    ..super::lifecycle::LifecycleStart::request(key, None, Some(control.clone()))
-                },
-                Some(acceptance),
-                move |state, session_id, _, session_admission| async move {
+            let start = super::lifecycle::LifecycleStart {
+                origin,
+                ..super::lifecycle::LifecycleStart::request(key, None, Some(control.clone()))
+            };
+            let recovery_permanent = if invocation == SuspendInvocation::Recovery {
+                let id = session_id.clone();
+                let snapshot =
+                    blocking(move || mj_controller::database::actor_submission_check(&id, None))
+                        .await?;
+                snapshot.close_kind == Some(mj_core::state::move_machine::CloseKind::Close)
+                    || (snapshot.close_kind.is_none()
+                        && snapshot.is_subagent
+                        && !snapshot.resume_with_parent)
+            } else {
+                false
+            };
+            let work = move |state: Arc<Self>,
+                             session_id: String,
+                             _,
+                             session_admission: mj_controller::recovery_gate::SessionAdmission| async move {
                     let result = async {
                         let mut accepted_origins = if invocation == SuspendInvocation::Recovery {
                             let id = session_id.clone();
@@ -501,8 +504,10 @@ impl RuntimeState {
                         let mut controller = blocking(Controller::load).await?;
                         controller.state.sessions.get(&session_id).context("unknown session")?;
                         let owns_environment = controller.state.owns_environment(&session_id).context("session has no environment binding")?;
-                        let owned_child = owns_environment && controller.state.subagents.contains_key(&session_id);
-                        if invocation == SuspendInvocation::Parent && !controller.state.can_suspend_owned_child(&session_id) {
+                        let is_subagent = controller.state.subagents.contains_key(&session_id);
+                        if invocation == SuspendInvocation::Parent
+                            && !controller.state.can_suspend_owned_child(&session_id)
+                        {
                             accepted.send_replace(Some(Ok(())));
                             return Ok(DaemonLifecycleResult::Done);
                         }
@@ -514,7 +519,7 @@ impl RuntimeState {
                                 executor.begin_resumable_work()?;
                                 let preflight = Box::pin(controller.settle_superseded_move_for_close(
                                     &session_admission, &session_id, &executor, &state.session_manager,
-                                    None, mj_controller::controller::lifecycle::SuspendSettlement::Suspend,
+                                    None, if invocation == SuspendInvocation::PermanentClose || (is_subagent && invocation == SuspendInvocation::Standalone) { mj_controller::controller::lifecycle::SuspendSettlement::PermanentClose } else { mj_controller::controller::lifecycle::SuspendSettlement::Suspend },
                                 )).await;
                                 executor.end_resumable_work("preflight cancelled Move before close")?;
                                 preflight?;
@@ -637,7 +642,7 @@ impl RuntimeState {
                         }
                         let resume_with_parent = if invocation == SuspendInvocation::Parent {
                             Some(true)
-                        } else if owned_child && invocation == SuspendInvocation::Standalone {
+                        } else if invocation == SuspendInvocation::PermanentClose || (is_subagent && invocation == SuspendInvocation::Standalone) {
                             Some(false)
                         } else {
                             None
@@ -645,8 +650,21 @@ impl RuntimeState {
                         if fresh_admission && let Some(reservation) = &mut held_reservation {
                             reservation.confirm_idle().await?;
                         }
+                        let close_kind = if invocation == SuspendInvocation::Recovery {
+                            let id = session_id.clone();
+                            let snapshot = blocking(move || mj_controller::database::actor_submission_check(&id, None)).await?;
+                            snapshot.close_kind.unwrap_or(if snapshot.is_subagent && !snapshot.resume_with_parent {
+                                mj_core::state::move_machine::CloseKind::Close
+                            } else {
+                                mj_core::state::move_machine::CloseKind::Suspend
+                            })
+                        } else if resume_with_parent == Some(false) {
+                            mj_core::state::move_machine::CloseKind::Close
+                        } else {
+                            mj_core::state::move_machine::CloseKind::Suspend
+                        };
                         let accepted_record = state
-                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent)
+                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent, close_kind, Some(&control))
                             .await?;
                         state.request_close(&session_id);
                         drop(_startup_enqueue);
@@ -695,14 +713,17 @@ impl RuntimeState {
                             }
                         }
                         accepted.send_replace(Some(Ok(())));
+                        #[cfg(all(test, unix))]
+                        super::tests::suspend_after_acceptance_test_hook().await;
                         let outcome = Box::pin(state.suspend_admitted(
                             &session_admission,
                             session_id.clone(),
-                            control,
+                            control.clone(),
                             consent,
                             Some(accepted_record),
-                            matches!(invocation, SuspendInvocation::Standalone | SuspendInvocation::Recovery),
+                            matches!(invocation, SuspendInvocation::Standalone | SuspendInvocation::PermanentClose | SuspendInvocation::Recovery),
                             held_reservation,
+                            close_kind,
                         ))
                         .await;
                         if invocation == SuspendInvocation::Parent {
@@ -732,9 +753,36 @@ impl RuntimeState {
                             .await;
                     }
                     result
-                },
-            )
-            .await
+                };
+            let permanent_close = recovery_permanent
+                || invocation == SuspendInvocation::PermanentClose
+                || (invocation == SuspendInvocation::Standalone
+                    && self
+                        .owner()
+                        .controller()
+                        .state
+                        .subagents
+                        .contains_key(&session_id));
+            if permanent_close {
+                self.admit_permanent_close_lifecycle(
+                    session_id,
+                    LifecycleKind::Suspend,
+                    start,
+                    Some(acceptance),
+                    false,
+                    work,
+                )
+                .await
+            } else {
+                self.admit_prepared_lifecycle(
+                    session_id,
+                    LifecycleKind::Suspend,
+                    start,
+                    Some(acceptance),
+                    work,
+                )
+                .await
+            }
         })
     }
 
@@ -1123,7 +1171,12 @@ impl RuntimeState {
             ..Default::default()
         };
         let started = self
-            .start_suspend_session(session_id.clone(), consent)
+            .start_suspend_session_origin(
+                session_id.clone(),
+                consent,
+                LifecycleControl::default(),
+                SuspendInvocation::PermanentClose,
+            )
             .await?;
         let result = Self::wait_lifecycle_result(started.result).await?;
         let deferred = matches!(result, DaemonLifecycleResult::DeferredCleanup);
@@ -1183,37 +1236,51 @@ impl RuntimeState {
     ) -> Result<()> {
         let key = serde_json::to_string(&(parent_session_id, request_id))?;
         let control = LifecycleControl::default();
-        let result = self
-            .admit_lifecycle(
+        let started = self
+            .admit_permanent_close_lifecycle(
                 session_id,
                 LifecycleKind::Suspend,
                 super::lifecycle::LifecycleStart::request(key, None, Some(control.clone()))
                     .automatic(),
+                None,
+                true,
                 move |state, session_id, _cancelled, session_admission| async move {
+                    ensure!(
+                        !control.cancelled.load(Ordering::Acquire),
+                        "operation cancelled before the session began to stop"
+                    );
+                    #[cfg(all(test, unix))]
+                    super::tests::child_close_before_commit_test_hook().await;
                     let id = session_id.clone();
-                    blocking(move || {
-                        if mj_controller::database::session_owns_environment(&id)? {
-                            mj_controller::database::set_subagent_resume_with_parent(&id, false)?;
-                        }
-                        Ok(())
+                    let commit_control = control.clone();
+                    let previous = blocking(move || {
+                        mj_controller::database::record_permanent_child_close_intent_with_commit(
+                            &id,
+                            move || Self::commit_close(&commit_control),
+                        )
                     })
                     .await?;
+                    #[cfg(all(test, unix))]
+                    super::tests::child_close_after_commit_test_hook().await;
+                    state.reload_controller().await?;
+                    state.publish_revision();
                     state
                         .suspend_admitted(
                             &session_admission,
                             session_id,
                             control,
                             mj_core::suspend_consent::SuspendConsent::default(),
-                            None,
+                            (previous.state == SessionState::Parked).then_some(previous),
                             false,
                             None,
+                            mj_core::state::move_machine::CloseKind::Close,
                         )
                         .await
                 },
             )
             .await?;
-        let completed = result.clone();
-        let outcome = Self::wait_lifecycle_result(result).await;
+        let completed = started.result.clone();
+        let outcome = Self::wait_lifecycle_result(started.result).await;
         self.remove_completed_lifecycle(&completed);
         outcome?;
         Ok(())
@@ -1231,6 +1298,7 @@ impl RuntimeState {
         accepted_record: Option<SessionRecord>,
         cascade_owned: bool,
         held_reservation: Option<mj_controller::controller::checkpoint::SuspendRelayReservation>,
+        close_kind: mj_core::state::move_machine::CloseKind,
     ) -> Result<DaemonLifecycleResult> {
         let mut controller = mj_core::runtime::spawn_blocking(Controller::load)
             .await
@@ -1247,6 +1315,7 @@ impl RuntimeState {
                 Some(&control),
                 cascade_owned,
                 held_reservation,
+                close_kind,
             )
             .await;
         if let Err(error) = &result
@@ -1307,6 +1376,7 @@ impl RuntimeState {
             commit,
             cascade_owned,
             None,
+            mj_core::state::move_machine::CloseKind::Suspend,
         )
         .await
     }
@@ -1322,12 +1392,15 @@ impl RuntimeState {
         commit: Option<&LifecycleControl>,
         cascade_owned: bool,
         held_reservation: Option<mj_controller::controller::checkpoint::SuspendRelayReservation>,
+        close_kind: mj_core::state::move_machine::CloseKind,
     ) -> Result<DaemonLifecycleResult> {
         use mj_controller::controller::lifecycle::SuspendSettlement;
-        let settlement = if commit.is_some() {
-            SuspendSettlement::Suspend
-        } else {
-            SuspendSettlement::TemporaryStop
+        let settlement = match (commit, close_kind) {
+            (None, _) => SuspendSettlement::TemporaryStop,
+            (Some(_), mj_core::state::move_machine::CloseKind::Close) => {
+                SuspendSettlement::PermanentClose
+            }
+            (Some(_), _) => SuspendSettlement::Suspend,
         };
         if Box::pin(controller.settle_superseded_move_for_close(
             session_admission,
@@ -1354,7 +1427,7 @@ impl RuntimeState {
         if matches!(route, CloseRoute::Done | CloseRoute::DeferredCleanup) {
             self.stop_subagents_before_close(session_id, commit.cloned(), cascade_owned)
                 .await?;
-            if settlement == SuspendSettlement::Suspend {
+            if settlement.is_suspend_like() {
                 let id = session_id.to_owned();
                 blocking(move || mj_controller::database::settle_stopped_suspend(&id)).await?;
             }
@@ -1377,6 +1450,7 @@ impl RuntimeState {
                         cascade_owned,
                     )),
                     held_reservation,
+                    close_kind,
                 ))
                 .await?
             }

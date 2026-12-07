@@ -3695,7 +3695,7 @@ mod startup_tests {
 
     async fn consumed(
         events: &mpsc::Sender<RuntimeEvent>,
-        owner: &tokio::task::JoinHandle<Result<()>>,
+        owner: &mj_core::runtime::JoinHandle<Result<()>>,
     ) {
         while events.capacity() < events.max_capacity() && !owner.is_finished() {
             tokio::task::yield_now().await;

@@ -704,6 +704,19 @@ func TestMusePinMatchesRuntimeMetadata(t *testing.T) {
 	if selected.DisplayVersion != fmt.Sprintf("muse-acp %s + Muse Code %s", core.MuseACPVersion, core.MuseVersion) {
 		t.Fatalf("display %q", selected.DisplayVersion)
 	}
+	native := core.Pin(core.HarnessKindMuseNative)
+	if native.InstallID != fmt.Sprintf("muse-native-%s", core.MuseVersion) {
+		t.Fatalf("the native adapter installs only the pinned Muse binary: %q", native.InstallID)
+	}
+	if native.DisplayVersion != fmt.Sprintf("Muse Code %s (native ACP)", core.MuseVersion) {
+		t.Fatalf("display %q", native.DisplayVersion)
+	}
+	if native.Entrypoint != "bin/muse" || native.CLIEntrypoint != "bin/muse" {
+		t.Fatalf("%+v", native)
+	}
+	if _, ok := core.NpmBridgeFor(core.HarnessKindMuseNative); ok {
+		t.Fatal("the native adapter has no npm bridge")
+	}
 }
 
 func TestChecksumFailureRemovesTheDownloadedArtifact(t *testing.T) {
@@ -722,11 +735,11 @@ func TestChecksumFailureRemovesTheDownloadedArtifact(t *testing.T) {
 func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	tools := t.TempDir()
-	for _, command := range []string{"kimi", "grok", "opencode"} {
+	for _, command := range []string{"kimi", "grok", "opencode", "muse"} {
 		core.InstallFakeCommand(tools, command, "#!/bin/sh\nexit 0\n")
 	}
 	environment := map[string]string{"PATH": tools}
-	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindOpenCode} {
+	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindOpenCode, core.HarnessKindMuseNative} {
 		if ok, err := targetNativeHarnessIsAvailable(harness, environment); err != nil || !ok {
 			t.Fatalf("%s should reuse its target-provided executable: %v", harness.DisplayName(), err)
 		}
@@ -761,6 +774,37 @@ func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) 
 }
 
 // Hard-won: #1477: upgrading a retained container's worker left its older Claude bridge in use.
+func TestManagedNativeMuseRunsThePinnedBinaryWithAcpArgs(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	temp := t.TempDir()
+	cacheHome := filepath.Join(temp, "cache")
+	cache, err := core.ManagedHarnessCacheRoot(cacheHome, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := core.Pin(core.HarnessKindMuseNative)
+	harnessTestCompleteFake(t, filepath.Join(cache, core.HarnessKindMuseNative.ID()), core.HarnessKindMuseNative, selected.InstallID, selected.Entrypoint)
+	environment := map[string]string{
+		"XDG_CACHE_HOME": cacheHome,
+		"HOME":           filepath.Join(temp, "home"),
+	}
+	managed, err := resolveAtAsync(context.Background(), cache, core.HarnessKindMuseNative, core.ExecutionPolicyConfiguredApprovals, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer managed.Release()
+	install := filepath.Join(cache, core.HarnessKindMuseNative.ID(), selected.InstallID)
+	if managed.Command != filepath.Join(install, "bin/muse") {
+		t.Fatalf("command %q", managed.Command)
+	}
+	if !slices.Equal(managed.Args, []string{"acp", "--trust-workspace"}) {
+		t.Fatalf("args %q", managed.Args)
+	}
+	if _, ok := managed.Environment["MUSE_CLI"]; ok {
+		t.Fatal("the native adapter runs the executable directly, not through muse-acp")
+	}
+}
+
 func TestAnOlderContainerClaudeBridgeSelectsTheManagedPinWithoutReplacingIt(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
@@ -998,6 +1042,44 @@ func TestCompatibleSystemNodeIsReusedWithoutDownloading(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(temp, "cache/mjolnir/node")); err == nil {
 		t.Fatal("managed cache created")
+	}
+}
+
+// systemNodeIsCompatible is Rust's test-only system_node_is_compatible.
+func systemNodeIsCompatible(ctx context.Context, environment map[string]string, minimumVersion string) bool {
+	return systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, nil, nil)
+}
+
+// ensureNodeRuntimeFromMetadata is Rust's test-only
+// ensure_node_runtime_from_metadata.
+func ensureNodeRuntimeFromMetadata(ctx context.Context, root string, environment map[string]string, metadata any) (*ManagedNodeRuntime, error) {
+	if systemNodeIsCompatible(ctx, environment, core.NodeMinimumVersion) {
+		return nil, nil
+	}
+	return installManagedNode(ctx, root, environment, metadata, core.NodeMinimumVersion)
+}
+
+func TestMcodeNodeProbeObeysThePinnedPackagesEngineRange(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	temp := t.TempDir()
+	environment := harnessTestFakeNodeTools(t, temp, filepath.Join(temp, "unused"))
+	maximum, excluded := uint64(27), uint64(23)
+	for _, test := range []struct {
+		version  string
+		expected bool
+	}{
+		{"22.18.0", false},
+		{"22.19.0", true},
+		{"23.0.0", false},
+		{"24.0.0", true},
+		{"26.0.0", true},
+		{"27.0.0", false},
+	} {
+		harnessTestExecutable(t, filepath.Join(temp, "bin/node"), fmt.Sprintf("#!/bin/sh\necho v%s\n", test.version))
+		if got := systemNodeIsCompatibleWithMaximum(context.Background(), environment,
+			core.HarnessNodeMinimumVersion(core.HarnessKindMcode), &maximum, &excluded); got != test.expected {
+			t.Fatalf("Node %s: got %v, want %v", test.version, got, test.expected)
+		}
 	}
 }
 

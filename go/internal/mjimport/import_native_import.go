@@ -97,7 +97,7 @@ func ImportNativeSession(
 		path := filepath.Join(nativeSnapshot, strconv.Itoa(index))
 		var selected bool
 		switch harness {
-		case core.HarnessKindMuse, core.HarnessKindDsh:
+		case core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindDsh:
 			original, isFile := artifact.Data.(core.NativeArtifactDataFile)
 			selected = isFile && importComparePaths(string(original), sourcePath) == 0
 		case core.HarnessKindOpenCode:
@@ -120,7 +120,7 @@ func ImportNativeSession(
 		artifact.Data = core.NativeArtifactDataFile(path)
 	}
 	transcriptForImport := request.Transcript
-	if harness == core.HarnessKindMuse || harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh {
+	if harness == core.HarnessKindMuse || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh {
 		if control != nil {
 			if err := control.checkCancelled(); err != nil {
 				return ImportedClaudeSession{}, err
@@ -133,7 +133,7 @@ func ImportNativeSession(
 		var current ClaudeTranscript
 		var err error
 		switch harness {
-		case core.HarnessKindMuse:
+		case core.HarnessKindMuse, core.HarnessKindMuseNative:
 			if current, err = readMuseTranscript(capturedPath, sourcePath); err != nil {
 				return ImportedClaudeSession{}, fmt.Errorf("validate captured Muse session: %w", err)
 			}
@@ -153,7 +153,7 @@ func ImportNativeSession(
 		if err := verifyCapturedTranscript(&current, request.Transcript); err != nil {
 			return ImportedClaudeSession{}, err
 		}
-		if harness == core.HarnessKindMuse {
+		if harness.IsMuse() {
 			recollected, err := checkpoint.CollectImportNativeArtifacts(harness, request.HarnessHome, nativeSessionID, sourcePath)
 			if err != nil {
 				return ImportedClaudeSession{}, err
@@ -280,6 +280,7 @@ func ImportNativeSession(
 	}
 	recordedNativeSessionID := nativeSessionID
 	state.Sessions.Insert(sessionID, core.SessionRecord{
+		PublishedMirrorAtMs:  nil,
 		OracleChoice:         nil,
 		Oracle:               true,
 		NotificationsIgnored: false,

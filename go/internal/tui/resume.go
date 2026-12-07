@@ -660,22 +660,26 @@ func (d *ResumeDialog) canDestroy(rows []ResumeRow) bool {
 }
 
 func (d *ResumeDialog) isScanning() bool {
-	for _, profile := range d.profiles {
-		if profile.Error == nil &&
-			(profile.ScanProgress == nil || profile.ScanProgress[0] < profile.ScanProgress[1]) {
+	for index := range d.profiles {
+		switch d.profiles[index].scanState().(type) {
+		case ImportScanPending, ImportScanRunning:
 			return true
 		}
 	}
 	return false
 }
 
-// scanProgress is the scanned and total counts summed across every profile
-// still loading.
+// scanProgress is the scanned and total counts across running and completed
+// profiles.
 func (d *ResumeDialog) scanProgress() (scanned int, total int) {
-	for _, profile := range d.profiles {
-		if profile.ScanProgress != nil {
-			scanned += profile.ScanProgress[0]
-			total += profile.ScanProgress[1]
+	for index := range d.profiles {
+		switch scan := d.profiles[index].scanState().(type) {
+		case ImportScanRunning:
+			scanned += scan.Scanned
+			total += scan.Total
+		case ImportScanDone:
+			scanned += scan.Total
+			total += scan.Total
 		}
 	}
 	return scanned, total
@@ -750,9 +754,10 @@ func (d *ResumeDialog) previewBody(rows []ResumeRow) (lines []chat.Line, hitLine
 
 func (d *ResumeDialog) errors() []string {
 	var errors []string
-	for _, profile := range d.profiles {
-		if profile.Error != nil {
-			errors = append(errors, fmt.Sprintf("%s: %s", profile.ProfileID, *profile.Error))
+	for index := range d.profiles {
+		profile := &d.profiles[index]
+		if failed, ok := profile.scanState().(ImportScanFailed); ok {
+			errors = append(errors, fmt.Sprintf("%s: %s", profile.ProfileID, failed.Message))
 		}
 	}
 	return errors
@@ -1498,7 +1503,7 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 				}
 			}
 		}
-		if operation != nil && !operation.OffersRetry() {
+		if id, ok := row.sessionID(); operation != nil && !(ok && b.verdict(id).MoveRetry) {
 			operation = nil
 		}
 		row.moveRecovery = operation
@@ -1662,15 +1667,15 @@ func (d *DashboardState) NeedsFastTick() bool {
 	case ModeTargetActions:
 		dialogAnimates = mode.TargetActionsDialog != nil && mode.testing != nil
 	case ModeResumeDialog:
-		// The scan notice lives on the Import tab, so it animates only while
-		// that tab is the one on screen.
+		// The Import tab label carries a scan spinner whichever tab is on
+		// screen.
 		dialog := mode.ResumeDialog
 		_, wikiPending := dialog.wikiSearch.(WikiSearchStatePending)
 		_, wikiRefreshing := dialog.wikiSearch.(WikiSearchStateRefreshing)
 		_, livePending := dialog.liveSearch.(LiveSearchStatePending)
 		_, liveRefreshing := dialog.liveSearch.(LiveSearchStateRefreshing)
 		_, historyLoading := dialog.history.(HistoryLoadLoading)
-		dialogAnimates = (dialog.isScanning() && dialog.tab == ResumeTabImport) ||
+		dialogAnimates = dialog.isScanning() ||
 			dialog.sync.Scanning() ||
 			wikiPending || wikiRefreshing ||
 			(dialog.tab == ResumeTabLive && (livePending || liveRefreshing)) ||
@@ -1816,6 +1821,7 @@ func (d *DashboardState) ResumeCheckpointArchives() core.SnapshotMap[string, str
 // RememberStoppedRecord keeps one stopped record that something loaded on
 // demand: the session `mj go` starts in, or a session just imported.
 func (d *DashboardState) RememberStoppedRecord(session client.SessionRecordWithVerdict) {
+	session.Record.PublishedMirrorAtMs = session.Verdict.PublishedMirrorAtMs
 	d.stoppedRecords.Insert(session.Record.ID, session)
 }
 
@@ -2922,7 +2928,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 				message = "No live sessions"
 			}
 		case dialog.tab == ResumeTabHel && searchEmpty:
-			message = "No stopped Mjolnir sessions"
+			message = "No suspended sessions"
 		case dialog.tab == ResumeTabImport && searchEmpty:
 			message = "No importable sessions"
 		case dialog.tab == ResumeTabArchive && searchEmpty:
@@ -3119,18 +3125,17 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	form.EndFrame(ResumeFocusSessions)
 }
 
-// resumeTabLabels is the tab labels, carrying the scan progress on Import
-// and, while a query is active, how many rows each tab matched.
+// resumeTabLabels is the tab labels: an Import spinner and, during a query,
+// match counts.
 func resumeTabLabels(dashboard *DashboardState, dialog *ResumeDialog) []string {
 	searching := !dialog.search.IsEmpty()
-	scanned, total := dialog.scanProgress()
 	labels := make([]string, 0, resumeTabCount)
 	for _, tab := range []struct {
 		tab  ResumeTab
 		name string
 	}{
 		{ResumeTabLive, "Live"},
-		{ResumeTabHel, "Mjolnir"},
+		{ResumeTabHel, "Suspended"},
 		{ResumeTabImport, "Import"},
 		{ResumeTabArchive, "Archived"},
 	} {
@@ -3148,7 +3153,7 @@ func resumeTabLabels(dashboard *DashboardState, dialog *ResumeDialog) []string {
 			}
 		}
 		if tab.tab == ResumeTabImport && dialog.isScanning() {
-			label += fmt.Sprintf(" · scanning %d/%d", scanned, total)
+			label += " " + chat.CompactFrame(dashboard.config.Get().Spinner, uint64(time.Since(dialog.openedAt).Milliseconds()))
 		}
 		label += " "
 		labels = append(labels, label)
@@ -3199,7 +3204,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 				spans = append(spans, chat.RawSpan("Live sessions · every workspace · newest first"))
 			}
 		case ResumeTabHel:
-			spans = append(spans, chat.RawSpan("Mjolnir sessions · newest first"))
+			spans = append(spans, chat.RawSpan("Suspended sessions · newest first"))
 		case ResumeTabImport:
 			spans = append(spans, chat.RawSpan("Importable sessions · newest first"))
 		case ResumeTabArchive:
@@ -3275,10 +3280,16 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 	}
 	if dialog.tab == ResumeTabImport && dialog.isScanning() {
 		scanned, total := dialog.scanProgress()
+		// Counts only while they show work left. Before a profile or its
+		// next native home reports a total, n/n would look finished.
+		scanning := " scanning…"
+		if scanned < total {
+			scanning = fmt.Sprintf(" scanning %d/%d", scanned, total)
+		}
 		spans = append(spans,
 			chat.RawSpan(" · "),
 			chat.CompactSpan(spinner, elapsed),
-			chat.RawSpan(fmt.Sprintf(" scanning %d/%d", scanned, total)),
+			chat.RawSpan(scanning),
 		)
 	}
 	if dashboard.resumeBuildInFlight != nil || dashboard.resumeBuildDirty {
@@ -3312,7 +3323,7 @@ func emptySearchMessage(dashboard *DashboardState, dialog *ResumeDialog) string 
 		tab  ResumeTab
 		name string
 	}{
-		{ResumeTabHel, "Mjolnir"},
+		{ResumeTabHel, "Suspended"},
 		{ResumeTabImport, "Import"},
 		{ResumeTabArchive, "Archived"},
 	} {
@@ -3569,6 +3580,7 @@ func ResumeProfilePlaceholders(profiles iter.Seq2[string, core.HarnessKind]) []I
 		placeholders = append(placeholders, ImportProfileOption{
 			ProfileID:   profileID,
 			HarnessKind: harnessKind,
+			Scan:        ImportScanPending{},
 		})
 	}
 	return placeholders
@@ -3621,11 +3633,7 @@ func importProfileOptionEqual(left, right *ImportProfileOption) bool {
 	if left.ProfileID != right.ProfileID || left.HarnessKind != right.HarnessKind {
 		return false
 	}
-	if (left.ScanProgress == nil) != (right.ScanProgress == nil) ||
-		(left.ScanProgress != nil && *left.ScanProgress != *right.ScanProgress) {
-		return false
-	}
-	if (left.Error == nil) != (right.Error == nil) || (left.Error != nil && *left.Error != *right.Error) {
+	if left.scanState() != right.scanState() {
 		return false
 	}
 	return slices.EqualFunc(left.Sessions, right.Sessions, func(a, b ImportSessionOption) bool {

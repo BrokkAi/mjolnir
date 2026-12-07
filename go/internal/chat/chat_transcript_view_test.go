@@ -626,6 +626,49 @@ func TestScrollingUnderAFrozenBaseMovesTheRegisteredTopRowByTheRowsCrossed(t *te
 	}
 }
 
+func TestTranscriptFocusScrollsWithoutEditingTheComposer(t *testing.T) {
+	chat := numberedChat(60)
+	drawnTranscript(chat, 40, 12)
+	chat.input = "unsent draft"
+
+	action, handled := chat.HandleTranscriptKey(key(tea.KeyUp))
+	if !handled || action != (ChatActionNone{}) {
+		t.Fatalf("%#v %t", action, handled)
+	}
+	if _, ok := chat.anchor.(TranscriptAnchorRow); !ok {
+		t.Fatalf("%#v", chat.anchor)
+	}
+	if chat.input != "unsent draft" {
+		t.Fatalf("%q", chat.input)
+	}
+
+	action, handled = chat.HandleTranscriptKey(key(tea.KeyEnd))
+	if !handled || action != (ChatActionNone{}) {
+		t.Fatalf("%#v %t", action, handled)
+	}
+	if chat.anchor != (TranscriptAnchorBottom{}) {
+		t.Fatalf("%#v", chat.anchor)
+	}
+
+	// A letter is not a transcript key: the host may still offer it to the
+	// dashboard, and it never reaches the composer behind the transcript.
+	if action, handled = chat.HandleTranscriptKey(key('x')); handled {
+		t.Fatalf("%#v", action)
+	}
+	if chat.input != "unsent draft" {
+		t.Fatalf("%q", chat.input)
+	}
+
+	action, handled = chat.HandleTranscriptKey(key(tea.KeyTab))
+	if !handled || action != (ChatActionCycleFocus{Reverse: false}) {
+		t.Fatalf("%#v %t", action, handled)
+	}
+	action, handled = chat.HandleTranscriptKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if !handled || action != (ChatActionCycleFocus{Reverse: true}) {
+		t.Fatalf("%#v %t", action, handled)
+	}
+}
+
 func TestAWidthChangeOrARebuiltCacheInvalidatesAFrozenRowSpace(t *testing.T) {
 	chat := numberedChat(60)
 	drawnTranscript(chat, 40, 12)

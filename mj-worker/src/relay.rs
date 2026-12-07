@@ -3667,7 +3667,7 @@ pub(crate) enum MonitorFinishOutcome {
     Retry,
 }
 
-#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 impl DurableRelay {
     pub(crate) fn register_monitor(
         &mut self,

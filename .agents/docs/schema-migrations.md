@@ -43,6 +43,14 @@ table writes ~180× less WAL and avoids rewriting gigabytes of overflow pages.
 
 ## Built-in migration fast path (`mj-store/src/database/schema.rs`)
 
+- **Fresh-store baseline**: A new store is created directly at
+  `BASELINE_SCHEMA_VERSION` (consolidated at revision 185 in `baseline.sql`), so
+  it runs only migrations newer than that revision instead of the full ladder.
+  Existing stores keep every shipped forward migration, including
+  `legacy_schema::migrate_to_baseline` for revisions below 33.
+  `baseline_v33.sql` is retained for that historical path and its tests. When a
+  baseline is reconsolidated, regenerate `baseline.sql` by replaying the ladder
+  and dumping `sqlite_schema`; the fresh/upgraded schema tests must stay equal.
 - **`MigrationTuningGuard`**: Whenever `version < SCHEMA_VERSION`, `migrate_schema`
   temporarily applies `cache_size = -262144` (256 MiB, allocated lazily by
   SQLite), `temp_store = MEMORY`, `mmap_size = 1073741824` (1 GiB ceiling),

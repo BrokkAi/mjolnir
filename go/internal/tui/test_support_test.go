@@ -236,7 +236,7 @@ func pinNotificationAges(lines []string) {
 			continue
 		}
 		start := len(strings.TrimRightFunc(line[:end], func(ch rune) bool { return ch >= '0' && ch <= '9' }))
-		if start == end || strings.Count(line[:start], " · ") < 2 {
+		if start == end || (strings.Count(line[:start], " · ") < 2 && strings.Count(line[:start], " - ") < 2) {
 			continue
 		}
 		hasHeader := false
@@ -605,7 +605,19 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 	for id, record := range dashboard.state.Get().Sessions.All() {
 		active := record.State.IsActive()
 		transition, transitioning := record.State.TransitionKind()
-		verdict := client.SessionVerdict{LiveDashboard: active}
+		moveRetry := false
+		if operation, ok := dashboard.moveOperations.Get(id); ok {
+			moveRetry = operation.OffersRetry() ||
+				(record.LifecycleGenerationPinned &&
+					(operation.Phase == core.MovePhaseFailed || operation.Phase == core.MovePhaseCancelled) &&
+					!operation.IsResolved())
+		}
+		verdict := client.SessionVerdict{
+			RecoveryAvailable:   record.HasRecoveryCopy() || (record.State == core.SessionStateError && record.Target != nil),
+			PublishedMirrorAtMs: record.PublishedMirrorAtMs,
+			MoveRetry:           moveRetry,
+			LiveDashboard:       active,
+		}
 		if transitioning && record.LastError == nil {
 			kind := transition
 			verdict.Transition = &kind

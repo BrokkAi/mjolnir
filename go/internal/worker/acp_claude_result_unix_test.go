@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -22,6 +23,13 @@ type claudeRelayPeer struct {
 
 func newClaudeRelayPeer(t *testing.T) *claudeRelayPeer {
 	t.Helper()
+	return newClaudeRelayPeerOver(t, 64*1024)
+}
+
+// newClaudeRelayPeerOver is newClaudeRelayPeer over a duplex of capacity
+// bytes.
+func newClaudeRelayPeerOver(t *testing.T, capacity int) *claudeRelayPeer {
+	t.Helper()
 	durable, err := DurableRelayOpen(t.TempDir(), claudeSession, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +39,7 @@ func newClaudeRelayPeer(t *testing.T) *claudeRelayPeer {
 	relay := NewRelayCell(durable)
 	owner := weak.Make(relay)
 	peer := &claudeRelayPeer{
-		probe:    openClaudeProbe(t, false, &owner),
+		probe:    openClaudeProbeOver(t, false, &owner, capacity),
 		relay:    relay,
 		inFlight: map[string]core.RelayCommand{},
 	}
@@ -55,10 +63,12 @@ func (p *claudeRelayPeer) event() core.RuntimeEvent {
 func (p *claudeRelayPeer) prompt() map[string]any {
 	p.probe.t.Helper()
 	command := core.RelayCommandPrompt{Prompt: textPrompt("start background work")}
-	relay := p.relay.Lock()
-	submitRelay(relay.DurableRelay, "prompt-1", command)
-	claimed, err := relay.ClaimPendingCommands(true)
-	relay.Unlock()
+	var claimed []core.ClaimedRelayCommand
+	var err error
+	p.relay.Write(func(relay *DurableRelay) {
+		submitRelay(relay, "prompt-1", command)
+		claimed, err = relay.ClaimPendingCommands(true)
+	})
 	if err != nil || len(claimed) != 1 {
 		p.probe.t.Fatalf("claimed = %#v, err = %v", claimed, err)
 	}
@@ -104,24 +114,27 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 		peer := newClaudeRelayPeer(t)
 		var startOrdinal uint64
 		{
-			relay := peer.relay.Lock()
-			ordinal, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
-			if err != nil {
-				relay.Unlock()
-				t.Fatal(err)
-			}
-			startOrdinal = ordinal
-			submitRelay(relay.DurableRelay, "exact-interrupt", core.RelayCommandCancelTurnTarget{
-				Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
-			})
-			claimed, err := relay.ClaimPendingCommands(true)
-			if err == nil && settled {
-				_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{})
-				if err == nil {
-					_, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2})
+			var err error
+			var claimed []core.ClaimedRelayCommand
+			peer.relay.Write(func(relay *DurableRelay) {
+				var ordinal uint64
+				ordinal, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+				if err != nil {
+
+					t.Fatal(err)
 				}
-			}
-			relay.Unlock()
+				startOrdinal = ordinal
+				submitRelay(relay, "exact-interrupt", core.RelayCommandCancelTurnTarget{
+					Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+				})
+				claimed, err = relay.ClaimPendingCommands(true)
+				if err == nil && settled {
+					_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{})
+					if err == nil {
+						_, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2})
+					}
+				}
+			})
 			if err != nil || len(claimed) != 1 {
 				t.Fatalf("claimed = %#v, err = %v", claimed, err)
 			}
@@ -155,6 +168,64 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 	}
 }
 
+// The relay writer never waits on the harness: session/cancel is written to the
+// harness's stdin after the writer op that checks the turn, so a harness that
+// has stopped reading a full pipe does not stop the relay from recording.
+func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *testing.T) {
+	peer := newClaudeRelayPeerOver(t, 16)
+	var startOrdinal uint64
+	var claimed []core.ClaimedRelayCommand
+	var err error
+	peer.relay.Write(func(relay *DurableRelay) {
+		var ordinal uint64
+		ordinal, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+		if err != nil {
+			return
+		}
+		startOrdinal = ordinal
+		submitRelay(relay, "exact-interrupt", core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+		})
+		claimed, err = relay.ClaimPendingCommands(true)
+	})
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claimed = %#v, err = %v", claimed, err)
+	}
+	stdin := peer.probe.agentStream.in
+	stdin.hold(true)
+	t.Cleanup(func() { stdin.hold(false) })
+	peer.probe.command(CommandRequestCancelUnpromptedTurn{
+		RequestID: "exact-interrupt",
+		Target:    core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+	})
+	for deadline := time.Now().Add(5 * time.Second); !stdin.full(); {
+		if time.Now().After(deadline) {
+			t.Fatal("the runtime never wrote session/cancel into the full pipe")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	read := make(chan struct{})
+	go func() {
+		peer.relay.Read(func(*DurableRelay) {})
+		close(read)
+	}()
+	select {
+	case <-read:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay writer waits on the harness's stdin")
+	}
+	stdin.hold(false)
+	for {
+		event := peer.probe.event()
+		if applied, ok := event.(core.RuntimeEventCancelApplied); ok && applied.RequestID == "exact-interrupt" {
+			break
+		}
+	}
+	if message := peer.probe.message(); message["method"] != "session/cancel" {
+		t.Fatalf("message = %v", message)
+	}
+}
+
 // Notification ingress can outrun the prompt loop even though the adapter
 // emits the response first. The relay restores that order before queue
 // claims.
@@ -166,9 +237,10 @@ func TestAnAutonomousSpawnWaitsForThePromptBoundaryUnlessItAlreadyEnded(t *testi
 		peer.probe.sdkResult(claudeSuccess("human"))
 		peer.waitFor(isClaudeTurnResult)
 		{
-			relay := peer.relay.Lock()
-			state := relay.OperationalState()
-			relay.Unlock()
+			var state core.RelayOperationalState
+			peer.relay.Write(func(relay *DurableRelay) {
+				state = relay.OperationalState()
+			})
 			if state.ActivePrompt == nil || state.HarnessTurn != nil || state.Execution != core.RelayExecutionStateRunning {
 				t.Fatalf("state = %+v", state)
 			}
@@ -180,17 +252,18 @@ func TestAnAutonomousSpawnWaitsForThePromptBoundaryUnlessItAlreadyEnded(t *testi
 			peer.waitFor(isAirTaskChanged)
 		}
 		{
-			relay := peer.relay.Lock()
-			if relay.OperationalState().HarnessTurn != nil {
-				t.Fatal("no harness turn starts inside the prompt")
-			}
-			submitRelay(relay.DurableRelay, "queued-prompt", core.RelayCommandPrompt{Prompt: textPrompt("next request")})
-			claimed, err := relay.ClaimPendingCommands(true)
-			if err != nil || len(claimed) != 0 {
-				t.Fatalf("claimed = %#v, err = %v", claimed, err)
-			}
-			controls := relay.OperationalState().TurnControls
-			relay.Unlock()
+			var controls *core.TurnControls
+			peer.relay.Write(func(relay *DurableRelay) {
+				if relay.OperationalState().HarnessTurn != nil {
+					t.Fatal("no harness turn starts inside the prompt")
+				}
+				submitRelay(relay, "queued-prompt", core.RelayCommandPrompt{Prompt: textPrompt("next request")})
+				claimed, err := relay.ClaimPendingCommands(true)
+				if err != nil || len(claimed) != 0 {
+					t.Fatalf("claimed = %#v, err = %v", claimed, err)
+				}
+				controls = relay.OperationalState().TurnControls
+			})
 			if controls == nil || !reflect.DeepEqual(controls.Interrupt, core.RelayCommand(core.RelayCommandCancelTurn{})) ||
 				controls.Primary == nil || !reflect.DeepEqual(controls.Primary.Command, core.RelayCommand(core.RelayCommandCancelTurn{})) {
 				t.Fatalf("controls = %#v", controls)
@@ -199,66 +272,68 @@ func TestAnAutonomousSpawnWaitsForThePromptBoundaryUnlessItAlreadyEnded(t *testi
 		peer.probe.result(prompt, map[string]any{"stopReason": "end_turn"})
 		peer.finished()
 		{
-			relay := peer.relay.Lock()
-			if (relay.OperationalState().HarnessTurn != nil) != !endedFirst {
-				t.Fatalf("harness turn = %v, ended first = %v", relay.OperationalState().HarnessTurn, endedFirst)
-			}
-			events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			boundary, start := -1, -1
-			for i, event := range events {
-				switch observation := event.Observation.(type) {
-				case core.RelayObservationCommandCompleted:
-					if observation.CommandID == "prompt-1" && boundary < 0 {
-						boundary = i
+			peer.relay.Write(func(relay *DurableRelay) {
+				if (relay.OperationalState().HarnessTurn != nil) != !endedFirst {
+					t.Fatalf("harness turn = %v, ended first = %v", relay.OperationalState().HarnessTurn, endedFirst)
+				}
+				events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				boundary, start := -1, -1
+				for i, event := range events {
+					switch observation := event.Observation.(type) {
+					case core.RelayObservationCommandCompleted:
+						if observation.CommandID == "prompt-1" && boundary < 0 {
+							boundary = i
+						}
+					case core.RelayObservationHarnessTurnStarted:
+						if start < 0 {
+							start = i
+						}
 					}
-				case core.RelayObservationHarnessTurnStarted:
-					if start < 0 {
-						start = i
+				}
+				if boundary < 0 {
+					t.Fatal("the prompt completed")
+				}
+				claimed, err := relay.ClaimPendingCommands(true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if endedFirst {
+					if start >= 0 {
+						t.Fatal("no harness turn started")
+					}
+					if len(claimed) == 0 || claimed[0].CommandID != "queued-prompt" {
+						t.Fatalf("claimed = %#v", claimed)
+					}
+				} else {
+					if start <= boundary {
+						t.Fatalf("start = %d, boundary = %d", start, boundary)
+					}
+					if len(claimed) != 0 {
+						t.Fatalf("claimed = %#v", claimed)
 					}
 				}
-			}
-			if boundary < 0 {
-				t.Fatal("the prompt completed")
-			}
-			claimed, err := relay.ClaimPendingCommands(true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if endedFirst {
-				if start >= 0 {
-					t.Fatal("no harness turn started")
-				}
-				if len(claimed) == 0 || claimed[0].CommandID != "queued-prompt" {
-					t.Fatalf("claimed = %#v", claimed)
-				}
-			} else {
-				if start <= boundary {
-					t.Fatalf("start = %d, boundary = %d", start, boundary)
-				}
-				if len(claimed) != 0 {
-					t.Fatalf("claimed = %#v", claimed)
-				}
-			}
-			relay.Unlock()
+			})
 		}
 		if !endedFirst {
 			peer.probe.chunk("Autonomous answer")
 			peer.probe.sdkResult(claudeSuccess("task-notification"))
 			peer.waitFor(isClaudeTurnResult)
-			relay := peer.relay.Lock()
-			claimed, err := relay.ClaimPendingCommands(true)
-			relay.Unlock()
+			var claimed []core.ClaimedRelayCommand
+			var err error
+			peer.relay.Write(func(relay *DurableRelay) {
+				claimed, err = relay.ClaimPendingCommands(true)
+			})
 			if err != nil || len(claimed) != 0 {
 				t.Fatalf("claimed = %#v, err = %v", claimed, err)
 			}
 			peer.taskCompleted("next-turn")
 			peer.waitFor(isAirTaskChanged)
-			relay = peer.relay.Lock()
-			claimed, err = relay.ClaimPendingCommands(true)
-			relay.Unlock()
+			peer.relay.Write(func(relay *DurableRelay) {
+				claimed, err = relay.ClaimPendingCommands(true)
+			})
 			if err != nil || len(claimed) == 0 || claimed[0].CommandID != "queued-prompt" {
 				t.Fatalf("claimed = %#v, err = %v", claimed, err)
 			}
@@ -278,19 +353,20 @@ func TestANativeChildCanSendOutputAndRequestPermissionAfterThePromptResponse(t *
 	peer.probe.result(prompt, map[string]any{"stopReason": "end_turn"})
 	peer.finished()
 	childState := func() core.NativeAgentState {
-		relay := peer.relay.Lock()
-		defer relay.Unlock()
-		state := relay.OperationalState()
-		if state.ActivePrompt != nil {
-			t.Fatal("the prompt ended")
-		}
-		for _, agent := range state.NativeAgents {
-			if agent.SessionID == "child" {
-				return agent.State
+		return RelayWriteValue(peer.relay, func(relay *DurableRelay) core.NativeAgentState {
+
+			state := relay.OperationalState()
+			if state.ActivePrompt != nil {
+				t.Fatal("the prompt ended")
 			}
-		}
-		t.Fatal("the child is known")
-		return ""
+			for _, agent := range state.NativeAgents {
+				if agent.SessionID == "child" {
+					return agent.State
+				}
+			}
+			t.Fatal("the child is known")
+			return ""
+		})
 	}
 	if state := childState(); state != core.NativeAgentStateRunning {
 		t.Fatalf("child = %v", state)
@@ -333,9 +409,10 @@ func TestANativeChildCanSendOutputAndRequestPermissionAfterThePromptResponse(t *
 		t.Fatalf("answer = %v", answer)
 	}
 	{
-		relay := peer.relay.Lock()
-		state := relay.OperationalState()
-		relay.Unlock()
+		var state core.RelayOperationalState
+		peer.relay.Write(func(relay *DurableRelay) {
+			state = relay.OperationalState()
+		})
 		if state.ActivePrompt != nil || state.HarnessTurn != nil {
 			t.Fatalf("state = %+v", state)
 		}
@@ -374,20 +451,20 @@ func TestAMoveCheckpointWaitsForTheCancelledClaudePromptResponse(t *testing.T) {
 	}
 	command := core.RelayCommandPrompt{Prompt: textPrompt("go")}
 	{
-		guard := relay.Lock()
-		submitRelay(guard.DurableRelay, "prompt-1", command)
-		claimed, err := guard.ClaimPendingCommands(true)
-		if err != nil || len(claimed) == 0 || claimed[0].CommandID != "prompt-1" {
-			t.Fatalf("claimed = %#v, err = %v", claimed, err)
-		}
-		reason := "Move"
-		submitRelay(guard.DurableRelay, "move-cut", core.RelayCommandBeginCheckpoint{Reason: &reason})
-		submitRelay(guard.DurableRelay, "cancel-1", core.RelayCommandCancelTurn{})
-		claimed, err = guard.ClaimPendingCommands(true)
-		if err != nil || len(claimed) != 1 || claimed[0].CommandID != "cancel-1" {
-			t.Fatalf("claimed = %#v, err = %v", claimed, err)
-		}
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			submitRelay(guard, "prompt-1", command)
+			claimed, err := guard.ClaimPendingCommands(true)
+			if err != nil || len(claimed) == 0 || claimed[0].CommandID != "prompt-1" {
+				t.Fatalf("claimed = %#v, err = %v", claimed, err)
+			}
+			reason := "Move"
+			submitRelay(guard, "move-cut", core.RelayCommandBeginCheckpoint{Reason: &reason})
+			submitRelay(guard, "cancel-1", core.RelayCommandCancelTurn{})
+			claimed, err = guard.ClaimPendingCommands(true)
+			if err != nil || len(claimed) != 1 || claimed[0].CommandID != "cancel-1" {
+				t.Fatalf("claimed = %#v, err = %v", claimed, err)
+			}
+		})
 	}
 	inFlight["prompt-1"] = command
 	inFlight["cancel-1"] = core.RelayCommandCancelTurn{}
@@ -416,10 +493,13 @@ func TestAMoveCheckpointWaitsForTheCancelledClaudePromptResponse(t *testing.T) {
 			t.Fatal("the cancelled prompt has not answered")
 		}
 		record(event)
-		guard := relay.Lock()
-		claimed, err := guard.ClaimPendingCommands(true)
-		state := guard.OperationalState()
-		guard.Unlock()
+		var claimed []core.ClaimedRelayCommand
+		var err error
+		var state core.RelayOperationalState
+		relay.Write(func(guard *DurableRelay) {
+			claimed, err = guard.ClaimPendingCommands(true)
+			state = guard.OperationalState()
+		})
 		if err != nil || len(claimed) != 0 || state.CheckpointReady != nil || state.ActivePrompt == nil {
 			t.Fatalf("claimed = %#v, err = %v, state = %+v", claimed, err, state)
 		}
@@ -434,16 +514,17 @@ func TestAMoveCheckpointWaitsForTheCancelledClaudePromptResponse(t *testing.T) {
 		}
 	}
 	{
-		guard := relay.Lock()
-		claimed, err := guard.ClaimPendingCommands(true)
-		if err != nil || len(claimed) != 1 || claimed[0].CommandID != "move-cut" {
-			t.Fatalf("claimed = %#v, err = %v", claimed, err)
-		}
-		if _, err := guard.RecordCheckpointReady("move-cut"); err != nil {
-			t.Fatal(err)
-		}
-		state := guard.OperationalState()
-		guard.Unlock()
+		var state core.RelayOperationalState
+		relay.Write(func(guard *DurableRelay) {
+			claimed, err := guard.ClaimPendingCommands(true)
+			if err != nil || len(claimed) != 1 || claimed[0].CommandID != "move-cut" {
+				t.Fatalf("claimed = %#v, err = %v", claimed, err)
+			}
+			if _, err := guard.RecordCheckpointReady("move-cut"); err != nil {
+				t.Fatal(err)
+			}
+			state = guard.OperationalState()
+		})
 		if state.CheckpointReady == nil || state.ActivePrompt != nil {
 			t.Fatalf("state = %+v", state)
 		}

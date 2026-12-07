@@ -369,7 +369,7 @@ func opencodeHasParts(database, id string) (bool, error) {
 // separately stored parts inlined, into the scratch database at path.
 func opencodeBuildInlineParts(path, database, id string) error {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", importSQLiteURI(path, "_pragma=busy_timeout(5000)"))
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, "_pragma=busy_timeout(5000)"))
 	if err != nil {
 		return err
 	}
@@ -379,7 +379,7 @@ func opencodeBuildInlineParts(path, database, id string) error {
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "ATTACH DATABASE ?1 AS native", importSQLiteURI(database, "mode=ro")); err != nil {
+	if _, err := conn.ExecContext(ctx, "ATTACH DATABASE ?1 AS native", core.SQLiteFileURI(database, "mode=ro")); err != nil {
 		return err
 	}
 	tx, err := conn.BeginTx(ctx, nil)

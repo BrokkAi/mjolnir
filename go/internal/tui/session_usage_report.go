@@ -27,7 +27,8 @@ import (
 type UsageControl int
 
 const (
-	UsageControlProfile UsageControl = iota
+	UsageControlProvider UsageControl = iota
+	UsageControlProfile
 	UsageControlSuspended
 	// UsageControlHours is the hourly bar graph; its columns are the
 	// selectable hours.
@@ -77,8 +78,9 @@ type SessionUsageDialog struct {
 	generation uint64
 	query      core.SessionUsageQuery
 	// report is nil while a read is in flight.
-	report   *SessionUsageResult
-	profiles []string
+	report           *SessionUsageResult
+	profiles         []string
+	profileProviders map[string]string
 	// hours are the latest bars, kept while a new read is in flight so the
 	// graph the user clicked stays on screen.
 	hours []core.HourlyUsage
@@ -111,17 +113,71 @@ type SessionUsageDialog struct {
 	rowKeys          []UsageRow
 	selectedRow      int
 	combo            chat.ComboBoxState[UsageControl]
-	form             chat.Dialog[UsageControl]
+	// popupOptions are the choices the open dropdown was opened with, so a
+	// refreshed report cannot reinterpret its cursor.
+	popupOptions []string
+	form         chat.Dialog[UsageControl]
+}
+
+// filterOptions is the choices of a usage filter's dropdown, "All" first.
+func (d *SessionUsageDialog) filterOptions(control UsageControl) []string {
+	var choices []string
+	switch control {
+	case UsageControlProvider:
+		names := map[string]struct{}{}
+		for _, name := range d.profileProviders {
+			names[name] = struct{}{}
+		}
+		choices = slices.Sorted(maps.Keys(names))
+	case UsageControlProfile:
+		for _, id := range d.profiles {
+			if d.query.Provider != nil {
+				if name, ok := d.profileProviders[id]; !ok || name != *d.query.Provider {
+					continue
+				}
+			}
+			choices = append(choices, id)
+		}
+	default:
+		panic("usage filter control")
+	}
+	return append([]string{"All"}, choices...)
+}
+
+// filterValue is the committed choice of a usage filter; nil for All.
+func (d *SessionUsageDialog) filterValue(control UsageControl) *string {
+	switch control {
+	case UsageControlProvider:
+		return d.query.Provider
+	case UsageControlProfile:
+		return d.query.Profile
+	}
+	panic("usage filter control")
+}
+
+// usageFilterIndex is the index in options of value, 0 (All) when it is
+// absent.
+func usageFilterIndex(options []string, value *string) int {
+	if value == nil {
+		return 0
+	}
+	for index := 1; index < len(options); index++ {
+		if options[index] == *value {
+			return index
+		}
+	}
+	return 0
 }
 
 func (d *DashboardState) beginSessionUsageReport(profile *string) {
 	d.usageRequestGeneration++
 	form := chat.NewDialog[UsageControl]()
-	form.Focus(UsageControlProfile)
+	form.Focus(UsageControlProvider)
 	d.mode = ModeSessionUsageReport{&SessionUsageDialog{
 		generation:        d.usageRequestGeneration,
 		query:             core.SessionUsageQuery{Profile: profile},
 		profiles:          slices.Sorted(maps.Keys(d.config.Get().Profiles)),
+		profileProviders:  map[string]string{},
 		hourPitch:         1,
 		expandedProviders: map[string]struct{}{},
 		paceExpanded:      true,
@@ -143,6 +199,10 @@ func (d *DashboardState) SessionUsageRequest() (uint64, core.SessionUsageQuery, 
 // usageCloneQuery is SessionUsageQuery's Clone: the copy shares no pointer
 // with the dialog's query.
 func usageCloneQuery(query core.SessionUsageQuery) core.SessionUsageQuery {
+	if query.Provider != nil {
+		provider := *query.Provider
+		query.Provider = &provider
+	}
 	if query.Profile != nil {
 		profile := *query.Profile
 		query.Profile = &profile
@@ -207,7 +267,24 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		for _, profile := range report.Profiles {
 			profiles[profile] = struct{}{}
 		}
+		for profile := range report.ProfileProviders {
+			profiles[profile] = struct{}{}
+		}
 		dialog.profiles = slices.Sorted(maps.Keys(profiles))
+		dialog.profileProviders = maps.Clone(report.ProfileProviders)
+		providerRemoved := false
+		if selected := dialog.query.Provider; selected != nil {
+			providerRemoved = !slices.Contains(slices.Collect(maps.Values(dialog.profileProviders)), *selected)
+		}
+		if providerRemoved {
+			dialog.query.Provider = nil
+		}
+		profileMoved := dialog.query.Profile != nil &&
+			!dialog.query.IncludesProfile(dialog.query.Profile, dialog.profileProviders)
+		if profileMoved {
+			dialog.query.Profile = nil
+		}
+		reload := providerRemoved || profileMoved
 		if selected := dialog.query.HourStartsMs; selected != nil {
 			before := len(*selected)
 			*selected = slices.DeleteFunc(*selected, func(hour int64) bool { return !inGraph(hour) })
@@ -220,12 +297,13 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 			if dialog.query.HourStartsMs != nil {
 				remaining = len(*dialog.query.HourStartsMs)
 			}
-			if remaining != before || dialog.query.HourStartsMs == nil {
-				d.usageRequestGeneration++
-				dialog.generation = d.usageRequestGeneration
-				dialog.report = nil
-				return
-			}
+			reload = reload || remaining != before || dialog.query.HourStartsMs == nil
+		}
+		if reload {
+			d.usageRequestGeneration++
+			dialog.generation = d.usageRequestGeneration
+			dialog.report = nil
+			return
 		}
 	}
 	dialog.report = result
@@ -399,14 +477,6 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		action = nil
 	}
 	reload := dragged
-	profileIndex := func() int {
-		if dialog.query.Profile != nil {
-			if index := slices.Index(dialog.profiles, *dialog.query.Profile); index >= 0 {
-				return index + 1
-			}
-		}
-		return 0
-	}
 	toggleProvider := func(key string) {
 		expanded := maps.Clone(dialog.expandedProviders)
 		if expanded == nil {
@@ -457,8 +527,13 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		case UsageControlClose:
 			d.CancelModal()
 			return DashboardActionNone{}
-		case UsageControlProfile:
-			dialog.combo.Open(UsageControlProfile, profileIndex())
+		case UsageControlProvider, UsageControlProfile:
+			options := dialog.filterOptions(action.ID)
+			index := usageFilterIndex(options, dialog.filterValue(action.ID))
+			// Reports can refresh while this popup is open. Keep its row
+			// indices tied to the choices the user opened it with.
+			dialog.popupOptions = slices.Clone(options)
+			dialog.combo.Open(action.ID, index)
 		case UsageControlHours:
 			hadSelection := dialog.query.HourStartsMs != nil
 			hadLegacyHour := dialog.query.HourStartMs != nil
@@ -491,13 +566,25 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 			}
 		}
 	case chat.InteractionComboBoxCommit[UsageControl]:
-		if action.ID == UsageControlProfile {
-			dialog.query.Profile = nil
-			if index := action.Index - 1; action.Index > 0 && index < len(dialog.profiles) {
-				profile := dialog.profiles[index]
-				dialog.query.Profile = &profile
+		if action.ID == UsageControlProvider || action.ID == UsageControlProfile {
+			if action.Index >= 0 && action.Index < len(dialog.popupOptions) &&
+				(action.Index == 0 || slices.Contains(dialog.filterOptions(action.ID)[1:], dialog.popupOptions[action.Index])) {
+				var value *string
+				if action.Index != 0 {
+					choice := dialog.popupOptions[action.Index]
+					value = &choice
+				}
+				switch action.ID {
+				case UsageControlProvider:
+					dialog.query.Provider = value
+					if !dialog.query.IncludesProfile(dialog.query.Profile, dialog.profileProviders) {
+						dialog.query.Profile = nil
+					}
+				case UsageControlProfile:
+					dialog.query.Profile = value
+				}
+				reload = true
 			}
-			reload = true
 		}
 	case chat.InteractionSelect[UsageControl]:
 		switch action.ID {
@@ -601,6 +688,9 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 			dialog.query.IncludeSuspended = !dialog.query.IncludeSuspended
 			reload = true
 		}
+	}
+	if _, open := dialog.combo.OpenID(); !open {
+		dialog.popupOptions = dialog.popupOptions[:0]
 	}
 	if reload {
 		d.usageRequestGeneration++
@@ -1109,14 +1199,12 @@ func isWeeklyProjection(projection *core.ProfileQuotaProjection) bool {
 
 // providerRows is the Weekly Pace section: its lines, the provider index
 // of each line (nil for a heading or a role), and the provider keys.
-func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report *core.SessionUsageReport, width int) ([]chat.Line, []*int, []*string) {
-	config := dashboard.config.Get()
+func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, width int) ([]chat.Line, []*int, []*string) {
 	label := func(id string) string {
-		profile, ok := config.Profiles[id]
-		if !ok {
-			return id + " (unconfigured)"
+		if name, ok := report.ProfileProviders[id]; ok {
+			return name
 		}
-		return profileProvider(id, &profile, &dashboard.quotaProviders).DisplayName()
+		return id + " (unconfigured)"
 	}
 	providers := map[string]*usageProvider{}
 	entry := func(name string) *usageProvider {
@@ -1510,9 +1598,27 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 	return lines, rowMap, keys
 }
 
+// usageBoolKey orders false before true, as Rust's bool does.
+func usageBoolKey(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+// usageCheckboxRow is the row of the "Include suspended sessions" checkbox
+// below the filters: a short terminal drops the blank line between them,
+// unless the filters are stacked.
+func usageCheckboxRow(compact, stacked bool) int {
+	if compact && !stacked {
+		return 1
+	}
+	return 2
+}
+
 // sessionUsageReportRender is the module's render (named apart from
 // render.go's).
-func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *SessionUsageDialog, surfaces *chat.FrameSurfaces) {
+func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageDialog, surfaces *chat.FrameSurfaces) {
 	popup := centeredModal(frame, surfaces, 110, 34, area)
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
 	form := &dialog.form
@@ -1531,21 +1637,70 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		}
 		return roomy
 	}
-	selectedProfile := 0
-	if dialog.query.Profile != nil {
-		if index := slices.Index(dialog.profiles, *dialog.query.Profile); index >= 0 {
-			selectedProfile = index + 1
-		}
+	stacked := inner.Dx() < 32
+	providerWidth := inner.Dx()
+	profileOffset := 0
+	if !stacked {
+		providerWidth = min(inner.Dx()/2, 31)
+		profileOffset = providerWidth
 	}
-	form.Declare(UsageControlProfile, chat.ControlKindComboBox{
-		Len:      len(dialog.profiles) + 1,
-		Selected: dialog.combo.Selection(UsageControlProfile, selectedProfile),
-		Expanded: dialog.combo.IsOpen(UsageControlProfile),
-	})
-	frame.RenderWidget(chat.NewParagraph(chat.RawText("Profile")), uv.Rect(inner.Min.X, inner.Min.Y, min(8, inner.Dx()), 1))
+	profileY := inner.Min.Y
+	if stacked {
+		profileY++
+	}
+	type usageFilter struct {
+		control  UsageControl
+		label    string
+		field    uv.Rectangle
+		options  []string
+		value    string
+		selected int
+		expanded bool
+	}
+	var filters []usageFilter
+	for _, filter := range []struct {
+		control UsageControl
+		label   string
+		x       int
+		y       int
+		width   int
+	}{
+		{UsageControlProvider, "Provider", inner.Min.X, inner.Min.Y, providerWidth},
+		{UsageControlProfile, "Profile", inner.Min.X + profileOffset, profileY, inner.Dx() - profileOffset},
+	} {
+		expanded := dialog.combo.IsOpen(filter.control)
+		options := dialog.filterOptions(filter.control)
+		if expanded {
+			options = dialog.popupOptions
+		}
+		value := dialog.filterValue(filter.control)
+		selected := dialog.combo.Selection(filter.control, usageFilterIndex(options, value))
+		form.Declare(filter.control, chat.ControlKindComboBox{
+			Len:      len(options),
+			Selected: selected,
+			Expanded: expanded,
+		})
+		labelWidth := min(len(filter.label)+1, filter.width)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(filter.label)), uv.Rect(filter.x, filter.y, labelWidth, 1))
+		trailing := 1
+		if stacked {
+			trailing = 0
+		}
+		field := uv.Rect(
+			filter.x+labelWidth,
+			filter.y,
+			min(max(filter.width-labelWidth-trailing, 0), 40),
+			1,
+		)
+		shown := "All"
+		if value != nil {
+			shown = *value
+		}
+		filters = append(filters, usageFilter{filter.control, filter.label, field, options, shown, selected, expanded})
+	}
 	chat.CheckboxRender(
 		frame,
-		uv.Rect(inner.Min.X, inner.Min.Y+ifCompact(1, 2), inner.Dx(), 1),
+		uv.Rect(inner.Min.X, inner.Min.Y+usageCheckboxRow(compact, stacked), inner.Dx(), 1),
 		"Include suspended sessions",
 		dialog.query.IncludeSuspended,
 		true,
@@ -1572,7 +1727,13 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	case compact:
 		barRows = 1
 	}
-	headerHeight := ifCompact(3, 5)
+	headerHeight := 5
+	if compact {
+		headerHeight = 3
+		if stacked {
+			headerHeight++
+		}
+	}
 	// The chart label row occupies one of these rows; normal mode adds a
 	// gap.
 	var changes []core.RoleAssignmentChange
@@ -1594,7 +1755,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	var providerMap []*int
 	var providerKeys []*string
 	if dialog.report != nil && dialog.report.Error == nil {
-		providerLines, providerMap, providerKeys = providerRows(dashboard, dialog, &dialog.report.Report, inner.Dx())
+		providerLines, providerMap, providerKeys = providerRows(dialog, &dialog.report.Report, inner.Dx())
 	}
 	baseSummaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+changesHeight+footerHeight+1), 0)
 	minPaceRows := min(len(providerLines), 2)
@@ -1826,31 +1987,31 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			{ID: UsageControlClose, Label: "Close", Enabled: true},
 		},
 	)
-	// Dropdown popups draw last so they own the cells and pointer surface
-	// beneath them.
-	profileOptions := []chat.Line{chat.RawLine("All")}
-	for _, profile := range dialog.profiles {
-		profileOptions = append(profileOptions, chat.RawLine(profile))
+	// Draw the open menu last, including over the other field when stacked.
+	slices.SortStableFunc(filters, func(a, b usageFilter) int {
+		return cmp.Compare(usageBoolKey(a.expanded), usageBoolKey(b.expanded))
+	})
+	for _, filter := range filters {
+		options := make([]chat.Line, len(filter.options))
+		for index, option := range filter.options {
+			options[index] = chat.RawLine(option)
+		}
+		chat.ComboBoxRender(
+			frame,
+			area,
+			filter.field,
+			filter.value,
+			options,
+			filter.selected,
+			filter.expanded,
+			true,
+			filter.label,
+			chat.PopupSideBelow,
+			chat.ComboBoxDefaultMaxVisibleRows,
+			&form.Form,
+			filter.control,
+		)
 	}
-	value := "All"
-	if dialog.query.Profile != nil {
-		value = *dialog.query.Profile
-	}
-	chat.ComboBoxRender(
-		frame,
-		area,
-		uv.Rect(inner.Min.X+8, inner.Min.Y, min(max(inner.Dx()-8, 0), 40), 1),
-		value,
-		profileOptions,
-		dialog.combo.Selection(UsageControlProfile, selectedProfile),
-		dialog.combo.IsOpen(UsageControlProfile),
-		true,
-		"Profile",
-		chat.PopupSideBelow,
-		chat.ComboBoxDefaultMaxVisibleRows,
-		&form.Form,
-		UsageControlProfile,
-	)
 	form.EndFrame(UsageControlClose)
 }
 

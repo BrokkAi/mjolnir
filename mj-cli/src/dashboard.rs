@@ -2453,7 +2453,11 @@ fn dispatch_event(
         }
         _ => None,
     };
-    let to_chat = !dashboard_pointer
+    let transcript_key = matches!(&event, Event::Key(_))
+        && !dashboard_pointer
+        && !context.dashboard.modal_open()
+        && context.dashboard.transcript_has_focus();
+    let mut to_chat = !dashboard_pointer
         && match &event {
             Event::Mouse(mouse) if !context.dashboard.modal_open() => {
                 let over_pane = context
@@ -2481,21 +2485,14 @@ fn dispatch_event(
             }
             _ => !context.dashboard.modal_open() && context.dashboard.prompt_has_focus(),
         };
+    to_chat |= transcript_key;
     let chat = match wheel_pane {
         Some(pane) if to_chat => context.pane_chat_mut(pane),
         _ => context.visible_chat().filter(|_| to_chat),
     };
-    match chat {
-        Some(chat) => {
-            let result = chat.handle_event_result(event);
-            *chat_outcome = result
-                .action
-                .unwrap_or(mj_chat::chat::ChatEventOutcome::None);
-            (
-                result.consumed,
-                matches!(*chat_outcome, mj_chat::chat::ChatEventOutcome::None),
-            )
-        }
+    let result = match chat {
+        Some(chat) if transcript_key => chat.handle_transcript_event_result(event.clone()),
+        Some(chat) => chat.handle_event_result(event.clone()),
         None => {
             let preflight_generation = context.dashboard.session_preflight_generation();
             let result = context.dashboard.handle_event_result(event);
@@ -2504,9 +2501,28 @@ fn dispatch_event(
                 context.cancel_session_preflight();
             }
             context.controller_changed |= !matches!(*action, DashboardAction::None);
-            (result.consumed, matches!(*action, DashboardAction::None))
+            return (result.consumed, matches!(*action, DashboardAction::None));
         }
+    };
+    if transcript_key && !result.consumed {
+        // The transcript handles scrolling and focus only. Anything else is
+        // still the dashboard's: help, the notice bar, and the pane keys.
+        let preflight_generation = context.dashboard.session_preflight_generation();
+        let result = context.dashboard.handle_event_result(event);
+        *action = result.action.unwrap_or(DashboardAction::None);
+        if context.dashboard.session_preflight_generation() != preflight_generation {
+            context.cancel_session_preflight();
+        }
+        context.controller_changed |= !matches!(*action, DashboardAction::None);
+        return (result.consumed, matches!(*action, DashboardAction::None));
     }
+    *chat_outcome = result
+        .action
+        .unwrap_or(mj_chat::chat::ChatEventOutcome::None);
+    (
+        result.consumed,
+        matches!(*chat_outcome, mj_chat::chat::ChatEventOutcome::None),
+    )
 }
 
 /// Highlights the live selection on the frame the view just drew and returns

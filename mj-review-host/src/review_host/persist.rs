@@ -43,6 +43,7 @@ impl HostState {
             let Preparation {
                 session_id,
                 scope,
+                default_base,
                 cancel,
                 reply,
                 ..
@@ -53,13 +54,14 @@ impl HostState {
                 Preparation {
                     session_id: session_id.clone(),
                     scope: scope.clone(),
+                    default_base,
                     cancel: cancel.clone(),
                     base_generation,
                     reply,
                 },
             );
             let config = (self.config)(&session_id);
-            self.spawn_preparation(request, session_id, scope, cancel, config);
+            self.spawn_preparation(request, session_id, scope, default_base, cancel, config);
             return;
         }
         let roots: Vec<_> = prepared

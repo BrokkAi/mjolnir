@@ -34,6 +34,122 @@ func TestLatestJevHTTPResponseControlsRateLimitObservation(t *testing.T) {
 	check("", false)
 }
 
+// jevBarrierMessage holds the writer until release is closed, after telling
+// the test it has entered.
+type jevBarrierMessage struct {
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (jevBarrierMessage) isJevMessage() {}
+func (m jevBarrierMessage) serve() {
+	close(m.entered)
+	<-m.release
+}
+
+// jevObservedMessage closes done once the writer has handled every message
+// queued before it.
+type jevObservedMessage struct{ done chan<- struct{} }
+
+func (jevObservedMessage) isJevMessage() {}
+func (m jevObservedMessage) serve()      { close(m.done) }
+
+func jevTestDecision(status string) JevDecision {
+	return JevDecision{
+		Version:     1,
+		ID:          "same",
+		SessionID:   "s",
+		Kind:        "assessment",
+		StartedAtMs: 0,
+		UpdatedAtMs: 0,
+		Status:      status,
+		Owner:       jevOwner(),
+	}
+}
+
+func TestReopenAndDropBeforeDrainKeepsQueuedRecord(t *testing.T) {
+	dir := t.TempDir()
+	old, err := DecisionLogOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	old.handle.writer.send(jevBarrierMessage{entered: entered, release: release})
+	<-entered
+	// Rust drops the log here, which queues its drain while the writer is
+	// blocked; Close queues the same flush, and waits for it.
+	closed := make(chan struct{}, 2)
+	go func() { old.Close(); closed <- struct{}{} }()
+
+	reopened, err := DecisionLogOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := jevTestDecision("consumed")
+	reopened.append(&record)
+	reopened.handle.writer.send(jevObservedMessage{done: done})
+	go func() { reopened.Close(); closed <- struct{}{} }() // Queue the drain after the record.
+	close(release)
+	<-done
+	<-closed
+	<-closed
+	id := "same"
+	page, err := JevRead(dir, "s", &id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Decisions) == 0 || page.Decisions[0].Status != "consumed" {
+		t.Fatalf("decisions = %+v", page.Decisions)
+	}
+}
+
+func TestReopeningWhileWriterDrainsPreservesRecordOrder(t *testing.T) {
+	dir := t.TempDir()
+	old, err := DecisionLogOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldWriter := old.handle.writer
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	oldWriter.send(jevBarrierMessage{entered: entered, release: release})
+	<-entered
+	record := jevTestDecision("scheduled")
+	old.append(&record)
+	oldWriter.send(jevObservedMessage{done: done})
+	closed := make(chan struct{}, 2)
+	go func() { old.Close(); closed <- struct{}{} }()
+	reopened, err := DecisionLogOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameWriter := reopened.handle.writer == oldWriter
+	record.Status = "consumed"
+	reopened.append(&record)
+	id := "same"
+	if !sameWriter {
+		// Flush the second writer before the first may append its old record.
+		page, err := JevRead(dir, "s", &id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Decisions[0].Status != "consumed" {
+			t.Fatalf("status = %q", page.Decisions[0].Status)
+		}
+	}
+	close(release)
+	<-done
+	go func() { reopened.Close(); closed <- struct{}{} }()
+	<-closed
+	<-closed
+	page, err := JevRead(dir, "s", &id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Decisions[0].Status != "consumed" {
+		t.Fatalf("status = %q", page.Decisions[0].Status)
+	}
+}
+
 func TestExactInputAndFinalActionAreCorrelatedWithoutExposingInputsInLists(t *testing.T) {
 	dir := t.TempDir()
 	log, err := DecisionLogOpen(dir)

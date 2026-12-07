@@ -4,25 +4,51 @@ inputs:
   lane:
     description: Independent build job and feature selection
     required: true
+  workspaces:
+    description: Workspace root and target directory mapping for Swatinem/rust-cache
+    required: false
+    default: '.'
+  cache-targets:
+    description: Whether to cache compiled target directories in addition to the Cargo registry
+    required: false
+    default: 'true'
+  read-only:
+    description: Restore the shared lane cache without writing a new cache entry
+    required: false
+    default: 'false'
+  cache-on-failure:
+    description: Save compiled dependencies even when a later step fails (leave false on cancellable build-only jobs so mid-compile cancellations cannot poison the cache key)
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
-    # For the jobs that compile the whole workspace or a large part of it.
-    # `cache-rust` stores each lane's entire build directory and saves it only
-    # when the job succeeds. That build directory is 22GB for the workspace
-    # tests, against GitHub's limit of 10GB of caches per repository, and a
-    # failing test left nothing saved, so those jobs compiled everything from
-    # nothing. This action keeps only the third-party dependencies, a third to
-    # a half of a cold build, and Cargo rebuilds the workspace crates. It
-    # turns incremental compilation off, which a fresh runner cannot reuse.
+    # Keep only third-party dependencies (and Cargo registry/bin) rather than
+    # full per-commit `target/` directories, so the repository stays well under
+    # GitHub's 10GB cache quota and never evicts macOS, Windows, or release
+    # caches. Shared lanes designate one superset writer (`read-only: false`)
+    # on master; every other job restores read-only.
+    #
+    # rust-cache hashes workspace member manifests but not the root
+    # Cargo.toml. A change to `[profile.*]` would therefore restore dependencies
+    # built with the old settings and, because the key still matches, skip the
+    # save; every later build would recompile all dependencies from scratch.
+    # Hash the root profile sections into an environment variable that
+    # rust-cache includes in its environment hash.
+    - name: Hash workspace build profiles into the cache key
+      shell: bash
+      run: |
+        profile_hash=$(awk '/^\[/{in_profile = ($0 ~ /^\[profile/)} in_profile' Cargo.toml | git hash-object --stdin)
+        echo "MJ_RUST_PROFILE_HASH=$profile_hash" >> "$GITHUB_ENV"
     - uses: Swatinem/rust-cache@v2
       with:
-        prefix-key: rust-dependencies-v1
+        prefix-key: rust-dependencies-v2
         # The lane alone names the cache: the job name would add nothing.
         shared-key: ${{ inputs.lane }}
-        # Dependencies are compiled before the tests run, so they are worth
-        # keeping when the tests then fail.
-        cache-on-failure: true
-        # Pull requests and tags read master's cache; a cache they saved would
-        # be readable by that ref alone and would count against the limit.
-        save-if: ${{ github.ref == 'refs/heads/master' }}
+        workspaces: ${{ inputs.workspaces }}
+        cache-targets: ${{ inputs.cache-targets }}
+        cache-on-failure: ${{ inputs.cache-on-failure }}
+        env-vars: MJ_RUST_PROFILE_HASH
+        # Pull requests, tags, and reader jobs read master's cache without
+        # writing duplicate or partial entries that count against the 10GB cap.
+        save-if: ${{ inputs.read-only != 'true' && github.ref == 'refs/heads/master' }}

@@ -171,6 +171,7 @@ func TestInPlaceMoveHoldPersistsAcrossReopenAndReleasesSubmitFrontFirst(t *testi
 
 	// Reopen from relay-state.json: hold survives and nothing claims while
 	// held.
+	relay.Shutdown()
 	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	if reopened.snapshot.InPlaceMoveHold == nil {
 		t.Fatal("the hold did not survive reopen")
@@ -208,6 +209,7 @@ func TestInPlaceMovePreservesUncertainSteeringHold(t *testing.T) {
 	if _, ok := held.Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatalf("hold = %#v", held.Body)
 	}
+	relay.Shutdown()
 	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	released := relay.Handle(relayRequest("r-release", core.RelayRequestReleaseInPlaceMoveDispatch{
 		OperationID: "move-op-reopen", ExpectedStoreID: storeID,
@@ -223,7 +225,7 @@ func TestInPlaceMovePreservesUncertainSteeringHold(t *testing.T) {
 
 func TestRelayStateVersion28WithoutInPlaceMoveHoldDecodesCleanly(t *testing.T) {
 	temp := t.TempDir()
-	inPlaceConfigured(t, temp)
+	exportLegacyRoot(inPlaceConfigured(t, temp))
 	statePath := filepath.Join(temp, core.RelayStateFile)
 	var saved map[string]any
 	if err := json.Unmarshal(rtMust(os.ReadFile(statePath)), &saved); err != nil {
@@ -271,6 +273,7 @@ func TestInPlaceHarnessRestartRequiresMatchingHoldAndIsIdempotentAfterMark(t *te
 	// Mark restarted durably; reopen verifies harness_restarted persists and
 	// repeat admission returns AlreadyRestarted idempotently.
 	rtNoErr(relay.markInPlaceHarnessRestarted("move-op-1", storeID))
+	relay.Shutdown()
 	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	decision, refusal = reopened.admitInPlaceHarnessRestart("move-op-1", storeID)
 	if refusal != nil {

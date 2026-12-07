@@ -587,6 +587,27 @@ func TestGoldenSessionTitleProjection(t *testing.T) {
 	projectionApplyObservation(t, &backfilled, projectionQueued("prompt-2", projectionPrompt("follow-up task"), 200))
 	projectionAppendTranscriptState(&output, "first existing prompt backfills title", &backfilled)
 
+	// A mailbox wake sends the rendered event text as its prompt. A harness
+	// such as codex-acp titles a new thread from that text, so the wrapper's
+	// launch preamble must not become the session's name.
+	woken := core.MaterializedSessionEmpty("session-1")
+	rendered := core.RenderMailboxEvents([]core.MailboxEvent{projectionMailboxEvent(
+		"github:owner/repo#12:merged:interested", "github", true, 100,
+		core.MailboxEventBodyGithubPullRequestLifecycle{
+			Change:    core.MailboxPullRequestChangeMerged,
+			Number:    12,
+			Title:     "Fix the parser",
+			Actor:     "dana",
+			Recipient: core.LifecycleRecipientInterested,
+		})})
+	projectionApplyObservation(t, &woken, projectionUpdate(schema.SessionUpdate{
+		Kind: schema.SessionUpdateKindSessionInfoUpdate,
+		SessionInfoUpdate: &schema.SessionInfoUpdate{
+			Title: schema.Nullable[string]{Set: true, Value: rendered},
+		},
+	}))
+	projectionAppendTranscriptState(&output, "mailbox events do not name the session", &woken)
+
 	exitCode := int32(7)
 	signal := "SIGTERM"
 	for _, shell := range []struct {
@@ -3335,6 +3356,7 @@ func TestMailboxDeliveryFactsCoverAcceptanceWakePromptAndHook(t *testing.T) {
 
 func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
 	session := core.MaterializedSessionEmpty("orphan")
+	projectionSeedOlderOpenToolInCompletedTurn(t, &session, "historical")
 	projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 100})
 	projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{ToolCallID: "orphan-tool", Title: "work"}))
 	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("unfinished"))
@@ -3359,11 +3381,212 @@ func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
 	if status, ok := tool.Call.RawStatus(); !ok || status != "failed" {
 		t.Fatalf("raw status = %q, %v", status, ok)
 	}
+	if got := projectionToolStatus(t, &session, "historical"); got != acp.ToolCallStatusPending {
+		t.Fatalf("historical = %v", got)
+	}
 	canonical, err := CanonicalSessionFromMaterialized(&session)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := canonical.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A `/clear` completes without leaving a turn outcome, so the caller that
+// waited on the ordinal the relay accepted has nothing to answer from unless
+// the command's result names that ordinal. `mj prompt /clear` hangs until its
+// timeout otherwise.
+func TestAClearedContextAnswersTheOrdinalItsCallerWaitsOn(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session")
+	queued := projectionEvent(t, &session, core.RelayObservationCommandQueued{
+		CommandID:   "clear-request",
+		Command:     core.RelayCommandClearContext{},
+		CreatedAtMs: 200,
+	})
+	acceptedOrdinal := queued.Ordinal
+	projectionApply(t, &session, queued)
+
+	// A worker that predates the typed command on this observation still says
+	// what it did through the outcome.
+	completed := projectionEvent(t, &session, core.RelayObservationCommandCompleted{
+		CommandID: "clear-request",
+		Outcome:   core.RelayCommandOutcomeContextCleared{NativeSessionID: "new"},
+	})
+	projected, err := ProjectRelayEvent(&session, &completed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutation := projected.Mutation
+	if len(mutation.APIEvents) != 1 {
+		t.Fatalf("expected one command result: %#v", mutation.APIEvents)
+	}
+	ended, ok := mutation.APIEvents[0].(core.ApiEventDataCommandEnded)
+	if !ok {
+		t.Fatalf("expected one command result: %#v", mutation.APIEvents)
+	}
+	result := ended.Result
+	if result.CommandKind != "clear_context" {
+		t.Fatalf("command kind = %q", result.CommandKind)
+	}
+	if result.Outcome != core.CommandResultKindSucceeded {
+		t.Fatalf("outcome = %q", result.Outcome)
+	}
+	if result.AcceptedOrdinal == nil || *result.AcceptedOrdinal != acceptedOrdinal {
+		t.Fatalf("accepted ordinal = %v, want %d", result.AcceptedOrdinal, acceptedOrdinal)
+	}
+	projectionApply(t, &session, completed)
+	if session.LastCommandResult == nil || session.LastCommandResult.AcceptedOrdinal == nil ||
+		*session.LastCommandResult.AcceptedOrdinal != acceptedOrdinal {
+		t.Fatalf("last command result = %#v", session.LastCommandResult)
+	}
+	// Attention, quota and the TUI read the turn outcome; the clear still
+	// leaves none.
+	if session.LastTurnOutcome != nil {
+		t.Fatalf("last turn outcome = %#v", session.LastTurnOutcome)
+	}
+	firstResult := *session.LastCommandResult
+	projectionStartPromptAndQueueASteer(t, &session)
+	projectionApplyObservation(t, &session, core.RelayObservationCommandCompleted{
+		CommandID: "prompt-1",
+		Outcome:   core.RelayCommandOutcomePrompt{StopReason: "EndTurn"},
+	})
+	if session.LastCommandResult == nil || !reflect.DeepEqual(*session.LastCommandResult, firstResult) {
+		t.Fatalf("last command result = %#v, want %#v", session.LastCommandResult, firstResult)
+	}
+	projectionApplyObservation(t, &session, core.RelayObservationCommandQueued{
+		CommandID:   "clear-2",
+		Command:     core.RelayCommandClearContext{},
+		CreatedAtMs: 300,
+	})
+	nextOrdinal := session.AppliedEventOrdinal
+	projectionApplyObservation(t, &session, core.RelayObservationCommandRejected{
+		CommandID: "clear-2",
+		Command:   core.RelayCommandKindClearContext,
+		Message:   "rejected",
+	})
+	if session.LastCommandResult == nil || session.LastCommandResult.AcceptedOrdinal == nil ||
+		*session.LastCommandResult.AcceptedOrdinal != nextOrdinal {
+		t.Fatalf("last command result = %#v, want ordinal %d", session.LastCommandResult, nextOrdinal)
+	}
+}
+
+// A clear that never ran still ends the caller's wait, and says why.
+func TestARefusedOrInterruptedClearAnswersTheOrdinalItsCallerWaitsOn(t *testing.T) {
+	admissionRejected := core.OutcomeReasonAdmissionRejected
+	requestedCancellation := core.OutcomeReasonRequestedCancellation
+	workerRestarted := core.OutcomeReasonWorkerRestarted
+	for _, tc := range []struct {
+		name     string
+		ending   core.RelayObservation
+		expected core.CommandResultKind
+	}{
+		{"rejected", core.RelayObservationCommandRejected{
+			Reason:    &admissionRejected,
+			CommandID: "clear-request",
+			Command:   core.RelayCommandKindClearContext,
+			Message:   "the session is busy",
+		}, core.CommandResultKindRejected},
+		{"cancelled", core.RelayObservationCommandInterrupted{
+			Reason:    &requestedCancellation,
+			CommandID: "clear-request",
+			Command:   core.RelayCommandKindClearContext,
+			Message:   "clear was cancelled",
+		}, core.CommandResultKindCancelled},
+		{"restarted", core.RelayObservationCommandInterrupted{
+			Reason:    &workerRestarted,
+			CommandID: "clear-request",
+			Command:   core.RelayCommandKindClearContext,
+			Message:   "the worker restarted",
+		}, core.CommandResultKindFailed},
+		// An unclassified reason must not downgrade the clear to a notice that
+		// no wait can answer.
+		{"unclassified", core.RelayObservationCommandRejected{
+			CommandID: "clear-request",
+			Command:   core.RelayCommandKindClearContext,
+			Message:   "older adapter",
+		}, core.CommandResultKindFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session")
+			queued := projectionEvent(t, &session, core.RelayObservationCommandQueued{
+				CommandID:   "clear-request",
+				Command:     core.RelayCommandClearContext{},
+				CreatedAtMs: 200,
+			})
+			acceptedOrdinal := queued.Ordinal
+			projectionApply(t, &session, queued)
+
+			ended := projectionEvent(t, &session, tc.ending)
+			projected, err := ProjectRelayEvent(&session, &ended)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result *core.CommandResult
+			for _, apiEvent := range projected.Mutation.APIEvents {
+				if commandEnded, ok := apiEvent.(core.ApiEventDataCommandEnded); ok {
+					result = &commandEnded.Result
+					break
+				}
+			}
+			if result == nil {
+				t.Fatalf("no command result: %#v", projected.Mutation.APIEvents)
+			}
+			if result.CommandKind != "clear_context" {
+				t.Fatalf("command kind = %q", result.CommandKind)
+			}
+			if result.Outcome != tc.expected {
+				t.Fatalf("outcome = %q, want %q", result.Outcome, tc.expected)
+			}
+			if result.AcceptedOrdinal == nil || *result.AcceptedOrdinal != acceptedOrdinal {
+				t.Fatalf("accepted ordinal = %v, want %d", result.AcceptedOrdinal, acceptedOrdinal)
+			}
+			projectionApply(t, &session, ended)
+			last := session.LastCommandResult
+			if last == nil || last.AcceptedOrdinal == nil || *last.AcceptedOrdinal != acceptedOrdinal {
+				t.Fatalf("last command result = %#v", last)
+			}
+			if last.Outcome != tc.expected {
+				t.Fatalf("last outcome = %q, want %q", last.Outcome, tc.expected)
+			}
+			if session.LastTurnOutcome != nil {
+				t.Fatalf("last turn outcome = %#v", session.LastTurnOutcome)
+			}
+		})
+	}
+}
+
+func TestUnqueuedClearRejectionLeavesAcceptedOrdinalNone(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session")
+	session.Transcript = append(session.Transcript, &core.TranscriptItem{
+		StableID:        "system:5",
+		Position:        5,
+		CreatedAtMs:     0,
+		LastChangedAtMs: 0,
+		Body:            core.TranscriptBodySystem{Text: "Clearing context…"},
+	})
+	session.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: 0}
+	session.AppliedEventOrdinal = 5
+	ended := projectionEvent(t, &session, core.RelayObservationCommandRejected{
+		CommandID: "unqueued-clear",
+		Command:   core.RelayCommandKindClearContext,
+		Message:   "rejected",
+	})
+	projected, err := ProjectRelayEvent(&session, &ended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result *core.CommandResult
+	for _, apiEvent := range projected.Mutation.APIEvents {
+		if commandEnded, ok := apiEvent.(core.ApiEventDataCommandEnded); ok {
+			result = &commandEnded.Result
+			break
+		}
+	}
+	if result == nil {
+		t.Fatalf("no command result: %#v", projected.Mutation.APIEvents)
+	}
+	if result.AcceptedOrdinal != nil {
+		t.Fatalf("accepted ordinal = %d", *result.AcceptedOrdinal)
 	}
 }

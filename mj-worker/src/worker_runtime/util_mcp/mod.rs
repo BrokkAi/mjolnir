@@ -5,6 +5,7 @@ mod web_fetch;
 use crate::relay::RelayCell;
 use anyhow::{Context, Result};
 use mj_core::config::HarnessKind;
+use mj_core::runtime::JoinHandle;
 use mj_core::util_mcp::{
     UTIL_MCP_SERVER, UtilMcpCapabilities, UtilMcpRpcRequest, UtilMcpRpcResponse,
 };
@@ -21,7 +22,6 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::mpsc,
-    task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
 pub const UTIL_MCP_SOCKET: &str = "util-mcp.sock";
@@ -339,28 +339,30 @@ fn start_service(
         fetch_cache: web_fetch::FetchCache::default(),
     });
     let s = service.clone();
-    let task=runtime.spawn(async move {
-        let mut clients=tokio::task::JoinSet::new();
-        loop { tokio::select! {
-            _=s.cancel.cancelled()=>break,
-            result=clients.join_next(),if !clients.is_empty()=>{if let Some(Err(error))=result {tracing::error!(%error,"utility client task failed");}},
-            result=listener.accept_pending()=>match result {
-                Ok(pending)=>{let s=s.clone();clients.spawn(async move {
-                    let result=async {
-                        let stream = pending.finish().await?;
-                        let (read,mut write)=stream.into_split();let mut line=String::new();
-                        BufReader::new(read).read_line(&mut line).await?;
-                        let req:UtilMcpRpcRequest=serde_json::from_str(&line)?;
-                        let result=s.call(req).await;
-                        let response=match result {Ok(v)=>UtilMcpRpcResponse{ok:true,result:Some(v),error:None},Err(e)=>UtilMcpRpcResponse{ok:false,result:None,error:Some(format!("{e:#}"))}};
-                        let mut bytes=serde_json::to_vec(&response)?;bytes.push(b'\n');write.write_all(&bytes).await?;
-                        Ok::<_,anyhow::Error>(())
-                    }.await;
-                    if let Err(error)=result {tracing::warn!(%error,"utility RPC failed");}
-                });},
-                Err(error)=>{tracing::error!(%error,"utility accept failed");break;}
+    let task = mj_core::runtime::spawn_on(runtime, async move {
+        let mut clients = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                _=s.cancel.cancelled()=>break,
+                result=clients.join_next(),if !clients.is_empty()=>{if let Some(Err(error))=result {tracing::error!(%error,"utility client task failed");}},
+                result=listener.accept_pending()=>match result {
+                    Ok(pending)=>{let s=s.clone();clients.spawn(async move {
+                        let result=async {
+                            let stream = pending.finish().await?;
+                            let (read,mut write)=stream.into_split();let mut line=String::new();
+                            BufReader::new(read).read_line(&mut line).await?;
+                            let req:UtilMcpRpcRequest=serde_json::from_str(&line)?;
+                            let result=s.call(req).await;
+                            let response=match result {Ok(v)=>UtilMcpRpcResponse{ok:true,result:Some(v),error:None},Err(e)=>UtilMcpRpcResponse{ok:false,result:None,error:Some(format!("{e:#}"))}};
+                            let mut bytes=serde_json::to_vec(&response)?;bytes.push(b'\n');write.write_all(&bytes).await?;
+                            Ok::<_,anyhow::Error>(())
+                        }.await;
+                        if let Err(error)=result {tracing::warn!(%error,"utility RPC failed");}
+                    });},
+                    Err(error)=>{tracing::error!(%error,"utility accept failed");break;}
+                }
             }
-        }}
+        }
     });
     Ok(UtilMcpShutdownGuard {
         service,

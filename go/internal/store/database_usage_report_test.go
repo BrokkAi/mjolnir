@@ -97,6 +97,7 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
 	usageMust(t, ensureSessionContainerOverrideColumns(connection))
 	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	usageReportExec(t, connection, `DROP INDEX session_turn_usage_completed_time;
              DROP INDEX materialized_sessions_active_usage;
              DELETE FROM schema_migrations WHERE version>=125;
@@ -115,14 +116,14 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
 	usageMust(t, state.ensureSupportedBy(schemaVersion))
 
 	read := func() ([]string, int32) {
-		return usageReportVMSteps(t, path, reportTurnsSQL, 1, usageReportInt(1_000), usageReportInt(2_000), nil)
+		return usageReportVMSteps(t, path, reportTurnsSQL, 1, usageReportInt(1_000), usageReportInt(2_000))
 	}
 	before, stepsBefore := read()
 	if !slices.Equal(before, []string{body}) {
 		t.Fatalf("window rows = %v", before)
 	}
 	readActive := func() ([]string, int32) {
-		return usageReportVMSteps(t, path, reportActiveSQL, 0, usageReportInt(2_000), nil)
+		return usageReportVMSteps(t, path, reportActiveSQL, 0, usageReportInt(2_000))
 	}
 	activeBefore, activeStepsBefore := readActive()
 	// Previous writers still use the same columns. SQLite maintains the
@@ -173,6 +174,7 @@ func TestUsageKindMigrationBackfillsLiveChildrenAndPreservesLegacyWrites(t *test
 	usageMust(t, err)
 	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	usageReportExec(t, connection, `DROP TRIGGER subagent_accounting_kind_insert;
              DROP TRIGGER subagent_accounting_kind_update;
              ALTER TABLE subagent_accounting DROP COLUMN kind;
@@ -308,6 +310,45 @@ func usageReportLoad(t *testing.T, path string, query core.SessionUsageQuery, no
 
 var usageReportUnknown = core.CostUsdTicks{Unknown: true}
 
+// Hard-won: #1763: a wake in a later hour hid its receiving turn.
+func TestActiveSteeredTurnUsesReceivingStartInHourlyReport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "steered-hour.sqlite")
+	hour := int64(31 * 86_400_000)
+	record := session("root", "project")
+	record.LastProfile = "codex"
+	record.State = core.SessionStateRunning
+	usageMust(t, SaveSessionTo(path, &record))
+	empty := core.MaterializedSessionEmpty("root")
+	usageMust(t, SaveMaterializedSessionTo(path, &empty))
+	connection, err := open(path)
+	usageMust(t, err)
+	defer connection.Close()
+	start := hour - core.HourMs + 100
+	wake := fmt.Sprintf(`{"command_id":"W1","turn_start_position":2,"started_at_ms":%d,"steered_into":"T0"}`, hour+500)
+	usageReportExec(t, connection, "INSERT INTO session_turn_selections(session_id,command_id,profile,started_at_ms) VALUES ('root','T0','codex',?1)", start)
+	usageReportExec(t, connection, "UPDATE materialized_sessions SET execution_state='running', running_started_at_ms=?1, active_turn_json=?2 WHERE session_id='root'", start, wake)
+	hourStart := hour - core.HourMs
+	query := core.SessionUsageQuery{HourStartMs: &hourStart}
+	for _, legacy := range []bool{false, true} {
+		if legacy {
+			usageReportExec(t, connection, "UPDATE session_turn_selections SET started_at_ms=NULL WHERE session_id='root'")
+		}
+		report := usageReportLoad(t, path, query, hour+1000)
+		if len(report.Sessions) == 0 || report.Sessions[0].Coverage.UnfinishedTurns != 1 {
+			t.Fatalf("legacy %v: sessions = %+v", legacy, report.Sessions)
+		}
+		codexIndex := slices.IndexFunc(report.ProfileUsage, func(p core.ProfileUsageEstimate) bool {
+			return p.Profile != nil && *p.Profile == "codex"
+		})
+		if codexIndex < 0 {
+			t.Fatalf("legacy %v: no codex profile usage: %+v", legacy, report.ProfileUsage)
+		}
+		if got := report.ProfileUsage[codexIndex].Coverage.UnfinishedTurns; got != 1 {
+			t.Fatalf("legacy %v: codex unfinished turns = %d, want 1", legacy, got)
+		}
+	}
+}
+
 // Hard-won: #1559: destroying reviewers erased their cost classification.
 // Store/schema integration: retained descendants, inclusive time boundaries,
 // model switches and incomplete reports must agree with the report reader.
@@ -380,7 +421,8 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	insert("suspended", 2, now-8*86_400_000, "gpt-6-sol", inclusive)
 	insert("suspended", 3, now-31*86_400_000, "gpt-6-astra", inclusive)
 	usageMust(t, recordTurnSelection(connection, "root", "running", usageConfiguration(t, map[string]string{"model": "gpt-6-astra"})))
-	active := fmt.Sprintf(`{"command_id":"running","turn_start_position":9,"started_at_ms":%d}`, now-10)
+	// Hard-won: #1763: a steered wake must retain its receiver's profile.
+	active := fmt.Sprintf(`{"command_id":"mailbox-wake-1","steered_into":"running","turn_start_position":9,"started_at_ms":%d}`, now-10)
 	result, err := connection.Exec("UPDATE materialized_sessions SET active_turn_json=?1 WHERE session_id='root'", active)
 	usageMust(t, err)
 	if updated, _ := result.RowsAffected(); updated != 1 {
@@ -431,6 +473,15 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 		}
 	}
 	beforeDestroy := usageReportLoad(t, path, core.SessionUsageQuery{}, now)
+	codexIndex := slices.IndexFunc(beforeDestroy.ProfileUsage, func(p core.ProfileUsageEstimate) bool {
+		return p.Profile != nil && *p.Profile == "codex"
+	})
+	if codexIndex < 0 {
+		t.Fatalf("no codex profile usage: %+v", beforeDestroy.ProfileUsage)
+	}
+	if got := beforeDestroy.ProfileUsage[codexIndex].Coverage.UnfinishedTurns; got != 1 {
+		t.Fatalf("codex unfinished turns = %d, want 1", got)
+	}
 	if cost := usageReportRoleCost(t, &beforeDestroy, core.UsageAgentRolePrimary); cost != core.KnownCost(1_050_000_000) {
 		t.Fatalf("primary cost = %+v", cost)
 	}
@@ -639,6 +690,41 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	}
 	if !reflect.DeepEqual(codex.ProfileUsage, []core.ProfileUsageEstimate{codexUsage}) {
 		t.Fatalf("codex profile groups %+v", codex.ProfileUsage)
+	}
+
+	onProvider := func(profile *string) core.SessionUsageReport {
+		t.Helper()
+		provider := "OpenAI"
+		query := core.SessionUsageQuery{Provider: &provider, Profile: profile, IncludeSuspended: true}
+		report, err := loadWith(path, &query, now, core.ModelCatalogs{}, map[string]string{
+			"codex":  "OpenAI",
+			"codex2": "OpenAI",
+			"claude": "Anthropic",
+		})
+		usageMust(t, err)
+		return report
+	}
+	openai := onProvider(nil)
+	if !reflect.DeepEqual(openai.Sessions, hourly.Sessions) {
+		t.Fatalf("openai sessions %+v, want %+v", openai.Sessions, hourly.Sessions)
+	}
+	if !reflect.DeepEqual(openai.Hours, hourly.Hours) {
+		t.Fatalf("openai hours %+v, want %+v", openai.Hours, hourly.Hours)
+	}
+	if !reflect.DeepEqual(openai.ProfileUsage, hourly.ProfileUsage) {
+		t.Fatalf("openai profile usage %+v, want %+v", openai.ProfileUsage, hourly.ProfileUsage)
+	}
+	codex2Choice := "codex2"
+	openaiCodex2 := onProvider(&codex2Choice)
+	if !reflect.DeepEqual(openaiCodex2.Sessions, codex2.Sessions) {
+		t.Fatalf("openai codex2 sessions %+v, want %+v", openaiCodex2.Sessions, codex2.Sessions)
+	}
+	if !reflect.DeepEqual(openaiCodex2.Hours, codex2.Hours) {
+		t.Fatalf("openai codex2 hours %+v, want %+v", openaiCodex2.Hours, codex2.Hours)
+	}
+	claudeProfile := "claude"
+	if sessions := onProvider(&claudeProfile).Sessions; len(sessions) != 0 {
+		t.Fatalf("claude on OpenAI sessions %+v", sessions)
 	}
 
 	// The default span is the graph's 24 clock hours; its first hour starts
@@ -1039,7 +1125,7 @@ func TestUsageReportPricesClaudeAliasesThroughTheProfileCatalog(t *testing.T) {
 	}
 	usageMust(t, connection.Close())
 
-	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs)
+	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs, map[string]string{})
 	usageMust(t, err)
 	if len(report.Sessions) != 2 {
 		t.Fatalf("expected two sessions: %+v", report.Sessions)
@@ -1250,7 +1336,7 @@ func TestUsageReportPricesUnreportedAliasTurnsAsTheCatalogModel(t *testing.T) {
                 {"value":"sonnet","name":"Sonnet 5.5","description":null}]`), &choices))
 	catalogs := core.ModelCatalogs{"claude4": choices}
 
-	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs)
+	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs, map[string]string{})
 	usageMust(t, err)
 	if len(report.Sessions) != 1 {
 		t.Fatalf("expected one root session: %+v", report.Sessions)

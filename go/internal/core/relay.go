@@ -317,8 +317,14 @@ const (
 	// preserve uncertain steering at the cut.
 	RelayCheckpointUncertainSteeringProtocol uint32 = 103
 	// RelayLiveSyncProtocol: live checkpoint sync requests and reports.
-	RelayLiveSyncProtocol uint32 = 104
-	RelayProtocolVersion  uint32 = RelayLiveSyncProtocol
+	RelayLiveSyncProtocol              uint32 = 104
+	RelaySyncReportDirectoriesProtocol uint32 = 105
+	// RelayManagedWorktreeSyncProtocol: SyncRepository.managed enables
+	// in-place external linked worktree capture (#1762).
+	RelayManagedWorktreeSyncProtocol uint32 = RelayAtomicSuspendProtocol
+	RelayAtomicSuspendProtocol       uint32 = 106
+	RelayCutCheckedQuiesceProtocol   uint32 = 107
+	RelayProtocolVersion             uint32 = RelayCutCheckedQuiesceProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -381,7 +387,8 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // Revision 34 is breaking: older workers cannot preserve quota-interrupted or
 // injected steer input.
 // Revision 35 is breaking: older workers discard local peer reporting state.
-const RelayStateVersion uint32 = 35
+// Revision 36 is breaking: older readers reject direct hook deliveries with steering.
+const RelayStateVersion uint32 = 36
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and
 // restore name it from here rather than repeating the literal.
@@ -394,6 +401,37 @@ const RelayJournalDir = "relay-journal"
 // root for the relay that opens next. It carries only what a fresh relay
 // cannot derive on its own.
 const RestoredRelaySeedFile = "relay-seed.json"
+
+// The SQLite relay and its possible transaction sidecars.
+const (
+	RelayDBFile        = "relay.db"
+	RelayDBWALFile     = "relay.db-wal"
+	RelayDBSHMFile     = "relay.db-shm"
+	RelayDBJournalFile = "relay.db-journal"
+)
+
+// RelayRootDurableArtifacts are the durable relay files, excluding the seed,
+// which may be replaced on restore.
+var RelayRootDurableArtifacts = []string{
+	RelayStateFile,
+	RelayJournalDir,
+	RelayDBFile,
+	RelayDBWALFile,
+	RelayDBSHMFile,
+	RelayDBJournalFile,
+}
+
+// RelayRootArtifacts are all relay-owned root artifacts, including the
+// restore seed.
+var RelayRootArtifacts = []string{
+	RelayStateFile,
+	RelayJournalDir,
+	RestoredRelaySeedFile,
+	RelayDBFile,
+	RelayDBWALFile,
+	RelayDBSHMFile,
+	RelayDBJournalFile,
+}
 
 // WorkerPIDFile is the file in which a running worker daemon records its own
 // PID, inside its worker root. Session teardown reads it to stop that daemon
@@ -475,9 +513,10 @@ const HiddenPromptContextURI = "mj://prompt-context"
 
 // StripHiddenPromptContext removes controller-only context that an ACP
 // harness copied into a user-facing prompt or title. Hidden context is
-// prepended as reserved XML-like blocks, or as codex-acp's wrapping of the
-// HiddenPromptContextURI resource; an unterminated reserved block is treated
-// as a truncated hidden value, not as text safe to display.
+// prepended as reserved XML-like blocks, mailbox events among them, or as
+// codex-acp's wrapping of the HiddenPromptContextURI resource; an
+// unterminated reserved block is treated as a truncated hidden value, not as
+// text safe to display.
 func StripHiddenPromptContext(text string) string {
 	for {
 		text = strings.TrimLeftFunc(text, unicode.IsSpace)
@@ -535,20 +574,27 @@ func afterHiddenContextResource(text string) (string, bool) {
 }
 
 func reservedHiddenContextPrefix(text string) bool {
-	return strings.HasPrefix(text, "hel-") || strings.HasPrefix(text, "mj-") || strings.HasPrefix(text, "user_shell_command")
+	return strings.HasPrefix(text, "hel-") ||
+		strings.HasPrefix(text, "mj-") ||
+		strings.HasPrefix(text, "user_shell_command") ||
+		strings.HasPrefix(text, UntrustedMailboxEventsTag)
 }
 
 func reservedHiddenContextTag(tag string) bool {
 	if strings.HasPrefix(tag, "hel-") || strings.HasPrefix(tag, "mj-") {
+		reserved := true
 		for i := 0; i < len(tag); i++ {
 			b := tag[i]
 			if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-') {
-				return tag == "user_shell_command"
+				reserved = false
+				break
 			}
 		}
-		return true
+		if reserved {
+			return true
+		}
 	}
-	return tag == "user_shell_command"
+	return tag == "user_shell_command" || tag == UntrustedMailboxEventsTag
 }
 
 // AcpActivityClock is the process-local clock for inbound ACP traffic. It
@@ -926,10 +972,16 @@ func serdeCollectionsValue(value reflect.Value) (reflect.Value, bool) {
 			if !normalized.IsValid() {
 				if value.Kind() == reflect.Slice {
 					normalized = reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+					reflect.Copy(normalized, value)
 				} else {
+					// reflect.Copy reads the array through the value's data
+					// word, which holds the element itself for an array of one
+					// pointer-shaped element (a pointer or a map), and panics.
 					normalized = reflect.New(value.Type()).Elem()
+					for j := range value.Len() {
+						normalized.Index(j).Set(value.Index(j))
+					}
 				}
-				reflect.Copy(normalized, value)
 			}
 			normalized.Index(i).Set(replacement)
 		}

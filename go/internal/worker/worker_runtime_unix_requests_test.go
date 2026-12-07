@@ -20,6 +20,54 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// handleRequest is the test-only form of handleRequestWithGate: it asks the
+// published drain gate whether the request is an empty drain.
+func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation) (core.RelayResponseEnvelope, error) {
+	emptyDrain := isEmptyDrain(relay, &envelope)
+	return handleRequestWithGate(ctx, relay, envelope, harnessPreparation, emptyDrain, nil)
+}
+
+func TestStopBackgroundTaskRollsBackClaudeAckWhenCutReplayFails(t *testing.T) {
+	root := t.TempDir()
+	durable, err := DurableRelayOpen(root, "018f9dd2-a3b4-7c8d-9000-123456789abc", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
+	if err := durable.AirTaskChanged("root", core.AirTaskUpdateSpawned{
+		TaskID: "sleeper", Description: "sleeper", CanStop: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readyCheckpoint(durable, "barrier-1")
+	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "held"}); err != nil {
+		t.Fatal(err)
+	}
+	durable.injectCommitWriteFault()
+	relay := NewRelayCell(durable)
+	t.Cleanup(relay.Close)
+	commands := newCommandChannel(1)
+	answer := backgroundTaskStopResponse(context.Background(), relayRequest("stop", core.RelayRequestStopBackgroundTask{
+		BackgroundTaskID: "air:4:root:sleeper",
+	}), commands, relay)
+	failure, failed := answer.Body.(core.RelayResponseBodyError)
+	if !failed {
+		t.Fatalf("failed replay must reject the stop: %#v", answer.Body)
+	}
+	if !strings.Contains(failure.Error.Message, "injected write failure") {
+		t.Fatalf("%+v", failure.Error)
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("a rejected stop reached the ACP runtime: %#v", command)
+	default:
+	}
+	if RelayWriteValue(relay, func(guard *DurableRelay) bool { return consumeTestClaudeStop(guard, "root") }) {
+		t.Fatal("the rejected stop left a Claude acknowledgement expected")
+	}
+}
+
 // Hard-won: 1e7e59c0d: snapshot recovery could overwrite a foreground tool's edit.
 func TestBusyTurnSnapshotDoesNotFinishPendingIncoming(t *testing.T) {
 	temp := t.TempDir()

@@ -139,3 +139,151 @@ func TestLoadToolCallDetailReadsInlineSpillsAndReportsMissingOrCorruptFrames(t *
 		t.Fatalf("missing frame detail = %#v", unavailable)
 	}
 }
+
+// applyProjectionPageTest is Rust's apply_projection_page_test: apply a page
+// at the generation the projection holds now.
+func applyProjectionPageTest[T any](path string, sessionID string, fill func(*ProjectionPage) (T, error)) (T, error) {
+	var zero T
+	connection, err := open(path)
+	if err != nil {
+		return zero, err
+	}
+	generation, err := generationWith(connection, sessionID)
+	connection.Close()
+	if err != nil {
+		return zero, err
+	}
+	return applyProjectionPageTo(path, sessionID, generation, fill)
+}
+
+// applyProjectionPageWithTest is Rust's apply_projection_page_with_test.
+func applyProjectionPageWithTest[T any](connection *Connection, sessionID string, fill func(*ProjectionPage) (T, error)) (T, error) {
+	var zero T
+	generation, err := generationWith(connection, sessionID)
+	if err != nil {
+		return zero, err
+	}
+	return applyProjectionPageWith(connection, sessionID, generation, fill)
+}
+
+// applyProjectionEventTest is Rust's apply_projection_event_test.
+func applyProjectionEventTest(path string, sessionID string, ordinal uint64, previous string, digest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
+	connection, err := open(path)
+	if err != nil {
+		return 0, err
+	}
+	generation, err := generationWith(connection, sessionID)
+	connection.Close()
+	if err != nil {
+		return 0, err
+	}
+	return applyProjectionEventTo(path, sessionID, generation, ordinal, previous, digest, mutation)
+}
+
+// installLiveSessionBaselineTest is Rust's install_live_session_baseline_test.
+func installLiveSessionBaselineTest(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline) (bool, error) {
+	connection, err := open(path)
+	if err != nil {
+		return false, err
+	}
+	generation, err := generationWith(connection, materialized.SessionID)
+	connection.Close()
+	if err != nil {
+		return false, err
+	}
+	return installLiveSessionBaselineTo(path, materialized, baseline, generation)
+}
+
+// repairMaterializedSessionIfCurrentTest is Rust's
+// repair_materialized_session_if_current_test.
+func repairMaterializedSessionIfCurrentTest(path string, materialized *core.MaterializedSession, ordinal uint64, digest string) (bool, error) {
+	connection, err := open(path)
+	if err != nil {
+		return false, err
+	}
+	generation, err := generationWith(connection, materialized.SessionID)
+	connection.Close()
+	if err != nil {
+		return false, err
+	}
+	return repairMaterializedSessionIfCurrentTo(path, materialized, generation, ordinal, digest)
+}
+
+func TestProjectionRebuildPreservesMoveOwnedQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	record := session("move-queue", "project")
+	if err := saveNewSessionTo(path, &record, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	accepted := uint64(7)
+	original := core.MaterializedQueuedPrompt{
+		AcceptedOrdinal: &accepted,
+		CommandID:       "queued",
+		Kind:            core.QueuedCommandKindPrompt{},
+		Content:         []any{map[string]any{"type": "text", "text": "preserved"}},
+		QueuedAtMs:      12,
+	}
+	if err := replaceMaterializedQueuedPromptsIn(path, "move-queue", []core.MaterializedQueuedPrompt{original}); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	projection := core.MaterializedSessionEmpty("move-queue")
+	if err := saveMoveMaterializedSessionWith(connection, &projection); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := readMaterializedQueuedPrompts(connection, "move-queue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(queued, []core.MaterializedQueuedPrompt{original}) {
+		t.Fatalf("queue = %+v, want %+v", queued, original)
+	}
+}
+
+func TestLastCommandResultRoundTripsAndRewindClearsIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	id := "command-result"
+	record := TestSession(id, "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	initial := core.MaterializedSessionEmpty(id)
+	if err := SaveMaterializedSessionTo(path, &initial); err != nil {
+		t.Fatal(err)
+	}
+	result := core.CommandResultWorker("clear", core.RelayCommandKindClearContext, core.CommandResultKindSucceeded, nil, nil)
+	ordinal := uint64(1)
+	result.AcceptedOrdinal = &ordinal
+	mutation := core.MaterializedSessionMutation{LastCommandResult: &result}
+	if _, err := applyProjectionPageTest(path, id, func(page *ProjectionPage) (struct{}, error) {
+		if _, err := page.Apply(1, core.RelayEventGenesisDigest, strings.Repeat("1", 64), &mutation); err != nil {
+			return struct{}{}, err
+		}
+		page.ApplySteering(nil)
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := LoadMaterializedSessionFrom(path, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved == nil || !reflect.DeepEqual(saved.LastCommandResult, &result) {
+		t.Fatalf("saved = %+v, want %+v", saved, result)
+	}
+	initial.LastCommandResult = nil
+	if err := SaveMaterializedSessionTo(path, &initial); err != nil {
+		t.Fatal(err)
+	}
+	rewound, err := LoadMaterializedSessionFrom(path, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rewound == nil || rewound.LastCommandResult != nil {
+		t.Fatalf("rewound = %+v", rewound)
+	}
+}

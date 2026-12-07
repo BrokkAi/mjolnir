@@ -108,7 +108,7 @@ pub fn login_bytes(kind: HarnessKind, generation: i64) -> Vec<u8> {
                 "expires_at": format!("2026-10-{:02}T09:00:00Z", 10 + generation),
             }
         }),
-        HarnessKind::Muse => serde_json::json!({
+        HarnessKind::Muse | HarnessKind::MuseNative => serde_json::json!({
             "schema_version": 1,
             "providers": {"meta": {
                 "access_token": format!("access-{generation}"),

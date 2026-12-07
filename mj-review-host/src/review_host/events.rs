@@ -36,6 +36,7 @@ pub enum HostEvent {
     StartPush {
         session_id: String,
         scope: super::reviewer::ReviewScope,
+        default_base: bool,
         reply: oneshot::Sender<Result<serde_json::Value, StartRefusal>>,
     },
     OverridePush {
@@ -473,7 +474,7 @@ pub struct HostState {
     pub shared: Arc<HostShared>,
     pub events: mpsc::UnboundedSender<HostEvent>,
     pub persistence: Option<mpsc::UnboundedSender<PersistenceRequest>>,
-    pub persistence_task: Option<tokio::task::JoinHandle<()>>,
+    pub persistence_task: Option<mj_core::runtime::JoinHandle<()>>,
     pub child_closures: tokio::task::JoinSet<Result<(), String>>,
     pub child_closure_owners:
         BTreeMap<tokio::task::Id, (String, super::reviewer_child::CloseAttempts)>,
@@ -543,6 +544,7 @@ pub struct ReviewOpenSync {
 pub struct Preparation {
     pub session_id: String,
     pub scope: super::reviewer::ReviewScope,
+    pub default_base: bool,
     /// The one record of whether the review was cancelled before it opened.
     /// Preparation races it, so cancelling stops whichever step is running.
     pub cancel: tokio_util::sync::CancellationToken,
@@ -556,7 +558,7 @@ pub struct Preparation {
 pub struct Operation {
     pub session_id: String,
     pub name: &'static str,
-    pub task: tokio::task::JoinHandle<()>,
+    pub task: mj_core::runtime::JoinHandle<()>,
     pub result: oneshot::Receiver<Result<serde_json::Value, StartRefusal>>,
     pub reply: oneshot::Sender<Result<serde_json::Value, StartRefusal>>,
 }

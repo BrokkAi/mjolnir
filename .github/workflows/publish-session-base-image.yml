@@ -33,6 +33,8 @@ jobs:
   generate:
     name: Generate Containerfiles
     runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
 
     steps:
       - uses: actions/checkout@v6
@@ -41,11 +43,13 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.1
-
-      - uses: ./.github/actions/cache-rust
         with:
-          lane: session-base-image
-          build-paths: target/debug
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: tests-worker-cli
+          read-only: 'true'
 
       - name: Build mj CLI
         run: cargo build --locked -p brokk-mjolnir --bin mj
@@ -74,7 +78,7 @@ jobs:
               IFS= read -r user
               IFS= read -r workdir
             } <<< "$field_lines"
-            ./target/debug/mj image base \
+            ./target/x86_64-unknown-linux-gnu/debug/mj image base \
               --base "$reference" \
               --platform "$platform" \
               --user "$user" \
@@ -101,6 +105,11 @@ jobs:
   build:
     name: Build ${{ matrix.arch }}
     needs: generate
+    # A phase-boundary preparation merge may change session-image inputs, but
+    # it must not publish those bytes before the release is authorized.
+    if: >-
+      github.event_name != 'push' || github.ref != 'refs/heads/master' ||
+      !contains(github.event.head_commit.message || '', '[release-preflight]')
     permissions:
       contents: read
       packages: write

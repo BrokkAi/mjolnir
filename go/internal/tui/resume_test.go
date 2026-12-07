@@ -54,10 +54,10 @@ func resumeNative(id, title string, lastActivityMs int64) ImportSessionOption {
 
 func resumeCodexProfile(sessions []ImportSessionOption) ImportProfileOption {
 	return ImportProfileOption{
-		ProfileID:    "codex-1",
-		HarnessKind:  core.HarnessKindCodex,
-		Sessions:     sessions,
-		ScanProgress: &[2]int{1, 1},
+		ProfileID:   "codex-1",
+		HarnessKind: core.HarnessKindCodex,
+		Sessions:    sessions,
+		Scan:        ImportScanDone{Total: 1},
 	}
 }
 
@@ -321,8 +321,8 @@ func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) 
 			workspace := "searching-workspace"
 			dashboard.SetActiveWorkspace(&workspace)
 			serveAttention(dashboard, []string{"session-1"}, core.SessionAttentionNeedsInput)
-			publishFixtureVerdicts(dashboard)
 		}
+		publishFixtureVerdicts(dashboard)
 		openResumeDialog(dashboard, 1, nil)
 		if live {
 			resumeDialogMut(&dashboard.mode).form.Focus(ResumeFocusSessions)
@@ -733,12 +733,12 @@ func TestTheActiveTabIsHighlightedWithoutFocus(t *testing.T) {
 	buffer := resumeRenderedBuffer(dashboard, 120, 34)
 	lines := bufferLines(buffer)
 	row := slices.IndexFunc(lines, func(line string) bool {
-		return strings.Contains(line, " Mjolnir ") && strings.Contains(line, " Import ")
+		return strings.Contains(line, " Suspended ") && strings.Contains(line, " Import ")
 	})
 	if row < 0 {
 		t.Fatalf("tab strip:\n%s", strings.Join(lines, "\n"))
 	}
-	active := cellColumn(lines[row], "Mjolnir")
+	active := cellColumn(lines[row], "Suspended")
 	inactive := cellColumn(lines[row], "Import")
 	if got := chat.CellStyle(buffer.CellAt(active, row)).Bg; got != chat.FocusControl().Bg {
 		t.Fatalf("active tab background = %#v, want %#v", got, chat.FocusControl().Bg)
@@ -1221,6 +1221,16 @@ func TestGoldenResumeDialogTable(t *testing.T) {
 	resumeAppendGolden(&output, "Import tab", 120, 34, dashboard)
 	dashboard.HandleKey(key(tea.KeyLeft))
 	resumeAppendGolden(&output, "Left returns to Hel", 120, 34, dashboard)
+
+	mirror := stoppedSession()
+	mirror.Checkpoint = nil
+	mirrorAtMs := int64(1_700_000_000_000)
+	mirror.PublishedMirrorAtMs = &mirrorAtMs
+	dashboard = resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{mirror}))
+	publishFixtureVerdicts(dashboard)
+	openResumeDialog(dashboard, 1, []ImportProfileOption{})
+	resumeSwitchToHel(t, dashboard)
+	resumeAppendGolden(&output, "mirror-only recovery", 120, 34, dashboard)
 
 	dashboard = resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{stoppedSession()}))
 	profiles := func() []ImportProfileOption {
@@ -1910,11 +1920,10 @@ func TestProviderArchiveMetadataDoesNotMoveTheSelectedRow(t *testing.T) {
 // A scan that failed is reported rather than dropped.
 func TestAFailedProfileScanIsReportedInTheDialog(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
-	failure := "permission denied"
 	openResumeDialog(dashboard, 1, []ImportProfileOption{{
 		ProfileID:   "codex-1",
 		HarnessKind: core.HarnessKindCodex,
-		Error:       &failure,
+		Scan:        ImportScanFailed{Message: "permission denied"},
 	}})
 	resumeSwitchToImport(t, dashboard)
 	rendered := strings.Join(bufferLines(resumeRenderedBuffer(dashboard, 100, 30)), "\n")

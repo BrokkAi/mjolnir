@@ -8,6 +8,7 @@ package worker
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,6 +169,98 @@ func TestWorkerOwnedModelRecoverySurvivesAdoptionUntilAnswerOrBridgeExit(t *test
 		}
 		if len(baseline.Questions) != 0 {
 			t.Fatalf("questions %+v", baseline.Questions)
+		}
+	}
+}
+
+func TestAntigravityUnofferedAutoSelectsProtectiveModeOrReportsFailure(t *testing.T) {
+	for _, scenario := range []struct{ offerDefault, discovery bool }{{true, false}, {false, false}, {false, true}} {
+		root := t.TempDir()
+		script := sessionConfigScript(t, root, "modes.py", `
+import json, sys
+modes = ['default', 'accept-edits', 'plan'] if sys.argv[1] == 'yes' else ['accept-edits', 'plan']
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    method = req.get('method')
+    result = {}
+    if method == 'initialize': result = {'protocolVersion': 1}
+    elif method == 'session/new':
+        result = {'sessionId':'native', 'modes':{'currentModeId':modes[0], 'availableModes':[{'id':m,'name':m} for m in modes]}}
+    elif method == 'session/set_mode': assert req['params']['modeId'] == 'default'
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
+`)
+		spec := sessionConfigLaunch(root, script, core.AcceptedSessionConfig{})
+		spec.Harness = core.HarnessKindAntigravity
+		spec.Environment["MJ_ANTIGRAVITY_HOME"] = root
+		spec.ResumeSession = nil
+		spec.Discovery = scenario.discovery
+		if scenario.offerDefault {
+			spec.Args = append(spec.Args, "yes")
+		} else {
+			spec.Args = append(spec.Args, "no")
+		}
+		runtime := acpFeaturesStart(spec)
+		var warning, fault, mode *string
+	events:
+		for {
+			switch event := sessionConfigNext(t, runtime.events).(type) {
+			case core.RuntimeEventWarning:
+				message := event.Message
+				warning = &message
+			case core.RuntimeEventSessionFault:
+				message := event.Message
+				fault = &message
+			case core.RuntimeEventSessionModesConfigured:
+				mode = nil
+				if event.Modes != nil {
+					current := string(event.Modes.CurrentModeID)
+					mode = &current
+				}
+				if scenario.offerDefault {
+					break events
+				}
+			case core.RuntimeEventSessionConfigured:
+				if scenario.discovery {
+					break events
+				}
+			case core.RuntimeEventStopped:
+				break events
+			}
+		}
+		switch {
+		case scenario.offerDefault:
+			if mode == nil || *mode != "default" {
+				t.Fatalf("mode %v, fault %v, warning %v", mode, fault, warning)
+			}
+			if warning == nil {
+				t.Fatal("no fallback notice")
+			}
+			for _, part := range []string{"auto", "default", "does not offer"} {
+				if !strings.Contains(*warning, part) {
+					t.Fatalf("warning %q lacks %q", *warning, part)
+				}
+			}
+		case scenario.discovery:
+			if fault != nil {
+				t.Fatalf("a discovery probe faulted: %s", *fault)
+			}
+		default:
+			if fault == nil {
+				t.Fatal("no visible failure")
+			}
+			if !strings.Contains(*fault, "does not offer the auto mode") {
+				t.Fatalf("fault %q", *fault)
+			}
+		}
+		close(runtime.commands)
+		select {
+		case err := <-runtime.done:
+			if (err == nil) != (scenario.offerDefault || scenario.discovery) {
+				t.Fatalf("offerDefault %v, discovery %v: the runtime ended with %v", scenario.offerDefault, scenario.discovery, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the runtime did not stop")
 		}
 	}
 }

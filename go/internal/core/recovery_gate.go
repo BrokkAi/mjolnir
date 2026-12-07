@@ -293,6 +293,18 @@ func (s *ProjectMemorySyncSlot) notifyLocked() {
 	}
 }
 
+// TryExclusive claims the slot without cancelling or waiting for an existing
+// sync; false when a turn or a checkpoint holds it or a checkpoint waits.
+func (s *ProjectMemorySyncSlot) TryExclusive() (*ProjectMemorySyncGuard, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active || s.checkpointsWaiting != 0 {
+		return nil, false
+	}
+	s.active, s.cancel = true, nil
+	return &ProjectMemorySyncGuard{slot: s}, true
+}
+
 // WaitAvailable returns once neither a turn nor a checkpoint holds the slot
 // and no checkpoint waits for it, or with ctx's error.
 func (s *ProjectMemorySyncSlot) WaitAvailable(ctx context.Context) error {
@@ -620,6 +632,18 @@ func (g *RecoveryGate) release(sessionID string, identity *foregroundHolder) {
 		g.state.reservations[sessionID] = holders
 	}
 	g.publishBusyLocked()
+}
+
+// BackgroundRefusal observes whether background work would currently be
+// refused, without admitting it. This snapshot must not be used to authorize
+// work.
+func (g *RecoveryGate) BackgroundRefusal(sessionID string, kind BackgroundWork) *RecoveryRefusal {
+	if UpgradeIsDraining() {
+		return daemonDrainingRefusal()
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.state.sessionRefusal(sessionID, kind, nil)
 }
 
 // TryStart claims the session for kind with an identity-bearing handle

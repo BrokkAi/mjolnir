@@ -2737,6 +2737,17 @@ pub(super) fn publish_managed_clone_move_keep(
         .with_context(|| format!("publish Move keep directory {}", keep.display()))
 }
 
+/// The string Git must receive to reach a recorded snapshot origin. A relative
+/// legacy origin is anchored at the checkout's final location, not at the
+/// staging clone or the daemon's working directory.
+fn resolved_origin_url(worktree_root: &Path, origin: &str) -> Result<String> {
+    Ok(
+        mj_checkpoint::snapshot::resolve_recorded_origin(origin, worktree_root)?
+            .url()
+            .to_owned(),
+    )
+}
+
 fn create_managed_clone(executor: &impl CommandExecutor, checkout: &ManagedWorktree) -> Result<()> {
     create_managed_clone_with_snapshot(executor, checkout, CloneSeedMode::FreshBranch).map(drop)
 }
@@ -2912,6 +2923,7 @@ fn create_managed_clone_with_snapshot(
             let origin = mode
                 .snapshot_origin_url()
                 .context("origin-seeded managed clone requires a snapshot origin URL")?;
+            let origin = resolved_origin_url(&checkout.worktree_root, origin)?;
             execute_checked(
                 executor,
                 managed_target_command(
@@ -2922,7 +2934,7 @@ fn create_managed_clone_with_snapshot(
                         "clone",
                         "--no-checkout",
                         "--",
-                        origin,
+                        origin.as_str(),
                         &staging.to_string_lossy(),
                     ],
                 )
@@ -2933,7 +2945,12 @@ fn create_managed_clone_with_snapshot(
             let mut notices = snapshot.notices.clone();
             // Restore runs Git fetches; keep them off the async workers.
             notices.extend(mj_core::runtime::off_async_worker(|| {
-                mj_checkpoint::snapshot::restore_workspace_snapshot(git, snapshot, &staging)
+                mj_checkpoint::snapshot::restore_workspace_snapshot_at(
+                    git,
+                    snapshot,
+                    &staging,
+                    &checkout.worktree_root,
+                )
             })?);
             notices
         } else {
@@ -3024,14 +3041,24 @@ fn copy_source_origin_refs(
     checkout: &ManagedWorktree,
     staging: &Path,
 ) -> Result<()> {
-    let refs = managed_git_stdout(
-        executor,
+    let refs = executor.execute(&managed_git_command(
+        SshTrafficClass::Control,
         &checkout.target,
         &checkout.source_repository,
         ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"],
         "read cached origin branches",
-    )?;
-    if refs.lines().any(|name| name != "refs/remotes/origin/HEAD") {
+    ))?;
+    ensure!(
+        refs.status == 0,
+        "read cached origin branches failed with status {}: {}",
+        refs.status,
+        String::from_utf8_lossy(&refs.stderr).trim()
+    );
+    if refs
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .any(|name| !name.is_empty() && name != b"refs/remotes/origin/HEAD")
+    {
         // Dissociation copies objects reachable from the clone's own refs, not
         // source-only remote refs whose objects live in an alternate store.
         // Fetch their objects and refs together from the trusted local seed.
@@ -3054,6 +3081,53 @@ fn copy_source_origin_refs(
                 "preserve cached origin branches",
             ),
         )?;
+    }
+    let head = executor.execute(&managed_git_command(
+        SshTrafficClass::Control,
+        &checkout.target,
+        &checkout.source_repository,
+        ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        "read cached origin HEAD",
+    ))?;
+    match head.status {
+        0 => {
+            if let Ok(target) = std::str::from_utf8(&head.stdout) {
+                let target = target.trim_end_matches(['\r', '\n']);
+                if target.starts_with("refs/remotes/origin/")
+                    && target != "refs/remotes/origin/HEAD"
+                {
+                    let resolved = executor.execute(&managed_git_command(
+                        SshTrafficClass::Control,
+                        &checkout.target,
+                        staging,
+                        [
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("{target}^{{commit}}"),
+                        ],
+                        "verify cached origin HEAD",
+                    ))?;
+                    if resolved.status == 0 {
+                        execute_checked(
+                            executor,
+                            managed_git_command(
+                                SshTrafficClass::Control,
+                                &checkout.target,
+                                staging,
+                                ["symbolic-ref", "refs/remotes/origin/HEAD", target],
+                                "preserve cached origin HEAD",
+                            ),
+                        )?;
+                    }
+                }
+            }
+        }
+        1 => {}
+        status => bail!(
+            "read cached origin HEAD failed with status {status}: {}",
+            String::from_utf8_lossy(&head.stderr).trim()
+        ),
     }
     Ok(())
 }
@@ -3327,6 +3401,7 @@ pub(super) fn restore_legacy_worktree_as_managed_clone(
     let create = (|| -> Result<Vec<String>> {
         let origin = repository.metadata.origin.trim();
         if !origin.is_empty() {
+            let origin = resolved_origin_url(&checkout.worktree_root, origin)?;
             execute_checked(
                 executor,
                 managed_target_command(
@@ -3337,7 +3412,7 @@ pub(super) fn restore_legacy_worktree_as_managed_clone(
                         "clone",
                         "--no-checkout",
                         "--",
-                        origin,
+                        origin.as_str(),
                         &staging.to_string_lossy(),
                     ],
                 )

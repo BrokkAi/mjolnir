@@ -856,9 +856,9 @@ impl SessionOperationKind {
 
 /// Which part of the combined surface owns the keyboard.
 ///
-/// Workspaces, the four support panes, and the composer share a Tab ring; the transcript
-/// is not a stop on it, because it is read with the wheel and PageUp/PageDown
-/// rather than driven from the keyboard.
+/// Workspaces, the four support panes, the transcript, and the composer share
+/// a Tab ring. The transcript is a stop so it can be read and scrolled without
+/// the pointer, and while it has focus the composer keeps its draft untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Workspaces,
@@ -866,6 +866,7 @@ pub enum Focus {
     Quota,
     Targets,
     Notifications,
+    Transcript,
     Prompt,
 }
 
@@ -898,16 +899,17 @@ impl Focus {
             Self::Targets => Some(SupportPane::Targets),
             Self::Quota => Some(SupportPane::Quota),
             Self::Notifications => Some(SupportPane::Notifications),
-            Self::Workspaces | Self::Prompt => None,
+            Self::Workspaces | Self::Transcript | Self::Prompt => None,
         }
     }
 }
 
-/// Tab visits Workspaces, Sessions, Notifications, the composer, Targets and
-/// Profiles. Shift-Tab reverses it.
-pub(crate) const FOCUS_ORDER: [Focus; 6] = [
+/// Tab visits Workspaces, Sessions, the transcript, Notifications, the
+/// composer, Targets and Profiles. Shift-Tab reverses it.
+pub(crate) const FOCUS_ORDER: [Focus; 7] = [
     Focus::Workspaces,
     Focus::Sessions,
+    Focus::Transcript,
     Focus::Notifications,
     Focus::Prompt,
     Focus::Targets,

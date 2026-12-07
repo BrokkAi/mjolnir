@@ -99,6 +99,52 @@ func holdRecordNotice(t *testing.T, relay *DurableRelay, text string) {
 	}
 }
 
+func TestCleanShutdownPersistsHeldOutputUnlessCloseSealedTheCut(t *testing.T) {
+	for _, sealed := range []bool{false, true} {
+		temp := t.TempDir()
+		relay := holdConfigured(t, temp)
+		cut := readyCheckpoint(relay, "shutdown-barrier")
+		if _, err := relay.RecordSessionUpdate(holdNotification(t, "held title")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "held warning"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := relay.RecordObservation(core.RelayObservationNativeAgent{Event: core.NativeAgentEventUpdate{
+			SessionID: "child",
+			Update:    holdNotification(t, "held child output"),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := relay.OperationalState().LatestOrdinal; got != cut.Ordinal {
+			t.Fatalf("latest ordinal = %d, want the cut %d", got, cut.Ordinal)
+		}
+		if sealed {
+			submitRelay(relay, "shutdown-close", core.RelayCommandClose{BarrierCommandID: "shutdown-barrier", Expected: cut})
+		}
+		if err := relay.flushForCleanShutdown(); err != nil {
+			t.Fatal(err)
+		}
+		relay.Shutdown()
+		reopened, err := DurableRelayOpen(temp, session, "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := holdJournal(t, reopened)
+		encoded, err := core.SerdeJSON(events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(encoded)
+		for _, expected := range []string{"held title", "held warning", "held child output"} {
+			if strings.Contains(text, expected) == sealed {
+				t.Fatalf("%s, sealed=%v: %s", expected, sealed, text)
+			}
+		}
+		reopened.Shutdown()
+	}
+}
+
 // I2-3: the harness spoke after the close's cut and the worker refused the
 // Close. Output that changes no work now waits, so the Close matches its cut,
 // and a sealed relay drops what waited instead of writing it past the seal.
@@ -306,5 +352,34 @@ func TestAProjectMemoryNoticeCannotMoveAReadyCheckpointCut(t *testing.T) {
 	state := relay.OperationalState()
 	if !slices.Equal(state.UndeliveredMailboxEventKeys, []string{"project-memory:session:before:after:nonce"}) {
 		t.Fatalf("undelivered = %v", state.UndeliveredMailboxEventKeys)
+	}
+}
+
+func TestCheckpointHoldReplayedTextPrecedesEventThatEndsHold(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	cut := readyCheckpoint(relay, "buffered-hold")
+	if _, err := relay.RecordSessionUpdate(holdAgentOutput("held text")); err != nil {
+		t.Fatal(err)
+	}
+	if relay.LatestOrdinal() != cut.Ordinal {
+		t.Fatalf("latest ordinal %d, cut %d", relay.LatestOrdinal(), cut.Ordinal)
+	}
+	if _, err := relay.appendRelayEvent(nil, core.RelayObservationSessionRestarted{}); err != nil {
+		t.Fatal(err)
+	}
+	events := holdJournal(t, relay)
+	text := slices.IndexFunc(events, func(event core.RelayEvent) bool {
+		_, ok := event.Observation.(core.RelayObservationSessionUpdate)
+		return ok
+	})
+	restart := slices.IndexFunc(events, func(event core.RelayEvent) bool {
+		_, ok := event.Observation.(core.RelayObservationSessionRestarted)
+		return ok
+	})
+	if text < 0 || restart < 0 {
+		t.Fatalf("text at %d, restart at %d", text, restart)
+	}
+	if !(text < restart) {
+		t.Fatalf("the held text is journaled at %d, after the restart at %d", text, restart)
 	}
 }

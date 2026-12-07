@@ -694,6 +694,7 @@ type SubagentToolActionSetReviewBaseline struct {
 }
 
 type SubagentToolActionSpawn struct {
+	SpawnWorktree       *SpawnWorktree   `json:"spawn_worktree,omitempty"`
 	NoGithubCredentials bool             `json:"no_github_credentials,omitempty"`
 	TaskName            string           `json:"task_name"`
 	Instructions        string           `json:"instructions"`
@@ -1321,6 +1322,12 @@ func (k SubagentKind) StartupRequestKey(key string) string {
 // SubagentRecord is durable ownership and launch intent for one child
 // session.
 type SubagentRecord struct {
+	// TaskType is the resolved task category used for launch and accounting;
+	// absent historically.
+	TaskType *string `json:"task_type,omitempty"`
+	// SpawnWorktree is the checkout observed before the spawn request; absent
+	// for historical records.
+	SpawnWorktree   *SpawnWorktree        `json:"spawn_worktree,omitempty"`
 	Kind            SubagentKind          `json:"kind" serde:"default"`
 	ReviewerLaunch  *ReviewerLaunchConfig `json:"reviewer_launch,omitempty"`
 	ChildSessionID  string                `json:"child_session_id"`

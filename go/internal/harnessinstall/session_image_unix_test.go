@@ -247,7 +247,8 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 				t.Fatalf("%s lacks a label", kind)
 			}
 		}
-		if strings.Count(text, "COPY --from") != 9 || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
+		// Node, then one layer per harness.
+		if strings.Count(text, "COPY --from") != 1+len(core.HarnessKindAll) || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
 			t.Fatal(text)
 		}
 		for _, check := range []struct {
@@ -256,6 +257,7 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 		}{
 			{core.HarnessKindCodex, "npm ci"}, {core.HarnessKindClaude, "npm ci"},
 			{core.HarnessKindDsh, "npm ci"}, {core.HarnessKindMuse, "npm install"},
+			{core.HarnessKindMuseNative, "ADD --checksum"},
 			{core.HarnessKindAntigravity, "tar -xzOf"}, {core.HarnessKindOpenCode, "tar -xzOf"},
 			{core.HarnessKindGrok, "zstd -d"}, {core.HarnessKindKimi, "chmod 0755"},
 		} {
@@ -267,7 +269,17 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 					break
 				}
 			}
-			if !strings.Contains(layer, check.install) || !strings.Contains(layer, core.ManifestFile) {
+			if check.kind == core.HarnessKindMuseNative {
+				// The native Muse layer adds the pinned binary in its own
+				// Dockerfile instruction and only chmods it in the receipt
+				// step.
+				if !strings.Contains(text, check.install) {
+					t.Fatalf("%s: %s", check.kind, text)
+				}
+			} else if !strings.Contains(layer, check.install) {
+				t.Fatalf("%s: %s", check.kind, layer)
+			}
+			if !strings.Contains(layer, core.ManifestFile) {
 				t.Fatalf("%s: %s", check.kind, layer)
 			}
 			if check.kind == core.HarnessKindCodex || check.kind == core.HarnessKindClaude || check.kind == core.HarnessKindDsh {

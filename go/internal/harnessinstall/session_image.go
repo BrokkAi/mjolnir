@@ -286,6 +286,8 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 	minNode := core.NodeMinimumVersion
 	if slices.Contains(kinds, core.HarnessKindDsh) {
 		minNode = core.DshACPMinimumNodeVersion
+	} else if slices.Contains(kinds, core.HarnessKindMcode) {
+		minNode = core.HarnessNodeMinimumVersion(core.HarnessKindMcode)
 	}
 	needsNode := slices.ContainsFunc(kinds, core.HarnessUsesNodeRuntime)
 	missingNode := needsNode && (base.BakedNode == nil || *base.BakedNode != core.NodeVersion)
@@ -324,6 +326,9 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 		command := install
 		if interpreter := node.Interpreter; interpreter != nil {
 			nodeCheck := core.NodeVersionCheckScript(minNode)
+			if slices.Contains(kinds, core.HarnessKindMcode) {
+				nodeCheck += ` && node -e 'const major = Number(process.versions.node.split(".")[0]); process.exit(major === 23 || major >= 27 ? 1 : 0)'`
+			}
 			command = fmt.Sprintf("if [ -f '%[1]s' ]; then %[2]s; else rm -f /tmp/mj-node.tar.gz && mkdir -p %[3]s && (command -v node >/dev/null 2>&1 && %[4]s && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 || { echo 'Mjolnir pinned Node.js requires glibc loader %[1]s; install Node.js %[5]s+, npm, and npx in this base image' >&2; exit 1; }); fi",
 				*interpreter, install, nodeDir, nodeCheck, minNode)
 		}
@@ -337,10 +342,12 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 		dir := fmt.Sprintf("%s/harnesses/%s/%s", core.BakedHarnessRoot, kind.ID(), selected.InstallID)
 		var command string
 		switch kind {
-		case core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindDsh:
+		case core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindDsh, core.HarnessKindMcode:
 			packageJSON, lock := codexPackageJSON, codexPackageLock
 			if kind == core.HarnessKindClaude {
 				packageJSON, lock = claudePackageJSON, claudePackageLock
+			} else if kind == core.HarnessKindMcode {
+				packageJSON, lock = mcodePackageJSON, mcodePackageLock
 			} else if kind == core.HarnessKindDsh {
 				packageJSON, lock = dshPackageJSON, dshPackageLock
 			}
@@ -360,6 +367,13 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 			}
 			command = fmt.Sprintf("chmod 0755 %[1]s/bin/muse && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm install --no-save --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache --prefix %[1]s %[2]s@%[3]s && test -x %[1]s/%[4]s && test -x %[1]s/node_modules/.bin/muse-acp && rm -rf /tmp/mj-npm-cache \"$HOME\"",
 				dir, bridge.Package, bridge.Version, selected.Entrypoint)
+		case core.HarnessKindMuseNative:
+			artifact, err := runtimeArtifact("muse", key)
+			if err != nil {
+				return "", "", "", err
+			}
+			fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s %s/bin/muse\n", artifact.Sha256, artifact.URL, dir)
+			command = fmt.Sprintf("chmod 0755 %s/bin/muse", dir)
 		default:
 			artifact, err := runtimeArtifact(kind.ID(), key)
 			if err != nil {

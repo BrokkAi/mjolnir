@@ -1881,7 +1881,12 @@ func checkpointAge(nowEpochSeconds uint64, checkpointedAt string) string {
 	if !ok {
 		return "unknown"
 	}
-	at := uint64(max(parsed.Unix(), 0))
+	return checkpointAgeMs(nowEpochSeconds, parsed.UnixMilli())
+}
+
+// checkpointAgeMs is the age of a recovery copy made at checkpointedAtMs.
+func checkpointAgeMs(nowEpochSeconds uint64, checkpointedAtMs int64) string {
+	at := uint64(max(checkpointedAtMs/1000, 0))
 	age := max(nowEpochSeconds, at) - at
 	switch {
 	case age < 60:
@@ -1902,6 +1907,10 @@ func recoveryWarningName(session *core.SessionRecord, name string, nowEpochSecon
 		return name
 	}
 	warning := chat.ThemeGlyphs().Warning
+	if time := session.LatestRecoveryCopyAtMs(); time != nil {
+		return fmt.Sprintf("%s  %s Recovery copy %s old", name, warning,
+			checkpointAgeMs(nowEpochSeconds, *time))
+	}
 	if session.Checkpoint != nil {
 		return fmt.Sprintf("%s  %s Recovery copy %s old", name, warning,
 			checkpointAge(nowEpochSeconds, session.Checkpoint.CreatedAt))

@@ -78,6 +78,7 @@ struct LifecycleAdmissionOptions {
     queued: bool,
     mode: AdmissionMode,
     acceptance: Option<LifecycleAcceptance>,
+    permanent_close: bool,
 }
 
 /// A lifecycle's work with its closure and future types erased. The
@@ -252,6 +253,7 @@ impl RuntimeState {
             start,
             None,
             AdmissionMode::Replay,
+            false,
             boxed_lifecycle_work(work),
         )
         .await
@@ -276,6 +278,36 @@ impl RuntimeState {
             start,
             acceptance,
             AdmissionMode::FreshRequest,
+            false,
+            boxed_lifecycle_work(work),
+        )
+        .await
+    }
+
+    pub(super) async fn admit_permanent_close_lifecycle<F, Fut>(
+        self: &Arc<Self>,
+        session_id: String,
+        kind: LifecycleKind,
+        start: LifecycleStart,
+        acceptance: Option<LifecycleAcceptance>,
+        replay: bool,
+        work: F,
+    ) -> Result<StartedLifecycle>
+    where
+        F: FnOnce(Arc<Self>, String, LifecycleControl, SessionAdmission) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<DaemonLifecycleResult>> + Send + 'static,
+    {
+        self.admit_lifecycle_mode(
+            session_id,
+            kind,
+            start,
+            acceptance,
+            if replay {
+                AdmissionMode::Replay
+            } else {
+                AdmissionMode::FreshRequest
+            },
+            true,
             boxed_lifecycle_work(work),
         )
         .await
@@ -283,6 +315,7 @@ impl RuntimeState {
 
     // A typed future breaks the supervision cycle: a completed lifecycle may
     // start its deferred cleanup through this same admission entry.
+    #[allow(clippy::too_many_arguments)]
     fn admit_lifecycle_mode(
         self: &Arc<Self>,
         session_id: String,
@@ -290,6 +323,7 @@ impl RuntimeState {
         start: LifecycleStart,
         acceptance: Option<LifecycleAcceptance>,
         mode: AdmissionMode,
+        permanent_close: bool,
         work: LifecycleWork,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<StartedLifecycle>> + Send + '_>>
     {
@@ -369,6 +403,7 @@ impl RuntimeState {
                                     start.request_key.as_deref(),
                                     start.resume_workspace_id.as_deref(),
                                     child_close,
+                                    permanent_close,
                                 )
                                 .is_ok();
                         use mj_core::state::move_machine::{
@@ -392,6 +427,7 @@ impl RuntimeState {
                                     queued: waited && yields_to_drain,
                                     mode,
                                     acceptance,
+                                    permanent_close,
                                 },
                                 work,
                             );
@@ -438,6 +474,7 @@ impl RuntimeState {
                                 queued: waited && yields_to_drain,
                                 mode,
                                 acceptance,
+                                permanent_close,
                             },
                             work,
                         );
@@ -517,6 +554,7 @@ impl RuntimeState {
             queued,
             mode,
             acceptance,
+            permanent_close,
         } = options;
         let LifecycleStart {
             origin,
@@ -591,7 +629,8 @@ impl RuntimeState {
                     active.is_running(),
                     mode == AdmissionMode::FreshRequest,
                     active.kind == kind,
-                    active.request_key == request_key,
+                    active.request_key == request_key
+                        && (!permanent_close || active.permanent_close),
                     matches!(
                         kind,
                         LifecycleKind::Unpark | LifecycleKind::UpgradeContainer
@@ -631,6 +670,7 @@ impl RuntimeState {
                     request_key.as_deref(),
                     resume_workspace_id.as_deref(),
                     child_close,
+                    permanent_close,
                 )?;
                 let destroy_admission = (kind == LifecycleKind::ForceDestroy)
                     .then(|| {
@@ -773,6 +813,7 @@ impl RuntimeState {
                 lifecycle.insert(
                     session_id.clone(),
                     ActiveLifecycle {
+                        permanent_close,
                         origin,
                         move_operation_id: move_operation_id.clone(),
                         restart_intent: None,
@@ -1242,8 +1283,7 @@ impl RuntimeState {
                             &operation_reference,
                             result.clone(),
                         );
-                        // Waiters and state readers cross the same completion
-                        // boundary; the channel is notification, not ownership.
+                        // Waiters and state readers cross the same completion boundary.
                         drop(park_memory_guard);
                         drop(foreground_hold);
                         result_tx.send_replace(Some(result));
@@ -1361,6 +1401,7 @@ impl RuntimeState {
                 start,
                 None,
                 AdmissionMode::HousekeepingPark,
+                false,
                 boxed_lifecycle_work(work),
             )
             .await?

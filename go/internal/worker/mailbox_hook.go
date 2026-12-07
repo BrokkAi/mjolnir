@@ -10,9 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -39,7 +42,7 @@ func MailboxHookRequest(socket string) error {
 	default:
 		return errors.New("expected a mailbox drain or acknowledgement")
 	}
-	payload, err := mailboxHookSendRequest(socket, request)
+	payload, err := mailboxHookSendRequest(socket, request, time.Now().Add(mailboxHookTimeout()), new(*int64), new(*int64))
 	if err != nil {
 		return err
 	}
@@ -78,9 +81,174 @@ func MailboxHookRunWithFormat(socket string, hookEvent string, format HookOutput
 }
 
 func mailboxHookRun(socket string, hookEvent string, format HookOutputFormat, stdin io.Reader, stdout io.Writer) error {
+	return mailboxHookRunWithTimeout(socket, hookEvent, format, stdin, stdout, mailboxHookTimeout())
+}
+
+func mailboxHookTimeout() time.Duration {
+	return time.Duration(core.MailboxHookRequestTimeoutSecs) * time.Second
+}
+
+// mailboxHookTiming is one hook run's timing record, appended as a JSON line
+// to the worker root's mailbox-hook-timing.jsonl when the run ends. Rust's
+// HookTiming: the unset spans are null.
+type mailboxHookTiming struct {
+	TsMs           int64  `json:"ts_ms"`
+	HookEvent      string `json:"hook_event"`
+	Format         string `json:"format"`
+	Outcome        string `json:"outcome"`
+	DeliveredCount int    `json:"delivered_count"`
+	Leased         bool   `json:"leased"`
+	StdinEofUs     *int64 `json:"stdin_eof_us"`
+	DrainConnectUs *int64 `json:"drain_connect_us"`
+	DrainRPCUs     *int64 `json:"drain_rpc_us"`
+	StdoutFlushUs  *int64 `json:"stdout_flush_us"`
+	AckConnectUs   *int64 `json:"ack_connect_us"`
+	AckRPCUs       *int64 `json:"ack_rpc_us"`
+	TotalUs        int64  `json:"total_us"`
+
+	start  time.Time
+	socket string
+}
+
+// finish is Rust's `Drop for HookTiming`: it stamps the total and appends the
+// record, best effort and never to stdout or stderr. The file rotates to
+// `.1` past 1 MiB.
+func (t *mailboxHookTiming) finish() {
+	t.TotalUs = time.Since(t.start).Microseconds()
+	root, ok := workerRuntimePathParent(t.socket)
+	if !ok {
+		return
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return
+	}
+	path := filepath.Join(root, "mailbox-hook-timing.jsonl")
+	if info, err := os.Stat(path); err == nil && info.Size() > 1024*1024 {
+		_ = os.Rename(path, filepath.Join(root, "mailbox-hook-timing.jsonl.1"))
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	line, err := core.SerdeJSON(t)
+	if err != nil {
+		return
+	}
+	_, _ = file.Write(append(line, '\n'))
+}
+
+// mailboxHookMicros is a span in whole microseconds, Rust's
+// `as_micros()`.
+func mailboxHookMicros(since time.Time) *int64 {
+	micros := time.Since(since).Microseconds()
+	return &micros
+}
+
+// mailboxHookRemaining is the time left to deadline; a deadline that has
+// passed is an error.
+func mailboxHookRemaining(deadline time.Time) (time.Duration, error) {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return 0, errors.New("mailbox hook deadline timed out")
+	}
+	return remaining, nil
+}
+
+// mailboxHookDeadlineStream enforces what is left of a deadline on every
+// read and write, so a frame that arrives or leaves in fragments cannot
+// outlast it (Rust's DeadlineStream).
+type mailboxHookDeadlineStream struct {
+	conn     net.Conn
+	deadline time.Time
+}
+
+// armReadTimeout arms the read deadline with what is left. macOS XNU
+// refuses to arm a socket timeout (setsockopt returns EINVAL) once the peer
+// has closed, even while reply bytes remain buffered; the read then returns
+// them, or EOF, at once, so that refusal is not an error. Go arms its
+// deadline in the runtime poller, where that refusal cannot happen, but the
+// stream keeps Rust's tolerance for the same state.
+func (s mailboxHookDeadlineStream) armReadTimeout() error {
+	remaining, err := mailboxHookRemaining(s.deadline)
+	if err != nil {
+		return err
+	}
+	if err := s.conn.SetReadDeadline(time.Now().Add(remaining)); err != nil && !errors.Is(err, syscall.EINVAL) {
+		return err
+	}
+	return nil
+}
+
+// armWriteTimeout is armReadTimeout for the write deadline.
+func (s mailboxHookDeadlineStream) armWriteTimeout() error {
+	remaining, err := mailboxHookRemaining(s.deadline)
+	if err != nil {
+		return err
+	}
+	if err := s.conn.SetWriteDeadline(time.Now().Add(remaining)); err != nil && !errors.Is(err, syscall.EINVAL) {
+		return err
+	}
+	return nil
+}
+
+func (s mailboxHookDeadlineStream) Read(buffer []byte) (int, error) {
+	if err := s.armReadTimeout(); err != nil {
+		return 0, err
+	}
+	return s.conn.Read(buffer)
+}
+
+func (s mailboxHookDeadlineStream) Write(buffer []byte) (int, error) {
+	if err := s.armWriteTimeout(); err != nil {
+		return 0, err
+	}
+	return s.conn.Write(buffer)
+}
+
+// mailboxHookTimedEmpty writes the empty answer with a diagnostic, timing
+// the write.
+func mailboxHookTimedEmpty(stdout io.Writer, message string, timing *mailboxHookTiming) error {
+	start := time.Now()
+	err := mailboxHookWriteEmptyWithDiagnostic(stdout, message)
+	timing.StdoutFlushUs = mailboxHookMicros(start)
+	return err
+}
+
+// mailboxHookTimedOutput writes output, timing the write.
+func mailboxHookTimedOutput(stdout io.Writer, value any, timing *mailboxHookTiming) error {
+	start := time.Now()
+	err := mailboxHookWriteOutput(stdout, value)
+	timing.StdoutFlushUs = mailboxHookMicros(start)
+	return err
+}
+
+// mailboxHookIsTimeout is Rust's `is_timeout`: a timed-out or would-block
+// I/O error anywhere in the chain, or the deadline's own error.
+func mailboxHookIsTimeout(err error) bool {
+	var network net.Error
+	return errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ETIMEDOUT) ||
+		(errors.As(err, &network) && network.Timeout()) ||
+		strings.Contains(err.Error(), "deadline timed out")
+}
+
+func mailboxHookRunWithTimeout(socket string, hookEvent string, format HookOutputFormat, stdin io.Reader, stdout io.Writer, timeout time.Duration) error {
+	start := time.Now()
+	timing := &mailboxHookTiming{
+		TsMs:      core.EpochMillis(),
+		HookEvent: hookEvent,
+		Format:    "standard",
+		Outcome:   "error",
+		start:     start,
+		socket:    socket,
+	}
+	if format == HookOutputFormatAntigravity {
+		timing.Format = "antigravity"
+	}
+	defer timing.finish()
 	input, err := io.ReadAll(stdin)
 	if err != nil {
-		return mailboxHookWriteEmptyWithDiagnostic(stdout, fmt.Sprintf("could not consume hook input: %s", core.IOErrorDisplay(err)))
+		return mailboxHookTimedEmpty(stdout, fmt.Sprintf("could not consume hook input: %s", core.IOErrorDisplay(err)), timing)
 	}
 	// Input that is not a hook object reads as a hook without an agent: only
 	// a read failure is a reason not to drain.
@@ -88,8 +256,10 @@ func mailboxHookRun(socket string, hookEvent string, format HookOutputFormat, st
 	if json.Unmarshal(input, &hookInput) != nil {
 		hookInput = mailboxHookInput{}
 	}
+	timing.StdinEofUs = mailboxHookMicros(start)
 	if isSubagentHookInput(&hookInput) {
-		return mailboxHookWriteOutput(stdout, jsonvalue.Object{})
+		timing.Outcome = "skipped_subagent"
+		return mailboxHookTimedOutput(stdout, jsonvalue.Object{}, timing)
 	}
 
 	if format == HookOutputFormatAntigravity && hookEvent == "Stop" {
@@ -97,15 +267,20 @@ func mailboxHookRun(socket string, hookEvent string, format HookOutputFormat, st
 			ConversationID:    hookInput.ConversationID,
 			FullyIdle:         hookInput.FullyIdle,
 			TerminationReason: hookInput.TerminationReason,
-		})
+		}, time.Now().Add(timeout), &timing.DrainConnectUs, &timing.DrainRPCUs)
 		switch {
 		case err != nil:
-			return mailboxHookWriteEmptyWithDiagnostic(stdout, fmt.Sprintf("could not observe Stop: %v", err))
+			timing.Outcome = "error"
+			if mailboxHookIsTimeout(err) {
+				timing.Outcome = "timeout"
+			}
+			return mailboxHookTimedEmpty(stdout, fmt.Sprintf("could not observe Stop: %v", err), timing)
 		default:
 			if _, observed := payload.(core.RelayResponsePayloadAntigravityStopObserved); observed {
-				return mailboxHookWriteOutput(stdout, jsonvalue.Object{})
+				timing.Outcome = "stop_observed"
+				return mailboxHookTimedOutput(stdout, jsonvalue.Object{}, timing)
 			}
-			return mailboxHookWriteEmptyWithDiagnostic(stdout, fmt.Sprintf("worker refused Stop: %s", mailboxHookPayloadDebug(payload)))
+			return mailboxHookTimedEmpty(stdout, fmt.Sprintf("worker refused Stop: %s", mailboxHookPayloadDebug(payload)), timing)
 		}
 	}
 
@@ -115,10 +290,17 @@ func mailboxHookRun(socket string, hookEvent string, format HookOutputFormat, st
 		conversationID, initialNumSteps = hookInput.ConversationID, hookInput.InitialNumSteps
 	}
 
-	text, count, leaseID, err := mailboxHookDrain(socket, hookEvent, conversationID, initialNumSteps)
+	text, count, leaseID, err := mailboxHookDrain(socket, hookEvent, conversationID, initialNumSteps, time.Now().Add(timeout), &timing.DrainConnectUs, &timing.DrainRPCUs)
 	switch {
 	case err != nil:
-		return mailboxHookWriteEmptyWithDiagnostic(stdout, fmt.Sprintf("could not drain mailbox: %v", err))
+		timing.Outcome = "error"
+		if mailboxHookIsTimeout(err) {
+			timing.Outcome = "timeout"
+		}
+		flush := time.Now()
+		result := mailboxHookWriteEmptyWithDiagnostic(stdout, fmt.Sprintf("could not drain mailbox: %v", err))
+		timing.StdoutFlushUs = mailboxHookMicros(flush)
+		return result
 	case text != nil && count > 0 && leaseID != nil:
 		output := jsonvalue.Object{
 			{Key: "hookSpecificOutput", Value: jsonvalue.Object{
@@ -137,17 +319,25 @@ func mailboxHookRun(socket string, hookEvent string, format HookOutputFormat, st
 				}},
 			}
 		}
-		if err := mailboxHookWriteOutput(stdout, output); err != nil {
+		timing.DeliveredCount = count
+		timing.Leased = true
+		timing.Outcome = "delivered"
+		if err := mailboxHookTimedOutput(stdout, output, timing); err != nil {
 			return err
 		}
-		if err := mailboxHookAcknowledge(socket, *leaseID); err != nil {
+		if err := mailboxHookAcknowledge(socket, *leaseID, time.Now().Add(timeout), &timing.AckConnectUs, &timing.AckRPCUs); err != nil {
+			timing.Outcome = "ack_error"
+			if mailboxHookIsTimeout(err) {
+				timing.Outcome = "ack_timeout"
+			}
 			core.DiagnosticStderr("Mjolnir mailbox hook: could not acknowledge delivered events: %v", err)
 		}
 		return nil
 	case text == nil && count == 0 && leaseID == nil:
-		return mailboxHookWriteOutput(stdout, jsonvalue.Object{})
+		timing.Outcome = "empty"
+		return mailboxHookTimedOutput(stdout, jsonvalue.Object{}, timing)
 	default:
-		return mailboxHookWriteEmptyWithDiagnostic(stdout, "worker returned an incomplete mailbox lease")
+		return mailboxHookTimedEmpty(stdout, "worker returned an incomplete mailbox lease", timing)
 	}
 }
 
@@ -169,7 +359,7 @@ func isSubagentHookInput(input *mailboxHookInput) bool {
 
 // mailboxHookDrain leases the pending mailbox text for hookEvent: the text,
 // the event count and the lease id, each absent when there is nothing.
-func mailboxHookDrain(socket string, hookEvent string, conversationID *string, initialNumSteps *int64) (text *string, count int, leaseID *string, err error) {
+func mailboxHookDrain(socket string, hookEvent string, conversationID *string, initialNumSteps *int64, deadline time.Time, connectUs, rpcUs **int64) (text *string, count int, leaseID *string, err error) {
 	if hookEvent != "PostToolUse" && hookEvent != "PostToolBatch" {
 		return nil, 0, nil, errors.New("unsupported mailbox hook event")
 	}
@@ -177,7 +367,7 @@ func mailboxHookDrain(socket string, hookEvent string, conversationID *string, i
 		HookEvent:       hookEvent,
 		ConversationID:  conversationID,
 		InitialNumSteps: initialNumSteps,
-	})
+	}, deadline, connectUs, rpcUs)
 	if err != nil {
 		return nil, 0, nil, err
 	}
@@ -188,8 +378,8 @@ func mailboxHookDrain(socket string, hookEvent string, conversationID *string, i
 	return drained.Text, drained.Count, drained.LeaseID, nil
 }
 
-func mailboxHookAcknowledge(socket string, leaseID string) error {
-	payload, err := mailboxHookSendRequest(socket, core.RelayRequestAckMailbox{LeaseID: leaseID})
+func mailboxHookAcknowledge(socket string, leaseID string, deadline time.Time, connectUs, rpcUs **int64) error {
+	payload, err := mailboxHookSendRequest(socket, core.RelayRequestAckMailbox{LeaseID: leaseID}, deadline, connectUs, rpcUs)
 	if err != nil {
 		return err
 	}
@@ -204,56 +394,76 @@ func mailboxHookAcknowledge(socket string, leaseID string) error {
 }
 
 // mailboxHookSendRequest sends one relay request over the worker's control
-// socket and returns its payload. Workers run on Unix; elsewhere this says
-// plainly that the hook cannot run.
-func mailboxHookSendRequest(socket string, request core.RelayRequest) (core.RelayResponsePayload, error) {
+// socket and returns its payload, all within deadline. The connect and the
+// request-and-reply round trip are timed into connectUs and rpcUs. Workers
+// run on Unix; elsewhere this says plainly that the hook cannot run.
+func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline time.Time, connectUs, rpcUs **int64) (core.RelayResponsePayload, error) {
 	if runtime.GOOS == "windows" {
 		return nil, fmt.Errorf("the mailbox hook socket %s needs a Unix platform", socket)
 	}
-	requestTimeout := time.Duration(core.MailboxHookRequestTimeoutSecs) * time.Second
 	requestID, err := core.NewSessionID()
 	if err != nil {
 		return nil, err
 	}
+	if _, err := mailboxHookRemaining(deadline); err != nil {
+		return nil, err
+	}
+	connect := time.Now()
+	// The shared connect helper is blocking; its elapsed time is recorded here.
 	stream, err := core.ConnectUnixStream(socket)
+	*connectUs = mailboxHookMicros(connect)
 	if err != nil {
 		return nil, fmt.Errorf("connect to worker control socket %s: %w", socket, err)
 	}
 	defer stream.Close()
-	connection := timeoutConn{conn: stream, read: requestTimeout, write: requestTimeout}
-	envelope, err := json.Marshal(core.RelayRequestEnvelope{
-		RequestID:       requestID,
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request:         request,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := connection.Write(append(envelope, '\n')); err != nil {
-		return nil, err
-	}
-	var line []byte
-	read, complete, err := core.ReadBoundedLine(bufio.NewReader(connection), &line, core.MaxFrameBytes)
-	if err != nil {
-		return nil, err
-	}
-	if read == 0 {
-		return nil, errors.New("worker closed the mailbox hook connection")
-	}
-	if !complete {
-		return nil, errors.New("worker returned an incomplete mailbox hook frame")
-	}
-	var response core.RelayResponseEnvelope
-	if err := json.Unmarshal(line, &response); err != nil {
-		return nil, err
-	}
-	if response.RequestID != requestID {
-		return nil, errors.New("mailbox hook reply identity mismatch")
-	}
-	if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
-		return ok.Payload, nil
-	}
-	return nil, fmt.Errorf("worker refused mailbox hook request: %s", mailboxHookBodyDebug(response.Body))
+	rpc := time.Now()
+	payload, err := func() (core.RelayResponsePayload, error) {
+		limited := mailboxHookDeadlineStream{conn: stream, deadline: deadline}
+		// Both timeouts are armed right after connect(), before the request
+		// is sent.
+		if err := limited.armWriteTimeout(); err != nil {
+			return nil, err
+		}
+		if err := limited.armReadTimeout(); err != nil {
+			return nil, err
+		}
+		envelope, err := json.Marshal(core.RelayRequestEnvelope{
+			RequestID:       requestID,
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         request,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := limited.Write(append(envelope, '\n')); err != nil {
+			return nil, err
+		}
+
+		var line []byte
+		read, complete, err := core.ReadBoundedLine(bufio.NewReader(limited), &line, core.MaxFrameBytes)
+		if err != nil {
+			return nil, err
+		}
+		if read == 0 {
+			return nil, errors.New("worker closed the mailbox hook connection")
+		}
+		if !complete {
+			return nil, errors.New("worker returned an incomplete mailbox hook frame")
+		}
+		var response core.RelayResponseEnvelope
+		if err := json.Unmarshal(line, &response); err != nil {
+			return nil, err
+		}
+		if response.RequestID != requestID {
+			return nil, errors.New("mailbox hook reply identity mismatch")
+		}
+		if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
+			return ok.Payload, nil
+		}
+		return nil, fmt.Errorf("worker refused mailbox hook request: %s", mailboxHookBodyDebug(response.Body))
+	}()
+	*rpcUs = mailboxHookMicros(rpc)
+	return payload, err
 }
 
 func mailboxHookWriteOutput(stdout io.Writer, value any) error {

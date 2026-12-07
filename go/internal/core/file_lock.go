@@ -18,6 +18,46 @@ type FileLock struct {
 	file *os.File
 }
 
+// AcquireFileLockBlocking acquires a path's exclusive lock, creating the file
+// if needed, and waits for its owner (Rust FileLock::acquire_blocking).
+func AcquireFileLockBlocking(path string) (*FileLock, error) {
+	file, err := openLockFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFileBlocking(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return NewFileLock(file), nil
+}
+
+// TryAcquireFileLock tries to acquire a path's exclusive lock without waiting
+// for its owner (Rust FileLock::try_acquire). The lock is nil, and the second
+// result false, when another holder has it.
+func TryAcquireFileLock(path string) (*FileLock, bool, error) {
+	file, err := openLockFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	locked, err := tryLockFile(file)
+	if err != nil {
+		_ = file.Close()
+		return nil, false, err
+	}
+	if !locked {
+		_ = file.Close()
+		return nil, false, nil
+	}
+	return NewFileLock(file), true, nil
+}
+
+// openLockFile opens path for reading and writing, creating it with mode
+// 0600 if needed and never truncating it.
+func openLockFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+}
+
 // NewFileLock transfers ownership immediately after successfully locking file.
 func NewFileLock(file *os.File) *FileLock {
 	return &FileLock{file: file}

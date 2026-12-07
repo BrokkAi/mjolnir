@@ -143,6 +143,19 @@ type utilMCPService struct {
 	wakeup      *utilMCPTask
 	// fetchCache is the worker-scoped cache web_fetch pages from.
 	fetchCache *utilMCPFetchCache
+	// monitorBeforeSpawn stops the next monitor start after its registration
+	// and before its process spawns, until the test releases it (Rust:
+	// cfg(test)).
+	monitorBeforeSpawnMu sync.Mutex
+	monitorBeforeSpawn   *utilMCPMonitorGate
+}
+
+// utilMCPMonitorGate is the test gate in front of a monitor's spawn: reached
+// is closed when the start arrives, and a value sent on release lets it go
+// on (a closed release fails the start).
+type utilMCPMonitorGate struct {
+	reached chan struct{}
+	release chan struct{}
 }
 
 func (s *utilMCPService) environmentSnapshot() map[string]string {
@@ -157,10 +170,9 @@ func (s *utilMCPService) deliverWake(key, text string) bool {
 
 // deliverWakeWithKey reports whether the wake was delivered.
 func (s *utilMCPService) deliverWakeWithKey(key, text string) bool {
-	guard := s.relay.Lock()
-	err := guard.DeliverAgentWake(core.UtilMCPServer, key, text)
-	guard.Unlock()
-	if err != nil {
+	if err := RelayWriteValue(s.relay, func(guard *DurableRelay) error {
+		return guard.DeliverAgentWake(core.UtilMCPServer, key, text)
+	}); err != nil {
 		slog.Error("utility wake delivery failed", "error", err)
 		return false
 	}
@@ -379,8 +391,9 @@ type UtilMCPShutdownGuard struct {
 	service  *utilMCPService
 	listener *net.UnixListener
 	stopped  chan struct{}
-	path     string
-	once     sync.Once
+	// socket removes the socket's filesystem entry when dropped.
+	socket *core.SocketGuard
+	once   sync.Once
 }
 
 func (g *UtilMCPShutdownGuard) updateRuntime(harness core.HarnessKind, environment map[string]string, githubSubscribe bool, subagents *SubagentEndpoint) {
@@ -416,9 +429,7 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		s.monitorsMu.Unlock()
 		s.supervisors.Wait()
 		g.listener.Close()
-		if err := os.Remove(g.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			slog.Warn("unlink utility socket", "error", err)
-		}
+		g.socket.Drop()
 	})
 }
 
@@ -428,12 +439,8 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	listener, err := core.BindUnixListener(path)
+	listener, socket, err := core.BindOwnedUnixListener(path)
 	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		listener.Close()
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -451,7 +458,7 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 		jobs:       map[string]*utilMCPJob{},
 		fetchCache: newUtilMCPFetchCache(),
 	}
-	guard := &UtilMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), path: path}
+	guard := &UtilMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), socket: socket}
 	go func() {
 		defer close(guard.stopped)
 		var clients sync.WaitGroup

@@ -46,7 +46,7 @@ func PrepareSqliteDirect(path string, source string, staged string, known *core.
 // holds its snapshot, before any page is read.
 func prepareSqliteDirectWithSnapshot(path string, source string, staged string, known *core.KnownFile, snapshot func()) (PreparedFile, error) {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", sqliteURI(source, "mode=ro"))
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(source, "mode=ro"))
 	if err != nil {
 		return PreparedFile{}, fmt.Errorf("open SQLite database %s: %w", source, err)
 	}

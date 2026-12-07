@@ -128,3 +128,52 @@ func TestOversizedUnicodeLineKeepsTheLatestBytesWithoutPanicking(t *testing.T) {
 		t.Fatalf("last line ends %q", tail[len(tail)-1][len(tail[len(tail)-1])-10:])
 	}
 }
+
+func TestArchivedDaemonLogNamesKeepTheLaunchIdentityInPlaceOfThePid(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	live := "mj-daemon-20261106T163501.626Z-42.log"
+
+	archived, ok := CrashedDaemonLogName(live, &id)
+	if !ok {
+		t.Fatal("no archived name")
+	}
+	if want := fmt.Sprintf("mj-daemon-20261106T163501.626Z-%s.crashed.log", id); archived != want {
+		t.Fatalf("archived = %q, want %q", archived, want)
+	}
+	parsed := ParseDaemonLogName(archived)
+	if parsed == nil {
+		t.Fatal("archived name does not parse")
+	}
+	if parsed.Started != "20261106T163501.626Z" {
+		t.Fatalf("started = %q", parsed.Started)
+	}
+	if parsed.Pid != nil {
+		t.Fatalf("pid = %d", *parsed.Pid)
+	}
+	if parsed.LaunchID == nil || *parsed.LaunchID != id {
+		t.Fatalf("launch id = %v", parsed.LaunchID)
+	}
+	if !parsed.Crashed {
+		t.Fatal("not crashed")
+	}
+
+	// A launch from an older binary has no ID and keeps the PID-and-time
+	// name that older readers already understand.
+	legacy, ok := CrashedDaemonLogName(live, nil)
+	if !ok || legacy != "mj-daemon-20261106T163501.626Z-42.crashed.log" {
+		t.Fatalf("legacy = %q, %v", legacy, ok)
+	}
+	parsed = ParseDaemonLogName(legacy)
+	if parsed == nil {
+		t.Fatal("legacy name does not parse")
+	}
+	if parsed.Pid == nil || *parsed.Pid != 42 {
+		t.Fatalf("pid = %v", parsed.Pid)
+	}
+	if parsed.LaunchID != nil {
+		t.Fatalf("launch id = %v", *parsed.LaunchID)
+	}
+	if !parsed.Crashed {
+		t.Fatal("not crashed")
+	}
+}

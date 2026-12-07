@@ -293,6 +293,14 @@ type jevFlushMessage struct {
 	done chan struct{}
 }
 
+// jevTestMessage is a message that runs itself on the writer's goroutine. It
+// stands in for the Barrier and Observed variants Rust compiles into its
+// writer only for tests (#[cfg(test)]); only tests define one.
+type jevTestMessage interface {
+	jevMessage
+	serve()
+}
+
 func (jevAppendMessage) isJevMessage() {}
 func (jevReadMessage) isJevMessage()   {}
 func (jevFlushMessage) isJevMessage()  {}
@@ -363,6 +371,8 @@ func (w *jevWriter) serve() {
 			message.reply <- jevReadResult{page: page, err: err}
 		case jevFlushMessage:
 			close(message.done)
+		case jevTestMessage:
+			message.serve()
 		}
 	}
 }
@@ -394,7 +404,12 @@ type jevHandle struct {
 
 // jevRegistryState maps a log directory to its writer. Writers are never
 // dropped, so a directory has one writer for the life of the process: two
-// writers can never overlap on the same files.
+// writers can never overlap on the same files. Rust retires a writer when its
+// last handle drops (a Drain message, rechecked under the registry lock
+// against the live handles and a drain sequence, so a handle reopened while
+// the drain is queued keeps its records and their order); a writer that is
+// never retired has no such window, and the same two guarantees hold by
+// construction. The tests for them are below.
 var jevRegistryState = struct {
 	sync.Mutex
 	writers map[string]*jevWriter

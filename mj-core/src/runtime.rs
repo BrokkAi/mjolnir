@@ -8,12 +8,145 @@
 //! thread registers here, and shutdown cancels those futures and waits for the
 //! threads to return before the runtime goes away.
 
+use std::any::Any;
 use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+
+type ErasedOutput = Box<dyn Any + Send>;
+type ErasedFuture = Pin<Box<dyn Future<Output = ErasedOutput> + Send>>;
+type ErasedBlocking = Box<dyn FnOnce() -> ErasedOutput + Send>;
+
+/// Handle to a task started through [`spawn`], [`spawn_blocking`], or
+/// [`spawn_off_async_workers`].
+///
+/// Wraps a type-erased `tokio::task::JoinHandle<Box<dyn Any + Send>>` so
+/// Tokio's task harness is compiled once in `mj-core` instead of once per
+/// output type in every downstream crate.
+#[derive(Debug)]
+pub struct JoinHandle<T> {
+    inner: tokio::task::JoinHandle<ErasedOutput>,
+    _output: PhantomData<fn() -> T>,
+}
+
+impl<T> JoinHandle<T> {
+    fn new(inner: tokio::task::JoinHandle<ErasedOutput>) -> Self {
+        Self {
+            inner,
+            _output: PhantomData,
+        }
+    }
+
+    pub fn abort(&self) {
+        self.inner.abort();
+    }
+
+    pub fn abort_handle(&self) -> tokio::task::AbortHandle {
+        self.inner.abort_handle()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.inner.is_finished()
+    }
+
+    pub fn id(&self) -> tokio::task::Id {
+        self.inner.id()
+    }
+}
+
+impl<T: 'static> Future for JoinHandle<T> {
+    type Output = std::result::Result<T, tokio::task::JoinError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match Pin::new(&mut self.inner).poll(cx) {
+            Poll::Ready(Ok(boxed)) => Poll::Ready(Ok(*boxed
+                .downcast::<T>()
+                .expect("mj_core::runtime::JoinHandle output type mismatch"))),
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// Wrapper around [`JoinHandle`] that aborts the task when dropped.
+#[derive(Debug)]
+pub struct AbortOnDropHandle<T>(JoinHandle<T>);
+
+impl<T> AbortOnDropHandle<T> {
+    pub fn new(handle: JoinHandle<T>) -> Self {
+        Self(handle)
+    }
+
+    pub fn abort(&self) {
+        self.0.abort();
+    }
+
+    pub fn abort_handle(&self) -> tokio::task::AbortHandle {
+        self.0.abort_handle()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+}
+
+impl<T> Drop for AbortOnDropHandle<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<T: 'static> Future for AbortOnDropHandle<T> {
+    type Output = std::result::Result<T, tokio::task::JoinError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx)
+    }
+}
+
+#[track_caller]
+fn spawn_erased(future: ErasedFuture) -> tokio::task::JoinHandle<ErasedOutput> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "this is the one place tasks are handed to tokio"
+    )]
+    tokio::spawn(future)
+}
+
+#[track_caller]
+fn spawn_on_erased(
+    runtime: &tokio::runtime::Handle,
+    future: ErasedFuture,
+) -> tokio::task::JoinHandle<ErasedOutput> {
+    runtime.spawn(future)
+}
+
+/// Start a task on an explicit runtime handle with both future and output
+/// type-erased before reaching Tokio.
+#[track_caller]
+pub fn spawn_on<F>(runtime: &tokio::runtime::Handle, future: F) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let boxed: ErasedFuture = Box::pin(async move { Box::new(future.await) as ErasedOutput });
+    JoinHandle::new(spawn_on_erased(runtime, boxed))
+}
+
+#[track_caller]
+fn spawn_blocking_erased(work: ErasedBlocking) -> tokio::task::JoinHandle<ErasedOutput> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "this is the one place blocking work is handed to tokio"
+    )]
+    tokio::task::spawn_blocking(work)
+}
 
 /// How to treat blocking-pool work that is not guarded by [`block_on`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,10 +265,7 @@ impl ShutdownState {
     /// Drive `future` on a dedicated OS thread outside Tokio's `spawn_blocking`
     /// pool so composite async operations that await `spawn_blocking` (or nest
     /// `spawn_off_async_workers`) can never starve the bounded blocking pool.
-    fn spawn_off_async_workers_with<F>(
-        &'static self,
-        future: F,
-    ) -> tokio::task::JoinHandle<Result<F::Output>>
+    fn spawn_off_async_workers_with<F>(&'static self, future: F) -> JoinHandle<Result<F::Output>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -279,13 +409,23 @@ pub fn block_on<F: Future>(future: F) -> Result<F::Output> {
 /// [`tokio::runtime::Handle::block_on`] the work simply runs. On a
 /// current-thread runtime there is no other thread to hand tasks to, so the
 /// work runs in place there too; the daemon uses the multi-thread runtime.
-pub fn off_async_worker<R>(work: impl FnOnce() -> R) -> R {
+fn off_async_worker_erased(work: &mut dyn FnMut()) {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(work)
         }
         _ => work(),
     }
+}
+
+pub fn off_async_worker<R>(work: impl FnOnce() -> R) -> R {
+    let mut work = Some(work);
+    let mut output = None;
+    off_async_worker_erased(&mut || {
+        let f = work.take().expect("off_async_worker calls work once");
+        output = Some(f());
+    });
+    output.expect("off_async_worker produces a result")
 }
 
 /// Spawn `future`, whose synchronous waits must not hold an async worker
@@ -305,7 +445,7 @@ pub fn off_async_worker<R>(work: impl FnOnce() -> R) -> R {
 /// On a current-thread runtime there is no worker thread to free, and
 /// `Handle::block_on` on another thread cannot drive that runtime's timers or
 /// I/O, so the future is spawned as an ordinary task there.
-pub fn spawn_off_async_workers<F>(future: F) -> tokio::task::JoinHandle<Result<F::Output>>
+pub fn spawn_off_async_workers<F>(future: F) -> JoinHandle<Result<F::Output>>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
@@ -313,30 +453,24 @@ where
     SHUTDOWN.spawn_off_async_workers_with(future)
 }
 
-/// Start a task, as `tokio::spawn` does, with the future boxed first.
+/// Start a task, as `tokio::spawn` does, with both the future and its output
+/// type-erased before reaching Tokio.
 ///
 /// Tokio generates its task machinery (about thirty functions) once for every
-/// type of future it is handed, and every `async` block is its own type. A
-/// boxed future has one type for each output type, so that code is generated
-/// once for each output type instead of once for each call. Measured on
-/// `mj-daemon`'s tests, where task machinery was over half of the generated
-/// code: the compile went from 6.9 GB and 64 s to 5.0 GB and 52 s. The cost at
-/// run time is one allocation when a task starts.
+/// `(Future, Output)` type pair it is handed. Boxing the future and erasing
+/// its output into `Box<dyn Any + Send>` behind one non-generic call in
+/// `mj-core` collapses those instantiations to one for the whole workspace.
 ///
 /// `clippy.toml` disallows calling `tokio::spawn` directly so that new code
 /// comes through here.
 #[track_caller]
-pub fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let boxed: std::pin::Pin<Box<dyn Future<Output = F::Output> + Send>> = Box::pin(future);
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "this is the one place tasks are handed to tokio"
-    )]
-    tokio::spawn(boxed)
+    let boxed: ErasedFuture = Box::pin(async move { Box::new(future.await) as ErasedOutput });
+    JoinHandle::new(spawn_erased(boxed))
 }
 
 tokio::task_local! {
@@ -359,26 +493,23 @@ pub async fn track_blocking_work<F: Future>(
 }
 
 /// Run blocking work on tokio's blocking pool, as
-/// `tokio::task::spawn_blocking` does, with the closure boxed first for the
-/// same reason as [`spawn`]. Inside [`track_blocking_work`] the closure is
-/// counted by that tracker until it returns.
+/// `tokio::task::spawn_blocking` does, with both the closure and its output
+/// type-erased before reaching Tokio for the same reason as [`spawn`]. Inside
+/// [`track_blocking_work`] the closure is counted by that tracker until it
+/// returns.
 #[track_caller]
-pub fn spawn_blocking<R>(work: impl FnOnce() -> R + Send + 'static) -> tokio::task::JoinHandle<R>
+pub fn spawn_blocking<R>(work: impl FnOnce() -> R + Send + 'static) -> JoinHandle<R>
 where
     R: Send + 'static,
 {
     let owner = BLOCKING_OWNER
         .try_with(tokio_util::task::TaskTracker::token)
         .ok();
-    let boxed: Box<dyn FnOnce() -> R + Send> = Box::new(move || {
+    let boxed: ErasedBlocking = Box::new(move || {
         let _owner = owner;
-        work()
+        Box::new(work()) as ErasedOutput
     });
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "this is the one place blocking work is handed to tokio"
-    )]
-    tokio::task::spawn_blocking(boxed)
+    JoinHandle::new(spawn_blocking_erased(boxed))
 }
 
 /// Configure the daemon's Tokio runtime, including its blocking pool.

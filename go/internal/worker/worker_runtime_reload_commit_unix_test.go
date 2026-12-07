@@ -1182,7 +1182,9 @@ func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *
 	if err := commitPendingReload(root, &pending); err != nil {
 		t.Fatal(err)
 	}
-	// Crash before the relay's Committed phase is persisted.
+	// Crash before the relay's Committed phase is persisted: dropping the
+	// relay releases the root's exclusive lock.
+	relay.Shutdown()
 	if _, err := RollForwardPendingReloadIfAny(root); err != nil {
 		t.Fatal(err)
 	}
@@ -1211,6 +1213,7 @@ func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *
 	if err := relay.reconcileCommittedReload(*accepted.AcceptedReloadOperationID); err != nil {
 		t.Fatal(err)
 	}
+	relay.Shutdown()
 	relay, err = DurableRelayOpen(root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
@@ -1237,6 +1240,7 @@ func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *
 	if err := relay.reconcileCommittedReload("move"); err != nil {
 		t.Fatal(err)
 	}
+	relay.Shutdown()
 	relay, err = DurableRelayOpen(root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)

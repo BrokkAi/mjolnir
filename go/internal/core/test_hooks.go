@@ -208,6 +208,13 @@ func InstallFakeCommand(directory, program, script string) {
 	installFakeWithDispatcher(FakeCommandDispatcher(), directory, program, script)
 }
 
+// InstallScriptOnlyFake installs a stand-in without the worker lifecycle
+// shortcuts in the default dispatcher. The script itself is read by the
+// shell, never executed. Unix only.
+func InstallScriptOnlyFake(directory, program, script string) {
+	installFakeWithDispatcher(ScriptOnlyFakeDispatcher(), directory, program, script)
+}
+
 // InstallFakeWorker installs a worker stand-in, like InstallFakeCommand, that
 // carries a test binary's worker stamp, so controller code running in a test
 // accepts it as a matching worker.

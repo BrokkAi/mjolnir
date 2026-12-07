@@ -184,8 +184,9 @@ type newArgs struct {
 	at *string
 	// noLaterHistory, with --at, gives the workspace the full history up to
 	// that commit and --base, and nothing later: no later commits, branches,
-	// tags, or origin remote. --base must then be a full commit ID. The
-	// session cannot be resumed or moved. Requires at.
+	// tags, or origin remote. --base must then be a full commit ID. Resume
+	// and Move keep this limit: the workspace gets back only that history
+	// and the session's own work. Requires at.
 	noLaterHistory bool
 	// branch, with --at, is the new branch to create there; otherwise the
 	// existing branch to check out.
@@ -284,7 +285,7 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("bundle", "Existing bundle to run. Bare targets use `--project-directory` instead", storeOptional(&args.bundle))
 	meta.option("project_directory", "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project", storeOptional(&args.projectDirectory))
 	meta.option("at", "Start the workspace checked out at this full commit ID in the bundle's primary repository", storeOptional(&args.at), withValueName("SHA"))
-	meta.flag(&args.noLaterHistory, "no_later_history", "With --at, give the workspace the full history up to that commit and --base, and nothing later: no later commits, branches, tags, or origin remote. --base must then be a full commit ID. The session cannot be resumed or moved", requires("at"))
+	meta.flag(&args.noLaterHistory, "no_later_history", "With --at, give the workspace the full history up to that commit and --base, and nothing later: no later commits, branches, tags, or origin remote. --base must then be a full commit ID. Resume and Move keep this limit: the workspace gets back only that history and the session's own work", requires("at"))
 	meta.option("branch", "With --at, the new branch to create there; otherwise the existing branch to check out", storeOptional(&args.branch))
 	meta.option("base", "Record this Git revision as the diff base, when it should not be --at", storeOptional(&args.base), withValueName("REV"))
 	meta.option("workspace_id", "Workspace id to create the session in. `--workspace NAME` names the same workspace by name", storeOptional(&args.workspaceID))
@@ -1215,6 +1216,10 @@ func stopTasks(ctx context.Context, api *apiClient, args *stopTaskArgs) (stopTas
 // `$MJ_KEEP_DIR` travels with Move but is not saved when the session is
 // suspended.
 type suspendArgs struct {
+	// interrupt stops running or starting turns, live monitors, or queued
+	// work instead of refusing. Does not imply --discard-untracked or
+	// --abort-operation.
+	interrupt bool
 	// session is the session id, as `mj sessions` lists it.
 	session *string
 	// misplacedSession (positional SESSION, hidden) is taken only so the
@@ -1251,6 +1256,7 @@ type suspendArgs struct {
 // bind declares the suspend options on cmd.
 func (args *suspendArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
+	meta.flag(&args.interrupt, "interrupt", "Stop running or starting turns, live monitors, or queued work instead of refusing. Does not imply --discard-untracked or --abort-operation")
 	meta.flag(&args.historyOnly, "history_only", "Save conversation history and resume into a fresh checkout. Tearing down a managed clone also removes the shared .git directory used by any external linked worktrees", conflictsWith("without_checkpoint", "fix_blockers"))
 	meta.flag(&args.fixBlockers, "fix_blockers", "Clear hidden index flags and move eligible worktrees inside the clone", conflictsWith("without_checkpoint", "dry_run"))
 	meta.option("session", sessionIDHelp, storeOptional(&args.session))
@@ -2035,6 +2041,7 @@ func nameLaunchFlags(err error) error {
 func nameSuspendFlags(err error) error {
 	message := err.Error()
 	named := strings.ReplaceAll(message, "acknowledge_unpublished_work=true", "--acknowledge-unpublished-work")
+	named = strings.ReplaceAll(named, "interrupt=true", "--interrupt")
 	if named == message {
 		return err
 	}
@@ -2995,7 +3002,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 			return fmt.Errorf("Session %s has no verified checkpoint, so suspending without a checkpoint cannot be resumed. The session is still running; pass `--yes` to confirm stopping %s with no resumable checkpoint.", session, session)
 		}
 	}
-	consent := core.SuspendConsent{WithoutCheckpoint: args.withoutCheckpoint, ConfirmNoCheckpoint: args.yes, HistoryOnly: args.historyOnly}
+	consent := core.SuspendConsent{Interrupt: args.interrupt, WithoutCheckpoint: args.withoutCheckpoint, ConfirmNoCheckpoint: args.yes, HistoryOnly: args.historyOnly}
 	if args.discardUntracked {
 		consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
 	}

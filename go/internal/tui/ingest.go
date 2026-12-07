@@ -981,6 +981,14 @@ type ingestChangedRecord struct {
 }
 
 func (d *DashboardState) SetState(state core.StateState) {
+	// The published mirror time reaches the records through the daemon's
+	// verdict, which sees the committed mirror owner.
+	for id, verdict := range d.sessionVerdicts.Get().All() {
+		if record, ok := state.Sessions.Get(id); ok && !core.ValueEqual(record.PublishedMirrorAtMs, verdict.PublishedMirrorAtMs) {
+			record.PublishedMirrorAtMs = verdict.PublishedMirrorAtMs
+			state.Sessions.Insert(id, record)
+		}
+	}
 	stoppedBySuspend := d.subagentsStoppedBySuspend(&state)
 	changedIDs := map[string]struct{}{}
 	for id := range d.durableRecords.Changes(state.Sessions, ingestJSONEqual[core.SessionRecord]) {

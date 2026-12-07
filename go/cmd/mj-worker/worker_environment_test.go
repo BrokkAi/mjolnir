@@ -602,9 +602,11 @@ func runControlScript(executor core.BoundedProcessExecutor, script targets.Contr
 func TestCheckpointWorkerRemainsVisibleAndStoppableAfterCleanReexec(t *testing.T) {
 	root := t.TempDir()
 	workerRoot := filepath.Join(root, "worker")
-	if _, err := worker.DurableRelayOpen(workerRoot, stopTestSession, "test"); err != nil {
+	relay, err := worker.DurableRelayOpen(workerRoot, stopTestSession, "test")
+	if err != nil {
 		t.Fatal(err)
 	}
+	relay.Shutdown() // drop(DurableRelay::open(..)): the checkpoint worker takes the root's lock.
 	stageWorkers(t, workerRoot)
 	config := filepath.Join(root, "launch.json")
 	writeJSON(t, config, map[string]any{

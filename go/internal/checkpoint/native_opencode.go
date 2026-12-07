@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"modernc.org/libc"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -292,7 +293,7 @@ func opencodeRelocate(data []byte, id string, targetCwd string) ([]byte, error) 
 func opencodeRelocateFile(path, id, cwd string) error {
 	ctx := context.Background()
 	// Foreign keys are enforced, as Rust's bundled SQLite does.
-	db, err := sql.Open("sqlite", sqliteURI(path, "_pragma=foreign_keys(1)"))
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, "_pragma=foreign_keys(1)"))
 	if err != nil {
 		return err
 	}

@@ -84,7 +84,7 @@ const cargoMetadata = () => {
   return JSON.parse(run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1']));
 }
 const metadataPackages = () => {
-  return cargoMetadata().packages.filter(pkg => pkg.publish !== []);
+  return cargoMetadata().packages.filter(pkg => pkg.publish == null || pkg.publish.length > 0);
 }
 const assertPublishOrder = () => {
   const packages = metadataPackages();
@@ -238,6 +238,23 @@ const artifactNames = (runId) => {
 const downloadArtifact = (runId, name, directory) => {
   gh(['run', 'download', String(runId), '--repo', REPO, '--name', name, '--dir', directory], { inherit: true });
 }
+const verifyTrustedPublisherArtifact = ({ runId, name, provider, environment, packages }) => {
+  assert.ok(artifactNames(runId).has(name), `missing trusted-publisher artifact ${name}`);
+  const temporary = mkdtempSync(join(tmpdir(), 'mj-trusted-publisher-'));
+  try {
+    downloadArtifact(runId, name, temporary);
+    const evidence = JSON.parse(readFileSync(join(temporary, 'trusted-publishing-evidence.json'), 'utf8'));
+    assert.deepEqual(
+      { commit: evidence.commit, tag: evidence.tag, publication: evidence.publication, provider: evidence.provider, environment: evidence.environment },
+      { commit, tag, publication: false, provider, environment },
+      `${name} does not identify this non-publishing authorization check`,
+    );
+    assert.deepEqual(evidence.packages.toSorted(), packages.toSorted(), `${name} checked a different package set`);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
 const walkFiles = (directory, prefix = '') => {
   const files = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -400,7 +417,9 @@ const verifyAuthorization = async () => {
   assert.equal(plan.previous_release_tag, 'v2.81.1');
   const evidence = plan.publisher_evidence;
   assert.ok(evidence, 'plan is missing publisher_evidence');
+  const authorizationRuns = plan.authorization_runs || {};
   const kind = destinationKind();
+  await preflightRun();
   if (kind === 'github-release' || kind === 'container-image') {
     assertRunContext(evidence.github_release_run_id, {
       name: 'GitHub Release', event: 'push', head_branch: plan.previous_release_tag,
@@ -408,11 +427,14 @@ const verifyAuthorization = async () => {
     });
     assertGitHubJob(evidence.github_release_run_id, 'Create GitHub Release');
     assert.match(releaseWorkflow, /permissions:\n      actions: write\n      contents: write/);
+    assertGitHubJob(plan.preflight_run_id, 'Create GitHub Release');
     if (kind === 'github-release') {
       console.log('authorization: the configured GitHub token published v2.81.1 through Create GitHub Release, and the current release job has contents:write');
       return;
     }
     assertGitHubJob(evidence.github_release_run_id, 'Publish daemon image / Build amd64');
+    assertGitHubJob(plan.preflight_run_id, 'Publish daemon image / Build amd64');
+    assertGitHubJob(plan.preflight_run_id, 'Publish daemon image / Build arm64');
     assertGitHubJob(evidence.github_release_run_id, 'Publish daemon image / Build arm64');
     for (const imageTag of ['2.81.1', `sha-${plan.previous_release_commit.slice(0, 7)}`]) {
       const revisions = await ghcrRevisions(imageTag);
@@ -421,31 +443,29 @@ const verifyAuthorization = async () => {
     assert.match(publishImageWorkflow, /permissions:\n  contents: read\n  packages: write/);
     console.log('authorization: the configured GitHub token built and published both GHCR v2.81.1 architectures from the previous release commit, and the current image workflow has packages:write');
   } else if (kind === 'crates.io') {
-    assertRunContext(evidence.crates_run_id, {
-      name: 'Publish to crates.io', event: 'workflow_dispatch', head_branch: plan.previous_release_tag,
-      head_sha: plan.previous_release_commit, conclusion: 'success',
+    const runId = authorizationRuns.crates_run_id;
+    assert.ok(runId, 'plan is missing authorization_runs.crates_run_id');
+    assertRunContext(runId, {
+      name: 'Publish to crates.io', event: 'workflow_dispatch',
+      head_sha: commit, conclusion: 'success',
     });
-    assertGitHubJob(evidence.crates_run_id, 'Publish crates');
-    const deployments = ghJson(`repos/${REPO}/deployments?ref=${plan.previous_release_tag}&per_page=100`);
-    assert.ok(deployments.some(item => item.environment === 'crates-io' && item.sha === plan.previous_release_commit), 'no successful crates-io environment deployment is recorded for v2.81.1');
-    const records = await cratesIndex(destinationCrate());
-    assert.ok(records.some(record => record.vers === '2.81.1' && !record.yanked), `${destinationCrate()} v2.81.1 is not published by the configured crates.io identity`);
+    assertGitHubJob(runId, 'Verify crates.io trusted publishing');
+    const deployments = ghJson(`repos/${REPO}/deployments?per_page=100`);
+    assert.ok(deployments.some(item => item.environment === 'crates-io' && item.sha === commit), 'no current crates-io environment deployment is recorded for the release commit');
+    verifyTrustedPublisherArtifact({ runId, name: `crates-trusted-publishing-preflight-${tag}`, provider: 'crates.io', environment: 'crates-io', packages: CRATES });
     assert.match(cratesWorkflow, /environment: crates-io\n[\s\S]*id-token: write/);
-    console.log('authorization: crates.io Trusted Publishing through the crates-io environment/OIDC published this configured destination at v2.81.1');
+    console.log(`authorization: the current ${runId} run exchanged GitHub OIDC for a crates.io token and verified all ${CRATES.length} crate trust configurations`);
   } else if (kind === 'npm') {
-    assertRunContext(evidence.npm_run_id, {
-      name: 'Package and publish npm', event: 'workflow_run', head_branch: 'master', conclusion: 'success',
+    const runId = authorizationRuns.npm_run_id;
+    assert.ok(runId, 'plan is missing authorization_runs.npm_run_id');
+    assertRunContext(runId, {
+      name: 'Package and publish npm', event: 'workflow_dispatch',
+      head_sha: commit, conclusion: 'success',
     });
-    assertGitHubJob(evidence.npm_run_id, 'Publish npm packages');
-    const pkg = destinationNpm();
-    const response = await npmVersion(pkg, '2.81.1');
-    assert.equal(response.status, 200, `npm proof missing for ${pkg}@2.81.1`);
-    const data = await response.json();
-    assert.equal(data._npmUser?.name, 'GitHub Actions', `${pkg}@2.81.1 was not published by npm trusted publishing`);
-    assert.equal(data._npmUser?.trustedPublisher?.id, 'github', `${pkg}@2.81.1 has no GitHub trusted-publisher identity`);
-    assert.ok(data.dist?.attestations?.url, `${pkg}@2.81.1 has no provenance attestation`);
+    assertGitHubJob(runId, 'Verify npm trusted publishing');
+    verifyTrustedPublisherArtifact({ runId, name: `npm-trusted-publishing-preflight-${tag}`, provider: 'npm', environment: 'npm-publish', packages: NPM });
     assert.match(npmWorkflow, /environment: npm-publish\n[\s\S]*id-token: write/);
-    console.log(`authorization: npm Trusted Publishing with provenance published ${pkg}@2.81.1 through the npm-publish environment/OIDC`);
+    console.log(`authorization: the current ${runId} run exchanged GitHub OIDC for npm tokens and verified all ${NPM.length} package trust configurations`);
   } else if (kind === 'homebrew') {
     assertRunContext(evidence.homebrew_run_id, {
       name: 'Update formulae', event: 'schedule', head_branch: 'main', conclusion: 'success',

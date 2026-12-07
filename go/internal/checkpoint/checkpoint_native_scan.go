@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -192,7 +192,8 @@ func CollectNativeSyncArtifacts(harness core.HarnessKind, home string, sessionID
 		case harness == core.HarnessKindDsh && strings.HasSuffix(name, ".jsonl.zstd"):
 			syncType = core.SyncTypeCompressedAppendLog
 		case (harness == core.HarnessKindClaude || harness == core.HarnessKindCodex ||
-			harness == core.HarnessKindMuse || harness == core.HarnessKindAntigravity) &&
+			harness == core.HarnessKindMuse || harness == core.HarnessKindMuseNative ||
+			harness == core.HarnessKindAntigravity) &&
 			strings.HasSuffix(name, ".jsonl") && !isProjectMemoryArtifact(path):
 			syncType = core.SyncTypeAppendLog
 		default:
@@ -266,19 +267,34 @@ func nativeArtifactPaths(artifacts []core.NativeArtifact) []string {
 // none of which is a conversation.
 func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []string) bool {
 	roots := harness.NativeSessionDirs()
+	var sessionFiles []string
 	for _, path := range relativePaths {
 		if isProjectMemoryArtifact(path) || !slices.ContainsFunc(roots, func(root string) bool { return checkpointPathStartsWith(path, root) }) {
 			continue
 		}
+		sessionFiles = append(sessionFiles, path)
+	}
+	switch harness {
+	case core.HarnessKindAntigravity:
 		// agy's `brain` files only support the conversation, which lives in
 		// its database; agy loads a conversation without one and fails at
 		// the next prompt, so the files alone are no history.
-		if harness != core.HarnessKindAntigravity || isSqliteNativeDatabase(harness, path) ||
-			isAntigravityLegacyConversation(path) {
-			return true
+		return slices.ContainsFunc(sessionFiles, func(path string) bool {
+			return isSqliteNativeDatabase(harness, path) || isAntigravityLegacyConversation(path)
+		})
+	case core.HarnessKindMcode:
+		// mcode creates its database when it starts, so the database alone
+		// is no conversation. The messages are in the session's directory,
+		// which the session's record in the database names.
+		database, messages := false, false
+		for _, path := range sessionFiles {
+			database = isSqliteNativeDatabase(harness, path) || database
+			name, hasName := checkpointFileName(path)
+			messages = (checkpointPathStartsWith(path, "v2/sessions") && hasName && name == "messages.jsonl") || messages
 		}
+		return database && messages
 	}
-	return false
+	return len(sessionFiles) > 0
 }
 
 // ArchiveHoldsNativeConversation is whether the archive holds the
@@ -338,7 +354,7 @@ func CollectImportNativeArtifacts(harness core.HarnessKind, home string, session
 			Mode:         0o600,
 		}}, nil
 	}
-	if harness == core.HarnessKindMuse {
+	if harness.IsMuse() {
 		return collectMuseImportArtifacts(home, sessionID, sourcePath)
 	}
 	if harness != core.HarnessKindCodex {
@@ -732,12 +748,14 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 		selected = inside && kimiSessionArtifact(relative, sessionID)
 	case core.HarnessKindGrok:
 		selected = inside && grokSessionArtifact(relative, sessionID)
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		selected = inside && name == "session.jsonl"
 	case core.HarnessKindOpenCode:
 		selected = isOpencodeNativeArtifact(relative)
 	case core.HarnessKindAntigravity:
 		selected = isAntigravityNativeArtifact(relative, sessionID)
+	case core.HarnessKindMcode:
+		selected = isMcodeNativeArtifact(relative, sessionID)
 	case core.HarnessKindDsh:
 		selected = isDshSessionRecord(relative, sessionID) || isDshNativeLog(relative, sessionID)
 	default:
@@ -840,6 +858,52 @@ func dshNativeLogParts(relativePath string) (string, bool) {
 // data directory, so the database is the session's native state.
 func isOpencodeNativeArtifact(relativePath string) bool {
 	return checkpointPathEqual(relativePath, OpencodeDatabase)
+}
+
+// mcodeDatabase is MiniMax Code's database of session records and message
+// rows. A session's record names the directory under `v2/sessions` that holds
+// its conversation. Every session of a data directory shares the database,
+// and a session home has one data directory.
+const mcodeDatabase = "v2/sqlite/runtime-state.sqlite"
+
+// isMcodeNativeArtifact: a native session's own MiniMax Code files: its
+// database, mcodeDatabase; everything in its conversation directory,
+// `v2/sessions/<YYYY>/<MM>/<DD>/<time>-session_<encoded ID>/`, which holds
+// `messages.jsonl`; and its directory `sessions/<session ID>/`. Never the
+// database's backups or another session's directories. mcode 0.8 encodes the
+// session ID as unpadded base64url and keeps the first 180 characters.
+func isMcodeNativeArtifact(relativePath string, sessionID string) bool {
+	if checkpointPathEqual(relativePath, mcodeDatabase) {
+		return true
+	}
+	components := checkpointComponents(relativePath)
+	if len(components) == 0 || components[0].kind != checkpointComponentNormal {
+		return false
+	}
+	switch components[0].text {
+	case "sessions":
+		return len(components) > 2 &&
+			components[1] == checkpointComponent{checkpointComponentNormal, sessionID}
+	case "v2":
+		if len(components) < 2 || components[1] != (checkpointComponent{checkpointComponentNormal, "sessions"}) {
+			return false
+		}
+		encoded := base64.RawURLEncoding.EncodeToString([]byte(sessionID))
+		if len(encoded) > 180 {
+			encoded = encoded[:180]
+		}
+		suffix := "-session_" + encoded
+		// The last component is the file; only a directory above it names the
+		// session. The remaining path has a parent only when it is not empty.
+		remaining := components[2:]
+		if len(remaining) == 0 {
+			return false
+		}
+		return slices.ContainsFunc(remaining[:len(remaining)-1], func(component checkpointComponent) bool {
+			return utf8.ValidString(component.text) && strings.HasSuffix(component.text, suffix)
+		})
+	}
+	return false
 }
 
 // antigravityConversations is where agy keeps one SQLite database per
@@ -973,6 +1037,8 @@ func isSqliteNativeDatabase(harness core.HarnessKind, relativePath string) bool 
 		parent, hasParent := checkpointParent(relativePath)
 		extension, hasExtension := checkpointExtension(relativePath)
 		return hasParent && checkpointPathEqual(parent, antigravityConversations) && hasExtension && extension == "db"
+	case core.HarnessKindMcode:
+		return checkpointPathEqual(relativePath, mcodeDatabase)
 	}
 	return false
 }
@@ -1097,7 +1163,7 @@ const (
 // copy and moves any log the copy keeps into its file.
 func sqliteCopyInto(source string, destination string, label string, edit func(*sql.Conn) error) error {
 	ctx := context.Background()
-	sourceDB, err := sql.Open("sqlite", sqliteURI(source, "mode=ro"))
+	sourceDB, err := sql.Open("sqlite", core.SQLiteFileURI(source, "mode=ro"))
 	if err != nil {
 		return err
 	}
@@ -1121,7 +1187,7 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 		if !ok {
 			return errors.New("the SQLite driver cannot back up a database")
 		}
-		backup, err := backuper.NewBackup(sqliteURI(destination, ""))
+		backup, err := backuper.NewBackup(core.SQLiteFileURI(destination, ""))
 		if err != nil {
 			return err
 		}
@@ -1166,7 +1232,7 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 
 	// Rust's bundled SQLite enforces foreign keys on every connection; an
 	// edit that must not (OpenCode's retain_session) turns them off itself.
-	copyDB, err := sql.Open("sqlite", sqliteURI(destination, "_pragma=foreign_keys(1)"))
+	copyDB, err := sql.Open("sqlite", core.SQLiteFileURI(destination, "_pragma=foreign_keys(1)"))
 	if err != nil {
 		return err
 	}
@@ -1188,32 +1254,6 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 		return err
 	}
 	return copyDB.Close()
-}
-
-// sqliteURI names a database file as the SQLite URI the driver opens, so
-// that no character of the path is read as a query or as a driver option.
-func sqliteURI(path string, query string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for i := 0; i < len(slashed); i++ {
-		b := slashed[i]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
-	if query != "" {
-		uri.WriteByte('?')
-		uri.WriteString(query)
-	}
-	return uri.String()
 }
 
 func kimiSessionArtifact(relative string, sessionID string) bool {

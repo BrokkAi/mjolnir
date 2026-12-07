@@ -6,9 +6,11 @@ package sessionwiki
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // conversationRoles is Rust's CONVERSATION_ROLES.
@@ -36,4 +38,10 @@ func roleName(role brokksessionwiki.Role) string {
 		return "tool"
 	}
 	panic(fmt.Sprintf("unknown role %q", string(role)))
+}
+
+// archiveSpaceOverState sizes archives using a State view so borrowed
+// owners remain visible (Rust's test-only archive_space_over_state).
+func archiveSpaceOverState(sessionsRoot string, state *core.StateState, now time.Time, olderThanDays *uint32) (core.ArchiveSpacePreview, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_space_over_state")
 }
