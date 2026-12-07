@@ -14,13 +14,17 @@ struct State {
     outbox_pending: bool,
     parent_accepted: bool,
     receipt: bool,
+    row_accepted_ordinal: Option<u8>,
+    parent_finished_through: u8,
+    correction: bool,
+    unanswered: bool,
+    park_order_violation: bool,
     // Volatile coordinator and worker state.
     daemon_up: bool,
     daemon_observed: bool,
     worker_up: bool,
     pending_local_finish: bool,
     peer_inflight: bool,
-    parent_turn_ended: bool,
     parked: bool,
     // Each crash may happen at most once, and witnesses name its window.
     daemon_crashed: bool,
@@ -44,7 +48,9 @@ enum Action {
     ParentEnd,
     Park,
 }
-struct CrashModel;
+struct CrashModel {
+    ignore_row_gate: bool,
+}
 fn identity() -> SubagentFinishIdentity {
     SubagentFinishIdentity::Turn {
         start_position: 1,
@@ -56,27 +62,34 @@ impl Model for CrashModel {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        vec![State {
-            handback: true,
-            noticed: false,
-            marker: false,
-            row: false,
-            outbox_pending: false,
-            parent_accepted: false,
-            receipt: false,
-            daemon_up: true,
-            daemon_observed: true,
-            worker_up: true,
-            pending_local_finish: true,
-            peer_inflight: false,
-            parent_turn_ended: false,
-            parked: false,
-            daemon_crashed: false,
-            worker_crashed: false,
-            daemon_notice_window: false,
-            worker_receipt_window: false,
-            worker_pending_window: false,
-        }]
+        [false, true]
+            .into_iter()
+            .map(|unanswered| State {
+                handback: true,
+                noticed: false,
+                marker: false,
+                row: false,
+                outbox_pending: false,
+                parent_accepted: false,
+                receipt: false,
+                row_accepted_ordinal: None,
+                parent_finished_through: 0,
+                correction: false,
+                unanswered,
+                park_order_violation: false,
+                daemon_up: true,
+                daemon_observed: true,
+                worker_up: true,
+                pending_local_finish: true,
+                peer_inflight: false,
+                parked: false,
+                daemon_crashed: false,
+                worker_crashed: false,
+                daemon_notice_window: false,
+                worker_receipt_window: false,
+                worker_pending_window: false,
+            })
+            .collect()
     }
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
         if s.daemon_up && s.daemon_observed && !s.noticed {
@@ -109,16 +122,14 @@ impl Model for CrashModel {
         if s.outbox_pending {
             out.push(Action::Deliver);
         }
-        if s.parent_accepted && !s.parent_turn_ended {
+        let newest = s
+            .row_accepted_ordinal
+            .unwrap_or(0)
+            .max(u8::from(s.parent_accepted));
+        if newest > s.parent_finished_through {
             out.push(Action::ParentEnd);
         }
-        if s.daemon_up
-            && s.worker_up
-            && s.marker
-            && s.parent_turn_ended
-            && !s.peer_inflight
-            && !s.parked
-        {
+        if s.daemon_up && s.worker_up && !s.peer_inflight && !s.parked {
             out.push(Action::Park);
         }
     }
@@ -191,6 +202,8 @@ impl Model for CrashModel {
             Action::Settle => {
                 let image = ChildFinishImage {
                     confirmed_ordinal: s.receipt.then_some(1),
+                    unanswered: s.unanswered,
+                    peer_possible: true,
                     plain_key: "plain".into(),
                     correction_key: "correction".into(),
                     ..Default::default()
@@ -220,8 +233,10 @@ impl Model for CrashModel {
                         }
                         n.marker = true;
                         n.row = true;
+                        n.row_accepted_ordinal = Some(ordinal as u8);
                     }
-                    SettlementPlan::InsertPending { .. } => {
+                    SettlementPlan::InsertPending { key } => {
+                        n.correction = key == "correction";
                         n.marker = true;
                         n.row = true;
                         n.outbox_pending = true;
@@ -231,10 +246,36 @@ impl Model for CrashModel {
             }
             Action::Deliver => {
                 n.outbox_pending = false;
+                n.row_accepted_ordinal = Some(if s.correction || !s.parent_accepted {
+                    2
+                } else {
+                    1
+                });
                 n.parent_accepted = true;
             }
-            Action::ParentEnd => n.parent_turn_ended = true,
+            Action::ParentEnd => {
+                n.parent_finished_through = s
+                    .row_accepted_ordinal
+                    .unwrap_or(0)
+                    .max(u8::from(s.parent_accepted));
+            }
             Action::Park => {
+                let parent_wait = s
+                    .row_accepted_ordinal
+                    .is_none_or(|ordinal| s.parent_finished_through < ordinal);
+                let image = ChildFinishImage {
+                    report_fact: Some(if s.marker {
+                        ReportFact::Told
+                    } else {
+                        ReportFact::Awaiting
+                    }),
+                    parent_wait: Some(parent_wait && !self.ignore_row_gate),
+                    ..Default::default()
+                };
+                if !settle_child_step(&image).contains(&ChildEffect::Park) {
+                    return None;
+                }
+                n.park_order_violation = !s.marker || parent_wait;
                 n.parked = true;
                 n.pending_local_finish = false;
             }
@@ -243,6 +284,9 @@ impl Model for CrashModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always("park_waits_for_authorizing_row", |_, s: &State| {
+                !s.park_order_violation
+            }),
             Property::always("marker_and_row_commit_together", |_, s: &State| {
                 s.marker == s.row
             }),
@@ -285,7 +329,9 @@ impl Model for CrashModel {
 #[test]
 fn daemon_and_worker_crashes_recover_from_durable_state() {
     let started = std::time::Instant::now();
-    let model = CrashModel;
+    let model = CrashModel {
+        ignore_row_gate: false,
+    };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
     println!(
@@ -295,4 +341,18 @@ fn daemon_and_worker_crashes_recover_from_durable_state() {
         started.elapsed()
     );
     checker.assert_properties();
+}
+
+#[test]
+fn park_ignores_authorizing_row_turn_mutant() {
+    let checker = CrashModel {
+        ignore_row_gate: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("park_waits_for_authorizing_row")
+    );
 }
