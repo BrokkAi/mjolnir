@@ -28,9 +28,7 @@ impl Model for NoticeModel {
         for request in 1..=2 {
             if !s.failed.contains(&request) {
                 out.push(Action::Fail(request));
-            } else if !s.reported.values().any(|value| *value == request)
-                && !s.reported.contains_key(&self.key(request))
-            {
+            } else if !s.reported.values().any(|value| *value == request) {
                 out.push(Action::Report(request));
             }
         }
@@ -42,7 +40,11 @@ impl Model for NoticeModel {
                 n.failed.insert(id);
             }
             Action::Report(id) => {
-                n.reported.insert(self.key(id), id);
+                let key = self.key(id);
+                if s.reported.contains_key(&key) {
+                    return None;
+                }
+                n.reported.insert(key, id);
             }
         }
         Some(n)

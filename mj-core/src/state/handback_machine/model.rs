@@ -90,6 +90,7 @@ enum Mutant {
     ParkPending,
     IgnoreParentWait,
     ReminderStalls,
+    ReceiptWithoutAcceptance,
 }
 struct HandbackModel {
     eviction: bool,
@@ -254,7 +255,7 @@ impl Model for HandbackModel {
             out.push(Action::ReminderHandback);
             out.push(Action::ReminderFallback);
         }
-        if s.allow_not_news && s.ended && !s.not_news && !s.marked {
+        if s.allow_not_news && s.ended && !s.not_news {
             out.push(Action::NotNews);
         }
         if s.ended && !s.parked && !s.peer_attempted && !s.reminder_running && !s.not_news {
@@ -266,14 +267,10 @@ impl Model for HandbackModel {
             out.push(Action::PeerLostBeforeAccept);
             out.push(Action::PeerRefusal);
         }
-        if s.ended
-            && !s.reminder_running
-            && (!s.noticed || (s.reminder_resolved && !s.reminder_judged))
-            && !s.not_news
-        {
+        if s.ended && !s.reminder_running && !s.not_news {
             out.push(Action::Notice);
         }
-        if s.ended && !s.reminder_running && !s.marked && !s.not_news {
+        if s.ended && !s.reminder_running && !s.not_news {
             out.push(Action::Reconcile);
         }
         if s.pending {
@@ -315,7 +312,7 @@ impl Model for HandbackModel {
                     noticed_turn: s.noticed.then_some(1),
                     review_open: s.review_open,
                     handback_queued: s.queued,
-                    reminder_turn: s.reminder_resolved,
+                    reminder_turn: s.reminder_resolved && !s.reminder_judged,
                     ..Default::default()
                 };
                 if !settle_child_step(&image).contains(&ChildEffect::Remind) {
@@ -420,7 +417,7 @@ impl Model for HandbackModel {
             }
             Action::PeerAccept | Action::PeerLostAck => {
                 n.peer_inflight = false;
-                n.peer_accepted = true;
+                n.peer_accepted = self.mutant != Mutant::ReceiptWithoutAcceptance;
                 n.peer_report = s.handbacks.get(&1).copied();
                 if let std::collections::btree_map::Entry::Vacant(entry) = n.parent_keys.entry(1) {
                     entry.insert(1);
@@ -461,13 +458,14 @@ impl Model for HandbackModel {
                     return None;
                 }
                 n.reconciled_after_eviction = s.evicted;
-                if self.mutant == Mutant::SplitTransaction {
+                if self.mutant == Mutant::SplitTransaction && !s.marked {
                     n.marked = true;
                     return Some(n);
                 }
                 let image = ChildFinishImage {
                     completed_ordinal: 1,
                     noticed_turn: s.noticed.then_some(1),
+                    reported_finish: s.marked.then(identity),
                     confirmed_ordinal: s.receipts.get(&1).map(|x| u64::from(*x)),
                     unanswered: s.unanswered
                         && !(s.discarded_seen && self.mutant == Mutant::CountDiscardedAdvice),
@@ -482,7 +480,7 @@ impl Model for HandbackModel {
                     n.noticed = true;
                 }
                 match settlement_plan(&image, &identity()) {
-                    SettlementPlan::Skip(_) => {}
+                    SettlementPlan::Skip(_) => return None,
                     SettlementPlan::InsertAccepted { ordinal } => {
                         let row = OutboxRow {
                             accepted: false,
@@ -924,6 +922,11 @@ fn pending_report_is_treated_as_told_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
     println!("{:?}", checker.assert_any_discovery("park_after_report"));
 }
 #[test]
@@ -936,6 +939,11 @@ fn park_ignores_parent_wait_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
     println!("{:?}", checker.assert_any_discovery("park_after_report"));
 }
 
@@ -949,5 +957,31 @@ fn reminder_that_makes_no_progress_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
     println!("{:?}", checker.assert_any_discovery("terminal_settled"));
+}
+
+#[test]
+fn peer_reports_acceptance_without_parent_accepting_mutant() {
+    let checker = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::ReceiptWithoutAcceptance,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("receipt_after_acceptance")
+    );
 }

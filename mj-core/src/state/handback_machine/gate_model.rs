@@ -38,6 +38,7 @@ enum Mutant {
     LocalIgnoresReview,
     FinishIgnoresReview,
     ForgetQueuedOnCrash,
+    JudgeStalls,
 }
 struct GateModel {
     mutant: Mutant,
@@ -87,26 +88,7 @@ impl Model for GateModel {
             out.push(Action::LocalFinish);
         }
         if !s.judged {
-            let blocked = if s.reviewer {
-                reviewer_waits_for_handback(
-                    false,
-                    s.queued && self.mutant != Mutant::ReviewerIgnoresQueue,
-                )
-            } else {
-                let image = ChildFinishImage {
-                    completed_ordinal: 1,
-                    review_open: (s.review_open || s.review_unknown)
-                        && self.mutant != Mutant::IgnoreReview,
-                    handback_queued: s.queued && self.mutant != Mutant::IgnoreQueue,
-                    ..Default::default()
-                };
-                settle_child_step(&image)
-                    .iter()
-                    .any(|effect| matches!(effect, ChildEffect::Wait(_)))
-            };
-            if !blocked {
-                out.push(Action::Judge);
-            }
+            out.push(Action::Judge);
         }
     }
     fn next_state(&self, s: &State, action: Action) -> Option<State> {
@@ -125,7 +107,29 @@ impl Model for GateModel {
                 n.review_opened = true;
             }
             Action::ResolveQueue => n.queued = false,
-            Action::Judge => n.judged = true,
+            Action::Judge => {
+                let blocked = if s.reviewer {
+                    reviewer_waits_for_handback(
+                        false,
+                        s.queued && self.mutant != Mutant::ReviewerIgnoresQueue,
+                    )
+                } else {
+                    let image = ChildFinishImage {
+                        completed_ordinal: 1,
+                        review_open: (s.review_open || s.review_unknown)
+                            && self.mutant != Mutant::IgnoreReview,
+                        handback_queued: s.queued && self.mutant != Mutant::IgnoreQueue,
+                        ..Default::default()
+                    };
+                    settle_child_step(&image)
+                        .iter()
+                        .any(|effect| matches!(effect, ChildEffect::Wait(_)))
+                };
+                if blocked || self.mutant == Mutant::JudgeStalls {
+                    return None;
+                }
+                n.judged = true;
+            }
             Action::LocalFinish => {
                 n.attempted_finish = true;
                 let facts = LocalTurnFacts {
@@ -253,3 +257,5 @@ gate_mutant!(
     ForgetQueuedOnCrash,
     "queue_owns_handback"
 );
+
+gate_mutant!(judge_stalls_mutant, JudgeStalls, "gate_settled");

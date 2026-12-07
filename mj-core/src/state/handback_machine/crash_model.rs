@@ -55,6 +55,8 @@ enum Action {
 struct CrashModel {
     ignore_row_gate: bool,
     receipt_from_outbox: bool,
+    forget_recovery: bool,
+    keep_volatile: bool,
 }
 fn identity() -> SubagentFinishIdentity {
     SubagentFinishIdentity::Turn {
@@ -100,7 +102,7 @@ impl Model for CrashModel {
             .collect()
     }
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
-        if s.daemon_up && s.daemon_observed && !s.noticed {
+        if s.daemon_up && s.daemon_observed {
             out.push(Action::Notice);
         }
         if s.daemon_up && !s.daemon_crashed && !s.parked {
@@ -130,7 +132,7 @@ impl Model for CrashModel {
         if !s.worker_up {
             out.push(Action::RestartWorker);
         }
-        if s.daemon_up && s.daemon_observed && s.noticed && !s.marker {
+        if s.daemon_up && s.daemon_observed {
             out.push(Action::Settle);
         }
         if s.outbox_pending {
@@ -153,6 +155,7 @@ impl Model for CrashModel {
             Action::Notice => {
                 let image = ChildFinishImage {
                     completed_ordinal: 1,
+                    noticed_turn: s.noticed.then_some(1),
                     ..Default::default()
                 };
                 if !settle_child_step(&image).contains(&ChildEffect::MarkNoticed) {
@@ -175,7 +178,8 @@ impl Model for CrashModel {
                 n.daemon_up = true;
                 n.daemon_observed = s.worker_up
                     && s.handback
-                    && recover(&image).contains(&ChildEffect::EnqueueReport);
+                    && recover(&image).contains(&ChildEffect::EnqueueReport)
+                    && !self.forget_recovery;
             }
             Action::PeerSend => {
                 n.pending_local_finish = false;
@@ -210,7 +214,9 @@ impl Model for CrashModel {
                 n.worker_up = false;
                 n.pending_local_finish = false;
                 n.peer_inflight = false;
-                n.peer_reply = None;
+                if !self.keep_volatile {
+                    n.peer_reply = None;
+                }
                 n.worker_crashed = true;
                 n.worker_receipt_window =
                     s.peer_inflight && s.peer_accepted.is_some() && s.receipt.is_none();
@@ -224,12 +230,24 @@ impl Model for CrashModel {
                         noticed_turn: s.noticed.then_some(1),
                         ..Default::default()
                     };
-                    n.daemon_observed =
-                        s.handback && recover(&image).contains(&ChildEffect::EnqueueReport);
+                    n.daemon_observed = s.handback
+                        && recover(&image).contains(&ChildEffect::EnqueueReport)
+                        && !self.forget_recovery;
                 }
             }
             Action::Settle => {
+                let progress = ChildFinishImage {
+                    completed_ordinal: 1,
+                    noticed_turn: s.noticed.then_some(1),
+                    ..Default::default()
+                };
+                if !settle_child_step(&progress).contains(&ChildEffect::EnqueueReport)
+                    || settle_child_step(&progress).contains(&ChildEffect::Remind)
+                {
+                    return None;
+                }
                 let image = ChildFinishImage {
+                    reported_finish: s.marker.then(identity),
                     confirmed_ordinal: s.receipt.map(u64::from),
                     unanswered: s.unanswered,
                     peer_possible: true,
@@ -339,7 +357,8 @@ impl Model for CrashModel {
             }),
             Property::always("crashed_processes_drop_volatile_state", |_, s: &State| {
                 (s.daemon_up || !s.daemon_observed)
-                    && (s.worker_up || (!s.pending_local_finish && !s.peer_inflight))
+                    && (s.worker_up
+                        || (!s.pending_local_finish && !s.peer_inflight && s.peer_reply.is_none()))
             }),
             Property::sometimes("worker_pending_finish_crash_reachable", |_, s: &State| {
                 s.worker_pending_window
@@ -366,6 +385,8 @@ fn daemon_and_worker_crashes_recover_from_durable_state() {
     let model = CrashModel {
         ignore_row_gate: false,
         receipt_from_outbox: false,
+        forget_recovery: false,
+        keep_volatile: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -383,10 +404,17 @@ fn park_ignores_authorizing_row_turn_mutant() {
     let checker = CrashModel {
         ignore_row_gate: true,
         receipt_from_outbox: false,
+        forget_recovery: false,
+        keep_volatile: false,
     }
     .checker()
     .spawn_bfs()
     .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
     println!(
         "{:?}",
         checker.assert_any_discovery("park_waits_for_authorizing_row")
@@ -398,12 +426,83 @@ fn outbox_acceptance_is_used_as_peer_receipt_mutant() {
     let checker = CrashModel {
         ignore_row_gate: false,
         receipt_from_outbox: true,
+        forget_recovery: false,
+        keep_volatile: false,
     }
     .checker()
     .spawn_bfs()
     .join();
     println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    println!(
         "{:?}",
         checker.assert_any_discovery("receipt_requires_peer_reply")
+    );
+}
+
+#[test]
+fn recovery_discards_rediscovered_work_mutant() {
+    let checker = CrashModel {
+        ignore_row_gate: false,
+        receipt_from_outbox: false,
+        forget_recovery: true,
+        keep_volatile: false,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("crash_recovery_settles")
+    );
+}
+#[test]
+fn worker_crash_keeps_volatile_state_mutant() {
+    let checker = CrashModel {
+        ignore_row_gate: false,
+        receipt_from_outbox: false,
+        forget_recovery: false,
+        keep_volatile: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("crashed_processes_drop_volatile_state")
+    );
+}
+#[test]
+fn outbox_receipt_without_parent_peer_acceptance_mutant() {
+    let checker = CrashModel {
+        ignore_row_gate: false,
+        receipt_from_outbox: true,
+        forget_recovery: false,
+        keep_volatile: false,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("receipt_requires_parent_acceptance")
     );
 }

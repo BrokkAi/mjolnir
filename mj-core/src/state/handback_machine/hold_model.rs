@@ -44,8 +44,7 @@ impl Model for HoldModel {
         if !s.crashed {
             out.push(Action::Crash);
         }
-        if !s.sent && !s.forgotten && matches!(self.decision(s), ReminderDecision::FollowUp { .. })
-        {
+        if !s.sent {
             out.push(Action::SendFollowUp);
         }
     }
@@ -60,7 +59,12 @@ impl Model for HoldModel {
                     n.forgotten = true;
                 }
             }
-            Action::SendFollowUp => n.sent = true,
+            Action::SendFollowUp => {
+                if s.forgotten || !matches!(self.decision(s), ReminderDecision::FollowUp { .. }) {
+                    return None;
+                }
+                n.sent = true;
+            }
         }
         Some(n)
     }

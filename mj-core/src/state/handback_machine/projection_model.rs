@@ -331,3 +331,9 @@ projection_mutant!(
     ForgetStartedPrompt,
     "newest_prompt_owed"
 );
+
+projection_mutant!(
+    status_disagrees_when_newest_is_ignored_mutant,
+    IgnoreNewest,
+    "status_and_handed_back_agree"
+);

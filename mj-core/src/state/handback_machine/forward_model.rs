@@ -29,12 +29,7 @@ impl Model for ForwardModel {
         if !s.stopped {
             out.push(Action::Stop);
         }
-        let life = if s.stopped {
-            SessionState::Stopped
-        } else {
-            SessionState::Running
-        };
-        if s.question_waiting && (self.ignore_state || life.can_receive_child_work()) {
+        if s.question_waiting {
             out.push(Action::Forward);
         }
     }
@@ -43,6 +38,14 @@ impl Model for ForwardModel {
         match action {
             Action::Stop => n.stopped = true,
             Action::Forward => {
+                let life = if s.stopped {
+                    SessionState::Stopped
+                } else {
+                    SessionState::Running
+                };
+                if !self.ignore_state && !life.can_receive_child_work() {
+                    return None;
+                }
                 n.question_waiting = false;
                 n.forwarded_after_stop = s.stopped;
             }

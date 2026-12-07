@@ -36,7 +36,7 @@ impl Model for ObserverModel {
         if !s.observer_live && !s.waking {
             out.push(Action::Wake);
         }
-        if s.waking && !s.redispatched && dispatch_completion(s.noticed, 1, false, false) {
+        if s.waking && !s.redispatched {
             out.push(Action::Redispatch);
         }
     }
@@ -53,7 +53,12 @@ impl Model for ObserverModel {
                 n.waking = true;
                 n.observer_live = true;
             }
-            Action::Redispatch => n.redispatched = true,
+            Action::Redispatch => {
+                if !dispatch_completion(s.noticed, 1, false, false) {
+                    return None;
+                }
+                n.redispatched = true;
+            }
         }
         Some(n)
     }

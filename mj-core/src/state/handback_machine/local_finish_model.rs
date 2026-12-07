@@ -16,6 +16,7 @@ enum Mutant {
     MissingHandback,
     Resumed,
     EmptyWake,
+    WrongSource,
 }
 struct LocalModel {
     mutant: Mutant,
@@ -31,6 +32,20 @@ impl LocalModel {
             has_handback: bit(4),
             resumed_message: bit(5) && (!mutate || self.mutant != Mutant::Resumed),
             empty_mailbox_wake: bit(6) && (!mutate || self.mutant != Mutant::EmptyWake),
+        }
+    }
+    fn decision(&self, s: &State) -> LocalFinish {
+        match local_finish_decision(&self.facts(s, true)) {
+            LocalFinish::Report { source } if self.mutant == Mutant::WrongSource => {
+                LocalFinish::Report {
+                    source: if source == FinishSource::Handback {
+                        FinishSource::LastMessage
+                    } else {
+                        FinishSource::Handback
+                    },
+                }
+            }
+            result => result,
         }
     }
 }
@@ -56,27 +71,19 @@ impl Model for LocalModel {
                         || (facts.handback_required && !facts.has_handback)
                         || (!facts.has_handback
                             && (facts.resumed_message || facts.empty_mailbox_wake));
-                    !blocked
-                        || matches!(
-                            local_finish_decision(&m.facts(s, true)),
-                            LocalFinish::DeferToDaemon(_)
-                        )
+                    !blocked || matches!(m.decision(s), LocalFinish::DeferToDaemon(_))
                 },
             ),
-            Property::always(
-                "source_matches_handback",
-                |m, s: &State| match local_finish_decision(&m.facts(s, true)) {
+            Property::always("source_matches_handback", |m, s: &State| {
+                match m.decision(s) {
                     LocalFinish::Report { source } => {
                         (source == FinishSource::Handback) == m.facts(s, false).has_handback
                     }
                     LocalFinish::DeferToDaemon(_) => true,
-                },
-            ),
+                }
+            }),
             Property::sometimes("clean_turn_is_reportable", |m, s: &State| {
-                matches!(
-                    local_finish_decision(&m.facts(s, true)),
-                    LocalFinish::Report { .. }
-                )
+                matches!(m.decision(s), LocalFinish::Report { .. })
             }),
         ]
     }
@@ -127,3 +134,22 @@ local_mutant!(unfinished_turn_reports_locally_mutant, Unfinished);
 local_mutant!(missing_handback_reports_locally_mutant, MissingHandback);
 local_mutant!(resumed_suffix_reports_locally_mutant, Resumed);
 local_mutant!(empty_wake_reports_locally_mutant, EmptyWake);
+
+#[test]
+fn wrong_finish_source_mutant() {
+    let checker = LocalModel {
+        mutant: Mutant::WrongSource,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("source_matches_handback")
+    );
+}

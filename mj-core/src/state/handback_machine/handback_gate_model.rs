@@ -28,6 +28,7 @@ enum Mutant {
     PerRequestGate,
     RawCommandId,
     NoHarnessOrigin,
+    FinishStalls,
 }
 struct HandbackGateModel {
     mutant: Mutant,
@@ -87,11 +88,22 @@ impl Model for HandbackGateModel {
             Action::StartFirst => n.first_started = true,
             Action::StartSecond => n.second_started = true,
             Action::FinishFirst => {
+                if self.mutant == Mutant::FinishStalls {
+                    return None;
+                }
                 n.first_finished = true;
                 if s.harness && self.mutant == Mutant::NoHarnessOrigin {
                     n.first_origin_refused = true;
-                } else if s.messages == 0 {
-                    n.messages = 1;
+                } else {
+                    let mut journal = RelaySnapshot::new("child".into());
+                    if s.messages != 0 {
+                        journal.recorded_handbacks.push(request(root(s.harness)));
+                    }
+                    if record_local_handback(&journal, &request(root(s.harness)), false).admission
+                        == HandbackAdmission::Record
+                    {
+                        n.messages += 1;
+                    }
                 }
             }
             Action::FinishSecond => {
@@ -197,4 +209,10 @@ handback_mutant!(
     harness_started_turn_has_no_origin_mutant,
     NoHarnessOrigin,
     "harness_turn_is_a_turn"
+);
+
+handback_mutant!(
+    handback_finish_stalls_mutant,
+    FinishStalls,
+    "handbacks_settle"
 );
