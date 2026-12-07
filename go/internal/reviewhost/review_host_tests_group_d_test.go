@@ -8,11 +8,14 @@
 // time; these tests run their body in a testing/synctest bubble, whose clock
 // moves only when every goroutine of the bubble is durably blocked. Each such
 // test runs alone in a child process of the test binary (the way the Rust
-// tests that close the process gate do), because a bubble that reaches
-// core.SpawnBlocking leaves the process-wide runtime's sync.WaitGroup
-// associated with that bubble, and the next test of the process to call Add
-// from outside it is a fatal error; the same holds for the channels the
-// process-wide upgrade gate swaps in whenever it wakes its waiters.
+// tests that close the process gate do). The host reaches process-wide
+// objects, and a bubble that touches one first leaves it associated with that
+// bubble: the upgrade gate swaps in new wake channels whenever it publishes
+// (a later publication from outside the bubble is the fatal error "close of
+// synctest channel from outside bubble"), and core.SpawnBlocking adds to a
+// process-wide sync.WaitGroup (an Add from outside the bubble while work is in
+// flight is a fatal error too). The child keeps those out of every other test
+// of the package.
 
 package reviewhost
 
@@ -35,6 +38,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -52,7 +56,12 @@ func groupDRunIsolated(t *testing.T, test string, env map[string]string) {
 	for name, value := range env {
 		isolated.Env(name, value)
 	}
-	isolated.IsolatedStore(t.TempDir()).Run()
+	// IsolatedTest.Run panics on a failing child; Output lets the failure
+	// belong to this test alone.
+	output := isolated.IsolatedStore(t.TempDir()).Output()
+	if output.Status == nil || !output.Status.Success() {
+		t.Fatalf("isolated %s failed\nstdout:\n%s\nstderr:\n%s", test, output.Stdout, output.Stderr)
+	}
 }
 
 // groupDPaused runs body as Rust's `start_paused = true` test: in a
@@ -64,6 +73,52 @@ func groupDPaused(t *testing.T, test string, body func(t *testing.T)) {
 		return
 	}
 	synctest.Test(t, body)
+}
+
+// groupDNewFakeManager is newFakeManager for the tests that ask the process
+// gate whether anything holds daemon handoff admission. Rust's `new` ends
+// with its `updates` receiver dropped, so a session update published later
+// finds the feed closed and holds no admission; newFakeManager keeps the feed
+// open, and every later publication leaves a "session update" admission in
+// the process gate for nobody to drain. This is that function with the drop
+// written out.
+func groupDNewFakeManager(t *testing.T, session string) *fakeManager {
+	t.Helper()
+	channels, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatalf("remote manager: %v", err)
+	}
+	// The target is never dialled: this manager forwards every request to the
+	// test instead of to a worker.
+	channels.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{
+		SessionID: session,
+		Spec:      core.NewCommandSpec("true", nil),
+	}})
+	manager := &fakeManager{
+		t:         t,
+		session:   session,
+		control:   channels.Control,
+		requests:  channels.Requests,
+		publisher: channels.Publisher,
+		shutdown:  channels.Shutdown,
+		targets:   channels.Targets,
+	}
+	t.Cleanup(channels.Shutdown.Close)
+	ctx := testContext(t)
+	if err := manager.publisher.Publish(ctx, session, view(t, session, core.MaterializedExecutionStateIdle{})); err != nil {
+		t.Fatalf("publish the first view: %v", err)
+	}
+	if _, err := manager.control.WaitForSession(ctx, session, testWait); err != nil {
+		t.Fatalf("the fake manager manages the session: %v", err)
+	}
+	// Consume the initial publication like the daemon, then drop the feed.
+	for {
+		if _, ok := channels.Updates.TryRecv(); !ok {
+			break
+		}
+	}
+	channels.Updates.Wake.Close()
+	return manager
 }
 
 // groupDShutdown is `host.shutdown().await.unwrap()`.
@@ -663,7 +718,7 @@ func TestPushRecordingDoesNotBlockDaemonHandoff(t *testing.T) {
 		return
 	}
 	session := testSessionID("recording-handoff")
-	manager := newFakeManager(t, session)
+	manager := groupDNewFakeManager(t, session)
 	environment := newFakeEnvironment()
 	host := SpawnIn(manager.control, pushConfig(), environment)
 	child := openPush(t, manager, host, environment)
@@ -704,7 +759,7 @@ func TestPushStateChangesDoNotBlockDaemonHandoff(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		session := testSessionID("state-handoff")
-		manager := newFakeManager(t, session)
+		manager := groupDNewFakeManager(t, session)
 		environment := newFakeEnvironment()
 		pendingPushFindings(environment)
 		host := SpawnIn(manager.control, pushConfig(), environment)
@@ -1222,14 +1277,35 @@ func TestReviewOpenIsPublishedToAProtocol101WorkerOnOpenAndClose(t *testing.T) {
 	host.Observe(session, &published)
 
 	groupDStartInBackground(t, host, session)
-	drainUntil(t, manager, testWait, func(manager *fakeManager) bool {
-		return slices.Contains(manager.reviewOpenSubmits, true)
-	})
+	// Rust reads the publication with drain_until, which answers the capture
+	// if it arrives first, and then waits for the capture. Its runtime runs
+	// the host's publication before the preparation's capture, so the capture
+	// is never first; goroutines have no such order, and a capture answered
+	// early ends the review before there is anything to cancel. Holding the
+	// reviewer actions until the publication is read keeps the preparation in
+	// flight in either order, and the publication is answered and recorded as
+	// drain_until does.
+	opened, openedReply := manager.nextReviewOpenWhilePreparing()
+	manager.reviewOpenSubmits = append(manager.reviewOpenSubmits, opened)
+	groupDSubmitAnswer(t, openedReply, submitOK())
+	if !opened {
+		t.Fatalf("the first publication opens the review: %v", manager.reviewOpenSubmits)
+	}
 	// The review is being prepared now; cancel it once its capture is in
 	// flight so the preparation actually ends and the host closes the work.
-	// Rust drops the capture's reply at the end of the statement.
-	_, _, capture := manager.nextReviewer(groupDIsCapture)
-	capture.Drop()
+	// Rust drops the capture's reply at the end of the statement. The capture
+	// is either held already or still to come.
+	isHeldCapture := func(held heldReviewerReply) bool {
+		_, isCapture := held.action.(client.ReviewerActionCaptureDelta)
+		return isCapture
+	}
+	if !slices.ContainsFunc(manager.heldReviewerReplies, isHeldCapture) {
+		_, _, capture := manager.nextReviewer(groupDIsCapture)
+		capture.Drop()
+	}
+	for _, held := range manager.heldReviewerReplies {
+		held.reply.Drop()
+	}
 	// The preparation may have failed on its own before the cancel lands; the
 	// host reaching "no open work" is what matters.
 	_ = host.Resolve(testContext(t), session, core.ResolutionCancelled)
@@ -1335,7 +1411,13 @@ func TestReviewOpenPublicationsNeverOverlap(t *testing.T) {
 	idle := groupDIdleView(t, session)
 	host.Observe(session, &idle)
 	groupDStartInBackground(t, host, session)
-	firstOpen, firstReply := manager.nextReviewOpenHeld()
+	// Rust reads this publication with next_review_open_held, which answers a
+	// capture that arrives first and so would end the review before the
+	// cancel below; its runtime runs the publication before the capture.
+	// Goroutines have no such order, so the reviewer actions are held
+	// unanswered, which keeps the preparation in flight in either order (the
+	// state the test is built on).
+	firstOpen, firstReply := manager.nextReviewOpenWhilePreparing()
 	if !firstOpen {
 		t.Fatal("opening the review publishes open first")
 	}
