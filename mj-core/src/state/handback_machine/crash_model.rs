@@ -3,11 +3,13 @@ use super::*;
 use crate::mailbox::delivery_machine::{OutboxRow, RowDecision, RowEvent, apply_row};
 use crate::subagent::SubagentFinishIdentity;
 use stateright::{Checker, Model, Property};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct State {
-    // Durable child journal, daemon store, and parent journal.
-    handback: bool,
+    // Durable child journal, daemon store, and parent journal. The two maps
+    // retain one identity, the bounded window for this single-turn scenario.
+    handbacks: BTreeMap<u8, u8>,
     noticed: bool,
     marker: bool,
     notice_reply_pending: bool,
@@ -20,7 +22,7 @@ struct State {
     outbox_reply_lost: bool,
     peer_accepted: Option<u8>,
     outbox_accepted: Option<u8>,
-    receipt: Option<u8>,
+    receipts: BTreeMap<u8, u8>,
     receipt_without_peer_reply: bool,
     row_accepted_ordinal: Option<u8>,
     parent_finished_through: u8,
@@ -103,7 +105,7 @@ impl Model for CrashModel {
         ]
         .into_iter()
         .map(|(unanswered, open_turn, retained_start)| State {
-            handback: true,
+            handbacks: [(1, 1)].into_iter().collect(),
             noticed: false,
             marker: false,
             notice_reply_pending: false,
@@ -116,7 +118,7 @@ impl Model for CrashModel {
             outbox_reply_lost: false,
             peer_accepted: None,
             outbox_accepted: None,
-            receipt: None,
+            receipts: BTreeMap::new(),
             receipt_without_peer_reply: false,
             row_accepted_ordinal: None,
             parent_finished_through: 0,
@@ -190,7 +192,7 @@ impl Model for CrashModel {
             }
         }
         if s.worker_up
-            && s.receipt.is_none()
+            && !s.receipts.contains_key(&1)
             && (s.peer_reply.is_some() || (self.receipt_from_outbox && s.outbox_accepted.is_some()))
         {
             out.push(Action::RecordReceipt);
@@ -262,7 +264,7 @@ impl Model for CrashModel {
                     ..Default::default()
                 };
                 n.query_reply = false;
-                n.daemon_observed = s.handback
+                n.daemon_observed = s.handbacks.contains_key(&1)
                     && recover(&image).contains(&ChildEffect::EnqueueReport)
                     && !self.forget_recovery;
             }
@@ -319,7 +321,7 @@ impl Model for CrashModel {
                     return None;
                 }
                 n.receipt_without_peer_reply = s.peer_reply != Some(ordinal);
-                n.receipt = Some(ordinal);
+                n.receipts.insert(1, ordinal);
                 n.peer_inflight = false;
             }
             Action::WorkerCrash => {
@@ -331,7 +333,7 @@ impl Model for CrashModel {
                 }
                 n.worker_crashed = true;
                 n.worker_receipt_window =
-                    s.peer_inflight && s.peer_accepted.is_some() && s.receipt.is_none();
+                    s.peer_inflight && s.peer_accepted.is_some() && !s.receipts.contains_key(&1);
                 n.worker_pending_window = s.pending_local_finish;
             }
             Action::RestartWorker => {
@@ -349,7 +351,7 @@ impl Model for CrashModel {
                     review_open: false,
                     unfinished: false,
                     handback_required: true,
-                    has_handback: s.handback,
+                    has_handback: s.handbacks.contains_key(&1),
                     resumed_message: false,
                     empty_mailbox_wake: false,
                 };
@@ -373,7 +375,7 @@ impl Model for CrashModel {
                 }
                 let image = ChildFinishImage {
                     reported_finish: s.marker.then(identity),
-                    confirmed_ordinal: s.receipt.map(u64::from),
+                    confirmed_ordinal: s.receipts.get(&1).copied().map(u64::from),
                     unanswered: s.unanswered,
                     peer_possible: true,
                     plain_key: "plain".into(),
@@ -507,8 +509,9 @@ impl Model for CrashModel {
                 !s.receipt_without_peer_reply
             }),
             Property::always("receipt_requires_parent_acceptance", |_, s: &State| {
-                s.receipt
-                    .is_none_or(|ordinal| s.peer_accepted == Some(ordinal))
+                s.receipts
+                    .get(&1)
+                    .is_none_or(|ordinal| s.peer_accepted == Some(*ordinal))
             }),
             Property::always("crash_recovery_settles", |m, s: &State| {
                 !crate::model_check::is_terminal(m, s)
