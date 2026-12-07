@@ -250,8 +250,12 @@ enum StoreState {
     Unavailable(Arc<str>),
 }
 
-pub(super) fn projected_session_state(state: SessionState, closing: bool) -> SessionState {
-    if closing
+pub(super) fn projected_session_state(
+    state: SessionState,
+    close_kind: Option<mj_core::state::move_machine::CloseKind>,
+) -> SessionState {
+    use mj_core::state::move_machine::CloseKind;
+    if matches!(close_kind, Some(CloseKind::Suspend | CloseKind::Close))
         && !matches!(
             state,
             SessionState::Stopped
@@ -380,9 +384,9 @@ impl RuntimeStateOwner {
         &self,
     ) -> mj_core::snapshot_map::SnapshotMap<String, SessionRecord> {
         let mut records = self.controller.state.sessions.clone();
-        for id in self.closing_sessions().effective.keys() {
+        for (id, kind) in &self.closing_sessions().effective {
             if let Some(record) = records.get(id) {
-                let projected = projected_session_state(record.state, true);
+                let projected = projected_session_state(record.state, Some(*kind));
                 if projected != record.state {
                     records.get_mut(id).expect("record exists").state = projected;
                 }
@@ -1130,6 +1134,33 @@ mod tests {
         let owner = state.owner();
         assert!(owner.indexes.closing.is_empty());
         assert!(owner.closing_sessions().effective.is_empty());
+    }
+
+    #[tokio::test]
+    async fn restart_fence_keeps_running_projection_but_blocks_submissions() {
+        use mj_core::state::move_machine::CloseKind;
+        let state = super::super::tests::test_runtime_state();
+        state.owner().edit_sessions(|sessions| {
+            sessions.insert(
+                "running".into(),
+                runtime_test_session("running", "workspace", SessionState::Running),
+            );
+        });
+        for (kind, expected) in [
+            (CloseKind::Restart, SessionState::Running),
+            (CloseKind::Close, SessionState::Closing),
+            (CloseKind::Suspend, SessionState::Closing),
+        ] {
+            let hold = state.session_gate.acquire_close_kind("running", kind);
+            let owner = state.owner();
+            assert_eq!(owner.in_progress_close_kind("running"), Some(kind));
+            assert!(!owner.allows_live_submission("running"));
+            assert_eq!(owner.projected_records()["running"].state, expected);
+            drop(owner);
+            assert!(state.close_is_requested("running"));
+            assert_eq!(state.session_state("running"), Some(expected));
+            drop(hold);
+        }
     }
 
     fn state_with_reviewer_child(child: SessionState) -> mj_core::state::State {

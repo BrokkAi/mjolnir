@@ -302,7 +302,7 @@ impl RuntimeState {
         let state = owner.controller().state.sessions.get(session_id)?.state;
         Some(super::owner::projected_session_state(
             state,
-            owner.in_progress_close_kind(session_id).is_some(),
+            owner.in_progress_close_kind(session_id),
         ))
     }
 

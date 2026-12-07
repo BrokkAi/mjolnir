@@ -2522,6 +2522,63 @@ fn spawn_role_sync(
 }
 
 #[cfg(test)]
+mod session_message_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn session_message_remains_queued_during_restart() {
+        use mj_core::state::move_machine::CloseKind;
+        let state = super::super::tests::test_runtime_state();
+        state.owner().edit_sessions(|sessions| {
+            sessions.insert(
+                "target".into(),
+                super::super::tests::runtime_test_session(
+                    "target",
+                    "workspace",
+                    SessionState::Running,
+                ),
+            );
+        });
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let restart = state
+            .start_or_join_lifecycle(
+                "target".into(),
+                LifecycleKind::Restart,
+                move |_, _, _, _| async move {
+                    started.send(()).unwrap();
+                    wait.await.unwrap();
+                    Ok(DaemonLifecycleResult::Done)
+                },
+            )
+            .await
+            .unwrap();
+        ready.await.unwrap();
+        assert_eq!(
+            state.session_gate.close_kind("target"),
+            Some(CloseKind::Restart)
+        );
+        assert!(state.close_is_requested("target"));
+        let step = StartupStep::SessionMessage {
+            sender_id: "sender".into(),
+            sender_title: "Sender".into(),
+            text: "keep this".into(),
+            created_at_ms: 1,
+            waited_on_group: None,
+        };
+        assert_eq!(
+            state
+                .session_message_block_reason("target", &step)
+                .await
+                .unwrap(),
+            None
+        );
+        release.send(()).unwrap();
+        RuntimeState::wait_lifecycle_result(restart).await.unwrap();
+    }
+}
+
+#[cfg(test)]
 mod role_sync_tests {
     use super::*;
     use mj_core::config::{RoleAssignmentSnapshot, SubagentChoice};
