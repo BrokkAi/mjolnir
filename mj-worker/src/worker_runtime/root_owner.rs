@@ -29,11 +29,13 @@ impl ExitRecordGate {
         true
     }
 
-    /// Non-blocking variant for panic hooks: skips if another writer already
-    /// holds the gate (avoiding both overlap and same-thread re-entrant
-    /// deadlock) or already wrote the record.
+    /// Non-blocking variant for panic hooks: serializes against ordinary exit
+    /// writes, skips if an exit record is already being written or has been
+    /// recorded (avoiding both overlap and same-thread re-entrant deadlock),
+    /// and does not permanently seal the gate so a recovered task panic can
+    /// still be superseded by the worker's actual exit record.
     pub fn record_once_nonblocking(&self, write: impl FnOnce()) -> bool {
-        let mut recorded = match self.0.try_lock() {
+        let recorded = match self.0.try_lock() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return false,
@@ -41,7 +43,6 @@ impl ExitRecordGate {
         if *recorded {
             return false;
         }
-        *recorded = true;
         write();
         true
     }
@@ -476,11 +477,13 @@ mod process_tests {
         assert!(!gate.record_once(|| writes.push("later-ordinary")));
         assert_eq!(writes, ["ordinary"]);
 
-        // If a panic records first, a later ordinary writer does not clobber it.
+        // A recovered task panic writes if nothing final has been recorded yet,
+        // but does not block the worker's actual exit record from superseding it.
         let panic_first = ExitRecordGate::default();
         let mut order = Vec::new();
         assert!(panic_first.record_once_nonblocking(|| order.push("panic")));
-        assert!(!panic_first.record_once(|| order.push("ordinary")));
-        assert_eq!(order, ["panic"]);
+        assert!(panic_first.record_once(|| order.push("ordinary")));
+        assert!(!panic_first.record_once_nonblocking(|| order.push("post-exit-panic")));
+        assert_eq!(order, ["panic", "ordinary"]);
     }
 }

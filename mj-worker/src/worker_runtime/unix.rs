@@ -3223,10 +3223,14 @@ async fn run_daemon_body(
         }
         client_task.abort();
         let _ = client_task.await;
+        let final_flush = relay.write(|relay| relay.flush_for_clean_shutdown()).await;
         if result.is_ok() {
-            relay
-                .write(|relay| relay.flush_for_clean_shutdown())
-                .await?;
+            final_flush?;
+        } else if let Err(error) = final_flush {
+            tracing::warn!(
+                %error,
+                "clean-shutdown relay flush failed after client disconnect"
+            );
         }
         return result;
     }
