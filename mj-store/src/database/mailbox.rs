@@ -642,6 +642,19 @@ fn reoffer_mirror_mailbox_events_with(
             ),
         )?;
     }
+    let rolled_back = {
+        let mut statement = tx.prepare("SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 AND discarded_reason IS NULL AND accepted_ordinal>?2")?;
+        let rows = statement.query_map(params![session_id, fields_ordinal], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|key| !retained.contains(key))
+            .collect::<Vec<_>>()
+    };
+    if !rolled_back.is_empty() {
+        tx.execute("DELETE FROM mailbox_delivery_state WHERE session_id=?1 AND event_key IN (SELECT value FROM json_each(?2))", params![session_id,serde_json::to_string(&rolled_back)?])?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -1143,7 +1156,7 @@ pub fn prune_pending_messages_for_stopped_children() -> Result<usize> {
 
 fn prune_stopped_children_with(tx: &Connection) -> Result<usize> {
     let ids = {
-        let mut query = tx.prepare("SELECT DISTINCT target_session_id FROM mailbox_outbox WHERE unpark=1 AND event_key LIKE 'subagent-message-%' AND target_session_id IN (SELECT session_id FROM sessions WHERE state='stopped')")?;
+        let mut query = tx.prepare("SELECT DISTINCT target_session_id FROM mailbox_outbox WHERE accepted_at IS NULL AND unpark=1 AND event_key LIKE 'subagent-message-%' AND target_session_id IN (SELECT session_id FROM sessions WHERE state='stopped')")?;
         let rows = query.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
@@ -2795,6 +2808,101 @@ mod tests {
             false,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn mirror_restore_removes_unretained_post_cut_projected_receipts_before_peer_catchup() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::storage::{MaterializedMailboxDeliveryEvent, MaterializedSessionMutation};
+        const CHILD: &str = "MJ_TEST_MIRROR_PROJECTED_RECEIPT_CUT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mirror_restore_removes_unretained_post_cut_projected_receipts_before_peer_catchup",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        let mut session = super::super::tests::session("recipient", "project");
+        session.state = SessionState::Running;
+        save_session(&session).unwrap();
+        let entries = [
+            ("pre-cut", 10),
+            ("post-cut-retained", 25),
+            ("post-cut-lost", 26),
+            ("post-cut-discarded", 27),
+        ];
+        let mutation = MaterializedSessionMutation {
+            mailbox_deliveries: entries
+                .iter()
+                .map(
+                    |(key, ordinal)| MaterializedMailboxDeliveryEvent::Accepted {
+                        event_key: (*key).into(),
+                        sender_session_id: None,
+                        from_parent: true,
+                        ordinal: *ordinal,
+                    },
+                )
+                .collect(),
+            ..Default::default()
+        };
+        apply_projection_event_test(
+            &database_path(),
+            &session.id,
+            1,
+            mj_core::relay::RELAY_EVENT_GENESIS_DIGEST,
+            &super::super::test_fixtures::event_digest(1),
+            &mutation,
+        )
+        .unwrap();
+        let mut connection = open(&database_path()).unwrap();
+        connection.execute("UPDATE mailbox_delivery_state SET discarded_reason=?2 WHERE session_id=?1 AND event_key='post-cut-discarded'", params![session.id, MAILBOX_CLEARED_REASON]).unwrap();
+        let retained = ["post-cut-retained".to_owned()].into_iter().collect();
+        reoffer_mirror_mailbox_events_with(&mut connection, &session.id, &retained, 20).unwrap();
+        let preserved: Vec<String> = connection.prepare("SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key").unwrap().query_map([&session.id], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(
+            preserved,
+            ["post-cut-discarded", "post-cut-retained", "pre-cut"]
+        );
+        for (key, _) in entries {
+            let event = mj_core::mailbox::MailboxEvent {
+                key: key.into(),
+                source: "parent".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                    text: "hello".into(),
+                },
+            };
+            enqueue_peer_mailbox_event(
+                key,
+                &session.id,
+                &serde_json::to_string(&event).unwrap(),
+                true,
+                true,
+                "peer",
+            )
+            .unwrap();
+        }
+        for (key, expected) in [
+            ("pre-cut", MailboxDeliveryState::Accepted(10)),
+            ("post-cut-retained", MailboxDeliveryState::Accepted(25)),
+            ("post-cut-lost", MailboxDeliveryState::Pending),
+            ("post-cut-discarded", MailboxDeliveryState::Discarded),
+        ] {
+            assert_eq!(
+                mailbox_delivery_state_and_uncertainty(&session.id, key).unwrap(),
+                (expected, None),
+                "{key}"
+            );
+        }
+        let pending = pending_mailbox_events(10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].event_key, "post-cut-lost");
     }
 
     #[test]
