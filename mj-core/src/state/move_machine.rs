@@ -70,24 +70,17 @@ pub fn recipient_disposition(
         return ClosedForGood;
     };
     if in_flight_close_kind == Some(CloseKind::Close)
+        || durable_close_kind == Some(CloseKind::Close)
         || matches!(state, DestroyedWithDataLoss | Lost)
         || (archived && matches!(state, Error | StartupCleanup))
     {
         return ClosedForGood;
     }
     match state {
-        Stopped => match durable_close_kind {
-            Some(CloseKind::Close) => ClosedForGood,
-            None if is_subagent && !resume_with_parent => ClosedForGood,
-            _ => Resumable,
-        },
-        Closing => {
-            if durable_close_kind == Some(CloseKind::Close) {
-                ClosedForGood
-            } else {
-                Resumable
-            }
+        Stopped if durable_close_kind.is_none() && is_subagent && !resume_with_parent => {
+            ClosedForGood
         }
+        Stopped | Closing => Resumable,
         Destroying => {
             if durable_close_kind == Some(CloseKind::Suspend)
                 || in_flight_close_kind == Some(CloseKind::Suspend)

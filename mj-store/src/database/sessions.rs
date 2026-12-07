@@ -1275,6 +1275,46 @@ pub fn save_lifecycle_session(session: &SessionRecord) -> Result<()> {
     })
 }
 
+/// Persist a close transition and its durable intent in one transaction.
+pub fn save_lifecycle_session_with_close_kind(
+    session: &SessionRecord,
+    close_kind: mj_core::state::move_machine::CloseKind,
+) -> Result<()> {
+    use mj_core::state::move_machine::CloseKind;
+    ensure!(
+        close_kind != CloseKind::Restart,
+        "restart is not a durable close kind"
+    );
+    ensure!(
+        !is_live_close_state(session.state),
+        "cannot persist close kind on live session"
+    );
+    let session = session.clone();
+    submit_database_write(
+        "save lifecycle session with close kind",
+        move |connection| {
+            validate_session_record(&session)?;
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            update_lifecycle_fields(&tx, &session)?;
+            combine_close_kind(&tx, &session.id, close_kind)?;
+            tx.commit()?;
+            Ok(())
+        },
+    )
+}
+
+fn is_live_close_state(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Running
+            | SessionState::Provisioning
+            | SessionState::Disconnected
+            | SessionState::Checkpointing
+            | SessionState::Parked
+    )
+}
+
 /// Publish a source rollback and release its final generation atomically.
 pub fn save_checkpoint_rollback(session: &SessionRecord) -> Result<()> {
     let session = session.clone();
@@ -1734,7 +1774,9 @@ pub fn save_suspension_intent_with_origins(
         }
         validate_session_record(&session)?;
         update_lifecycle_fields(&tx, &session)?;
-        combine_close_kind(&tx, &session.id, close_kind)?;
+        if !is_live_close_state(session.state) {
+            combine_close_kind(&tx, &session.id, close_kind)?;
+        }
         if let Some(resume_with_parent) = resume_with_parent {
             set_subagent_resume_with_parent_with(&tx, &session.id, resume_with_parent)?;
         }
@@ -1777,11 +1819,13 @@ pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
                 update_lifecycle_fields(&tx, &record)?;
             }
         }
-        combine_close_kind(
-            &tx,
-            &session_id,
-            mj_core::state::move_machine::CloseKind::Close,
-        )?;
+        if !is_live_close_state(record.state) {
+            combine_close_kind(
+                &tx,
+                &session_id,
+                mj_core::state::move_machine::CloseKind::Close,
+            )?;
+        }
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)",
             [&session_id],

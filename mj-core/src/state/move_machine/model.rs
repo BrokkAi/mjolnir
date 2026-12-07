@@ -3007,6 +3007,22 @@ impl Model for FenceModel {
     }
 }
 #[test]
+fn durable_close_dominates_suspend_and_live_state() {
+    for state in [SessionState::Destroying, SessionState::Running] {
+        assert_eq!(
+            recipient_disposition(
+                Some(state),
+                Some(CloseKind::Close),
+                Some(CloseKind::Suspend),
+                false,
+                true,
+                false
+            ),
+            RecipientDisposition::ClosedForGood
+        );
+    }
+}
+#[test]
 fn close_holds_and_submission_fence_model() {
     let model = FenceModel {
         mutant: FenceMutant::None,

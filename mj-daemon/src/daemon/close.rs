@@ -697,13 +697,15 @@ impl RuntimeState {
                         if fresh_admission && let Some(reservation) = &mut held_reservation {
                             reservation.confirm_idle().await?;
                         }
-                        let recovering_permanent_child = if invocation == SuspendInvocation::Recovery && is_subagent {
+                        let requested_close_kind = if invocation == SuspendInvocation::Recovery {
                             let id = session_id.clone();
-                            blocking(move || Ok(mj_controller::database::load_subagent(&id)?.is_some_and(|child| !child.resume_with_parent))).await?
-                        } else {
-                            false
-                        };
-                        let requested_close_kind = if resume_with_parent == Some(false) || recovering_permanent_child {
+                            let snapshot = blocking(move || mj_controller::database::actor_submission_check(&id, None)).await?;
+                            snapshot.close_kind.unwrap_or(if snapshot.is_subagent && !snapshot.resume_with_parent {
+                                mj_core::state::move_machine::CloseKind::Close
+                            } else {
+                                mj_core::state::move_machine::CloseKind::Suspend
+                            })
+                        } else if resume_with_parent == Some(false) {
                             mj_core::state::move_machine::CloseKind::Close
                         } else {
                             mj_core::state::move_machine::CloseKind::Suspend
@@ -785,6 +787,7 @@ impl RuntimeState {
                             Some(accepted_record),
                             matches!(invocation, SuspendInvocation::Standalone | SuspendInvocation::PermanentClose | SuspendInvocation::Recovery),
                             held_reservation,
+                            close_kind,
                         ))
                         .await;
                         if invocation == SuspendInvocation::Parent {
@@ -1318,6 +1321,7 @@ impl RuntimeState {
                             None,
                             false,
                             None,
+                            mj_core::state::move_machine::CloseKind::Close,
                         )
                         .await
                 },
@@ -1342,6 +1346,7 @@ impl RuntimeState {
         accepted_record: Option<SessionRecord>,
         cascade_owned: bool,
         held_reservation: Option<mj_controller::controller::checkpoint::SuspendRelayReservation>,
+        close_kind: mj_core::state::move_machine::CloseKind,
     ) -> Result<DaemonLifecycleResult> {
         let mut controller = mj_core::runtime::spawn_blocking(Controller::load)
             .await
@@ -1358,6 +1363,7 @@ impl RuntimeState {
                 Some(&control),
                 cascade_owned,
                 held_reservation,
+                close_kind,
             )
             .await;
         if let Err(error) = &result
@@ -1418,6 +1424,7 @@ impl RuntimeState {
             commit,
             cascade_owned,
             None,
+            mj_core::state::move_machine::CloseKind::Suspend,
         )
         .await
     }
@@ -1433,6 +1440,7 @@ impl RuntimeState {
         commit: Option<&LifecycleControl>,
         cascade_owned: bool,
         held_reservation: Option<mj_controller::controller::checkpoint::SuspendRelayReservation>,
+        close_kind: mj_core::state::move_machine::CloseKind,
     ) -> Result<DaemonLifecycleResult> {
         use mj_controller::controller::lifecycle::SuspendSettlement;
         let settlement = if commit.is_some() {
@@ -1488,6 +1496,7 @@ impl RuntimeState {
                         cascade_owned,
                     )),
                     held_reservation,
+                    close_kind,
                 ))
                 .await?
             }

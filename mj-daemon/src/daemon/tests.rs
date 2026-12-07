@@ -20679,6 +20679,16 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
         )
         .unwrap();
     }
+    if name == "suspend_recovery_preserves_durable_suspend" {
+        let connection =
+            rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        connection
+            .execute(
+                "UPDATE sessions SET close_kind='suspend' WHERE session_id=?1",
+                [id],
+            )
+            .unwrap();
+    }
     let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
     if initial != SessionState::Disconnected && name != "suspend_dead_error_owner" {
         channels
@@ -20745,7 +20755,12 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
                 CloseKind, RecipientDisposition, recipient_disposition,
             };
             let snapshot = mj_controller::database::actor_submission_check(id, None).unwrap();
-            assert_eq!(snapshot.close_kind, Some(CloseKind::Close));
+            let expected = if name == "suspend_recovery_preserves_durable_suspend" {
+                CloseKind::Suspend
+            } else {
+                CloseKind::Close
+            };
+            assert_eq!(snapshot.close_kind, Some(expected));
             assert_eq!(
                 recipient_disposition(
                     snapshot.state,
@@ -20755,7 +20770,11 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
                     snapshot.is_subagent,
                     snapshot.resume_with_parent
                 ),
-                RecipientDisposition::ClosedForGood
+                if expected == CloseKind::Suspend {
+                    RecipientDisposition::Resumable
+                } else {
+                    RecipientDisposition::ClosedForGood
+                }
             );
         }
     }
@@ -20791,6 +20810,17 @@ async fn suspend_disconnected_alive_borrower() {
 async fn suspend_dead_borrower_recovery() {
     dead_borrower_suspend_case(
         "suspend_dead_borrower_recovery",
+        SessionState::Closing,
+        true,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_recovery_preserves_durable_suspend() {
+    dead_borrower_suspend_case(
+        "suspend_recovery_preserves_durable_suspend",
         SessionState::Closing,
         true,
     )

@@ -12298,6 +12298,8 @@ fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
         ),
         ("borrower", SessionState::Parked, SessionState::Destroying),
         ("owner", SessionState::Parked, SessionState::Closing),
+        ("closing", SessionState::Closing, SessionState::Closing),
+        ("stopped", SessionState::Stopped, SessionState::Stopped),
     ] {
         let mut child = session(id, "project");
         child.state = initial;
@@ -12313,13 +12315,22 @@ fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
             connection.execute("UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id=?1", [id]).unwrap();
         }
         record_permanent_child_close_intent(id).unwrap();
-        let snapshot = actor_submission_check(id, None).unwrap();
-        assert_eq!(snapshot.state, Some(expected), "{id}");
-        assert_eq!(
-            snapshot.close_kind,
-            Some(mj_core::state::move_machine::CloseKind::Close),
-            "{id}"
-        );
-        assert!(!snapshot.resume_with_parent, "{id}");
+        let expected_kind = if matches!(
+            initial,
+            SessionState::Disconnected | SessionState::Checkpointing
+        ) {
+            None
+        } else {
+            Some(mj_core::state::move_machine::CloseKind::Close)
+        };
+        for _ in 0..2 {
+            let snapshot = actor_submission_check(id, None).unwrap();
+            assert_eq!(snapshot.state, Some(expected), "{id}");
+            assert_eq!(snapshot.close_kind, expected_kind, "{id}");
+            assert!(!snapshot.resume_with_parent, "{id}");
+            if expected_kind.is_none() {
+                save_lifecycle_session(&load_session_record(id).unwrap().unwrap()).unwrap();
+            }
+        }
     }
 }
