@@ -504,9 +504,9 @@ func (p *MovePreparation) RecoveryHint() (string, bool) {
 	}
 	var destination string
 	if target := p.Selection.TargetTemplateID; target != nil && *target != p.SourceTargetTemplateID {
-		destination = fmt.Sprintf("Run `mj resume %s --target %s`.", p.Selection.SessionID, *target)
+		destination = fmt.Sprintf("Run `mj resume --session %s --target %s`.", p.Selection.SessionID, *target)
 	} else {
-		destination = fmt.Sprintf("Run `mj resume %s --target <target>` with a target other than %s.", p.Selection.SessionID, p.SourceTargetTemplateID)
+		destination = fmt.Sprintf("Run `mj resume --session %s --target <target>` with a target other than %s.", p.Selection.SessionID, p.SourceTargetTemplateID)
 	}
 	return fmt.Sprintf("Source host is gone. Resume will restore from the %s taken at %s; later work is not included. %s",
 		kind, recovery.CreatedAt, destination), true
