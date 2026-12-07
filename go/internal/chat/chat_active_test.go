@@ -1935,7 +1935,7 @@ func TestTheTaskDialogClaimsOnlyThePointerOverItself(t *testing.T) {
 			TitleControls: 0,
 			TitleLead:     0,
 			PaneFocused:   true,
-		}, false, false)
+		}, false, false, false)
 	})
 
 	bodySurface := chat.FrameSurfaces().Surface(SurfaceIdModalBody{})
@@ -3106,7 +3106,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	tasks := activeTestSnapshotChat()
 	tasks.taskDialogOpen = true
 	overlayTerminal := &activeTerminal{width: 140, height: 40}
-	taskBuffer := overlayTerminal.draw(func(frame *Frame) { renderIn(frame, tasks, regions(), false, false) })
+	taskBuffer := overlayTerminal.draw(func(frame *Frame) { renderIn(frame, tasks, regions(), false, false, false) })
 	taskBodySurface := tasks.FrameSurfaces().Surface(SurfaceIdModalBody{})
 	if taskBodySurface == nil {
 		t.Fatal("task dialog body is registered")
@@ -3127,7 +3127,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 		TitleLead:     0,
 		PaneFocused:   false,
 	}
-	regionsBuffer := regionsTerminal.draw(func(frame *Frame) { renderIn(frame, regionsChat, customRegions, true, false) })
+	regionsBuffer := regionsTerminal.draw(func(frame *Frame) { renderIn(frame, regionsChat, customRegions, true, false, false) })
 	regionTranscript := regionsChat.FrameSurfaces().Surface(SurfaceIdTranscript{})
 	if regionTranscript == nil {
 		t.Fatal("custom transcript is registered")
@@ -3153,10 +3153,12 @@ func TestGoldenActiveChatRender(t *testing.T) {
 		PaneFocused:   false,
 	}
 	cursorTerminal := &activeTerminal{width: 80, height: 24}
-	unfocused := cursorTerminal.draw(func(frame *Frame) { renderIn(frame, cursor, cursorRegions, false, false) })
+	unfocused := cursorTerminal.draw(func(frame *Frame) { renderIn(frame, cursor, cursorRegions, false, false, false) })
 	appendActiveGoldenState(&output, "composer without keyboard focus", unfocused, []string{"cursor=" + cursorTerminal.cursorDebug()})
-	focusedComposer := cursorTerminal.draw(func(frame *Frame) { renderIn(frame, cursor, cursorRegions, true, false) })
+	focusedComposer := cursorTerminal.draw(func(frame *Frame) { renderIn(frame, cursor, cursorRegions, true, false, false) })
 	appendActiveGoldenState(&output, "composer with keyboard focus", focusedComposer, []string{"cursor=" + cursorTerminal.cursorDebug()})
+	transcriptFocused := cursorTerminal.draw(func(frame *Frame) { renderIn(frame, cursor, cursorRegions, false, true, false) })
+	appendActiveGoldenState(&output, "transcript with keyboard focus", transcriptFocused, []string{"cursor=" + cursorTerminal.cursorDebug()})
 
 	core.AssertPlatformGolden(t, "testdata", "active-chat-render", output.String())
 }

@@ -27,12 +27,13 @@ func (c *ActiveChat) cancelDictation() {
 // owns the rest of the frame.
 //
 // promptFocused says whether the composer owns the keyboard; only then does
-// it draw a cursor and an accent border. transcriptSelected says the
-// selection engine still owns a selection on the transcript, so its row space
-// has to stay frozen for this frame.
-func (c *ActiveChat) DrawIn(frame *Frame, regions ChatRegions, promptFocused bool, transcriptSelected bool) {
+// it draw a cursor and an accent border. transcriptFocused says the
+// transcript owns it, which gives its border the accent instead.
+// transcriptSelected says the selection engine still owns a selection on the
+// transcript, so its row space has to stay frozen for this frame.
+func (c *ActiveChat) DrawIn(frame *Frame, regions ChatRegions, promptFocused bool, transcriptFocused bool, transcriptSelected bool) {
 	c.selectElicitationSurface(ElicitationSurfaceConversation)
-	renderIn(frame, c.ChatState, regions, promptFocused, transcriptSelected)
+	renderIn(frame, c.ChatState, regions, promptFocused, transcriptFocused, transcriptSelected)
 	c.dispatchToolDetails()
 }
 

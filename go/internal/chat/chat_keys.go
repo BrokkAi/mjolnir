@@ -13,6 +13,72 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+// HandleTranscriptKey handles one key while the host's keyboard focus is on
+// the transcript.
+//
+// The composer keeps its draft and a pending dialog keeps its state: each key
+// either scrolls the transcript, opens the earlier-message reader, or moves
+// focus. The second result is false (Rust's `None`) when the host may offer
+// the key to another surface.
+func (s *ChatState) HandleTranscriptKey(key tea.KeyMsg) (ChatAction, bool) {
+	if _, release := key.(tea.KeyReleaseMsg); release {
+		return nil, false
+	}
+	pressed := key.Key()
+	code, _ := plainKeypadCode(typedKeyCode(pressed))
+	code, modifiers := normalizeKey(code, pressed.Mod)
+	modifiers = withoutLockModifiers(modifiers)
+	if s.earlierReaderHasFocus() {
+		s.earlierKey(code)
+		return ChatActionNone{}, true
+	}
+	// Shift-Tab is crossterm's BackTab.
+	if code == tea.KeyTab && modifiers.Contains(tea.ModShift) {
+		return ChatActionCycleFocus{Reverse: true}, true
+	}
+	if code == tea.KeyTab {
+		return ChatActionCycleFocus{Reverse: false}, true
+	}
+	// Ctrl+PageUp opens the earlier-message reader from the transcript just
+	// as it does from the composer.
+	if code == tea.KeyPgUp && modifiers.Contains(tea.ModCtrl) {
+		s.openEarlierMessages()
+		return ChatActionNone{}, true
+	}
+	page := max(s.lastViewportHeight, 1)
+	halfPage := max((page+1)/2, 1)
+	plain := modifiers&(tea.ModCtrl|tea.ModAlt|tea.ModSuper) == 0
+	switch {
+	case (code == tea.KeyUp || code == 'k') && plain:
+		s.scrollHistoryUp(1)
+	case (code == tea.KeyDown || code == 'j') && plain:
+		s.scrollHistoryDown(1)
+	case code == tea.KeyPgUp && modifiers.Contains(tea.ModAlt):
+		s.jumpToUserMessage(false)
+	case code == tea.KeyPgDown && modifiers.Contains(tea.ModAlt):
+		s.jumpToUserMessage(true)
+	case code == tea.KeyPgUp && plain:
+		s.scrollHistoryUp(page)
+	case code == tea.KeyPgDown && plain:
+		s.scrollHistoryDown(page)
+	case code == tea.KeyHome && plain:
+		s.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
+	case code == tea.KeyEnd && plain:
+		s.setAnchor(TranscriptAnchorBottom{})
+	case code == 'g' && plain:
+		s.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
+	case code == 'G' && plain:
+		s.setAnchor(TranscriptAnchorBottom{})
+	case code == 'u' && modifiers.Contains(tea.ModCtrl):
+		s.scrollHistoryUp(halfPage)
+	case code == 'd' && modifiers.Contains(tea.ModCtrl):
+		s.scrollHistoryDown(halfPage)
+	default:
+		return nil, false
+	}
+	return ChatActionNone{}, true
+}
+
 // HandleKey applies one key event to the chat and reports what the host
 // must do about it.
 func (s *ChatState) HandleKey(key tea.KeyMsg) ChatAction {

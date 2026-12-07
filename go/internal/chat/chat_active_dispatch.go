@@ -32,6 +32,30 @@ func (c *ActiveChat) HandleEventResult(event tea.Msg) EventResult[ChatEventOutco
 	return c.handleSurfaceEvent(event)
 }
 
+// HandleTranscriptEventResult handles an event while the host's keyboard
+// focus is on the transcript.
+//
+// Only keys are interpreted here. Pointer input keeps its existing route, so
+// a wheel or a click over the pane still scrolls or selects as before.
+func (c *ActiveChat) HandleTranscriptEventResult(event tea.Msg) EventResult[ChatEventOutcome] {
+	key, isKey := event.(tea.KeyMsg)
+	if !isKey {
+		return EventResult[ChatEventOutcome]{}
+	}
+	action, handled := c.HandleTranscriptKey(key)
+	if !handled {
+		return EventResult[ChatEventOutcome]{}
+	}
+	dispatched := c.dispatch(action)
+	c.dispatchEarlierHistory()
+	c.dispatchToolDetails()
+	var outcome ChatEventOutcome
+	if _, none := dispatched.(ChatEventOutcomeNone); !none {
+		outcome = dispatched
+	}
+	return EventResult[ChatEventOutcome]{Consumed: true, Action: outcome}
+}
+
 // HandleElicitationEvent: the host routes notification input through the
 // same action dispatcher.
 func (c *ActiveChat) HandleElicitationEvent(event tea.Msg) EventResult[ChatEventOutcome] {
