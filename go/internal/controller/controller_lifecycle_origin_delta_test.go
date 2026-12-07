@@ -392,7 +392,7 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 					break
 				}
 				if time.Now().After(deadline) {
-					message := "the cut hook was never reached"
+					message := "the cut hook was never reached in mode " + mode
 					probe.failedAssertion.Store(&message)
 					return
 				}
