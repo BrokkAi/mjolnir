@@ -1130,11 +1130,8 @@ func reviewChainTranscript(t *testing.T) string {
 					overridden <- err
 				}()
 				answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "different")})
-				failure := gaAwaitError(t, overridden)()
-				if failure == nil {
-					t.Fatal("the override that reached capture is refused")
-				}
-				gaRequireNotContains(t, failure.Error(), "Review paused")
+				failure := gaRefusal(t, "override that reached capture", gaAwaitError(t, overridden))
+				gaRequireNotContains(t, failure, "Review paused")
 				output.WriteString("Supervisor check-in released the gate after restart; override reached capture.\n\n")
 			}
 		}

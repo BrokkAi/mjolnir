@@ -1,0 +1,742 @@
+// Port of mj-session-runtime/src/session_manager/tests.rs: the tests that run
+// a session actor against a stand-in relay (this test binary, run again by
+// LeasedRelayTarget) or a program that never answers.
+//
+// MJ_DATA_DIR is process-global, so every test that reaches the controller
+// database runs in an exact child with its own data directory, as Rust's
+// `run_in_isolated_child` does.
+
+package sessionruntime
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// smRunInIsolatedChild runs the test alone, in a child of this binary with
+// its own data and configuration directories.
+func smRunInIsolatedChild(t *testing.T, marker string, test string) {
+	t.Helper()
+	targets.NewIsolatedTest(targets.TestName("session_manager::tests", test)).
+		Env(marker, "1").
+		IsolatedStore(t.TempDir()).
+		Run()
+}
+
+// smIsChild is whether this process is the isolated child for marker.
+func smIsChild(marker string) bool {
+	_, isChild := os.LookupEnv(marker)
+	return isChild
+}
+
+// smFailIfTheActorStalls turns a hang into a hard error: a deferred
+// submission that is never answered would hang the suite instead of failing
+// it.
+func smFailIfTheActorStalls(t *testing.T, reason string) {
+	t.Helper()
+	timer := time.AfterFunc(60*time.Second, func() {
+		fmt.Fprintln(os.Stderr, reason)
+		os.Exit(101)
+	})
+	t.Cleanup(func() { timer.Stop() })
+}
+
+// smActorChannels are the ends a test holds on a running session actor.
+type smActorChannels struct {
+	commands   MpscSender[ActorCommand]
+	releases   *core.Unbounded[ReturnedConnection]
+	retirement *WatchSender[bool]
+	view       *WatchReceiver[client.ManagedSessionView]
+	updates    *SessionManagerUpdates
+	sender     CoalescedUpdateSender
+	// done is closed when the actor has returned.
+	done <-chan struct{}
+}
+
+// smStartActor is Rust's `run_session_actor` test wrapper: the actor of
+// target on fresh channels, with a recovery watch holding the target's plan.
+func smStartActor(t *testing.T, target sessiontypes.RelaySessionTarget) *smActorChannels {
+	t.Helper()
+	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
+	releases := core.NewUnbounded[ReturnedConnection]()
+	retirementTx, retirementRx := NewWatch(false)
+	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	updatesTx, updatesRx := CoalescedUpdateChannel()
+	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updatesTx, recoveryRx)
+	}()
+	return &smActorChannels{
+		commands:   commandsTx,
+		releases:   releases,
+		retirement: retirementTx,
+		view:       viewRx,
+		updates:    updatesRx,
+		sender:     updatesTx,
+		done:       done,
+	}
+}
+
+func smPrompt(text string) core.RelayCommand {
+	return core.RelayCommandPrompt{Prompt: []schema.ContentBlock{
+		{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}},
+	}}
+}
+
+func smNewCommandID(t *testing.T, prefix string) string {
+	t.Helper()
+	id, err := client.NewCommandID(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// smSubmit queues a submission on the actor and returns its reply.
+func smSubmit(t *testing.T, commands MpscSender[ActorCommand], command core.RelayCommand) *OneshotReceiver[SubmitReply] {
+	t.Helper()
+	reply, response := NewOneshot[SubmitReply]()
+	err := commands.Send(context.Background(), ActorCommandSubmit{
+		QueuedAt:  time.Now(),
+		CommandID: smNewCommandID(t, "prompt"),
+		Command:   command,
+		Reply:     reply,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
+// Hard-won: e8138769: An unreachable relay must publish its error instead of self-deadlocking the dashboard.
+func TestUnreachableRelayPublishesErrorView(t *testing.T) {
+	const child = "MJ_TEST_UNREACHABLE_RELAY_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestUnreachableRelayPublishesErrorView")
+		return
+	}
+	// The actor's reconnect backoff runs on the bubble's clock, as it did on
+	// tokio's paused one.
+	synctest.Test(t, func(t *testing.T) {
+		// A regression in the publish path deadlocks the actor instead of
+		// returning an error, so convert a hang into a hard failure.
+		smFailIfTheActorStalls(t, "unreachable relay error view was never published")
+		actor := smStartActor(t, smTarget("hel-relay-program-that-does-not-exist"))
+		ctx := context.Background()
+		for {
+			if err := actor.view.Changed(ctx); err != nil {
+				t.Fatal(err)
+			}
+			view := actor.view.BorrowAndUpdate()
+			if view.Connected {
+				continue
+			}
+			if view.Error == nil {
+				t.Fatal("unreachable view carries the connect error")
+			}
+			if !strings.Contains(view.Error.Detail(), "session relay proxy") {
+				t.Fatalf("unexpected error: %+v", view.Error)
+			}
+			break
+		}
+		update, ok := actor.updates.Recv(ctx)
+		if !ok {
+			t.Fatal("dashboard feed received the error view")
+		}
+		if update.SessionID != "session-1" {
+			t.Fatalf("session = %s", update.SessionID)
+		}
+		if update.View.Connected {
+			t.Fatal("the dashboard feed carried a connected view")
+		}
+		actor.retirement.SendReplace(true)
+		synctest.Wait()
+	})
+}
+
+// A relay actor for a session that has ended must stop, not keep reconnecting
+// to a socket that will never exist again. Without this the daemon logs a
+// failure for a dead worker every backoff period for as long as it runs,
+// which is what #1078 reported alongside #1065.
+//
+// Hard-won: #1078: An ended session must stop retrying its dead worker and logging every backoff.
+func TestATerminalSessionRetiresItsRelayActor(t *testing.T) {
+	const child = "MJ_TEST_TERMINAL_ACTOR_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestATerminalSessionRetiresItsRelayActor")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	state, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, _ := state.Sessions.Get(core.LeasedRelaySession)
+	record.State = core.SessionStateError
+	lastError := "sub-agent startup failed: the worker process is gone"
+	record.LastError = &lastError
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+
+	// A worker that is never coming back: every connection attempt fails.
+	spec := core.NewCommandSpec("sh", []string{"-c", "exit 1"}).WithPurpose("unreachable test relay worker")
+	actor := smStartActor(t, sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, Spec: spec})
+	select {
+	case <-actor.done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the actor of a terminal session must stop reconnecting")
+	}
+
+	view := actor.view.Borrow()
+	reported := fmt.Sprintf("%+v", view.Error)
+	if !strings.Contains(reported, "ended as Error") || !strings.Contains(reported, "the worker process is gone") {
+		t.Fatalf("the last view must say why the session ended: %s", reported)
+	}
+}
+
+// The controller discards the record of a session whose managed target is
+// gone. Its relay actor must read the missing record as the end of the
+// session, not as an unanswered question, or it reconnects forever to a
+// socket that no longer exists.
+func TestADiscardedSessionRetiresItsRelayActor(t *testing.T) {
+	const child = "MJ_TEST_DISCARDED_ACTOR_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestADiscardedSessionRetiresItsRelayActor")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	if err := store.DeleteSession(core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Sessions.ContainsKey(core.LeasedRelaySession) {
+		t.Fatal("the test needs a session the store no longer holds")
+	}
+
+	// A worker that is never coming back: every connection attempt fails.
+	spec := core.NewCommandSpec("sh", []string{"-c", "exit 1"}).WithPurpose("unreachable test relay worker")
+	actor := smStartActor(t, sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, Spec: spec})
+	select {
+	case <-actor.done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the actor of a discarded session must stop reconnecting")
+	}
+}
+
+// A remote connect or catch-up can outlast the session manager's shutdown
+// grace by minutes. Retirement has to end it, so the actor stops in time and
+// answers the submissions it was holding; an abort after the grace would drop
+// their replies, which a caller must read as possibly delivered.
+//
+// Hard-won: 8a895681: Daemon retirement must end an unanswered relay connect before shutdown aborts queued replies.
+func TestRetirementEndsAConnectThatNeverAnswers(t *testing.T) {
+	const child = "MJ_TEST_HUNG_CONNECT_RETIREMENT_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestRetirementEndsAConnectThatNeverAnswers")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "a retired actor stayed in a connect that never answers")
+	// A proxy that starts and never says hello, as an SSH relay to a busy host
+	// can for the whole handshake timeout.
+	hung := smTarget("sleep")
+	hung.Spec = core.NewCommandSpec("sleep", []string{"600"})
+	actor := smStartActor(t, hung)
+	// The first sync starts at once and is now waiting on the proxy.
+	time.Sleep(300 * time.Millisecond)
+	response := smSubmit(t, actor.commands, smPrompt("hello"))
+	job, jobResult := smRelayJobPair(true)
+	if err := actor.commands.Send(context.Background(), ActorCommandRelayJob{Job: job}); err != nil {
+		t.Fatal(err)
+	}
+
+	actor.retirement.SendReplace(true)
+	select {
+	case <-actor.done:
+	case <-time.After(sessionManagerShutdownGrace):
+		t.Fatal("the retired actor stopped within the shutdown grace")
+	}
+	answer := smMustRecv(t, response, time.Second, "the actor answered the queued submission")
+	if answer.Failure == nil {
+		t.Fatal("a retired actor must not deliver the prompt")
+	}
+	if !strings.Contains(answer.Failure.Failure.Message, "session manager stopped") {
+		t.Fatalf("unexpected rejection: %+v", answer.Failure)
+	}
+	err := smMustRecv(t, jobResult, time.Second, "the queued job was answered")
+	if err == nil || !RelayJobDeferredMarks(err) {
+		t.Fatalf("job error = %v, want a deferred job", err)
+	}
+	if err.Error() != RelayJobActorStopped {
+		t.Fatalf("error = %q, want %q", err, RelayJobActorStopped)
+	}
+}
+
+// smLeasedActor is Rust's LeasedActor: an actor whose connection a test holds.
+type smLeasedActor struct {
+	*smActorChannels
+	relayRoot       string
+	credentialWakes *CredentialWakes
+}
+
+// smLeaseALiveActor starts an actor against a live relay and takes its
+// connection under lease.
+func smLeaseALiveActor(t *testing.T) (*smLeasedActor, uint64, *StandaloneSession) {
+	t.Helper()
+	RegisterLeasedRelaySession()
+	relayRoot := t.TempDir()
+	actor := smStartActor(t, LeasedRelayTarget(relayRoot))
+	reply, response := NewOneshot[Result[*ManagedSessionLease]]()
+	err := actor.commands.Send(context.Background(), ActorCommandLease{
+		Returns:   actor.releases,
+		Admission: store.RelayAdmission(core.LeasedRelaySession),
+		Reply:     reply,
+		Mode:      LeaseModeNormal{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted := smMustRecv(t, response, 30*time.Second, "the actor answered the lease request")
+	if granted.Err != nil {
+		t.Fatalf("the actor leased its relay connection: %v", granted.Err)
+	}
+	lease := granted.Value
+	leaseID := *lease.LeaseID
+	lease.LeaseID = nil
+	connection := lease.Connection
+	lease.Connection = nil
+	return &smLeasedActor{smActorChannels: actor, relayRoot: relayRoot, credentialWakes: actor.sender.CredentialWakes}, leaseID, connection
+}
+
+func smReturn(t *testing.T, actor *smLeasedActor, leaseID uint64, connection *StandaloneSession) {
+	t.Helper()
+	if err := actor.releases.Send(ReturnedConnection{LeaseID: leaseID, Connection: connection}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// smLease asks the actor for a normal lease on the test's own return channel.
+func smLease(t *testing.T, actor *smLeasedActor) *OneshotReceiver[Result[*ManagedSessionLease]] {
+	t.Helper()
+	reply, response := NewOneshot[Result[*ManagedSessionLease]]()
+	err := actor.commands.TrySend(ActorCommandLease{
+		Returns:   actor.releases,
+		Admission: store.RelayAdmission(core.LeasedRelaySession),
+		Reply:     reply,
+		Mode:      LeaseModeNormal{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
+// Hard-won: post-create credential sync: a cancelled retirement lost a refused credential wake.
+func TestRetiringLeasedActorDefersJobAndWakesAfterRetirementIsCancelled(t *testing.T) {
+	const child = "MJ_TEST_RETIRED_LEASE_CREDENTIALS"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestRetiringLeasedActorDefersJobAndWakesAfterRetirementIsCancelled")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "retiring leased actor failed to wake credentials")
+	actor, leaseID, connection := smLeaseALiveActor(t)
+	actor.credentialWakes.Take()
+	wakes := actor.credentialWakes.Subscribe()
+	wakes.BorrowAndUpdate()
+	actor.retirement.SendReplace(true)
+	job, result := smRelayJobPair(true)
+	if err := actor.commands.Send(context.Background(), ActorCommandRelayJob{Job: job}); err != nil {
+		t.Fatal(err)
+	}
+	err := smMustRecv(t, result, 30*time.Second, "the retiring actor answered the job")
+	if err == nil || !RelayJobDeferredMarks(err) {
+		t.Fatalf("job error = %v, want a deferred job", err)
+	}
+	if err.Error() != RelayJobTargetChanging {
+		t.Fatalf("error = %q, want %q", err, RelayJobTargetChanging)
+	}
+	if woken := actor.credentialWakes.Take(); len(woken) != 0 {
+		t.Fatalf("wakes = %v, want none", woken)
+	}
+	actor.retirement.SendReplace(false)
+	smReturn(t, actor, leaseID, connection)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := wakes.Changed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, woken := actor.credentialWakes.Take()[core.LeasedRelaySession]; !woken {
+		t.Fatal("the returned lease did not wake the session's credentials")
+	}
+	actor.retirement.SendReplace(true)
+}
+
+func TestReleasedConnectionCanBeLeasedAgainImmediately(t *testing.T) {
+	const child = "MJ_TEST_DEFERRED_SUBMIT_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestReleasedConnectionCanBeLeasedAgainImmediately")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "actor did not process the returned connection")
+	actor, leaseID, connection := smLeaseALiveActor(t)
+	response := smLease(t, actor)
+	if granted := smMustRecv(t, response, 30*time.Second, "the second lease was answered"); granted.Err == nil {
+		t.Fatal("an active lease stays exclusive")
+	}
+	for range 32 {
+		// Both channels are ready when the actor next looks: the return is
+		// applied before the next lease is admitted.
+		smReturn(t, actor, leaseID, connection)
+		response := smLease(t, actor)
+		granted := smMustRecv(t, response, 30*time.Second, "the lease was answered")
+		if granted.Err != nil {
+			t.Fatalf("a returned lease must not reject the next lifecycle operation: %v", granted.Err)
+		}
+		leaseID = *granted.Value.LeaseID
+		granted.Value.LeaseID = nil
+		connection = granted.Value.Connection
+		granted.Value.Connection = nil
+	}
+	actor.retirement.SendReplace(true)
+	smReturn(t, actor, leaseID, connection)
+}
+
+// Hard-won: ec2-m8id16-b move stall: abandoned lease requests must not add relay syncs.
+func TestCancelledLeaseRequestIsSkippedBeforeSync(t *testing.T) {
+	const child = "MJ_TEST_DEFERRED_SUBMIT_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestCancelledLeaseRequestIsSkippedBeforeSync")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "cancelled lease blocked the actor")
+	actor, leaseID, connection := smLeaseALiveActor(t)
+	log := filepath.Join(actor.relayRoot, core.RelayRequestLog)
+	syncs := func() int {
+		text, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attached := 0
+		for _, line := range strings.Split(string(text), "\n") {
+			if line == "attach" {
+				attached++
+			}
+		}
+		return attached
+	}
+	before := syncs()
+	smReturn(t, actor, leaseID, connection)
+	abandoned := smLease(t, actor)
+	abandoned.Drop()
+	syncReply, syncResponse := NewOneshot[error]()
+	if err := actor.commands.TrySend(ActorCommandSync{Reply: syncReply}); err != nil {
+		t.Fatal(err)
+	}
+	if err := smMustRecv(t, syncResponse, 30*time.Second, "the sync was answered"); err != nil {
+		t.Fatal(err)
+	}
+	if got := syncs(); got != before+1 {
+		t.Fatalf("syncs = %d, want %d: only the explicit Sync may contact the worker", got, before+1)
+	}
+	// Also cancel after the actor has sent a successful grant but before the
+	// receiver consumes it. A lease that nobody takes returns itself.
+	granted := smLease(t, actor)
+	syncReply, synced := NewOneshot[error]()
+	if err := actor.commands.Send(context.Background(), ActorCommandSync{Reply: syncReply}); err != nil {
+		t.Fatal(err)
+	}
+	if err := smMustRecv(t, synced, 30*time.Second, "the sync was answered"); err == nil {
+		t.Fatal("the grant must be active before its receiver is dropped")
+	}
+	lease := smMustRecv(t, granted, time.Second, "the grant").Value
+	lease.Close()
+	syncReply, synced = NewOneshot[error]()
+	if err := actor.commands.Send(context.Background(), ActorCommandSync{Reply: syncReply}); err != nil {
+		t.Fatal(err)
+	}
+	if err := smMustRecv(t, synced, 5*time.Second, "the sync after the dropped grant"); err != nil {
+		t.Fatal(err)
+	}
+	actor.retirement.SendReplace(true)
+}
+
+func TestFullLeasedQueueRefusesExcessAndStillProcessesRelease(t *testing.T) {
+	const child = "MJ_TEST_DEFERRED_SUBMIT_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFullLeasedQueueRefusesExcessAndStillProcessesRelease")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	actor, leaseID, connection := smLeaseALiveActor(t)
+	var pending []*OneshotReceiver[SubmitReply]
+	for range 33 {
+		pending = append(pending, smSubmit(t, actor.commands, core.RelayCommandCancel{}))
+	}
+	last := pending[len(pending)-1]
+	pending = pending[:len(pending)-1]
+	refused := smMustRecv(t, last, 5*time.Second, "the excess submission was answered")
+	if refused.Failure == nil {
+		t.Fatal("the excess submission was accepted")
+	}
+	if refused.Failure.Failure.Unconfirmed {
+		t.Fatal("a refusal is not unconfirmed")
+	}
+	if !strings.Contains(refused.Failure.Failure.Message, "queue is full") {
+		t.Fatalf("message = %q", refused.Failure.Failure.Message)
+	}
+	// Retirement and lease return still pass the saturated command queue.
+	actor.retirement.SendReplace(true)
+	smReturn(t, actor, leaseID, connection)
+	for _, response := range pending {
+		refused := smMustRecv(t, response, 5*time.Second, "a held submission was answered")
+		if refused.Failure == nil {
+			t.Fatal("a held submission was accepted by a retiring actor")
+		}
+		if refused.Failure.Failure.Unconfirmed {
+			t.Fatal("a refusal is not unconfirmed")
+		}
+	}
+}
+
+// smSubmitADeferredPrompt submits a prompt to a leased actor, which must hold
+// it rather than answer.
+func smSubmitADeferredPrompt(t *testing.T, actor *smLeasedActor) *OneshotReceiver[SubmitReply] {
+	t.Helper()
+	response := smSubmit(t, actor.commands, smPrompt("hello"))
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := response.Recv(ctx); err == nil {
+		t.Fatal("a leased actor must hold the prompt instead of answering it")
+	}
+	return response
+}
+
+func TestPromptSubmittedDuringLeaseIsDeliveredAfterRelease(t *testing.T) {
+	const child = "MJ_TEST_DEFERRED_SUBMIT_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestPromptSubmittedDuringLeaseIsDeliveredAfterRelease")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "prompt deferred during a lease was never delivered")
+
+	actor, leaseID, connection := smLeaseALiveActor(t)
+	response := smSubmitADeferredPrompt(t, actor)
+	smReturn(t, actor, leaseID, connection)
+
+	answer := smMustRecv(t, response, 30*time.Second, "the actor answered the deferred prompt")
+	if answer.Failure != nil {
+		t.Fatalf("deferred prompt reached the relay: %+v", answer.Failure)
+	}
+	if answer.Ordinal == 0 {
+		t.Fatal("the relay accepted the prompt at ordinal 0")
+	}
+}
+
+func TestReturnedLeasePublishesWhatItLearnedWhileItHeldTheConnection(t *testing.T) {
+	const child = "MJ_TEST_RETURNED_LEASE_VIEW_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestReturnedLeasePublishesWhatItLearnedWhileItHeldTheConnection")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "a returned lease never republished its session")
+
+	actor, leaseID, connection := smLeaseALiveActor(t)
+	views := actor.view.Clone()
+	// The lease applies these events itself, so the actor's own next sync has
+	// nothing left to catch up on.
+	ordinal, err := connection.Submit(context.Background(), smNewCommandID(t, "prompt"), smPrompt("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views.BorrowAndUpdate().Snapshot != nil {
+		t.Fatal("the actor published a snapshot while its connection was leased")
+	}
+	smReturn(t, actor, leaseID, connection)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := views.Changed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := views.BorrowAndUpdate().Snapshot
+	if snapshot == nil {
+		t.Fatal("the returned connection republished its session")
+	}
+	if snapshot.Materialized.AppliedEventOrdinal < ordinal {
+		t.Fatalf("published frontier %d is behind the leased submission at %d", snapshot.Materialized.AppliedEventOrdinal, ordinal)
+	}
+}
+
+func smRelayRequestsLogged(relayRoot string) int {
+	text, err := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
+	if err != nil {
+		return 0
+	}
+	return len(strings.Split(strings.TrimSuffix(string(text), "\n"), "\n"))
+}
+
+// T-5: a quiet session must not cost its worker a sync round trip every
+// 150 ms. Fifty idle sessions on remote hosts paid that over SSH all day.
+// Once work is in flight, the actor follows it at the fast cadence again.
+//
+// Hard-won: 159fbf19: Quiet sessions must not issue four relay round trips every 150 milliseconds.
+func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
+	const child = "MJ_TEST_SYNC_CADENCE_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "the sync cadence test stalled")
+	RegisterLeasedRelaySession()
+	relayRoot := t.TempDir()
+	target := LeasedRelayTarget(relayRoot)
+	target.Spec.Env[core.RelaySessionConfigured] = "1"
+	actor := smStartActor(t, target)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	views := actor.view
+	if _, err := views.WaitFor(ctx, func(view client.ManagedSessionView) bool { return view.Connected && view.Snapshot != nil }); err != nil {
+		t.Fatal(err)
+	}
+	quiet := views.Borrow().Snapshot.Operational.Get().Quiet()
+	if quiet.WorkInFlight() {
+		t.Fatalf("the fixture relay must start quiet: %s", quiet.Reason())
+	}
+
+	// The delegation connection reads the queue and acknowledges that read as
+	// it connects; count what the quiet session costs after that.
+	time.Sleep(time.Second)
+	before := smRelayRequestsLogged(relayRoot)
+	time.Sleep(3 * time.Second)
+	if idle := smRelayRequestsLogged(relayRoot) - before; idle > 6 {
+		t.Fatalf("a quiet session made %d relay requests in 3 s; it should make at most one sync", idle)
+	}
+
+	response := smSubmit(t, actor.commands, smPrompt("hello"))
+	if answer := smMustRecv(t, response, 30*time.Second, "the prompt was answered"); answer.Failure != nil {
+		t.Fatalf("the relay accepted the prompt: %+v", answer.Failure)
+	}
+	// The submit answers before it catches the projection up.
+	waiting, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if _, err := views.WaitFor(waiting, func(view client.ManagedSessionView) bool {
+		return view.Snapshot != nil && view.Snapshot.Operational.Get().HasWorkInFlight()
+	}); err != nil {
+		t.Fatalf("an accepted prompt with no harness to run it is work in flight: %v", err)
+	}
+	before = smRelayRequestsLogged(relayRoot)
+	// Measure over three intervals' worth of a loaded runner: one late tick
+	// must not look like the cadence stayed slow.
+	time.Sleep(3 * time.Second)
+	if working := smRelayRequestsLogged(relayRoot) - before; working < 30 {
+		t.Fatalf("a session with work in flight made only %d relay requests in 3 s", working)
+	}
+}
+
+func TestRetirementRejectsPromptsDeferredDuringLease(t *testing.T) {
+	const child = "MJ_TEST_RETIRED_SUBMIT_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestRetirementRejectsPromptsDeferredDuringLease")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "prompt deferred during a lease was never answered")
+
+	actor, leaseID, connection := smLeaseALiveActor(t)
+	response := smSubmitADeferredPrompt(t, actor)
+
+	actor.retirement.SendReplace(true)
+	smReturn(t, actor, leaseID, connection)
+
+	answer := smMustRecv(t, response, 30*time.Second, "the actor answered the deferred prompt")
+	if answer.Failure == nil {
+		t.Fatal("a retiring actor must not deliver the prompt")
+	}
+	if !strings.Contains(answer.Failure.Failure.Message, "session target is changing") {
+		t.Fatalf("unexpected rejection: %+v", answer.Failure)
+	}
+}
+
+func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
+	const child = "MJ_TEST_CPU_ACTOR_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestActorPublishesWorkerCpuAndRemovesItOnRetirement")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	root := t.TempDir()
+	usage := core.SessionCpuUsage{Scope: core.CpuSampleScopeProcessTree, RecentPermille: 230, HourlyPermille: 100, HourlyCoveredSecs: 20, OnlineCpus: 4}
+	encoded, err := core.SerdeJSON(usage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cpu-usage.json"), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := SpawnSessionManager(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Targets.Send([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(root)}); err != nil {
+		t.Fatal(err)
+	}
+	smEventually(t, 5*time.Second, "the session's CPU was published", func() bool {
+		table := manager.SessionCPU.Borrow()
+		return table.ContainsKey(core.LeasedRelaySession)
+	})
+	table := manager.SessionCPU.Borrow()
+	got, _ := table.Get(core.LeasedRelaySession)
+	if want := (client.SessionCpuView{State: client.SessionCpuViewMeasured, Usage: usage}); got != want {
+		t.Fatalf("cpu = %+v, want %+v", got, want)
+	}
+	manager.Targets.SendReplace(nil)
+	smEventually(t, 5*time.Second, "the session's CPU was removed", func() bool {
+		table := manager.SessionCPU.Borrow()
+		return table.IsEmpty()
+	})
+	if err := manager.Shutdown.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
