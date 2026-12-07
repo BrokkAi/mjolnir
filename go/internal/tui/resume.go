@@ -3279,10 +3279,16 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 	}
 	if dialog.tab == ResumeTabImport && dialog.isScanning() {
 		scanned, total := dialog.scanProgress()
+		// Counts only while they show work left. Before a profile or its
+		// next native home reports a total, n/n would look finished.
+		scanning := " scanning…"
+		if scanned < total {
+			scanning = fmt.Sprintf(" scanning %d/%d", scanned, total)
+		}
 		spans = append(spans,
 			chat.RawSpan(" · "),
 			chat.CompactSpan(spinner, elapsed),
-			chat.RawSpan(fmt.Sprintf(" scanning %d/%d", scanned, total)),
+			chat.RawSpan(scanning),
 		)
 	}
 	if dashboard.resumeBuildInFlight != nil || dashboard.resumeBuildDirty {
