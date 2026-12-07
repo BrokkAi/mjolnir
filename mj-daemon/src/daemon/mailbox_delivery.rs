@@ -637,10 +637,36 @@ async fn deliver_mailbox_event_with_machine(
     } else {
         cause
     };
+    let target_id = session_id.to_owned();
+    let snapshot = mj_core::runtime::spawn_blocking(move || {
+        mj_controller::database::actor_submission_check(&target_id, None)
+    })
+    .await
+    .context("recipient disposition check task failed")??;
+    let disposition = if snapshot.state.is_some() {
+        mj_core::state::move_machine::recipient_disposition(
+            snapshot.state,
+            snapshot.close_kind,
+            None,
+            snapshot.archived,
+            snapshot.is_subagent,
+            snapshot.resume_with_parent,
+        )
+    } else {
+        mj_core::state::move_machine::recipient_disposition(
+            Some(record.state),
+            None,
+            None,
+            record.archived,
+            false,
+            false,
+        )
+    };
     let readiness = delivery_machine::step(
         machine,
         DeliveryEvent::RecipientReady {
             state: record.state,
+            disposition,
             unpark: unpark_parked,
             failure: detail,
         },

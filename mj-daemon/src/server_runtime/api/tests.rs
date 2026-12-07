@@ -5588,6 +5588,79 @@ async fn failed_startup_settles_queued_parent_messages_without_attachment() {
     manager.shutdown.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn mailbox_delivery_keeps_peer_attempts_pending_for_recoverable_error() {
+    if !isolated_parked_test("mailbox_delivery_keeps_peer_attempts_pending_for_recoverable_error") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let event = |id: &str| mj_core::mailbox::MailboxEvent {
+        key: format!("subagent-message-{id}"),
+        source: "parent".into(),
+        wake: true,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+            text: "recover".into(),
+        },
+    };
+    let enqueue = |id: &str| {
+        let event = event(id);
+        mj_controller::database::enqueue_peer_mailbox_event(
+            &event.key,
+            "child-1",
+            &serde_json::to_string(&event).unwrap(),
+            true,
+            true,
+            id,
+        )
+        .unwrap();
+    };
+    enqueue("before-error");
+    let mut child = mj_controller::database::load_session_record("child-1")
+        .unwrap()
+        .unwrap();
+    child.state = SessionState::Error;
+    mj_controller::database::save_lifecycle_session(&child).unwrap();
+    enqueue("after-error");
+    let exports = ParkingExports::with_modern_worker(SessionState::Error, None, true);
+    let remote = mj_controller::session_manager::spawn_remote_session_manager().unwrap();
+    let events = mj_controller::database::pending_mailbox_events(10).unwrap();
+    assert_eq!(events.len(), 2);
+    for row in events {
+        crate::daemon::mailbox_delivery::deliver_session_events(
+            exports.clone(),
+            remote.control.clone(),
+            tokio_util::sync::CancellationToken::new(),
+            "child-1".into(),
+            vec![row],
+        )
+        .await;
+    }
+    for id in ["before-error", "after-error"] {
+        let (state, uncertainty) = mj_controller::database::mailbox_delivery_state_and_uncertainty(
+            "child-1",
+            &event(id).key,
+        )
+        .unwrap();
+        assert_eq!(
+            state,
+            mj_controller::database::MailboxDeliveryState::Pending
+        );
+        assert!(uncertainty.is_none());
+        let connection =
+            rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        let has_attempt: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM mailbox_delivery_attempts WHERE event_key=?1)",
+                [&event(id).key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_attempt, "peer attempt must survive the delivery sweep");
+    }
+}
+
 // Hard-won: b0a5dd7c0: daemon replacement forgot mailbox routing for a recovered child create.
 #[tokio::test]
 async fn recovered_child_create_queues_new_messages_before_attachment() {

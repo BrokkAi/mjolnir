@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Exercise peer mailbox reconciliation in an isolated instance."""
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
 import socket
 import signal
+import select
 import sqlite3
 import subprocess
 import threading
@@ -27,11 +29,111 @@ def wait_for(predicate, description):
     raise RuntimeError(f"timed out waiting for {description}")
 
 
+def peer_accepted(root, ident):
+    try:
+        queue = json.loads((root / "subagents.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return False
+    return ident in queue.get("peer_accepted_requests", [])
+
+
+def relay_gate(root, gates, source_sockets):
+    original_socket = root / "control.sock"
+    saved_socket = root / "control-test-real.sock"
+    original_socket.rename(saved_socket)
+    proxy = socket.socket(socket.AF_UNIX)
+    proxy.bind(str(original_socket))
+    proxy.listen(64)
+    proxy.settimeout(.2)
+    stopped = threading.Event()
+    proxy_errors = []
+    connections = []
+    threads = []
+    def forward(incoming):
+        try:
+            with incoming, socket.socket(socket.AF_UNIX) as target:
+                connections.append((incoming, target))
+                target.connect(str(saved_socket))
+                buffers = {incoming: b"", target: b""}
+                withheld = {}
+                while not stopped.is_set():
+                    ready, _, _ = select.select([incoming, target], [], [], .2)
+                    for source in ready:
+                        data = source.recv(65536)
+                        if not data:
+                            return
+                        buffers[source] += data
+                        while b"\n" in buffers[source]:
+                            frame, buffers[source] = buffers[source].split(b"\n", 1)
+                            if source is target:
+                                message = json.loads(frame)
+                                payload = message.get("payload", {})
+                                if payload.get("type") == "subagent_queue":
+                                    page = payload["data"]["page"]
+                                    changes = []
+                                    for change in page["changes"]:
+                                        ident = change["data"]["request_id"]
+                                        if ident in gates and not gates[ident].is_set():
+                                            withheld[ident] = change
+                                        else:
+                                            changes.append(change)
+                                    for ident in list(withheld):
+                                        if gates[ident].is_set():
+                                            changes.append(withheld.pop(ident))
+                                    page["changes"] = changes
+                                    frame = json.dumps(message).encode()
+                            (target if source is incoming else incoming).sendall(frame + b"\n")
+        except (BrokenPipeError, ConnectionResetError, OSError) as error:
+            if not stopped.is_set() and saved_socket.exists() and not isinstance(error, (BrokenPipeError, ConnectionResetError)):
+                proxy_errors.append(error)
+        except Exception as error:
+            proxy_errors.append(error)
+    def accept_connections():
+        while not stopped.is_set():
+            try:
+                incoming, _ = proxy.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            thread = threading.Thread(target=forward, args=(incoming,), daemon=True)
+            threads.append(thread)
+            thread.start()
+    accept_thread = threading.Thread(target=accept_connections, daemon=True)
+    accept_thread.start()
+    def wake_queue():
+        # A normal queue mutation wakes the daemon's change wait and
+        # causes another page to carry any newly released entries.
+        conn = socket.socket(socket.AF_UNIX)
+        conn.connect(str(root / "subagents.sock"))
+        conn.sendall(json.dumps({"request_id": uuid.uuid4().hex, "created_at_ms": int(time.time() * 1000), "action": {"action": "list_agents", "params": {}}}).encode() + b"\n")
+        source_sockets.append(conn)
+    def close():
+        stopped.set()
+        proxy.close()
+        for incoming, target in connections:
+            for conn in (incoming, target):
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        accept_thread.join(timeout=5)
+        for thread in threads:
+            thread.join(timeout=5)
+            assert not thread.is_alive(), "relay proxy did not exit"
+        if saved_socket.exists():
+            original_socket.unlink(missing_ok=True)
+            saved_socket.rename(original_socket)
+        if proxy_errors:
+            raise proxy_errors[0]
+    return wake_queue, close
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mj", type=Path, required=True)
-    parser.add_argument("--worker", type=Path, required=True)
-    parser.add_argument("--instance", required=True)
+    parser.add_argument("--mj", type=Path, default=Path("target/debug/mj"))
+    parser.add_argument("--worker", type=Path, default=Path("target/debug/mj-worker"))
+    parser.add_argument("--instance", default="move-v3b-e2e-" + uuid.uuid4().hex[:12])
     args = parser.parse_args()
     if args.instance == "default":
         parser.error("use a named test instance")
@@ -234,64 +336,21 @@ def main():
                 original_socket.unlink(missing_ok=True)
                 saved_socket.rename(original_socket)
             protocol = relay.protocol
-            # Hold two real target acknowledgements while the daemon observes
-            # the first event and the recipient changes lifecycle state.
-            original_socket.rename(saved_socket)
-            proxy = socket.socket(socket.AF_UNIX)
+            # Complete peer delivery before starting the daemon. Keep only the
+            # tool calls open; no peer acknowledgement socket is held.
             gates = {uuid.uuid4().hex: threading.Event() for _ in range(2)}
-            held = {key: threading.Event() for key in gates}
             source_sockets = []
-            threads = []
-            proxy_errors = []
+            for ident in gates:
+                request = {"request_id": ident, "created_at_ms": int(time.time() * 1000), "action": {"action": "send_message", "params": {"child_session_id": child, "message": "gated " + ident}}}
+                conn = socket.socket(socket.AF_UNIX)
+                conn.settimeout(120)
+                conn.connect(str(root / "subagents.sock"))
+                conn.sendall(json.dumps(request).encode() + b"\n")
+                source_sockets.append(conn)
+                wait_for(lambda: peer_accepted(root, ident), "peer acknowledgement")
+
+            wake_queue, close_gate = relay_gate(root, gates, source_sockets)
             try:
-                proxy.bind(str(original_socket))
-                proxy.listen(2)
-                proxy.settimeout(30)
-                def hold_ack(incoming):
-                    with incoming, socket.socket(socket.AF_UNIX) as target:
-                        incoming.settimeout(120)
-                        target.settimeout(120)
-                        target.connect(str(saved_socket))
-                        source = incoming.makefile("rb")
-                        real = target.makefile("rb")
-                        target.sendall(source.readline())
-                        incoming.sendall(real.readline())
-                        frame = source.readline()
-                        submit = json.loads(frame)
-                        key = submit["request"]["params"]["event"]["key"]
-                        ident = key.removeprefix("subagent-message-")
-                        assert ident in gates, submit
-                        target.sendall(frame)
-                        reply = real.readline()
-                        assert json.loads(reply)["result"] == "ok", reply
-                        held[ident].set()
-                        if not gates[ident].wait(120):
-                            raise RuntimeError("held peer acknowledgement was not released")
-                        incoming.sendall(reply)
-                def guarded_hold(incoming):
-                    try:
-                        hold_ack(incoming)
-                    except Exception as error:
-                        proxy_errors.append(error)
-                        for event in held.values():
-                            event.set()
-                for ident in gates:
-                    request = {"request_id": ident, "created_at_ms": int(time.time() * 1000), "action": {"action": "send_message", "params": {"child_session_id": child, "message": "held " + ident}}}
-                    conn = socket.socket(socket.AF_UNIX)
-                    conn.settimeout(120)
-                    conn.connect(str(root / "subagents.sock"))
-                    conn.sendall(json.dumps(request).encode() + b"\n")
-                    source_sockets.append(conn)
-                    incoming, _ = proxy.accept()
-                    thread = threading.Thread(target=guarded_hold, args=(incoming,), daemon=True)
-                    thread.start()
-                    threads.append(thread)
-                    assert held[ident].wait(30), "target did not accept held message"
-                    if proxy_errors:
-                        raise proxy_errors[0]
-                proxy.close()
-                original_socket.unlink()
-                saved_socket.rename(original_socket)
                 paused_pid = int((child_root / "worker.pid").read_text())
                 os.kill(paused_pid, signal.SIGSTOP)
                 run("sessions", "--json")  # Start the daemon; the target cannot acknowledge catch-up.
@@ -307,14 +366,11 @@ def main():
                 wait_for(lambda: state() == ("closing", None), "suspend intent")
                 before_close, after_close = gates
                 gates[before_close].set()
+                wake_queue()
                 pending = wait_for(lambda: row_for(before_close), "catch-up during suspend")
                 assert pending == (None, None), pending
                 os.kill(paused_pid, signal.SIGCONT)
                 paused_pid = None
-                wait_for(lambda: state() == ("stopped", "suspend"), "child suspension")
-                assert row_for(request_id) == (None, None), row_for(request_id)
-                assert row_for(before_close) == (None, None), row_for(before_close)
-                tool(root, "close_agent", {"child_session_id": child})
                 wait_for(lambda: state() == ("stopped", "close"), "permanent child close")
                 def uncertain(ident):
                     row = row_for(ident)
@@ -323,32 +379,72 @@ def main():
                 wait_for(lambda: uncertain(before_close), "settlement of second attempt")
                 assert row_for(after_close) is None, "last catch-up ran before close"
                 gates[after_close].set()
+                wake_queue()
                 wait_for(lambda: uncertain(after_close), "catch-up after permanent close")
-                for thread in threads:
-                    thread.join(timeout=30)
-                    assert not thread.is_alive(), "peer proxy did not exit"
-                if proxy_errors:
-                    raise proxy_errors[0]
             finally:
-                for gate in gates.values():
-                    gate.set()
+                close_gate()
                 for conn in source_sockets:
                     conn.close()
-                proxy.close()
-                if saved_socket.exists():
-                    original_socket.unlink(missing_ok=True)
-                    saved_socket.rename(original_socket)
-        print(json.dumps({"result": "passed", "protocol": protocol, "peer_accepted": True, "peer_refused": True, "peer_unconfirmed": True, "suspend": "pending in both orders", "permanent_close": "uncertain in both orders"}), flush=True)
+
+        # Reverse the peer relationship: a child sends to its top-level
+        # parent, whose real standalone suspension remains resumable.
+        child2 = tool(root, "spawn", {"task_name": "suspend peer", "task_type": "straightforward", "instructions": "Exercise parent suspend."})["child_session_id"]
+        sessions.append(child2)
+        child2_root = Path(wait_for(lambda: running(child2), "second child worker")["target"]["worker_root"])
+        run("daemon", "stop")
+        p_before = uuid.uuid4().hex
+        parent_sockets = []
+        for ident in (p_before,):
+            conn = socket.socket(socket.AF_UNIX)
+            conn.settimeout(120)
+            conn.connect(str(child2_root / "subagents.sock"))
+            conn.sendall(json.dumps({"request_id": ident, "created_at_ms": int(time.time() * 1000), "action": {"action": "send_message", "params": {"child_session_id": parent, "message": "suspend " + ident}}}).encode() + b"\n")
+            parent_sockets.append(conn)
+            wait_for(lambda: peer_accepted(child2_root, ident), "parent peer acknowledgement")
+        suspend_gates = {p_before: threading.Event()}
+        wake_queue, close_gate = relay_gate(child2_root, suspend_gates, parent_sockets)
+        try:
+            previous_logs = set((lab.data / "logs").glob("mj-daemon-*.log"))
+            run("sessions", "--json")
+            def parent_attached():
+                for log in set((lab.data / "logs").glob("mj-daemon-*.log")) - previous_logs:
+                    if f"session view publication session_id={parent}" in log.read_text():
+                        return True
+                return False
+            wait_for(parent_attached, "parent actor attachment")
+            paused_pid = int((root / "worker.pid").read_text())
+            os.kill(paused_pid, signal.SIGSTOP)
+            def parent_row(ident):
+                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                    return db.execute("SELECT o.failure,a.uncertain_reason FROM mailbox_outbox o JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?", ("session-message-" + ident,)).fetchone()
+            def parent_state():
+                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                    return db.execute("SELECT state,close_kind FROM sessions WHERE session_id=?", (parent,)).fetchone()
+            suspend_gates[p_before].set()
+            wake_queue()
+            assert wait_for(lambda: parent_row(p_before), "parent catch-up before suspend") == (None, None)
+            run("suspend", "--session", parent, "--without-checkpoint", "--yes", "--interrupt")
+            wait_for(lambda: parent_state() == ("stopped", "suspend"), "parent suspension")
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(paused_pid, signal.SIGCONT)
+            paused_pid = None
+            assert parent_row(p_before) == (None, None), parent_row(p_before)
+        finally:
+            close_gate()
+            for conn in parent_sockets:
+                conn.close()
+        print(json.dumps({"result": "passed", "protocol": protocol, "peer_accepted": True, "peer_refused": True, "peer_unconfirmed": True, "suspend": "peer attempt pending across suspension", "permanent_close": "uncertain in both orders"}), flush=True)
 
     finally:
         errors = []
         if paused_pid is not None:
-            os.kill(paused_pid, signal.SIGCONT)
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(paused_pid, signal.SIGCONT)
         try:
             if run:
                 for session in reversed(sessions):
                     result = run("destroy", "--session", session, check=False)
-                    if result.returncode:
+                    if result.returncode and "unknown session" not in result.stderr:
                         errors.append(f"destroy failed: {result.stderr}")
                 result = run("daemon", "stop", check=False)
                 if result.returncode:
@@ -358,6 +454,8 @@ def main():
             leak = lab.leak_report()
             if leak:
                 errors.append(leak)
+            else:
+                lab.remove_runtime()
             if errors:
                 raise RuntimeError("; ".join(errors))
             print(json.dumps({"cleanup": "passed", "leaked_processes": 0}))

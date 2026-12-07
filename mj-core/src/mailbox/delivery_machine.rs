@@ -361,6 +361,7 @@ pub enum DeliveryEvent {
     },
     RecipientReady {
         state: crate::state::SessionState,
+        disposition: crate::state::move_machine::RecipientDisposition,
         unpark: bool,
         failure: String,
     },
@@ -428,6 +429,7 @@ pub fn step(state: &mut RecipientDelivery, event: DeliveryEvent) -> Vec<Delivery
     match event {
         DeliveryEvent::RecipientReady {
             state: crate::state::SessionState::Error,
+            disposition: crate::state::move_machine::RecipientDisposition::ClosedForGood,
             unpark: true,
             failure,
         } => vec![DeliveryEffect::Refuse(failure)],
@@ -1450,6 +1452,40 @@ mod model {
     use std::hash::{Hash, Hasher};
 
     #[test]
+    fn error_readiness_uses_durable_recipient_disposition() {
+        use crate::state::{SessionState, move_machine::recipient_disposition};
+        for archived in [false, true] {
+            let mut machine = recover(
+                "child",
+                &[DeliveryRow {
+                    key: "message".into(),
+                }],
+            );
+            let result = step(
+                &mut machine,
+                DeliveryEvent::RecipientReady {
+                    state: SessionState::Error,
+                    disposition: recipient_disposition(
+                        Some(SessionState::Error),
+                        None,
+                        None,
+                        archived,
+                        true,
+                        false,
+                    ),
+                    unpark: true,
+                    failure: "startup failed".into(),
+                },
+            );
+            assert!(if archived {
+                matches!(result.as_slice(), [DeliveryEffect::Refuse(_)])
+            } else {
+                matches!(result.as_slice(), [DeliveryEffect::Hold(_)])
+            });
+        }
+    }
+
+    #[test]
     fn candidate_filters_never_exclude_a_row_transition() {
         for accepted in [false, true] {
             for failure in [
@@ -2167,6 +2203,8 @@ mod model {
                         &mut n.machine,
                         DeliveryEvent::RecipientReady {
                             state: crate::state::SessionState::Stopped,
+                            disposition:
+                                crate::state::move_machine::RecipientDisposition::Resumable,
                             unpark: false,
                             failure: String::new(),
                         },
@@ -2181,6 +2219,8 @@ mod model {
                         &mut n.machine,
                         DeliveryEvent::RecipientReady {
                             state: crate::state::SessionState::DestroyedWithDataLoss,
+                            disposition:
+                                crate::state::move_machine::RecipientDisposition::ClosedForGood,
                             unpark: false,
                             failure: String::new(),
                         },
