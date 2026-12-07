@@ -590,6 +590,10 @@ impl Model for HandbackModel {
                 out.push(Action::DaemonHandback);
             }
             if self.allows_local_handback()
+                && (self.scenario != Scenario::CrossRoute
+                    || (s.daemon_handback.is_some()
+                        && !s.handback_store_reply_pending
+                        && !s.daemon_handback_reply_pending))
                 && s.worker_up
                 && !s.local_done
                 && !s.local_reply_pending
@@ -621,8 +625,7 @@ impl Model for HandbackModel {
         }
         if !s.ended
             && (self.scenario != Scenario::CrossRoute
-                || s.daemon_handback.is_some()
-                || !s.handbacks.is_empty())
+                || (s.daemon_handback.is_some() && !s.handbacks.is_empty()))
         {
             out.push(Action::End);
         }
@@ -1470,6 +1473,21 @@ fn settlement_properties_with_retention_eviction() {
     checker.assert_properties();
 }
 
+// Defect tests need a counterexample and every applicable fault witness;
+// they do not need to exhaust properties already checked by the base models.
+fn defect_discoveries(model: &HandbackModel, defect: &'static str) -> stateright::HasDiscoveries {
+    let required = model.required_faults();
+    let mut names = std::collections::BTreeSet::from([defect]);
+    for action in Action::all() {
+        for fault in action.required_faults() {
+            if required & fault.bit() != 0 {
+                names.insert(fault_property(*fault).name);
+            }
+        }
+    }
+    stateright::HasDiscoveries::AllOf(names)
+}
+
 fn assert_fault_witnesses(checker: &impl Checker<HandbackModel>) {
     let required = checker.model().required_faults();
     for action in Action::all() {
@@ -1493,7 +1511,13 @@ fn known_defect_daemon_then_local_retry_can_use_two_reports() {
         inspect_defects: true,
         mutant: Mutant::None,
     };
-    let checker = model.checker().threads(2).spawn_bfs().join();
+    let finish = defect_discoveries(&model, "one_handback_text");
+    let checker = model
+        .checker()
+        .threads(2)
+        .finish_when(finish)
+        .spawn_bfs()
+        .join();
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1516,7 +1540,13 @@ fn known_defect_lost_ack_after_retention_can_deliver_twice() {
         inspect_defects: true,
         mutant: Mutant::None,
     };
-    let checker = model.checker().threads(2).spawn_bfs().join();
+    let finish = defect_discoveries(&model, "delivered_once");
+    let checker = model
+        .checker()
+        .threads(2)
+        .finish_when(finish)
+        .spawn_bfs()
+        .join();
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
