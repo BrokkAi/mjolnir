@@ -131,6 +131,36 @@ pub fn park_admission(input: &ParkAdmissionInput) -> ParkAdmission {
 }
 
 // ---------------------------------------------------------------------------
+// Unpark admission.
+// ---------------------------------------------------------------------------
+
+/// The facts the lifecycle admission reads, under the runtime owner lock that
+/// also orders a close's registration, when it decides to admit a wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnparkAdmissionInput {
+    /// A close is registered for the child. It can precede the lifecycle
+    /// intent and the durable record.
+    pub close_requested: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnparkAdmission {
+    Admit,
+    /// The child is being closed: nothing may start its worker.
+    RefuseClosing,
+}
+
+/// The admission, not the caller's earlier snapshot, decides a wake: a close
+/// can register between the snapshot and the admission.
+pub fn unpark_admission(input: &UnparkAdmissionInput) -> UnparkAdmission {
+    if input.close_requested {
+        UnparkAdmission::RefuseClosing
+    } else {
+        UnparkAdmission::Admit
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The park itself.
 // ---------------------------------------------------------------------------
 

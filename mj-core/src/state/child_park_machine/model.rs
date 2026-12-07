@@ -61,8 +61,9 @@ enum Mutant {
     NoActorRecovery,
     /// The park control accepts a cancel its work then ignores.
     ParkCancellable,
-    /// A registered close intent does not classify the child as closing.
-    IgnoresCloseIntent,
+    /// The wake's lifecycle admission does not look at the registered close:
+    /// only the caller's earlier snapshot does.
+    AdmissionIgnoresRegisteredClose,
     /// The coordinator never asks again after a refused park.
     ParkNeverRetries,
     /// The park stops a worker without the idle barrier's verdict.
@@ -294,6 +295,9 @@ struct State {
     stop_outcome: Option<ParkOutcome>,
     /// A park released its admission before its record write (mutant only).
     late_write: bool,
+    /// A caller's snapshot said the child needs a wake; the lifecycle admission
+    /// has not decided yet, and a close can register in between.
+    wake_pending: bool,
     /// The startup queue paused on an error (`fail_startup_queue`): the drain
     /// does not observe the step again until the daemon restarts.
     startup_paused: bool,
@@ -357,6 +361,7 @@ enum Action {
     InputDeliver,
     MailDeliver,
     UnparkRequest,
+    UnparkAdmit,
     UnparkDecide,
     UnparkPrepare,
     UnparkCommit,
@@ -438,12 +443,7 @@ impl Child {
 
     fn life(&self, s: &State) -> ChildLife {
         // The registered close intent can precede the durable close.
-        let close_registered = s.close_req && self.mutant != Mutant::IgnoresCloseIntent;
-        ChildLife::of(
-            s.rec.st(),
-            matches!(s.lc, Lc::Park { .. }),
-            close_registered,
-        )
+        ChildLife::of(s.rec.st(), matches!(s.lc, Lc::Park { .. }), s.close_req)
     }
 
     fn leased(s: &State) -> bool {
@@ -553,6 +553,7 @@ impl Child {
         n.late_write = false;
         n.probe_armed = false;
         n.startup_paused = false;
+        n.wake_pending = false;
         n.coord_settled = false;
         n.park_block = None;
     }
@@ -622,6 +623,7 @@ impl Model for Child {
             late_write: false,
             probe_armed: false,
             startup_paused: false,
+            wake_pending: false,
             retries: 0,
             coord_settled: false,
             park_block: None,
@@ -811,9 +813,13 @@ impl Model for Child {
         if s.lc == Lc::None
             && !s.draining
             && s.close_wait.is_none()
+            && !s.wake_pending
             && (s.inp == Inp::Waiting || s.mail)
         {
             a.push(Action::UnparkRequest);
+        }
+        if s.wake_pending && s.lc == Lc::None {
+            a.push(Action::UnparkAdmit);
         }
         if let Lc::Unpark {
             step,
@@ -1414,9 +1420,37 @@ impl Model for Child {
             }
 
             // ---- unpark -------------------------------------------------------
+            // The caller's snapshot: the child needs a wake. The lifecycle
+            // admission follows and decides.
             Action::UnparkRequest => {
                 if !self.life(s).wants_wake() {
                     return None;
+                }
+                n.wake_pending = true;
+            }
+            Action::UnparkAdmit => {
+                n.wake_pending = false;
+                if s.draining {
+                    // Handoff refuses the admission; the caller asks again.
+                    return Some(n);
+                }
+                let close_visible =
+                    s.close_req && self.mutant != Mutant::AdmissionIgnoresRegisteredClose;
+                if unpark_admission(&UnparkAdmissionInput {
+                    close_requested: close_visible,
+                }) != UnparkAdmission::Admit
+                {
+                    // The child is closing; the delivery is refused, or the
+                    // mailbox retries and then fails the event.
+                    if s.inp == Inp::Waiting {
+                        n.inp = Inp::Refused;
+                    } else {
+                        n.retries += 1;
+                        if n.retries >= 2 {
+                            n.mail = false;
+                        }
+                    }
+                    return Some(n);
                 }
                 // A wake admitted while a close is registered would start a
                 // worker the close is about to stop.
@@ -2057,7 +2091,7 @@ fn parked_child_wakes_or_rolls_back_under_faults() {
 fn parked_child_close_races_a_wake() {
     check_base(
         "parked/close",
-        Child::new(Scenario::Parked, ENVIRONMENT | SEND | MAIL | CLOSE | DRAIN)
+        Child::new(Scenario::Parked, ENVIRONMENT | SEND | MAIL | CLOSE)
             .witnessing(&["a_parked_child_is_woken"]),
     );
 }
@@ -2219,9 +2253,10 @@ mutants! {
     // RetryPark: a refused park is asked again once its reason is gone.
     coordinator_never_retries_a_refused_park_mutant
         : ParkNeverRetries, Finished, MAIL => "finished_child_is_parked";
-    // A close registered ahead of its durable record must keep the child from waking.
-    wake_admitted_while_a_close_is_registered_mutant
-        : IgnoresCloseIntent, Parked, MAIL | CLOSE => "closing_is_never_woken";
+    // A close can register between the caller's snapshot and the wake's
+    // lifecycle admission; the admission, under the owner lock, must refuse it.
+    wake_admitted_after_a_close_registered_in_the_gap_mutant
+        : AdmissionIgnoresRegisteredClose, Parked, MAIL | CLOSE => "closing_is_never_woken";
     // 64701b233
     teardown_leaves_the_boot_intent_mutant
         : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";

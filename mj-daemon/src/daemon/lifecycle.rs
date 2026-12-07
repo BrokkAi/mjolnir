@@ -1,7 +1,8 @@
 use super::*;
 use mj_controller::recovery_gate::SessionAdmission;
 use mj_core::state::child_park_machine::{
-    self, OwnerFacts, ParkAdmission, ParkAdmissionInput, WorkerOwnerFacts,
+    self, OwnerFacts, ParkAdmission, ParkAdmissionInput, UnparkAdmission, UnparkAdmissionInput,
+    WorkerOwnerFacts,
 };
 
 pub(super) use mj_controller::recovery_gate::LifecycleOrigin;
@@ -588,6 +589,19 @@ impl RuntimeState {
         let mut superseded_restart_intent = None;
         let (result, receipt, acceptance, destroy_admission) = {
             lifecycle_owner.ensure_available()?;
+            // The wake is decided here, under the lock that orders it against a
+            // close's registration. The caller's earlier snapshot is only an
+            // early answer: a close can register between the two.
+            if kind == LifecycleKind::Unpark
+                && child_park_machine::unpark_admission(&UnparkAdmissionInput {
+                    close_requested: lifecycle_owner.close_requested.contains(&session_id),
+                }) != UnparkAdmission::Admit
+            {
+                return Err(Refusal::precondition(format!(
+                    "sub-agent {session_id} is closing; its worker was not started"
+                ))
+                .into());
+            }
             ensure!(
                 mj_core::state::move_machine::lifecycle_allowed_with_pending_move_queue(
                     move_lifecycle_request(kind)
