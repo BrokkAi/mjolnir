@@ -99,6 +99,52 @@ func holdRecordNotice(t *testing.T, relay *DurableRelay, text string) {
 	}
 }
 
+func TestCleanShutdownPersistsHeldOutputUnlessCloseSealedTheCut(t *testing.T) {
+	for _, sealed := range []bool{false, true} {
+		temp := t.TempDir()
+		relay := holdConfigured(t, temp)
+		cut := readyCheckpoint(relay, "shutdown-barrier")
+		if _, err := relay.RecordSessionUpdate(holdNotification(t, "held title")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "held warning"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := relay.RecordObservation(core.RelayObservationNativeAgent{Event: core.NativeAgentEventUpdate{
+			SessionID: "child",
+			Update:    holdNotification(t, "held child output"),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := relay.OperationalState().LatestOrdinal; got != cut.Ordinal {
+			t.Fatalf("latest ordinal = %d, want the cut %d", got, cut.Ordinal)
+		}
+		if sealed {
+			submitRelay(relay, "shutdown-close", core.RelayCommandClose{BarrierCommandID: "shutdown-barrier", Expected: cut})
+		}
+		if err := relay.flushForCleanShutdown(); err != nil {
+			t.Fatal(err)
+		}
+		relay.Shutdown()
+		reopened, err := DurableRelayOpen(temp, session, "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := holdJournal(t, reopened)
+		encoded, err := core.SerdeJSON(events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(encoded)
+		for _, expected := range []string{"held title", "held warning", "held child output"} {
+			if strings.Contains(text, expected) == sealed {
+				t.Fatalf("%s, sealed=%v: %s", expected, sealed, text)
+			}
+		}
+		reopened.Shutdown()
+	}
+}
+
 // I2-3: the harness spoke after the close's cut and the worker refused the
 // Close. Output that changes no work now waits, so the Close matches its cut,
 // and a sealed relay drops what waited instead of writing it past the seal.

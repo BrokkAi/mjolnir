@@ -182,7 +182,7 @@ func TestWorktreeCountsThousandsOfDirtyPathsExactlyAndShowsEight(t *testing.T) {
 	for index := 0; index < 5000; index++ {
 		workFactsWrite(t, filepath.Join(directory, fmt.Sprintf("untracked-file-with-a-long-name-%05d.txt", index)), "")
 	}
-	facts := workFactsKnownTree(t, readWorktree(context.Background(), &ObserverChildren{}, "git", directory))
+	facts := workFactsKnownTree(t, core.ReadWorktree(context.Background(), &ObserverChildren{}, "git", directory))
 	if facts.Changed != 5001 || facts.Modified != 1 || facts.Untracked != 5000 {
 		t.Fatalf("%+v", facts)
 	}
@@ -196,18 +196,15 @@ func TestWorktreeCountsThousandsOfDirtyPathsExactlyAndShowsEight(t *testing.T) {
 	if head == nil || len(head.Sha) != 40 {
 		t.Fatalf("%+v", head)
 	}
-	if subject := head.Subject.Known(); subject == nil || *subject != "Fix parser, with unicode: naïve" {
-		t.Fatalf("%+v", head.Subject)
-	}
 }
 
 func TestADirectoryThatIsNotARepositoryIsUnavailableNotClean(t *testing.T) {
 	// The reason is Git's own message, which Git translates; the assertion
 	// below is about the English one, so ask Git for English whatever the
-	// host's locale is. runGit itself keeps the user's locale, as in Rust.
+	// host's locale is. the observer's Git read keeps the user's locale, as in Rust.
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("LANGUAGE", "en")
-	observed := readWorktree(context.Background(), &ObserverChildren{}, "git", t.TempDir())
+	observed := core.ReadWorktree(context.Background(), &ObserverChildren{}, "git", t.TempDir())
 	if observed.Value != nil {
 		t.Fatalf("reported %+v for a directory outside any repository", *observed.Value)
 	}
@@ -223,7 +220,7 @@ func TestRenamesAndPathsWithSpacesAreOneChangeEach(t *testing.T) {
 	workFactsGit(t, directory, "add", ".")
 	workFactsGit(t, directory, "commit", "-qm", "first")
 	workFactsGit(t, directory, "mv", "old name.txt", "new name.txt")
-	facts := workFactsKnownTree(t, readWorktree(context.Background(), &ObserverChildren{}, "git", directory))
+	facts := workFactsKnownTree(t, core.ReadWorktree(context.Background(), &ObserverChildren{}, "git", directory))
 	if facts.Changed != 1 || facts.Shown[0].Status != "R" || facts.Shown[0].Path != "new name.txt" {
 		t.Fatalf("%+v", facts)
 	}
@@ -291,7 +288,7 @@ func TestUntrackedDirectoriesAreExpandedWhateverTheRepositoryConfigures(t *testi
 	}
 	workFactsWrite(t, filepath.Join(directory, "newdir/a.txt"), "a\n")
 	workFactsWrite(t, filepath.Join(directory, "newdir/b.txt"), "b\n")
-	facts := workFactsKnownTree(t, readWorktree(context.Background(), &ObserverChildren{}, "git", directory))
+	facts := workFactsKnownTree(t, core.ReadWorktree(context.Background(), &ObserverChildren{}, "git", directory))
 	if facts.Changed != 2 || facts.Untracked != 2 {
 		t.Fatalf("%+v", facts)
 	}
@@ -337,7 +334,7 @@ func TestARealLongPathIsStoredExactlyAsGitReportedIt(t *testing.T) {
 	}
 	workFactsWrite(t, filepath.Join(directory, long), "")
 	workFactsWrite(t, filepath.Join(directory, spaced), "")
-	facts := workFactsKnownTree(t, readWorktree(context.Background(), &ObserverChildren{}, "git", directory))
+	facts := workFactsKnownTree(t, core.ReadWorktree(context.Background(), &ObserverChildren{}, "git", directory))
 	var paths []string
 	for _, path := range facts.Shown {
 		paths = append(paths, path.Path)

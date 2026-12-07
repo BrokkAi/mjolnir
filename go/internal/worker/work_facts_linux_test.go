@@ -173,9 +173,7 @@ func TestTheWatcherCountsRealProcessesAndIgnoresAReusedPid(t *testing.T) {
 func TestTheObserversOwnGitIsNotReportedAsTheAgentsWork(t *testing.T) {
 	directory := t.TempDir()
 	slowGit := filepath.Join(directory, "fake-git-for-the-observer-test")
-	if err := os.WriteFile(slowGit, []byte("#!/bin/sh\nsleep 1\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(directory, "fake-git-for-the-observer-test", "sleep 1\nexit 1\n")
 	observer := WorkObserver{
 		SessionID: fmt.Sprintf("observer-git-%d", os.Getpid()),
 		// This test process stands in for the worker, so a git the collector

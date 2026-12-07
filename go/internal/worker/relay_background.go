@@ -314,23 +314,37 @@ const (
 	reserveIdleProceedDirectly reserveIdleAntigravityCheck = iota
 	// reserveIdleRejectNow: the session is busy; no scan can make it idle.
 	reserveIdleRejectNow
+	// reserveIdleRefuseSuspend: a suspend reservation is refused for the
+	// reason the check returns beside it.
+	reserveIdleRefuseSuspend
 	// reserveIdleRefreshFirst: admit only after a fresh task scan.
 	reserveIdleRefreshFirst
 )
 
 // reserveIdleAntigravityCheck decides, under the relay lock, how an idle
-// reservation for commandID is admitted.
-func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string) reserveIdleAntigravityCheck {
-	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks || r.hasHandledCommand(commandID) {
-		return reserveIdleProceedDirectly
+// reservation for commandID is admitted. The reason is set for
+// reserveIdleRefuseSuspend only.
+func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string, suspend bool, preparation core.HarnessPreparation) (reserveIdleAntigravityCheck, core.SuspendBusyReason) {
+	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks ||
+		r.hasHandledCommand(commandID) ||
+		r.hasNoLiveHarness(preparation) {
+		return reserveIdleProceedDirectly, nil
 	}
-	if len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
-		return reserveIdleRejectNow
+	if suspend {
+		switch reason := r.suspendBusyReason(preparation); reason.(type) {
+		case nil, core.SuspendBusyReasonUnknownBackgroundWork:
+			return reserveIdleRefreshFirst, nil
+		default:
+			return reserveIdleRefuseSuspend, reason
+		}
+	}
+	if len(r.activeMonitors) != 0 || len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
+		return reserveIdleRejectNow, nil
 	}
 	if state := r.OperationalState(); !state.SafeToReplace(*r.verdictHarness) {
-		return reserveIdleRejectNow
+		return reserveIdleRejectNow, nil
 	}
-	return reserveIdleRefreshFirst
+	return reserveIdleRefreshFirst, nil
 }
 
 // SetBackgroundWorkPolicy chooses where commands the agent left running are
@@ -1185,6 +1199,9 @@ func (r *DurableRelay) consumeClaudeStopAcknowledgement(sessionID *string, updat
 }
 
 func (r *DurableRelay) AgentTerminalStarted(terminal core.ActiveAgentTerminal) error {
+	if r.isQuiesced() {
+		return errors.New("relay session is quiescing")
+	}
 	_, err := r.registerAgentTerminal(terminal)
 	return err
 }
@@ -1196,8 +1213,15 @@ func (r *DurableRelay) registerAgentTerminal(terminal core.ActiveAgentTerminal) 
 	if _, closed := r.closedAgentTerminals[terminal.TerminalID]; closed {
 		return false, nil
 	}
-	r.activeAgentTerminals[terminal.TerminalID] = terminal
+	id := terminal.TerminalID
+	previous, hadPrevious := r.activeAgentTerminals[id]
+	r.activeAgentTerminals[id] = terminal
 	if err := r.persistActivityTransition(); err != nil {
+		if hadPrevious {
+			r.activeAgentTerminals[id] = previous
+		} else {
+			delete(r.activeAgentTerminals, id)
+		}
 		return false, err
 	}
 	return true, nil

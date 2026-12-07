@@ -140,6 +140,10 @@ func SuspendPreflightFromSpecFile(path string) (core.WorkerSuspendPreflightResul
 // delta a suspend would transfer (or why it cannot be estimated).
 func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.GitCommandRunner) (core.WorkerSuspendPreflightResult, error) {
 	var result core.WorkerSuspendPreflightResult
+	if spec.IncludeOrigins {
+		origins := map[string]*string{}
+		result.AcceptedOrigins = &origins
+	}
 	var gitDeltaTotal *uint64
 	if spec.DryRun {
 		gitDeltaTotal = new(uint64)
@@ -162,13 +166,16 @@ func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.G
 		}
 		input.KeepDir = repo.KeepDir
 
-		inventories, err := checkpoint.SessionInventory(git, []checkpoint.RepositoryInput{input})
+		inventories, err := checkpoint.SessionInventoryWithAcceptedOrigin(git, []checkpoint.RepositoryInput{input}, repo.AcceptedOriginOverride)
 		if err != nil {
 			return core.WorkerSuspendPreflightResult{}, err
 		}
 		inventory, ok := inventories[input.ID]
 		if !ok {
 			return core.WorkerSuspendPreflightResult{}, errors.New("session inventory returned no repository")
+		}
+		if result.AcceptedOrigins != nil {
+			(*result.AcceptedOrigins)[repo.ID] = inventory.ObservedOrigin
 		}
 
 		if input.KeepDir != nil {

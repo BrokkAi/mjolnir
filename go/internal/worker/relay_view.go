@@ -20,6 +20,7 @@ type drainGateSnapshot struct {
 	mailboxDeliveryMode    core.MailboxDeliveryMode
 	hasMailboxDeliveryMode bool
 	checkpointCutOrClosing bool
+	quiesced               bool
 	hasActiveLease         bool
 	acpStealsWakePending   bool
 	reserveCodexParent     bool
@@ -49,6 +50,7 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 	gate := drainGateSnapshot{
 		harnessTurns:           r.harnessTurns,
 		checkpointCutOrClosing: r.hasLiveCheckpointCut() || r.SealedByClose(),
+		quiesced:               r.isQuiesced(),
 		hasActiveLease:         r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil,
 		acpStealsWakePending:   hasWakingUnleased && r.acpCanSteerMailboxWake(),
 		reserveCodexParent:     r.codexParentSteering(),

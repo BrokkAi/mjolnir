@@ -115,3 +115,89 @@ func TestBackgroundWorkStartedAfterTheCutRefusesTheClose(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckpointHoldRefusesInMemoryNativeGoalReservationWithoutJournalChange(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	cut := readyCheckpoint(relay, "goal-barrier")
+	relay.pendingNativeResumes = append(relay.pendingNativeResumes, PendingNativeResume{resumeID: 7})
+	if got := relay.OperationalState().LatestOrdinal; got != cut.Ordinal {
+		t.Fatalf("latest ordinal = %d, want the cut %d", got, cut.Ordinal)
+	}
+	refusal, refused := relay.closeCutRefusal("goal-barrier", &cut)
+	if !refused || refusal != "in-flight session work started after the checkpoint cut" {
+		t.Fatalf("refusal = %q, %v", refusal, refused)
+	}
+	relay.pendingNativeResumes = nil
+	if refusal, refused := relay.closeCutRefusal("goal-barrier", &cut); refused {
+		t.Fatalf("unexpected refusal %q", refusal)
+	}
+	operation := "operation"
+	relay.setQuiescedOperation(&operation)
+	err := relay.nativeGoalResumeSent(8, nil)
+	if err == nil || !strings.Contains(err.Error(), "relay session is quiescing") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(relay.pendingNativeResumes) != 0 {
+		t.Fatalf("pending resumes %+v", relay.pendingNativeResumes)
+	}
+}
+
+func TestCheckpointHoldNativeGoalResumeSpoilsCutBeforeAcknowledgement(t *testing.T) {
+	cell := NewRelayCell(holdConfigured(t, t.TempDir()))
+	defer cell.Close()
+	cut := RelayWriteValue(cell, func(state *DurableRelay) core.RelayCursor {
+		return readyCheckpoint(state, "goal-barrier")
+	})
+	applied, acknowledged := core.NewNativeGoalResumeAckPair()
+	if _, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, core.RuntimeEventNativeGoalResumeSent{
+		ResumeID: 7,
+		Applied:  applied,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-acknowledged:
+	default:
+		t.Fatal("the resume was not acknowledged")
+	}
+	RelayWriteValue(cell, func(state *DurableRelay) struct{} {
+		if got := state.OperationalState().LatestOrdinal; got != cut.Ordinal {
+			t.Fatalf("latest ordinal = %d, want the cut %d", got, cut.Ordinal)
+		}
+		if _, refused := state.closeCutRefusal("goal-barrier", &cut); !refused {
+			t.Fatal("the close was not refused")
+		}
+		state.nativeGoalResumeRejected(7)
+		if _, refused := state.closeCutRefusal("goal-barrier", &cut); !refused {
+			t.Fatal("cut must remain spoiled after reservation clears")
+		}
+		return struct{}{}
+	})
+}
+
+func TestCheckpointHoldNativeGoalResumeFailureDoesNotAckOrKeepReservation(t *testing.T) {
+	state := holdConfigured(t, t.TempDir())
+	readyCheckpoint(state, "goal-barrier")
+	if _, err := state.RecordObservation(core.RelayObservationWarning{Message: "held"}); err != nil {
+		t.Fatal(err)
+	}
+	state.injectCommitWriteFault()
+	cell := NewRelayCell(state)
+	defer cell.Close()
+	applied, acknowledged := core.NewNativeGoalResumeAckPair()
+	_, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, core.RuntimeEventNativeGoalResumeSent{
+		ResumeID: 7,
+		Applied:  applied,
+	})
+	if err == nil {
+		t.Fatal("the failed commit was accepted")
+	}
+	select {
+	case <-acknowledged:
+		t.Fatal("the failed resume was acknowledged")
+	default:
+	}
+	if RelayReadValue(cell, func(state *DurableRelay) bool { return state.hasPendingGoalResume() }) {
+		t.Fatal("the reservation was kept")
+	}
+}
