@@ -19,9 +19,10 @@ async fn release_idle_workspace_leases(
         .map(drop)
 }
 
-/// Lease a running worker, or accept a parked session whose foreground
-/// admission already prevents unparking. `parent` keeps the original refusal
-/// text for the session being repaired.
+/// Lease a running worker, or accept a session whose foreground admission
+/// alone keeps it still. `parent` keeps the original refusal text for the
+/// session being repaired. How a session is fenced is
+/// [`mj_core::state::borrow_machine::fence_kind`].
 async fn acquire_suspend_blocker_lease(
     runtime: &RuntimeState,
     session_id: &str,
@@ -29,8 +30,18 @@ async fn acquire_suspend_blocker_lease(
     admission: mj_controller::recovery_gate::ForegroundAdmission,
     parent: bool,
 ) -> Result<Option<mj_controller::controller::IdleWorkspaceLease>> {
-    match record {
-        Some(record) if record.target.is_some() && record.state == SessionState::Running => {
+    use mj_core::state::borrow_machine::{FenceKind, FenceRefusal, FenceRole, fence_kind};
+    let role = if parent {
+        FenceRole::Parent
+    } else {
+        FenceRole::Borrower
+    };
+    let fence = fence_kind(
+        record.map(|record| (record.state, record.target.is_some())),
+        role,
+    );
+    match (fence, record) {
+        (Ok(FenceKind::Lease), Some(record)) => {
             let handle = runtime
                 .session_manager
                 .wait_for_session(session_id, Duration::from_secs(5))
@@ -65,40 +76,25 @@ async fn acquire_suspend_blocker_lease(
             })?;
             Ok(Some(lease))
         }
-        Some(record) if record.state == SessionState::Parked => {
+        (Ok(_), _) => {
             drop(admission);
             Ok(None)
         }
-        Some(record)
-            if !parent
-                && (!record.state.is_active()
-                    || (matches!(record.state, SessionState::Error | SessionState::Lost)
-                        && record.target.is_none())) =>
-        {
+        (Err(FenceRefusal::NotFenceable(state)), Some(record)) => {
             drop(admission);
-            Ok(None)
-        }
-        None if !parent => {
-            drop(admission);
-            Ok(None)
-        }
-        Some(record) if parent => {
-            drop(admission);
-            Err(mj_core::refusal::Refusal::precondition(format!(
-            "Session must be running (idle) or parked to fix suspend blockers (current state: {:?}).",
-            record.state
-        ))
-        .into())
-        }
-        Some(record) => {
-            drop(admission);
-            Err(mj_core::refusal::Refusal::precondition(format!(
-                "Cannot fix suspend blockers while sub-agent {} ({session_id}) is {:?}.",
-                record.title, record.state
-            ))
+            Err(if parent {
+                mj_core::refusal::Refusal::precondition(format!(
+                    "Session must be running (idle) or parked to fix suspend blockers (current state: {state:?})."
+                ))
+            } else {
+                mj_core::refusal::Refusal::precondition(format!(
+                    "Cannot fix suspend blockers while sub-agent {} ({session_id}) is {state:?}.",
+                    record.title
+                ))
+            }
             .into())
         }
-        None => {
+        (Err(_), _) => {
             drop(admission);
             Err(mj_core::refusal::Refusal::precondition("unknown session").into())
         }
@@ -202,13 +198,29 @@ impl RuntimeState {
             let mut admissions = vec![admission];
             let mut leases = Vec::new();
             let parent_record = runtime.session_record(&session_id);
-            let borrower_ids = {
+            // One owner key decides both the gate above and the fence set:
+            // the workspace owner. Repairing a session that borrows its
+            // parent's checkout fences the owner and every sibling as well.
+            let (workspace_owner_id, borrower_ids) = {
                 let owner = runtime.owner();
-                let mut ids = owner.controller().state.active_borrowers(&session_id);
+                let state = &owner.controller().state;
+                let workspace_owner_id = state
+                    .workspace_owner(&session_id)
+                    .map(|record| record.id.clone())
+                    .map_err(|_| mj_core::refusal::Refusal::precondition("unknown session"))?;
+                let durable = mj_core::state::borrow_machine::WorkspaceDurable::of_owner(
+                    state,
+                    &workspace_owner_id,
+                    &workspace_owner_id,
+                    usize::MAX,
+                );
                 drop(owner);
-                ids.sort();
+                let mut ids = mj_core::state::borrow_machine::borrowers_to_fence(&durable);
+                if workspace_owner_id != session_id {
+                    ids.insert(0, workspace_owner_id.clone());
+                }
                 ids.retain(|id| id != &session_id);
-                ids
+                (workspace_owner_id, ids)
             };
             let mut batch = vec![(session_id.clone(), parent_record, admissions[0].clone(), true)];
             for borrower_id in borrower_ids {
@@ -235,7 +247,10 @@ impl RuntimeState {
                 // so concurrent lifecycle transitions cannot race with the check.
                 let record = runtime.session_record(&borrower_id);
                 admissions.push(borrower_admission.clone());
-                batch.push((borrower_id, record, borrower_admission, false));
+                // The workspace owner keeps the refusal text of the session
+                // being repaired; the others are sub-agents.
+                let is_owner = borrower_id == workspace_owner_id;
+                batch.push((borrower_id, record, borrower_admission, is_owner));
             }
             // Acquire the parent and all active borrower idle barriers
             // concurrently so slow control connections do not multiply wait time.
@@ -809,8 +824,9 @@ impl RuntimeState {
         self: &Arc<Self>,
         parent_session_id: &str,
     ) -> Result<()> {
-        // Whether a child is still waiting on processes it started is the
-        // worker's to say, so it is read from the live sessions first.
+        // The probes only observe. The daemon's in-memory view says whom to
+        // probe; whether a child is still waiting on processes it started is
+        // the worker's to say.
         let children = self
             .owner()
             .controller()
@@ -823,10 +839,21 @@ impl RuntimeState {
         let (stopped, children) = blocking({
             let parent_session_id = parent_session_id.to_owned();
             move || {
+                // One durable view, loaded after the probes, decides both whom
+                // this stops and whom the parent's notice names; liveness is
+                // looked up in the probe map and is Unknown for a child that
+                // was not probed. A child registered during the probes is
+                // stopped and named; one that stopped itself is neither.
                 let controller = Controller::load()?;
                 let peers =
                     mj_controller::database::bound_environment_member_ids(&parent_session_id)?;
-                let stopped = controller
+                let liveness_of = |child_id: &str| {
+                    liveness
+                        .get(child_id)
+                        .cloned()
+                        .unwrap_or(mj_core::subagent::Liveness::Unknown)
+                };
+                let mut stopped = controller
                     .state
                     .active_borrowers(&parent_session_id)
                     .iter()
@@ -835,44 +862,13 @@ impl RuntimeState {
                     // and StopSubagent recurses to the borrower.
                     .filter(|id| peers.contains(id) && controller.state.subagents.contains_key(*id))
                     .map(|child_id| {
-                        let child_liveness = liveness
-                            .get(child_id)
-                            .cloned()
-                            .unwrap_or(mj_core::subagent::Liveness::Unknown);
                         mj_controller::controller::stopped_subagent(
                             &controller.state,
                             child_id,
-                            &child_liveness,
+                            &liveness_of(child_id),
                         )
                     })
                     .collect::<Result<Vec<_>>>()?;
-                // The primary hears that its oracle was stopped, but never its
-                // session ID or prompt: the oracle is listed by a fixed entry.
-                let mut announced = Vec::new();
-                let mut oracle_stopped = false;
-                for child in &stopped {
-                    let oracle = controller
-                        .state
-                        .subagents
-                        .get(&child.child_session_id)
-                        .is_some_and(|relation| {
-                            relation.kind == mj_core::subagent::SubagentKind::Oracle
-                        });
-                    if oracle {
-                        oracle_stopped = true;
-                    } else {
-                        announced.push(child.clone());
-                    }
-                }
-                if oracle_stopped {
-                    announced.push(mj_core::subagent::StoppedSubagent::oracle());
-                }
-                if !announced.is_empty() {
-                    mj_controller::database::record_stopped_subagents(
-                        &parent_session_id,
-                        &announced,
-                    )?;
-                }
                 let mut parents: BTreeMap<_, _> = stopped
                     .iter()
                     .map(|child| {
@@ -883,22 +879,66 @@ impl RuntimeState {
                         )
                     })
                     .collect();
+                let mut oracles: BTreeSet<String> = stopped
+                    .iter()
+                    .filter(|child| {
+                        controller
+                            .state
+                            .subagents
+                            .get(&child.child_session_id)
+                            .is_some_and(|relation| {
+                                relation.kind == mj_core::subagent::SubagentKind::Oracle
+                            })
+                    })
+                    .map(|child| child.child_session_id.clone())
+                    .collect();
                 // Retired workers still have durable bindings and relations,
                 // even though they have no typed record for the parent notice.
+                // A child registered since the snapshot has a live record and
+                // is named in the notice like the others.
                 let mut frontier = vec![parent_session_id.clone()];
                 let mut seen = BTreeSet::from([parent_session_id.clone()]);
                 while let Some(current) = frontier.pop() {
                     for relation in mj_controller::database::list_subagents_among(&current, &peers)?
                     {
-                        let child_id = relation.child_session_id;
+                        let child_id = relation.child_session_id.clone();
                         if !seen.insert(child_id.clone()) {
                             continue;
                         }
                         if !controller.state.sessions.contains_key(&child_id) {
                             parents.insert(child_id.clone(), current.clone());
+                            if let Some(record) =
+                                mj_controller::database::read_durable_session_record(&child_id)?
+                                && record.state.is_active()
+                            {
+                                if relation.kind == mj_core::subagent::SubagentKind::Oracle {
+                                    oracles.insert(child_id.clone());
+                                }
+                                stopped.push(mj_controller::controller::stopped_subagent_titled(
+                                    &child_id,
+                                    record.message_name(),
+                                    &liveness_of(&child_id),
+                                )?);
+                            }
                         }
                         frontier.push(child_id);
                     }
+                }
+                // The primary hears that its oracle was stopped, but never its
+                // session ID or prompt: the oracle is listed by a fixed entry.
+                let mut announced: Vec<_> = stopped
+                    .iter()
+                    .filter(|child| !oracles.contains(&child.child_session_id))
+                    .cloned()
+                    .collect();
+                if !oracles.is_empty() {
+                    announced.push(mj_core::subagent::StoppedSubagent::oracle());
+                }
+                if !announced.is_empty() {
+                    mj_controller::database::record_stopped_subagents(
+                        &parent_session_id,
+                        &announced,
+                    )?;
                 }
                 let children: Vec<_> = parents
                     .iter()
