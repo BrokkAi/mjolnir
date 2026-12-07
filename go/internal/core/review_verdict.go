@@ -90,9 +90,29 @@ func UnmarshalReviewVerdict(data []byte) (ReviewVerdict, error) {
 	return nil, fmt.Errorf("unknown variant `%s`, expected one of `findings`, `clean`, `failed`", tag)
 }
 
+// ReviewCheckinTarget is who a review round's design-fragility check-in goes
+// to (serde snake_case).
+type ReviewCheckinTarget string
+
+const (
+	ReviewCheckinTargetUser   ReviewCheckinTarget = "user"
+	ReviewCheckinTargetParent ReviewCheckinTarget = "parent"
+)
+
+func (t *ReviewCheckinTarget) UnmarshalText(text []byte) error {
+	switch value := ReviewCheckinTarget(text); value {
+	case ReviewCheckinTargetUser, ReviewCheckinTargetParent:
+		*t = value
+		return nil
+	}
+	return serdeUnknownVariant(string(text), "user", "parent")
+}
+
 // ReviewPassEvidence is legacy lane evidence retained so persisted pending
 // forwards still decode. Every member defaults when absent.
 type ReviewPassEvidence struct {
+	ChainRound *uint32              `json:"chain_round,omitempty"`
+	Checkin    *ReviewCheckinTarget `json:"checkin,omitempty"`
 	// Lanes is specialist lane outcomes from older review records.
 	Lanes []ReviewLaneEvidence `json:"lanes"`
 	// ReviewerFailures is reviewers that did not complete, even when other

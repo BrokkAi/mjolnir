@@ -29,11 +29,14 @@ import (
 type HarnessKind string
 
 const (
-	HarnessKindCodex       HarnessKind = "codex"
-	HarnessKindClaude      HarnessKind = "claude"
-	HarnessKindKimi        HarnessKind = "kimi"
-	HarnessKindGrok        HarnessKind = "grok"
-	HarnessKindMuse        HarnessKind = "muse"
+	HarnessKindCodex  HarnessKind = "codex"
+	HarnessKindClaude HarnessKind = "claude"
+	HarnessKindKimi   HarnessKind = "kimi"
+	HarnessKindGrok   HarnessKind = "grok"
+	HarnessKindMuse   HarnessKind = "muse"
+	// HarnessKindMuseNative is Muse Code through its own `muse acp`
+	// subcommand, instead of the external `muse-acp` bridge.
+	HarnessKindMuseNative  HarnessKind = "muse-native"
 	HarnessKindOpenCode    HarnessKind = "open-code"
 	HarnessKindDsh         HarnessKind = "dsh"
 	HarnessKindAntigravity HarnessKind = "antigravity"
@@ -42,10 +45,10 @@ const (
 
 // HarnessKindAll is every harness, in declaration order (Rust's Ord order;
 // compare with HarnessKindOrdinal, not as strings).
-var HarnessKindAll = [9]HarnessKind{
+var HarnessKindAll = [10]HarnessKind{
 	HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok,
-	HarnessKindMuse, HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity,
-	HarnessKindMcode,
+	HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode, HarnessKindDsh,
+	HarnessKindAntigravity, HarnessKindMcode,
 }
 
 // HarnessKindOrdinal is the position of kind in HarnessKindAll, which is the
@@ -763,7 +766,7 @@ func (k HarnessKind) ManagedProfileHome(profileID string) string {
 // ManagedProfileHomeIn is ManagedProfileHome with an explicit configuration
 // root for tests and callers that are already operating on another instance.
 func (k HarnessKind) ManagedProfileHomeIn(configRoot, profileID string) string {
-	return filepath.Join(ConfigLayoutAt(configRoot).ProfilesDir(), profileID, k.ID())
+	return filepath.Join(ConfigLayoutAt(configRoot).ProfilesDir(), profileID, k.ProductLeaf())
 }
 
 // CanonicalHomeIn is the canonical user home for this harness with explicit
@@ -794,8 +797,9 @@ func (k HarnessKind) CanonicalHome() (string, bool) {
 }
 
 // IsOwnNestedHome reports whether home is the person's own home for a harness
-// with an XDG home (HarnessKind.NestedHome): $XDG_CONFIG_HOME/<id>, or
-// ~/.config/<id> when that variable is unset or relative, as XDG requires.
+// with an XDG home (HarnessKind.NestedHome): $XDG_CONFIG_HOME/<leaf>, or
+// ~/.config/<leaf> when that variable is unset or relative, as XDG requires.
+// The leaf is HarnessKind.ProductLeaf.
 func (k HarnessKind) IsOwnNestedHome(home string) bool {
 	if !k.NestedHome() {
 		return false
@@ -806,23 +810,23 @@ func (k HarnessKind) IsOwnNestedHome(home string) bool {
 
 // NestedDataDir is where a harness with an XDG home (HarnessKind.NestedHome)
 // keeps its data for the home home. The person's own home pairs with the
-// person's own data directory, $XDG_DATA_HOME/<id> or ~/.local/share/<id>;
+// person's own data directory, $XDG_DATA_HOME/<leaf> or ~/.local/share/<leaf>;
 // any other home is one Mjolnir runs the harness against, with its data
-// under <home>/.data/<id> (HarnessKind.ConfigureHomeEnvironment). False for
+// under <home>/.data/<leaf> (HarnessKind.ConfigureHomeEnvironment). False for
 // a harness whose data lives in its home.
 func (k HarnessKind) NestedDataDir(home string) (string, bool) {
 	if !k.NestedHome() {
 		return "", false
 	}
-	staged := filepath.Join(home, ".data", k.ID())
+	staged := filepath.Join(home, ".data", k.ProductLeaf())
 	if !k.IsOwnNestedHome(home) {
 		return staged, true
 	}
 	if data, ok := absoluteEnvironmentPath("XDG_DATA_HOME"); ok {
-		return filepath.Join(data, k.ID()), true
+		return filepath.Join(data, k.ProductLeaf()), true
 	}
 	if user, ok := UserHome(); ok {
-		return filepath.Join(user, ".local/share", k.ID()), true
+		return filepath.Join(user, ".local/share", k.ProductLeaf()), true
 	}
 	return staged, true
 }
@@ -859,12 +863,14 @@ func (k HarnessKind) LoginStore(host HarnessHost, home string) HarnessLoginStore
 
 // NestedHome reports whether this harness's home is a named subdirectory of
 // the directory its home variable points at. The XDG layout fixes the leaf
-// name (`muse`, `opencode`), which is also HarnessKind.ID.
-func (k HarnessKind) NestedHome() bool { return k == HarnessKindMuse || k == HarnessKindOpenCode }
+// name (`muse`, `opencode`), which is HarnessKind.ProductLeaf.
+func (k HarnessKind) NestedHome() bool {
+	return k == HarnessKindMuse || k == HarnessKindMuseNative || k == HarnessKindOpenCode
+}
 
 func (k HarnessKind) HomeFromEnvironment(value string) string {
 	if k.NestedHome() {
-		return filepath.Join(value, k.ID())
+		return filepath.Join(value, k.ProductLeaf())
 	}
 	return value
 }
@@ -892,6 +898,33 @@ func (k HarnessKind) HomeCLIArgsFromEnvironment(environment map[string]string) (
 	return args, nil
 }
 
+// IsMuse reports whether this kind drives the same Muse Code installation as
+// HarnessKindMuse, through the `muse-acp` bridge or the native `muse acp`
+// subcommand. Home layout, login, quota, native sessions and import formats
+// are shared; only the ACP transport differs.
+func (k HarnessKind) IsMuse() bool {
+	return k == HarnessKindMuse || k == HarnessKindMuseNative
+}
+
+// DiscoveredBySetup reports whether setup's automatic detection may add a
+// profile for this kind.
+//
+// The native Muse adapter shares Muse Code's executable and home with the
+// bridge adapter, so detecting it too would add a second profile for one
+// installation on every Muse machine. A native profile is configured
+// explicitly with `kind = "muse-native"`.
+func (k HarnessKind) DiscoveredBySetup() bool { return k != HarnessKindMuseNative }
+
+// ProductLeaf is the directory name this kind uses under an XDG config or
+// data base. Both Muse adapters drive the same `muse` installation, so they
+// share one leaf even though their kind ids differ.
+func (k HarnessKind) ProductLeaf() string {
+	if k == HarnessKindMuseNative {
+		return "muse"
+	}
+	return k.ID()
+}
+
 // HomeEnv is the environment variable used to isolate this harness's
 // configuration.
 func (k HarnessKind) HomeEnv() string {
@@ -904,7 +937,7 @@ func (k HarnessKind) HomeEnv() string {
 		return "KIMI_CODE_HOME"
 	case HarnessKindGrok:
 		return "GROK_HOME"
-	case HarnessKindMuse, HarnessKindOpenCode:
+	case HarnessKindMuse, HarnessKindMuseNative, HarnessKindOpenCode:
 		return "XDG_CONFIG_HOME"
 	case HarnessKindDsh:
 		// Mjolnir gives dsh-acp this data directory and gives the pinned
@@ -935,6 +968,8 @@ func (k HarnessKind) DefaultHomeLeaf() string {
 		return ".grok"
 	case HarnessKindMuse:
 		return ".config/muse"
+	case HarnessKindMuseNative:
+		return ".config/muse"
 	case HarnessKindOpenCode:
 		return ".config/opencode"
 	case HarnessKindDsh:
@@ -960,7 +995,7 @@ func (k HarnessKind) DefaultHomeLeaf() string {
 // imports (OpencodeACPScript).
 func (k HarnessKind) CredentialFileName() string {
 	switch k {
-	case HarnessKindCodex, HarnessKindGrok, HarnessKindMuse:
+	case HarnessKindCodex, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative:
 		return "auth.json"
 	case HarnessKindClaude:
 		return ".credentials.json"
@@ -1005,6 +1040,9 @@ func (k HarnessKind) GhApproval() GhApproval {
 	case HarnessKindMuse:
 		// Muse keeps command prefixes in its adapter, not its settings.
 		return GhApprovalAdapterEnvironment{Value: "MUSE_ACP_ALLOW_COMMAND_PREFIXES"}
+	case HarnessKindMuseNative:
+		// The native adapter asks over ACP; the worker answers.
+		return GhApprovalAcpRequest{}
 	case HarnessKindAntigravity:
 		// agy's Auto mode answers commands from its project's grant file,
 		// which the launch stages for the servers it registers.
@@ -1076,6 +1114,8 @@ func (k HarnessKind) CLIBinaryName() string {
 		return "agy"
 	case HarnessKindMcode:
 		return "mcode"
+	case HarnessKindMuseNative:
+		return "muse"
 	}
 	return string(k)
 }
@@ -1146,6 +1186,8 @@ func (k HarnessKind) DisplayName() string {
 		return "Grok Build"
 	case HarnessKindMuse:
 		return "Muse Code"
+	case HarnessKindMuseNative:
+		return "Muse Code (native)"
 	case HarnessKindOpenCode:
 		return "OpenCode"
 	case HarnessKindDsh:
@@ -1169,18 +1211,27 @@ func (k HarnessKind) InstallAdvice() string {
 		return "Install it with `npm install -g @anthropic-ai/claude-code`"
 	case HarnessKindDsh:
 		return "Mjolnir installs the managed @brokkai/dsh-acp package and its pinned DSH runtime"
+	case HarnessKindMuseNative:
+		return "Install Muse Code; the native ACP adapter is its `muse acp` subcommand"
 	}
 	return fmt.Sprintf("Install the %s CLI", k.DisplayName())
 }
 
-// HarnessKindEveryDisplayNameOr is every harness by product name, in
-// HarnessKindAll order, as a list that ends with "or": "Codex, Claude Code,
-// Kimi Code, Grok Build, Muse Code, or OpenCode". Messages that say no agent
-// was found use it, so each one names every agent Mjolnir looks for.
+// HarnessKindEveryDisplayNameOr is every automatically detected harness by
+// product name, in HarnessKindAll order, as a list that ends with "or":
+// "Codex, Claude Code, Kimi Code, Grok Build, Muse Code, or OpenCode".
+// Messages that say no agent was found use it, so each one names every agent
+// Mjolnir looks for. The explicitly configured native Muse adapter is left
+// out.
 func HarnessKindEveryDisplayNameOr() string {
-	names := make([]string, len(HarnessKindAll))
-	for i, kind := range HarnessKindAll {
-		names[i] = kind.DisplayName()
+	names := make([]string, 0, len(HarnessKindAll))
+	for _, kind := range HarnessKindAll {
+		if kind.DiscoveredBySetup() {
+			names = append(names, kind.DisplayName())
+		}
+	}
+	if len(names) == 0 {
+		panic("a detected harness exists")
 	}
 	return strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
 }
@@ -1289,6 +1340,16 @@ func (k HarnessKind) ExecutionEnforcement(policy ExecutionPolicy) (ExecutionEnfo
 		}, true
 	case k == HarnessKindMcode:
 		return ExecutionEnforcement{}, false
+	// `muse acp` exposes the approval policy as its Mode selector and takes
+	// the sandbox posture at process start. An isolated target selects Allow
+	// all and starts the host with its sandbox off; the host still trusts the
+	// workspace so project rules load.
+	case k == HarnessKindMuseNative:
+		return ExecutionEnforcement{
+			label:      "allowAll / sandbox-off",
+			acpMode:    staticString("allowAll"),
+			launchFlag: staticString("--disable-sandbox"),
+		}, true
 	// dsh-acp has no sandbox to disable; `allow` stops it asking.
 	case k == HarnessKindDsh:
 		return ExecutionEnforcement{label: "permission-allow", acpSetting: &[2]string{"permission_mode", "allow"}}, true
@@ -1422,7 +1483,7 @@ func (k HarnessKind) MCPConfigFile() (string, bool) {
 // AGENTS.md.
 func (k HarnessKind) SupportsDelegationTools() bool {
 	switch k {
-	case HarnessKindClaude, HarnessKindCodex, HarnessKindDsh, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode:
+	case HarnessKindClaude, HarnessKindCodex, HarnessKindDsh, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode, HarnessKindMuseNative:
 		return true
 	}
 	return false
@@ -1462,7 +1523,7 @@ func (k HarnessKind) NativeSessionDirs() []string {
 		return []string{"sessions"}
 	case HarnessKindDsh:
 		return []string{"sessions", "dsh-home/sessions"}
-	case HarnessKindMuse:
+	case HarnessKindMuse, HarnessKindMuseNative:
 		return []string{".data/muse/sessions"}
 	case HarnessKindOpenCode:
 		return []string{".data/opencode"}
@@ -1471,7 +1532,9 @@ func (k HarnessKind) NativeSessionDirs() []string {
 		// conversation owns, such as the full output of a long command.
 		return []string{"antigravity-cli/conversations", "antigravity-cli/brain"}
 	case HarnessKindMcode:
-		return []string{}
+		// MiniMax Code's conversation directories, the database whose
+		// session records point mcode at them, and its per-session files.
+		return []string{"v2/sessions", "v2/sqlite", "sessions"}
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1490,6 +1553,15 @@ func (k HarnessKind) BridgeArgs(policy ExecutionPolicy) []string {
 	switch k {
 	case HarnessKindKimi, HarnessKindOpenCode, HarnessKindMcode:
 		return []string{"acp"}
+	// `muse acp` reads project AGENTS.md and rules only in a trusted
+	// workspace; Mjolnir's own session instructions arrive through the
+	// staged home's user `AGENTS.md`.
+	case HarnessKindMuseNative:
+		args := []string{"acp", "--trust-workspace"}
+		if hasFlag {
+			args = append(args, flag)
+		}
+		return args
 	case HarnessKindGrok:
 		args := []string{"agent"}
 		if hasFlag {
@@ -2059,7 +2131,7 @@ func (h HarnessProfile) QuotaProvider() QuotaProvider {
 		return QuotaProviderMoonshot{}
 	case HarnessKindDsh:
 		return QuotaProviderDeepSeek{}
-	case HarnessKindMuse:
+	case HarnessKindMuse, HarnessKindMuseNative:
 		endpoints := MuseQuotaEndpointsOf(h.Environment.Resolved())
 		return quotaProviderFromEndpoint("meta", &endpoints.Mint)
 	case HarnessKindCodex:
@@ -2344,9 +2416,9 @@ func (h HarnessProfile) validate(id string) error {
 		return err
 	}
 	if h.Kind.NestedHome() {
-		leaf := h.Kind.ID()
+		leaf := h.Kind.ProductLeaf()
 		name := h.Kind.DisplayName()
-		if name, _ := pathFileName(h.Home); name != leaf {
+		if part, _ := pathFileName(h.Home); part != leaf {
 			return fmt.Errorf("%s profile %s home must end in /%s (its XDG configuration directory)", name, debugString(id), leaf)
 		}
 		if h.Environment.ContainsKey("XDG_DATA_HOME") {

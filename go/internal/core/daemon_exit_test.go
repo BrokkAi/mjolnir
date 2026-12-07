@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -25,16 +26,51 @@ func TestDaemonExitFixtureToleratesFutureAndMissingFields(t *testing.T) {
 	}
 }
 
+func TestDaemonExitRecordsFromReusedPidKeepDistinctLaunches(t *testing.T) {
+	exitDir := DaemonExitsDir(t.TempDir())
+	waiter := uint32(41)
+	code := int32(1)
+	launchA := strings.Repeat("a", 64)
+	record := DaemonExitRecord{
+		Schema:    DaemonExitSchema,
+		Pid:       42,
+		WaiterPid: &waiter,
+		LaunchID:  &launchA,
+		ExitCode:  &code,
+	}
+	first, err := WriteDaemonExitRecord(exitDir, &record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchB := strings.Repeat("b", 64)
+	record.LaunchID = &launchB
+	second, err := WriteDaemonExitRecord(exitDir, &record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("both launches wrote %s", first)
+	}
+	if read, err := ReadDaemonExitRecord(first); err != nil || read.LaunchID == nil || *read.LaunchID != launchA {
+		t.Fatalf("first = %+v, %v", read, err)
+	}
+	if read, err := ReadDaemonExitRecord(second); err != nil || read.LaunchID == nil || *read.LaunchID != launchB {
+		t.Fatalf("second = %+v, %v", read, err)
+	}
+}
+
 func TestDaemonExitRecordReplacesAtomicallyAndFormatsWaitStatus(t *testing.T) {
 	exitDir := DaemonExitsDir(t.TempDir())
 	waiter := uint32(41)
 	signal := int32(6)
 	name := "SIGABRT"
 	dumped := true
+	launchID := strings.Repeat("a", 64)
 	record := DaemonExitRecord{
 		Schema:     DaemonExitSchema,
 		Pid:        42,
 		WaiterPid:  &waiter,
+		LaunchID:   &launchID,
 		ExitedAt:   "2026-11-23T12:00:00Z",
 		Signal:     &signal,
 		SignalName: &name,
@@ -44,7 +80,7 @@ func TestDaemonExitRecordReplacesAtomicallyAndFormatsWaitStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path != filepath.Join(exitDir, "42.json") {
+	if path != filepath.Join(exitDir, "launch-"+launchID+".json") {
 		t.Fatalf("path = %s", path)
 	}
 	if read, err := ReadDaemonExitRecord(path); err != nil || !reflect.DeepEqual(read, record) {

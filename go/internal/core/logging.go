@@ -244,6 +244,22 @@ func CrashedLogName(name string) (string, bool) {
 	return stem + crashedLogMark + ".log", true
 }
 
+// CrashedDaemonLogName is the name a crashed daemon's log is kept under. A
+// launch with an identity replaces the PID with its launch ID, because a later
+// launch can reuse the PID and must not be able to protect or claim the
+// archived log. Launches from older binaries have no ID and keep the
+// PID-and-time name. False when name is not an uncrashed daemon log name.
+func CrashedDaemonLogName(name string, launchID *string) (string, bool) {
+	parsed := ParseDaemonLogName(name)
+	if parsed == nil || parsed.Crashed {
+		return "", false
+	}
+	if launchID != nil && ValidLaunchID(*launchID) {
+		return fmt.Sprintf("mj-daemon-%s-%s%s.log", parsed.Started, *launchID, crashedLogMark), true
+	}
+	return CrashedLogName(name)
+}
+
 // WithoutCrashedMark is name without its crashed mark, and whether it had
 // one. Everything that parses managed log names reads them through this, so
 // a crashed log parses as the log it was.
@@ -258,15 +274,19 @@ func WithoutCrashedMark(name string) (string, bool) {
 
 // LogName is what a managed log file's name says. This is the one reader of
 // the `mj-<kind>-<time>-<pid>[.crashed].log` shape; log retention and the
-// previous-daemon report both read names through it.
+// previous-daemon report both read names through it. Archived daemon logs
+// may carry a launch ID instead of a PID.
 type LogName struct {
 	// Kind is the process kind label (`daemon`, `tui`, `cli`), or nil for the
 	// older `mj-<time>-<pid>.log` names, which carried no kind.
 	Kind    *string
 	Started string
-	// Pid is nil when the pid field does not parse.
-	Pid     *uint32
-	Crashed bool
+	// Pid is nil when the identity field is a launch ID or does not parse.
+	Pid *uint32
+	// LaunchID is the launch ID when the identity field is one, as in an
+	// archived daemon log from a launch that had an identity.
+	LaunchID *string
+	Crashed  bool
 }
 
 // ParseLogName parses a managed log file name in either format, with or
@@ -297,26 +317,32 @@ func ParseLogName(name string) *LogName {
 		narrowed := uint32(value)
 		parsed.Pid = &narrowed
 	}
+	if ValidLaunchID(pid) {
+		parsed.LaunchID = &pid
+	}
 	return &parsed
 }
 
-// DaemonLogName is the start time and process of a daemon-kind log, read
-// from its file name.
+// DaemonLogName is the start time and process, or launch, of a daemon-kind
+// log, read from its file name.
 type DaemonLogName struct {
 	Started string
-	Pid     uint32
-	Crashed bool
+	// Pid is nil for an archived log keyed by launch ID instead of PID.
+	Pid *uint32
+	// LaunchID is the launch ID of an archived log from an identified launch.
+	LaunchID *string
+	Crashed  bool
 }
 
-// ParseDaemonLogName parses `mj-daemon-<time>-<pid>.log`, with or without
-// the crashed mark. The `mj node` process that serves a daemon writes the
-// same kind of log.
+// ParseDaemonLogName parses `mj-daemon-<time>-<pid>.log` or an archived
+// launch-keyed name, with or without the crashed mark. The `mj node` process
+// that serves a daemon writes the same kind of log.
 func ParseDaemonLogName(name string) *DaemonLogName {
 	parsed := ParseLogName(name)
-	if parsed == nil || parsed.Kind == nil || *parsed.Kind != "daemon" || parsed.Pid == nil {
+	if parsed == nil || parsed.Kind == nil || *parsed.Kind != "daemon" {
 		return nil
 	}
-	return &DaemonLogName{Started: parsed.Started, Pid: *parsed.Pid, Crashed: parsed.Crashed}
+	return &DaemonLogName{Started: parsed.Started, Pid: parsed.Pid, LaunchID: parsed.LaunchID, Crashed: parsed.Crashed}
 }
 
 // writeAll is Rust's write_all: a short write without an error is one.

@@ -177,9 +177,10 @@ func (s *AcpSessionSurface) AdvertisesCommand(name string) bool {
 // that mode like any other harness's. Container images built before it carry
 // an adapter without Plan; there `/plan` stays Muse's own skill, which is
 // "planning guidance, not a host-enforced mode", so none of mj's plan-mode
-// state engages.
+// state engages. The native muse acp adapter advertises the same skill and
+// no Plan mode, so it forwards too.
 func (s *AcpSessionSurface) ForwardsPlanCommand() bool {
-	return s.harnessKind != nil && *s.harnessKind == HarnessKindMuse &&
+	return s.harnessKind != nil && s.harnessKind.IsMuse() &&
 		s.AdvertisesCommand("plan") &&
 		!s.SupportsPlanMode()
 }
@@ -335,6 +336,8 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 			return PlanControlSetSessionMode{ModeID: value}, nil
 		}
 		return failure(PlanControlErrorGrokIncompatible)
+	case HarnessKindMcode, HarnessKindMuseNative:
+		return failure(PlanControlErrorIncompatible)
 	}
 	return failure(PlanControlErrorIncompatible)
 }

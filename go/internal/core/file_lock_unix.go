@@ -16,6 +16,18 @@ func fileUnlock(file *os.File) error {
 	return syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 }
 
+// lockFileBlocking takes an exclusive lock on file, waiting for its holder
+// (Rust's File::lock, flock(LOCK_EX)).
+func lockFileBlocking(file *os.File) error {
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		return err
+	}
+}
+
 // tryLockFileShared takes a shared lock on file without waiting. False when
 // another open file description holds it exclusively.
 func tryLockFileShared(file *os.File) (bool, error) {
