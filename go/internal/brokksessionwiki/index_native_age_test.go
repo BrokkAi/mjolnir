@@ -794,9 +794,9 @@ func TestStaleAliasInventoryPreservesConcurrentInsertsAndUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := parsing.claim(tx, old)
-	if err != nil || current == nil {
-		t.Fatalf("claim: %v, %v", current, err)
+	current, found, err := parsing.claim(tx, old)
+	if err != nil || !found {
+		t.Fatalf("claim: %v, %v, %v", current, found, err)
 	}
 	if parsing.unchangedSinceSnapshot(old, current) {
 		t.Fatal("a stale parse must not overwrite the competing writer's content")
