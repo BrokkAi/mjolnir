@@ -11,3 +11,9 @@ type KimiCode struct {
 func KimiCodeInHome(home string) *KimiCode {
 	panic("unported: brokk-sessionwiki src/adapters/kimi.rs KimiCode::in_home")
 }
+
+// KimiCodeDefault is `KimiCode::default()`: the sessions at their stock
+// location.
+func KimiCodeDefault() *KimiCode {
+	panic("unported: brokk-sessionwiki src/adapters/kimi.rs KimiCode::default")
+}
