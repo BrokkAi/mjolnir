@@ -904,14 +904,14 @@ impl Focus {
     }
 }
 
-/// Tab visits Workspaces, Sessions, Notifications, the composer, the
-/// transcript, Targets and Profiles. Shift-Tab reverses it.
+/// Tab visits Workspaces, Sessions, the transcript, Notifications, the
+/// composer, Targets and Profiles. Shift-Tab reverses it.
 pub(crate) const FOCUS_ORDER: [Focus; 7] = [
     Focus::Workspaces,
     Focus::Sessions,
+    Focus::Transcript,
     Focus::Notifications,
     Focus::Prompt,
-    Focus::Transcript,
     Focus::Targets,
     Focus::Quota,
 ];
