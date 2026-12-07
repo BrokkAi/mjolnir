@@ -5,12 +5,26 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"syscall"
 
 	"golang.org/x/sys/windows"
 )
+
+// lockFileMatchesPath is whether the waiter lock still exists at path;
+// Windows does not compare identities.
+func lockFileMatchesPath(file *os.File, path string) (bool, error) {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("inspect daemon launch waiter path: %w", err)
+	}
+	return true, nil
+}
 
 // configureWaiterChild keeps the daemon in its own hidden console and
 // process group: the creation flags of spawn_detached are not inherited by

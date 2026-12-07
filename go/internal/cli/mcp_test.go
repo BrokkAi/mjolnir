@@ -26,7 +26,7 @@ func TestConfiguredMcpServersRoundTripThroughTheCli(t *testing.T) {
 		check(t, err)
 		var runErr error
 		stdout := captureStdout(t, func() error {
-			runErr = runCommand(context.Background(), parsed.command, parsed.workspace, parsed.noSplash)
+			runErr = runCommand(context.Background(), parsed.command, parsed.workspace, parsed.noSplash, nil)
 			return nil
 		})
 		return stdout, runErr
