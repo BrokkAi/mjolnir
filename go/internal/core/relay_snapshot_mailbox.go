@@ -1,0 +1,374 @@
+// Port of mj-core/src/relay/snapshot/mailbox.rs.
+//
+// Mailbox delivery helpers.
+
+package core
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+)
+
+func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordinal uint64) error {
+	if !slices.ContainsFunc(events, func(event MailboxEvent) bool { return event.Wake }) {
+		return errors.New("mailbox wake must carry at least one waking event")
+	}
+	uniqueKeys := map[string]bool{}
+	for _, event := range events {
+		uniqueKeys[event.Key] = true
+	}
+	if len(uniqueKeys) != len(events) {
+		return errors.New("mailbox wake repeats an event key")
+	}
+	for _, event := range events {
+		if !slices.ContainsFunc(snapshot.PendingMailboxEvents, func(pending MailboxEvent) bool {
+			return reflect.DeepEqual(pending, event)
+		}) {
+			return errors.New("mailbox wake carries an event that is not pending")
+		}
+	}
+	snapshot.PendingMailboxEvents = slices.DeleteFunc(slices.Clone(snapshot.PendingMailboxEvents), func(event MailboxEvent) bool {
+		return uniqueKeys[event.Key]
+	})
+	retainDeliveredMailboxEventKeys(snapshot, slices.Sorted(maps.Keys(uniqueKeys)), ordinal)
+	return nil
+}
+
+func retainDeliveredMailboxEventKeys(snapshot *RelaySnapshot, eventKeys []string, ordinal uint64) {
+	delivered := maps.Clone(snapshot.DeliveredMailboxEventKeys)
+	if delivered == nil {
+		delivered = map[string]uint64{}
+	}
+	for _, key := range eventKeys {
+		delivered[key] = ordinal
+	}
+	for len(delivered) > RelayRetryIDRetention {
+		oldestKey, oldestOrdinal, first := "", uint64(0), true
+		for key, keyOrdinal := range delivered {
+			if first || keyOrdinal < oldestOrdinal || (keyOrdinal == oldestOrdinal && key < oldestKey) {
+				oldestKey, oldestOrdinal, first = key, keyOrdinal, false
+			}
+		}
+		delete(delivered, oldestKey)
+	}
+	snapshot.DeliveredMailboxEventKeys = delivered
+}
+
+func hookSteeringPrompt(snapshot *RelaySnapshot, steering *MailboxHookSteering) ([]acpschema.ContentBlock, error) {
+	operation := snapshot.Steering
+	if operation == nil {
+		return nil, errors.New("hook steer names no active steering operation")
+	}
+	if operation.CommandID != steering.CommandID ||
+		operation.ActivePromptID != steering.ActivePromptID ||
+		operation.QueuedPromptID != steering.QueuedPromptID ||
+		operation.Status != SteeringStatusPending ||
+		snapshot.ActivePrompt == nil || snapshot.ActivePrompt.CommandID != steering.ActivePromptID {
+		return nil, errors.New("hook steer no longer matches its active turn")
+	}
+	dispatch, ok := snapshot.Dispatches[steering.CommandID]
+	if !ok {
+		return nil, errors.New("hook steer names an unknown command")
+	}
+	steer, isSteer := dispatch.Command.(RelayCommandSteer)
+	if dispatch.State != RelayDispatchStatePending || !isSteer ||
+		steer.ActivePromptID != steering.ActivePromptID || steer.QueuedPromptID != steering.QueuedPromptID {
+		return nil, errors.New("hook steer command is not waiting at the tool boundary")
+	}
+	if len(snapshot.QueuedPrompts) == 0 {
+		return nil, errors.New("hook steer prompt is no longer queued")
+	}
+	queued := snapshot.QueuedPrompts[0]
+	if queued.CommandID != steering.QueuedPromptID {
+		return nil, errors.New("hook steer prompt is not at the queue head")
+	}
+	var prompt []acpschema.ContentBlock
+	isPrompt := false
+	if target, ok := snapshot.Dispatches[queued.CommandID]; ok {
+		prompt, isPrompt = RelayCommandPromptBlocks(target.Command)
+	}
+	if !isPrompt {
+		return nil, errors.New("hook steer target is not a prompt")
+	}
+	if _, ok := SteeringTextContext(prompt); !ok {
+		return nil, errors.New("hook steer prompt cannot be represented as text context")
+	}
+	return slices.Clone(prompt), nil
+}
+
+func completeHookSteering(snapshot *RelaySnapshot, steering *MailboxHookSteering, ordinal uint64) error {
+	prompt, err := hookSteeringPrompt(snapshot, steering)
+	if err != nil {
+		return err
+	}
+	if snapshot.SteeredPromptContexts == nil {
+		snapshot.SteeredPromptContexts = map[string][]acpschema.ContentBlock{}
+	}
+	snapshot.SteeredPromptContexts[steering.ActivePromptID] = append(snapshot.SteeredPromptContexts[steering.ActivePromptID], prompt...)
+	if !setDispatchState(snapshot, steering.CommandID, RelayDispatchStateCompleted) {
+		panic("validated hook steer command disappeared")
+	}
+	if !updateHandled(snapshot, steering.CommandID, func(handled *HandledRelayCommand) {
+		handled.TerminalOrdinal = &ordinal
+		handled.Outcome = RelayCommandOutcomeSteered{QueuedCommandID: steering.QueuedPromptID}
+	}) {
+		return errors.New("hook steer is not in the command ledger")
+	}
+	operation := *snapshot.Steering
+	operation.Status = SteeringStatusApplied
+	operation.Message = nil
+	snapshot.Steering = &operation
+
+	queued := snapshot.QueuedPrompts[0]
+	snapshot.QueuedPrompts = slices.Clone(snapshot.QueuedPrompts[1:])
+	if !setDispatchState(snapshot, queued.CommandID, RelayDispatchStateCompleted) {
+		return errors.New("hook steered an unknown queued prompt")
+	}
+	if !updateHandled(snapshot, queued.CommandID, func(handled *HandledRelayCommand) {
+		handled.TerminalOrdinal = &ordinal
+	}) {
+		return errors.New("hook steered prompt is not in the ledger")
+	}
+	if snapshot.PendingPromptContext != nil && snapshot.PendingPromptContext.AttachedCommandID != nil &&
+		*snapshot.PendingPromptContext.AttachedCommandID == steering.QueuedPromptID {
+		snapshot.PendingPromptContext = nil
+	}
+	snapshot.PendingUserShellContexts = slices.DeleteFunc(slices.Clone(snapshot.PendingUserShellContexts), func(context PendingUserShellContext) bool {
+		return context.AttachedCommandID != nil && *context.AttachedCommandID == steering.QueuedPromptID
+	})
+	return nil
+}
+
+func recordHandbackMailboxAssignments(snapshot *RelaySnapshot, events []MailboxEvent) {
+	for i := range events {
+		id, text, ok := events[i].HandbackAssignment()
+		if !ok {
+			continue
+		}
+		assignmentID := id
+		snapshot.HandbackChecks.AssignmentID = &assignmentID
+		handbackContext(snapshot).HandbackUser(id, []acpschema.ContentBlock{relayTextBlock(text)})
+	}
+}
+
+func recordDelegatedMailboxInstructions(snapshot *RelaySnapshot, events []MailboxEvent) {
+	for i := range events {
+		if body, ok := events[i].Body.(MailboxEventBodyParentMessage); ok {
+			recordDelegatedParentInstruction(snapshot, DelegatedParentInstruction{
+				ID:   "parent-mailbox:" + events[i].Key,
+				Kind: DelegatedParentInstructionKindParentMessage,
+				Text: body.Text,
+			})
+		}
+	}
+}
+
+// mailboxEventsEqual is Rust's Vec<MailboxEvent> equality.
+func mailboxEventsEqual(left, right []MailboxEvent) bool {
+	return len(left) == len(right) && (len(left) == 0 || reflect.DeepEqual(left, right))
+}
+
+func (s *RelaySnapshot) ApplyMailboxHookLeaseCreated(lease *MailboxHookLease) error {
+	snapshot := s
+
+	if snapshot.MailboxHookLease != nil {
+		return errors.New("a mailbox hook lease is already active")
+	}
+	if strings.TrimSpace(lease.LeaseID) == "" ||
+		(lease.HookEvent != "PostToolUse" && lease.HookEvent != "PostToolBatch") ||
+		(len(lease.Events) == 0 && lease.Steering == nil) {
+		return errors.New("mailbox hook lease is missing its ID, event, or events")
+	}
+	if lease.Steering != nil && lease.HookEvent != "PostToolBatch" {
+		return errors.New("hook steer requires the PostToolBatch boundary")
+	}
+	uniqueKeys := map[string]bool{}
+	for _, leased := range lease.Events {
+		uniqueKeys[leased.Key] = true
+	}
+	if len(uniqueKeys) != len(lease.Events) {
+		return errors.New("mailbox hook lease repeats an event key")
+	}
+	pending := snapshot.PendingMailboxEvents
+	if !mailboxEventsEqual(pending, lease.Events) &&
+		!(lease.HookEvent == "PostToolUse" &&
+			mailboxEventsEqual(slices.DeleteFunc(slices.Clone(pending), func(event MailboxEvent) bool {
+				return event.IsParentMessage()
+			}), lease.Events)) {
+		return errors.New("mailbox hook lease does not claim its pending partition in order")
+	}
+	if lease.Steering != nil {
+		if _, err := hookSteeringPrompt(snapshot, lease.Steering); err != nil {
+			return err
+		}
+	}
+	remaining := slices.DeleteFunc(slices.Clone(snapshot.PendingMailboxEvents), func(event MailboxEvent) bool {
+		return uniqueKeys[event.Key]
+	})
+	if len(remaining) == 0 {
+		remaining = nil
+	}
+	snapshot.PendingMailboxEvents = remaining
+	held := *lease
+	snapshot.MailboxHookLease = &held
+
+	return nil
+}
+
+func (s *RelaySnapshot) ApplyMailboxHookLeaseReturned(leaseID string) error {
+	snapshot := s
+
+	lease := snapshot.MailboxHookLease
+	if lease == nil {
+		return errors.New("mailbox hook lease return names no active lease")
+	}
+	if lease.LeaseID != leaseID {
+		return errors.New("mailbox hook lease return names a different lease")
+	}
+	snapshot.MailboxHookLease = nil
+	pending := append(slices.Clone(lease.Events), snapshot.PendingMailboxEvents...)
+	snapshot.PendingMailboxEvents = pending
+
+	return nil
+}
+
+// ApplyMailboxEventsDelivered folds a recorded mailbox delivery claim.
+// promptCommandID, hookEvent and leaseID are Rust's Options: nil for none.
+func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path MailboxDeliveryPath, promptCommandID, hookEvent *string,
+	events []MailboxEvent, leaseID *string, steering *MailboxHookSteering, ordinal uint64) error {
+	snapshot := s
+
+	if len(eventKeys) == 0 && steering == nil {
+		return errors.New("mailbox delivery claim has no event keys")
+	}
+	uniqueKeys := map[string]bool{}
+	for _, key := range eventKeys {
+		uniqueKeys[key] = true
+	}
+	if len(uniqueKeys) != len(eventKeys) {
+		return errors.New("mailbox delivery claim repeats an event key")
+	}
+	claimPending := func(missing string) ([]MailboxEvent, error) {
+		claimed := make([]MailboxEvent, 0, len(eventKeys))
+		for _, key := range eventKeys {
+			index := slices.IndexFunc(snapshot.PendingMailboxEvents, func(pending MailboxEvent) bool { return pending.Key == key })
+			if index < 0 {
+				return nil, errors.New(missing)
+			}
+			claimed = append(claimed, snapshot.PendingMailboxEvents[index])
+		}
+		return claimed, nil
+	}
+	hook := ""
+	if hookEvent != nil {
+		hook = *hookEvent
+	}
+	toolBoundary := hookEvent != nil && (hook == "PostToolUse" || hook == "PostToolBatch")
+	var claimed []MailboxEvent
+	switch path {
+	case MailboxDeliveryPathPrompt:
+		if promptCommandID == nil || hookEvent != nil || leaseID != nil {
+			return errors.New("prompt mailbox claim has no command ID")
+		}
+		commandID := *promptCommandID
+		if steering != nil {
+			return errors.New("prompt mailbox claim cannot complete a steer")
+		}
+		var err error
+		if claimed, err = claimPending("prompt mailbox claim names an event that is not pending"); err != nil {
+			return err
+		}
+		dispatch, ok := snapshot.Dispatches[commandID]
+		if !ok {
+			return errors.New("prompt mailbox claim names an unknown command")
+		}
+		if dispatch.State != RelayDispatchStatePending {
+			return errors.New("prompt mailbox claim names a command that is not pending")
+		}
+		prompt, ok := RelayCommandPromptBlocks(dispatch.Command)
+		if !ok {
+			return errors.New("prompt mailbox claim names a non-prompt command")
+		}
+		if _, _, context := ContextCommandOf(prompt); PromptRequestsCompaction(prompt) || PromptIsSlashCommand(prompt) || context {
+			return errors.New("prompt mailbox claim names a context command")
+		}
+		if _, owned := snapshot.MailboxPromptContexts[commandID]; owned {
+			return errors.New("prompt already owns a mailbox delivery claim")
+		}
+		if snapshot.MailboxPromptContexts == nil {
+			snapshot.MailboxPromptContexts = map[string]string{}
+		}
+		snapshot.MailboxPromptContexts[commandID] = RenderMailboxEvents(claimed)
+	case MailboxDeliveryPathToolHook:
+		switch {
+		case promptCommandID == nil && toolBoundary && leaseID != nil:
+			lease := snapshot.MailboxHookLease
+			if lease == nil {
+				return errors.New("tool-hook acknowledgement names no active lease")
+			}
+			leasedKeys := make([]string, 0, len(lease.Events))
+			for _, leased := range lease.Events {
+				leasedKeys = append(leasedKeys, leased.Key)
+			}
+			if lease.LeaseID != *leaseID || lease.HookEvent != hook ||
+				!reflect.DeepEqual(lease.Steering, steering) || !slices.Equal(leasedKeys, eventKeys) {
+				return errors.New("tool-hook acknowledgement does not match its active lease")
+			}
+			if len(eventKeys) == 0 && lease.Steering == nil {
+				return errors.New("tool-hook acknowledgement has no leased delivery")
+			}
+			claimed = slices.Clone(lease.Events)
+		// Older revision-16 journal entries claimed hook delivery directly
+		// from pending. Keep them readable when upgrading.
+		case promptCommandID == nil && toolBoundary:
+			var err error
+			if claimed, err = claimPending("legacy mailbox delivery claim names an event that is not pending"); err != nil {
+				return err
+			}
+		default:
+			return errors.New("tool-hook mailbox claim has invalid hook metadata")
+		}
+	case MailboxDeliveryPathWake:
+		return errors.New("wake mailbox claims are recorded by MailboxWake commands")
+	default:
+		return fmt.Errorf("unknown mailbox delivery path %q", path)
+	}
+	if len(events) > 0 && !mailboxEventsEqual(events, claimed) {
+		return errors.New("mailbox delivery event details do not match the claimed events")
+	}
+	if leaseID != nil && !mailboxEventsEqual(events, claimed) {
+		return errors.New("leased hook delivery is missing its event details")
+	}
+	recordHandbackMailboxAssignments(snapshot, claimed)
+	// Prompt attachment is claimed only after CommandStarted, when the
+	// worker is about to send the owning prompt to the harness.
+	recordDelegatedMailboxInstructions(snapshot, claimed)
+	if path == MailboxDeliveryPathToolHook && leaseID != nil {
+		snapshot.MailboxHookLease = nil
+	} else {
+		snapshot.PendingMailboxEvents = slices.DeleteFunc(snapshot.PendingMailboxEvents, func(pending MailboxEvent) bool {
+			return uniqueKeys[pending.Key]
+		})
+	}
+	retainDeliveredMailboxEventKeys(snapshot, eventKeys, ordinal)
+	if steering != nil {
+		if err := completeHookSteering(snapshot, steering, ordinal); err != nil {
+			return err
+		}
+	}
+
+	s.FinalizeSteeringAndCancelling()
+	if steering != nil {
+		s.applyDeliveredCommandContext(steering.QueuedPromptID, false)
+	}
+	if _, err := s.CompactTerminalCommands(); err != nil {
+		return err
+	}
+	return nil
+}
