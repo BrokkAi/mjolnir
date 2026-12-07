@@ -183,6 +183,7 @@ pub fn capture_pushable_commits_with_mode(
         };
     }
     let mut boundary_is_stacked = false;
+    let mut used_stacked_boundary = false;
     let mut boundary_merge = None;
     if allow_stacked
         && let Some((reference, boundary, merge_with)) = stacked_boundary(
@@ -195,6 +196,7 @@ pub fn capture_pushable_commits_with_mode(
             origin_id.as_deref().unwrap(),
         )?
     {
+        used_stacked_boundary = true;
         boundary_is_stacked = !has_full_review(runner, root, &boundary)?;
         boundary_merge = merge_with;
         base = PushBase::MergeBase {
@@ -262,7 +264,7 @@ pub fn capture_pushable_commits_with_mode(
                     merge_target,
                     &head,
                 )?);
-            } else if boundary_merge.is_none() {
+            } else if boundary_merge.is_none() && !used_stacked_boundary {
                 push_review_warning = Some(format!(
                     "Pushed without review: Git {} in {} is older than {}.{}.{} or its version could not be read, so Mjolnir could not separate this merge's new changes from reviewed work. Upgrade Git to review merged work.",
                     version
@@ -284,7 +286,7 @@ pub fn capture_pushable_commits_with_mode(
                 };
                 boundary_is_stacked = false;
                 boundary_merge = None;
-            } else {
+            } else if found.is_some_and(|found| found >= floor) || !used_stacked_boundary {
                 base = PushBase::MergedReviewPoint {
                     commit: reviewed.to_owned(),
                     merge_base: merge_target.to_owned(),
@@ -553,6 +555,30 @@ fn is_ancestor(runner: &dyn GitCommandRunner, root: &Path, a: &str, b: &str) -> 
     }
 }
 
+fn is_non_relative_remote_url(url: &str) -> bool {
+    if url.starts_with("file://") {
+        return url.starts_with("file:///");
+    }
+    if url.starts_with('/') {
+        return true;
+    }
+    let bytes = url.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return bytes.get(2).is_some_and(|b| matches!(b, b'/' | b'\\'));
+    }
+    if let Some((scheme, _)) = url.split_once("://") {
+        let mut bytes = scheme.bytes();
+        if bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        {
+            return true;
+        }
+    }
+    url.split_once(':').is_some_and(|(host, path)| {
+        !host.is_empty() && !path.is_empty() && !host.contains(['/', '\\'])
+    })
+}
+
 fn origin_url_id(runner: &dyn GitCommandRunner, root: &Path) -> Result<Option<String>> {
     let fetch = run(
         runner,
@@ -567,9 +593,11 @@ fn origin_url_id(runner: &dyn GitCommandRunner, root: &Path) -> Result<Option<St
     if fetch.status != 0 || push.status != 0 || fetch.stdout != push.stdout {
         return Ok(None);
     }
-    let url = String::from_utf8(fetch.stdout)?;
+    let Ok(url) = std::str::from_utf8(&fetch.stdout) else {
+        return Ok(None);
+    };
     let url = url.trim_end_matches(['\r', '\n']);
-    if url.is_empty() || url.contains(['\r', '\n']) {
+    if !is_non_relative_remote_url(url) || url.contains(['\r', '\n']) {
         return Ok(None);
     }
     let output = runner.run(
@@ -1557,6 +1585,39 @@ pub(super) mod push_tests {
     }
 
     #[test]
+    fn relative_remote_url_disables_stacked_capture() {
+        for (url, expected) in [
+            ("git@github.com:org/repo.git", true),
+            ("https://example.com/repo", true),
+            ("file:///tmp/repo", true),
+            ("/tmp/repo", true),
+            ("C:/repo", true),
+            ("C:\\repo", true),
+            ("file://rel", false),
+            ("./origin.git", false),
+            ("../origin.git", false),
+            ("origin.git", false),
+            ("sub/origin.git", false),
+            ("C:repo.git", false),
+            ("", false),
+        ] {
+            assert_eq!(is_non_relative_remote_url(url), expected, "{url:?}");
+        }
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let main = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feat-a"]);
+        commit(&root, "prerequisite");
+        git(&root, &["push", "-q", "origin", "feat-a"]);
+        git(&root, &["checkout", "-qb", "feat-b", "origin/feat-a"]);
+        commit(&root, "child");
+        git(&root, &["remote", "set-url", "origin", "../origin.git"]);
+        let result = capture(&root, &main);
+        assert_eq!(result.base.commit(), Some(main.as_str()));
+        assert!(result.stacked.is_none());
+    }
+
+    #[test]
     fn invalid_remote_head_disables_stacked_capture_even_with_main_ref() {
         let temp = repository();
         let root = temp.path().join("checkout");
@@ -1953,6 +2014,14 @@ pub(super) mod push_tests {
             assert_eq!(captured.stacked.is_some(), !review_prerequisite);
             assert!(captured.delta.patch.contains("+resolved"));
             assert_eq!(captured.delta.files.len(), 1);
+            let old = capture_pushable_commits(&VersionGit("2.38.0"), &root, &start).unwrap();
+            assert!(
+                matches!(&old.base, PushBase::MergeBase { commit, .. } if commit == &a2),
+                "{:?}",
+                old.base
+            );
+            assert!(old.delta.push_review_warning.is_none());
+            assert!(old.delta.patch.contains("+resolved"));
             assert_ne!(a1, a2);
         }
     }

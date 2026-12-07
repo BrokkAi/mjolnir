@@ -16,6 +16,27 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
 trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff"' 0
 trap 'exit 1' HUP INT TERM
 cat > "$tmp" || exit 1
+is_non_relative_remote_url() {
+  case "$1" in
+    ''|file://*)
+      case "$1" in file:///*) return 0 ;; *) return 1 ;; esac ;;
+    /*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) return 0 ;;
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:*) return 1 ;;
+  esac
+  case "$1" in
+    *://*)
+      url_scheme=${1%%://*}
+      case "$url_scheme" in ''|[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-]*) ;; *) return 0 ;; esac ;;
+  esac
+  case "$1" in
+    *:*)
+      url_host=${1%%:*}
+      url_path=${1#*:}
+      case "$url_host" in ''|*/*|*\\*) return 1 ;; esac
+      [ -n "$url_path" ] ;;
+    *) return 1 ;;
+  esac
+}
 # Let Git match paths, including names containing whitespace or newlines.
 # Disable renames so moving code to a documentation name still exposes its deletion.
 documentation_only() {
@@ -82,7 +103,7 @@ documentation_only_push() {
           if [ -n "$doc_default" ] && git merge-base --is-ancestor "$doc_default" "$1"; then
             printf '%s\n' "$doc_default" >> "$tmp.bases"
           fi
-        else
+        elif is_non_relative_remote_url "$4"; then
           git for-each-ref --merged="$1" --format='%(objectname)' \
             "refs/remotes/$3/" >> "$tmp.bases" || return 1
         fi
@@ -146,6 +167,7 @@ has_commit_review_receipt() {
 }
 is_published_upstream() {
   [ -n "$2" ] && [ "$1" = "$2" ] && return 0
+  if [ "$5" = false ]; then is_non_relative_remote_url "$4" || return 1; fi
   pu_fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) || return 1
   [ "$pu_fetch_url" = "$4" ] || return 1
   if [ "$5" = true ]; then
@@ -232,7 +254,7 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     is_default=false
     if is_default_remote_ref "$1" "$remote_ref"; then is_default=true; fi
     push_url_id=
-    if [ "$is_default" = false ] && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && [ "$fetch_url" = "$2" ]; then
+    if [ "$is_default" = false ] && is_non_relative_remote_url "$2" && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && [ "$fetch_url" = "$2" ]; then
       push_url_id=$(printf '%s' "$2" | git hash-object --stdin 2>/dev/null) || exit 1
       case "$push_url_id" in ''|*[!0-9a-f]*) exit 1 ;; esac
     fi
@@ -458,6 +480,74 @@ mod tests {
         fs::write(root.join(path), contents).unwrap();
         git(root, &["add", "--", path]);
         git(root, &["commit", "-qm", "change a file"]);
+    }
+
+    #[test]
+    fn remote_url_classification_matches_supported_git_destinations() {
+        use mj_core::targets::{CommandExecutor, CommandSpec, ProcessExecutor};
+        let start = SCRIPT.find("is_non_relative_remote_url() {").unwrap();
+        let end = SCRIPT.find("# Let Git match paths").unwrap();
+        let script = format!("{}\nis_non_relative_remote_url \"$1\"", &SCRIPT[start..end]);
+        for (url, expected) in [
+            ("git@github.com:org/repo.git", true),
+            ("https://example.com/repo", true),
+            ("file:///tmp/repo", true),
+            ("/tmp/repo", true),
+            ("C:/repo", true),
+            ("C:\\repo", true),
+            ("file://rel", false),
+            ("./origin.git", false),
+            ("../origin.git", false),
+            ("origin.git", false),
+            ("sub/origin.git", false),
+            ("C:repo.git", false),
+            ("", false),
+        ] {
+            let output = ProcessExecutor
+                .execute(&CommandSpec::new("dash", ["-c", &script, "test", url]))
+                .unwrap();
+            assert_eq!(output.status == 0, expected, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn relative_remote_does_not_exempt_stacked_published_or_merge_pushes() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        git(&root, &["remote", "set-url", "origin", "../origin.git"]);
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        let original_branch = git(&root, &["branch", "--show-current"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        commit_file(&root, "feature.txt", b"feature\n");
+        let feature = git(&root, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &feature,
+            ],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        assert_eq!(push(&root, false, &["HEAD:refs/heads/staging"]).status, 0);
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/published"]).status, 0);
+        commit_file(&root, "docs/notes.md", b"notes\n");
+        assert_ne!(
+            push(&root, true, &["HEAD:refs/heads/docs-feature"]).status,
+            0
+        );
+        git(&root, &["reset", "-q", "--hard", &feature]);
+        reviewed(&root);
+        git(&root, &["checkout", "-qb", "prerequisite", &base]);
+        commit_file(&root, "upstream.txt", b"published prerequisite\n");
+        assert_eq!(
+            push(&root, false, &["HEAD:refs/heads/prerequisite"]).status,
+            0
+        );
+        git(&root, &["checkout", "-q", &original_branch]);
+        git(&root, &["merge", "-q", "--no-edit", "origin/prerequisite"]);
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/merged"]).status, 0);
     }
 
     #[test]
