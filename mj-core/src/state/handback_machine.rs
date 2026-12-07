@@ -550,3 +550,6 @@ mod monotonic_model;
 
 #[cfg(test)]
 mod review_save_model;
+
+#[cfg(test)]
+mod local_finish_model;
