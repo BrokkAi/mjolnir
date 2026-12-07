@@ -660,12 +660,16 @@ impl DashboardState {
             .flatten()
     }
 
-    /// Minimizes the pane when the last card is resolved and restores its size
-    /// when a card arrives. Acts only on that change, so a size the user picks
-    /// while the pane is empty stays. Called once per frame with the card count.
+    /// Minimizes the pane when the last card is resolved and shows it when a
+    /// card arrives: at its size before it hid, or Standard if the user had
+    /// minimized it themselves. Acts only on that change, so a size the user
+    /// picks while the pane is empty stays, and a pane restored minimized at
+    /// startup is not expanded by the first frame's cards. Called once per
+    /// frame with the card count.
     pub(crate) fn sync_notification_visibility(&mut self, cards: usize) {
         let present = cards > 0;
-        if self.notifications.cards_present == Some(present) {
+        let before = self.notifications.cards_present;
+        if before == Some(present) {
             return;
         }
         self.notifications.cards_present = Some(present);
@@ -675,9 +679,11 @@ impl DashboardState {
                 pane.auto_hidden_from = Some(pane.size);
                 pane.size = PaneSize::Minimized;
             }
-        } else if let Some(previous) = self.notifications.auto_hidden_from.take()
-            && self.notifications.size == PaneSize::Minimized
-        {
+            return;
+        }
+        let previous = self.notifications.auto_hidden_from.take();
+        if before == Some(false) && self.notifications.size == PaneSize::Minimized {
+            let previous = previous.unwrap_or(PaneSize::Standard);
             // A maximum chosen while the pane was hidden stays the maximum.
             let another_maximized = [
                 SupportPane::Sessions,
@@ -693,6 +699,11 @@ impl DashboardState {
             };
             self.set_pane_size(SupportPane::Notifications, size);
         }
+    }
+
+    pub(crate) fn sync_notification_visibility_now(&mut self) {
+        let cards = self.notification_entries().len();
+        self.sync_notification_visibility(cards);
     }
 
     pub(crate) fn notifications_standard_or_auto_hidden(&self) -> bool {
@@ -2765,8 +2776,20 @@ pub(crate) mod tests {
         );
         dashboard.set_pane_size(SupportPane::Sessions, PaneSize::Standard);
 
-        // A size chosen while the pane is empty stays, and so does a pane the
-        // user minimized themselves when a card arrives.
+        // The pane follows the cards as they change, without waiting for a
+        // frame, so what reads the form session sees the pane a card opens.
+        dashboard.set_notification_cards(Some(Default::default()));
+        assert_eq!(
+            dashboard.pane_size(SupportPane::Notifications),
+            PaneSize::Minimized
+        );
+        dashboard.set_notification_cards(cards.clone());
+        assert_eq!(
+            dashboard.pane_size(SupportPane::Notifications),
+            PaneSize::Standard
+        );
+
+        // A size chosen while the pane is empty stays.
         dashboard.set_notification_cards(Some(Default::default()));
         frame(&mut dashboard);
         dashboard.set_pane_size(SupportPane::Notifications, PaneSize::Standard);
@@ -2775,12 +2798,24 @@ pub(crate) mod tests {
             dashboard.pane_size(SupportPane::Notifications),
             PaneSize::Standard
         );
+
+        // A pane the user minimized themselves still shows the next card
+        // once the last one has been resolved, but not while cards remain.
+        dashboard.set_notification_cards(cards.clone());
+        frame(&mut dashboard);
         dashboard.set_pane_size(SupportPane::Notifications, PaneSize::Minimized);
-        dashboard.set_notification_cards(cards);
         frame(&mut dashboard);
         assert_eq!(
             dashboard.pane_size(SupportPane::Notifications),
             PaneSize::Minimized
+        );
+        dashboard.set_notification_cards(Some(Default::default()));
+        frame(&mut dashboard);
+        dashboard.set_notification_cards(cards);
+        frame(&mut dashboard);
+        assert_eq!(
+            dashboard.pane_size(SupportPane::Notifications),
+            PaneSize::Standard
         );
     }
 
