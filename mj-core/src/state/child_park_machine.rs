@@ -133,7 +133,7 @@ pub fn park_admission(input: &ParkAdmissionInput) -> ParkAdmission {
 // ---------------------------------------------------------------------------
 
 /// How one park attempt ended. Only [`ParkOutcome::Parked`] changed anything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ParkOutcome {
     /// The worker was stopped and the record says `Parked` (or `Error` for a
     /// failed start).
@@ -386,3 +386,6 @@ pub fn wake_failure(liveness: Liveness, working_directory_missing: bool) -> Wake
         WakeFailure::LeaveForActor
     }
 }
+
+#[cfg(test)]
+mod model;

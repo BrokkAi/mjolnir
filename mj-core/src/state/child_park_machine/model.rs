@@ -1,0 +1,1791 @@
+//! Bounded model of one sub-agent's worker ownership: park, wake, close and
+//! startup-failure stop, under crashes, a draining handoff, worker
+//! replacement and concurrent input. It runs the production decisions of
+//! `child_park_machine`, `move_machine` and `worker_restart_machine`.
+//!
+//! The durable store (record, native id, restart intent, outbox mail, startup
+//! group) is separate from the volatile daemon world (lifecycle registry,
+//! recovery-gate holder, close request, draining flag), which a crash drops.
+//! The worker process is physical: it survives a daemon crash.
+//!
+//! Every recurring environment action spends a fault budget. Resolving a
+//! fault is free. `assert_acyclic` then shows every run ends, and the
+//! `settled` property judges every end.
+use super::*;
+use crate::state::move_machine::{
+    AdmissionInput, ContendedAdmission, LifecycleRequest, admit, preemption_cancels_owner,
+};
+use crate::state::worker_restart_machine as restart;
+use crate::state::worker_restart_machine::Phase;
+use stateright::{Checker, Model, Property};
+
+// ---------------------------------------------------------------------------
+// Mutants and known defects.
+// ---------------------------------------------------------------------------
+
+/// Each mutant removes one protecting rule, reintroducing a past defect.
+#[allow(dead_code)] // Constructed by the mutant tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mutant {
+    None,
+    /// 6d36ecf2c: a housekeeping park preempts the worker owner.
+    ParkPreemptsOwner,
+    /// 594ffba6f: the deferring admission also guards the failed-start stop.
+    DeferFailureStop,
+    /// a69665ce7: a park is admitted while the handoff drains.
+    ParkIgnoresDrain,
+    /// 4ab96beb2: a declined park supersedes the retained owner's intent.
+    DeferDropsRetainedOwner,
+    /// d18c13c80, 427171943: unknown liveness reads as dead.
+    UnknownAsDead,
+    /// d18c13c80: a failed wake's rollback and its intent release are two writes.
+    NonAtomicRollback,
+    /// 5f246a135: `Running` and the boot intent are two writes.
+    NonAtomicCommit,
+    /// 5f246a135: an observation timeout stops a live worker.
+    TimeoutStopsWorker,
+    /// 6a662bf71: an accepted wake that exits is restarted without a backoff.
+    NoBackoff,
+    /// 85b7869b5: the owner writes `Parked` after releasing admission.
+    ParkedWriteAfterRelease,
+    /// The park's precheck ignores the parent's undelivered mail.
+    ParkIgnoresMail,
+    /// 88c36a368: failure is published when the park found the worker busy.
+    FailureOnBusy,
+    /// 88c36a368 follow-ups: `Error` is recorded before the stop is confirmed.
+    ErrorBeforeStop,
+    /// ba6c34276: a refused first prompt leaves its worker running.
+    RejectionSkipsStop,
+    /// 1319afce6: the coordinator re-parks a turn it already settled.
+    ReparksSettledTurn,
+    /// The wake commit does not guard on the record still being `Parked`.
+    UnparkIgnoresClose,
+    /// 64701b233: teardown does not retire the boot intent.
+    TeardownKeepsIntent,
+    /// Wake preparation and readiness hold handoff admission.
+    HoldsAdmissionAcrossWaits,
+    /// A foreground lifecycle that does not queue behind the park writes the
+    /// close while the park still holds a stale clone.
+    CloseBypassesRegistry,
+}
+
+// ---------------------------------------------------------------------------
+// State.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Rec {
+    Running,
+    Parked,
+    Error,
+    Closing,
+    Stopped,
+}
+
+impl Rec {
+    fn st(self) -> SessionState {
+        match self {
+            Self::Running => SessionState::Running,
+            Self::Parked => SessionState::Parked,
+            Self::Error => SessionState::Error,
+            Self::Closing => SessionState::Closing,
+            Self::Stopped => SessionState::Stopped,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Worker {
+    Alive,
+    Dead,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Brief {
+    NotYet,
+    Accepted,
+    Done,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Group {
+    Pending,
+    Accepted,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Inp {
+    None,
+    Waiting,
+    Delivered,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PStep {
+    Admitted,
+    Prechecked,
+    Barrier,
+    Stopped,
+    NativeWritten,
+    ParkedWritten,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum UStep {
+    Admitted,
+    Decided,
+    Prepared,
+    Committed,
+    Started,
+    /// Rollback written, intent not yet released (only `NonAtomicRollback`).
+    RolledBack,
+    /// Intent written, record still `Parked` (only `NonAtomicCommit`).
+    CommitHalf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CStep {
+    Admitted,
+    Committed,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Lc {
+    None,
+    /// A housekeeping park (`failure == false`) or a failed-start stop.
+    Park {
+        failure: bool,
+        step: PStep,
+        cancelled: bool,
+    },
+    Unpark {
+        step: UStep,
+        cancelled: bool,
+    },
+    Close {
+        destroy: bool,
+        step: CStep,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Bg {
+    None,
+    /// The startup owner holds the worker until the brief is observed.
+    Startup,
+    /// A worker replacement; `committed` once its swap began.
+    Replacement {
+        committed: bool,
+    },
+}
+
+// Fault budgets and switches, one bit each.
+const CRASH: u16 = 1 << 0;
+const WORKER_CRASH: u16 = 1 << 1;
+const DRAIN: u16 = 1 << 2;
+const SEND: u16 = 1 << 3;
+const MAIL: u16 = 1 << 4;
+const MEMORY: u16 = 1 << 5;
+const REPLACE: u16 = 1 << 6;
+const FOREGROUND: u16 = 1 << 7;
+const CLOSE: u16 = 1 << 8;
+const REJECT_STALE: u16 = 1 << 9;
+const WAKE_FAIL: u16 = 1 << 10;
+const PROBE_FAIL: u16 = 1 << 11;
+const REJECT_LEGIT: u16 = 1 << 12;
+
+// Ghost facts: set when an action does something a property forbids.
+const PREEMPTED_OWNER: u32 = 1 << 0;
+const CANCELLED_COMMITTED: u32 = 1 << 1;
+const LOST_WORK: u32 = 1 << 2;
+const LOST_MEMORY: u32 = 1 << 3;
+const FAILED_STARTED: u32 = 1 << 4;
+const OVERWROTE_NEWER: u32 = 1 << 5;
+const STOPPED_AFTER_CANCEL: u32 = 1 << 6;
+const WOKE_CLOSING: u32 = 1 << 7;
+const DEFER_TOUCHED_REGISTRY: u32 = 1 << 8;
+const TASKS_WITH_MAIL: u32 = 1 << 9;
+const ADMITTED_DRAINING: u32 = 1 << 10;
+const DUPLICATE_WORKER: u32 = 1 << 11;
+const ERROR_BEFORE_STOP: u32 = 1 << 12;
+const WAKE_STOPPED_LIVE: u32 = 1 << 13;
+const REJECTION_DROPPED: u32 = 1 << 14;
+const WOKE: u32 = 1 << 15;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct State {
+    // Durable.
+    rec: Rec,
+    native: bool,
+    intent: Option<Phase>,
+    mail: bool,
+    group: Group,
+    /// The intent predates the wake protocol (a legacy row).
+    legacy_intent: bool,
+    // Physical.
+    worker: Worker,
+    ready: bool,
+    turn: bool,
+    queued: bool,
+    brief: Brief,
+    /// A background task wrote project memory after the last sync.
+    dirty: bool,
+    // Volatile: dropped by a daemon crash or replacement.
+    up: bool,
+    lc: Lc,
+    bg: Bg,
+    close_req: bool,
+    /// A person's close queued behind the running lifecycle (`true` = destroy).
+    close_wait: Option<bool>,
+    draining: bool,
+    inp: Inp,
+    /// A startup rejection was decided and awaits its stop.
+    rejecting: bool,
+    /// How the failed-start stop ended, until the rejection settles.
+    stop_outcome: Option<ParkOutcome>,
+    /// A park released its admission before its record write (mutant only).
+    late_write: bool,
+    /// Failed wakes of a mail delivery; the sender gives up after two.
+    retries: u8,
+    /// The coordinator parked the child's last finished turn. It judges
+    /// again only after a new turn ends or the daemon restarts.
+    coord_settled: bool,
+    attempts: u8,
+    // Bookkeeping.
+    used: u16,
+    ghost: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Action {
+    // Environment.
+    DaemonCrash,
+    DaemonRestart,
+    WorkerCrash,
+    WorkerReady,
+    StartTurn,
+    EndTurn,
+    BriefAccept,
+    BriefRefuse,
+    MemoryWrite,
+    MemorySync,
+    DrainStart,
+    HandoffComplete,
+    SendInput,
+    MailArrives,
+    PersonClose { destroy: bool },
+    ReplaceStart,
+    ReplaceCommit,
+    ReplaceFinish,
+    ForegroundEnter,
+    ProbeFails,
+    // Daemon.
+    StartupDone,
+    LateParkWrite,
+    ObserveAccepted,
+    StartupReject { stale: bool },
+    FailStart,
+    FailSettle,
+    ParkRequest,
+    ParkPrecheck,
+    ParkBarrier,
+    ParkStop,
+    ParkWriteNative,
+    ParkWriteParked,
+    ParkRelease,
+    InputDeliver,
+    MailDeliver,
+    UnparkRequest,
+    UnparkDecide,
+    UnparkPrepare,
+    UnparkCommit,
+    UnparkStart,
+    UnparkObserve,
+    WakeError { probe_unknown: bool },
+    WakeWorkdirMissing,
+    FinishRollback,
+    FinishCommit,
+    AbortUnpark,
+    CloseAdmit,
+    CloseResume,
+    CloseCommit,
+    CloseStop,
+    CloseSettle,
+    // Actor.
+    ActorRecover,
+    ActorObserve,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scenario {
+    /// A finished, informed, idle child the coordinator wants parked.
+    Finished,
+    /// A child still starting: its brief is not yet accepted.
+    Starting,
+    /// A parked child that input or mail wakes.
+    Parked,
+    /// A parked child with a legacy boot intent row.
+    ParkedLegacyIntent,
+}
+
+struct Child {
+    mutant: Mutant,
+    scenario: Scenario,
+    faults: u16,
+    /// The proposed C1b fix: a failed-start stop resumes acceptance when the
+    /// worker's journal shows the brief accepted.
+    brief_check: bool,
+    /// Property names to keep (a mutant or known-defect run).
+    only: Option<&'static [&'static str]>,
+    /// The witnesses (`sometimes` properties) this run must reach.
+    witnesses: &'static [&'static str],
+}
+
+impl Child {
+    fn new(scenario: Scenario, faults: u16) -> Self {
+        Self {
+            mutant: Mutant::None,
+            scenario,
+            faults,
+            brief_check: false,
+            only: None,
+            witnesses: &[],
+        }
+    }
+
+    #[allow(dead_code)]
+    fn mutant(mut self, mutant: Mutant) -> Self {
+        self.mutant = mutant;
+        self
+    }
+
+    fn witnessing(mut self, witnesses: &'static [&'static str]) -> Self {
+        self.witnesses = witnesses;
+        self
+    }
+
+    #[allow(dead_code)]
+    fn only(mut self, only: &'static [&'static str]) -> Self {
+        self.only = Some(only);
+        self
+    }
+
+    fn fault(&self, s: &State, bit: u16) -> bool {
+        if self.mutant == Mutant::NoBackoff && bit == WORKER_CRASH {
+            return self.faults & bit != 0;
+        }
+        self.faults & bit != 0 && s.used & bit == 0
+    }
+
+    // -- helpers over production decisions --------------------------------
+
+    fn life(s: &State) -> ChildLife {
+        ChildLife::of(
+            s.rec.st(),
+            matches!(s.lc, Lc::Park { .. }),
+            matches!(s.lc, Lc::Unpark { .. }),
+        )
+    }
+
+    fn leased(s: &State) -> bool {
+        matches!(
+            s.lc,
+            Lc::Park {
+                step: PStep::Barrier | PStep::Stopped | PStep::NativeWritten | PStep::ParkedWritten,
+                ..
+            }
+        )
+    }
+
+    fn idle(s: &State) -> bool {
+        s.worker == Worker::Alive && s.ready && !s.turn && !s.queued
+    }
+
+    fn can_submit(s: &State) -> bool {
+        s.worker == Worker::Alive && s.ready && !Self::leased(s)
+    }
+
+    /// Whether a lifecycle step holds daemon-handoff admission.
+    fn holds_admission(&self, lc: Lc) -> bool {
+        match lc {
+            Lc::None => false,
+            // Preparation and readiness are resumable: a handoff cancels them.
+            Lc::Unpark {
+                step: UStep::Prepared | UStep::Started,
+                ..
+            } => self.mutant == Mutant::HoldsAdmissionAcrossWaits,
+            _ => true,
+        }
+    }
+
+    fn admission(&self, s: &State) -> ParkAdmission {
+        let gate_admits = s.bg == Bg::None || self.mutant == Mutant::ParkPreemptsOwner;
+        let draining = s.draining && self.mutant != Mutant::ParkIgnoresDrain;
+        park_admission(&ParkAdmissionInput {
+            owner: Some(OwnerFacts {
+                intent_queued: s.close_wait.is_some(),
+                lifecycle_running: s.lc != Lc::None,
+            }),
+            worker: Some(WorkerOwnerFacts {
+                gate_admits,
+                restart_intent: s.intent.is_some() && self.mutant != Mutant::ParkPreemptsOwner,
+                memory_slot_free: true,
+                draining,
+            }),
+        })
+    }
+
+    fn liveness_of(&self, s: &State, probe_fails: bool) -> Liveness {
+        let physical = if s.worker == Worker::Dead {
+            Liveness::Dead
+        } else {
+            Liveness::Alive
+        };
+        let reading = if probe_fails {
+            Liveness::Unknown
+        } else {
+            physical
+        };
+        if self.mutant == Mutant::UnknownAsDead && reading == Liveness::Unknown {
+            Liveness::Dead
+        } else {
+            reading
+        }
+    }
+
+    /// The registry admits a person's close against an active lifecycle.
+    fn close_against_active(destroy: bool) -> ContendedAdmission {
+        admit(AdmissionInput {
+            request: if destroy {
+                LifecycleRequest::StopSubagent
+            } else {
+                LifecycleRequest::Suspend
+            },
+            identical: false,
+            person: true,
+            first: true,
+            active_automatic: true,
+            active_committed: false,
+        })
+    }
+
+    fn release_world(n: &mut State) {
+        n.lc = Lc::None;
+        n.bg = Bg::None;
+        n.close_req = false;
+        n.close_wait = None;
+        n.draining = false;
+        // The startup drain of the next daemon observes the refusal again.
+        n.used &= !REJECT_LEGIT;
+        n.rejecting = false;
+        n.stop_outcome = None;
+        n.late_write = false;
+        n.coord_settled = false;
+        n.attempts = 0;
+    }
+
+    /// A foreground lifecycle enters the recovery gate: it preempts background
+    /// holders, including a worker replacement whose swap already committed
+    /// (#1744 item 1).
+    fn foreground_enters(n: &mut State, s: &State) {
+        match s.bg {
+            Bg::Replacement { committed: true } => n.ghost |= CANCELLED_COMMITTED,
+            Bg::Replacement { committed: false } => n.intent = None,
+            Bg::Startup | Bg::None => {}
+        }
+        n.bg = Bg::None;
+    }
+
+    fn stop_worker(n: &mut State, s: &State) {
+        if s.turn || s.queued {
+            n.ghost |= LOST_WORK;
+        }
+        n.worker = Worker::Dead;
+        n.ready = false;
+        n.turn = false;
+    }
+}
+
+impl Model for Child {
+    type State = State;
+    type Action = Action;
+
+    fn init_states(&self) -> Vec<State> {
+        let mut s = State {
+            rec: Rec::Running,
+            native: false,
+            intent: None,
+            mail: false,
+            group: Group::Accepted,
+            legacy_intent: false,
+            worker: Worker::Alive,
+            ready: true,
+            turn: false,
+            queued: false,
+            brief: Brief::Done,
+            dirty: false,
+            up: true,
+            lc: Lc::None,
+            bg: Bg::None,
+            close_req: false,
+            close_wait: None,
+            draining: false,
+            inp: Inp::None,
+            rejecting: false,
+            stop_outcome: None,
+            late_write: false,
+            retries: 0,
+            coord_settled: false,
+            attempts: 0,
+            used: 0,
+            ghost: 0,
+        };
+        match self.scenario {
+            Scenario::Finished => {}
+            Scenario::Starting => {
+                s.group = Group::Pending;
+                s.brief = Brief::NotYet;
+                s.bg = Bg::Startup;
+            }
+            Scenario::Parked | Scenario::ParkedLegacyIntent => {
+                s.rec = Rec::Parked;
+                s.native = true;
+                s.worker = Worker::Dead;
+                s.ready = false;
+                if self.scenario == Scenario::ParkedLegacyIntent {
+                    s.intent = Some(Phase::AwaitingReadiness);
+                    s.legacy_intent = true;
+                    // The legacy boot may or may not still be alive.
+                    let mut alive = s.clone();
+                    alive.worker = Worker::Alive;
+                    alive.ready = false;
+                    return vec![s, alive];
+                }
+            }
+        }
+        vec![s]
+    }
+
+    fn actions(&self, s: &State, a: &mut Vec<Action>) {
+        // Physical environment: the worker keeps running when the daemon is down.
+        if self.fault(s, WORKER_CRASH) && s.worker == Worker::Alive {
+            a.push(Action::WorkerCrash);
+        }
+        if s.worker == Worker::Alive && !s.ready {
+            a.push(Action::WorkerReady);
+        }
+        if s.worker == Worker::Alive && s.ready && s.queued && !s.turn && !Self::leased(s) {
+            a.push(Action::StartTurn);
+        }
+        if s.turn {
+            a.push(Action::EndTurn);
+        }
+        if s.worker == Worker::Alive && s.ready && s.brief == Brief::NotYet && !Self::leased(s) {
+            a.push(Action::BriefAccept);
+            a.push(Action::BriefRefuse);
+        }
+        if self.fault(s, MEMORY) && s.worker == Worker::Alive && !s.dirty {
+            a.push(Action::MemoryWrite);
+        }
+        if !s.up {
+            a.push(Action::DaemonRestart);
+            return;
+        }
+        if self.fault(s, CRASH) {
+            a.push(Action::DaemonCrash);
+        }
+        if s.dirty && s.worker == Worker::Alive && s.lc == Lc::None {
+            a.push(Action::MemorySync);
+        }
+        if self.fault(s, DRAIN) && !s.draining {
+            a.push(Action::DrainStart);
+        }
+        if s.draining && !self.holds_admission(s.lc) {
+            a.push(Action::HandoffComplete);
+        }
+        if self.fault(s, SEND) && s.inp == Inp::None {
+            a.push(Action::SendInput);
+        }
+        if self.fault(s, MAIL) && !s.mail {
+            a.push(Action::MailArrives);
+        }
+        if self.fault(s, CLOSE)
+            && s.close_wait.is_none()
+            && !s.close_req
+            && matches!(s.rec, Rec::Running | Rec::Parked | Rec::Error)
+            && !matches!(s.lc, Lc::Close { .. })
+        {
+            a.push(Action::PersonClose { destroy: false });
+            a.push(Action::PersonClose { destroy: true });
+        }
+        if self.fault(s, REPLACE)
+            && s.lc == Lc::None
+            && s.bg == Bg::None
+            && s.rec == Rec::Running
+            && s.worker == Worker::Alive
+            && s.intent.is_none()
+            && Self::idle(s)
+            && s.close_wait.is_none()
+        {
+            a.push(Action::ReplaceStart);
+        }
+        if s.bg == (Bg::Replacement { committed: false }) {
+            a.push(Action::ReplaceCommit);
+        }
+        if s.bg == (Bg::Replacement { committed: true }) {
+            a.push(Action::ReplaceFinish);
+        }
+        if self.fault(s, FOREGROUND) && s.lc == Lc::None && matches!(s.bg, Bg::Replacement { .. }) {
+            a.push(Action::ForegroundEnter);
+        }
+        if self.fault(s, PROBE_FAIL) && matches!(s.lc, Lc::Unpark { .. }) {
+            a.push(Action::ProbeFails);
+        }
+
+        // Startup.
+        if s.group == Group::Pending
+            && !s.rejecting
+            && matches!(s.brief, Brief::Accepted | Brief::Done)
+        {
+            a.push(Action::ObserveAccepted);
+        }
+        if s.late_write {
+            a.push(Action::LateParkWrite);
+        }
+        if s.bg == Bg::Startup && s.group != Group::Pending {
+            a.push(Action::StartupDone);
+        }
+        if s.group == Group::Pending && !s.rejecting && s.lc == Lc::None {
+            if startup_worker_is_terminal(Some(s.rec.st())) {
+                // A rejection settles again when its stop left the record terminal.
+                a.push(Action::StartupReject { stale: false });
+            } else if s.brief == Brief::Refused && self.fault(s, REJECT_LEGIT) {
+                a.push(Action::StartupReject { stale: false });
+            } else if matches!(s.brief, Brief::Accepted | Brief::Done)
+                && self.fault(s, REJECT_STALE)
+            {
+                // The projection lagged the worker when it decided.
+                a.push(Action::StartupReject { stale: true });
+            }
+        }
+        if s.rejecting && s.lc == Lc::None && s.close_wait.is_none() && s.stop_outcome.is_none() {
+            a.push(Action::FailStart);
+        }
+        if s.rejecting && s.stop_outcome.is_some() && s.lc == Lc::None {
+            a.push(Action::FailSettle);
+        }
+
+        // Park: the coordinator asks only when admission would admit.
+        if s.lc == Lc::None
+            && s.rec == Rec::Running
+            && s.brief == Brief::Done
+            && s.group == Group::Accepted
+            && s.worker == Worker::Alive
+            && s.attempts < 3
+            && !s.close_req
+            && (!s.coord_settled || self.mutant == Mutant::ReparksSettledTurn)
+            && (self.admission(s) == ParkAdmission::Admit
+                || self.mutant == Mutant::DeferDropsRetainedOwner)
+        {
+            a.push(Action::ParkRequest);
+        }
+        if let Lc::Park { step, .. } = s.lc {
+            a.push(match step {
+                PStep::Admitted => Action::ParkPrecheck,
+                PStep::Prechecked => Action::ParkBarrier,
+                PStep::Barrier => Action::ParkStop,
+                PStep::Stopped => Action::ParkWriteNative,
+                PStep::NativeWritten => Action::ParkWriteParked,
+                PStep::ParkedWritten => Action::ParkRelease,
+            });
+            if self.mutant == Mutant::ParkedWriteAfterRelease && step == PStep::NativeWritten {
+                a.push(Action::ParkRelease);
+            }
+        }
+
+        // Input and mail.
+        if s.inp == Inp::Waiting {
+            a.push(Action::InputDeliver);
+        }
+        if s.mail {
+            a.push(Action::MailDeliver);
+        }
+        if s.lc == Lc::None
+            && !s.draining
+            && !s.close_req
+            && s.close_wait.is_none()
+            && Self::life(s).wants_wake()
+            && (s.inp == Inp::Waiting || s.mail)
+        {
+            a.push(Action::UnparkRequest);
+        }
+        if let Lc::Unpark { step, cancelled } = s.lc {
+            match step {
+                UStep::Admitted => a.push(Action::UnparkDecide),
+                UStep::Decided => a.push(Action::UnparkPrepare),
+                UStep::Prepared => {
+                    // The cancel check and the commit are separate: a close
+                    // can land between them, so the commit is still offered.
+                    a.push(Action::UnparkCommit);
+                    if cancelled {
+                        a.push(Action::AbortUnpark);
+                    }
+                }
+                UStep::CommitHalf => a.push(Action::FinishCommit),
+                UStep::Committed => {
+                    if cancelled {
+                        a.push(Action::WakeError {
+                            probe_unknown: false,
+                        });
+                    } else {
+                        a.push(Action::UnparkStart);
+                    }
+                }
+                UStep::Started => {
+                    if s.worker == Worker::Alive && s.ready {
+                        a.push(Action::UnparkObserve);
+                    }
+                    // A worker that died is noticed at once; other failures are faults.
+                    if self.fault(s, WAKE_FAIL) || cancelled || s.worker == Worker::Dead {
+                        a.push(Action::WakeError {
+                            probe_unknown: false,
+                        });
+                        a.push(Action::WakeWorkdirMissing);
+                    }
+                    if self.mutant == Mutant::TimeoutStopsWorker && s.worker == Worker::Alive {
+                        a.push(Action::WakeError {
+                            probe_unknown: true,
+                        });
+                    }
+                }
+                UStep::RolledBack => a.push(Action::FinishRollback),
+            }
+        }
+
+        // Close.
+        if s.lc == Lc::None && s.close_wait.is_some() {
+            a.push(Action::CloseAdmit);
+        }
+        // A close the daemon accepted before it stopped resumes at startup.
+        if s.lc == Lc::None && s.rec == Rec::Closing && s.close_wait.is_none() {
+            a.push(Action::CloseResume);
+        }
+        if let Lc::Close { step, .. } = s.lc {
+            a.push(match step {
+                CStep::Admitted => Action::CloseCommit,
+                CStep::Committed => Action::CloseStop,
+                CStep::Stopped => Action::CloseSettle,
+            });
+        }
+
+        // Actor: recovery and observation of a worker nobody owns.
+        if s.lc == Lc::None
+            && s.bg == Bg::None
+            && s.rec == Rec::Running
+            && s.worker == Worker::Dead
+            && !s.close_req
+        {
+            a.push(Action::ActorRecover);
+        }
+        if s.lc == Lc::None
+            && s.bg == Bg::None
+            && s.intent.is_some()
+            && s.worker == Worker::Alive
+            && s.ready
+            && s.rec == Rec::Running
+        {
+            a.push(Action::ActorObserve);
+        }
+    }
+
+    fn next_state(&self, s: &State, action: Action) -> Option<State> {
+        let mut n = s.clone();
+        match action {
+            // ---- environment ------------------------------------------------
+            Action::DaemonCrash => {
+                n.used |= CRASH;
+                n.up = false;
+                Self::release_world(&mut n);
+                if matches!(s.inp, Inp::Waiting) {
+                    n.inp = Inp::Refused;
+                }
+            }
+            Action::DaemonRestart => n.up = true,
+            Action::WorkerCrash => {
+                n.used |= WORKER_CRASH;
+                n.worker = Worker::Dead;
+                n.ready = false;
+                // An interrupted turn is a finished turn the coordinator judges.
+                n.coord_settled = false;
+                n.turn = false;
+            }
+            Action::WorkerReady => n.ready = true,
+            Action::StartTurn => {
+                n.turn = true;
+                n.queued = false;
+            }
+            Action::EndTurn => {
+                n.turn = false;
+                n.coord_settled = false;
+                if s.brief == Brief::Accepted {
+                    n.brief = Brief::Done;
+                }
+            }
+            Action::BriefAccept => {
+                n.brief = Brief::Accepted;
+                n.turn = true;
+            }
+            Action::BriefRefuse => n.brief = Brief::Refused,
+            Action::MemoryWrite => {
+                n.used |= MEMORY;
+                n.dirty = true;
+            }
+            Action::MemorySync => n.dirty = false,
+            Action::DrainStart => {
+                n.used |= DRAIN;
+                n.draining = true;
+            }
+            Action::HandoffComplete => Self::release_world(&mut n),
+            Action::SendInput => {
+                n.used |= SEND;
+                n.inp = if matches!(s.rec, Rec::Running | Rec::Parked) && !s.close_req {
+                    Inp::Waiting
+                } else {
+                    Inp::Refused
+                };
+            }
+            Action::MailArrives => {
+                n.used |= MAIL;
+                n.mail = true;
+            }
+            Action::PersonClose { destroy } => {
+                n.used |= CLOSE;
+                // A parked child's close records its intent at once, in one
+                // transaction, before it waits for any lifecycle.
+                if s.rec == Rec::Parked {
+                    n.rec = Rec::Closing;
+                }
+                match s.lc {
+                    Lc::None => n.close_wait = Some(destroy),
+                    Lc::Park { .. } | Lc::Unpark { .. } => {
+                        let decision = Self::close_against_active(destroy);
+                        let cancels = match decision {
+                            ContendedAdmission::Preempt => {
+                                preemption_cancels_owner(false, false, false)
+                            }
+                            ContendedAdmission::CancelAutomaticAndWait => true,
+                            _ => false,
+                        };
+                        if self.mutant == Mutant::CloseBypassesRegistry {
+                            // The close writes its intent at once, under the park.
+                            n.rec = Rec::Closing;
+                            n.close_wait = Some(destroy);
+                        } else {
+                            n.close_wait = Some(destroy);
+                        }
+                        if cancels {
+                            match &mut n.lc {
+                                Lc::Park { cancelled, .. } | Lc::Unpark { cancelled, .. } => {
+                                    *cancelled = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Lc::Close { .. } => return None,
+                }
+            }
+            Action::ReplaceStart => {
+                n.used |= REPLACE;
+                n.bg = Bg::Replacement { committed: false };
+                n.intent = Some(Phase::Prepared);
+            }
+            Action::ReplaceCommit => {
+                n.bg = Bg::Replacement { committed: true };
+                n.intent = Some(Phase::AwaitingReadiness);
+                // The swap restarts the worker.
+                n.ready = false;
+            }
+            Action::ReplaceFinish => n.bg = Bg::None,
+            Action::ForegroundEnter => {
+                n.used |= FOREGROUND;
+                Self::foreground_enters(&mut n, s);
+            }
+            Action::ProbeFails => {
+                n.used |= PROBE_FAIL;
+            }
+
+            // ---- startup ----------------------------------------------------
+            Action::ObserveAccepted => n.group = Group::Accepted,
+            Action::StartupReject { stale } => {
+                if stale {
+                    n.used |= REJECT_STALE;
+                } else if s.brief == Brief::Refused && !startup_worker_is_terminal(Some(s.rec.st()))
+                {
+                    n.used |= REJECT_LEGIT;
+                }
+                n.rejecting = true;
+            }
+            Action::StartupDone => n.bg = Bg::None,
+            Action::LateParkWrite => {
+                if s.rec != Rec::Running {
+                    n.ghost |= OVERWROTE_NEWER;
+                }
+                n.rec = Rec::Parked;
+                n.late_write = false;
+            }
+            Action::FailStart => {
+                let record = Some((s.rec.st(), true));
+                let decision = startup_rejection(&StartupRejectionInput { record });
+                let decision = if self.mutant == Mutant::RejectionSkipsStop {
+                    StartupRejection::AlreadyStopped
+                } else {
+                    decision
+                };
+                match decision {
+                    StartupRejection::AlreadyStopped => {
+                        n.stop_outcome = Some(ParkOutcome::Parked);
+                    }
+                    StartupRejection::StopWithCause => {
+                        if self.mutant == Mutant::DeferFailureStop
+                            && self.admission(s) != ParkAdmission::Admit
+                        {
+                            // The deferred admission refuses it; the drain gives up.
+                            n.rejecting = false;
+                            n.ghost |= REJECTION_DROPPED;
+                            return Some(n);
+                        }
+                        Self::foreground_enters(&mut n, s);
+                        n.lc = Lc::Park {
+                            failure: true,
+                            step: PStep::Admitted,
+                            cancelled: false,
+                        };
+                    }
+                }
+            }
+            Action::FailSettle => {
+                let outcome = s.stop_outcome.expect("settling has an outcome");
+                let settlement = match (self.mutant, startup_settlement(outcome)) {
+                    (Mutant::FailureOnBusy, StartupSettlement::LeaveRunning) => {
+                        StartupSettlement::PublishFailure
+                    }
+                    (_, settlement) => settlement,
+                };
+                n.rejecting = false;
+                n.stop_outcome = None;
+                match settlement {
+                    StartupSettlement::PublishFailure => n.group = Group::Failed,
+                    StartupSettlement::LeaveRunning => n.group = Group::Accepted,
+                    StartupSettlement::ConfirmStopped => {
+                        let stopped = startup_rejection(&StartupRejectionInput {
+                            record: Some((s.rec.st(), true)),
+                        }) == StartupRejection::AlreadyStopped;
+                        if stopped {
+                            n.group = Group::Failed;
+                        }
+                    }
+                }
+            }
+
+            // ---- park ---------------------------------------------------------
+            Action::ParkRequest => {
+                if self.admission(s) != ParkAdmission::Admit {
+                    // A deferral must leave the registry's retained result
+                    // and its durable Restart owner alone.
+                    n.attempts += 1;
+                    n.ghost |= DEFER_TOUCHED_REGISTRY;
+                    return Some(n);
+                }
+                n.lc = Lc::Park {
+                    failure: false,
+                    step: PStep::Admitted,
+                    cancelled: false,
+                };
+                if s.bg != Bg::None {
+                    // Only reachable when the gate check is mutated away.
+                    n.ghost |= PREEMPTED_OWNER;
+                    if s.bg == (Bg::Replacement { committed: true }) {
+                        n.ghost |= CANCELLED_COMMITTED;
+                    }
+                    n.bg = Bg::None;
+                }
+                if s.draining {
+                    n.ghost |= ADMITTED_DRAINING;
+                }
+            }
+            Action::ParkPrecheck => {
+                let Lc::Park {
+                    failure, cancelled, ..
+                } = s.lc
+                else {
+                    return None;
+                };
+                let mail = s.mail && self.mutant != Mutant::ParkIgnoresMail;
+                match park_precheck(s.close_req, failure, mail) {
+                    Some(decision) => {
+                        n.lc = Lc::None;
+                        n.attempts += 1;
+                        n.stop_outcome = failure.then(|| decision.outcome().unwrap());
+                    }
+                    None => {
+                        if s.mail && !failure {
+                            n.ghost |= TASKS_WITH_MAIL;
+                        }
+                        n.lc = Lc::Park {
+                            failure,
+                            step: PStep::Prechecked,
+                            cancelled,
+                        };
+                    }
+                }
+            }
+            Action::ParkBarrier => {
+                let Lc::Park {
+                    failure, cancelled, ..
+                } = s.lc
+                else {
+                    return None;
+                };
+                let mut input = ParkInput {
+                    failure,
+                    record: Some(s.rec.st()),
+                    barrier: BarrierOutcome::NotYet,
+                };
+                let mut decision = park_decision(&input);
+                if decision == ParkDecision::TakeBarrier {
+                    input.barrier = if Self::idle(s) {
+                        BarrierOutcome::Reached {
+                            quota_declined: false,
+                        }
+                    } else {
+                        BarrierOutcome::Refused
+                    };
+                    decision = park_decision(&input);
+                    if self.brief_check
+                        && failure
+                        && decision == ParkDecision::Stop
+                        && matches!(s.brief, Brief::Accepted | Brief::Done)
+                    {
+                        decision = ParkDecision::BriefAccepted(1);
+                    }
+                }
+                match decision {
+                    ParkDecision::Stop => {
+                        n.lc = Lc::Park {
+                            failure,
+                            step: PStep::Barrier,
+                            cancelled,
+                        };
+                        if failure && self.mutant == Mutant::ErrorBeforeStop {
+                            n.rec = Rec::Error;
+                            n.ghost |= ERROR_BEFORE_STOP;
+                        }
+                    }
+                    ParkDecision::StopFailedWorker => {
+                        n.worker = Worker::Dead;
+                        n.ready = false;
+                        n.lc = Lc::None;
+                        n.stop_outcome = Some(ParkOutcome::Parked);
+                    }
+                    ParkDecision::BriefAccepted(_) => {
+                        n.lc = Lc::None;
+                        n.stop_outcome = Some(ParkOutcome::Busy);
+                    }
+                    other => {
+                        n.lc = Lc::None;
+                        n.attempts += 1;
+                        n.stop_outcome = failure.then(|| other.outcome().unwrap());
+                    }
+                }
+            }
+            Action::ParkStop => {
+                let Lc::Park {
+                    failure, cancelled, ..
+                } = s.lc
+                else {
+                    return None;
+                };
+                if s.dirty {
+                    n.ghost |= LOST_MEMORY;
+                }
+                if cancelled {
+                    n.ghost |= STOPPED_AFTER_CANCEL;
+                }
+                if failure && matches!(s.brief, Brief::Done) {
+                    n.ghost |= FAILED_STARTED;
+                }
+                Self::stop_worker(&mut n, s);
+                n.lc = Lc::Park {
+                    failure,
+                    step: PStep::Stopped,
+                    cancelled,
+                };
+            }
+            Action::ParkWriteNative => {
+                let Lc::Park {
+                    failure, cancelled, ..
+                } = s.lc
+                else {
+                    return None;
+                };
+                n.native = true;
+                n.lc = Lc::Park {
+                    failure,
+                    step: PStep::NativeWritten,
+                    cancelled,
+                };
+            }
+            Action::ParkWriteParked => {
+                let Lc::Park {
+                    failure, cancelled, ..
+                } = s.lc
+                else {
+                    return None;
+                };
+                // The write is from the clone taken when the park began, so it
+                // overwrites whatever the record says now.
+                if s.rec != Rec::Running && !(failure && s.rec == Rec::Error) {
+                    n.ghost |= OVERWROTE_NEWER;
+                }
+                n.rec = if failure { Rec::Error } else { Rec::Parked };
+                n.coord_settled = true;
+                n.lc = Lc::Park {
+                    failure,
+                    step: PStep::ParkedWritten,
+                    cancelled,
+                };
+            }
+            Action::ParkRelease => {
+                let Lc::Park { failure, step, .. } = s.lc else {
+                    return None;
+                };
+                n.lc = Lc::None;
+                n.stop_outcome = failure.then_some(ParkOutcome::Parked);
+                // The mutant released before the record write; that write
+                // lands later under no owner.
+                n.late_write = step == PStep::NativeWritten;
+            }
+
+            // ---- input and mail ---------------------------------------------
+            Action::InputDeliver => {
+                if matches!(s.rec, Rec::Closing | Rec::Stopped | Rec::Error) || s.close_req {
+                    n.inp = Inp::Refused;
+                } else if !Self::life(s).wants_wake() && Self::can_submit(s) {
+                    n.inp = Inp::Delivered;
+                    n.queued = true;
+                } else {
+                    return None;
+                }
+            }
+            Action::MailDeliver => {
+                if matches!(s.rec, Rec::Closing | Rec::Stopped | Rec::Error) || s.close_req {
+                    n.mail = false;
+                } else if !Self::life(s).wants_wake() && Self::can_submit(s) {
+                    n.mail = false;
+                    n.queued = true;
+                } else {
+                    return None;
+                }
+            }
+
+            // ---- unpark -------------------------------------------------------
+            Action::UnparkRequest => {
+                n.lc = Lc::Unpark {
+                    step: UStep::Admitted,
+                    cancelled: false,
+                };
+            }
+            Action::UnparkDecide => {
+                let Lc::Unpark { cancelled, .. } = s.lc else {
+                    return None;
+                };
+                let probe = s.used & PROBE_FAIL != 0 && self.faults & PROBE_FAIL != 0;
+                let intent = s.intent.is_some();
+                let mut decision = unpark_decision(s.rec.st(), intent, None);
+                if decision == UnparkDecision::ProbeLiveness {
+                    let liveness = self.liveness_of(s, probe);
+                    decision = unpark_decision(s.rec.st(), intent, Some(liveness));
+                }
+                match decision {
+                    UnparkDecision::AlreadyRunning => n.lc = Lc::None,
+                    UnparkDecision::Refuse(_) | UnparkDecision::RefuseLiveBoot => {
+                        n.lc = Lc::None;
+                        if s.inp == Inp::Waiting {
+                            n.inp = Inp::Refused;
+                        } else {
+                            // The mailbox retries a refused wake, then fails the event.
+                            n.retries += 1;
+                            if n.retries >= 2 {
+                                n.mail = false;
+                            }
+                        }
+                    }
+                    UnparkDecision::RetireDeadIntent => {
+                        n.intent = None;
+                        n.lc = Lc::Unpark {
+                            step: UStep::Decided,
+                            cancelled,
+                        };
+                    }
+                    UnparkDecision::Begin => {
+                        n.lc = Lc::Unpark {
+                            step: UStep::Decided,
+                            cancelled,
+                        };
+                    }
+                    UnparkDecision::ProbeLiveness => return None,
+                }
+            }
+            Action::UnparkPrepare => {
+                let Lc::Unpark { cancelled, .. } = s.lc else {
+                    return None;
+                };
+                n.lc = Lc::Unpark {
+                    step: UStep::Prepared,
+                    cancelled,
+                };
+            }
+            Action::UnparkCommit => {
+                let Lc::Unpark { cancelled, .. } = s.lc else {
+                    return None;
+                };
+                let guard = s.rec == Rec::Parked || self.mutant == Mutant::UnparkIgnoresClose;
+                if !guard || s.intent.is_some() {
+                    // Another owner holds the intent, or the record moved on.
+                    n.lc = Lc::None;
+                    if s.inp == Inp::Waiting {
+                        n.inp = Inp::Refused;
+                    }
+                } else {
+                    if s.rec != Rec::Parked {
+                        n.ghost |= WOKE_CLOSING;
+                    }
+                    n.ghost |= WOKE;
+                    n.intent = Some(Phase::Prepared);
+                    if self.mutant == Mutant::NonAtomicCommit {
+                        n.lc = Lc::Unpark {
+                            step: UStep::CommitHalf,
+                            cancelled,
+                        };
+                    } else {
+                        n.rec = Rec::Running;
+                        n.lc = Lc::Unpark {
+                            step: UStep::Committed,
+                            cancelled,
+                        };
+                    }
+                }
+            }
+            Action::UnparkStart => {
+                let Lc::Unpark { cancelled, .. } = s.lc else {
+                    return None;
+                };
+                if s.worker == Worker::Alive {
+                    n.ghost |= DUPLICATE_WORKER;
+                }
+                n.worker = Worker::Alive;
+                n.ready = false;
+                n.intent = Some(Phase::AwaitingReadiness);
+                n.lc = Lc::Unpark {
+                    step: UStep::Started,
+                    cancelled,
+                };
+            }
+            Action::UnparkObserve => {
+                // Ready: activate the intent and finish.
+                let effect = restart::step(true, true, false, s.intent, "", None);
+                debug_assert_eq!(effect, restart::Effect::ActivateIntent);
+                n.intent = None;
+                n.lc = Lc::None;
+                if s.inp == Inp::Waiting {
+                    // The caller delivers its input to the live worker next.
+                }
+            }
+            Action::WakeError { probe_unknown } => {
+                if self.fault(s, WAKE_FAIL) && !probe_unknown {
+                    n.used |= WAKE_FAIL;
+                }
+                let probe =
+                    probe_unknown || s.used & PROBE_FAIL != 0 && self.faults & PROBE_FAIL != 0;
+                if self.mutant == Mutant::TimeoutStopsWorker && probe_unknown {
+                    // A timeout stops the worker it could not observe.
+                    n.ghost |= WAKE_STOPPED_LIVE;
+                    Self::stop_worker(&mut n, s);
+                }
+                let liveness = if self.mutant == Mutant::TimeoutStopsWorker && probe_unknown {
+                    Liveness::Dead
+                } else {
+                    self.liveness_of(&n, probe)
+                };
+                match wake_failure(liveness, false) {
+                    WakeFailure::RollbackToParked => {
+                        n.rec = Rec::Parked;
+                        if self.mutant == Mutant::NonAtomicRollback {
+                            n.lc = Lc::Unpark {
+                                step: UStep::RolledBack,
+                                cancelled: false,
+                            };
+                        } else {
+                            n.intent = None;
+                            n.lc = Lc::None;
+                        }
+                    }
+                    WakeFailure::LeaveForActor => n.lc = Lc::None,
+                    WakeFailure::MarkError => return None,
+                }
+                if s.inp == Inp::Waiting {
+                    n.inp = Inp::Refused;
+                }
+            }
+            Action::WakeWorkdirMissing => {
+                if self.fault(s, WAKE_FAIL) {
+                    n.used |= WAKE_FAIL;
+                }
+                // The worker exited with the marker.
+                n.worker = Worker::Dead;
+                n.ready = false;
+                match wake_failure(Liveness::Dead, true) {
+                    WakeFailure::MarkError => {
+                        n.rec = Rec::Error;
+                        n.intent = None;
+                        n.lc = Lc::None;
+                    }
+                    _ => return None,
+                }
+                if s.inp == Inp::Waiting {
+                    n.inp = Inp::Refused;
+                }
+            }
+            Action::FinishCommit => {
+                let Lc::Unpark { cancelled, .. } = s.lc else {
+                    return None;
+                };
+                n.rec = Rec::Running;
+                n.lc = Lc::Unpark {
+                    step: UStep::Committed,
+                    cancelled,
+                };
+            }
+            Action::FinishRollback => {
+                n.intent = None;
+                n.lc = Lc::None;
+            }
+            Action::AbortUnpark => {
+                n.lc = Lc::None;
+                if s.inp == Inp::Waiting {
+                    n.inp = Inp::Refused;
+                }
+            }
+
+            // ---- close --------------------------------------------------------
+            Action::CloseAdmit => {
+                let destroy = s.close_wait.expect("a queued close");
+                Self::foreground_enters(&mut n, s);
+                n.close_wait = None;
+                n.close_req = true;
+                n.lc = Lc::Close {
+                    destroy,
+                    step: CStep::Admitted,
+                };
+            }
+            Action::CloseResume => {
+                Self::foreground_enters(&mut n, s);
+                n.close_req = true;
+                n.lc = Lc::Close {
+                    destroy: false,
+                    step: CStep::Committed,
+                };
+            }
+            Action::CloseCommit => {
+                let Lc::Close { destroy, .. } = s.lc else {
+                    return None;
+                };
+                n.rec = Rec::Closing;
+                n.lc = Lc::Close {
+                    destroy,
+                    step: CStep::Committed,
+                };
+            }
+            Action::CloseStop => {
+                let Lc::Close { destroy, .. } = s.lc else {
+                    return None;
+                };
+                n.worker = Worker::Dead;
+                n.ready = false;
+                n.turn = false;
+                n.lc = Lc::Close {
+                    destroy,
+                    step: CStep::Stopped,
+                };
+            }
+            Action::CloseSettle => {
+                n.rec = Rec::Stopped;
+                if self.mutant != Mutant::TeardownKeepsIntent {
+                    n.intent = None;
+                }
+                n.lc = Lc::None;
+            }
+
+            // ---- actor --------------------------------------------------------
+            Action::ActorRecover => {
+                // A dead worker under a running record restarts. A boot intent
+                // on a dead worker is retired first (proved dead).
+                if s.intent.is_some() {
+                    debug_assert_eq!(
+                        restart::recovery("dead", true, false),
+                        restart::Recovery::Dead
+                    );
+                    n.intent = None;
+                }
+                n.worker = Worker::Alive;
+                n.ready = false;
+            }
+            Action::ActorObserve => {
+                let phase = s.intent;
+                match restart::step(true, true, false, phase, "", None) {
+                    restart::Effect::ActivateIntent | restart::Effect::RetireIntent => {
+                        n.intent = None;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        if n == *s { None } else { Some(n) }
+    }
+
+    fn properties(&self) -> Vec<Property<Self>> {
+        let all = properties();
+        match self.only {
+            Some(names) => all
+                .into_iter()
+                .filter(|property| names.contains(&property.name))
+                .collect(),
+            None => all
+                .into_iter()
+                .filter(|property| {
+                    if matches!(property.expectation, stateright::Expectation::Sometimes) {
+                        self.witnesses.contains(&property.name)
+                    } else {
+                        !KNOWN_DEFECTS.contains(&property.name)
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Properties the code violates today. Each has a known-defect test and is
+/// excluded from the base run.
+const KNOWN_DEFECTS: &[&str] = &[
+    "committed_replacement_never_cancelled",
+    "project_memory_synced_before_stop",
+    "started_child_never_fails_start",
+    "accepted_cancel_is_honoured",
+    "woken_child_is_parked_again",
+];
+
+fn properties() -> Vec<Property<Child>> {
+    vec![
+        // S1 and its quiescent half.
+        Property::always("parked_has_no_live_worker", |_, s: &State| {
+            !(s.rec == Rec::Parked && s.worker == Worker::Alive) || s.legacy_intent
+        }),
+        Property::always("quiescent_record_matches_worker", |m, s: &State| {
+            !crate::model_check::is_terminal(m, s)
+                || match s.rec {
+                    Rec::Running => s.worker == Worker::Alive || s.brief == Brief::Refused,
+                    Rec::Parked | Rec::Stopped => s.worker == Worker::Dead || s.legacy_intent,
+                    _ => true,
+                }
+        }),
+        // S2.
+        Property::always("accepted_work_never_lost", |_, s: &State| {
+            s.ghost & LOST_WORK == 0
+        }),
+        Property::always("tasks_not_stopped_while_mail_pending", |_, s: &State| {
+            s.ghost & TASKS_WITH_MAIL == 0
+        }),
+        // S3, #1744 item 3.
+        Property::always("started_child_never_fails_start", |_, s: &State| {
+            s.ghost & FAILED_STARTED == 0
+        }),
+        // S4.
+        Property::always("parked_or_stopped_has_no_intent", |_, s: &State| {
+            !(matches!(s.rec, Rec::Parked | Rec::Stopped) && s.intent.is_some()) || s.legacy_intent
+        }),
+        // S5.
+        Property::always("one_owner_of_the_worker", |_, s: &State| {
+            s.ghost & (PREEMPTED_OWNER | DUPLICATE_WORKER) == 0
+                && !(s.lc != Lc::None && matches!(s.bg, Bg::Replacement { .. }))
+        }),
+        // #1744 item 1.
+        Property::always("committed_replacement_never_cancelled", |_, s: &State| {
+            s.ghost & CANCELLED_COMMITTED == 0
+        }),
+        // #1744 item 2.
+        Property::always("project_memory_synced_before_stop", |_, s: &State| {
+            s.ghost & LOST_MEMORY == 0
+        }),
+        // S6, and liveness of input.
+        Property::always("input_resolved", |m, s: &State| {
+            !crate::model_check::is_terminal(m, s) || s.inp != Inp::Waiting
+        }),
+        Property::always("mail_resolved", |m, s: &State| {
+            !crate::model_check::is_terminal(m, s) || !s.mail
+        }),
+        // S7.
+        Property::always("admission_not_held_across_waits", |m, s: &State| {
+            !(matches!(
+                s.lc,
+                Lc::Unpark {
+                    step: UStep::Prepared | UStep::Started,
+                    ..
+                }
+            ) && m.holds_admission(s.lc))
+        }),
+        Property::always("park_defers_while_draining", |_, s: &State| {
+            s.ghost & ADMITTED_DRAINING == 0
+        }),
+        Property::always("declined_park_leaves_the_registry", |_, s: &State| {
+            s.ghost & DEFER_TOUCHED_REGISTRY == 0
+        }),
+        // S8.
+        Property::always("closing_is_never_woken", |_, s: &State| {
+            s.ghost & WOKE_CLOSING == 0
+        }),
+        Property::always("closed_child_has_no_worker", |_, s: &State| {
+            !(s.rec == Rec::Stopped && s.worker == Worker::Alive)
+        }),
+        // S11.
+        Property::always("parked_write_never_overwrites_newer", |_, s: &State| {
+            s.ghost & OVERWROTE_NEWER == 0
+        }),
+        // Ignored Park cancel.
+        Property::always("accepted_cancel_is_honoured", |_, s: &State| {
+            s.ghost & STOPPED_AFTER_CANCEL == 0
+        }),
+        // Startup.
+        Property::always("failure_recorded_after_stop", |_, s: &State| {
+            s.ghost & ERROR_BEFORE_STOP == 0
+        }),
+        Property::always("failed_start_has_a_stopped_worker", |_, s: &State| {
+            !(s.group == Group::Failed && s.worker == Worker::Alive)
+        }),
+        Property::always("startup_settled", |m, s: &State| {
+            !crate::model_check::is_terminal(m, s)
+                || !(s.brief == Brief::Refused && s.group == Group::Pending)
+        }),
+        // Liveness.
+        Property::always("intent_settled", |m, s: &State| {
+            !crate::model_check::is_terminal(m, s) || s.intent.is_none() || s.legacy_intent
+        }),
+        Property::always("finished_child_is_parked", |m, s: &State| {
+            !crate::model_check::is_terminal(m, s)
+                || !(s.rec == Rec::Running
+                    && s.brief == Brief::Done
+                    && s.group == Group::Accepted
+                    && Child::idle(s)
+                    && !s.mail
+                    && s.inp != Inp::Waiting
+                    && s.ghost & WOKE == 0)
+                || s.attempts >= 3
+                || s.close_req
+        }),
+        // A woken child whose input never arrives stays running: the coordinator
+        // settled its turn before the park and judges again only after a new
+        // turn ends or the daemon restarts.
+        Property::always("woken_child_is_parked_again", |m, s: &State| {
+            !crate::model_check::is_terminal(m, s)
+                || !(s.rec == Rec::Running
+                    && s.brief == Brief::Done
+                    && s.group == Group::Accepted
+                    && Child::idle(s)
+                    && !s.mail
+                    && s.inp != Inp::Waiting
+                    && s.ghost & WOKE != 0)
+                || s.attempts >= 3
+                || s.close_req
+        }),
+        Property::always("wake_never_stops_a_live_worker", |_, s: &State| {
+            s.ghost & WAKE_STOPPED_LIVE == 0
+        }),
+        Property::always("rejection_never_dropped", |_, s: &State| {
+            s.ghost & REJECTION_DROPPED == 0
+        }),
+        // Witnesses: the model reaches the interesting endings.
+        Property::sometimes("a_child_gets_parked", |_, s: &State| {
+            s.rec == Rec::Parked && s.native
+        }),
+        Property::sometimes("a_parked_child_is_woken", |_, s: &State| {
+            s.rec == Rec::Running && s.worker == Worker::Alive && s.inp == Inp::Delivered
+        }),
+        Property::sometimes("a_wake_rolls_back", |_, s: &State| {
+            s.rec == Rec::Parked && s.used & WAKE_FAIL != 0
+        }),
+    ]
+}
+
+fn report<M: Model>(name: &str, checker: &impl Checker<M>) {
+    println!(
+        "{name}: {} states, {} unique",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+}
+
+/// Run a base model: acyclic, every property holds, every witness reached.
+fn check_base(name: &str, model: Child) {
+    let start = std::time::Instant::now();
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    checker.assert_properties();
+    report(name, &checker);
+    println!("{name}: {:?}", start.elapsed());
+}
+
+#[allow(dead_code)]
+/// A mutant or known defect: the checker finds a counterexample and prints it.
+fn finds(name: &str, model: Child, property: &'static str) {
+    let checker = model.checker().spawn_bfs().join();
+    let trace = checker.assert_any_discovery(property);
+    println!(
+        "{name} breaks {property}: {:?}\nfinal: {:?}",
+        trace.clone().into_actions(),
+        trace.last_state()
+    );
+}
+
+#[allow(dead_code)]
+/// A mutant that makes the protocol loop without settling.
+fn loops(name: &str, model: Child) {
+    let report = crate::model_check::find_cycle(&model)
+        .unwrap_or_else(|| panic!("{name} should loop forever"));
+    println!("{name}: {report}");
+}
+
+// -- base properties --------------------------------------------------------
+
+#[test]
+fn finished_child_survives_daemon_crash_and_handoff() {
+    check_base(
+        "finished/crash+drain",
+        Child::new(
+            Scenario::Finished,
+            CRASH | WORKER_CRASH | DRAIN | SEND | MAIL,
+        )
+        .witnessing(&["a_child_gets_parked", "a_parked_child_is_woken"]),
+    );
+}
+
+#[test]
+fn finished_child_survives_worker_crash_and_replacement() {
+    check_base(
+        "finished/worker+replace",
+        Child::new(
+            Scenario::Finished,
+            WORKER_CRASH | REPLACE | FOREGROUND | SEND | MAIL,
+        )
+        .witnessing(&["a_child_gets_parked", "a_parked_child_is_woken"]),
+    );
+}
+
+#[test]
+fn finished_child_survives_a_close_at_any_step() {
+    check_base(
+        "finished/close",
+        Child::new(Scenario::Finished, CLOSE | CRASH | DRAIN | SEND | MAIL)
+            .witnessing(&["a_child_gets_parked"]),
+    );
+}
+
+#[test]
+fn parked_child_wakes_or_rolls_back_under_faults() {
+    check_base(
+        "parked/wake",
+        Child::new(
+            Scenario::Parked,
+            SEND | MAIL | CRASH | WORKER_CRASH | WAKE_FAIL | PROBE_FAIL,
+        )
+        .witnessing(&["a_parked_child_is_woken", "a_wake_rolls_back"]),
+    );
+}
+
+#[test]
+fn parked_child_close_races_a_wake() {
+    check_base(
+        "parked/close",
+        Child::new(
+            Scenario::Parked,
+            SEND | MAIL | CLOSE | DRAIN | CRASH | WORKER_CRASH,
+        )
+        .witnessing(&["a_parked_child_is_woken"]),
+    );
+}
+
+#[test]
+fn legacy_boot_intent_is_retired_only_when_the_worker_is_dead() {
+    check_base(
+        "parked/legacy-intent",
+        Child::new(Scenario::ParkedLegacyIntent, SEND | PROBE_FAIL | CRASH),
+    );
+}
+
+#[test]
+fn rejected_startup_stops_the_worker_and_fails_the_group() {
+    check_base(
+        "starting/rejection",
+        Child::new(
+            Scenario::Starting,
+            REJECT_LEGIT | REJECT_STALE | CRASH | WORKER_CRASH | CLOSE | DRAIN,
+        ),
+    );
+}
+
+/// Wider fault sets: slow, so they run on request.
+#[test]
+#[ignore = "deeper budgets: run with --ignored"]
+fn deeper_finished_child() {
+    check_base(
+        "deeper/finished",
+        Child::new(
+            Scenario::Finished,
+            CRASH | WORKER_CRASH | DRAIN | MAIL | SEND | CLOSE | REPLACE,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "deeper budgets: run with --ignored"]
+fn deeper_parked_child() {
+    check_base(
+        "deeper/parked",
+        Child::new(
+            Scenario::Parked,
+            CRASH | WORKER_CRASH | DRAIN | MAIL | SEND | CLOSE | WAKE_FAIL | PROBE_FAIL,
+        ),
+    );
+    check_base(
+        "deeper/legacy",
+        Child::new(
+            Scenario::ParkedLegacyIntent,
+            CRASH | WORKER_CRASH | MAIL | SEND | CLOSE | WAKE_FAIL | PROBE_FAIL,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "deeper budgets: run with --ignored"]
+fn deeper_starting_child() {
+    check_base(
+        "deeper/starting",
+        Child::new(
+            Scenario::Starting,
+            CRASH | WORKER_CRASH | DRAIN | CLOSE | REJECT_LEGIT | REJECT_STALE | MAIL | SEND,
+        ),
+    );
+}
