@@ -349,3 +349,6 @@ pub fn park_effect(wait_for_parent: bool) -> ChildEffect {
         ChildEffect::Park
     }
 }
+
+#[cfg(test)]
+mod model;
