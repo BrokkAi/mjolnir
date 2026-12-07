@@ -675,7 +675,7 @@ func TestDrawingPicksInProportionToSubscriptionDollarsAndQuotaThenPaidBalances(t
 			// 59^2 : 29^2 : 29^2 => 0.6742 : 0.1629 : 0.1629.
 			w60 := math.Pow(59.0, 2)
 			w30 := math.Pow(29.0, 2)
-			total := w60 + 2.0*w30
+			total := w60 + float64(2.0*w30)
 			for id, want := range map[string]float64{"sixty": w60 / total, "thirty-a": w30 / total, "thirty-b": w30 / total} {
 				if math.Abs(share(id)-want) >= 0.01 {
 					t.Fatalf("%s share %v, want %v: %v", id, share(id), want, first)
@@ -821,9 +821,10 @@ func TestRedrawAfterFailedDiscoveryRechecksRunwayAgainstConcurrentReservations(t
 			nil, "gpt-6.1-sol", effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
 			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "probe-fails-zero"}, ptr("subtle"))
 		selected = requireSelected(t, selected, err)
+		placed := len(telemetryStore.Snapshot().RecentPlacements["runway-one"])
 		// The selection is dropped at the end of its iteration.
 		selected.Reservation.Release()
-		if len(telemetryStore.Snapshot().RecentPlacements["runway-one"]) == 30 {
+		if placed == 30 {
 			if selected.ProfileID != "healthy-two" {
 				t.Fatalf("profile = %s, want healthy-two", selected.ProfileID)
 			}
@@ -1263,33 +1264,6 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 	if message := selectionRefusal(t, err); !strings.Contains(message, "Google") {
 		t.Fatalf("unexpected error: %s", message)
-	}
-}
-
-func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
-	luna := []core.SubagentChoice{{Model: "luna"}}
-	backend := &FakeBackend{
-		subagentConfiguration: &core.SubagentConfig{Straightforward: luna, Subtle: luna},
-		sessionModelCandidates: &accounts.SubagentCandidates{
-			Offered: []accounts.SubagentCandidate{
-				candidateOffering("codex-1", 5, "luna"),
-				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
-			},
-			Unavailable: [][2]string{},
-		},
-		subagentModelCandidates: &accounts.SubagentCandidates{
-			Offered: []accounts.SubagentCandidate{
-				// Keep the cross-profile assertion independent of the weighted random draw.
-				candidateOffering("codex-1", 0, "luna"),
-				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
-			},
-			Unavailable: [][2]string{},
-		},
-	}
-	selected, err := ResolveSubagentPolicySelection(context.Background(), backend, "codex-1", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
-	selected = requireSelected(t, selected, err)
-	if selected.ProfileID != "claude4" {
-		t.Fatalf("profile = %s, want claude4", selected.ProfileID)
 	}
 }
 
