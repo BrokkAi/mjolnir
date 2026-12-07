@@ -6,7 +6,7 @@ Arguments:
   <HOST>  Managed target name, EC2 instance ID, or interrupted create operation ID
 
 Options:
-      --forget-uncertain           Forget an uncertain local operation and its keys, or one whose instance EC2 did not list, without verifying or deleting AWS resources
+      --forget-uncertain           Forget an uncertain local operation and its keys, or one whose acknowledged instance EC2 did not list (checked by ID first), without deleting AWS resources
   -i, --instance <NAME>            Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
       --no-splash                  Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --region <REGION>            AWS region. Omitted uses the saved host's region or the AWS default
