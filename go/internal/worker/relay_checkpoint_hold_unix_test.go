@@ -54,26 +54,27 @@ func TestARuntimeEventThatJournalsNothingLeavesTheCutHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	guard := relay.Lock()
-	defer guard.Unlock()
-	owner := guard.DurableRelay
-	if !owner.WorkerWritesHeld() {
-		t.Fatal("an event that journals nothing leaves the hold")
-	}
-	if got := owner.OperationalState().LatestOrdinal; got != cut.Ordinal {
-		t.Fatalf("latest ordinal = %d, want the cut %d", got, cut.Ordinal)
-	}
+	relay.Write(func(guard *DurableRelay) {
 
-	submitRelay(owner, "close-command", core.RelayCommandClose{BarrierCommandID: "cancelled-turn-barrier", Expected: cut})
-	submitRelay(owner, "close-checkpoint-complete", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "cancelled-turn-barrier"})
-	if owner.WorkerWritesHeld() {
-		t.Fatal("the completed barrier ends the hold")
-	}
-	for _, event := range holdJournal(t, owner) {
-		if _, update := event.Observation.(core.RelayObservationSessionUpdate); update {
-			t.Fatalf("a session update reached the sealed journal at %d", event.Ordinal)
+		owner := guard
+		if !owner.WorkerWritesHeld() {
+			t.Fatal("an event that journals nothing leaves the hold")
 		}
-	}
+		if got := owner.OperationalState().LatestOrdinal; got != cut.Ordinal {
+			t.Fatalf("latest ordinal = %d, want the cut %d", got, cut.Ordinal)
+		}
+
+		submitRelay(owner, "close-command", core.RelayCommandClose{BarrierCommandID: "cancelled-turn-barrier", Expected: cut})
+		submitRelay(owner, "close-checkpoint-complete", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "cancelled-turn-barrier"})
+		if owner.WorkerWritesHeld() {
+			t.Fatal("the completed barrier ends the hold")
+		}
+		for _, event := range holdJournal(t, owner) {
+			if _, update := event.Observation.(core.RelayObservationSessionUpdate); update {
+				t.Fatalf("a session update reached the sealed journal at %d", event.Ordinal)
+			}
+		}
+	})
 }
 
 // A background task the adapter announces after the barrier became ready
@@ -98,18 +99,19 @@ func TestBackgroundWorkStartedAfterTheCutRefusesTheClose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	guard := relay.Lock()
-	defer guard.Unlock()
-	owner := guard.DurableRelay
-	if got := owner.OperationalState().LatestOrdinal; got != cut.Ordinal {
-		t.Fatalf("latest ordinal = %d, want the cut %d", got, cut.Ordinal)
-	}
-	response := owner.Handle(relayRequest("request-close", core.RelayRequestSubmit{
-		CommandID: "close-command",
-		Command:   core.RelayCommandClose{BarrierCommandID: "spoiled-barrier", Expected: cut},
-	}))
-	refusal := fmt.Sprintf("%#v", response.Body)
-	if !strings.Contains(refusal, "background work started after the checkpoint cut") {
-		t.Fatal(refusal)
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		owner := guard
+		if got := owner.OperationalState().LatestOrdinal; got != cut.Ordinal {
+			t.Fatalf("latest ordinal = %d, want the cut %d", got, cut.Ordinal)
+		}
+		response := owner.Handle(relayRequest("request-close", core.RelayRequestSubmit{
+			CommandID: "close-command",
+			Command:   core.RelayCommandClose{BarrierCommandID: "spoiled-barrier", Expected: cut},
+		}))
+		refusal := fmt.Sprintf("%#v", response.Body)
+		if !strings.Contains(refusal, "background work started after the checkpoint cut") {
+			t.Fatal(refusal)
+		}
+	})
 }

@@ -455,9 +455,10 @@ func (i *projectToolsInstall) tellAgentStarted(relay *RelayCell) error {
 		"Until Mjolnir sends a second message saying the install finished, commands that need those tools may wait, fail, "+
 		"or run a different version the image already has, so hold off on builds and tests that depend on them.",
 		strings.Join(descriptions, "; "))
-	owner := relay.Lock()
-	defer owner.Unlock()
-	return owner.DeliverAgentMessage(projectToolsMessageSource, fmt.Sprintf("project-tools-%d-started", i.launchMs), text)
+	key := fmt.Sprintf("project-tools-%d-started", i.launchMs)
+	return RelayWriteValue(relay, func(owner *DurableRelay) error {
+		return owner.DeliverAgentMessage(projectToolsMessageSource, key, text)
+	})
 }
 
 // run runs the installation with no deadline, then tells the agent the
@@ -481,20 +482,20 @@ func (i *projectToolsInstall) run(ctx context.Context, workerRoot string, relay 
 			"The session is otherwise unaffected: repair the recipe and rerun `mise install` (and `mise bootstrap packages apply --yes` for package failures) in the checkout.",
 			strings.Join(failures, "; "), logPath)
 	}
-	owner := relay.Lock()
-	defer owner.Unlock()
-	for _, message := range notices {
-		if _, err := owner.RecordObservation(core.RelayObservationNotice{Message: message}); err != nil {
-			slog.Warn("record project tools failure notice", "error", err)
+	relay.Write(func(owner *DurableRelay) {
+		for _, message := range notices {
+			if _, err := owner.RecordObservation(core.RelayObservationNotice{Message: message}); err != nil {
+				slog.Warn("record project tools failure notice", "error", err)
+			}
 		}
-	}
-	if err := owner.DeliverAgentMessage(projectToolsMessageSource, key, text); err != nil {
-		// The agent cannot be told, so the user is.
-		slog.Warn("queue project tools result for the agent", "error", err)
-		if _, err := owner.RecordObservation(core.RelayObservationNotice{Message: text}); err != nil {
-			slog.Warn("record project tools result notice", "error", err)
+		if err := owner.DeliverAgentMessage(projectToolsMessageSource, key, text); err != nil {
+			// The agent cannot be told, so the user is.
+			slog.Warn("queue project tools result for the agent", "error", err)
+			if _, err := owner.RecordObservation(core.RelayObservationNotice{Message: text}); err != nil {
+				slog.Warn("record project tools result notice", "error", err)
+			}
 		}
-	}
+	})
 }
 
 // install returns the notices for the user and the failures for the agent.

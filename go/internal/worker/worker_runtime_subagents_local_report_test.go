@@ -47,26 +47,29 @@ func localReportChildEndpoint(t *testing.T, pair workerPair) (*SubagentEndpoint,
 
 func localReportStartTurn(t *testing.T, relay *RelayCell, commandID, text string) {
 	t.Helper()
-	owner := relay.Lock()
-	defer owner.Unlock()
-	submitRelay(owner.DurableRelay, commandID, prompt(text))
-	rtMust(owner.ClaimPendingCommands(true))
-	if origin, ok := owner.originatingCommandID(); !ok || origin != commandID {
-		t.Fatalf("%s must be the running turn", commandID)
-	}
+	relay.Write(func(owner *DurableRelay) {
+
+		submitRelay(owner, commandID, prompt(text))
+		rtMust(owner.ClaimPendingCommands(true))
+		if origin, ok := owner.originatingCommandID(); !ok || origin != commandID {
+			t.Fatalf("%s must be the running turn", commandID)
+		}
+	})
 }
 
 func localReportFinishTurn(t *testing.T, relay *RelayCell, commandID string) {
 	t.Helper()
-	owner := relay.Lock()
-	defer owner.Unlock()
-	rtMust(owner.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+	relay.Write(func(owner *DurableRelay) {
+
+		rtMust(owner.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+	})
 }
 
 func localReportSetReviewOpen(relay *RelayCell, commandID string, open bool) {
-	owner := relay.Lock()
-	defer owner.Unlock()
-	submitRelay(owner.DurableRelay, commandID, core.RelayCommandSetReviewOpen{Open: open})
+	relay.Write(func(owner *DurableRelay) {
+
+		submitRelay(owner, commandID, core.RelayCommandSetReviewOpen{Open: open})
+	})
 }
 
 // localReportCall is a socket call in flight: abort is Rust's task abort.
@@ -154,9 +157,10 @@ var localReportAlreadyDelivered = map[string]any{
 }
 
 func localReportRecordedHandbacks(relay *RelayCell) []core.SubagentHandback {
-	owner := relay.Lock()
-	defer owner.Unlock()
-	return slices.Clone(owner.recordedHandbacks())
+	return RelayWriteValue(relay, func(owner *DurableRelay) []core.SubagentHandback {
+
+		return slices.Clone(owner.recordedHandbacks())
+	})
 }
 
 func localReportQueued(endpoint *SubagentEndpoint, requestID string) bool {
@@ -349,11 +353,12 @@ func localReportWaitForReceipt(t *testing.T, endpoint *SubagentEndpoint, ordinal
 	t.Helper()
 	for range 200 {
 		if endpoint.relay != nil {
-			owner := endpoint.relay.Lock()
-			recorded := slices.ContainsFunc(owner.locallyReportedFinishes(), func(receipt core.LocalFinishReceipt) bool {
-				return receipt.CompletedOrdinal == ordinal
+			var recorded bool
+			endpoint.relay.Write(func(owner *DurableRelay) {
+				recorded = slices.ContainsFunc(owner.locallyReportedFinishes(), func(receipt core.LocalFinishReceipt) bool {
+					return receipt.CompletedOrdinal == ordinal
+				})
 			})
-			owner.Unlock()
 			if recorded {
 				return
 			}
@@ -399,10 +404,11 @@ func TestAPlainChildDeliversACompletedReportAndRecordsTheReceipt(t *testing.T) {
 		t.Fatal("the report carries facts")
 	}
 	localReportWaitForReceipt(t, endpoint, 7)
-	owner := endpoint.relay.Lock()
-	receipts := owner.locallyReportedFinishes()
-	receipt := receipts[len(receipts)-1]
-	owner.Unlock()
+	var receipt core.LocalFinishReceipt
+	endpoint.relay.Write(func(owner *DurableRelay) {
+		receipts := owner.locallyReportedFinishes()
+		receipt = receipts[len(receipts)-1]
+	})
 	if receipt.ParentAcceptedOrdinal == nil || *receipt.ParentAcceptedOrdinal != 1 {
 		t.Fatalf("the parent relay's acceptance ordinal becomes the parent-side receipt: %v", receipt.ParentAcceptedOrdinal)
 	}

@@ -197,9 +197,11 @@ func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 	guard := utilMCPTestService(t, root, relay, wake)
 	path := filepath.Join(root, UtilMCPSocket)
 	utilMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap"})
-	observed := relay.Lock()
-	ordinal, digest := observed.LatestOrdinal(), observed.LatestDigest()
-	observed.Unlock()
+	var ordinal uint64
+	var digest string
+	relay.Write(func(observed *DurableRelay) {
+		ordinal, digest = observed.LatestOrdinal(), observed.LatestDigest()
+	})
 	if _, err := guard.service.schedule(jsonvalue.Object{{Key: "delay_seconds", Value: int64(60)}, {Key: "prompt", Value: "replaced"}, {Key: "reason", Value: "test"}}, 30*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
@@ -211,9 +213,11 @@ func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no dispatch wake")
 	}
-	reader := relay.Lock()
-	events, err := reader.EventsAfter(ordinal, digest)
-	reader.Unlock()
+	var events []core.RelayEvent
+	var err error
+	relay.Write(func(reader *DurableRelay) {
+		events, err = reader.EventsAfter(ordinal, digest)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

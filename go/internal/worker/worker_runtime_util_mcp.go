@@ -157,10 +157,9 @@ func (s *utilMCPService) deliverWake(key, text string) bool {
 
 // deliverWakeWithKey reports whether the wake was delivered.
 func (s *utilMCPService) deliverWakeWithKey(key, text string) bool {
-	guard := s.relay.Lock()
-	err := guard.DeliverAgentWake(core.UtilMCPServer, key, text)
-	guard.Unlock()
-	if err != nil {
+	if err := RelayWriteValue(s.relay, func(guard *DurableRelay) error {
+		return guard.DeliverAgentWake(core.UtilMCPServer, key, text)
+	}); err != nil {
 		slog.Error("utility wake delivery failed", "error", err)
 		return false
 	}

@@ -117,9 +117,10 @@ func relayReleaseCount(relay *RelayCell) uint64 {
 }
 
 func observedOrdinal(relay *RelayCell) uint64 {
-	observer := relay.Observe()
-	defer observer.Unlock()
-	return observer.LatestOrdinal()
+	return RelayReadValue(relay, func(observer *DurableRelay) uint64 {
+
+		return observer.LatestOrdinal()
+	})
 }
 
 func assertNoDispatchWake(t *testing.T, wake *dispatchWakeChannel) {
@@ -165,9 +166,10 @@ func TestAnAbortedCredentialInstallLeavesTheRelayAlone(t *testing.T) {
 	}})
 	server := startControlServer(t, temp, relay, wake, connection, credentials)
 	server.request(t, "hello", preparationHello())
-	observer := relay.Observe()
-	identity := observer.loginIdentity
-	observer.Unlock()
+	var identity *ClaudeLoginIdentity
+	relay.Read(func(observer *DurableRelay) {
+		identity = observer.loginIdentity
+	})
 
 	incoming := requestsCodexLogin(t, "2026-09-25T21:00:00Z")
 	runtimeUnixSend(t, server.conn, "install", core.RelayRequestInstallCredentials{
@@ -234,12 +236,13 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 				// The stop is never resolved.
 				awaitGoroutineParkedIn(t, "the stop to wait for its resolution", "worker.awaitCommandResolution(")
 			}
-			observer := relay.Observe()
-			pending := map[string]map[string]struct{}{}
-			for session, stops := range observer.claudePendingStops {
-				pending[session] = maps.Clone(stops)
-			}
-			observer.Unlock()
+			var pending map[string]map[string]struct{}
+			relay.Read(func(observer *DurableRelay) {
+				pending = map[string]map[string]struct{}{}
+				for session, stops := range observer.claudePendingStops {
+					pending[session] = maps.Clone(stops)
+				}
+			})
 			if len(pending["root"]) != 1 {
 				t.Fatalf("the stop did not expect an acknowledgement: %#v", pending)
 			}
@@ -248,13 +251,13 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 			server.abort()
 			joinAbortedAcceptLoop(t, server)
 
-			observer = relay.Observe()
-			after := observer.claudePendingStops
-			if !reflect.DeepEqual(after, pending) {
-				observer.Unlock()
-				t.Fatalf("the aborted stop forgot its Claude stop: %#v became %#v", pending, after)
-			}
-			observer.Unlock()
+			relay.Read(func(observer *DurableRelay) {
+				after := observer.claudePendingStops
+				if !reflect.DeepEqual(after, pending) {
+
+					t.Fatalf("the aborted stop forgot its Claude stop: %#v became %#v", pending, after)
+				}
+			})
 			if after := observedOrdinal(relay); after != ordinal {
 				t.Fatalf("the aborted stop wrote to the relay: ordinal %d became %d", ordinal, after)
 			}
@@ -326,15 +329,18 @@ func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
-	guard := relay.Lock()
-	storeID := *guard.OperationalState().StoreID
-	hold := guard.Handle(core.RelayRequestEnvelope{
-		RequestID:       "hold",
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-op", ExpectedStoreID: storeID},
+	var storeID string
+	var hold core.RelayResponseEnvelope
+	var held core.InPlaceMoveHold
+	relay.Write(func(guard *DurableRelay) {
+		storeID = *guard.OperationalState().StoreID
+		hold = guard.Handle(core.RelayRequestEnvelope{
+			RequestID:       "hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-op", ExpectedStoreID: storeID},
+		})
+		held = *guard.snapshot.InPlaceMoveHold
 	})
-	held := *guard.snapshot.InPlaceMoveHold
-	guard.Unlock()
 	if _, ok := hold.Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatalf("hold = %#v", hold.Body)
 	}
@@ -394,10 +400,12 @@ func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
 	server.abort()
 	joinAbortedAcceptLoop(t, server)
 
-	guard = relay.Lock()
-	restarting := guard.inPlaceHarnessRestartInFlight
-	after := guard.snapshot.InPlaceMoveHold
-	guard.Unlock()
+	var restarting *string
+	var after *core.InPlaceMoveHold
+	relay.Write(func(guard *DurableRelay) {
+		restarting = guard.inPlaceHarnessRestartInFlight
+		after = guard.snapshot.InPlaceMoveHold
+	})
 	if after == nil || !reflect.DeepEqual(*after, held) {
 		t.Fatalf("the aborted restart changed the move hold: %#v became %#v", held, after)
 	}

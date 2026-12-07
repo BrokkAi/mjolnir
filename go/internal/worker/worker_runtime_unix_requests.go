@@ -35,9 +35,9 @@ func liveSyncResponse(relay *RelayCell, envelope core.RelayRequestEnvelope, acti
 	if _, prepare := envelope.Request.(core.RelayRequestPrepareSync); prepare {
 		code = core.RelayErrorCodeInvalidState
 	}
-	observer := relay.Observe()
-	rejection := observer.envelopeRejection(&envelope)
-	observer.Unlock()
+	rejection := RelayReadValue(relay, func(observer *DurableRelay) core.RelayResponseBody {
+		return observer.envelopeRejection(&envelope)
+	})
 	var body core.RelayResponseBody
 	if rejection != nil {
 		body = rejection
@@ -72,15 +72,23 @@ func prepareLiveSyncRequest(relay *RelayCell, request core.RelayRequestPrepareSy
 		return nil, errors.New("a live sync is already prepared")
 	}
 	permit := newLiveSyncPermit(&relay.liveSync)
-	observer := relay.Observe()
-	fields, err := observer.liveSyncFields()
-	root := observer.root
-	nativeID := observer.OperationalState().NativeSessionID
-	observer.Unlock()
+	type capture struct {
+		fields   core.SyncWorkerFields
+		root     string
+		nativeID *string
+	}
+	captured, err := RelayReadResult(relay, func(observer *DurableRelay) (capture, error) {
+		fields, err := observer.liveSyncFields()
+		if err != nil {
+			return capture{}, err
+		}
+		return capture{fields, observer.Root(), observer.OperationalState().NativeSessionID}, nil
+	})
 	if err != nil {
 		permit.release()
 		return nil, err
 	}
+	fields, root, nativeID := captured.fields, captured.root, captured.nativeID
 	type prepared struct {
 		sync    *preparedSync
 		payload core.RelayResponsePayload
@@ -236,19 +244,23 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 		response      core.RelayResponseEnvelope
 		before, after relayTiming
 	}
-	deferred, handledAs, handled := func() (*DeferredRelayAttach, handledRequest, bool) {
-		lockStarted := time.Now()
-		guard := relay.Lock()
-		defer guard.Unlock()
-		lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
-		counters = guard.timing
-		if deferred := guard.TakeDeferredAttach(&envelope); deferred != nil {
-			return deferred, handledRequest{}, false
-		}
+	type admitted struct {
+		deferred *DeferredRelayAttach
+		handled  handledRequest
+		response bool
+	}
+	lockStarted := time.Now()
+	taken := RelayWriteValue(relay, func(guard *DurableRelay) admitted {
 		before := guard.timing
+		if deferred := guard.TakeDeferredAttach(&envelope); deferred != nil {
+			return admitted{deferred: deferred, handled: handledRequest{after: guard.timing}}
+		}
 		response := guard.Handle(envelope)
-		return nil, handledRequest{response: response, before: before, after: guard.timing}, true
-	}()
+		return admitted{handled: handledRequest{response: response, before: before, after: guard.timing}, response: true}
+	})
+	lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
+	counters = taken.handled.after
+	deferred, handledAs, handled := taken.deferred, taken.handled, taken.response
 	if handled {
 		// The line is written after the relay is released.
 		response, before, after := handledAs.response, handledAs.before, handledAs.after
@@ -291,29 +303,36 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 		}
 		if _, failed := response.Body.(core.RelayResponseBodyError); !failed {
 			lockStarted := time.Now()
-			guard := relay.Lock()
+			reply := response
+			counters = RelayWriteValue(relay, func(guard *DurableRelay) relayTiming {
+				if guard.JournalGeneration() == generation {
+					guard.RememberReplayCursor(&reply)
+				}
+				return guard.timing
+			})
 			lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
-			counters = guard.timing
-			if guard.JournalGeneration() == generation {
-				guard.RememberReplayCursor(&response)
-			}
-			guard.Unlock()
 			logDeferred(false)
 			return response, nil
 		}
-		next, unmoved := func() (*DeferredRelayAttach, bool) {
-			lockStarted := time.Now()
-			guard := relay.Lock()
-			defer guard.Unlock()
-			lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
-			counters = guard.timing
-			if guard.JournalGeneration() == generation {
-				// The journal never moved, so this really is the answer.
-				return nil, true
+		type replan struct {
+			unchanged bool
+			next      *DeferredRelayAttach
+			timing    relayTiming
+		}
+		lockStarted := time.Now()
+		replanned := RelayReadValue(relay, func(guard *DurableRelay) replan {
+			unchanged := guard.JournalGeneration() == generation
+			var next *DeferredRelayAttach
+			if !unchanged {
+				next = guard.TakeDeferredAttach(&envelope)
 			}
-			return guard.TakeDeferredAttach(&envelope), false
-		}()
+			return replan{unchanged, next, guard.timing}
+		})
+		lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
+		counters = replanned.timing
+		next, unmoved := replanned.next, replanned.unchanged
 		if unmoved {
+			// The journal never moved, so this really is the answer.
 			logDeferred(true)
 			return response, nil
 		}
@@ -432,11 +451,10 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 	if !ok {
 		panic("backgroundTaskStopResponse only serves task stops")
 	}
-	target, targetErr := func() (core.BackgroundTaskStopTarget, error) {
-		guard := relay.Lock()
-		defer guard.Unlock()
-		return guard.BackgroundTaskStopTarget(request.BackgroundTaskID)
-	}()
+	taskID := request.BackgroundTaskID
+	target, targetErr := RelayWriteResult(relay, func(guard *DurableRelay) (core.BackgroundTaskStopTarget, error) {
+		return guard.BackgroundTaskStopTarget(taskID)
+	})
 	var body core.RelayResponseBody
 	switch {
 	case commands == nil:
@@ -449,9 +467,9 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 		// is requested; forget it if the stop never gets there.
 		stopNotSent := func() {
 			if task, ok := target.(core.BackgroundTaskStopTargetAirAsyncTask); ok {
-				guard := relay.Lock()
-				guard.ClaudeStopNotSent(task.SessionID, task.TaskID)
-				guard.Unlock()
+				relay.Write(func(guard *DurableRelay) {
+					guard.ClaudeStopNotSent(task.SessionID, task.TaskID)
+				})
 			}
 		}
 		resolution := make(chan error, 1)

@@ -945,12 +945,12 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 		}
 		if owner != nil {
 			registered = true
-			relay := owner.Lock()
-			err := relay.AgentTerminalStarted(core.ActiveAgentTerminal{
+			terminal := core.ActiveAgentTerminal{
 				TerminalID: terminalID, Command: command, StartedAtMs: startedAtMs,
-			})
-			relay.Unlock()
-			if err != nil {
+			}
+			if err := RelayWriteValue(owner, func(relay *DurableRelay) error {
+				return relay.AgentTerminalStarted(terminal)
+			}); err != nil {
 				return "", err
 			}
 		}
@@ -976,9 +976,10 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 	failureQueued := announced &&
 		emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventTerminalStartFailed{TerminalID: terminalID}) == nil
 	if registered && !failureQueued && owner != nil {
-		relay := owner.Lock()
-		cleanup := relay.AgentTerminalClosed(terminalID)
-		relay.Unlock()
+		cleanupID := terminalID
+		cleanup := RelayWriteValue(owner, func(relay *DurableRelay) error {
+			return relay.AgentTerminalClosed(cleanupID)
+		})
 		if cleanup != nil {
 			err = fmt.Errorf("could not withdraw failed terminal inventory: %v: %w", cleanup, err)
 		}

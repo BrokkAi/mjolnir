@@ -2068,31 +2068,42 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 		generation uint64
 		evidence   *core.TurnEvidence
 	}
-	prepared, err := func() (*preparedCheck, error) {
-		owner := e.relay.Lock()
-		defer owner.Unlock()
+	type preparation struct {
+		prepared *preparedCheck
+		origin   *string
+	}
+	preparedOrigin, err := RelayWriteResult(e.relay, func(owner *DurableRelay) (preparation, error) {
 		if owner.usesClaudeHarnessTurns() {
 			if err := owner.openHarnessTurnIfAllowed(); err != nil {
-				return nil, err
+				return preparation{}, err
 			}
 		}
-		if request.OriginatingCommandID == nil {
-			if origin, ok := owner.originatingCommandID(); ok {
-				request.OriginatingCommandID = &origin
-			}
+		var origin *string
+		if id, ok := owner.originatingCommandID(); ok {
+			origin = &id
 		}
 		client := owner.handbackVerdictClient
 		if client == nil {
-			return nil, nil
+			return preparation{origin: origin}, nil
 		}
 		check, err := owner.prepareHandbackCheck(handback.Message)
 		if err != nil || check == nil {
-			return nil, err
+			return preparation{}, err
 		}
-		return &preparedCheck{client: client, session: check.SessionID, generation: check.Generation, evidence: &check.Evidence}, nil
-	}()
-	if err != nil || prepared == nil {
+		return preparation{
+			prepared: &preparedCheck{client: client, session: check.SessionID, generation: check.Generation, evidence: &check.Evidence},
+			origin:   origin,
+		}, nil
+	})
+	if err != nil {
 		return nil, err
+	}
+	if request.OriginatingCommandID == nil {
+		request.OriginatingCommandID = preparedOrigin.origin
+	}
+	prepared := preparedOrigin.prepared
+	if prepared == nil {
+		return nil, nil
 	}
 	attempt, answer, err := prepared.client.askHandbackLogged(ctx, prepared.session, prepared.generation, prepared.evidence)
 	if err != nil {
@@ -2190,17 +2201,20 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 	// Capture the turn before the classifier check. The check may take a
 	// while, and a turn that ends meanwhile must still receive this report
 	// rather than whichever turn is active afterwards.
-	originatingCommandID, running, err := func() (string, bool, error) {
-		owner := relay.Lock()
-		defer owner.Unlock()
+	type originatingTurn struct {
+		id      string
+		running bool
+	}
+	turn, err := RelayWriteResult(relay, func(owner *DurableRelay) (originatingTurn, error) {
 		if owner.usesClaudeHarnessTurns() {
 			if err := owner.openHarnessTurnIfAllowed(); err != nil {
-				return "", false, err
+				return originatingTurn{}, err
 			}
 		}
 		origin, ok := owner.originatingCommandID()
-		return origin, ok, nil
-	}()
+		return originatingTurn{origin, ok}, nil
+	})
+	originatingCommandID, running := turn.id, turn.running
 	if err != nil {
 		return localHandbackOutcome{}, err
 	}
@@ -2515,13 +2529,29 @@ func (e *SubagentEndpoint) daemonContact(mark uint64) workermcp.DaemonContact {
 // write, so a sender crash can neither lose the queued request nor leave an
 // accelerated send without its ordering record.
 func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRequest, capturedOrigin *string, peerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
-	// One owner selects the originating turn and keeps it selected until the
-	// request is durable; a later daemon never reconstructs this fact.
-	var relay *RelayGuard
-	if e.relay != nil {
-		relay = e.relay.Lock()
-		defer relay.Unlock()
+	type enqueued struct {
+		accepted bool
+		result   *core.SubagentToolResult
+		mark     uint64
+		plan     *peerSendPlan
 	}
+	if e.relay == nil {
+		return e.enqueueMarkedAtOriginInner(nil, request, capturedOrigin, peerSend)
+	}
+	// The relay writer is the one owner that selects the originating turn and
+	// keeps it selected until the request is durable.
+	result, err := RelayWriteResult(e.relay, func(relay *DurableRelay) (enqueued, error) {
+		accepted, result, mark, plan, err := e.enqueueMarkedAtOriginInner(relay, request, capturedOrigin, peerSend)
+		return enqueued{accepted, result, mark, plan}, err
+	})
+	return result.accepted, result.result, result.mark, result.plan, err
+}
+
+// enqueueMarkedAtOriginInner is enqueueMarkedAtOriginWith with the relay in
+// hand (nil for an endpoint without one): the relay writer owns admission
+// before the queue lock, and the relay commit precedes the durable
+// subagents.json write.
+func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, request core.SubagentToolRequest, capturedOrigin *string, peerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state

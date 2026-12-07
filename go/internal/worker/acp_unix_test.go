@@ -1292,22 +1292,23 @@ for line in sys.stdin:
 	if coordinatorErr != nil {
 		t.Fatal(coordinatorErr)
 	}
-	state := relay.Lock()
-	defer state.Unlock()
-	if terminals := state.OperationalState().ActiveAgentTerminals; len(terminals) != 0 {
-		t.Fatalf("the retired bridge left terminals: %#v", terminals)
-	}
-	recorded, err := state.EventsAfter(0, core.RelayEventGenesisDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(recorded, func(event core.RelayEvent) bool {
-		_, opened := event.Observation.(core.RelayObservationSessionOpened)
-		return opened
-	}) {
-		t.Fatal("the session open reached the relay")
-	}
-	goruntime.KeepAlive(relay)
+	relay.Write(func(state *DurableRelay) {
+
+		if terminals := state.OperationalState().ActiveAgentTerminals; len(terminals) != 0 {
+			t.Fatalf("the retired bridge left terminals: %#v", terminals)
+		}
+		recorded, err := state.EventsAfter(0, core.RelayEventGenesisDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(recorded, func(event core.RelayEvent) bool {
+			_, opened := event.Observation.(core.RelayObservationSessionOpened)
+			return opened
+		}) {
+			t.Fatal("the session open reached the relay")
+		}
+		goruntime.KeepAlive(relay)
+	})
 }
 
 // Hard-won: cd79f2d22: canceled Tokio blocking reads still held runtime shutdown open.
@@ -1526,9 +1527,9 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 	toolsInFlight := &core.ToolsInFlight{}
 	if terminalOwner != nil {
 		if owner := terminalOwner.Value(); owner != nil {
-			guard := owner.Lock()
-			toolsInFlight = guard.ToolsInFlight()
-			guard.Unlock()
+			owner.Write(func(guard *DurableRelay) {
+				toolsInFlight = guard.ToolsInFlight()
+			})
 		}
 	}
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
@@ -1664,9 +1665,10 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 	terminal := createTerminal(t, &runner.agent, map[string]any{
 		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "sleep 600"},
 	})
-	guard := owner.Lock()
-	cut := guard.ReserveLiveBaseline()
-	guard.Unlock()
+	var cut *LiveBaselineReceiver
+	owner.Write(func(guard *DurableRelay) {
+		cut = guard.ReserveLiveBaseline()
+	})
 	if _, ready := cut.TryRecv(); ready {
 		t.Fatal("inventory blocks the cut before the FIFO is drained")
 	}
@@ -1675,9 +1677,11 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 	if result := acpTestsReceive(t, cut.C(), answerTimeout, "the cut follows the drained FIFO"); result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	guard = owner.Lock()
-	events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
-	guard.Unlock()
+	var events []core.RelayEvent
+	var err error
+	owner.Write(func(guard *DurableRelay) {
+		events, err = guard.EventsAfter(0, core.RelayEventGenesisDigest)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1703,17 +1707,18 @@ func TestTerminalAdmissionPreservesQueuedAssistantOutputOrder(t *testing.T) {
 func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
 	root := t.TempDir()
 	owner := acpTestsRelayCell(t, root, "terminal-adoption")
-	guard := owner.Lock()
-	setVerdictHarness(t, guard.DurableRelay, core.HarnessKindClaude)
-	guard.Unlock()
+	owner.Write(func(guard *DurableRelay) {
+		setVerdictHarness(t, guard, core.HarnessKindClaude)
+	})
 	weakOwner := weak.Make(owner)
 	runner := startScriptedRuntimeWithOwner(t, &weakOwner)
 	terminal := createTerminal(t, &runner.agent, map[string]any{
 		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "sleep 600"},
 	})
-	guard = owner.Lock()
-	cut := guard.ReserveLiveBaseline()
-	guard.Unlock()
+	var cut *LiveBaselineReceiver
+	owner.Write(func(guard *DurableRelay) {
+		cut = guard.ReserveLiveBaseline()
+	})
 	if _, ready := cut.TryRecv(); ready {
 		t.Fatal("the live terminal holds the cut")
 	}
@@ -1725,9 +1730,10 @@ func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
 		t.Fatalf("a spawn in a missing directory fails: %v", failed)
 	}
 	activeTerminals := func() int {
-		guard := owner.Lock()
-		defer guard.Unlock()
-		return len(guard.OperationalState().ActiveAgentTerminals)
+		return RelayWriteValue(owner, func(guard *DurableRelay) int {
+
+			return len(guard.OperationalState().ActiveAgentTerminals)
+		})
 	}
 	deadline := time.Now().Add(answerTimeout)
 	for activeTerminals() != 1 {
@@ -1753,9 +1759,10 @@ func TestTerminalSpawnFailureReleasesItsCutRegistration(t *testing.T) {
 	if terminals := result.Baseline.State.ActiveAgentTerminals; len(terminals) != 0 {
 		t.Fatalf("the cut holds terminals: %#v", terminals)
 	}
-	guard = owner.Lock()
-	idle := guard.ToolsInFlight().IsEmpty()
-	guard.Unlock()
+	var idle bool
+	owner.Write(func(guard *DurableRelay) {
+		idle = guard.ToolsInFlight().IsEmpty()
+	})
 	if !idle {
 		t.Fatal("no tool call is left in flight")
 	}

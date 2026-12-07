@@ -18,9 +18,10 @@ func TestRecoveryCutAsksResponderOwnerBeforeTerminalCloseReleasesIt(t *testing.T
 		t.Fatal(err)
 	}
 	relay := NewRelayCell(durable)
-	guard := relay.Lock()
-	owner := guard.operatorAway
-	guard.Unlock()
+	var owner *OperatorAway
+	relay.Write(func(guard *DurableRelay) {
+		owner = guard.operatorAway
+	})
 	old := owner.pendingForBridge()
 	oldLifetime := old.bridgeLifetime()
 	replacement := owner.pendingForBridge()
@@ -40,31 +41,32 @@ func TestRecoveryCutAsksResponderOwnerBeforeTerminalCloseReleasesIt(t *testing.T
 	defer liveAnswer.Close()
 	replacement.register(abandoned, "", AwayRequestQuestion{}).Close()
 	{
-		state := relay.Lock()
-		for _, request := range []core.ElicitationRequest{oldQuestion, liveQuestion, abandoned, oldReusedQuestion} {
-			if _, err := state.RecordObservation(core.RelayObservationElicitationRequested{Request: request}); err != nil {
+		relay.Write(func(state *DurableRelay) {
+			for _, request := range []core.ElicitationRequest{oldQuestion, liveQuestion, abandoned, oldReusedQuestion} {
+				if _, err := state.RecordObservation(core.RelayObservationElicitationRequested{Request: request}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			baseline, err := state.LiveSessionBaseline()
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		baseline, err := state.LiveSessionBaseline()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(baseline.Questions, []core.ElicitationRequest{liveQuestion, oldQuestion}) {
-			t.Fatalf("questions %+v", baseline.Questions)
-		}
-		if err := state.AgentTerminalStarted(core.ActiveAgentTerminal{
-			TerminalID:  "old-terminal",
-			Command:     "sleep 30",
-			StartedAtMs: 1,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		state.Unlock()
+			if !reflect.DeepEqual(baseline.Questions, []core.ElicitationRequest{liveQuestion, oldQuestion}) {
+				t.Fatalf("questions %+v", baseline.Questions)
+			}
+			if err := state.AgentTerminalStarted(core.ActiveAgentTerminal{
+				TerminalID:  "old-terminal",
+				Command:     "sleep 30",
+				StartedAtMs: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	guard = relay.Lock()
-	cut := guard.ReserveLiveBaseline()
-	guard.Unlock()
+	var cut *LiveBaselineReceiver
+	relay.Write(func(guard *DurableRelay) {
+		cut = guard.ReserveLiveBaseline()
+	})
 	if _, ok := cut.TryRecv(); ok {
 		t.Fatal("the cut was taken with a terminal open")
 	}
@@ -87,23 +89,25 @@ func TestRecoveryCutAsksResponderOwnerBeforeTerminalCloseReleasesIt(t *testing.T
 	}
 	// A restarted bridge can reuse IDs. Its live responder cannot bless the
 	// old body before the new Requested event reaches the frontier.
-	guard = relay.Lock()
-	if _, err := guard.RecordObservation(core.RelayObservationElicitationRequested{Request: currentReusedQuestion}); err != nil {
-		t.Fatal(err)
-	}
-	guard.Unlock()
-	guard = relay.Lock()
-	baseline, err := guard.LiveSessionBaseline()
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		if _, err := guard.RecordObservation(core.RelayObservationElicitationRequested{Request: currentReusedQuestion}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var baseline core.LiveSessionBaseline
+	relay.Write(func(guard *DurableRelay) {
+		baseline, err = guard.LiveSessionBaseline()
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(baseline.Questions, []core.ElicitationRequest{liveQuestion, currentReusedQuestion}) {
 		t.Fatalf("questions %+v", baseline.Questions)
 	}
-	guard = relay.Lock()
-	history, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
-	guard.Unlock()
+	var history []core.RelayEvent
+	relay.Write(func(guard *DurableRelay) {
+		history, err = guard.EventsAfter(0, core.RelayEventGenesisDigest)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,22 +64,22 @@ func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 	temp := t.TempDir()
 	relay := NewRelayCell(rtMust(DurableRelayOpen(temp, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test")))
 	before := relay.publishedDrainGate()
-	relay.Lock().Unlock()
+	relay.Read(func(*DurableRelay) {})
 	if relay.publishedDrainGate() != before {
 		t.Fatal("releasing an unchanged relay must keep the published gate")
 	}
 	{
-		guard := relay.Lock()
-		_, err := guard.RecordObservation(core.RelayObservationSessionUpdate{Update: journalTestTextChunk("buffered")})
-		rtNoErr(err)
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			_, err := guard.RecordObservation(core.RelayObservationSessionUpdate{Update: journalTestTextChunk("buffered")})
+			rtNoErr(err)
+		})
 	}
 	if relay.publishedDrainGate() != before {
 		t.Fatal("buffered text must keep the published gate")
 	}
-	guard := relay.Lock()
-	guard.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		guard.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
+	})
 	if relay.publishedDrainGate() == before {
 		t.Fatal("releasing a changed relay must publish a new gate")
 	}
@@ -109,9 +109,9 @@ func TestSpoilingALiveCheckpointCutPublishesTheDrainGate(t *testing.T) {
 	if drainNeedsLock(relay.publishedDrainGate(), "PostToolUse", nil) {
 		t.Fatal("ready checkpoint cut suppresses tool-boundary drain")
 	}
-	guard := relay.Lock()
-	rtNoErr(guard.spoilCheckpointCut())
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		rtNoErr(guard.spoilCheckpointCut())
+	})
 	if !drainNeedsLock(relay.publishedDrainGate(), "PostToolUse", nil) {
 		t.Fatal("spoiling the ready cut must refresh the published drain gate immediately")
 	}

@@ -146,9 +146,9 @@ func TestTheWatcherCountsRealProcessesAndIgnoresAReusedPid(t *testing.T) {
 		<-watcher
 	}()
 	alive := func() core.WorkLiveness {
-		guard := cell.Observe()
-		defer guard.Unlock()
-		return *guard.OperationalState().WorkLiveness
+		return RelayReadValue(cell, func(guard *DurableRelay) core.WorkLiveness {
+			return *guard.OperationalState().WorkLiveness
+		})
 	}
 	waitFor := func(want uint32) {
 		t.Helper()
