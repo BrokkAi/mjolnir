@@ -431,9 +431,9 @@ pub const HIDDEN_PROMPT_CONTEXT_URI: &str = "mj://prompt-context";
 
 /// Remove controller-only context that an ACP harness copied into a user-facing
 /// prompt or title. Hidden context is prepended as reserved XML-like blocks,
-/// or as codex-acp's wrapping of the [`HIDDEN_PROMPT_CONTEXT_URI`] resource;
-/// an unterminated reserved block is treated as a truncated hidden value, not
-/// as text safe to display.
+/// mailbox events among them, or as codex-acp's wrapping of the
+/// [`HIDDEN_PROMPT_CONTEXT_URI`] resource; an unterminated reserved block is
+/// treated as a truncated hidden value, not as text safe to display.
 pub fn strip_hidden_prompt_context(mut text: &str) -> &str {
     loop {
         text = text.trim_start();
@@ -491,7 +491,10 @@ fn after_hidden_context_resource(text: &str) -> Option<&str> {
 }
 
 fn reserved_hidden_context_prefix(text: &str) -> bool {
-    text.starts_with("hel-") || text.starts_with("mj-") || text.starts_with("user_shell_command")
+    text.starts_with("hel-")
+        || text.starts_with("mj-")
+        || text.starts_with("user_shell_command")
+        || text.starts_with(crate::mailbox::UNTRUSTED_MAILBOX_EVENTS_TAG)
 }
 
 fn reserved_hidden_context_tag(tag: &str) -> bool {
@@ -500,6 +503,7 @@ fn reserved_hidden_context_tag(tag: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
         || tag == "user_shell_command"
+        || tag == crate::mailbox::UNTRUSTED_MAILBOX_EVENTS_TAG
 }
 /// Process-local clock for inbound ACP traffic. It deliberately stays out of
 /// the durable relay journal: this is render timing, not recoverable session

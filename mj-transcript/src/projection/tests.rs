@@ -484,6 +484,38 @@ fn golden_session_title_projection() {
         &backfilled,
     );
 
+    // A mailbox wake sends the rendered event text as its prompt. A harness
+    // such as codex-acp titles a new thread from that text, so the wrapper's
+    // launch preamble must not become the session's name.
+    let mut woken = MaterializedSession::empty("session-1");
+    let events = mj_core::mailbox::render_mailbox_events(&[mj_core::mailbox::MailboxEvent {
+        key: "github:owner/repo#12:merged:interested".into(),
+        source: "github".into(),
+        wake: true,
+        created_at_ms: 100,
+        body: mj_core::mailbox::MailboxEventBody::GithubPullRequestLifecycle {
+            change: mj_core::mailbox::MailboxPullRequestChange::Merged,
+            number: 12,
+            title: "Fix the parser".into(),
+            actor: "dana".into(),
+            recipient: mj_core::mailbox::LifecycleRecipient::Interested,
+            repo: None,
+        },
+    }]);
+    apply_observation(
+        &mut woken,
+        RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::SessionInfoUpdate(
+                agent_client_protocol::v1::schema::SessionInfoUpdate::new().title(events),
+            )),
+        },
+    );
+    append_transcript_state(
+        &mut output,
+        "mailbox events do not name the session",
+        &woken,
+    );
+
     for (command_id, command, outcome) in [
         (
             "shell-exit",

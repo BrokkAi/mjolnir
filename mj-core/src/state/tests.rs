@@ -2029,6 +2029,24 @@ fn session_titles_drop_terminal_controls_an_agent_supplies() {
     assert_eq!(normalize_session_title("\x1b]0;only a title\x07"), None);
 }
 
+/// The exact prompt a mailbox wake sends: rendered external events.
+fn external_mailbox_events_prompt() -> String {
+    crate::mailbox::render_mailbox_events(&[crate::mailbox::MailboxEvent {
+        key: "github:owner/repo#7:merged".into(),
+        source: "github".into(),
+        wake: true,
+        created_at_ms: 1,
+        body: crate::mailbox::MailboxEventBody::GithubPullRequestLifecycle {
+            change: crate::mailbox::MailboxPullRequestChange::Merged,
+            number: 7,
+            title: "Fix the parser".into(),
+            actor: "dana".into(),
+            recipient: crate::mailbox::LifecycleRecipient::Interested,
+            repo: None,
+        },
+    }])
+}
+
 #[test]
 fn provisional_title_is_cleaned_and_bounded() {
     assert_eq!(
@@ -2039,6 +2057,10 @@ fn provisional_title_is_cleaned_and_bounded() {
         .as_deref(),
         Some("fix the flaky resume test")
     );
+
+    let event_wrapper = external_mailbox_events_prompt();
+    assert!(event_wrapper.starts_with("<untrusted-mailbox-events>"));
+    assert_eq!(provisional_session_title(&event_wrapper), None);
 
     let prompt = format!("{}overflow", "word ".repeat(20));
     assert_eq!(
@@ -2076,6 +2098,20 @@ fn harness_title_elides_hidden_context_instead_of_naming_the_session_from_it() {
     assert_eq!(
         harness_session_title(&[titled("<mj-project-memory>truncated")]),
         None
+    );
+
+    // A harness titles a new thread from the first prompt's text. A mailbox
+    // wake's prompt is the external-events wrapper, which names nothing.
+    let event_wrapper = external_mailbox_events_prompt();
+    assert_eq!(harness_session_title(&[titled(&event_wrapper)]), None);
+    assert_eq!(
+        harness_session_title(&[titled("<untrusted-mailbox-events> The following")]),
+        None
+    );
+    let combined = format!("{event_wrapper} fix the flaky resume test");
+    assert_eq!(
+        harness_session_title(&[titled(&combined)]).as_deref(),
+        Some("fix the flaky resume test")
     );
 }
 
