@@ -333,7 +333,7 @@ impl Model for CrashModel {
                 n.query_reply = false;
                 n.daemon_observed = s.handbacks.contains_key(&1)
                     && recover(&image).contains(&ChildEffect::EnqueueReport)
-                    && !self.forget_recovery;
+                    && !(self.forget_recovery && s.faults.fired(Fault::DaemonCrash));
             }
             Action::LoseQueryReply => {
                 n.query_reply = false;
@@ -784,6 +784,7 @@ fn check_crash_case(case: CrashCase) {
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -822,6 +823,7 @@ fn park_ignores_authorizing_row_turn_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -846,6 +848,7 @@ fn outbox_acceptance_is_used_as_peer_receipt_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -871,6 +874,13 @@ fn recovery_discards_rediscovered_work_mutant() {
         crate::model_check::find_cycle(&model).is_some(),
         "lost recovery should livelock"
     );
+    let checker = model.checker().spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
 }
 
 #[test]
@@ -886,6 +896,7 @@ fn worker_crash_keeps_volatile_state_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -909,6 +920,7 @@ fn outbox_receipt_without_parent_peer_acceptance_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -933,6 +945,7 @@ fn evicted_start_is_fabricated_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),

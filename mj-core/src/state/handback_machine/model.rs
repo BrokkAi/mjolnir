@@ -449,7 +449,7 @@ impl Model for HandbackModel {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        (if self.scenario == Scenario::Full {
+        let mut states: Vec<State> = (if self.scenario == Scenario::Full {
             vec![false, true]
         } else {
             vec![self.unanswered]
@@ -523,7 +523,28 @@ impl Model for HandbackModel {
             stale_loaded: false,
             stale_written: false,
         })
-        .collect()
+        .collect();
+        if self.mutant == Mutant::SplitTransaction {
+            // A row committed before the faulty writer was installed still
+            // has a delivery attempt and acknowledgement in this scenario.
+            let mut existing = states[0].clone();
+            existing.ended = true;
+            existing.noticed = true;
+            existing.marked = true;
+            existing.correction = true;
+            existing.pending = true;
+            existing.settlement_reply_pending = true;
+            states.push(existing);
+        }
+        if self.mutant == Mutant::ReminderStalls {
+            // Work already reminded before the faulty receiver was installed.
+            let mut completed = states[0].clone();
+            completed.ended = true;
+            completed.reminder_sent = true;
+            completed.reminder_resolved = true;
+            states.push(completed);
+        }
+        states
     }
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
         // A closed parent ends this scenario; no delivery remains owed.
@@ -819,11 +840,10 @@ impl Model for HandbackModel {
                             s.faults.applicable(Fault::Reminder),
                             "scenario unexpectedly sent a reminder"
                         );
-                        if self.mutant == Mutant::ReminderStalls {
-                            return None;
-                        }
-                        n.reminder_running = true;
                         n.reminder_reply_pending = true;
+                        if self.mutant != Mutant::ReminderStalls {
+                            n.reminder_running = true;
+                        }
                     }
                     ReminderDecision::NotOwed => {
                         n.noticed = true;
@@ -1380,6 +1400,7 @@ fn settlement_properties() {
     crate::model_check::assert_acyclic(&model);
     println!("cycle_elapsed={:?}", started.elapsed());
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1407,6 +1428,7 @@ fn settlement_properties_after_reminder() {
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1431,6 +1453,7 @@ fn settlement_properties_with_retention_eviction() {
     crate::model_check::assert_acyclic(&model);
     println!("cycle_elapsed={:?}", started.elapsed());
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1490,6 +1513,7 @@ fn known_defect_daemon_then_local_retry_can_use_two_reports() {
         .finish_when(finish)
         .spawn_bfs()
         .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1519,6 +1543,7 @@ fn known_defect_lost_ack_after_retention_can_deliver_twice() {
         .finish_when(finish)
         .spawn_bfs()
         .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1541,6 +1566,7 @@ fn split_marker_and_outbox_transactions_mutant() {
         mutant: Mutant::SplitTransaction,
     };
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1563,6 +1589,7 @@ fn noticed_writer_reads_outside_serialized_transaction_mutant() {
         mutant: Mutant::StaleNotice,
     };
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1584,6 +1611,7 @@ fn local_finish_releases_admission_before_receipt_mutant() {
         mutant: Mutant::NoPeerAdmission,
     };
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1608,6 +1636,7 @@ fn correction_reuses_plain_key_mutant() {
         mutant: Mutant::CollapseCorrectionKeys,
     };
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1628,6 +1657,7 @@ fn discarded_report_counts_as_prior_advice_mutant() {
         mutant: Mutant::CountDiscardedAdvice,
     };
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1649,6 +1679,7 @@ fn cancelled_parent_turn_discards_accepted_report_mutant() {
         mutant: Mutant::CancelDropsAccepted,
     };
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1673,6 +1704,7 @@ fn successful_peer_acceptance_drops_receipt_mutant() {
         mutant: Mutant::DropReceipt,
     };
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1698,6 +1730,7 @@ fn pending_report_is_treated_as_told_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -1718,6 +1751,7 @@ fn park_ignores_parent_wait_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -1739,6 +1773,7 @@ fn reminder_that_makes_no_progress_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -1760,6 +1795,7 @@ fn peer_reports_acceptance_without_parent_accepting_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -1786,6 +1822,7 @@ fn settlement_properties_full_composition() {
     crate::model_check::assert_acyclic(&model);
     println!("cycle_elapsed={:?}", started.elapsed());
     let checker = model.checker().threads(2).spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -1940,6 +1977,7 @@ mod parent_gone {
         let model = ParentGone { wrong_fact: false };
         crate::model_check::assert_acyclic(&model);
         let checker = model.checker().spawn_bfs().join();
+        crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
         println!(
             "model_metrics states={} unique={} elapsed={:?}",
             checker.state_count(),
@@ -1951,6 +1989,7 @@ mod parent_gone {
     #[test]
     fn parent_gone_is_treated_as_awaiting_mutant() {
         let checker = ParentGone { wrong_fact: true }.checker().spawn_bfs().join();
+        crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
         println!(
             "model_metrics states={} unique={}",
             checker.state_count(),

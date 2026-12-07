@@ -320,6 +320,7 @@ fn stale_turn_writes_do_not_regress_progress() {
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -339,6 +340,7 @@ macro_rules! monotonic_mutant {
             .checker()
             .spawn_bfs()
             .join();
+            crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
             println!(
                 "model_metrics states={} unique={} elapsed={:?}",
                 checker.state_count(),

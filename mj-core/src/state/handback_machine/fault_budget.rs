@@ -99,3 +99,33 @@ fn missing_process_crash_is_rejected() {
     let required = Fault::WorkerCrash.bit();
     FaultBudget::new(required, required);
 }
+
+// Properties generated from each scenario's action list are mandatory even
+// in mutant tests. Other `sometimes` properties are coverage observations.
+pub(super) fn assert_fault_witnesses<M, C>(checker: &C)
+where
+    M: stateright::Model,
+    C: stateright::Checker<M>,
+    M::State: Clone + PartialEq,
+    M::Action: Clone + PartialEq,
+{
+    for property in checker.model().properties() {
+        if property.expectation == stateright::Expectation::Sometimes
+            && !matches!(
+                property.name,
+                "worker_pending_finish_crash_reachable"
+                    | "daemon_notice_crash_reachable"
+                    | "worker_receipt_crash_reachable"
+                    | "both_crashes_recover"
+                    | "retained_open_turn_restarts"
+                    | "evicted_open_turn_restarts"
+                    | "reminder_handback_reachable"
+                    | "reminder_fallback_reachable"
+                    | "not_news_reachable"
+                    | "both_keys_reachable"
+            )
+        {
+            checker.assert_any_discovery(property.name);
+        }
+    }
+}

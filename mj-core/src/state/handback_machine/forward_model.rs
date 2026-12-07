@@ -64,7 +64,7 @@ impl Model for ForwardModel {
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
         let required = Self::required_faults();
-        vec![State {
+        let initial = State {
             faults: FaultBudget::new(required, required),
             stopped: false,
             question_waiting: true,
@@ -79,7 +79,13 @@ impl Model for ForwardModel {
             forward_reply: false,
             stop_reply: false,
             prune_reply: false,
-        }]
+        };
+        let mut prior_prune = initial.clone();
+        prior_prune.stopped = true;
+        prior_prune.question_waiting = false;
+        prior_prune.pruned = true;
+        prior_prune.prune_reply = true;
+        vec![initial, prior_prune]
     }
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
         if s.daemon_up && s.faults.available(Fault::DaemonCrash) {
@@ -283,6 +289,7 @@ fn stopped_child_does_not_receive_forwarded_questions() {
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -300,6 +307,7 @@ fn stopped_child_receives_forwarded_question_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
@@ -316,6 +324,7 @@ fn stale_question_is_not_pruned_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),

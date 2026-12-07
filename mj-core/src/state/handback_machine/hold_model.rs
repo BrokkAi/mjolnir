@@ -269,6 +269,7 @@ fn held_child_is_recovered_after_daemon_crash() {
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -286,6 +287,7 @@ fn daemon_restart_forgets_held_child_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),

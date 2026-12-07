@@ -260,6 +260,7 @@ fn failed_delivery_notices_survive_out_of_order_failures() {
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -276,6 +277,7 @@ fn failed_messages_share_child_marker_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),

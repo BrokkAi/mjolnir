@@ -257,6 +257,7 @@ fn noticed_and_settlement_writers_preserve_the_marker_across_crashes() {
     let model = StaleNotice { stale_write: false };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -271,6 +272,7 @@ fn noticed_writer_uses_a_stale_snapshot_mutant() {
         .checker()
         .spawn_bfs()
         .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),

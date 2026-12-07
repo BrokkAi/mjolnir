@@ -318,6 +318,7 @@ fn handback_quota_settlement_properties() {
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -342,6 +343,7 @@ macro_rules! quota_mutant {
             .checker()
             .spawn_bfs()
             .join();
+            crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
             println!(
                 "model_metrics states={} unique={} elapsed={:?}",
                 checker.state_count(),
@@ -366,6 +368,7 @@ fn retry_uses_a_new_turn_identity_mutant() {
     .checker()
     .spawn_bfs()
     .join();
+    crate::state::handback_machine::fault_budget::assert_fault_witnesses(&checker);
     println!(
         "model_metrics states={} unique={}",
         checker.state_count(),
