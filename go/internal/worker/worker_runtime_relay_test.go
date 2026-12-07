@@ -7722,6 +7722,78 @@ func runtimeRelayStatusOf(t *testing.T, body core.RelayResponseBody) core.RelayO
 	return status.State
 }
 
+// Go-only: Rust drops the runtime and the last RelayCell before the worker
+// binary writes its exit record and releases its root, so everything queued
+// on the relay, including the detached writes a guard queues while the worker
+// is torn down, has run and the database is closed by then. The Go run joins
+// its relay writer the same way before it returns.
+func TestAWorkerRunFinishesTheRelayWritesQueuedDuringTeardownBeforeItReturns(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "worker")
+	durable := runtimeRelayOpen(t, root, "1.0.0")
+	runtimeRelaySessionOpened(t, durable, "saved-native-session", true)
+	durable.Shutdown()
+	config := launchConfig("profile-that-must-not-be-used")
+	config.RunMode = core.WorkerRunModeCheckpointOnly
+	config.HarnessRuntime = core.HarnessRuntimePolicyManaged
+	config.BridgeCommand = filepath.Join(temp, "nonexistent-harness")
+	config.Cwd = temp
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	runDaemonTeardownTestHook = func(cell *RelayCell) {
+		cell.WriteDetached(func(relay *DurableRelay) {
+			close(started)
+			<-release
+			if _, err := relay.RecordObservation(core.RelayObservationNotice{Message: "queued during teardown"}); err != nil {
+				panic(err)
+			}
+		})
+	}
+	t.Cleanup(func() { runDaemonTeardownTestHook = nil })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, runtimeRelayCloneLaunch(config)) })
+	stream := runtimeRelayConnectWhileRunning(t, root, daemon, 10*time.Second, "checkpoint-only startup failed")
+	defer stream.Close()
+	cancel()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the teardown never queued its write")
+	}
+	// The write is running on the writer, so the run has not finished: it is
+	// waiting to join the writer.
+	select {
+	case <-daemon.Done():
+		t.Fatal("the run returned while its relay writer was still running a write")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	runtimeRelayAbort(t, daemon, cancel)
+	if _, err := daemon.Join(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the run returns to is the exit record, which only the worker
+	// binary writes, after this: the file is still the space reserved for it.
+	if record := strings.TrimSpace(string(runtimeRelayReadFile(t, filepath.Join(root, core.WorkerExitFile)))); record != "null" {
+		t.Fatalf("the exit record was written before the run returned: %q", record)
+	}
+	events, err := ReadRelayEvents(root)
+	runtimeRelayMust(t, err)
+	if !slices.ContainsFunc(events, func(event core.RelayEvent) bool {
+		notice, ok := event.Observation.(core.RelayObservationNotice)
+		return ok && notice.Message == "queued during teardown"
+	}) {
+		t.Fatal("the write queued during teardown is not on disk")
+	}
+	// The database is closed: the next owner opens it at once.
+	reopened := runtimeRelayOpenForCheckpoint(t, root)
+	reopened.Shutdown()
+}
+
 func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) {
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker")
@@ -7735,6 +7807,7 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	runtimeRelayTestsSubmit(t, durable, "queued-model", core.RelayCommandSetConfig{Key: "model", Value: "withdrawn-model"})
 	shellMarker := filepath.Join(temp, "shell-ran")
 	runtimeRelayTestsSubmit(t, durable, "queued-shell", core.RelayCommandRunUserShell{Command: "touch " + shellMarker})
+	durable.Shutdown()
 	config := launchConfig("profile-that-must-not-be-used")
 	config.RunMode = core.WorkerRunModeCheckpointOnly
 	config.HarnessRuntime = core.HarnessRuntimePolicyManaged

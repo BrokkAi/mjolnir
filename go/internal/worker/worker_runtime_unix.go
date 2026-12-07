@@ -1439,7 +1439,10 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	}
 	// Deferred first, so it runs after every deferred stop below: the Jev
 	// records queued until then are written before the daemon returns, and
-	// a task that outlives it can write none.
+	// a task that outlives it can write none. Once the relay cell exists its
+	// writer goroutine owns the relay and shuts it down when the cell is
+	// closed, which every return after that point does before this runs; this
+	// covers the returns before it.
 	defer durableRelay.Shutdown()
 	if config.ProjectMemory != nil {
 		if err := prepareProjectMemory(config.ProjectMemory, config.SessionID); err != nil {
@@ -1527,6 +1530,24 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		}
 	}
 	relay := NewRelayCell(durableRelay)
+	// The writer goroutine owns the relay from here, as Rust's writer thread
+	// does, and Rust drops the last RelayCell with the runtime, before the
+	// exit record is written and the root's ownership is released: every
+	// queued operation, the detached ones a guard queued while the worker was
+	// being torn down included, has run and the database is closed by then.
+	// The defers below run last in, first out: the goroutines of this
+	// function that write to the cell are joined first, then the teardown
+	// hook of the tests runs, then the cell is closed, which runs what is
+	// queued and joins the writer. The cell is closed only after every writer
+	// is joined: a write after the close panics, as it would in Rust.
+	defer relay.Close()
+	defer func() {
+		if hook := runDaemonTeardownTestHook; hook != nil {
+			hook(relay)
+		}
+	}()
+	writers := newCellWriters()
+	defer writers.join()
 	// One presence state machine owns every connection's view of the
 	// daemon, and loads a notice left by a worker this one replaced
 	// mid-outage.
@@ -1534,16 +1555,16 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	projectMemory.history.setPresence(presence)
 	if credentials.err == nil && credentials.endpoint.Harness != core.HarnessKindClaude {
 		endpoint := credentials.endpoint
-		go func() {
+		writers.run(func(ctx context.Context) {
 			identity := RelayReadValue(relay, func(observer *DurableRelay) *ClaudeLoginIdentity {
 				return observer.loginIdentity
 			})
-			if err := observeInitialLogin(context.Background(), &endpoint, identity); err != nil {
+			if err := observeInitialLogin(ctx, &endpoint, identity); err != nil {
 				slog.Warn("could not read the session's staged login", "error", err)
 			}
 			// Make the new observation visible to a relay change waiter.
 			relay.Write(func(*DurableRelay) {})
-		}()
+		})
 	}
 	// Client tasks are detached, so a durable failure they cannot recover
 	// from has to travel back here to stop the daemon.
@@ -1553,10 +1574,13 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// snapshot after a restart and only ends on a durable relay failure.
 	if capture != nil {
 		observer := *capture
-		go func() {
-			err := WatchLiveness(context.Background(), relay, observer, LivenessInterval)
-			fatal <- err
-		}()
+		writers.run(func(ctx context.Context) {
+			err := WatchLiveness(ctx, relay, observer, LivenessInterval)
+			select {
+			case fatal <- err:
+			case <-ctx.Done():
+			}
+		})
 	}
 	cpu := core.NewWatch(cpuRead{})
 	cpuContext, stopCPU := context.WithCancel(context.Background())
@@ -1615,8 +1639,13 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		runtime.presence = presence
 		served := make(chan error, 1)
 		serveContext, stopServing := context.WithCancel(context.Background())
-		defer stopServing()
+		serveDone := make(chan struct{})
+		defer func() {
+			stopServing()
+			<-serveDone
+		}()
 		go func() {
+			defer close(serveDone)
 			served <- serveTerminalRelay(serveContext, listener, relay, wakes, credentials, runtime, fatal, fatal)
 		}()
 		// No signal handler is installed for a sealed relay, as in Rust: a
@@ -1704,6 +1733,9 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	runtime.antigravityRefresh = antigravityRefresh
 	monitors := newTaskMonitors(config.Harness, credentials)
 	monitors.watchGitRefs(config.Cwd, relay)
+	// The reference monitor writes to the relay. The coordinator closes the
+	// monitors when it runs; this covers every return that never starts one.
+	defer monitors.close()
 	monitorsProjectMemory := projectMemory
 	monitors.projectMemory = &monitorsProjectMemory
 	sharedCredentials := newSharedCredentials(credentials)
@@ -3406,18 +3438,29 @@ func PrepareManagedHarness(ctx context.Context, config core.WorkerLaunchConfig) 
 // harness, until a durable failure is reported.
 func serveTerminalRelay(ctx context.Context, listener *net.UnixListener, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, runtime connectionRuntime, fatal chan<- error, fatalReports <-chan error) error {
 	acceptContext, stopAccepting := context.WithCancel(ctx)
-	defer stopAccepting()
-	connections := context.WithoutCancel(ctx)
+	// The server owns its connections, as acceptWorkerClients does: however
+	// it returns, every connection is aborted and has exited before it does,
+	// so none serves a request or writes the relay afterwards.
+	connections, abortConnections := context.WithCancel(context.WithoutCancel(ctx))
+	var clients sync.WaitGroup
 	accepted := make(chan error, 1)
+	acceptDone := make(chan struct{})
+	defer func() {
+		stopAccepting()
+		<-acceptDone
+		abortConnections()
+		clients.Wait()
+	}()
 	go func() {
+		defer close(acceptDone)
 		accepted <- acceptControlConnections(acceptContext, listener, func(stream *net.UnixConn) {
-			go func() {
+			clients.Go(func() {
 				// A sealed session has no ACP runtime left, so compaction
 				// cannot be served here.
-				if err := serveClientWithMemory(connections, stream, relay, dispatchWake, credentials, runtime, fatal); err != nil {
+				if err := serveClientWithMemory(connections, stream, relay, dispatchWake, credentials, runtime, fatal); err != nil && connections.Err() == nil {
 					slog.Warn("closed relay proxy client disconnected", "error", err)
 				}
-			}()
+			})
 		})
 	}()
 	select {
