@@ -259,6 +259,8 @@ func LocateNativeSession(
 	selection ClaudeSessionSelection,
 ) (LocatedNativeSession, error) {
 	switch harness {
+	case core.HarnessKindMcode:
+		return LocatedNativeSession{}, errors.New("MiniMax Code native session import is unsupported")
 	case core.HarnessKindMuse:
 		root, err := checkpoint.MuseSessionsRoot(home)
 		if err != nil {
@@ -338,13 +340,19 @@ func NativeSessionIDFromPath(harness core.HarnessKind, path string) (string, boo
 	if !utf8.ValidString(path) {
 		return "", false
 	}
-	return importAdapter(harness, nil).NativeID(path)
+	adapter := importAdapter(harness, nil)
+	if adapter == nil {
+		return "", false
+	}
+	return adapter.NativeID(path)
 }
 
 // ReadNativeTranscript projects one native session into the canonical
 // transcript, for any harness.
 func ReadNativeTranscript(harness core.HarnessKind, sourcePath string) (ClaudeTranscript, error) {
 	switch harness {
+	case core.HarnessKindMcode:
+		return ClaudeTranscript{}, errors.New("MiniMax Code native session import is unsupported")
 	case core.HarnessKindMuse:
 		return readMuseTranscript(sourcePath, sourcePath)
 	case core.HarnessKindCodex:
@@ -421,6 +429,8 @@ func ScanNativeSessions(
 		}
 	}
 	switch harness {
+	case core.HarnessKindMcode:
+		return nil
 	case core.HarnessKindMuse:
 		root, err := checkpoint.MuseSessionsRoot(home)
 		if err != nil {
@@ -594,6 +604,9 @@ func nativeCandidateFromMetadata(adapter sessionwikiAdapter, sourcePath string, 
 // session metadata, newest first.
 func metadataCandidates(harness core.HarnessKind, home string, cache *NativeScanCache) ([]nativeCandidate, error) {
 	adapter := importAdapter(harness, &home)
+	if adapter == nil {
+		return nil, errors.New("native import unsupported")
+	}
 	var candidates []nativeCandidate
 	var err error
 	switch harness {

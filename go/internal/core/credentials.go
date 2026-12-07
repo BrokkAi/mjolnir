@@ -469,6 +469,8 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 			}
 		}
 		return latest, found
+	case HarnessKindMcode:
+		return jvInt64(jvGet(json, "expiresAtMs"))
 	}
 	// OpenCode's logins live in its database, which no copy orders, and DSH
 	// has no login.
@@ -521,6 +523,8 @@ func (kind HarnessKind) NativeLoginCommand() (string, []string) {
 		arguments = []string{}
 	case HarnessKindAntigravity:
 		arguments = []string{"acp", "--login", "--disable-telemetry"}
+	case HarnessKindMcode:
+		arguments = []string{"login"}
 	}
 	return kind.CLIBinaryName(), arguments
 }
@@ -685,6 +689,7 @@ type CredentialSnapshot struct {
 	Present          bool
 	Fingerprint      string
 	FreshnessEpochMs *int64
+	LoginEpoch       *string
 }
 
 func CredentialSnapshotAbsent() CredentialSnapshot {
@@ -693,8 +698,19 @@ func CredentialSnapshotAbsent() CredentialSnapshot {
 
 func CredentialSnapshotOf(kind HarnessKind, bytes []byte) CredentialSnapshot {
 	snapshot := CredentialSnapshot{Present: true, Fingerprint: CredentialFingerprint(bytes)}
+	if kind == HarnessKindMcode {
+		snapshot.Fingerprint = mcodeFingerprint(bytes)
+	}
 	if freshness, ok := CredentialFreshness(kind, bytes); ok {
 		snapshot.FreshnessEpochMs = &freshness
+	}
+	if kind == HarnessKindMcode {
+		if value, err := jsonvalue.Parse(bytes); err == nil {
+			if epoch, ok := jvString(jvGet(value, "loginEpoch")); ok {
+				fingerprint := CredentialFingerprint([]byte(epoch))
+				snapshot.LoginEpoch = &fingerprint
+			}
+		}
 	}
 	return snapshot
 }
@@ -705,6 +721,12 @@ func (s CredentialSnapshot) Equal(other CredentialSnapshot) bool {
 		return false
 	}
 	if s.FreshnessEpochMs != nil && *s.FreshnessEpochMs != *other.FreshnessEpochMs {
+		return false
+	}
+	if (s.LoginEpoch == nil) != (other.LoginEpoch == nil) {
+		return false
+	}
+	if s.LoginEpoch != nil && *s.LoginEpoch != *other.LoginEpoch {
 		return false
 	}
 	return s.Present == other.Present && s.Fingerprint == other.Fingerprint
@@ -737,6 +759,8 @@ func Reconcile(canonical, session *CredentialSnapshot) SyncAction {
 		return SyncActionPull
 	case canonical.Fingerprint == session.Fingerprint:
 		return SyncActionNone
+	case canonical.LoginEpoch != nil && session.LoginEpoch != nil && *canonical.LoginEpoch != *session.LoginEpoch:
+		return SyncActionPush
 	}
 	switch c, s := canonical.FreshnessEpochMs, session.FreshnessEpochMs; {
 	case c != nil && s != nil && *c > *s:
@@ -755,6 +779,32 @@ func Reconcile(canonical, session *CredentialSnapshot) SyncAction {
 // snapshot rather than an error. A directory or unreadable file is an error
 // worth surfacing.
 func ReadCredentialFile(kind HarnessKind, path string) (CredentialSnapshot, []byte, error) {
+	if kind == HarnessKindMcode {
+		// Rust's `Path::exists` is false for any error.
+		parent, ok := credentialParent(path)
+		if !ok {
+			return CredentialSnapshotAbsent(), []byte{}, nil
+		}
+		if _, err := os.Stat(parent); err != nil {
+			return CredentialSnapshotAbsent(), []byte{}, nil
+		}
+		lock, err := mcodeLockAcquire(path)
+		if err != nil {
+			return CredentialSnapshot{}, nil, err
+		}
+		defer lock.Release()
+		value, err := mcodeReadLocked(path)
+		if err != nil {
+			return CredentialSnapshot{}, nil, err
+		}
+		if err := lock.Check(); err != nil {
+			return CredentialSnapshot{}, nil, err
+		}
+		if value == nil {
+			return CredentialSnapshotAbsent(), []byte{}, nil
+		}
+		return CredentialSnapshotOf(kind, value), value, nil
+	}
 	bytes, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return CredentialSnapshotAbsent(), []byte{}, nil
@@ -772,6 +822,20 @@ func WriteCredentialFile(kind HarnessKind, path string, bytes []byte) error {
 	if err := ValidateCredentialPayload(kind, bytes); err != nil {
 		return err
 	}
+	if kind == HarnessKindMcode {
+		lock, err := mcodeLockAcquire(path)
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+		if err := lock.Check(); err != nil {
+			return err
+		}
+		if err := mcodeWriteLocked(lock, path, bytes); err != nil {
+			return err
+		}
+		return lock.Check()
+	}
 	if err := refuseSymlinkedToken("credential", path); err != nil {
 		return err
 	}
@@ -788,6 +852,12 @@ func WriteCredentialFile(kind HarnessKind, path string, bytes []byte) error {
 	// AtomicWrite creates the temporary file with mode 0600 and renames it
 	// over the destination, so the installed file is never world-readable.
 	return AtomicWrite(path, bytes)
+}
+
+// RelocateStagedMcodeCredential re-keys a copied mcode login after its
+// session profile reaches its target.
+func RelocateStagedMcodeCredential(path string) error {
+	return mcodeRelocateStaged(path)
 }
 
 // authFailurePhrases are full-phrase markers that a harness rejected the
@@ -2238,6 +2308,16 @@ func ReadCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
 		default:
 			return nil, err
 		}
+	}
+	if kind == HarnessKindMcode {
+		snapshot, bytes, err := ReadCredentialFile(kind, path)
+		if err != nil {
+			return nil, err
+		}
+		if !snapshot.Present {
+			return nil, nil
+		}
+		return bytes, nil
 	}
 	bytes, err := os.ReadFile(path)
 	if absent(err) {

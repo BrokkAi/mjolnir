@@ -106,6 +106,10 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		"--spec",
 		supervisor,
 	}, sessionEnvironment, spec.Cwd)
+	if spec.Harness == core.HarnessKindMcode {
+		// mcode needs its instruction-file argument on the supervised CLI.
+		launch.BridgeSpecPath = &supervisor
+	}
 	return discoveryProbe(ctx, launch, spec.Model)
 }
 
@@ -134,7 +138,7 @@ func freezeDiscoveryEntrypoints(ctx context.Context, prepared *PreparedHarnessLa
 // discoveryLaunchSpec is the launch of a throwaway session that never sends
 // a prompt: a native session with fresh shared state and nothing to resume.
 // Discovery opens a session that never accepts a selector, so there is no
-// bridge spec to pin into.
+// bridge spec to pin into, except for mcode, whose caller sets it.
 func discoveryLaunchSpec(harness core.HarnessKind, policy core.ExecutionPolicy, command string, args []string, environment map[string]string, cwd string) LaunchSpec {
 	return LaunchSpec{
 		LoginIdentity:         &ClaudeLoginIdentity{},

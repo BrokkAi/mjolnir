@@ -37,13 +37,15 @@ const (
 	HarnessKindOpenCode    HarnessKind = "open-code"
 	HarnessKindDsh         HarnessKind = "dsh"
 	HarnessKindAntigravity HarnessKind = "antigravity"
+	HarnessKindMcode       HarnessKind = "mcode"
 )
 
 // HarnessKindAll is every harness, in declaration order (Rust's Ord order;
 // compare with HarnessKindOrdinal, not as strings).
-var HarnessKindAll = [8]HarnessKind{
+var HarnessKindAll = [9]HarnessKind{
 	HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok,
 	HarnessKindMuse, HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity,
+	HarnessKindMcode,
 }
 
 // HarnessKindOrdinal is the position of kind in HarnessKindAll, which is the
@@ -912,6 +914,8 @@ func (k HarnessKind) HomeEnv() string {
 		return "DSH_ACP_DATA_DIR"
 	case HarnessKindAntigravity:
 		return "MJ_ANTIGRAVITY_HOME"
+	case HarnessKindMcode:
+		return "MINIMAX_DATA_DIR"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -940,6 +944,8 @@ func (k HarnessKind) DefaultHomeLeaf() string {
 		return ".dsh"
 	case HarnessKindAntigravity:
 		return ".gemini"
+	case HarnessKindMcode:
+		return ".minimax"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -970,6 +976,8 @@ func (k HarnessKind) CredentialFileName() string {
 		return "auth.json"
 	case HarnessKindAntigravity:
 		return "antigravity-cli/antigravity-oauth-token"
+	case HarnessKindMcode:
+		return "auth/prod/en/mcode-public/auth.json"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1001,7 +1009,7 @@ func (k HarnessKind) GhApproval() GhApproval {
 		// agy's Auto mode answers commands from its project's grant file,
 		// which the launch stages for the servers it registers.
 		return GhApprovalLaunchFile{Value: "config/projects/default-cli-project.json"}
-	case HarnessKindDsh:
+	case HarnessKindDsh, HarnessKindMcode:
 		// dsh-acp has no configuration of its own; its permission mode is
 		// all-or-nothing, so the worker answers its `gh` requests.
 		return GhApprovalAcpRequest{}
@@ -1063,6 +1071,8 @@ func (k HarnessKind) CLIBinaryName() string {
 		return "dsh"
 	case HarnessKindAntigravity:
 		return "agy"
+	case HarnessKindMcode:
+		return "mcode"
 	}
 	return string(k)
 }
@@ -1139,6 +1149,8 @@ func (k HarnessKind) DisplayName() string {
 		return "DSH"
 	case HarnessKindAntigravity:
 		return "Antigravity"
+	case HarnessKindMcode:
+		return "MiniMax Code"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1272,6 +1284,8 @@ func (k HarnessKind) ExecutionEnforcement(policy ExecutionPolicy) (ExecutionEnfo
 			label:         "permission-allow",
 			stagedSetting: &StagedSetting{File: "opencode.json", Path: []string{"permission"}, Value: "allow"},
 		}, true
+	case k == HarnessKindMcode:
+		return ExecutionEnforcement{}, false
 	// dsh-acp has no sandbox to disable; `allow` stops it asking.
 	case k == HarnessKindDsh:
 		return ExecutionEnforcement{label: "permission-allow", acpSetting: &[2]string{"permission_mode", "allow"}}, true
@@ -1405,7 +1419,7 @@ func (k HarnessKind) MCPConfigFile() (string, bool) {
 // AGENTS.md.
 func (k HarnessKind) SupportsDelegationTools() bool {
 	switch k {
-	case HarnessKindClaude, HarnessKindCodex, HarnessKindDsh, HarnessKindOpenCode, HarnessKindAntigravity:
+	case HarnessKindClaude, HarnessKindCodex, HarnessKindDsh, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode:
 		return true
 	}
 	return false
@@ -1453,6 +1467,8 @@ func (k HarnessKind) NativeSessionDirs() []string {
 		// agy's conversation database and, beside it, the files each
 		// conversation owns, such as the full output of a long command.
 		return []string{"antigravity-cli/conversations", "antigravity-cli/brain"}
+	case HarnessKindMcode:
+		return []string{}
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1469,7 +1485,7 @@ func (k HarnessKind) MCPServersNeedAdvertisedHTTP() bool { return k == HarnessKi
 func (k HarnessKind) BridgeArgs(policy ExecutionPolicy) []string {
 	flag, hasFlag := k.LaunchFlagFor(policy)
 	switch k {
-	case HarnessKindKimi, HarnessKindOpenCode:
+	case HarnessKindKimi, HarnessKindOpenCode, HarnessKindMcode:
 		return []string{"acp"}
 	case HarnessKindGrok:
 		args := []string{"agent"}
@@ -2032,6 +2048,8 @@ func (h HarnessProfile) QuotaProvider() QuotaProvider {
 		return QuotaProviderAnthropic{}
 	case HarnessKindAntigravity:
 		return QuotaProviderGoogle{}
+	case HarnessKindMcode:
+		return QuotaProviderOther{Value: "MiniMax"}
 	case HarnessKindGrok:
 		return QuotaProviderXAI{}
 	case HarnessKindKimi:

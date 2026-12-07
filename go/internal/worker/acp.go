@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1266,7 +1267,7 @@ func bridgeExecutable(command string, environment map[string]string) (string, er
 
 // startBridgeProcess starts the bridge process with exactly the spec's
 // environment, its working directory, and piped standard streams.
-func startBridgeProcess(spec *LaunchSpec) (*bridgeChild, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	launchError := func(err error) error {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
 			if info, statErr := os.Stat(spec.Cwd); statErr != nil || !info.IsDir() {
@@ -1299,7 +1300,7 @@ func startBridgeProcess(spec *LaunchSpec) (*bridgeChild, io.WriteCloser, io.Read
 		}
 		return nil, nil, nil, nil, launchError(err)
 	}
-	command := exec.Command(program, spec.Args...)
+	command := exec.Command(program, append(slices.Clone(spec.Args), extraArgs...)...)
 	command.Args[0] = spec.Command
 	command.Env = make([]string, 0, len(spec.Environment))
 	for name, value := range spec.Environment {
@@ -1334,6 +1335,16 @@ func startBridgeProcess(spec *LaunchSpec) (*bridgeChild, io.WriteCloser, io.Read
 // ctx is the runtime's shutdown signal.
 func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
 	launch := spec.Clone()
+	if launch.Harness == core.HarnessKindMcode {
+		home, ok := launch.Environment[launch.Harness.HomeEnv()]
+		if !ok {
+			return nil, errors.New("mcode profile home is missing")
+		}
+		marker := core.Join(home, launch.Harness.CredentialFileName())
+		if err := core.RelocateStagedMcodeCredential(marker); err != nil {
+			return nil, err
+		}
+	}
 	if launch.Harness.KeepsLoginsInDatabase() {
 		imported, err := importedLoginsPrepare(launch.Environment)
 		if err != nil {
@@ -1349,7 +1360,69 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 	if err := finalizeSessionBridge(&launch); err != nil {
 		return nil, err
 	}
-	child, stdin, stdout, stderr, err := startBridgeProcess(&launch)
+	var instructionFile string
+	if launch.Harness == core.HarnessKindMcode {
+		text, err := compose(ctx, &launch, true, events)
+		if err != nil {
+			return nil, err
+		}
+		if home, ok := launch.Environment[launch.Harness.HomeEnv()]; ok {
+			staged, err := os.ReadFile(core.Join(home, "AGENTS.md"))
+			switch {
+			case err == nil && !utf8.Valid(staged):
+				return nil, fmt.Errorf("read mcode session instructions: %w", errors.New("stream did not contain valid UTF-8"))
+			case err == nil:
+				text = string(staged) + "\n\n" + text
+			case errors.Is(err, fs.ErrNotExist):
+			default:
+				return nil, fmt.Errorf("read mcode session instructions: %w", err)
+			}
+		}
+		if strings.TrimSpace(text) != "" {
+			directory := ""
+			if socket := launch.SubagentMCPSocket; socket != nil {
+				if parent, ok := workerRuntimePathParent(socket.Path); ok {
+					directory = parent
+				}
+			}
+			file, err := os.CreateTemp(directory, ".tmp")
+			if err != nil {
+				return nil, err
+			}
+			instructionFile = file.Name()
+			// The instruction file lives as long as this bridge.
+			defer os.Remove(instructionFile)
+			if _, err := file.WriteString(text); err != nil {
+				file.Close()
+				return nil, err
+			}
+			if err := file.Close(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var extraArgs []string
+	if launch.Harness == core.HarnessKindMcode {
+		if launch.BridgeSpecPath != nil {
+			supervisorPath := *launch.BridgeSpecPath
+			supervisor, err := AcpSupervisorSpecRead(supervisorPath)
+			if err != nil {
+				return nil, err
+			}
+			if index := slices.Index(supervisor.Args, "--append-system-prompt-file"); index >= 0 {
+				supervisor.Args = slices.Delete(supervisor.Args, index, min(index+2, len(supervisor.Args)))
+			}
+			if instructionFile != "" {
+				supervisor.Args = append(supervisor.Args, "--append-system-prompt-file", instructionFile)
+			}
+			if err := supervisor.writeSpec(supervisorPath); err != nil {
+				return nil, err
+			}
+		} else if instructionFile != "" {
+			extraArgs = []string{"--append-system-prompt-file", instructionFile}
+		}
+	}
+	child, stdin, stdout, stderr, err := startBridgeProcess(&launch, extraArgs...)
 	if err != nil {
 		return nil, err
 	}

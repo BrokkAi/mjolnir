@@ -227,6 +227,10 @@ func HarnessNodeMinimumVersion(kind HarnessKind) string {
 	if kind == HarnessKindDsh {
 		return DshACPMinimumNodeVersion
 	}
+	// @minimax-ai/code 0.8.2 requires 22.19+ and excludes Node 23 and 27+.
+	if kind == HarnessKindMcode {
+		return "22.19.0"
+	}
 	return NodeMinimumVersion
 }
 
@@ -560,6 +564,8 @@ func dshACPLaunchScriptForVersion(version string, includeBaked bool) (string, bo
 // launch command.
 func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []string) {
 	switch harness {
+	case HarnessKindMcode:
+		return "mcode", []string{"acp"}
 	case HarnessKindAntigravity:
 		flag, _ := harness.LaunchFlagFor(policy)
 		return "sh", []string{"-c", fmt.Sprintf("if command -v agy >/dev/null 2>&1; then agy=agy; elif [ -x \"$HOME/.local/bin/agy\" ]; then agy=\"$HOME/.local/bin/agy\"; else echo 'Antigravity requires agy installed on this target (PATH or ~/.local/bin/agy)' >&2; exit 127; fi; exec \"$agy\" acp --gemini-dir \"$MJ_ANTIGRAVITY_HOME\" --disable-telemetry %s", flag)}
@@ -696,7 +702,7 @@ func NpmBridgeFor(kind HarnessKind) (NpmBridge, bool) {
 // Claude, Muse, and DSH install npm packages or adapters.
 func HarnessUsesNodeRuntime(kind HarnessKind) bool {
 	switch kind {
-	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse, HarnessKindDsh:
+	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse, HarnessKindDsh, HarnessKindMcode:
 		return true
 	}
 	return false
@@ -765,6 +771,8 @@ type HarnessPin struct {
 
 func Pin(kind HarnessKind) HarnessPin {
 	switch kind {
+	case HarnessKindMcode:
+		return HarnessPin{InstallID: "mcode-0.8.2", DisplayVersion: "MiniMax Code 0.8.2", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
 	case HarnessKindAntigravity:
 		return HarnessPin{InstallID: "antigravity-1.5.16", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:

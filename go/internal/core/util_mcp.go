@@ -46,7 +46,7 @@ func UtilMcpCapabilitiesForHarness(harness HarnessKind) UtilMcpCapabilities {
 func UtilMcpCapabilitiesForLaunch(harness HarnessKind, githubSubscribe bool) UtilMcpCapabilities {
 	var capabilities []UtilMcpCapability
 	switch harness {
-	case HarnessKindClaude:
+	case HarnessKindClaude, HarnessKindMcode:
 	case HarnessKindCodex:
 		capabilities = []UtilMcpCapability{UtilMcpCapabilityWebFetch, UtilMcpCapabilityMonitor, UtilMcpCapabilityCron, UtilMcpCapabilityScheduleWakeup}
 	case HarnessKindAntigravity:

@@ -955,6 +955,8 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 	// dsh-acp talks to DeepSeek's API, which bills by usage.
 	case core.HarnessKindDsh:
 		report = usagePriced()
+	case core.HarnessKindMcode:
+		report = notReported()
 	case core.HarnessKindAntigravity:
 		var windows []client.QuotaWindow
 		windows, err = AntigravityUsageQuery(ctx, sourceHome, environment)

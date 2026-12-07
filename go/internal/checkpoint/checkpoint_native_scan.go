@@ -738,6 +738,8 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 		selected = isOpencodeNativeArtifact(relative)
 	case core.HarnessKindAntigravity:
 		selected = isAntigravityNativeArtifact(relative, sessionID)
+	case core.HarnessKindMcode:
+		selected = false
 	case core.HarnessKindDsh:
 		selected = isDshSessionRecord(relative, sessionID) || isDshNativeLog(relative, sessionID)
 	default:

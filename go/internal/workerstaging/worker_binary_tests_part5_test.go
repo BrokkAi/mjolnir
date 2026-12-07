@@ -610,6 +610,14 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 			{"antigravity-cli/conversations/old.db", false},
 			{"settings.json", false},
 		}
+	case core.HarnessKindMcode:
+		return []fixtureEntry{
+			{"config.yaml", true},
+			{"preferences/mcode-region.json", true},
+			{"AGENTS.md", true},
+			{"skills/review/SKILL.md", true},
+			{"sessions/native/session.json", false},
+		}
 	case core.HarnessKindDsh:
 		// dsh-acp keeps only its sessions, written atomically through a
 		// temporary file beside each record.
@@ -664,6 +672,11 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		for _, entry := range fixtureHomeEntries(kind) {
 			writeFixture(t, filepath.Join(home, entry.path), []byte(`{"fixture":true}`))
 		}
+		if kind == core.HarnessKindMcode {
+			if err := core.WriteCredentialFile(kind, filepath.Join(home, kind.CredentialFileName()), LoginBytes(kind, 1)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if kind == core.HarnessKindOpenCode {
 			WriteOpencodeDatabase(filepath.Join(home, ".data/opencode/opencode.db"), "sk-fixture")
 		}
@@ -678,6 +691,11 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 			if entry.staged {
 				expected = append(expected, entry.path)
 			}
+		}
+		if kind == core.HarnessKindMcode {
+			expected = append(expected, kind.CredentialFileName(),
+				"auth/prod/en/mcode-public/auth-state.json",
+				"auth/prod/en/mcode-public/auth.lock")
 		}
 		if kind == core.HarnessKindOpenCode {
 			expected = append(expected, kind.CredentialFileName())

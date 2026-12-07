@@ -208,6 +208,11 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 		// DSH owns its native home, but a session starts with only the
 		// generated instructions and inert skills tree below. Its API key is
 		// resolved into the launch environment, not copied from DSH's store.
+	case core.HarnessKindMcode:
+		entries = []profileConfigurationEntry{
+			{"config.yaml", false},
+			{"preferences", false},
+		}
 	}
 	entries = append(entries, profileConfigurationEntry{harness.AgentInstructionsFile(), false})
 	for _, directory := range harness.SyncedSkillDirs() {
@@ -283,6 +288,19 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 	for _, err := range failures {
 		if err != nil {
 			return err
+		}
+	}
+	if harness == core.HarnessKindMcode {
+		marker := harness.CredentialFileName()
+		snapshot, bytes, err := core.ReadCredentialFile(harness, pathJoin(source, marker))
+		if err != nil {
+			return err
+		}
+		if snapshot.Present {
+			stagedCopy := core.CredentialCopyForHarness(harness, bytes)
+			if err := core.WriteCredentialFile(harness, pathJoin(destination, marker), stagedCopy); err != nil {
+				return err
+			}
 		}
 	}
 	if err := stageLayeredSkills(harness, skillSources, destination); err != nil {

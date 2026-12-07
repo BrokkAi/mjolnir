@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 
 	// The SQLite driver WriteOpencodeDatabase opens.
@@ -173,6 +175,19 @@ func LoginBytes(kind core.HarnessKind, generation int64) []byte {
 		}}
 	case core.HarnessKindDsh:
 		panic("DSH keeps no login; its key comes from DEEPSEEK_API_KEY")
+	case core.HarnessKindMcode:
+		login = jsonvalue.Object{
+			{Key: "schemaVersion", Value: int64(1)},
+			{Key: "accessToken", Value: "access"},
+			{Key: "refreshToken", Value: "grant"},
+			{Key: "tokenType", Value: "Bearer"},
+			{Key: "clientId", Value: "mcode-public"},
+			{Key: "scopes", Value: []any{"agent.default"}},
+			{Key: "audience", Value: "agent-backend"},
+			{Key: "generation", Value: generation},
+			{Key: "loginEpoch", Value: "login"},
+			{Key: "expiresAtMs", Value: int64(1_790_000_000_000) + generation*1000},
+		}
 	default:
 		panic(fmt.Sprintf("no login fixture for %s", kind))
 	}

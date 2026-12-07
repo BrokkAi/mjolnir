@@ -158,6 +158,7 @@ func TestEveryHarnessReportsExpiryOnlyWhereHelCanRefreshAheadOfIt(t *testing.T) 
 		{HarnessKindOpenCode, []byte(`[{"id":"cred_1","integrationID":"anthropic","label":"OAuth","active":true,"value":{"type":"oauth","refresh":"r","access":"a","expires":1756000000000}}]`), nil, nil},
 		{HarnessKindMuse, []byte(`{"schema_version":1,"providers":{"meta":{"access_token":"a","refresh_token":"r","expires_at":1756000000,"mechanism":"oauth"}}}`), credentialsInt(1_756_000_000_000), credentialsInt(1_756_000_000_000)},
 		{HarnessKindAntigravity, []byte(`{"token":{"access_token":"a","refresh_token":"r","expiry":"2026-08-17T02:19:01.724226598Z"}}`), credentialsInt(1_786_933_141_724), nil},
+		{HarnessKindMcode, []byte(`{"expiresAtMs":1756000000000,"loginEpoch":"fixture"}`), credentialsInt(1_756_000_000_000), nil},
 		// DSH has no login; a file in its place orders nothing.
 		{HarnessKindDsh, claudeCredentials(t, 1_755_000_000_000), nil, nil},
 	}

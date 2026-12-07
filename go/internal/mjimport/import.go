@@ -141,7 +141,7 @@ func RecentProjectDirectories(
 		return NativeProjectSeed{Directories: directories, Errors: [][2]string{}}, nil
 	case core.HarnessKindMuse:
 		return museRecentDirectories(home, limit, executor)
-	case core.HarnessKindOpenCode, core.HarnessKindDsh, core.HarnessKindAntigravity:
+	case core.HarnessKindOpenCode, core.HarnessKindDsh, core.HarnessKindAntigravity, core.HarnessKindMcode:
 		// OpenCode sessions live in a SQLite database that Mjolnir cannot
 		// read yet, and no reader of dsh-acp's session records exists yet,
 		// so the catalog has no histories to seed from this home.
@@ -373,6 +373,8 @@ func importHarnessDebug(kind core.HarnessKind) string {
 		return "Dsh"
 	case core.HarnessKindAntigravity:
 		return "Antigravity"
+	case core.HarnessKindMcode:
+		return "Mcode"
 	}
 	return string(kind)
 }

@@ -32,6 +32,8 @@ func toolName(kind core.HarnessKind) string {
 		return "dsh"
 	case core.HarnessKindAntigravity:
 		return "antigravity"
+	case core.HarnessKindMcode:
+		return "mcode"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(kind)))
 }

@@ -43,7 +43,7 @@ func reviewerRemoveSessionEnvironment(environment map[string]string) {
 // which the caller removes once the reviewer is gone; "" when the harness
 // keeps no staged home to copy.
 func reviewerProfileStage(harness core.HarnessKind, environment map[string]string, args []string) (string, error) {
-	if harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh {
+	if harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh || harness == core.HarnessKindMcode {
 		return "", nil
 	}
 	value, ok := environment[harness.HomeEnv()]
@@ -151,7 +151,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 			}
 		}
 	default:
-		panic("unreachable: OpenCode and DSH stage no reviewer home")
+		panic("unreachable: OpenCode, DSH and MiniMax Code stage no reviewer home")
 	}
 	harness.ConfigureStagedHomeEnvironment(home, environment)
 	staged = true

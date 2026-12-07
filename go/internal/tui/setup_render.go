@@ -832,6 +832,8 @@ func managedHarnessDescription(kind core.HarnessKind) string {
 		return "DeepSeek API key"
 	case core.HarnessKindAntigravity:
 		return "Google OAuth login"
+	case core.HarnessKindMcode:
+		return "MiniMax OAuth login"
 	}
 	panic("unknown harness kind " + string(kind))
 }

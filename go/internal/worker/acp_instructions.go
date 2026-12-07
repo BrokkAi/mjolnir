@@ -65,7 +65,7 @@ func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events *r
 // staging delivers them or there are none, or when the adapter has no
 // channel for them (which is reported).
 func deliver(ctx context.Context, spec *LaunchSpec, capabilities *schema.AgentCapabilities, adapterVersion *string, text string, events *runtimeEventQueue) (SystemPromptAppend, error) {
-	if core.DeliveredByStaging(spec.Harness) || text == "" {
+	if spec.Harness == core.HarnessKindMcode || core.DeliveredByStaging(spec.Harness) || text == "" {
 		return nil, nil
 	}
 	if capabilities.SessionCapabilities != nil && capabilities.SessionCapabilities.SystemPrompt != nil {

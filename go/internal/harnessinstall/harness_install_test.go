@@ -1001,6 +1001,44 @@ func TestCompatibleSystemNodeIsReusedWithoutDownloading(t *testing.T) {
 	}
 }
 
+// systemNodeIsCompatible is Rust's test-only system_node_is_compatible.
+func systemNodeIsCompatible(ctx context.Context, environment map[string]string, minimumVersion string) bool {
+	return systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, nil, nil)
+}
+
+// ensureNodeRuntimeFromMetadata is Rust's test-only
+// ensure_node_runtime_from_metadata.
+func ensureNodeRuntimeFromMetadata(ctx context.Context, root string, environment map[string]string, metadata any) (*ManagedNodeRuntime, error) {
+	if systemNodeIsCompatible(ctx, environment, core.NodeMinimumVersion) {
+		return nil, nil
+	}
+	return installManagedNode(ctx, root, environment, metadata, core.NodeMinimumVersion)
+}
+
+func TestMcodeNodeProbeObeysThePinnedPackagesEngineRange(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	temp := t.TempDir()
+	environment := harnessTestFakeNodeTools(t, temp, filepath.Join(temp, "unused"))
+	maximum, excluded := uint64(27), uint64(23)
+	for _, test := range []struct {
+		version  string
+		expected bool
+	}{
+		{"22.18.0", false},
+		{"22.19.0", true},
+		{"23.0.0", false},
+		{"24.0.0", true},
+		{"26.0.0", true},
+		{"27.0.0", false},
+	} {
+		harnessTestExecutable(t, filepath.Join(temp, "bin/node"), fmt.Sprintf("#!/bin/sh\necho v%s\n", test.version))
+		if got := systemNodeIsCompatibleWithMaximum(context.Background(), environment,
+			core.HarnessNodeMinimumVersion(core.HarnessKindMcode), &maximum, &excluded); got != test.expected {
+			t.Fatalf("Node %s: got %v, want %v", test.version, got, test.expected)
+		}
+	}
+}
+
 func TestSystemNodeProbeDoesNotUseAProjectDependentShim(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
