@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -276,7 +277,7 @@ type RuntimeState struct {
 	availabilityRequested *controller.Notify
 	recentLaunch          *sessionruntime.WatchSender[*core.RecentLaunch]
 	recentLaunchUpdate    controller.Mutex[struct{}]
-	committed             *sessionruntime.WatchReceiver[sessionruntime.Result[*store.CommittedState]]
+	committed             *core.Watch[store.CommittedPublication]
 	// Automatic recovery attempts for fenced in-place Moves, keyed by
 	// session. See `maybe_recover_fenced_in_place_move`.
 	fencedMoveRecovery controller.Mutex[map[string]fencedMoveRecoveryState]
@@ -292,7 +293,7 @@ type RuntimeState struct {
 	startupPrompts controller.Mutex[map[string]startupQueue]
 	startupEnqueue controller.Mutex[struct{}]
 	// Orders worker admission against Move source sealing, independently per session.
-	startupDeliveryGates controller.Mutex[map[string]*controller.Mutex[struct{}]]
+	startupDeliveryGates controller.Mutex[map[string]weak.Pointer[controller.Mutex[struct{}]]]
 	// Per-target cancel admission: deduplicates concurrent and stale-projection
 	// interrupts targeting the same observed worker turn without letting
 	// delayed snapshots overwrite newer turns.
@@ -306,7 +307,7 @@ type RuntimeState struct {
 	// Per-workspace-owner gate serializing borrower sub-agent registration
 	// against checkout-mutating blocker remediation. Weak references reclaim
 	// entries automatically once no caller holds the gate.
-	borrowerRegistrationGates controller.Mutex[map[string]*controller.RwLock[struct{}]]
+	borrowerRegistrationGates controller.Mutex[map[string]weak.Pointer[controller.RwLock[struct{}]]]
 	workerUpgradeObserver     *WorkerUpgradeObserver
 	// Recent background notices, newest last, with the id of the next one.
 	// Bounded: a surface that never attaches must not make this grow.
@@ -336,10 +337,10 @@ type RuntimeState struct {
 	wiki sessionwiki.WikiIndexer
 	// Power-ranking table. Loaded from disk or the compiled baseline without
 	// waiting on the network; a background task refreshes it.
-	powerRanking accounts.PowerRankingStore
+	powerRanking *accounts.PowerRankingStore
 	// Trailing-60m quota velocity, durable placement reservations, and local
 	// category burn observations.
-	quotaTelemetry       accounts.QuotaTelemetryStore
+	quotaTelemetry       *accounts.QuotaTelemetryStore
 	preferredProfileLock controller.Mutex[struct{}]
 	// Wakes the quota telemetry task when role-assignment config changes, so
 	// refresh-time protection is recomputed without waiting for the poll.
@@ -605,7 +606,9 @@ func durableSessionState(controllerArg *controller.Controller, sessionID string)
 type startupQueue struct {
 	identity  *arcIdentity
 	lastError *string
-	cancel    context.Context
+	// cancel ends the drain; cancelCtx is the context the drain runs under.
+	cancelCtx context.Context
+	cancel    context.CancelFunc
 	task      *core.JoinHandle[struct{}]
 }
 
@@ -651,15 +654,12 @@ type activeLifecycle struct {
 	// The workspace a resume is claiming before its durable record changes.
 	// Workspace deletion consults this so it cannot race the claim.
 	resumeWorkspaceID *string
-	resumeDestination *struct {
-		V0 string
-		V1 string
-	}
-	notice     *string
-	requestKey *string
-	moveGuard  *sessionruntime.MoveMutationGuard
-	result     lifecycleWatch
-	acceptance lifecycleAcceptance
+	resumeDestination *[2]string
+	notice            *string
+	requestKey        *string
+	moveGuard         *sessionruntime.MoveMutationGuard
+	result            lifecycleWatch
+	acceptance        lifecycleAcceptance
 }
 
 type lifecyclePhase interface{ isLifecyclePhase() }
@@ -930,12 +930,12 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 func (l *lifecycleFailure) intoError() error {
 	var rebuilt error
 	if l.refusal != nil {
-		rebuilt = &lifecycleErrorContext{message: l.detail, cause: *l.refusal}
+		rebuilt = &errorContext{message: l.detail, cause: *l.refusal}
 	} else {
 		rebuilt = errors.New(l.detail)
 	}
 	if l.reason != nil {
-		return &lifecycleErrorContext{message: l.reason.String(), cause: rebuilt, value: *l.reason}
+		return &errorContext{message: l.reason.String(), cause: rebuilt, value: *l.reason}
 	}
 	return rebuilt
 }
@@ -958,21 +958,21 @@ func lifecycleFailureOfResult(result lifecycleResult) (*lifecycleFailure, bool) 
 	return nil, false
 }
 
-// lifecycleErrorContext is anyhow's `error.context(value)`: the error reads as
+// errorContext is anyhow's `error.context(value)`: the error reads as
 // the context followed by the error it wraps (anyhow's `{:#}`), and the
 // wrapped error stays on the chain. `value`, when set, is the context value
 // itself, so errors.As finds it as `downcast_ref` does.
-type lifecycleErrorContext struct {
+type errorContext struct {
 	message string
 	cause   error
 	value   error
 }
 
-func (e *lifecycleErrorContext) Error() string { return e.message + ": " + e.cause.Error() }
+func (e *errorContext) Error() string { return e.message + ": " + e.cause.Error() }
 
-func (e *lifecycleErrorContext) Unwrap() error { return e.cause }
+func (e *errorContext) Unwrap() error { return e.cause }
 
-func (e *lifecycleErrorContext) As(target any) bool {
+func (e *errorContext) As(target any) bool {
 	return e.value != nil && errors.As(e.value, target)
 }
 

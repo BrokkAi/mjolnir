@@ -30,6 +30,14 @@ func withOwner[T any](r *RuntimeState, read func(*runtimeStateOwner) T) T {
 	return read(owner)
 }
 
+// withOwner2 is withOwner for a read that answers a value and whether there is
+// one.
+func withOwner2[A, B any](r *RuntimeState, read func(*runtimeStateOwner) (A, B)) (A, B) {
+	owner := r.owner()
+	defer r.ownerField.Unlock()
+	return read(owner)
+}
+
 // arcIdentity is a value whose pointer is its identity, as an `Arc<()>` is in
 // Rust (`Arc::ptr_eq`). It has a byte so that two of them never share an
 // address, which Go allows for zero-sized values.
@@ -841,10 +849,10 @@ func (r *RuntimeState) owner() *runtimeStateOwner {
 	owner := r.ownerField.Lock()
 	if r.committed != nil {
 		current := r.committed.Borrow()
-		if current.Err != nil {
-			owner.store = storeStateUnavailable{value: current.Err.Error()}
-		} else {
-			owner.observeCommitted(current.Value)
+		if current.Err != "" {
+			owner.store = storeStateUnavailable{value: current.Err}
+		} else if current.State != nil {
+			owner.observeCommitted(current.State)
 		}
 	}
 	return owner
