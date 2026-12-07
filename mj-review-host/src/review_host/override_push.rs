@@ -100,7 +100,12 @@ async fn run_override(
         let outcome = resolve::push_action(
             &control,
             &session_id,
-            ReviewerAction::CaptureDelta { repositories },
+            ReviewerAction::CaptureDelta {
+                repositories,
+                default_base: findings.base_commits.is_empty()
+                    && findings.stacked.is_empty()
+                    && protocol >= mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL,
+            },
         )
         .await
         .map_err(|error| StartRefusal(format!("{error:#}")))?;
@@ -155,7 +160,12 @@ async fn run_override(
             "{}: {}..{} (tree {})\n",
             mj_review::bound_tail(&delta.root.to_string_lossy(), 1024, "repository path"),
             mj_review::bound_tail(
-                delta.base_commit.as_deref().unwrap_or("?"),
+                findings
+                    .base_commits
+                    .get(&delta.root)
+                    .map(String::as_str)
+                    .or(delta.base_commit.as_deref())
+                    .unwrap_or("?"),
                 128,
                 "base commit"
             ),
@@ -192,13 +202,20 @@ async fn run_override(
     // ref, which also moves the base of the next review.
     let base_moved = protocol < mj_core::relay::RELAY_REVIEW_BASE_PROTOCOL;
     let trees = findings.trees.clone();
+    if !findings.stacked.is_empty() && protocol < mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL {
+        return Err(StartRefusal(
+            "this session's worker is older than stacked review receipts; restart the session, then override again"
+                .into(),
+        ));
+    }
+    let stacked = findings.stacked.clone();
     resolve::push_action(
         &control,
         &session_id,
         if base_moved {
-            ReviewerAction::RecordReviewed { trees }
+            ReviewerAction::RecordReviewed { trees, stacked }
         } else {
-            ReviewerAction::RecordOverridden { trees }
+            ReviewerAction::RecordOverridden { trees, stacked }
         },
     )
     .await

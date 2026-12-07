@@ -5712,6 +5712,8 @@ fn old_review_rows_load_without_findings_and_recovery_keeps_new_findings() {
     assert!(state.push_findings.is_empty());
     assert!(state.open_reviews.is_empty());
     state.push_findings = vec![mj_core::storage::PushFindingsRecord {
+        base_commits: [(std::path::PathBuf::from("/workspace/app"), "base-1".into())].into(),
+        stacked: Default::default(),
         review_id: "review-1".into(),
         trees: [(
             std::path::PathBuf::from("/workspace/app"),
@@ -5754,6 +5756,7 @@ fn review_partials_commit_with_outcomes_and_are_not_repeated_after_reload() {
         ["/workspace/app", "/workspace/other"]
             .into_iter()
             .map(|root| mj_core::relay::RepoDelta {
+                stacked: None,
                 root: root.into(),
                 base_commit: Some("basecommit".into()),
                 head_commit: Some("headcommit".into()),
@@ -5910,6 +5913,8 @@ fn review_state_migration_moves_the_open_review_and_findings_into_lists() {
     );
     let mut state = TurnReviewState {
         push_findings: vec![mj_core::storage::PushFindingsRecord {
+            base_commits: Default::default(),
+            stacked: Default::default(),
             review_id: "earlier".into(),
             trees: [(PathBuf::from("/workspace"), ("tree".into(), "head".into()))].into(),
             synthesis: "a finding".into(),
@@ -6095,6 +6100,7 @@ fn a_finished_review_keeps_each_reviewers_output_after_its_session_is_destroyed(
         std::num::NonZeroUsize::new(2).unwrap(),
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -6357,6 +6363,7 @@ fn a_failed_reviewer_keeps_no_handback_from_another_command() {
         std::num::NonZeroUsize::MIN,
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -6432,6 +6439,7 @@ fn a_cancelled_review_keeps_the_host_decision_over_its_stored_verdict() {
         std::num::NonZeroUsize::MIN,
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -10059,6 +10067,7 @@ fn closing_one_of_two_open_reviews_finishes_only_that_review() {
             std::num::NonZeroUsize::new(1).unwrap(),
         );
         driver.delta_captured(vec![mj_core::relay::RepoDelta {
+            stacked: None,
             root: root.into(),
             base_commit: Some("base".into()),
             head_commit: Some("head".into()),
@@ -12317,12 +12326,11 @@ fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
         }
         record_permanent_child_close_intent(id).unwrap();
         let expected_kind = if matches!(
-            initial,
+            expected,
             SessionState::Disconnected
                 | SessionState::Checkpointing
                 | SessionState::Error
                 | SessionState::Closing
-                | SessionState::Parked
         ) {
             None
         } else {

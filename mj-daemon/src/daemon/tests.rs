@@ -8694,6 +8694,7 @@ async fn a_reviewer_create_failure_settles_its_open_review() {
         std::num::NonZeroUsize::new(1).unwrap(),
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: directory.path().into(),
         current_tree: "newtree".into(),
         patch: "+change".into(),
@@ -13756,6 +13757,7 @@ async fn exercise_child_close_with_a_nested_workspace(
             std::num::NonZeroUsize::new(1).unwrap(),
         );
         driver.delta_captured(vec![mj_core::relay::RepoDelta {
+            stacked: None,
             root: repository.path().into(),
             current_tree: "unreviewed".into(),
             patch: "+unfinished".into(),

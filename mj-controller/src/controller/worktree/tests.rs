@@ -25,6 +25,104 @@ use crate::targets::{
 
 use super::*;
 
+#[test]
+fn copy_source_origin_refs_preserves_only_valid_origin_head() {
+    let source = committed_repository();
+    let base = test_git(source.path(), &["rev-parse", "HEAD"]);
+    test_git(
+        source.path(),
+        &["update-ref", "refs/remotes/origin/trunk", &base],
+    );
+    for target in [
+        Some("refs/remotes/origin/trunk"),
+        None,
+        Some("refs/remotes/origin/missing"),
+        Some("refs/heads/main"),
+    ] {
+        let staging = tempfile::tempdir().unwrap();
+        test_git(staging.path(), &["init", "-q"]);
+        if let Some(target) = target {
+            test_git(
+                source.path(),
+                &["symbolic-ref", "refs/remotes/origin/HEAD", target],
+            );
+        } else {
+            test_git(
+                source.path(),
+                &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+            );
+        }
+        let checkout = ManagedWorktree {
+            kind: ManagedCheckoutKind::Clone,
+            source_project_directory: source.path().to_path_buf(),
+            source_repository: source.path().to_path_buf(),
+            worktree_root: staging.path().to_path_buf(),
+            branch: "main".into(),
+            target: ManagedWorktreeTarget::Local,
+            base_commit: Some(base.clone()),
+        };
+        copy_source_origin_refs(&ProcessExecutor, &checkout, staging.path()).unwrap();
+        let output = ProcessExecutor
+            .execute(&CommandSpec::new(
+                "git",
+                [
+                    "-C",
+                    staging.path().to_str().unwrap(),
+                    "symbolic-ref",
+                    "--quiet",
+                    "refs/remotes/origin/HEAD",
+                ],
+            ))
+            .unwrap();
+        if target == Some("refs/remotes/origin/trunk") {
+            assert_eq!(output.status, 0);
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                "refs/remotes/origin/trunk"
+            );
+        } else {
+            assert_eq!(output.status, 1, "target={target:?}");
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let refs_dir = source.path().join(".git/refs/remotes/origin");
+        let invalid_name = std::ffi::OsString::from_vec(b"invalid-\xff".to_vec());
+        std::fs::write(refs_dir.join(invalid_name), format!("{base}\n")).unwrap();
+        std::fs::write(
+            refs_dir.join("HEAD"),
+            b"ref: refs/remotes/origin/invalid-\xff\n",
+        )
+        .unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        test_git(staging.path(), &["init", "-q"]);
+        let checkout = ManagedWorktree {
+            kind: ManagedCheckoutKind::Clone,
+            source_project_directory: source.path().to_path_buf(),
+            source_repository: source.path().to_path_buf(),
+            worktree_root: staging.path().to_path_buf(),
+            branch: "main".into(),
+            target: ManagedWorktreeTarget::Local,
+            base_commit: Some(base),
+        };
+        copy_source_origin_refs(&ProcessExecutor, &checkout, staging.path()).unwrap();
+        let output = ProcessExecutor
+            .execute(&CommandSpec::new(
+                "git",
+                [
+                    "-C",
+                    staging.path().to_str().unwrap(),
+                    "symbolic-ref",
+                    "--quiet",
+                    "refs/remotes/origin/HEAD",
+                ],
+            ))
+            .unwrap();
+        assert_eq!(output.status, 1);
+    }
+}
+
 // Hard-won: 68ea3d747: cached refs must keep alternate-only objects and copy in one batch.
 #[test]
 #[cfg_attr(
@@ -161,7 +259,21 @@ fn managed_clone_copies_large_origin_ref_sets_in_one_command() {
             "refs/remotes/origin",
         ],
     );
-    assert_eq!(copied, refs.trim_end());
+    assert_eq!(
+        copied
+            .lines()
+            .filter(|line| !line.starts_with("update refs/remotes/origin/HEAD "))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        refs.trim_end()
+    );
+    assert_eq!(
+        test_git(
+            &checkout.worktree_root,
+            &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]
+        ),
+        "refs/remotes/origin/branch-0000"
+    );
     assert!(!checkout.worktree_root.join(".git/FETCH_HEAD").exists());
     let commands = executor.0.borrow();
     let copies: Vec<_> = commands

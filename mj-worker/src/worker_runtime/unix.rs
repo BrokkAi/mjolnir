@@ -4,7 +4,7 @@ mod dispatch;
 pub(super) mod git_env;
 mod kimi;
 mod live_sync;
-mod requests;
+pub(super) mod requests;
 mod supervisor;
 use antigravity::*;
 pub(crate) use dispatch::*;
