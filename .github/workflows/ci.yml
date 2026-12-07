@@ -12,11 +12,19 @@ on:
         required: false
         type: boolean
         default: false
+      commit:
+        description: Exact commit to validate; empty uses the caller's commit
+        required: false
+        type: string
+        default: ''
 
 # Jobs build and run pull-request code (build scripts, tests); none writes to
 # the repository, so the token is read-only and checkouts keep no credentials.
 permissions:
   contents: read
+
+env:
+  CI_COMMIT: ${{ inputs.commit || github.sha }}
 
 # A pull request keeps only the run for its newest commit. Every pushed commit
 # gets its own group and runs to completion: master receives pushes more often
@@ -36,6 +44,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@1.99.1
       with:
@@ -48,6 +57,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@1.99.1
     - name: Cache pinned cargo-machete
@@ -69,6 +79,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Test RunsOn launch-template helper
@@ -159,6 +170,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
@@ -229,6 +241,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
@@ -282,11 +295,15 @@ jobs:
     name: macOS
     if: ${{ github.ref_type == 'tag' || inputs.force_platforms }}
     uses: ./.github/workflows/macos.yml
+    with:
+      commit: ${{ inputs.commit }}
 
   windows:
     name: Windows
     if: ${{ github.ref_type == 'tag' || inputs.force_platforms }}
     uses: ./.github/workflows/windows.yml
+    with:
+      commit: ${{ inputs.commit }}
 
   portable-worker:
     name: Portable worker (x86_64-unknown-linux-musl)
@@ -294,6 +311,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@1.99.1
       with:
@@ -319,6 +337,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
@@ -370,6 +389,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
       with:
+        ref: ${{ env.CI_COMMIT }}
         persist-credentials: false
 
     - name: Install Rust toolchain
@@ -406,6 +426,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ env.CI_COMMIT }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
@@ -439,6 +460,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ env.CI_COMMIT }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:

@@ -128,6 +128,7 @@ impl OperatorAway {
             .restart_after_prompt = Some(request_id);
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn take_restart_after_prompt(&self, request_id: &str) -> bool {
         let mut state = self.0.lock().expect("operator-away state lock poisoned");
         if state.restart_after_prompt.as_deref() == Some(request_id) {

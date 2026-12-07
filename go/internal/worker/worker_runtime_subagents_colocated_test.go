@@ -60,32 +60,35 @@ func colocatedReviewRequest(id string) core.SubagentToolRequest {
 
 func colocatedFinishTurn(t *testing.T, relay *RelayCell, commandID string) ReportableLocalFinish {
 	t.Helper()
-	owner := relay.Lock()
-	defer owner.Unlock()
-	rtMust(owner.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
-	finish := owner.takeReportableLocalFinish()
-	if finish == nil {
-		t.Fatal("a clean handback turn reports locally")
-	}
-	return *finish
+	return RelayWriteValue(relay, func(owner *DurableRelay) ReportableLocalFinish {
+
+		rtMust(owner.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+		finish := owner.takeReportableLocalFinish()
+		if finish == nil {
+			t.Fatal("a clean handback turn reports locally")
+		}
+		return *finish
+	})
 }
 
 func colocatedFinishedReports(relay *RelayCell) []core.SubagentFinishedReport {
-	owner := relay.Lock()
-	defer owner.Unlock()
-	var reports []core.SubagentFinishedReport
-	for _, event := range owner.pendingMailboxEvents() {
-		if finished, ok := event.Body.(core.MailboxEventBodySubagentFinished); ok {
-			reports = append(reports, core.DeepClone(*finished.Report))
+	return RelayWriteValue(relay, func(owner *DurableRelay) []core.SubagentFinishedReport {
+
+		var reports []core.SubagentFinishedReport
+		for _, event := range owner.pendingMailboxEvents() {
+			if finished, ok := event.Body.(core.MailboxEventBodySubagentFinished); ok {
+				reports = append(reports, core.DeepClone(*finished.Report))
+			}
 		}
-	}
-	return reports
+		return reports
+	})
 }
 
 func colocatedPendingKey(relay *RelayCell, key string) bool {
-	owner := relay.Lock()
-	defer owner.Unlock()
-	return slices.ContainsFunc(owner.pendingMailboxEvents(), func(event core.MailboxEvent) bool { return event.Key == key })
+	return RelayWriteValue(relay, func(owner *DurableRelay) bool {
+
+		return slices.ContainsFunc(owner.pendingMailboxEvents(), func(event core.MailboxEvent) bool { return event.Key == key })
+	})
 }
 
 func colocatedWaitUntil(t *testing.T, what string, condition func() bool) {
@@ -157,15 +160,16 @@ func colocatedChildTarget(t *testing.T, pair workerPair) peerTarget {
 }
 
 func colocatedReturnedEvents(relay *RelayCell) []core.MailboxEvent {
-	owner := relay.Lock()
-	defer owner.Unlock()
-	var returned []core.MailboxEvent
-	for _, event := range owner.pendingMailboxEvents() {
-		if strings.HasPrefix(event.Key, "daemon-returned-") {
-			returned = append(returned, event)
+	return RelayWriteValue(relay, func(owner *DurableRelay) []core.MailboxEvent {
+
+		var returned []core.MailboxEvent
+		for _, event := range owner.pendingMailboxEvents() {
+			if strings.HasPrefix(event.Key, "daemon-returned-") {
+				returned = append(returned, event)
+			}
 		}
-	}
-	return returned
+		return returned
+	})
 }
 
 // Milestone 5 scenario 1: a parent and its own borrowed child keep working
@@ -210,10 +214,11 @@ func TestOfflineColocatedLifecycleReportsLocallyAndRecoversOnDaemonReturn(t *tes
 		t.Fatalf("report = %+v", reports[0])
 	}
 	colocatedWaitUntil(t, "the child records the parent's acceptance ordinal", func() bool {
-		owner := childRelay.Lock()
-		defer owner.Unlock()
-		return slices.ContainsFunc(owner.locallyReportedFinishes(), func(receipt core.LocalFinishReceipt) bool {
-			return receipt.ParentAcceptedOrdinal != nil
+		return RelayWriteValue(childRelay, func(owner *DurableRelay) bool {
+
+			return slices.ContainsFunc(owner.locallyReportedFinishes(), func(receipt core.LocalFinishReceipt) bool {
+				return receipt.ParentAcceptedOrdinal != nil
+			})
 		})
 	})
 
@@ -473,16 +478,16 @@ func TestAPeerMessageWaitsForTheDaemonQueuedPredecessor(t *testing.T) {
 	if payload["status"] != "accepted" || payload["event_key"] != "subagent-message-message-2" {
 		t.Fatalf("%v", payload)
 	}
-	owner := childRelay.Lock()
 	var keys []string
-	seen := false
-	for _, event := range owner.pendingMailboxEvents() {
-		seen = seen || event.Key == "subagent-message-message-1"
-		if seen {
-			keys = append(keys, event.Key)
+	childRelay.Read(func(owner *DurableRelay) {
+		seen := false
+		for _, event := range owner.pendingMailboxEvents() {
+			seen = seen || event.Key == "subagent-message-message-1"
+			if seen {
+				keys = append(keys, event.Key)
+			}
 		}
-	}
-	owner.Unlock()
+	})
 	if !slices.Equal(keys, []string{"subagent-message-message-1", "subagent-message-message-2"}) {
 		t.Fatalf("message-2 is accepted strictly after its predecessor: %q", keys)
 	}

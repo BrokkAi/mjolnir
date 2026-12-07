@@ -46,6 +46,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // acpEventChannelCapacity is the ACP runtime's event channel capacity.
@@ -477,14 +478,17 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	commands := newCommandChannel(acpCommandChannelCapacity)
 	events := newRuntimeEventQueue(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
-	guard := relay.Lock()
-	// Any committed reload has rolled forward into config by now.
-	if err := guard.AdoptLaunch(&config); err != nil {
-		guard.Unlock()
+	bootConfig := config
+	acceptedConfig, err := RelayWriteResult(relay, func(guard *DurableRelay) (core.AcceptedSessionConfig, error) {
+		// Any committed reload has rolled forward into config by now.
+		if err := guard.AdoptLaunch(&bootConfig); err != nil {
+			return core.AcceptedSessionConfig{}, err
+		}
+		return acceptedConfigForBoot(&bootConfig, guard, setup.resumeSession), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	acceptedConfig := acceptedConfigForBoot(&config, guard.DurableRelay, setup.resumeSession)
-	guard.Unlock()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	if err := setup.supervisorSpec.writeSpec(supervisorPath); err != nil {
 		return nil, err
@@ -529,15 +533,22 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 
-	guard = relay.Lock()
-	acpActivity := guard.AcpActivityClock()
-	stepClock := guard.StepClock()
-	toolsInFlight := guard.ToolsInFlight()
-	turnContext := guard.TurnContext()
-	loginIdentity := guard.loginIdentity
-	operatorAway := guard.operatorAway
-	accepted := guard.AcceptedConfig()
-	guard.Unlock()
+	var acpActivity core.AcpActivityClock
+	var stepClock *core.StepClock
+	var toolsInFlight *core.ToolsInFlight
+	var turnContext *transcript.TurnContext
+	var loginIdentity *ClaudeLoginIdentity
+	var operatorAway *OperatorAway
+	var accepted *Shared[core.AcceptedSessionConfig]
+	relay.Read(func(guard *DurableRelay) {
+		acpActivity = guard.AcpActivityClock()
+		stepClock = guard.StepClock()
+		toolsInFlight = guard.ToolsInFlight()
+		turnContext = guard.TurnContext()
+		loginIdentity = guard.loginIdentity
+		operatorAway = guard.operatorAway
+		accepted = guard.AcceptedConfig()
+	})
 	{
 		shared, unlock := accepted.Lock()
 		*shared = acceptedConfig
@@ -546,39 +557,42 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	shellCleanup := userShells.completionTracker()
 	if request := config.GoalResumeRequest; request != nil {
 		if err := func() error {
-			guard := relay.Lock()
-			defer guard.Unlock()
-			if answered := guard.OperationalState().Goal.AnsweredResume; answered != nil && *answered == *request {
-				return nil
-			}
-			encoded, err := json.Marshal(map[string]any{
-				"sessionUpdate": "session_info_update",
-				"_meta":         map[string]any{"mjGoalResumePending": *request},
+			return RelayWriteValue(relay, func(guard *DurableRelay) error {
+
+				if answered := guard.OperationalState().Goal.AnsweredResume; answered != nil && *answered == *request {
+					return nil
+				}
+				encoded, err := json.Marshal(map[string]any{
+					"sessionUpdate": "session_info_update",
+					"_meta":         map[string]any{"mjGoalResumePending": *request},
+				})
+				if err != nil {
+					return err
+				}
+				var update acpschema.SessionUpdate
+				if err := json.Unmarshal(encoded, &update); err != nil {
+					return err
+				}
+				_, err = guard.RecordSessionUpdate(update)
+				return err
 			})
-			if err != nil {
-				return err
-			}
-			var update acpschema.SessionUpdate
-			if err := json.Unmarshal(encoded, &update); err != nil {
-				return err
-			}
-			_, err = guard.RecordSessionUpdate(update)
-			return err
 		}(); err != nil {
 			return nil, err
 		}
 	}
-	guard = relay.Lock()
-	goal := guard.OperationalState().Goal
-	guard.Unlock()
+	var goal core.GoalState
+	relay.Read(func(guard *DurableRelay) {
+		goal = guard.OperationalState().Goal
+	})
 	goalRecovery := NewShared(core.GoalRecoveryContext{
 		State:   goal,
 		Request: config.GoalResumeRequest,
 		Journal: func(update acpschema.SessionUpdate) error {
-			guard := relay.Lock()
-			defer guard.Unlock()
-			_, err := guard.RecordSessionUpdate(update)
-			return err
+			return RelayWriteValue(relay, func(guard *DurableRelay) error {
+
+				_, err := guard.RecordSessionUpdate(update)
+				return err
+			})
 		},
 	})
 	additionalDirectories := acpSessionDirectories(&config, setup.sessionEnvironment)
@@ -747,27 +761,28 @@ func (p *preparationThreads) idleNow() <-chan struct{} {
 // refusal a cancellation rather than a startup failure. On refusal the wakes
 // stay with the preparation for the sealed relay.
 func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *RelayCell, status *core.Watch[preparationSnapshot], dispatchWakes **dispatchWakeChannel, services preparedConnectionServices) (*dispatchWakeChannel, error) {
-	guard := relay.Lock()
-	defer guard.Unlock()
-	if guard.SealedByClose() {
-		cancel()
-	}
-	if ctx.Err() != nil {
-		return nil, errors.New("preparation cancelled before the bridge started")
-	}
-	if handoff, ok := ctx.Value(preparationHandoffKey{}).(*preparationHandoff); ok && !handoff.start() {
-		return nil, errors.New("preparation cancelled before the bridge started")
-	}
-	wakes := *dispatchWakes
-	if wakes == nil {
-		return nil, errors.New("preparation lost ownership of relay dispatch wake channel")
-	}
-	*dispatchWakes = nil
-	status.SendReplace(preparationSnapshot{
-		state:    core.HarnessPreparationStarted{},
-		services: &services,
+	return RelayWriteResult(relay, func(guard *DurableRelay) (*dispatchWakeChannel, error) {
+
+		if guard.SealedByClose() {
+			cancel()
+		}
+		if ctx.Err() != nil {
+			return nil, errors.New("preparation cancelled before the bridge started")
+		}
+		if handoff, ok := ctx.Value(preparationHandoffKey{}).(*preparationHandoff); ok && !handoff.start() {
+			return nil, errors.New("preparation cancelled before the bridge started")
+		}
+		wakes := *dispatchWakes
+		if wakes == nil {
+			return nil, errors.New("preparation lost ownership of relay dispatch wake channel")
+		}
+		*dispatchWakes = nil
+		status.SendReplace(preparationSnapshot{
+			state:    core.HarnessPreparationStarted{},
+			services: &services,
+		})
+		return wakes, nil
 	})
-	return wakes, nil
 }
 
 // startBridge starts the bridge and its coordinator once publishStarted
@@ -982,9 +997,10 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		if prepSnapshot != nil {
 			harnessPreparation = prepSnapshot.state
 		}
-		observer := relay.Observe()
-		state := observer.OperationalState()
-		observer.Unlock()
+		var state core.RelayOperationalState
+		relay.Read(func(observer *DurableRelay) {
+			state = observer.OperationalState()
+		})
 		state.HarnessPreparation = harnessPreparation
 		latestOrdinal := state.LatestOrdinal
 		digest, err := core.RelayStateDigest(&state)
@@ -1518,14 +1534,14 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	if credentials.err == nil && credentials.endpoint.Harness != core.HarnessKindClaude {
 		endpoint := credentials.endpoint
 		go func() {
-			observer := relay.Observe()
-			identity := observer.loginIdentity
-			observer.Unlock()
+			identity := RelayReadValue(relay, func(observer *DurableRelay) *ClaudeLoginIdentity {
+				return observer.loginIdentity
+			})
 			if err := observeInitialLogin(context.Background(), &endpoint, identity); err != nil {
 				slog.Warn("could not read the session's staged login", "error", err)
 			}
 			// Make the new observation visible to a relay change waiter.
-			relay.Lock().Unlock()
+			relay.Write(func(*DurableRelay) {})
 		}()
 	}
 	// Client tasks are detached, so a durable failure they cannot recover
@@ -1567,18 +1583,19 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	}
 
 	executionClosed := func() bool {
-		guard := relay.Lock()
-		defer guard.Unlock()
-		return guard.OperationalState().Execution == core.RelayExecutionStateClosed
+		return RelayReadValue(relay, func(guard *DurableRelay) bool {
+			return guard.OperationalState().Execution == core.RelayExecutionStateClosed
+		})
 	}
 	if checkpointOnly || executionClosed() {
 		// A durable close is a seal, including across target or daemon
 		// restarts. Keep the relay attachable so the controller can catch up
 		// and complete its checkpoint, but never reopen the ACP session.
 		if checkpointOnly {
-			guard := relay.Lock()
-			err := guard.DispatchCheckpointOnly()
-			guard.Unlock()
+			var err error
+			relay.Write(func(guard *DurableRelay) {
+				err = guard.DispatchCheckpointOnly()
+			})
 			if err != nil {
 				return err
 			}
@@ -1703,9 +1720,10 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// flushRelay journals what the relay holds in memory before a clean
 	// exit or a suspend: buffered streamed text and the acknowledgement.
 	flushRelay := func() error {
-		guard := relay.Lock()
-		defer guard.Unlock()
-		return guard.flushForCleanShutdown()
+		return RelayWriteValue(relay, func(guard *DurableRelay) error {
+
+			return guard.flushForCleanShutdown()
+		})
 	}
 	finishSuspended := func(request core.SuspendRequest) error {
 		abortClients()
@@ -1784,13 +1802,13 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	case preparationOutcomeStarted:
 		running = outcome.Value
 	case preparationOutcomeFailed:
-		guard := relay.Lock()
-		if operationID, storeID, ok := guard.committedReloadOperation(); ok {
-			if err := guard.markInPlaceHarnessFailedAfterCommit(operationID, storeID, outcome.Value.Error()); err != nil {
-				slog.Warn("could not persist committed reload preparation failure", "persist_error", err)
+		relay.Write(func(guard *DurableRelay) {
+			if operationID, storeID, ok := guard.committedReloadOperation(); ok {
+				if err := guard.markInPlaceHarnessFailedAfterCommit(operationID, storeID, outcome.Value.Error()); err != nil {
+					slog.Warn("could not persist committed reload preparation failure", "persist_error", err)
+				}
 			}
-		}
-		guard.Unlock()
+		})
 		// The exit record carries the typed failure, so the daemon stops
 		// restarting this harness and reports why it could not start.
 		abortClients()
@@ -1882,9 +1900,10 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return acpResult
 		}
 		failure := fmt.Errorf("ACP runtime task stopped: %s", acpJoinErr)
-		guard := relay.Lock()
-		_, err := guard.RecordObservation(core.RelayObservationWarning{Message: failure.Error()})
-		guard.Unlock()
+		var err error
+		relay.Write(func(guard *DurableRelay) {
+			_, err = guard.RecordObservation(core.RelayObservationWarning{Message: failure.Error()})
+		})
 		if err != nil {
 			return err
 		}
@@ -2389,9 +2408,10 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 			}
 			_ = log.Close()
 		}
-		guard := relay.Lock()
-		_, err := guard.RecordObservation(core.RelayObservationNotice{Message: message})
-		guard.Unlock()
+		var err error
+		relay.Write(func(guard *DurableRelay) {
+			_, err = guard.RecordObservation(core.RelayObservationNotice{Message: message})
+		})
 		if err != nil {
 			return false, nil, err
 		}
@@ -3054,14 +3074,15 @@ func prepareHarnessPrivate(
 			if err != nil {
 				return struct{}{}, err
 			}
-			guard := relay.Lock()
-			defer guard.Unlock()
-			for _, message := range notices {
-				if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
-					return struct{}{}, err
+			return RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
+
+				for _, message := range notices {
+					if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
+						return struct{}{}, err
+					}
 				}
-			}
-			return struct{}{}, nil
+				return struct{}{}, nil
+			})
 		}); err != nil {
 			return nil, err
 		}
@@ -3126,11 +3147,12 @@ func prepareHarnessPrivate(
 	setup, _ = freezeHandoff.take()
 	if projectToolsRoots != nil && projectToolsApplied {
 		if err := projectToolsApplyEnvironment(preparedHarness.environment, *projectToolsRoots, nil); err != nil {
-			guard := relay.Lock()
-			_, recordErr := guard.RecordObservation(core.RelayObservationNotice{
-				Message: fmt.Sprintf("Project tools environment could not be applied: %s. The session will continue.", err),
+			var recordErr error
+			relay.Write(func(guard *DurableRelay) {
+				_, recordErr = guard.RecordObservation(core.RelayObservationNotice{
+					Message: fmt.Sprintf("Project tools environment could not be applied: %s. The session will continue.", err),
+				})
 			})
-			guard.Unlock()
 			if recordErr != nil {
 				preparedHarness.Release()
 				return nil, recordErr
@@ -3247,13 +3269,13 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		}
 	}()
 	{
-		guard := relay.Lock()
-		guard.SetSteeringDeliveryMode(config.Harness, environment.boundaryMailboxHookAvailable)
-		// Resolved before the harness starts, so no hook can drain earlier.
-		if environment.mailboxDeliveryMode != nil {
-			guard.SetMailboxDeliveryMode(*environment.mailboxDeliveryMode)
-		}
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			guard.SetSteeringDeliveryMode(config.Harness, environment.boundaryMailboxHookAvailable)
+			// Resolved before the harness starts, so no hook can drain earlier.
+			if environment.mailboxDeliveryMode != nil {
+				guard.SetMailboxDeliveryMode(*environment.mailboxDeliveryMode)
+			}
+		})
 	}
 	var managedCacheRoot *string
 	if preparedHarness.managed != nil {
@@ -3531,9 +3553,10 @@ func deliverDaemonReturnNotice(presence *DaemonPresence, notice *DaemonReturnNot
 		return
 	}
 	text := daemonReturnNoticeText(notice)
-	guard := relay.Lock()
-	err := guard.DeliverAgentWake("mjolnir", "daemon-returned-"+notice.IncidentID, text)
-	guard.Unlock()
+	var err error
+	relay.Write(func(guard *DurableRelay) {
+		err = guard.DeliverAgentWake("mjolnir", "daemon-returned-"+notice.IncidentID, text)
+	})
 	if err != nil {
 		slog.Warn("could not journal the daemon-return wake", "error", err.Error())
 		presence.restoreNotice(notice)
@@ -3777,10 +3800,11 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				}
 				continue
 			case core.RelayRequestSetOperatorAway:
-				guard := relay.Lock()
-				guard.operatorAway.set(core.OperatorPresence{Away: request.Away, Revision: request.Revision})
-				state := guard.OperationalState()
-				guard.Unlock()
+				var state core.RelayOperationalState
+				relay.Write(func(guard *DurableRelay) {
+					guard.operatorAway.set(core.OperatorPresence{Away: request.Away, Revision: request.Revision})
+					state = guard.OperationalState()
+				})
 				if err := respond(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: state}}, "set_operator_away"); err != nil {
 					return err
 				}
@@ -3800,9 +3824,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 						return ctx.Err()
 					}
 					if err := func() error {
-						guard := relay.Lock()
-						defer guard.Unlock()
-						return guard.resumeAfterAdoptionWait()
+						return RelayWriteValue(relay, func(guard *DurableRelay) error {
+
+							return guard.resumeAfterAdoptionWait()
+						})
 					}(); err != nil {
 						return err
 					}
@@ -3943,9 +3968,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				} else {
 					_, releaseRetired = credentials.read()
 				}
-				observer := relay.Observe()
-				held := observer.inPlaceMoveHoldActive()
-				observer.Unlock()
+				var held bool
+				relay.Read(func(observer *DurableRelay) {
+					held = observer.inPlaceMoveHoldActive()
+				})
 				root := relayRoot
 				type answered struct {
 					payload core.RelayResponsePayload
@@ -4027,10 +4053,12 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				// InPlaceMoveDispatchHeld replies, and every post-hold
 				// request observes the hold and refuses.
 				currentCredentials, releaseCredentials := credentials.read()
-				observer := relay.Observe()
-				moveHeld := observer.inPlaceMoveHoldActive()
-				loginIdentity := observer.loginIdentity
-				observer.Unlock()
+				var moveHeld bool
+				var loginIdentity *ClaudeLoginIdentity
+				relay.Read(func(observer *DurableRelay) {
+					moveHeld = observer.inPlaceMoveHoldActive()
+					loginIdentity = observer.loginIdentity
+				})
 				var response core.RelayResponseEnvelope
 				if moveHeld {
 					response = core.RelayResponseEnvelope{
@@ -4058,7 +4086,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					}
 				} else if loginObserved {
 					// A failed read can withdraw the previous observation.
-					relay.Lock().Unlock()
+					relay.Write(func(*DurableRelay) {})
 				}
 				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 					return err
@@ -4069,9 +4097,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				operation := core.RelayRequestMethodName(envelope.Request)
 				memoryCtx, cancelMemory := context.WithCancel(ctx)
 				responses := make(chan *core.RelayResponseEnvelope, 1)
-				guard := relay.Lock()
-				tools := guard.ToolsInFlight()
-				guard.Unlock()
+				var tools *core.ToolsInFlight
+				relay.Read(func(guard *DurableRelay) {
+					tools = guard.ToolsInFlight()
+				})
 				go func() {
 					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer, sessionID, tools)
 				}()
@@ -4197,9 +4226,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if message, unavailable := preparationError(&prepSnapshot, "reviewer requests"); unavailable {
 					response = unavailableRequest(envelope, message)
 				} else if func() bool {
-					guard := relay.Lock()
-					defer guard.Unlock()
-					return guard.OperationalState().Execution == core.RelayExecutionStateClosed
+					return RelayReadValue(relay, func(guard *DurableRelay) bool {
+						return guard.OperationalState().Execution == core.RelayExecutionStateClosed
+					})
 				}() {
 					response = unavailableRequest(envelope, "session is closed; review capture is unavailable")
 				} else {
@@ -4339,30 +4368,32 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				// Admission and the reservation happen under the relay lock;
 				// a scan in between only supplies the epoch it synchronized
 				// to, which the second hold checks against the current one.
-				guard := relay.Lock()
-				// A malformed or incompatible request gets its protocol
-				// error, never an idle refusal.
-				rejection := guard.envelopeRejection(&envelope)
-				check := reserveIdleRefreshFirst
-				if rejection == nil {
-					check = guard.reserveIdleAntigravityCheck(reserve.CommandID)
+				type immediateReservation struct {
+					response *core.RelayResponseEnvelope
 				}
-				switch {
-				case rejection != nil:
-					response = core.RelayResponseEnvelope{
-						RequestID:       envelope.RequestID,
-						ProtocolVersion: envelope.ProtocolVersion,
-						Body:            rejection,
+				immediate := RelayWriteValue(relay, func(guard *DurableRelay) immediateReservation {
+					// A malformed or incompatible request gets its protocol
+					// error, never an idle refusal.
+					if rejection := guard.envelopeRejection(&envelope); rejection != nil {
+						return immediateReservation{&core.RelayResponseEnvelope{
+							RequestID:       envelope.RequestID,
+							ProtocolVersion: envelope.ProtocolVersion,
+							Body:            rejection,
+						}}
 					}
-					guard.Unlock()
-				case check == reserveIdleProceedDirectly:
-					response = guard.Handle(envelope)
-					guard.Unlock()
-				case check == reserveIdleRejectNow:
-					response = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
-					guard.Unlock()
-				default:
-					guard.Unlock()
+					switch guard.reserveIdleAntigravityCheck(reserve.CommandID) {
+					case reserveIdleProceedDirectly:
+						handled := guard.Handle(envelope)
+						return immediateReservation{&handled}
+					case reserveIdleRejectNow:
+						rejected := guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+						return immediateReservation{&rejected}
+					}
+					return immediateReservation{}
+				})
+				if immediate.response != nil {
+					response = *immediate.response
+				} else {
 					var syncedEpoch *uint64
 					if antigravityRefresh != nil {
 						syncedEpoch = antigravityRefresh.request(ctx)
@@ -4370,9 +4401,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					guard := relay.Lock()
-					response = guard.reserveIdleAfterAntigravityRefresh(envelope, syncedEpoch)
-					guard.Unlock()
+					relay.Write(func(guard *DurableRelay) {
+						response = guard.reserveIdleAfterAntigravityRefresh(envelope, syncedEpoch)
+					})
 				}
 			} else if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
 				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
@@ -4408,22 +4439,23 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			if preparation != nil && currentPreparation.isPending() && !emptyDrain {
 				if err := func() error {
-					guard := relay.Lock()
-					defer guard.Unlock()
-					// Started is published under this lock, so the check
-					// that decides who owns the lifecycle work is repeated
-					// under it.
-					currentPreparation = preparation.Borrow()
-					if !currentPreparation.isPending() {
+					return RelayWriteValue(relay, func(guard *DurableRelay) error {
+
+						// Started is published under this lock, so the check
+						// that decides who owns the lifecycle work is repeated
+						// under it.
+						currentPreparation = preparation.Borrow()
+						if !currentPreparation.isPending() {
+							return nil
+						}
+						if err := guard.DispatchPreparationLifecycle(); err != nil {
+							return err
+						}
+						if guard.SealedByClose() && preparationCancel != nil {
+							preparationCancel()
+						}
 						return nil
-					}
-					if err := guard.DispatchPreparationLifecycle(); err != nil {
-						return err
-					}
-					if guard.SealedByClose() && preparationCancel != nil {
-						preparationCancel()
-					}
-					return nil
+					})
 				}(); err != nil {
 					return err
 				}
@@ -4516,9 +4548,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 // The reservation is withdrawn on every exit.
 func awaitLiveBaseline(relay *RelayCell, frames <-chan connectionFrame, envelope core.RelayRequestEnvelope, writer io.Writer, sessionID string) (LiveBaselineResult, bool, error) {
 	releases := relay.Releases()
-	guard := relay.Lock()
-	receiver := guard.ReserveLiveBaseline()
-	guard.Unlock()
+	var receiver *LiveBaselineReceiver
+	relay.Write(func(guard *DurableRelay) {
+		receiver = guard.ReserveLiveBaseline()
+	})
 	defer receiver.Close()
 	// A harness that cannot start ends this worker, which ends the wait with
 	// the connection.
@@ -4526,9 +4559,10 @@ func awaitLiveBaseline(relay *RelayCell, frames <-chan connectionFrame, envelope
 	seen := false
 	for {
 		releases.BorrowAndUpdate()
-		observer := relay.Observe()
-		blockers := observer.adoptionBlockers()
-		observer.Unlock()
+		var blockers []string
+		relay.Read(func(observer *DurableRelay) {
+			blockers = observer.adoptionBlockers()
+		})
 		if !seen || !slices.Equal(previous, blockers) {
 			if len(blockers) > 0 {
 				response := core.RelayResponseEnvelope{
@@ -4673,9 +4707,10 @@ type inPlaceHarnessRestartGuard struct {
 }
 
 func (g *inPlaceHarnessRestartGuard) complete() error {
-	guard := g.relay.Lock()
-	err := guard.markInPlaceHarnessRestarted(g.operationID, g.expectedStoreID)
-	guard.Unlock()
+	var err error
+	g.relay.Write(func(guard *DurableRelay) {
+		err = guard.markInPlaceHarnessRestarted(g.operationID, g.expectedStoreID)
+	})
 	if err == nil {
 		g.completed = true
 	}
@@ -4684,9 +4719,10 @@ func (g *inPlaceHarnessRestartGuard) complete() error {
 
 func (g *inPlaceHarnessRestartGuard) Close() {
 	if !g.completed {
-		guard := g.relay.Lock()
-		guard.cancelInPlaceHarnessRestart(g.operationID)
-		guard.Unlock()
+		operationID := g.operationID
+		g.relay.WriteDetached(func(guard *DurableRelay) {
+			guard.cancelInPlaceHarnessRestart(operationID)
+		})
 	}
 }
 
@@ -4869,19 +4905,32 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		return core.RelayResponseEnvelope{RequestID: requestID, ProtocolVersion: protocolVersion, Body: body}
 	}
 	staged := protocolVersion >= core.RelayStagedInPlaceReloadProtocol
-	guard := relay.Lock()
-	decision, refusal := guard.admitInPlaceHarnessRestart(request.OperationID, request.ExpectedStoreID)
-	guard.Unlock()
-	if refusal != nil {
-		return answer(core.RelayResponseBodyError{Error: *refusal})
+	// The guard is built on the relay writer, together with the admission it
+	// answers to, so a reservation never exists without a guard to release it.
+	type admission struct {
+		guard   *inPlaceHarnessRestartGuard
+		refusal *core.RelayProtocolError
 	}
-	if decision == InPlaceHarnessRestartAlreadyRestarted {
+	admitted := RelayWriteValue(relay, func(guard *DurableRelay) admission {
+		decision, refusal := guard.admitInPlaceHarnessRestart(request.OperationID, request.ExpectedStoreID)
+		if refusal != nil {
+			return admission{refusal: refusal}
+		}
+		if decision == InPlaceHarnessRestartAlreadyRestarted {
+			return admission{}
+		}
+		return admission{guard: &inPlaceHarnessRestartGuard{
+			relay:           relay,
+			operationID:     request.OperationID,
+			expectedStoreID: request.ExpectedStoreID,
+		}}
+	})
+	if admitted.refusal != nil {
+		return answer(core.RelayResponseBodyError{Error: *admitted.refusal})
+	}
+	restartGuard := admitted.guard
+	if restartGuard == nil {
 		return answer(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}})
-	}
-	restartGuard := &inPlaceHarnessRestartGuard{
-		relay:           relay,
-		operationID:     request.OperationID,
-		expectedStoreID: request.ExpectedStoreID,
 	}
 	defer restartGuard.Close()
 	if commands == nil {

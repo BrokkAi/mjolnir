@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -334,9 +335,10 @@ func antigravityDispatchReserveIdle(t *testing.T, relay *DurableRelay) bool {
 }
 
 func antigravityDispatchOperationalState(relay *RelayCell) core.RelayOperationalState {
-	guard := relay.Lock()
-	defer guard.Unlock()
-	return guard.OperationalState()
+	return RelayWriteValue(relay, func(guard *DurableRelay) core.RelayOperationalState {
+
+		return guard.OperationalState()
+	})
 }
 
 // antigravityDispatchWaitState waits until ready holds for the relay's
@@ -350,9 +352,10 @@ func antigravityDispatchWaitState(t *testing.T, relay *RelayCell, ready func(*co
 	defer cancel()
 	releases := relay.Releases()
 	for {
-		guard := relay.Observe()
-		state := guard.OperationalState()
-		guard.Unlock()
+		var state core.RelayOperationalState
+		relay.Read(func(guard *DurableRelay) {
+			state = guard.OperationalState()
+		})
 		if ready(&state) {
 			return
 		}
@@ -380,21 +383,6 @@ func antigravityDispatchAnyWarning(string) bool { return true }
 
 func antigravityDispatchTrackingUnavailable(message string) bool {
 	return strings.Contains(message, "Antigravity background task tracking is unavailable")
-}
-
-// antigravityDispatchLock takes the relay for the test. A helper or
-// assertion that fails while the test holds it ends the test with the lock
-// held, and the coordinator's cleanup would then wait forever on a
-// coordinator blocked on that lock, so a cleanup that runs before it releases
-// a lock still held.
-func antigravityDispatchLock(t *testing.T, relay *RelayCell) *RelayGuard {
-	guard := relay.Lock()
-	t.Cleanup(func() {
-		if guard.DurableRelay != nil {
-			guard.Unlock()
-		}
-	})
-	return guard
 }
 
 // antigravityDispatchCoordinator is a running relay coordinator; cancel is
@@ -513,12 +501,13 @@ func TestAntigravityCoordinatorOrdersStopAfterBufferedOutputAndPreservesBackgrou
 		&taskMonitors{antigravity: newAntigravityTaskMonitor(kimiHome{path: temp})}, nil)
 	antigravityDispatchWaitState(t, relay, func(state *core.RelayOperationalState) bool { return state.NativeSessionIsReady() })
 	{
-		guard := antigravityDispatchLock(t, relay)
-		payload := antigravityDispatchRequest(t, guard.DurableRelay, core.RelayRequestSubmit{
-			CommandID: "test-prompt",
-			Command:   prompt("Run validation"),
+		var payload core.RelayResponsePayload
+		relay.Write(func(guard *DurableRelay) {
+			payload = antigravityDispatchRequest(t, guard, core.RelayRequestSubmit{
+				CommandID: "test-prompt",
+				Command:   prompt("Run validation"),
+			})
 		})
-		guard.Unlock()
 		if _, ok := payload.(core.RelayResponsePayloadAccepted); !ok {
 			t.Fatalf("prompt answered %#v", payload)
 		}
@@ -541,53 +530,53 @@ func TestAntigravityCoordinatorOrdersStopAfterBufferedOutputAndPreservesBackgrou
 	// coordinator sees the database and event changes made in it together
 	// with the relay changes, as the Rust coordinator does.
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(false), "END_TURN")
-		if id := guard.OperationalState().BackgroundCommands[0].ID; id != "antigravity:pending" {
-			t.Fatalf("background command %q", id)
-		}
-		if antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-			t.Fatal("reserved idle while a Stop is pending")
-		}
-		databases.task(t, 1)
-		if err := events.send(core.RuntimeEventPromptFinished{RequestID: "test-prompt", StopReason: "end_turn"}); err != nil {
-			t.Fatal(err)
-		}
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(false), "END_TURN")
+			if id := guard.OperationalState().BackgroundCommands[0].ID; id != "antigravity:pending" {
+				t.Fatalf("background command %q", id)
+			}
+			if antigravityDispatchReserveIdle(t, guard) {
+				t.Fatal("reserved idle while a Stop is pending")
+			}
+			databases.task(t, 1)
+			if err := events.send(core.RuntimeEventPromptFinished{RequestID: "test-prompt", StopReason: "end_turn"}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 	antigravityDispatchWaitState(t, relay, func(state *core.RelayOperationalState) bool { return state.ActivePrompt == nil })
 	{
-		guard := antigravityDispatchLock(t, relay)
-		snapshot := guard.OperationalState()
-		if kind := snapshot.ActivityState().Kind; kind != core.ActivityStateBackground {
-			t.Fatalf("activity %v", kind)
-		}
-		if command := snapshot.BackgroundCommands[0].Command; command != "Build validation" {
-			t.Fatalf("background command %q", command)
-		}
-		started := guard.ActivityFacts().AntigravityTaskStartedAtMs
-		if started == nil || *started != snapshot.BackgroundCommands[0].StartedAtMs {
-			t.Fatalf("task started at %v, want %d", started, snapshot.BackgroundCommands[0].StartedAtMs)
-		}
-		if facts, projected := guard.ActivityFacts(), snapshot.Facts(); !reflect.DeepEqual(facts, projected) {
-			t.Fatalf("activity facts %+v, projected %+v", facts, projected)
-		}
-		if snapshot.SafeToReplace(core.HarnessKindAntigravity) {
-			t.Fatal("safe to replace with a running task")
-		}
-		if antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-			t.Fatal("reserved idle with a running task")
-		}
+		relay.Write(func(guard *DurableRelay) {
+			snapshot := guard.OperationalState()
+			if kind := snapshot.ActivityState().Kind; kind != core.ActivityStateBackground {
+				t.Fatalf("activity %v", kind)
+			}
+			if command := snapshot.BackgroundCommands[0].Command; command != "Build validation" {
+				t.Fatalf("background command %q", command)
+			}
+			started := guard.ActivityFacts().AntigravityTaskStartedAtMs
+			if started == nil || *started != snapshot.BackgroundCommands[0].StartedAtMs {
+				t.Fatalf("task started at %v, want %d", started, snapshot.BackgroundCommands[0].StartedAtMs)
+			}
+			if facts, projected := guard.ActivityFacts(), snapshot.Facts(); !reflect.DeepEqual(facts, projected) {
+				t.Fatalf("activity facts %+v, projected %+v", facts, projected)
+			}
+			if snapshot.SafeToReplace(core.HarnessKindAntigravity) {
+				t.Fatal("safe to replace with a running task")
+			}
+			if antigravityDispatchReserveIdle(t, guard) {
+				t.Fatal("reserved idle with a running task")
+			}
 
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new("subagent"))
-		antigravityDispatchStop(t, guard.DurableRelay, new("subagent"), new(true), "END_TURN")
-		antigravityDispatchStop(t, guard.DurableRelay, nil, new(true), "END_TURN")
-		if turn := guard.OperationalState().HarnessTurn; turn != nil {
-			t.Fatalf("harness turn %+v", turn)
-		}
-		databases.clearTasks(t)
-		databases.setSummary(t, antigravityDispatchIdle, true)
-		guard.Unlock()
+			antigravityDispatchPreInvocation(t, guard, new("subagent"))
+			antigravityDispatchStop(t, guard, new("subagent"), new(true), "END_TURN")
+			antigravityDispatchStop(t, guard, nil, new(true), "END_TURN")
+			if turn := guard.OperationalState().HarnessTurn; turn != nil {
+				t.Fatalf("harness turn %+v", turn)
+			}
+			databases.clearTasks(t)
+			databases.setSummary(t, antigravityDispatchIdle, true)
+		})
 	}
 	antigravityDispatchWaitState(t, relay, func(state *core.RelayOperationalState) bool {
 		for _, task := range state.BackgroundCommands {
@@ -598,96 +587,97 @@ func TestAntigravityCoordinatorOrdersStopAfterBufferedOutputAndPreservesBackgrou
 		return true
 	})
 	{
-		guard := antigravityDispatchLock(t, relay)
-		if id := guard.OperationalState().BackgroundCommands[0].ID; id != "antigravity:pending" {
-			t.Fatalf("background command %q", id)
-		}
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-		snapshot := guard.OperationalState()
-		if snapshot.Execution != core.RelayExecutionStateRunning {
-			t.Fatalf("execution %v", snapshot.Execution)
-		}
-		if len(snapshot.ToolsInFlight) != 0 {
-			t.Fatalf("tools in flight %+v", snapshot.ToolsInFlight)
-		}
-		if antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-			t.Fatal("reserved idle during a turn")
-		}
+		relay.Write(func(guard *DurableRelay) {
+			if id := guard.OperationalState().BackgroundCommands[0].ID; id != "antigravity:pending" {
+				t.Fatalf("background command %q", id)
+			}
+			antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+			snapshot := guard.OperationalState()
+			if snapshot.Execution != core.RelayExecutionStateRunning {
+				t.Fatalf("execution %v", snapshot.Execution)
+			}
+			if len(snapshot.ToolsInFlight) != 0 {
+				t.Fatalf("tools in flight %+v", snapshot.ToolsInFlight)
+			}
+			if antigravityDispatchReserveIdle(t, guard) {
+				t.Fatal("reserved idle during a turn")
+			}
 
-		antigravityDispatchStop(t, guard.DurableRelay, new("subagent"), new(true), "END_TURN")
-		if guard.HasPendingAntigravityTurnSettle() {
-			t.Fatal("a sub-agent's Stop settles the turn")
-		}
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(false), "END_TURN")
-		if !guard.HasPendingAntigravityTurnSettle() {
-			t.Fatal("the conversation's Stop does not settle the turn")
-		}
-		if antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-			t.Fatal("reserved idle with a pending settlement")
-		}
-		if err := wakes.trySend(); err != nil {
-			t.Fatal(err)
-		}
-		guard.Unlock()
+			antigravityDispatchStop(t, guard, new("subagent"), new(true), "END_TURN")
+			if guard.HasPendingAntigravityTurnSettle() {
+				t.Fatal("a sub-agent's Stop settles the turn")
+			}
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(false), "END_TURN")
+			if !guard.HasPendingAntigravityTurnSettle() {
+				t.Fatal("the conversation's Stop does not settle the turn")
+			}
+			if antigravityDispatchReserveIdle(t, guard) {
+				t.Fatal("reserved idle with a pending settlement")
+			}
+			if err := wakes.trySend(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 	antigravityDispatchWaitState(t, relay, func(state *core.RelayOperationalState) bool { return state.HarnessTurn == nil })
 	{
-		guard := antigravityDispatchLock(t, relay)
-		if id := guard.OperationalState().BackgroundCommands[0].ID; id != "antigravity:pending" {
-			t.Fatalf("background command %q", id)
-		}
-		if antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-			t.Fatal("reserved idle with pending background work")
-		}
+		relay.Write(func(guard *DurableRelay) {
+			if id := guard.OperationalState().BackgroundCommands[0].ID; id != "antigravity:pending" {
+				t.Fatalf("background command %q", id)
+			}
+			if antigravityDispatchReserveIdle(t, guard) {
+				t.Fatal("reserved idle with pending background work")
+			}
 
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-		if err := events.send(core.RuntimeEventSessionUpdate{Update: json.RawMessage(
-			`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Validation finished."}}`,
-		)}); err != nil {
-			t.Fatal(err)
-		}
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "END_TURN")
-		if antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-			t.Fatal("reserved idle before the Stop settled")
-		}
-		if err := wakes.trySend(); err != nil {
-			t.Fatal(err)
-		}
-		guard.Unlock()
+			antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+			if err := events.send(core.RuntimeEventSessionUpdate{Update: json.RawMessage(
+				`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Validation finished."}}`,
+			)}); err != nil {
+				t.Fatal(err)
+			}
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "END_TURN")
+			if antigravityDispatchReserveIdle(t, guard) {
+				t.Fatal("reserved idle before the Stop settled")
+			}
+			if err := wakes.trySend(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 	antigravityDispatchWaitState(t, relay, func(state *core.RelayOperationalState) bool { return state.HarnessTurn == nil })
 	{
-		guard := antigravityDispatchLock(t, relay)
-		events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
-		if err != nil {
-			guard.Unlock()
-			t.Fatal(err)
-		}
-		var chunk, settled *core.RelayEvent
-		for index := range events {
-			if update, ok := events[index].Observation.(core.RelayObservationSessionUpdate); ok &&
-				update.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk {
-				chunk = &events[index]
-				break
+		var reserved bool
+		relay.Write(func(guard *DurableRelay) {
+			events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
+			if err != nil {
+
+				t.Fatal(err)
 			}
-		}
-		for index := len(events) - 1; index >= 0; index-- {
-			if turn, ok := events[index].Observation.(core.RelayObservationHarnessTurnSettled); ok &&
-				turn.Origin != nil && *turn.Origin == "antigravity" {
-				settled = &events[index]
-				break
+			var chunk, settled *core.RelayEvent
+			for index := range events {
+				if update, ok := events[index].Observation.(core.RelayObservationSessionUpdate); ok &&
+					update.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk {
+					chunk = &events[index]
+					break
+				}
 			}
-		}
-		if chunk == nil || settled == nil {
-			guard.Unlock()
-			t.Fatalf("chunk %v, settled %v", chunk, settled)
-		}
-		if chunk.Ordinal >= settled.Ordinal {
-			guard.Unlock()
-			t.Fatalf("chunk at %d, settled at %d", chunk.Ordinal, settled.Ordinal)
-		}
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		guard.Unlock()
+			for index := len(events) - 1; index >= 0; index-- {
+				if turn, ok := events[index].Observation.(core.RelayObservationHarnessTurnSettled); ok &&
+					turn.Origin != nil && *turn.Origin == "antigravity" {
+					settled = &events[index]
+					break
+				}
+			}
+			if chunk == nil || settled == nil {
+
+				t.Fatalf("chunk %v, settled %v", chunk, settled)
+			}
+			if chunk.Ordinal >= settled.Ordinal {
+
+				t.Fatalf("chunk at %d, settled at %d", chunk.Ordinal, settled.Ordinal)
+			}
+			reserved = antigravityDispatchReserveIdle(t, guard)
+		})
 		if !reserved {
 			t.Fatal("idle reservation refused after the turn settled")
 		}
@@ -705,20 +695,20 @@ func TestAntigravitySqliteRecoveryFencesStaleStepsAndStopGenerations(t *testing.
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 	defer monitor.close()
 	{
-		guard := antigravityDispatchLock(t, relay)
-		state := guard.OperationalState()
-		if !state.SafeToReplace(core.HarnessKindAntigravity) {
-			guard.Unlock()
-			t.Fatal("not safe to replace before any hook")
-		}
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, nil)
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new(""))
-		if turn := guard.OperationalState().HarnessTurn; turn != nil {
-			guard.Unlock()
-			t.Fatalf("harness turn %+v", turn)
-		}
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "END_TURN")
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			state := guard.OperationalState()
+			if !state.SafeToReplace(core.HarnessKindAntigravity) {
+
+				t.Fatal("not safe to replace before any hook")
+			}
+			antigravityDispatchPreInvocation(t, guard, nil)
+			antigravityDispatchPreInvocation(t, guard, new(""))
+			if turn := guard.OperationalState().HarnessTurn; turn != nil {
+
+				t.Fatalf("harness turn %+v", turn)
+			}
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "END_TURN")
+		})
 	}
 	antigravityDispatchRefresh(t, monitor, relay)
 	if commands := antigravityDispatchOperationalState(relay).BackgroundCommands; len(commands) != 0 {
@@ -728,15 +718,16 @@ func TestAntigravitySqliteRecoveryFencesStaleStepsAndStopGenerations(t *testing.
 	databases.setSummary(t, antigravityDispatchIdle, false)
 	antigravityDispatchRefresh(t, monitor, relay)
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(false), "END_TURN")
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(false), "END_TURN")
+		})
 	}
 	antigravityDispatchRefresh(t, monitor, relay)
 	{
-		guard := antigravityDispatchLock(t, relay)
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		guard.Unlock()
+		var reserved bool
+		relay.Write(func(guard *DurableRelay) {
+			reserved = antigravityDispatchReserveIdle(t, guard)
+		})
 		if reserved {
 			t.Fatal("reserved idle with the Stop's row unchanged")
 		}
@@ -746,9 +737,10 @@ func TestAntigravitySqliteRecoveryFencesStaleStepsAndStopGenerations(t *testing.
 		"INSERT INTO conversation_summaries VALUES ('subagent',?1,0,0,0,1,NULL)", antigravityDispatchIdle)
 	antigravityDispatchRefresh(t, monitor, relay)
 	{
-		guard := antigravityDispatchLock(t, relay)
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		guard.Unlock()
+		var reserved bool
+		relay.Write(func(guard *DurableRelay) {
+			reserved = antigravityDispatchReserveIdle(t, guard)
+		})
 		if reserved {
 			t.Fatal("another conversation's row cleared the Stop")
 		}
@@ -789,10 +781,12 @@ func TestAntigravityStaleScanCannotClearAConcurrentStop(t *testing.T) {
 	// Establish the committed baseline cursor before the concurrent race.
 	baseline, cursor := antigravityRefreshPending(t, follower)
 	{
-		guard := antigravityDispatchLock(t, relay)
-		epoch := guard.AntigravityHookEpoch()
-		applied, err := guard.AntigravitySnapshotChanged(baseline, epoch)
-		guard.Unlock()
+		var applied bool
+		var err error
+		relay.Write(func(guard *DurableRelay) {
+			epoch := guard.AntigravityHookEpoch()
+			applied, err = guard.AntigravitySnapshotChanged(baseline, epoch)
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -803,13 +797,14 @@ func TestAntigravityStaleScanCannotClearAConcurrentStop(t *testing.T) {
 	follower.CommitRefresh(cursor)
 
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+		})
 	}
-	guard := antigravityDispatchLock(t, relay)
-	scanEpoch := guard.AntigravityHookEpoch()
-	guard.Unlock()
+	var scanEpoch uint64
+	relay.Write(func(guard *DurableRelay) {
+		scanEpoch = guard.AntigravityHookEpoch()
+	})
 	// Simulate a summary commit read by an in-flight scan while a Stop hook
 	// arrives concurrently: the stale scan must be rejected without consuming
 	// the follower's cursor, so the retry still observes that same commit.
@@ -822,75 +817,73 @@ func TestAntigravityStaleScanCannotClearAConcurrentStop(t *testing.T) {
 	}
 	antigravityDispatchStopOverSocket(t, temp, relay, "NO_TOOL_CALL")
 	{
-		guard := antigravityDispatchLock(t, relay)
-		settled, err := guard.SettlePendingAntigravityHarnessTurn()
-		if err != nil || !settled {
-			guard.Unlock()
-			t.Fatalf("settled %v, %v", settled, err)
-		}
-		applied, err := guard.AntigravitySnapshotChanged(staleSnapshot, scanEpoch)
-		if err != nil {
-			guard.Unlock()
-			t.Fatal(err)
-		}
-		if applied {
-			guard.Unlock()
-			t.Fatal("a scan from before the Stop was applied")
-		}
-		if len(guard.OperationalState().BackgroundCommands) == 0 {
-			guard.Unlock()
-			t.Fatal("the stale scan cleared the Stop's pending work")
-		}
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		guard.Unlock()
+		var reserved bool
+		relay.Write(func(guard *DurableRelay) {
+			settled, err := guard.SettlePendingAntigravityHarnessTurn()
+			if err != nil || !settled {
+
+				t.Fatalf("settled %v, %v", settled, err)
+			}
+			applied, err := guard.AntigravitySnapshotChanged(staleSnapshot, scanEpoch)
+			if err != nil {
+
+				t.Fatal(err)
+			}
+			if applied {
+
+				t.Fatal("a scan from before the Stop was applied")
+			}
+			if len(guard.OperationalState().BackgroundCommands) == 0 {
+
+				t.Fatal("the stale scan cleared the Stop's pending work")
+			}
+			reserved = antigravityDispatchReserveIdle(t, guard)
+		})
 		if reserved {
 			t.Fatal("reserved idle after a stale scan")
 		}
 	}
 	// The follower sees the previously unseen commit again. It was already
 	// on disk when Stop ran and cannot clear it.
-	guard = antigravityDispatchLock(t, relay)
-	epoch := guard.AntigravityHookEpoch()
-	guard.Unlock()
+	var epoch uint64
+	relay.Write(func(guard *DurableRelay) {
+		epoch = guard.AntigravityHookEpoch()
+	})
 	fresh, freshCursor := antigravityRefreshPending(t, follower)
 	if !fresh.SummaryCommitChanged {
 		t.Fatal("the retry did not see the summary commit")
 	}
-	guard = antigravityDispatchLock(t, relay)
-	defer func() {
-		if guard.DurableRelay != nil {
-			guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		applied, err := guard.AntigravitySnapshotChanged(fresh, epoch)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	applied, err := guard.AntigravitySnapshotChanged(fresh, epoch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !applied {
-		t.Fatal("the fresh scan was rejected")
-	}
-	follower.CommitRefresh(freshCursor)
-	if len(guard.OperationalState().BackgroundCommands) == 0 {
-		t.Fatal("a commit already on disk at Stop cleared its pending work")
-	}
-	if antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-		t.Fatal("reserved idle with the Stop's pending work")
-	}
+		if !applied {
+			t.Fatal("the fresh scan was rejected")
+		}
+		follower.CommitRefresh(freshCursor)
+		if len(guard.OperationalState().BackgroundCommands) == 0 {
+			t.Fatal("a commit already on disk at Stop cleared its pending work")
+		}
+		if antigravityDispatchReserveIdle(t, guard) {
+			t.Fatal("reserved idle with the Stop's pending work")
+		}
 
-	databases.setStepCount(t, 6)
-	applied, err = guard.AntigravitySnapshotChanged(antigravityRefresh(t, follower), epoch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !applied {
-		t.Fatal("the scan after Stop was rejected")
-	}
-	if commands := guard.OperationalState().BackgroundCommands; len(commands) != 0 {
-		t.Fatalf("background commands %+v", commands)
-	}
-	if !antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-		t.Fatal("idle reservation refused after a new commit")
-	}
+		databases.setStepCount(t, 6)
+		applied, err = guard.AntigravitySnapshotChanged(antigravityRefresh(t, follower), epoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !applied {
+			t.Fatal("the scan after Stop was rejected")
+		}
+		if commands := guard.OperationalState().BackgroundCommands; len(commands) != 0 {
+			t.Fatalf("background commands %+v", commands)
+		}
+		if !antigravityDispatchReserveIdle(t, guard) {
+			t.Fatal("idle reservation refused after a new commit")
+		}
+	})
 }
 
 func TestAntigravityPreviousTurnIdleFlushCannotClearStop(t *testing.T) {
@@ -900,16 +893,18 @@ func TestAntigravityPreviousTurnIdleFlushCannotClearStop(t *testing.T) {
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 	defer monitor.close()
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchPreInvocationWithSteps(t, guard.DurableRelay, new(antigravityDispatchNative), new(int64(5)))
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchPreInvocationWithSteps(t, guard, new(antigravityDispatchNative), new(int64(5)))
+		})
 	}
 
 	antigravityDispatchStopOverSocket(t, temp, relay, "NO_TOOL_CALL")
 	{
-		guard := antigravityDispatchLock(t, relay)
-		settled, err := guard.SettlePendingAntigravityHarnessTurn()
-		guard.Unlock()
+		var settled bool
+		var err error
+		relay.Write(func(guard *DurableRelay) {
+			settled, err = guard.SettlePendingAntigravityHarnessTurn()
+		})
 		if err != nil || !settled {
 			t.Fatalf("settled %v, %v", settled, err)
 		}
@@ -917,10 +912,12 @@ func TestAntigravityPreviousTurnIdleFlushCannotClearStop(t *testing.T) {
 	databases.setStepCount(t, 4)
 	antigravityDispatchRefresh(t, monitor, relay)
 	{
-		guard := antigravityDispatchLock(t, relay)
-		empty := len(guard.OperationalState().BackgroundCommands) == 0
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		guard.Unlock()
+		var empty bool
+		var reserved bool
+		relay.Write(func(guard *DurableRelay) {
+			empty = len(guard.OperationalState().BackgroundCommands) == 0
+			reserved = antigravityDispatchReserveIdle(t, guard)
+		})
 		if empty {
 			t.Fatal("the previous turn's flush cleared the Stop")
 		}
@@ -931,14 +928,15 @@ func TestAntigravityPreviousTurnIdleFlushCannotClearStop(t *testing.T) {
 
 	databases.setStepCount(t, 6)
 	antigravityDispatchRefresh(t, monitor, relay)
-	guard := antigravityDispatchLock(t, relay)
-	defer guard.Unlock()
-	if commands := guard.OperationalState().BackgroundCommands; len(commands) != 0 {
-		t.Fatalf("background commands %+v", commands)
-	}
-	if !antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-		t.Fatal("idle reservation refused after this turn's commit")
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		if commands := guard.OperationalState().BackgroundCommands; len(commands) != 0 {
+			t.Fatalf("background commands %+v", commands)
+		}
+		if !antigravityDispatchReserveIdle(t, guard) {
+			t.Fatal("idle reservation refused after this turn's commit")
+		}
+	})
 }
 
 func TestAntigravityHooklessRunningSummaryRefusesIdleReservation(t *testing.T) {
@@ -948,22 +946,24 @@ func TestAntigravityHooklessRunningSummaryRefusesIdleReservation(t *testing.T) {
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 	defer monitor.close()
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchRequest(t, guard.DurableRelay, core.RelayRequestSubmit{
-			CommandID: "first-prompt",
-			Command:   prompt("Hello"),
+		var err error
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchRequest(t, guard, core.RelayRequestSubmit{
+				CommandID: "first-prompt",
+				Command:   prompt("Hello"),
+			})
+			var commands []core.ClaimedRelayCommand
+			commands, err = guard.ClaimPendingCommands(true)
+			if err != nil {
+
+				t.Fatal(err)
+			}
+			if commands[0].CommandID != "first-prompt" {
+
+				t.Fatalf("claimed %q", commands[0].CommandID)
+			}
+			_, err = guard.RecordCommandCompleted("first-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
 		})
-		commands, err := guard.ClaimPendingCommands(true)
-		if err != nil {
-			guard.Unlock()
-			t.Fatal(err)
-		}
-		if commands[0].CommandID != "first-prompt" {
-			guard.Unlock()
-			t.Fatalf("claimed %q", commands[0].CommandID)
-		}
-		_, err = guard.RecordCommandCompleted("first-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
-		guard.Unlock()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -980,10 +980,12 @@ func TestAntigravityHooklessRunningSummaryRefusesIdleReservation(t *testing.T) {
 	} {
 		databases.setSummary(t, status, false)
 		antigravityDispatchRefresh(t, monitor, relay)
-		guard := antigravityDispatchLock(t, relay)
-		snapshot := guard.OperationalState()
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		guard.Unlock()
+		var snapshot core.RelayOperationalState
+		var reserved bool
+		relay.Write(func(guard *DurableRelay) {
+			snapshot = guard.OperationalState()
+			reserved = antigravityDispatchReserveIdle(t, guard)
+		})
 		if len(snapshot.BackgroundCommands) == 0 || snapshot.BackgroundCommands[0].Command != "Antigravity turn running" {
 			t.Fatalf("%s: background commands %+v", status, snapshot.BackgroundCommands)
 		}
@@ -994,14 +996,15 @@ func TestAntigravityHooklessRunningSummaryRefusesIdleReservation(t *testing.T) {
 
 	databases.setSummary(t, antigravityDispatchIdle, false)
 	antigravityDispatchRefresh(t, monitor, relay)
-	guard := antigravityDispatchLock(t, relay)
-	defer guard.Unlock()
-	if commands := guard.OperationalState().BackgroundCommands; len(commands) != 0 {
-		t.Fatalf("background commands %+v", commands)
-	}
-	if !antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-		t.Fatal("idle reservation refused once idle")
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		if commands := guard.OperationalState().BackgroundCommands; len(commands) != 0 {
+			t.Fatalf("background commands %+v", commands)
+		}
+		if !antigravityDispatchReserveIdle(t, guard) {
+			t.Fatal("idle reservation refused once idle")
+		}
+	})
 }
 
 func TestAntigravityMissingNativeDatabasesFailClosedAfterActivation(t *testing.T) {
@@ -1027,10 +1030,12 @@ func TestAntigravityMissingNativeDatabasesFailClosedAfterActivation(t *testing.T
 	summary := filepath.Join(temp, "antigravity-cli/conversation_summaries.db")
 	requireUnknown := func(context string) {
 		t.Helper()
-		guard := antigravityDispatchLock(t, relay)
-		known := guard.OperationalState().BackgroundWorkKnown
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		guard.Unlock()
+		var known *bool
+		var reserved bool
+		relay.Write(func(guard *DurableRelay) {
+			known = guard.OperationalState().BackgroundWorkKnown
+			reserved = antigravityDispatchReserveIdle(t, guard)
+		})
 		if known == nil || *known {
 			t.Fatalf("%s: background work known %v", context, known)
 		}
@@ -1039,9 +1044,9 @@ func TestAntigravityMissingNativeDatabasesFailClosedAfterActivation(t *testing.T
 		}
 	}
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "NO_TOOL_CALL")
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "NO_TOOL_CALL")
+		})
 		requireUnknown("after Stop")
 	}
 
@@ -1060,14 +1065,15 @@ func TestAntigravityMissingNativeDatabasesFailClosedAfterActivation(t *testing.T
 	databases.close()
 	createAntigravityDispatchDatabases(t, temp)
 	antigravityDispatchRefresh(t, monitor, relay)
-	guard := antigravityDispatchLock(t, relay)
-	defer guard.Unlock()
-	if known := guard.OperationalState().BackgroundWorkKnown; known == nil || !*known {
-		t.Fatalf("background work known %v", known)
-	}
-	if !antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-		t.Fatal("idle reservation refused once the databases are back")
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		if known := guard.OperationalState().BackgroundWorkKnown; known == nil || !*known {
+			t.Fatalf("background work known %v", known)
+		}
+		if !antigravityDispatchReserveIdle(t, guard) {
+			t.Fatal("idle reservation refused once the databases are back")
+		}
+	})
 }
 
 func TestAntigravityMissingStopRecoversAndCancelAcceptsAnAutonomousTurn(t *testing.T) {
@@ -1077,11 +1083,13 @@ func TestAntigravityMissingStopRecoversAndCancelAcceptsAnAutonomousTurn(t *testi
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 	defer monitor.close()
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-		snapshot := guard.OperationalState()
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		guard.Unlock()
+		var snapshot core.RelayOperationalState
+		var reserved bool
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+			snapshot = guard.OperationalState()
+			reserved = antigravityDispatchReserveIdle(t, guard)
+		})
 		if snapshot.Execution != core.RelayExecutionStateRunning {
 			t.Fatalf("execution %v", snapshot.Execution)
 		}
@@ -1100,58 +1108,59 @@ func TestAntigravityMissingStopRecoversAndCancelAcceptsAnAutonomousTurn(t *testi
 	databases.setSummary(t, antigravityDispatchIdle, false)
 	antigravityDispatchRefresh(t, monitor, relay)
 
-	guard := antigravityDispatchLock(t, relay)
-	defer guard.Unlock()
-	if !guard.HasPendingAntigravityTurnSettle() {
-		t.Fatal("the idle summary did not settle the turn")
-	}
-	if antigravityDispatchReserveIdle(t, guard.DurableRelay) {
-		t.Fatal("reserved idle with a pending settlement")
-	}
-	settled, err := guard.SettlePendingAntigravityHarnessTurn()
-	if err != nil || !settled {
-		t.Fatalf("settled %v, %v", settled, err)
-	}
-	antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-	controls := guard.OperationalState().TurnControls
-	if controls == nil || controls.Interrupt == nil {
-		t.Fatalf("turn controls %+v", controls)
-	}
-	command := controls.Interrupt
-	cancel, ok := command.(core.RelayCommandCancelTurnTarget)
-	if !ok {
-		t.Fatalf("interrupt %#v", command)
-	}
-	if _, autonomous := cancel.Target.(core.TurnInterruptTargetAutonomous); !autonomous {
-		t.Fatalf("interrupt target %#v", cancel.Target)
-	}
-	if payload := antigravityDispatchRequest(t, guard.DurableRelay, core.RelayRequestSubmit{
-		CommandID: "test-cancel",
-		Command:   command,
-	}); !isRelayAccepted(payload) {
-		t.Fatalf("cancel answered %#v", payload)
-	}
-	claimed, err := guard.ClaimPendingCommands(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if claimed[0].CommandID != "test-cancel" {
-		t.Fatalf("claimed %q", claimed[0].CommandID)
-	}
-	if _, err := guard.RecordCommandCompleted("test-cancel", core.RelayCommandOutcomeCancelled{}); err != nil {
-		t.Fatal(err)
-	}
-	ordinal, ok := guard.UnansweredHarnessTurnStop()
-	if !ok {
-		t.Fatal("no unanswered harness turn stop")
-	}
-	ended, err := guard.EndUnansweredHarnessTurnStop(ordinal)
-	if err != nil || !ended {
-		t.Fatalf("ended %v, %v", ended, err)
-	}
-	if turn := guard.OperationalState().HarnessTurn; turn != nil {
-		t.Fatalf("harness turn %+v", turn)
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		if !guard.HasPendingAntigravityTurnSettle() {
+			t.Fatal("the idle summary did not settle the turn")
+		}
+		if antigravityDispatchReserveIdle(t, guard) {
+			t.Fatal("reserved idle with a pending settlement")
+		}
+		settled, err := guard.SettlePendingAntigravityHarnessTurn()
+		if err != nil || !settled {
+			t.Fatalf("settled %v, %v", settled, err)
+		}
+		antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+		controls := guard.OperationalState().TurnControls
+		if controls == nil || controls.Interrupt == nil {
+			t.Fatalf("turn controls %+v", controls)
+		}
+		command := controls.Interrupt
+		cancel, ok := command.(core.RelayCommandCancelTurnTarget)
+		if !ok {
+			t.Fatalf("interrupt %#v", command)
+		}
+		if _, autonomous := cancel.Target.(core.TurnInterruptTargetAutonomous); !autonomous {
+			t.Fatalf("interrupt target %#v", cancel.Target)
+		}
+		if payload := antigravityDispatchRequest(t, guard, core.RelayRequestSubmit{
+			CommandID: "test-cancel",
+			Command:   command,
+		}); !isRelayAccepted(payload) {
+			t.Fatalf("cancel answered %#v", payload)
+		}
+		claimed, err := guard.ClaimPendingCommands(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claimed[0].CommandID != "test-cancel" {
+			t.Fatalf("claimed %q", claimed[0].CommandID)
+		}
+		if _, err := guard.RecordCommandCompleted("test-cancel", core.RelayCommandOutcomeCancelled{}); err != nil {
+			t.Fatal(err)
+		}
+		ordinal, ok := guard.UnansweredHarnessTurnStop()
+		if !ok {
+			t.Fatal("no unanswered harness turn stop")
+		}
+		ended, err := guard.EndUnansweredHarnessTurnStop(ordinal)
+		if err != nil || !ended {
+			t.Fatalf("ended %v, %v", ended, err)
+		}
+		if turn := guard.OperationalState().HarnessTurn; turn != nil {
+			t.Fatalf("harness turn %+v", turn)
+		}
+	})
 }
 
 func isRelayAccepted(payload core.RelayResponsePayload) bool {
@@ -1173,11 +1182,14 @@ func TestAntigravityBrokenDatabaseRefusesIdleReservationUntilRecovery(t *testing
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 	defer monitor.close()
 	{
-		guard := antigravityDispatchLock(t, relay)
-		snapshot := guard.OperationalState()
-		reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-		warned := antigravityDispatchHasWarning(t, guard.DurableRelay, antigravityDispatchTrackingUnavailable)
-		guard.Unlock()
+		var snapshot core.RelayOperationalState
+		var reserved bool
+		var warned bool
+		relay.Write(func(guard *DurableRelay) {
+			snapshot = guard.OperationalState()
+			reserved = antigravityDispatchReserveIdle(t, guard)
+			warned = antigravityDispatchHasWarning(t, guard, antigravityDispatchTrackingUnavailable)
+		})
 		if known := snapshot.BackgroundWorkKnown; known == nil || *known {
 			t.Fatalf("background work known %v", known)
 		}
@@ -1196,9 +1208,10 @@ func TestAntigravityBrokenDatabaseRefusesIdleReservationUntilRecovery(t *testing
 	}
 	createAntigravityDispatchDatabases(t, temp)
 	antigravityDispatchRefresh(t, monitor, relay)
-	guard := antigravityDispatchLock(t, relay)
-	reserved := antigravityDispatchReserveIdle(t, guard.DurableRelay)
-	guard.Unlock()
+	var reserved bool
+	relay.Write(func(guard *DurableRelay) {
+		reserved = antigravityDispatchReserveIdle(t, guard)
+	})
 	if !reserved {
 		t.Fatal("idle reservation refused after recovery")
 	}
@@ -1300,11 +1313,13 @@ func TestAntigravityInPlaceAttachesSqliteMonitorAndDropsItOnSwitchAway(t *testin
 	fixture.reload(t, core.HarnessKindAntigravity, temp)
 	fixture.open(t)
 	{
-		guard := antigravityDispatchLock(t, fixture.relay)
-		known := guard.OperationalState().BackgroundWorkKnown
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-		turn := guard.OperationalState().HarnessTurn
-		guard.Unlock()
+		var known *bool
+		var turn *core.HarnessTurn
+		fixture.relay.Write(func(guard *DurableRelay) {
+			known = guard.OperationalState().BackgroundWorkKnown
+			antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+			turn = guard.OperationalState().HarnessTurn
+		})
 		if known == nil || !*known {
 			t.Fatalf("background work known %v", known)
 		}
@@ -1324,10 +1339,12 @@ func TestAntigravityInPlaceAttachesSqliteMonitorAndDropsItOnSwitchAway(t *testin
 	antigravityExec(t, databases.summary, "DROP TABLE conversation_summaries")
 	fixture.open(t)
 	{
-		guard := antigravityDispatchLock(t, fixture.relay)
-		known := guard.OperationalState().BackgroundWorkKnown
-		warned := antigravityDispatchHasWarning(t, guard.DurableRelay, antigravityDispatchTrackingUnavailable)
-		guard.Unlock()
+		var known *bool
+		var warned bool
+		fixture.relay.Write(func(guard *DurableRelay) {
+			known = guard.OperationalState().BackgroundWorkKnown
+			warned = antigravityDispatchHasWarning(t, guard, antigravityDispatchTrackingUnavailable)
+		})
 		if known != nil {
 			t.Fatalf("background work known %v after switching away", *known)
 		}
@@ -1386,16 +1403,17 @@ func TestAntigravityInPlaceReloadKeepsReplacementStopSettlement(t *testing.T) {
 
 	// The replacement's hooks can run before ACP reports SessionStarted.
 	{
-		guard := antigravityDispatchLock(t, fixture.relay)
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-		turn := guard.OperationalState().HarnessTurn
-		if turn == nil {
-			guard.Unlock()
-			t.Fatal("the replacement's hook did not start a harness turn")
-		}
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "NO_TOOL_CALL")
-		pending := guard.HasPendingAntigravityTurnSettle()
-		guard.Unlock()
+		var pending bool
+		fixture.relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+			turn := guard.OperationalState().HarnessTurn
+			if turn == nil {
+
+				t.Fatal("the replacement's hook did not start a harness turn")
+			}
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "NO_TOOL_CALL")
+			pending = guard.HasPendingAntigravityTurnSettle()
+		})
 		if !pending {
 			t.Fatal("the replacement's Stop did not settle the turn")
 		}
@@ -1420,18 +1438,20 @@ func TestAntigravityStopSamplesLiveHomeOnExistingConnection(t *testing.T) {
 	connection := antigravityDispatchStopConnection(t, relay, credentials)
 	settle := func() {
 		t.Helper()
-		guard := antigravityDispatchLock(t, relay)
-		settled, err := guard.SettlePendingAntigravityHarnessTurn()
-		guard.Unlock()
+		var settled bool
+		var err error
+		relay.Write(func(guard *DurableRelay) {
+			settled, err = guard.SettlePendingAntigravityHarnessTurn()
+		})
 		if err != nil || !settled {
 			t.Fatalf("settled %v, %v", settled, err)
 		}
 	}
 	preInvocation := func() {
 		t.Helper()
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+		})
 	}
 
 	credentials.set(antigravityDispatchCredentialEndpoint(core.HarnessKindAntigravity, temp))
@@ -1479,14 +1499,25 @@ func TestAntigravityInPlaceReloadDrainsOldStopBeforeRetiringItsWork(t *testing.T
 	// Rust fills a one-thread blocking pool so the real Stop pauses at its
 	// SQLite read while it holds the credential read guard, then polls the
 	// Stop and the reload once each on a current-thread runtime. Go has no
-	// bounded pool to fill, so the test holds the relay lock instead: the
-	// Stop takes the read guard and then waits for the relay before its
-	// read. Each step is then observed rather than polled: the Stop holds
+	// bounded pool to fill, so the test holds the relay writer instead (a
+	// detached write that waits): the Stop takes the read guard and then waits
+	// for the relay before its read. Each step is then observed rather than polled: the Stop holds
 	// the read guard once a write lock cannot be taken, and the reload waits
 	// for it once a further read lock cannot be taken. The test also holds a
 	// read guard of its own until it has checked what the Stop applied, as
 	// Rust's reload stays unpolled until it is awaited.
-	held := antigravityDispatchLock(t, relay)
+	writerHeld := make(chan struct{})
+	releaseWriter := make(chan struct{})
+	var releaseWriterOnce sync.Once
+	releaseRelay := func() { releaseWriterOnce.Do(func() { close(releaseWriter) }) }
+	// A failure that ends the test with the writer held must release it, or
+	// the coordinator's cleanup would wait on it forever.
+	t.Cleanup(releaseRelay)
+	relay.WriteDetached(func(*DurableRelay) {
+		close(writerHeld)
+		<-releaseWriter
+	})
+	<-writerHeld
 	type stopResult struct {
 		response core.RelayResponseEnvelope
 		err      error
@@ -1550,7 +1581,7 @@ func TestAntigravityInPlaceReloadDrainsOldStopBeforeRetiringItsWork(t *testing.T
 	default:
 	}
 
-	held.Unlock()
+	releaseRelay()
 	var stopped stopResult
 	select {
 	case stopped = <-stopDone:
@@ -1627,10 +1658,12 @@ func TestAntigravityBusyGraceFailsClosedWithoutWarningUntilSustained(t *testing.
 	}
 	requireState := func(warned bool) {
 		t.Helper()
-		guard := antigravityDispatchLock(t, relay)
-		known := guard.OperationalState().BackgroundWorkKnown
-		warning := antigravityDispatchHasWarning(t, guard.DurableRelay, antigravityDispatchAnyWarning)
-		guard.Unlock()
+		var known *bool
+		var warning bool
+		relay.Write(func(guard *DurableRelay) {
+			known = guard.OperationalState().BackgroundWorkKnown
+			warning = antigravityDispatchHasWarning(t, guard, antigravityDispatchAnyWarning)
+		})
 		if known == nil || *known {
 			t.Fatalf("background work known %v", known)
 		}
@@ -1664,9 +1697,9 @@ func TestAntigravityReserveIdleSocketRefreshesHooklessTasksAndFailsClosedOnLock(
 	relay := antigravityDispatchRelay(t, filepath.Join(temp, "relay"))
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "END_TURN")
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "END_TURN")
+		})
 	}
 	antigravityDispatchRefresh(t, monitor, relay)
 	monitor.setBusyTimeout(t, 10*time.Millisecond)
@@ -1694,9 +1727,10 @@ func TestAntigravityReserveIdleSocketRefreshesHooklessTasksAndFailsClosedOnLock(
 			t.Fatalf("%s: reserved idle at %d", attempt.id, *reservation.Ordinal)
 		}
 		if attempt.locked {
-			guard := antigravityDispatchLock(t, relay)
-			warned := antigravityDispatchHasWarning(t, guard.DurableRelay, antigravityDispatchAnyWarning)
-			guard.Unlock()
+			var warned bool
+			relay.Write(func(guard *DurableRelay) {
+				warned = antigravityDispatchHasWarning(t, guard, antigravityDispatchAnyWarning)
+			})
 			if warned {
 				t.Fatal("a briefly locked database warned")
 			}
@@ -1733,32 +1767,34 @@ func TestAntigravityHooksWakeSettledIdlePolling(t *testing.T) {
 	relay := antigravityDispatchRelay(t, filepath.Join(temp, "relay"))
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 	defer monitor.close()
-	guard := antigravityDispatchLock(t, relay)
-	epoch := guard.AntigravityHookEpoch()
-	fast := guard.antigravityNeedsFastPoll(&epoch)
-	guard.Unlock()
+	var epoch uint64
+	var fast bool
+	relay.Write(func(guard *DurableRelay) {
+		epoch = guard.AntigravityHookEpoch()
+		fast = guard.antigravityNeedsFastPoll(&epoch)
+	})
 	if fast {
 		t.Fatal("a settled idle conversation polls fast")
 	}
-	guard = antigravityDispatchLock(t, relay)
-	antigravityDispatchPreInvocation(t, guard.DurableRelay, new(antigravityDispatchNative))
-	guard.Unlock()
-	guard = antigravityDispatchLock(t, relay)
-	fast = guard.antigravityNeedsFastPoll(&epoch)
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		antigravityDispatchPreInvocation(t, guard, new(antigravityDispatchNative))
+	})
+	relay.Write(func(guard *DurableRelay) {
+		fast = guard.antigravityNeedsFastPoll(&epoch)
+	})
 	if !fast {
 		t.Fatal("a pre-invocation hook did not wake polling")
 	}
 	antigravityDispatchRefresh(t, monitor, relay)
-	guard = antigravityDispatchLock(t, relay)
-	epoch = guard.AntigravityHookEpoch()
-	guard.Unlock()
-	guard = antigravityDispatchLock(t, relay)
-	antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "END_TURN")
-	guard.Unlock()
-	guard = antigravityDispatchLock(t, relay)
-	fast = guard.antigravityNeedsFastPoll(&epoch)
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		epoch = guard.AntigravityHookEpoch()
+	})
+	relay.Write(func(guard *DurableRelay) {
+		antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "END_TURN")
+	})
+	relay.Write(func(guard *DurableRelay) {
+		fast = guard.antigravityNeedsFastPoll(&epoch)
+	})
 	if !fast {
 		t.Fatal("a Stop hook did not wake polling")
 	}
@@ -1771,50 +1807,51 @@ func TestAntigravityReserveIdleRejectsIneligibleAndStaleEpochDecisions(t *testin
 	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 	defer monitor.close()
 	{
-		guard := antigravityDispatchLock(t, relay)
-		antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "END_TURN")
-		guard.Unlock()
+		relay.Write(func(guard *DurableRelay) {
+			antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "END_TURN")
+		})
 	}
 	antigravityDispatchRefresh(t, monitor, relay)
 	envelope := antigravityDispatchReserveEnvelope("test-reserve")
-	guard := antigravityDispatchLock(t, relay)
-	if check := guard.reserveIdleAntigravityCheck("test-reserve"); check != reserveIdleRefreshFirst {
-		guard.Unlock()
-		t.Fatalf("check %v", check)
-	}
-	scannedEpoch := guard.AntigravityHookEpoch()
-	antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "END_TURN")
-	rejected := guard.reserveIdleAfterAntigravityRefresh(envelope, &scannedEpoch)
-	if reservation := antigravityDispatchIdleReservation(t, rejected); reservation.Ordinal != nil {
-		guard.Unlock()
-		t.Fatalf("a scan from before the Stop reserved idle at %d", *reservation.Ordinal)
-	}
-	if err := guard.AntigravityTasksUnavailable(); err != nil {
-		guard.Unlock()
-		t.Fatal(err)
-	}
-	if check := guard.reserveIdleAntigravityCheck("test-reserve"); check != reserveIdleRejectNow {
-		guard.Unlock()
-		t.Fatalf("check %v", check)
-	}
-	rejected = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
-	if reservation := antigravityDispatchIdleReservation(t, rejected); reservation.Ordinal != nil {
-		guard.Unlock()
-		t.Fatalf("an unknown task state reserved idle at %d", *reservation.Ordinal)
-	}
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		if check := guard.reserveIdleAntigravityCheck("test-reserve"); check != reserveIdleRefreshFirst {
+
+			t.Fatalf("check %v", check)
+		}
+		scannedEpoch := guard.AntigravityHookEpoch()
+		antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "END_TURN")
+		rejected := guard.reserveIdleAfterAntigravityRefresh(envelope, &scannedEpoch)
+		if reservation := antigravityDispatchIdleReservation(t, rejected); reservation.Ordinal != nil {
+
+			t.Fatalf("a scan from before the Stop reserved idle at %d", *reservation.Ordinal)
+		}
+		if err := guard.AntigravityTasksUnavailable(); err != nil {
+
+			t.Fatal(err)
+		}
+		if check := guard.reserveIdleAntigravityCheck("test-reserve"); check != reserveIdleRejectNow {
+
+			t.Fatalf("check %v", check)
+		}
+		rejected = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+		if reservation := antigravityDispatchIdleReservation(t, rejected); reservation.Ordinal != nil {
+
+			t.Fatalf("an unknown task state reserved idle at %d", *reservation.Ordinal)
+		}
+	})
 	antigravityDispatchRefresh(t, monitor, relay)
-	guard = antigravityDispatchLock(t, relay)
-	defer guard.Unlock()
-	epoch := guard.AntigravityHookEpoch()
-	accepted := guard.reserveIdleAfterAntigravityRefresh(envelope, &epoch)
-	if reservation := antigravityDispatchIdleReservation(t, accepted); reservation.Ordinal == nil {
-		t.Fatal("a current scan's reservation was refused")
-	}
-	duplicate := guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
-	if left, right := antigravityDispatchJSONValue(t, accepted), antigravityDispatchJSONValue(t, duplicate); !reflect.DeepEqual(left, right) {
-		t.Fatalf("the retry answered %v, first %v", right, left)
-	}
+	relay.Write(func(guard *DurableRelay) {
+
+		epoch := guard.AntigravityHookEpoch()
+		accepted := guard.reserveIdleAfterAntigravityRefresh(envelope, &epoch)
+		if reservation := antigravityDispatchIdleReservation(t, accepted); reservation.Ordinal == nil {
+			t.Fatal("a current scan's reservation was refused")
+		}
+		duplicate := guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+		if left, right := antigravityDispatchJSONValue(t, accepted), antigravityDispatchJSONValue(t, duplicate); !reflect.DeepEqual(left, right) {
+			t.Fatalf("the retry answered %v, first %v", right, left)
+		}
+	})
 }
 
 // antigravityDispatchJSONValue is value encoded and decoded again (Rust:
@@ -1894,9 +1931,9 @@ func TestAntigravityReserveIdleArrivalsRequireAScanStartedAfterTheRequest(t *tes
 			monitor := antigravityDispatchAttachMonitor(t, temp, relay)
 			defer monitor.close()
 			{
-				guard := antigravityDispatchLock(t, relay)
-				antigravityDispatchStop(t, guard.DurableRelay, new(antigravityDispatchNative), new(true), "END_TURN")
-				guard.Unlock()
+				relay.Write(func(guard *DurableRelay) {
+					antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "END_TURN")
+				})
 			}
 			antigravityDispatchRefresh(t, monitor, relay)
 			result1 := make(chan *uint64, 1)
@@ -1948,15 +1985,16 @@ func TestAntigravityReserveIdleArrivalsRequireAScanStartedAfterTheRequest(t *tes
 			if monitor.inFlight != nil {
 				t.Fatal("a scan is still in flight")
 			}
-			guard := antigravityDispatchLock(t, relay)
-			defer guard.Unlock()
-			if commands := guard.OperationalState().BackgroundCommands; len(commands) != 1 {
-				t.Fatalf("background commands %+v", commands)
-			}
-			response := guard.reserveIdleAfterAntigravityRefresh(antigravityDispatchReserveEnvelope("fresh-scan"), second)
-			if reservation := antigravityDispatchIdleReservation(t, response); reservation.Ordinal != nil {
-				t.Fatalf("reserved idle with a task the fresh scan found, at %d", *reservation.Ordinal)
-			}
+			relay.Write(func(guard *DurableRelay) {
+
+				if commands := guard.OperationalState().BackgroundCommands; len(commands) != 1 {
+					t.Fatalf("background commands %+v", commands)
+				}
+				response := guard.reserveIdleAfterAntigravityRefresh(antigravityDispatchReserveEnvelope("fresh-scan"), second)
+				if reservation := antigravityDispatchIdleReservation(t, response); reservation.Ordinal != nil {
+					t.Fatalf("reserved idle with a task the fresh scan found, at %d", *reservation.Ordinal)
+				}
+			})
 		})
 	}
 }
@@ -1974,9 +2012,10 @@ func TestAntigravityReserveIdleRejectsInvalidEnvelopesBeforeScanning(t *testing.
 		newSharedCredentials(antigravityDispatchCredentialEndpoint(core.HarnessKindAntigravity, temp)), runtime)
 	for _, unavailable := range []bool{false, true} {
 		if unavailable {
-			guard := antigravityDispatchLock(t, relay)
-			err := guard.AntigravityTasksUnavailable()
-			guard.Unlock()
+			var err error
+			relay.Write(func(guard *DurableRelay) {
+				err = guard.AntigravityTasksUnavailable()
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1992,9 +2031,10 @@ func TestAntigravityReserveIdleRejectsInvalidEnvelopesBeforeScanning(t *testing.
 				ProtocolVersion: invalid.version,
 				Request:         core.RelayRequestReserveIdle{CommandID: "invalid-envelope"},
 			}
-			guard := antigravityDispatchLock(t, relay)
-			direct := guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
-			guard.Unlock()
+			var direct core.RelayResponseEnvelope
+			relay.Write(func(guard *DurableRelay) {
+				direct = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+			})
 			if _, isError := direct.Body.(core.RelayResponseBodyError); !isError {
 				t.Fatalf("unavailable %v, %q: direct answer %#v", unavailable, invalid.id, direct.Body)
 			}
@@ -2088,17 +2128,18 @@ func TestASettledAntigravityTurnTakesItsReportableFinish(t *testing.T) {
 	native := antigravityDispatchNative
 	fullyIdle := true
 	func() {
-		state := relay.Lock()
-		defer state.Unlock()
-		antigravityDispatchPreInvocation(t, state.DurableRelay, &native)
-		chunk := acpschema.ContentChunk{Content: acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "Validation finished."}}}
-		if _, err := state.RecordSessionUpdate(acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &chunk}); err != nil {
-			t.Fatal(err)
-		}
-		antigravityDispatchStop(t, state.DurableRelay, &native, &fullyIdle, "END_TURN")
-		if !state.HasPendingAntigravityTurnSettle() {
-			t.Fatal("the stop leaves a pending settle")
-		}
+		relay.Write(func(state *DurableRelay) {
+
+			antigravityDispatchPreInvocation(t, state, &native)
+			chunk := acpschema.ContentChunk{Content: acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "Validation finished."}}}
+			if _, err := state.RecordSessionUpdate(acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &chunk}); err != nil {
+				t.Fatal(err)
+			}
+			antigravityDispatchStop(t, state, &native, &fullyIdle, "END_TURN")
+			if !state.HasPendingAntigravityTurnSettle() {
+				t.Fatal("the stop leaves a pending settle")
+			}
+		})
 	}()
 	queued := make(chan core.RuntimeEvent, 1)
 	shellEvents := newRuntimeEventQueue(1)
@@ -2112,9 +2153,10 @@ func TestASettledAntigravityTurnTakesItsReportableFinish(t *testing.T) {
 		&configuration, shells, monitors, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	guard := relay.Lock()
-	stale := guard.takeReportableLocalFinish()
-	guard.Unlock()
+	var stale *ReportableLocalFinish
+	relay.Write(func(guard *DurableRelay) {
+		stale = guard.takeReportableLocalFinish()
+	})
 	if stale != nil {
 		t.Fatal("the settlement must consume the finish, not leave it stale")
 	}

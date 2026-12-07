@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 169
+const minimumCompatibleVersion int64 = mirrorSealRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1472,11 +1472,11 @@ func TestRevision170PreferencesAreAdditiveAndSurviveReopening(t *testing.T) {
 	path := filepath.Join(directory, "170.sqlite3")
 	connection, err := openWriter(path)
 	schemaTestMust(t, err)
-	schemaTestExec(t, connection, "DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=170; PRAGMA user_version=169;")
+	schemaTestExec(t, connection, "DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=170; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=169;")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
-	schemaTestExpectState(t, state, schemaVersion, 169)
-	schemaTestMust(t, state.ensureSupportedBy(169))
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMustFail(t, state.ensureSupportedBy(169), "a revision-169 build")
 	schemaTestExec(t, connection, "INSERT INTO quota_preferred_profiles(profile_id) VALUES (?1)", "pinned")
 	schemaTestMust(t, connection.Close())
 	connection = schemaTestWriter(t, path)
@@ -3523,6 +3523,37 @@ func TestCreateIntentMigrationKeepsOlderWritersWorkingAndSettlesWithTheSession(t
 	}
 }
 
+func TestMirrorOnlyStoppedSessionSurvivesBreakingSealMigration(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "store.sqlite")
+	record := session("mirror-floor", "project")
+	record.State = core.SessionStateStopped
+	schemaTestSaveSession(t, path, record)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "INSERT INTO session_mirrors VALUES ('mirror-floor', 7, 3, 'now', 'build', '{}')")
+	schemaTestExec(t, connection, "DROP TABLE session_mirror_seals")
+	schemaTestMust(t, connection.Close())
+	stampSchemaVersion(t, path, 172)
+	connection = schemaTestWriter(t, path)
+	state := schemaTestState(t, connection)
+	if state.revision != mirrorSealRevision {
+		t.Fatalf("revision %d", state.revision)
+	}
+	if state.minimumCompatible == nil || *state.minimumCompatible != mirrorSealRevision {
+		t.Fatalf("minimum compatible %v", state.minimumCompatible)
+	}
+	schemaTestMustFail(t, state.ensureSupportedBy(172), "a revision-172 build")
+	var generation int64
+	var buildDir string
+	schemaTestRow(t, connection, "SELECT generation, build_dir FROM session_mirrors WHERE session_id='mirror-floor'", nil, &generation, &buildDir)
+	if generation != 7 || buildDir != "build" {
+		t.Fatalf("stored (%d, %q)", generation, buildDir)
+	}
+	if has, err := hasCheckpointWith(connection, "mirror-floor"); err != nil || !has {
+		t.Fatalf("has checkpoint %v, %v", has, err)
+	}
+}
+
 func TestSessionMirrorMigrationPreservesOlderWrites(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "store.sqlite")
@@ -3533,7 +3564,7 @@ func TestSessionMirrorMigrationPreservesOlderWrites(t *testing.T) {
 	schemaTestMust(t, connection.Close())
 	stampSchemaVersion(t, path, 171)
 	connection = schemaTestWriter(t, path)
-	schemaTestMust(t, schemaTestState(t, connection).ensureSupportedBy(171))
+	schemaTestMustFail(t, schemaTestState(t, connection).ensureSupportedBy(171), "a revision-171 build")
 	schemaTestExec(t, connection, "INSERT INTO session_mirrors VALUES ('mirror-migration', 1, 2, 'now', 'build', '{}')")
 	schemaTestExec(t, connection, "UPDATE sessions SET title='old writer' WHERE session_id='mirror-migration'")
 	if title := schemaTestText(t, connection, "SELECT title FROM sessions WHERE session_id='mirror-migration'"); title != "old writer" {

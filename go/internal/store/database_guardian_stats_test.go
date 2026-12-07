@@ -14,7 +14,7 @@ func TestGuardianStatsMigrationRecordingSortAndLatency(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite")
 	db, err := open(path)
 	schemaTestMust(t, err)
-	schemaTestExec(t, db, "DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=171; PRAGMA user_version=170;")
+	schemaTestExec(t, db, "DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=171; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=170;")
 	schemaTestMust(t, db.Close())
 	forgetVerifiedSchema(path)
 	db, err = open(path)
@@ -26,7 +26,7 @@ func TestGuardianStatsMigrationRecordingSortAndLatency(t *testing.T) {
 	}
 	var floor int64
 	schemaTestRow(t, db, "SELECT minimum_compatible_version FROM schema_compatibility WHERE singleton=1", nil, &floor)
-	if floor != 169 {
+	if floor != mirrorSealRevision {
 		t.Fatalf("floor = %d", floor)
 	}
 	schemaTestMust(t, db.Close())

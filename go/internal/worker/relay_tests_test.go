@@ -8097,16 +8097,18 @@ func TestAdoptionCutWaitsForAGoalResumeBeforeItsTurnOpens(t *testing.T) {
 
 // rtWithRelayLock runs body under a Lock guard, as `relay.lock().unwrap()`.
 func rtWithRelayLock(cell *RelayCell, body func(relay *DurableRelay)) {
-	guard := cell.Lock()
-	defer guard.Unlock()
-	body(guard.DurableRelay)
+	cell.Write(func(guard *DurableRelay) {
+
+		body(guard)
+	})
 }
 
 // rtWithRelayObserve runs body under an Observe guard, as `relay.observe()`.
 func rtWithRelayObserve(cell *RelayCell, body func(relay *DurableRelay)) {
-	guard := cell.Observe()
-	defer guard.Unlock()
-	body(guard.DurableRelay)
+	cell.Read(func(guard *DurableRelay) {
+
+		body(guard)
+	})
 }
 
 func rtGoalSnapshotJSON(text string) *core.GoalSnapshot {

@@ -1233,15 +1233,16 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		owned := false
 		if s.spec.TerminalOwner != nil {
 			if owner := s.spec.TerminalOwner.Value(); owner != nil {
-				relay := owner.Lock()
-				// Keep the relay's turn identity pinned until the ACP
-				// notification is sent. The coordinator may settle this turn
-				// while the request is waiting in the ACP inbox.
-				if relay.OwnsUnpromptedInterrupt(request.Target) {
-					owned = true
-					outcome = cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
-				}
-				relay.Unlock()
+				// Keep the relay's turn identity pinned until the non-blocking
+				// ACP cancel notification is queued, without pausing the relay
+				// writer on another task: the cancel runs on the writer itself.
+				target := request.Target
+				owner.Read(func(relay *DurableRelay) {
+					if relay.OwnsUnpromptedInterrupt(target) {
+						owned = true
+						outcome = cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
+					}
+				})
 			}
 		}
 		if !owned {

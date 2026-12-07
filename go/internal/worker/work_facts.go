@@ -608,10 +608,20 @@ func WatchLiveness(ctx context.Context, relay *RelayCell, observer WorkObserver,
 	releases := relay.Releases()
 	failing := false
 	for {
-		guard := relay.Observe()
-		liveness, identities, watched := guard.watchedWork()
-		guard.Unlock()
-		if !watched {
+		type watchedWork struct {
+			liveness   core.WorkLiveness
+			identities []core.ProcessIdentity
+			watched    bool
+		}
+		current, err := RelayTryReadValue(relay, func(guard *DurableRelay) watchedWork {
+			liveness, identities, watched := guard.watchedWork()
+			return watchedWork{liveness, identities, watched}
+		})
+		if err != nil {
+			return err
+		}
+		liveness, identities := current.liveness, current.identities
+		if !current.watched {
 			// Nothing to watch until a turn leaves processes running.
 			if err := releases.Changed(ctx); err != nil {
 				return err
@@ -641,15 +651,20 @@ func WatchLiveness(ctx context.Context, relay *RelayCell, observer WorkObserver,
 			continue
 		}
 		failing = false
-		locked := relay.Lock()
-		_, err = locked.recordWorkLiveness(core.WorkLiveness{
-			CompletedOrdinal: liveness.CompletedOrdinal,
-			Alive:            *counted.Value,
-			CheckedAtMs:      uint64(max(core.EpochMillis(), 0)),
+		alive := *counted.Value
+		recorded, err := RelayTryWriteValue(relay, func(locked *DurableRelay) error {
+			_, err := locked.recordWorkLiveness(core.WorkLiveness{
+				CompletedOrdinal: liveness.CompletedOrdinal,
+				Alive:            alive,
+				CheckedAtMs:      uint64(max(core.EpochMillis(), 0)),
+			})
+			return err
 		})
-		locked.Unlock()
 		if err != nil {
-			return fmt.Errorf("recording work liveness: %w", err)
+			return err
+		}
+		if recorded != nil {
+			return fmt.Errorf("recording work liveness: %w", recorded)
 		}
 	}
 }

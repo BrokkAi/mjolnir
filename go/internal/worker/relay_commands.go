@@ -1770,6 +1770,17 @@ func (r *DurableRelay) ClaimPendingCommands(acpSessionConfigured bool) ([]core.C
 // from parking the coordinator that must keep draining ACP's bounded event
 // channel.
 func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maximum int) ([]core.ClaimedRelayCommand, error) {
+	limit := uint64(math.MaxUint64)
+	return r.ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigured, maximum, &limit)
+}
+
+// ClaimPendingCommandsWithCheckpointLimit claims up to maximum ready ACP
+// commands, admitting or claiming a BeginCheckpoint barrier only when its
+// accepted ordinal is at or below maxCheckpointOrdinal (nil admits none).
+// Callers pass a relay ordinal observed before draining or confirming
+// emptiness of the runtime event queue, so a checkpoint submitted after newer
+// runtime events arrived cannot seal a cut ahead of those events.
+func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigured bool, maximum int, maxCheckpointOrdinal *uint64) ([]core.ClaimedRelayCommand, error) {
 	if r.checkpointOnly || !acpSessionConfigured || maximum == 0 {
 		return nil, nil
 	}
@@ -1872,7 +1883,8 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 				}
 				// Checkpoint admission and command promotion use the same
 				// relay-owned turn-boundary predicate.
-			} else if !r.effectfulCommandInProgress() &&
+			} else if maxCheckpointOrdinal != nil && barrierOrdinal <= *maxCheckpointOrdinal &&
+				!r.effectfulCommandInProgress() &&
 				!(r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling()) &&
 				!r.turnInProgress() {
 				if _, err := r.appendRelayEvent(&barrierID, core.RelayObservationCommandStarted{
@@ -1914,6 +1926,9 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 			continue
 		}
 		if handled, ok := r.snapshot.HandledCommands[commandID]; ok {
+			if activeBarrier != nil && (maxCheckpointOrdinal == nil || handled.AcceptedOrdinal > *maxCheckpointOrdinal) {
+				continue
+			}
 			claimable = append(claimable, claimableCommand{accepted: handled.AcceptedOrdinal, commandID: commandID})
 		}
 	}

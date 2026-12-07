@@ -370,6 +370,13 @@ func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core
 		wizard.preparationRequestID == nil || *wizard.preparationRequestID != requestID {
 		return false
 	}
+	if hint, ok := preparation.RecoveryHint(); ok {
+		wizard.preparing = false
+		wizard.preparation = nil
+		failure := hint
+		wizard.preparationError = &failure
+		return true
+	}
 	if preview := preparation.ContainerUpgrade; preview != nil {
 		d.ShowContainerUpgradePreview(*preview, true)
 		return true

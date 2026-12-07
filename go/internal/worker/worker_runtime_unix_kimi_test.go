@@ -98,19 +98,20 @@ func kimiMonitorPromptCommand(text string) core.RelayCommand {
 
 func kimiMonitorEventCount(t *testing.T, relay *RelayCell, predicate func(core.RelayObservation) bool) int {
 	t.Helper()
-	guard := relay.Lock()
-	defer guard.Unlock()
-	events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	count := 0
-	for _, event := range events {
-		if predicate(event.Observation) {
-			count++
+	return RelayWriteValue(relay, func(guard *DurableRelay) int {
+
+		events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	return count
+		count := 0
+		for _, event := range events {
+			if predicate(event.Observation) {
+				count++
+			}
+		}
+		return count
+	})
 }
 
 func kimiMonitorIsStarted(observation core.RelayObservation) bool {
@@ -119,9 +120,10 @@ func kimiMonitorIsStarted(observation core.RelayObservation) bool {
 }
 
 func kimiMonitorHarnessTurnOpen(relay *RelayCell) bool {
-	guard := relay.Lock()
-	defer guard.Unlock()
-	return guard.OperationalState().HarnessTurn != nil
+	return RelayWriteValue(relay, func(guard *DurableRelay) bool {
+
+		return guard.OperationalState().HarnessTurn != nil
+	})
 }
 
 // kimiMonitorFinishStartup finishes the startup handshake so later scans
@@ -192,10 +194,11 @@ func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	}
 	// A prompt submitted after the flush cannot become the active prompt:
 	// the startup notification turn already owns the boundary.
-	guard := relay.Lock()
-	submitRelay(guard.DurableRelay, "startup-prompt", kimiMonitorPromptCommand("startup"))
-	claimed, err := guard.ClaimPendingCommands(true)
-	guard.Unlock()
+	var claimed []core.ClaimedRelayCommand
+	relay.Write(func(guard *DurableRelay) {
+		submitRelay(guard, "startup-prompt", kimiMonitorPromptCommand("startup"))
+		claimed, err = guard.ClaimPendingCommands(true)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,9 +210,9 @@ func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	if err := monitor.refresh(ctx, relay, true); err != nil {
 		t.Fatal(err)
 	}
-	guard = relay.Lock()
-	claimed, err = guard.ClaimPendingCommands(true)
-	guard.Unlock()
+	relay.Write(func(guard *DurableRelay) {
+		claimed, err = guard.ClaimPendingCommands(true)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,10 +250,11 @@ func TestATaskThatStartsAndEndsBeforeSessionOpenArmsTheWindowAfterFlush(t *testi
 		t.Fatal(err)
 	}
 	imminent := func() bool {
-		guard := relay.Lock()
-		defer guard.Unlock()
-		facts := guard.ActivityFacts()
-		return core.TurnImminent(&facts, core.EpochMillis())
+		return RelayWriteValue(relay, func(guard *DurableRelay) bool {
+
+			facts := guard.ActivityFacts()
+			return core.TurnImminent(&facts, core.EpochMillis())
+		})
 	}
 	if imminent() {
 		t.Fatal("a termination observed during setup must not be fed before SessionOpened")
@@ -263,9 +267,10 @@ func TestATaskThatStartsAndEndsBeforeSessionOpenArmsTheWindowAfterFlush(t *testi
 	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &configured); err != nil {
 		t.Fatal(err)
 	}
-	guard := relay.Lock()
-	commands := len(guard.OperationalState().BackgroundCommands)
-	guard.Unlock()
+	var commands int
+	relay.Write(func(guard *DurableRelay) {
+		commands = len(guard.OperationalState().BackgroundCommands)
+	})
 	if commands != 0 {
 		t.Fatal("no task-level snapshot ever contained the task")
 	}
@@ -293,9 +298,10 @@ func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing
 		t.Fatal(err)
 	}
 	settledAt := func() *int64 {
-		guard := relay.Lock()
-		defer guard.Unlock()
-		return guard.ActivityFacts().TaskSettledAtMs
+		return RelayWriteValue(relay, func(guard *DurableRelay) *int64 {
+
+			return guard.ActivityFacts().TaskSettledAtMs
+		})
 	}
 
 	// This startup scan contains the task termination and the notification
@@ -333,9 +339,10 @@ func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing
 	if err := monitor.refresh(ctx, relay, true); err != nil {
 		t.Fatal(err)
 	}
-	guard := relay.Lock()
-	facts := guard.ActivityFacts()
-	guard.Unlock()
+	var facts core.ActivityFacts
+	relay.Write(func(guard *DurableRelay) {
+		facts = guard.ActivityFacts()
+	})
 	if facts.TaskSettledAtMs != nil {
 		t.Fatal("an answered termination must not re-arm after the next refresh")
 	}

@@ -219,26 +219,25 @@ type PendingNativeResume struct {
 	goal     *core.GoalSnapshot
 }
 
-// RelayCell is the relay behind its lock. Every change to the relay takes
-// this lock through Lock, so each such release is counted as a possible
-// change: a connection waiting for one (see core.RelayRequestWaitForChange)
-// wakes and compares what it is waiting on, without the relay listing its
-// mutations. A waiting connection reads through Observe, which cannot change
-// the relay and is not counted, so waits never wake one another.
-//
-// Go has no lock poisoning, so Lock and Observe return the guard alone.
+// RelayCell is the serialized owner of the durable relay. The relay lives on
+// one writer goroutine (relay_writer.go); a change is a Write the writer runs
+// in order, and a Read is a view that is not a change. Every write is counted
+// as a possible change when it ends: a connection waiting for one (see
+// core.RelayRequestWaitForChange) wakes and compares what it is waiting on,
+// without the relay listing its mutations. A Read is not counted, so waits
+// never wake one another.
 type RelayCell struct {
-	mu    sync.Mutex
-	relay *DurableRelay
+	// writer owns the relay; nothing else holds it.
+	writer *relayWriter
 	// root and sessionID are the relay's identity, fixed when it opens, so a
-	// connection learns them without the lock.
+	// connection learns them without asking the writer.
 	root      string
 	sessionID string
 	released  *relayReleaseWatch
-	// drainGate is the lock-free view the mailbox drain gate reads. The guard
-	// replaces it on release when the facts changed, so an unchanged relay
-	// keeps the same pointer.
-	drainGate atomic.Pointer[drainGateSnapshot]
+	// drainGate is the lock-free view the mailbox drain gate reads. The
+	// writer replaces it after a write when the facts changed, so an
+	// unchanged relay keeps the same pointer.
+	drainGate *atomic.Pointer[drainGateSnapshot]
 	// preparationWriter is the gate a harness preparation holds while it
 	// writes the worker's harness files. Rust keeps it on Unix only.
 	preparationWriter *preparationGate
@@ -273,16 +272,23 @@ func (w *relayReleaseWatch) bump() {
 
 func NewRelayCell(relay *DurableRelay) *RelayCell {
 	cell := &RelayCell{
-		relay:             relay,
 		root:              relay.Root(),
 		sessionID:         relay.OperationalState().SessionID,
 		released:          &relayReleaseWatch{changed: make(chan struct{})},
+		drainGate:         &atomic.Pointer[drainGateSnapshot]{},
 		preparationWriter: &preparationGate{},
 		guardian:          &GuardianEndpoint{},
 		gitRefChanges:     core.NewWatch[uint64](0),
 	}
 	gate := relay.drainGateSnapshot()
 	cell.drainGate.Store(&gate)
+	cell.writer = spawnRelayWriter(relay, cell.drainGate, cell.released)
+	// Rust's Drop of the cell drops its sender, so the writer serves what is
+	// queued and stops. Go has no destructor to run it at a deterministic
+	// point (a finalizer would send on the queue's channels from a goroutine
+	// outside a test's synctest bubble), so the owner calls Close. The writer
+	// holds only the relay, the published gate and the release count, never the
+	// cell, so a dropped cell is still collected.
 	return cell
 }
 
@@ -303,66 +309,11 @@ func (c *RelayCell) publishedDrainGate() *drainGateSnapshot {
 	return c.drainGate.Load()
 }
 
-// Lock takes the relay for a possible change. Unlock the guard to release
-// it; the release is counted.
-func (c *RelayCell) Lock() *RelayGuard {
-	c.mu.Lock()
-	return &RelayGuard{DurableRelay: c.relay, cell: c}
-}
-
-// Observe reads the relay without counting as a possible change. The guard
-// only reads, so nothing a change wait must see can happen under it.
-func (c *RelayCell) Observe() *RelayObserveGuard {
-	c.mu.Lock()
-	return &RelayObserveGuard{DurableRelay: c.relay, cell: c}
-}
-
-// Releases changes on every release of a Lock guard.
+// Releases changes after every write.
 func (c *RelayCell) Releases() *RelayReleases {
 	c.released.mu.Lock()
 	defer c.released.mu.Unlock()
 	return &RelayReleases{watch: c.released, seen: c.released.count}
-}
-
-// RelayGuard is the relay held for a possible change (Rust's RelayGuard,
-// whose Deref the embedded pointer stands in for).
-type RelayGuard struct {
-	*DurableRelay
-	cell *RelayCell
-}
-
-// Unlock releases the relay and counts the release (Rust's Drop). A woken
-// waiter takes the lock to look, so it sees this holder's writes once the
-// mutex below is released.
-func (g *RelayGuard) Unlock() {
-	// The published gate is refreshed in place: it is replaced only when its
-	// facts changed. Rust refreshes only a guard that was dereferenced
-	// mutably; Go cannot tell a mutable use of the embedded relay from a
-	// read, and Lock is the guard for possible changes (Observe is the read),
-	// so every Lock release refreshes. Only a holder of the lock stores the
-	// gate, so the compare and the store cannot interleave with another
-	// store.
-	if next := g.DurableRelay.drainGateSnapshot(); *g.cell.drainGate.Load() != next {
-		// A new snapshot is allocated only when the facts changed.
-		changed := next
-		g.cell.drainGate.Store(&changed)
-	}
-	g.cell.released.bump()
-	g.DurableRelay = nil
-	g.cell.mu.Unlock()
-}
-
-// RelayObserveGuard is the relay held for reading only (Rust's MutexGuard
-// returned by observe).
-type RelayObserveGuard struct {
-	*DurableRelay
-	cell *RelayCell
-}
-
-// Unlock releases the relay without counting a change.
-func (g *RelayObserveGuard) Unlock() {
-	g.DurableRelay = nil
-	g.cell.mu.Unlock()
 }
 
 // RelayReleases is the receiving side of the release count (Rust's

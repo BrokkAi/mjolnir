@@ -23,6 +23,9 @@ type SessionMirrorRecord struct {
 	PublishedAt    string
 	BuildDir       string
 	ManifestJSON   string
+	// IsSealed: the published generation is the one a lifecycle transition
+	// sealed as final.
+	IsSealed bool
 }
 
 // PublishOutcome is the result of publishing a generation: PublishOutcomePublished
@@ -90,6 +93,95 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 	return published, nil
 }
 
+// SealPublishedGeneration seals only the currently published generation, in
+// the lifecycle owner's transaction. False when generation is no longer the
+// published one.
+func SealPublishedGeneration(tx Queryer, sessionID string, generation int64) (bool, error) {
+	changed, err := changedRows(tx.Exec("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=?1 AND generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionID, generation))
+	return changed != 0, err
+}
+
+// pendingSuspendGeneration: live sync starts generation numbering at 1; zero
+// denotes an unpublished intent.
+const pendingSuspendGeneration int64 = 0
+
+// SuspendGeneration is the final generation a suspend recorded: still
+// pending (the intent, unpublished) or the published generation's number.
+type SuspendGeneration struct {
+	Pending   bool
+	Published int64
+}
+
+// BeginMirrorSuspend starts the final sync in the same transaction as the
+// durable Closing state.
+func BeginMirrorSuspend(session *core.SessionRecord) error {
+	if session.State != core.SessionStateClosing {
+		return errors.New("mirror suspend must be closing")
+	}
+	sessionCopy := *session
+	_, err := submitDatabaseWrite("begin mirror suspend", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		if _, err := tx.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionCopy.ID, pendingSuspendGeneration); err != nil {
+			return unitResult{}, err
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
+// RecordSuspendGeneration persists the final publication identity, only while
+// the session is closing.
+func RecordSuspendGeneration(sessionID string, generation int64) error {
+	if generation <= pendingSuspendGeneration {
+		return errors.New("invalid suspend generation")
+	}
+	_, err := submitDatabaseWrite("record suspend generation", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		changed, err := changedRows(tx.Exec("INSERT INTO session_suspend_generations (session_id, generation) SELECT s.session_id, m.generation FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=?1 AND s.state IN ('closing','destroying') AND m.generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionID, generation))
+		if err != nil {
+			return unitResult{}, err
+		}
+		if changed != 1 {
+			return unitResult{}, errors.New("suspend generation is no longer published or session is not closing")
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
+// LoadSuspendGeneration is the generation recorded as the session's final
+// publication, if any.
+func LoadSuspendGeneration(sessionID string) (*SuspendGeneration, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	var generation int64
+	err = connection.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id=?1", sessionID).Scan(&generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if generation == pendingSuspendGeneration {
+		return &SuspendGeneration{Pending: true}, nil
+	}
+	return &SuspendGeneration{Published: generation}, nil
+}
+
 // LoadPublishedGeneration is the session's published mirror, if it has one.
 func LoadPublishedGeneration(sessionID string) (*SessionMirrorRecord, error) {
 	connection, err := openReader(DatabasePath())
@@ -98,8 +190,8 @@ func LoadPublishedGeneration(sessionID string) (*SessionMirrorRecord, error) {
 	}
 	defer connection.Close()
 	var record SessionMirrorRecord
-	err = connection.QueryRow("SELECT session_id, generation, capture_ordinal, published_at, build_dir, manifest_json FROM session_mirrors WHERE session_id=?1", sessionID).
-		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.ManifestJSON)
+	err = connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation) FROM session_mirrors m WHERE m.session_id=?1", sessionID).
+		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.ManifestJSON, &record.IsSealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

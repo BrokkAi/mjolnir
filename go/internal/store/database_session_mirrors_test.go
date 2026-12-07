@@ -52,6 +52,27 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 	if !reflect.DeepEqual(stale, PublishOutcomeStale{}) {
 		t.Fatalf("publish generation 1 again: %#v, want stale", stale)
 	}
+	sealedRows := func(want bool) {
+		t.Helper()
+		var sealed bool
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_mirror_seals s JOIN session_mirrors m USING(session_id) WHERE s.generation=m.generation)").Scan(&sealed); err != nil {
+			t.Fatal(err)
+		}
+		if sealed != want {
+			t.Fatalf("sealed = %v, want %v", sealed, want)
+		}
+	}
+	tx, err := connection.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sealedNow, err := SealPublishedGeneration(tx, "mirror", 1); err != nil || !sealedNow {
+		t.Fatalf("seal generation 1 = %v, %v", sealedNow, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	sealedRows(true)
 	second, err := publishWith(connection, "mirror", 2, 4, "second", "{}")
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +81,17 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 		*published.ReplacedBuildDir != "first" || published.Generation != 2 {
 		t.Fatalf("second publication = %#v", second)
 	}
+	tx, err = connection.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sealedNow, err := SealPublishedGeneration(tx, "mirror", 1); err != nil || sealedNow {
+		t.Fatalf("seal the replaced generation = %v, %v", sealedNow, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	sealedRows(false)
 	has, err := hasCheckpointWith(connection, "mirror")
 	if err != nil || !has {
 		t.Fatalf("has checkpoint %v, %v", has, err)

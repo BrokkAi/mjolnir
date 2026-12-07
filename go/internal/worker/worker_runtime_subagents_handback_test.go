@@ -178,9 +178,9 @@ func TestPendingHandbackCheckWithholdsPublicationAndRepeatIsForwardedWithoutHTTP
 	}
 	// Both state owners remain available while classification is awaiting
 	// HTTP.
-	owner := relay.Lock()
-	_ = owner.OperationalState()
-	owner.Unlock()
+	relay.Write(func(owner *DurableRelay) {
+		_ = owner.OperationalState()
+	})
 	// Hard-won: 2afc06c9a: a concurrent handback with another request ID was delivered while the first check was pending
 	differentReferences := endpoint.handbackGate.references.Load()
 	different := handbackCall(t, endpoint.clone(), handbackReport("different"))

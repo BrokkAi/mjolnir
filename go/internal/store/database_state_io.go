@@ -1302,6 +1302,11 @@ func updateLifecycleFields(tx *sql.Tx, session *core.SessionRecord) error {
 	if _, err := tx.Exec("UPDATE session_contexts SET profile_id = ?2 WHERE session_id = ?1", session.ID, session.LastProfile); err != nil {
 		return err
 	}
+	if session.State != core.SessionStateClosing && session.State != core.SessionStateDestroying {
+		if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", session.ID); err != nil {
+			return err
+		}
+	}
 	if err := recordSessionFaultTransition(tx, session, previousError); err != nil {
 		return err
 	}
