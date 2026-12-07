@@ -6,11 +6,22 @@
 package controller
 
 import (
+	"errors"
+	"io/fs"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // How long a host-side snapshot archive copy is retained before expiry sweep.
@@ -22,7 +33,37 @@ const operationPrefix = "checkpoint"
 // stage, its archive, or the temporary directory the worker seals a stage
 // from.
 func isCheckpointLeftover(name string) bool {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs is_checkpoint_leftover")
+	if !utf8.ValidString(name) {
+		return false
+	}
+	if strings.HasPrefix(name, checkpoint.CheckpointCaptureTemporaryPrefix) {
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, operationPrefix)
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutPrefix(rest, "-")
+	if !ok {
+		return false
+	}
+	nonce, ok := strings.CutSuffix(rest, "-stage")
+	if !ok {
+		nonce, ok = strings.CutSuffix(rest, ".hel.zip")
+	}
+	if !ok {
+		return false
+	}
+	if len(nonce) != 32 {
+		return false
+	}
+	for index := 0; index < len(nonce); index++ {
+		byteValue := nonce[index]
+		if !(byteValue >= '0' && byteValue <= '9' || byteValue >= 'a' && byteValue <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // What the startup sweep removed.
@@ -31,6 +72,14 @@ func isCheckpointLeftover(name string) bool {
 type CheckpointLeftovers struct {
 	Count int
 	Bytes uint64
+}
+
+// saturatingAdd is `u64::saturating_add`.
+func saturatingAdd(a uint64, b uint64) uint64 {
+	if a > math.MaxUint64-b {
+		return math.MaxUint64
+	}
+	return a + b
 }
 
 // Remove the checkpoint files no checkpoint can still own from every local
@@ -53,18 +102,124 @@ type CheckpointLeftovers struct {
 // Only the local worker roots in this instance's data directory are swept.
 // A remote target keeps what a cancelled checkpoint left there.
 func SweepLocalCheckpointLeftovers(executor core.CommandExecutor, started time.Time, stop func() bool) CheckpointLeftovers {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs sweep_local_checkpoint_leftovers")
+	running, ok := workerlaunch.RunningProcessArguments(executor)
+	if !ok {
+		slog.Warn("left checkpoint files in local worker roots in place")
+		return CheckpointLeftovers{}
+	}
+	// A Move owns its exported archive across daemon and worker restarts.
+	// This inventory protects captures older than the sweep's cutoff; any
+	// new capture after startup is already protected by its modification time.
+	operations, err := store.LoadMoveOperations()
+	if err != nil {
+		slog.Warn("could not check Move snapshot ownership; leaving checkpoint files in place", "error", err.Error())
+		return CheckpointLeftovers{}
+	}
+	retainedMoveSnapshots := map[string]struct{}{}
+	for index := range operations {
+		operation := &operations[index]
+		if !operation.CheckpointRetained() {
+			continue
+		}
+		if _, localBare := operation.SourceTarget.(core.TargetLocatorLocalBare); !localBare {
+			continue
+		}
+		if operation.SourceSnapshot != nil {
+			retainedMoveSnapshots[operation.SourceSnapshot.ArchivePath] = struct{}{}
+		}
+	}
+	swept := sweepCheckpointLeftoversIn(core.CurrentDataLayout().WorkersDir(), started, running, retainedMoveSnapshots, stop)
+	if swept.Count > 0 {
+		slog.Info("removed checkpoint files that earlier checkpoints left in local worker roots",
+			"count", swept.Count, "bytes", swept.Bytes)
+	}
+	return swept
 }
 
 func sweepCheckpointLeftoversIn(workers string, started time.Time, running []string, retainedMoveSnapshots map[string]struct{}, stop func() bool) CheckpointLeftovers {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs sweep_checkpoint_leftovers_in")
+	var swept CheckpointLeftovers
+	roots, err := os.ReadDir(workers)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("could not scan local worker roots for checkpoint files",
+				"path", workers, "error", err.Error())
+		}
+		return swept
+	}
+	for _, rootEntry := range roots {
+		root := filepath.Join(workers, rootEntry.Name())
+		if info, err := os.Lstat(root); err != nil || !info.IsDir() || checkpointCommandRunning(root, running) {
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			slog.Warn("could not scan a local worker root for checkpoint files",
+				"path", root, "error", err.Error())
+			continue
+		}
+		for _, entry := range entries {
+			if stop() {
+				return swept
+			}
+			if !isCheckpointLeftover(entry.Name()) {
+				continue
+			}
+			path := filepath.Join(root, entry.Name())
+			if _, retained := retainedMoveSnapshots[path]; retained {
+				continue
+			}
+			// A checkpoint never writes a link, so one with a checkpoint's
+			// name is not followed or removed.
+			info, err := os.Lstat(path)
+			if err != nil {
+				continue
+			}
+			if !info.ModTime().Before(started) {
+				continue
+			}
+			var bytes uint64
+			var removed error
+			switch {
+			case info.IsDir():
+				bytes = treeBytes(path)
+				removed = core.RemoveDirAllChecked(path)
+			case info.Mode().IsRegular():
+				bytes = uint64(info.Size())
+				removed = os.Remove(path)
+			default:
+				continue
+			}
+			switch {
+			case removed == nil:
+				swept.Count++
+				swept.Bytes = saturatingAdd(swept.Bytes, bytes)
+			case errors.Is(removed, fs.ErrNotExist):
+			default:
+				slog.Warn("could not remove a checkpoint file left in a local worker root",
+					"path", path, "error", removed.Error())
+			}
+		}
+	}
+	return swept
 }
 
 // Whether a checkpoint command runs from this worker root's own binary. It
 // may still be writing the files the sweep would remove, and a writer
 // recreates what is deleted underneath it.
 func checkpointCommandRunning(root string, running []string) bool {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs checkpoint_command_running")
+	binary := root + "/hel worker "
+	for _, arguments := range running {
+		subcommand, ok := strings.CutPrefix(arguments, binary)
+		if !ok {
+			continue
+		}
+		for _, name := range []string{"capture-checkpoint", "pack-checkpoint", "export-checkpoint"} {
+			if strings.HasPrefix(subcommand, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // How long a host that failed its sweep is left alone, by consecutive failure;
@@ -78,43 +233,109 @@ type hostSweepBackoff struct {
 	retryAt  time.Time
 }
 
+// hostSweepLedgerKey names a host within one data directory.
+type hostSweepLedgerKey struct {
+	root string
+	host string
+}
+
 // The sweep's memory of unreachable hosts, per data directory so isolated
 // instances never share it. It is a retry delay only: the rows themselves
 // stay in SQLite, so a restarted daemon simply tries every host once.
-func leftoversHostSweepBackoff() *Mutex[map[struct {
-	V0 string
-	V1 string
-}]hostSweepBackoff] {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs host_sweep_backoff")
+func leftoversHostSweepBackoff() *Mutex[map[hostSweepLedgerKey]hostSweepBackoff] {
+	return hostSweepBackoffLedger
 }
 
-// Nested in `host_sweep_backoff` in Rust.
-var hostSweepBackoffLedger sessionruntime.OnceLock[Mutex[map[struct {
-	V0 string
-	V1 string
-}]hostSweepBackoff]]
+// Nested in `host_sweep_backoff` in Rust: the one ledger of the process.
+var hostSweepBackoffLedger = NewMutex(map[hostSweepLedgerKey]hostSweepBackoff{})
 
 func hostSweepKey(host string) (string, string) {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs host_sweep_key")
+	return core.CurrentDataLayout().Root(), host
+}
+
+func hostSweepLedgerKeyOf(host string) hostSweepLedgerKey {
+	root, name := hostSweepKey(host)
+	return hostSweepLedgerKey{root: root, host: name}
 }
 
 func hostIsBackedOff(host string, now time.Time) bool {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs host_is_backed_off")
+	ledger := leftoversHostSweepBackoff()
+	entries := ledger.Lock()
+	defer ledger.Unlock()
+	backoff, ok := (*entries)[hostSweepLedgerKeyOf(host)]
+	return ok && backoff.retryAt.After(now)
 }
 
 func recordHostSweepFailure(host string, now time.Time) {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs record_host_sweep_failure")
+	ledger := leftoversHostSweepBackoff()
+	entries := ledger.Lock()
+	defer ledger.Unlock()
+	key := hostSweepLedgerKeyOf(host)
+	backoff, ok := (*entries)[key]
+	if !ok {
+		backoff = hostSweepBackoff{failures: 0, retryAt: now}
+	}
+	delay := hostSweepBackoffSeconds[min(backoff.failures, len(hostSweepBackoffSeconds)-1)]
+	backoff.failures++
+	backoff.retryAt = now.Add(time.Duration(delay) * time.Second)
+	(*entries)[key] = backoff
 }
 
 func clearHostSweepBackoff(host string) {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs clear_host_sweep_backoff")
+	ledger := leftoversHostSweepBackoff()
+	entries := ledger.Lock()
+	defer ledger.Unlock()
+	delete(*entries, hostSweepLedgerKeyOf(host))
 }
 
 // Remove one host's overdue copies in order. An SSH host that fails once is
 // not asked about its remaining copies: they would fail the same way, after
 // the same wait. It is left alone until its backoff expires.
 func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEntry, executor core.CommandExecutor, now time.Time, stop func() bool) CheckpointLeftovers {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs sweep_host_snapshot_group")
+	var swept CheckpointLeftovers
+	host, err := parseHostCacheKey(hostKey)
+	if err != nil {
+		slog.Warn("skipping overdue host_snapshot_cache rows with invalid host key",
+			"host", hostKey,
+			"rows", len(entries),
+			"error", alternateErrorText(err))
+		return swept
+	}
+	for _, entry := range entries {
+		if stop() {
+			return swept
+		}
+		bytes, err := removeHostCacheFile(host, entry.Path, executor)
+		if err == nil {
+			clearHostSweepBackoff(hostKey)
+			if _, deleteErr := store.DeleteHostSnapshotCacheEntry(entry.ID); deleteErr != nil {
+				slog.Warn("could not delete expired host_snapshot_cache row after removing file",
+					"row_id", entry.ID,
+					"error", alternateErrorText(deleteErr))
+			} else {
+				swept.Count++
+				swept.Bytes = saturatingAdd(swept.Bytes, bytes)
+			}
+			continue
+		}
+		slog.Warn("could not remove overdue host snapshot cache file; keeping row for retry",
+			"row_id", entry.ID,
+			"host", entry.Host,
+			"path", entry.Path,
+			"error", alternateErrorText(err))
+		if _, ssh := host.(hostCacheTargetSsh); ssh {
+			var pathFailure *hostCachePathFailure
+			if errors.As(err, &pathFailure) {
+				// The host answered; only this path failed. Its other
+				// rows are still worth trying.
+				clearHostSweepBackoff(hostKey)
+			} else {
+				recordHostSweepFailure(hostKey, now)
+				return swept
+			}
+		}
+	}
+	return swept
 }
 
 // Remove overdue `host_snapshot_cache` copies whose `written_at + 48h <= now`,
@@ -127,10 +348,123 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 // host never delays a healthy one, and a host that failed is skipped until its
 // backoff (counted from the sweep's `now`) expires.
 func SweepExpiredHostSnapshotCache(executor core.CommandExecutor, now time.Time, stop func() bool) CheckpointLeftovers {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs sweep_expired_host_snapshot_cache")
+	var swept CheckpointLeftovers
+	cutoff := now.Add(-HostSnapshotCacheTtl)
+	entries, err := store.ListOverdueHostSnapshotCacheEntries(core.FormatChronoRFC3339(cutoff))
+	if err != nil {
+		slog.Warn("could not query overdue host_snapshot_cache entries", "error", alternateErrorText(err))
+		return swept
+	}
+	groups := map[string][]store.HostSnapshotCacheEntry{}
+	for _, entry := range entries {
+		groups[entry.Host] = append(groups[entry.Host], entry)
+	}
+	hosts := make([]string, 0, len(groups))
+	for host := range groups {
+		if !hostIsBackedOff(host, now) {
+			hosts = append(hosts, host)
+		}
+	}
+	sort.Strings(hosts)
+	// Each host is swept on a goroutine of its own, so a slow or unreachable
+	// host never holds back a healthy one.
+	results := make([]CheckpointLeftovers, len(hosts))
+	var group sync.WaitGroup
+	for index, host := range hosts {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					slog.Error("host snapshot cache sweep panicked", "panic", core.CommandThreadPanicMessage(recovered))
+				}
+			}()
+			results[index] = sweepHostSnapshotGroup(host, groups[host], executor, now, stop)
+		}()
+	}
+	group.Wait()
+	for _, result := range results {
+		swept.Count += result.Count
+		swept.Bytes = saturatingAdd(swept.Bytes, result.Bytes)
+	}
+	// Also sweep orphaned temp files in the local snapshot cache directory
+	// (both top-level and inside per-copy subdirectories).
+	localDir := LocalSnapshotCacheDir()
+	if localEntries, err := os.ReadDir(localDir); err == nil {
+		cutoffSystem := time.Now().Add(-HostSnapshotCacheTtl)
+		for _, entry := range localEntries {
+			if stop() {
+				return swept
+			}
+			path := filepath.Join(localDir, entry.Name())
+			meta, err := os.Lstat(path)
+			if err != nil {
+				continue
+			}
+			if meta.IsDir() {
+				if subEntries, err := os.ReadDir(path); err == nil {
+					for _, sub := range subEntries {
+						if stop() {
+							return swept
+						}
+						if !utf8.ValidString(sub.Name()) || !strings.HasPrefix(sub.Name(), snapshotCacheTempPrefix) {
+							continue
+						}
+						subPath := filepath.Join(path, sub.Name())
+						subMeta, err := os.Lstat(subPath)
+						if err != nil {
+							continue
+						}
+						if !subMeta.Mode().IsRegular() || subMeta.ModTime().After(cutoffSystem) {
+							continue
+						}
+						if os.Remove(subPath) == nil {
+							swept.Count++
+							swept.Bytes = saturatingAdd(swept.Bytes, uint64(subMeta.Size()))
+						}
+					}
+				}
+				if !meta.ModTime().After(cutoffSystem) {
+					_ = os.Remove(path)
+				}
+				continue
+			}
+			if !utf8.ValidString(entry.Name()) || !strings.HasPrefix(entry.Name(), snapshotCacheTempPrefix) {
+				continue
+			}
+			if !meta.Mode().IsRegular() || meta.ModTime().After(cutoffSystem) {
+				continue
+			}
+			if os.Remove(path) == nil {
+				swept.Count++
+				swept.Bytes = saturatingAdd(swept.Bytes, uint64(meta.Size()))
+			}
+		}
+	}
+	if swept.Count > 0 {
+		slog.Info("removed expired host snapshot cache archives", "count", swept.Count, "bytes", swept.Bytes)
+	}
+	return swept
 }
 
 // The bytes the regular files under `path` hold, without following links.
 func treeBytes(path string) uint64 {
-	panic("unported: mj-controller/src/controller/checkpoint/leftovers.rs tree_bytes")
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return 0
+	}
+	var total uint64
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		switch {
+		case info.IsDir():
+			total = saturatingAdd(total, treeBytes(filepath.Join(path, entry.Name())))
+		case info.Mode().IsRegular():
+			total = saturatingAdd(total, uint64(info.Size()))
+		}
+	}
+	return total
 }
