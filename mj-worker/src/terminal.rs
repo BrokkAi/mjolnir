@@ -191,7 +191,6 @@ impl TerminalRegistry {
         &self.connection
     }
 
-    #[cfg(unix)]
     pub(crate) fn owns_terminal(connection_id: &str, terminal_id: &str) -> bool {
         terminal_id
             .strip_prefix("term-")

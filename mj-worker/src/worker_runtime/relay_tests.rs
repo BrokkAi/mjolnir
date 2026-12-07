@@ -10468,6 +10468,44 @@ while True: time.sleep(1)
     }
 }
 
+#[tokio::test]
+async fn acp_supervisor_retires_cleanly_when_late_output_hits_closed_stdout() {
+    let root = tempfile::tempdir().unwrap();
+    let spec = AcpSupervisorSpec {
+        command: "python3".into(),
+        args: vec![
+            "-c".into(),
+            concat!(
+                "import signal, sys\n",
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n",
+                "sys.stdout.write('r'); sys.stdout.flush()\n",
+                "sys.stdin.read()\n",
+                "sys.stdout.write('late-frame\\n'); sys.stdout.flush()\n",
+            )
+            .into(),
+        ],
+        environment: BTreeMap::new(),
+        excluded_environment: Vec::new(),
+        cwd: root.path().to_owned(),
+        harness_lease: None,
+        node_lease: None,
+    };
+    let (input, input_writer) = tokio::io::duplex(64);
+    let (output, mut output_reader) = tokio::io::duplex(64);
+    let task = mj_core::runtime::spawn(unix::run_acp_supervisor_with_streams(spec, input, output));
+    let ready = crate::test_support::wait_for("bridge ready byte", output_reader.read_u8())
+        .await
+        .unwrap();
+    assert_eq!(ready, b'r');
+    drop(output_reader);
+    drop(input_writer);
+    let result = tokio::time::timeout(crate::test_support::IO_TIMEOUT, task)
+        .await
+        .unwrap()
+        .unwrap();
+    result.expect("planned retirement must succeed when late output hits closed stdout");
+}
+
 /// macOS caps a Unix socket address at 104 bytes, and worker roots under
 /// `<data_dir>/workers/<session id>/` routinely pass that. The reviewer and
 /// sub-agent sockets only bind under their own configuration, so proving that

@@ -3,24 +3,20 @@ use crate::acp::RuntimeEvent;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, mpsc};
 
-#[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct QuiesceMutationState {
     pub(crate) in_flight: usize,
     pub(crate) quiesced: bool,
 }
 
-#[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct QuiesceMutationGate {
     pub(crate) state: Mutex<QuiesceMutationState>,
     pub(crate) changed: Notify,
 }
 
-#[cfg(unix)]
 pub(crate) struct QuiesceMutationGuard(Arc<QuiesceMutationGate>);
 
-#[cfg(unix)]
 impl QuiesceMutationGate {
     pub(crate) fn try_enter(self: &Arc<Self>) -> Option<Arc<QuiesceMutationGuard>> {
         let mut state = self
@@ -35,7 +31,6 @@ impl QuiesceMutationGate {
     }
 }
 
-#[cfg(unix)]
 impl Drop for QuiesceMutationGuard {
     fn drop(&mut self) {
         let mut state = self
@@ -61,9 +56,7 @@ pub(crate) struct RuntimeEventGate {
     pub(crate) state: Mutex<RuntimeEventState>,
     pub(crate) changed: Notify,
 }
-#[cfg(unix)]
 pub(crate) struct RuntimeEventDrainGuard(Arc<RuntimeEventGate>);
-#[cfg(unix)]
 impl RuntimeEventDrainGuard {
     pub(crate) fn new(gate: Arc<RuntimeEventGate>) -> Self {
         Self(gate)
@@ -73,7 +66,6 @@ impl RuntimeEventDrainGuard {
         &self.0
     }
 }
-#[cfg(unix)]
 impl Drop for RuntimeEventDrainGuard {
     fn drop(&mut self) {
         let mut state = self
@@ -92,7 +84,6 @@ pub struct RuntimeEventSender {
     tx: mpsc::Sender<RuntimeEvent>,
     gate: Option<Arc<RuntimeEventGate>>,
 }
-#[cfg(unix)]
 pub(crate) struct RuntimeEventReceiver {
     rx: mpsc::Receiver<RuntimeEvent>,
     pub(crate) gate: Option<Arc<RuntimeEventGate>>,
@@ -101,7 +92,6 @@ pub struct RuntimeEventPermit<'a> {
     permit: Option<mpsc::Permit<'a, RuntimeEvent>>,
     gate: Option<Arc<RuntimeEventGate>>,
 }
-#[cfg(unix)]
 pub(crate) fn channel(capacity: usize) -> (RuntimeEventSender, RuntimeEventReceiver) {
     let (tx, rx) = mpsc::channel(capacity);
     let gate = Arc::new(RuntimeEventGate::default());
@@ -121,7 +111,6 @@ impl From<mpsc::Sender<RuntimeEvent>> for RuntimeEventSender {
         Self { tx, gate: None }
     }
 }
-#[cfg(unix)]
 impl From<mpsc::Receiver<RuntimeEvent>> for RuntimeEventReceiver {
     fn from(rx: mpsc::Receiver<RuntimeEvent>) -> Self {
         Self { rx, gate: None }
@@ -250,7 +239,6 @@ impl Drop for RuntimeEventPermit<'_> {
         }
     }
 }
-#[cfg(unix)]
 impl RuntimeEventReceiver {
     pub(crate) async fn recv(&mut self) -> Option<RuntimeEvent> {
         self.rx.recv().await
@@ -273,7 +261,6 @@ impl RuntimeEventReceiver {
     }
 }
 
-#[cfg(unix)]
 impl std::ops::Deref for RuntimeEventReceiver {
     type Target = mpsc::Receiver<RuntimeEvent>;
     fn deref(&self) -> &Self::Target {
@@ -302,14 +289,12 @@ mod tests {
     }
 }
 
-#[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct QuiesceShutdown {
     state: Mutex<QuiesceShutdownState>,
     changed: Notify,
 }
 
-#[cfg(unix)]
 #[derive(Default)]
 struct QuiesceShutdownState {
     closed: bool,
@@ -317,10 +302,8 @@ struct QuiesceShutdownState {
     accepted: Option<mj_core::worker_suspend::SuspendRequest>,
 }
 
-#[cfg(unix)]
 pub(crate) struct QuiesceReplyGuard(Arc<QuiesceShutdown>);
 
-#[cfg(unix)]
 impl Drop for QuiesceReplyGuard {
     fn drop(&mut self) {
         let mut state = self
@@ -335,7 +318,6 @@ impl Drop for QuiesceReplyGuard {
     }
 }
 
-#[cfg(unix)]
 impl QuiesceShutdown {
     pub(crate) fn try_begin_reply(self: &Arc<Self>) -> Option<QuiesceReplyGuard> {
         let mut state = self
