@@ -156,9 +156,11 @@ the one writing agent may move it.
    The packages `worker` and `store` are slow (`worker` takes about ten
    minutes, Go's default test timeout); for those, pass `-run` with the tests
    the batch touches and the tests of the functions it changes, in one
-   invocation per package. `tui` takes about two minutes since `SnapshotMap`
-   stopped copying itself on every edit; run it whole, with `TZ=UTC`. The coordinator runs them whole on
-   your pushed commits in a separate checkout and sends you failures. Fix what
+   invocation per package; never run them whole. `tui` takes about two
+   minutes since `SnapshotMap` stopped copying itself on every edit; run it
+   whole, with `TZ=UTC`. The coordinator runs worker and store whole on your
+   pushed commits in a separate checkout and sends you failures. Do not
+   stress-test or investigate flaky tests inside a batch; report them. Fix what
    the batch run finds in follow-up commits titled
    `go port: fix <what> (rust <sha>)`, then rerun only the failing tests.
 
