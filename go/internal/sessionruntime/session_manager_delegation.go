@@ -6,6 +6,8 @@ package sessionruntime
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -51,18 +53,93 @@ type DelegationObservation struct {
 // same derivation from the observation that decided a hold, and from the live
 // view when a submitted wake is refused on it.
 func TurnImminentUntilMs(operational *core.RelayOperationalState, nowMs int64) (int64, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs turn_imminent_until_ms")
+	facts := operational.Facts()
+	imminent := core.TurnImminent(&facts, nowMs)
+	if operational.TaskSettledAtMs == nil || !imminent {
+		return 0, false
+	}
+	return core.SaturatingAddInt64(core.SaturatingAddInt64(*operational.TaskSettledAtMs, core.ImminentTurnWindowMs), 1), true
 }
 
 // QueuedHandbacks are the handback requests this session's worker queue holds
 // that the worker has not completed. The queue owns a request until the
 // daemon executes it.
 func (o *DelegationObservation) QueuedHandbacks() []string {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs DelegationObservation::queued_handbacks")
+	queued := []string{}
+	for _, request := range *o.Requests.Get() {
+		if _, handback := request.Action.(core.SubagentToolActionHandback); handback && !slices.Contains(o.Completed, request.RequestID) {
+			queued = append(queued, request.RequestID)
+		}
+	}
+	return queued
 }
 
+// executionIsIdle is whether the execution state is Idle, Rust's default
+// (what a zero MaterializedSession carries).
+func executionIsIdle(execution core.MaterializedExecutionState) bool {
+	if execution == nil {
+		return true
+	}
+	_, idle := execution.(core.MaterializedExecutionStateIdle)
+	return idle
+}
+
+// DelegationObservationFromView reads the observation off a view; ok is false
+// for a view with no snapshot, which is not evidence that durable requests
+// disappeared.
 func DelegationObservationFromView(view *client.ManagedSessionView) (*DelegationObservation, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs DelegationObservation::from_view")
+	snapshot := view.Snapshot
+	if snapshot == nil {
+		return nil, false
+	}
+	operational := snapshot.Operational.Get()
+	completed := make([]string, 0, len(*snapshot.SubagentCompletions.Get()))
+	for _, completion := range *snapshot.SubagentCompletions.Get() {
+		completed = append(completed, completion.RequestID)
+	}
+	var outcome *core.MaterializedTurnOutcome
+	if last := snapshot.Materialized.LastTurnOutcome; last != nil &&
+		view.Connected && executionIsIdle(snapshot.Materialized.Execution) && !ChildTurnPending(snapshot) {
+		copied := *last
+		outcome = &copied
+	}
+	inFlight := []string{}
+	if turn := snapshot.Materialized.ActiveTurn; turn != nil {
+		inFlight = append(inFlight, turn.CommandID)
+	}
+	for _, prompt := range snapshot.Materialized.QueuedPrompts {
+		inFlight = append(inFlight, prompt.CommandID)
+	}
+	var signal *core.CredentialSyncSignal
+	if snapshot.LatestCredentialSyncSignal != nil {
+		copied := *snapshot.LatestCredentialSyncSignal
+		signal = &copied
+	}
+	var liveness *core.WorkLiveness
+	if operational.WorkLiveness != nil {
+		copied := *operational.WorkLiveness
+		liveness = &copied
+	}
+	var imminent *int64
+	if until, ok := TurnImminentUntilMs(operational, core.EpochMillis()); ok {
+		imminent = &until
+	}
+	return &DelegationObservation{
+		Requests:                    snapshot.SubagentRequests,
+		PeerAccepted:                maps.Clone(*snapshot.SubagentPeerAcceptedRequests.Get()),
+		Completed:                   completed,
+		Outcome:                     outcome,
+		InFlight:                    inFlight,
+		CredentialSignal:            signal,
+		WorkLiveness:                liveness,
+		UndeliveredMailboxEventKeys: append([]string{}, operational.UndeliveredMailboxEventKeys...),
+		TurnImminentUntilMs:         imminent,
+	}, true
+}
+
+// equal is Rust's derived PartialEq.
+func (o *DelegationObservation) equal(other *DelegationObservation) bool {
+	return core.ValueEqual(o, other)
 }
 
 // delegationMailbox is the shared mailbox behind the sender, the publishers
@@ -81,8 +158,13 @@ type delegationCurrent struct {
 	observation *DelegationObservation
 }
 
+// enqueue sets the session's pending observation (nil revokes it), queueing
+// the session behind the others when it was not pending. The caller holds mu.
 func (m *delegationMailbox) enqueue(id string, value *DelegationObservation) {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs Mailbox::enqueue")
+	if _, pending := m.pending[id]; !pending {
+		m.ready = append(m.ready, id)
+	}
+	m.pending[id] = value
 }
 
 // DelegationSender registers publishers on the delegation feed. It is copied
@@ -106,25 +188,89 @@ type DelegationPublisher struct {
 	generation uint64
 }
 
+// wakeReader tells the reader a mailbox entry is pending. A full wake channel
+// already holds a wake, which covers this one.
+func (s DelegationSender) wakeReader() {
+	_ = s.wake.TrySend(struct{}{})
+}
+
 func (s DelegationSender) Register(session string) *DelegationPublisher {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs DelegationSender::register")
+	s.mailbox.mu.Lock()
+	s.mailbox.nextGeneration++
+	generation := s.mailbox.nextGeneration
+	s.mailbox.current[session] = delegationCurrent{generation: generation}
+	// A replacement revokes both queued and already-consumed observations
+	// until its own durable queue is available.
+	s.mailbox.enqueue(session, nil)
+	s.mailbox.mu.Unlock()
+	s.wakeReader()
+	return &DelegationPublisher{sender: s, session: session, generation: generation}
 }
 
 func (p *DelegationPublisher) Publish(view *client.ManagedSessionView) {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs DelegationPublisher::publish")
+	// A disconnected view is not evidence that durable requests disappeared.
+	value, ok := DelegationObservationFromView(view)
+	if !ok {
+		return
+	}
+	mailbox := p.sender.mailbox
+	mailbox.mu.Lock()
+	current, registered := mailbox.current[p.session]
+	if !registered || current.generation != p.generation || (current.observation != nil && current.observation.equal(value)) {
+		mailbox.mu.Unlock()
+		return
+	}
+	current.observation = value
+	mailbox.current[p.session] = current
+	mailbox.enqueue(p.session, value)
+	mailbox.mu.Unlock()
+	p.sender.wakeReader()
 }
 
 // Close is Rust's Drop.
 func (p *DelegationPublisher) Close() {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs DelegationPublisher::drop")
+	mailbox := p.sender.mailbox
+	mailbox.mu.Lock()
+	current, registered := mailbox.current[p.session]
+	if !registered || current.generation != p.generation {
+		mailbox.mu.Unlock()
+		return
+	}
+	delete(mailbox.current, p.session)
+	mailbox.enqueue(p.session, nil)
+	mailbox.mu.Unlock()
+	p.sender.wakeReader()
 }
 
 // Recv waits for the next session's observation; nil observation means the
 // session ended; false when the feed is closed or ctx ended.
 func (u *DelegationUpdates) Recv(ctx context.Context) (sessionID string, observation *DelegationObservation, ok bool) {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs DelegationUpdates::recv")
+	for {
+		u.mailbox.mu.Lock()
+		if len(u.mailbox.ready) > 0 {
+			id := u.mailbox.ready[0]
+			u.mailbox.ready = u.mailbox.ready[1:]
+			value, queued := u.mailbox.pending[id]
+			if !queued {
+				u.mailbox.mu.Unlock()
+				panic("queued delegation observation")
+			}
+			delete(u.mailbox.pending, id)
+			u.mailbox.mu.Unlock()
+			return id, value, true
+		}
+		u.mailbox.mu.Unlock()
+		if _, woken := u.wake.Recv(ctx); !woken {
+			return "", nil, false
+		}
+	}
 }
 
 func DelegationChannel() (DelegationSender, *DelegationUpdates) {
-	panic("unported: mj-session-runtime/src/session_manager/delegation.rs delegation_channel")
+	mailbox := &delegationMailbox{
+		current: map[string]delegationCurrent{},
+		pending: map[string]*DelegationObservation{},
+	}
+	wake, wakes := NewMpsc[struct{}](1)
+	return DelegationSender{mailbox: mailbox, wake: wake}, &DelegationUpdates{mailbox: mailbox, wake: wakes}
 }

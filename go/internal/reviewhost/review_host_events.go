@@ -4,7 +4,10 @@ package reviewhost
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -326,7 +329,46 @@ func (HostEventChildClosed) isHostEvent()             {}
 // dropHostEvent is Rust dropping an event nobody processed: every oneshot
 // sender it holds is dropped, so its waiter learns the host stopped.
 func dropHostEvent(event HostEvent) {
-	panic("unported: mj-review-host/src/review_host/events.rs drop of HostEvent")
+	switch event := event.(type) {
+	case HostEventConfirmReviewOpen:
+		event.Reply.Drop()
+	case HostEventStartPush:
+		event.Reply.Drop()
+	case HostEventOverridePush:
+		event.Reply.Drop()
+	case HostEventSetPushBase:
+		event.Reply.Drop()
+	case HostEventOperationRequest:
+		event.Reply.Drop()
+	case HostEventPrepared:
+		// A prepared review nobody opens lets go of its background hold.
+		if event.Prepared.Err == nil {
+			event.Prepared.Value.release()
+		}
+	case HostEventHasOpenReview:
+		event.Reply.Drop()
+	case HostEventReviewerFinished:
+		event.Reply.Drop()
+	case HostEventQuestionTarget:
+		event.Reply.Drop()
+	case HostEventResolve:
+		event.Reply.Drop()
+	case HostEventReviewOpenSessions:
+		event.Reply.Drop()
+	case HostEventShutdown:
+		event.Reply.Drop()
+	}
+}
+
+// sendHostEvent is Rust's `events.send(event)`: a host that has stopped
+// refuses the event, and the event is dropped with whatever it holds, so no
+// waiter is left blocked and no hold leaks.
+func sendHostEvent(events *core.Unbounded[HostEvent], event HostEvent) error {
+	if err := events.Send(event); err != nil {
+		dropHostEvent(event)
+		return err
+	}
+	return nil
 }
 
 // StandingRead is why a reviewer's standing is being read, which decides what
@@ -355,7 +397,7 @@ func (StandingReadEnded) isStandingRead()    {}
 func (StandingReadRestored) String() string { return "Restored" }
 
 func (r StandingReadEnded) String() string {
-	return fmt.Sprintf("Ended { child_session_id: %q, reason: %q }", r.ChildSessionID, r.Reason)
+	return fmt.Sprintf("Ended { child_session_id: %s, reason: %s }", core.RustDebugString(r.ChildSessionID), core.RustDebugString(r.Reason))
 }
 
 // PersistenceCompletion is what the host does when a save finishes. Each names
@@ -736,7 +778,18 @@ type ReviewSlot struct {
 // release is Rust dropping a ReviewSlot: the background hold is released and
 // every waiting handback reply is dropped.
 func (s *ReviewSlot) release() {
-	panic("unported: mj-review-host/src/review_host/events.rs drop of ReviewSlot")
+	if s.Background != nil {
+		s.Background.Release()
+		s.Background = nil
+	}
+	if s.StartReply != nil {
+		s.StartReply.Reply.Drop()
+		s.StartReply = nil
+	}
+	for _, handback := range s.QueuedOutcomes {
+		handback.Reply.Drop()
+	}
+	s.QueuedOutcomes = nil
 }
 
 // PendingOutcome is the outcome being saved: the state to return to if the
@@ -828,6 +881,9 @@ type HostState struct {
 	// Protocol-101 workers decide from this whether a handback may settle
 	// locally.
 	ReviewOpen map[string]*ReviewOpenSync
+	// ctx is what the tasks this state spawns run under (see taskContext).
+	// HostLoop sets it.
+	ctx context.Context
 }
 
 // DeferredHandback is a reviewer's report held until the startup sweep ends
@@ -840,7 +896,49 @@ type DeferredHandback struct {
 // drop is Rust dropping the HostState when the host's task ends: the
 // remaining reply senders are dropped and the remaining holds released.
 func (s *HostState) drop() {
-	panic("unported: mj-review-host/src/review_host/events.rs drop of HostState")
+	s.ChildClosures.abort()
+	for _, slot := range s.Reviews {
+		slot.release()
+	}
+	for _, pending := range s.PendingOpen {
+		if pending.Reply != nil {
+			pending.Reply.Reply.Drop()
+		}
+		pending.release()
+	}
+	for _, preparation := range s.Preparations {
+		preparation.Cancel.Cancel()
+		preparation.Reply.Drop()
+	}
+	for _, operation := range s.Operations {
+		operation.Abort()
+		operation.Reply.Drop()
+	}
+	for _, waiting := range s.Loading {
+		for _, event := range waiting {
+			dropHostEvent(event)
+		}
+	}
+	for _, deferred := range s.DeferredHandbacks {
+		deferred.Handback.Reply.Drop()
+	}
+	for _, event := range s.DeferredAdmissions {
+		dropHostEvent(event)
+	}
+	for _, sync := range s.ReviewOpen {
+		for _, waiter := range sync.ConfirmOpenWaiters {
+			waiter.Drop()
+		}
+	}
+}
+
+// taskContext is the context the tasks the host spawns run under: it ends
+// with the host's loop, as a stopped host's tasks find their channels closed.
+func (s *HostState) taskContext() context.Context {
+	if s.ctx == nil {
+		return context.Background()
+	}
+	return s.ctx
 }
 
 // ReviewOpenSync is one session's worker `review_open` agreement.
@@ -947,14 +1045,240 @@ type SessionWatch struct {
 // later sends fail ("the review host stopped"), drops what was still queued
 // (dropHostEvent) and the state (HostState.drop).
 func HostLoop(ctx context.Context, state *HostState, events *core.Unbounded[HostEvent]) {
-	panic("unported: mj-review-host/src/review_host/events.rs host_loop")
+	state.ctx = ctx
+	defer func() {
+		events.Close()
+		for {
+			event, ok, _ := events.TryRecv()
+			if !ok {
+				break
+			}
+			dropHostEvent(event)
+		}
+		state.drop()
+	}()
+	for {
+		event, ok := events.Recv(ctx)
+		if !ok {
+			return
+		}
+		if state.Handle(ctx, event) {
+			return
+		}
+	}
 }
 
 // PersistenceLoop is the ordered persistence lane's task: one request at a
 // time, in order, until its sending side is closed and every delivery in
 // flight has finished.
 func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events *core.Unbounded[HostEvent], requests *core.Unbounded[PersistenceRequest]) {
-	panic("unported: mj-review-host/src/review_host/events.rs persistence_loop")
+	// What the lane waits for, in one queue so it waits in one place: the next
+	// request, the end of the request channel, and the end of a verdict's
+	// worker step (Rust selects on the channel and a JoinSet).
+	type deliveryDone struct {
+		id   uint64
+		step ReviewStep
+		err  error
+	}
+	type laneItem struct {
+		request PersistenceRequest
+		done    *deliveryDone
+		closed  bool
+	}
+	lane := core.NewUnbounded[laneItem]()
+	spawnTask("review persistence requests", func() {
+		for {
+			request, ok := requests.Recv(ctx)
+			if !ok {
+				_ = lane.Send(laneItem{closed: true})
+				return
+			}
+			_ = lane.Send(laneItem{request: request})
+		}
+	})
+	type deliveryOwner struct {
+		sessionID string
+		epoch     uint64
+	}
+	deliveries := map[uint64]deliveryOwner{}
+	var nextDelivery uint64
+	accepting := true
+	for accepting || len(deliveries) > 0 {
+		item, ok := lane.Recv(ctx)
+		if !ok {
+			return
+		}
+		switch {
+		case item.closed:
+			accepting = false
+			continue
+		case item.done != nil:
+			owner := deliveries[item.done.id]
+			delete(deliveries, item.done.id)
+			if item.done.err == nil {
+				_ = events.Send(HostEventStep{SessionID: owner.sessionID, Epoch: owner.epoch, Step: item.done.step})
+			} else {
+				slog.Error("push review verdict task stopped", "error", item.done.err)
+				reason := fmt.Sprintf("push review verdict task stopped: %s", item.done.err)
+				_ = events.Send(HostEventStep{
+					SessionID: owner.sessionID,
+					Epoch:     owner.epoch,
+					Step:      ReviewStepPushDelivered{Result: Result[core.ReviewVerdict]{Err: errors.New(reason)}},
+				})
+			}
+			continue
+		}
+		switch request := item.request.(type) {
+		case PersistenceRequestLoad:
+			state, err := blockingResult(ctx, "review state load stopped", func() (core.TurnReviewState, error) {
+				return environment.LoadState(request.SessionID)
+			})
+			request.Reply.Send(Result[core.TurnReviewState]{Value: state, Err: err})
+		case PersistenceRequestSaveAcknowledged:
+			// Only local persistence holds admission, never worker queues.
+			admission, err := core.UpgradeActivityUnlessDraining(request.Operation)
+			if err != nil {
+				request.Reply.Send(fmt.Errorf("review state save deferred for daemon handoff: %s; repeat the request after restart", err))
+				continue
+			}
+			_, err = blockingResult(ctx, "review state save stopped", func() (struct{}, error) {
+				defer admission.Release()
+				err := environment.SaveState(request.SessionID, request.State)
+				if err != nil {
+					slog.Warn("review state save failed", "session_id", request.SessionID, "error", err)
+				}
+				return struct{}{}, err
+			})
+			request.Reply.Send(err)
+		case PersistenceRequestSaveReviewerOutcome:
+			_, err := blockingResult(ctx, "review outcome save stopped", func() (struct{}, error) {
+				return struct{}{}, environment.SaveReviewerOutcome(request.SessionID, request.State, request.Reports)
+			})
+			request.Reply.Send(err)
+			if sendErr := events.Send(HostEventReviewerOutcomeSaved{
+				SessionID: request.SessionID,
+				Epoch:     request.Epoch,
+				Requests:  request.Requests,
+				Result:    err,
+			}); sendErr != nil {
+				slog.Warn("review outcome saved after host stopped; next daemon replays it", "error", sendErr)
+			}
+		case PersistenceRequestFinishPush:
+			completion := request.Completion
+			id := nextDelivery
+			nextDelivery++
+			deliveries[id] = deliveryOwner{sessionID: completion.SessionID, epoch: completion.Epoch}
+			go func() {
+				done := deliveryDone{id: id}
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						done.err = fmt.Errorf("task panicked: %v", recovered)
+					}
+					_ = lane.Send(laneItem{done: &done})
+				}()
+				approval, err := RecordApproval(ctx, *completion)
+				done.step = ReviewStepPushRecorded{Result: Result[Approval]{Value: approval, Err: err}}
+			}()
+		case PersistenceRequestDeliver:
+			// Local persistence, like every save: it finishes before the lane
+			// takes another request, so the rows the host composed reach the
+			// store in the order it composed them.
+			commit := request.Commit
+			verdict, err := CommitDelivery(ctx, environment, *commit)
+			_ = events.Send(HostEventStep{
+				SessionID: commit.SessionID,
+				Epoch:     commit.Epoch,
+				Step:      ReviewStepPushDelivered{Result: Result[core.ReviewVerdict]{Value: verdict, Err: err}},
+			})
+		case PersistenceRequestSweepInterrupted:
+			sweepInterrupted(ctx, environment, events)
+		case PersistenceRequestSave:
+			closing, isClose := request.Completion.(PersistenceCompletionClose)
+			_, err := blockingResult(ctx, "review state persistence task stopped", func() (struct{}, error) {
+				if isClose {
+					return struct{}{}, environment.CloseReview(request.SessionID, closing.ReviewID, request.State, closing.Resolution)
+				}
+				return struct{}{}, environment.SaveState(request.SessionID, request.State)
+			})
+			if request.Completion != nil {
+				_ = events.Send(HostEventStateSaved{SessionID: request.SessionID, Completion: request.Completion, Result: err})
+			} else if err != nil {
+				slog.Warn("could not record how far this session has been reviewed", "session_id", request.SessionID, "error", err)
+			}
+		}
+	}
+}
+
+// sweepInterrupted is the restart sweep, the first request of every lane: it
+// finds the durable reviewer groups to resume and the reviewer children no
+// group owns, clears the reviews a restart interrupted, and reports all three
+// to the host.
+func sweepInterrupted(ctx context.Context, environment ReviewEnvironment, events *core.Unbounded[HostEvent]) {
+	type swept struct {
+		interrupted []string
+		children    []string
+		groups      []SessionReviewRow
+	}
+	type outcome struct {
+		value swept
+		err   error
+	}
+	joined, joinErr := core.SpawnBlocking(func() outcome {
+		groups, err := environment.ActiveGroups()
+		if err != nil {
+			return outcome{err: err}
+		}
+		type retainedKey struct{ parent, requestKey string }
+		retained := map[retainedKey]struct{}{}
+		for _, row := range groups {
+			// A review without a group was cut off before it opened; the
+			// clearing below reports it.
+			for _, open := range row.State.OpenReviews {
+				group := open.ActiveGroup
+				if group == nil {
+					continue
+				}
+				driver, err := review.TurnReviewDriverRestore(group.Driver)
+				if err != nil {
+					return outcome{err: err}
+				}
+				awaited := driver.AwaitedCommands()
+				for _, item := range group.Registrations {
+					if slices.ContainsFunc(awaited, func(command [2]string) bool { return command[0] == item.Role }) {
+						retained[retainedKey{row.SessionID, core.SubagentKindReviewer.RequestKey(item.RequestKey)}] = struct{}{}
+					}
+				}
+			}
+		}
+		relations, err := environment.ReviewerChildren()
+		if err != nil {
+			return outcome{err: err}
+		}
+		var children []string
+		for _, relation := range relations {
+			if _, kept := retained[retainedKey{relation.ParentSessionID, relation.RequestKey}]; !kept {
+				children = append(children, relation.ChildSessionID)
+			}
+		}
+		interrupted, err := environment.ClearInterrupted()
+		if err != nil {
+			return outcome{err: err}
+		}
+		return outcome{value: swept{interrupted: interrupted, children: children, groups: groups}}
+	}).Join(ctx)
+	switch {
+	case joinErr != nil:
+		slog.Warn("the interrupted-review sweep did not run", "error", joinErr)
+		_ = events.Send(HostEventStartupRecoveryFailed{Error: joinErr.Error()})
+	case joined.err != nil:
+		slog.Warn("could not clear interrupted reviews", "error", joined.err)
+		_ = events.Send(HostEventStartupRecoveryFailed{Error: joined.err.Error()})
+	default:
+		if len(joined.value.interrupted) > 0 {
+			_ = events.Send(HostEventInterrupted{Interrupted: joined.value.interrupted})
+		}
+		_ = events.Send(HostEventRestoreGroups{Groups: joined.value.groups, AbandonedChildren: joined.value.children})
+	}
 }
 
 // PushCompletion is a verdict's worker step: the approval to record.

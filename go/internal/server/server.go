@@ -17,14 +17,20 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // UpgradeHeader is the header, valued `pending`, that marks a 503 as "this
@@ -170,7 +176,42 @@ func NewServerOptions(
 	requests ServerRequests,
 	browser BrowserSource,
 ) (ServerOptions, error) {
-	panic("unported: mj-server/src/server.rs ServerOptions::new")
+	generated, err := targets.GenerateCookieKey()
+	if err != nil {
+		return ServerOptions{}, err
+	}
+	cookieKey := generated[:]
+	viewerCode, err := generateViewerCode()
+	if err != nil {
+		return ServerOptions{}, err
+	}
+	shutdown, shutdownCancel := context.WithCancel(context.Background())
+	return ServerOptions{
+		Bind:                    bind,
+		SnapshotRx:              snapshotRx,
+		ConversationRx:          conversationRx,
+		ActionTx:                requests.ActionTx,
+		Shutdown:                shutdown,
+		ShutdownCancel:          shutdownCancel,
+		ImageBuilds:             NewImageBuilds(),
+		finishImageBuildsOnStop: true,
+		SessionTTL:              defaultSessionTTL,
+		SecureCookie:            true,
+		viewerCode:              viewerCode,
+		loginToken:              deriveLoginToken(cookieKey),
+		cookieKey:               cookieKey,
+		viewerRevocations:       &viewerRevocations{},
+		codeGuard:               &codeGuardCell{},
+		heldPrompts:             NewHeldPrompts(),
+		browser:                 browser,
+		// An empty token authenticates nothing: the daemon installs the
+		// persisted one, and a server without it serves the viewer only.
+		apiToken:        "",
+		loopbackToken:   "",
+		subagent:        nil,
+		preferencesPath: core.GoPreferencesPath(),
+		upgradeGate:     core.UpgradeGate(),
+	}, nil
 }
 
 // ViewerCode is the six-digit code a phone types to sign in.
@@ -192,13 +233,46 @@ func (o *ServerOptions) SetTLSConfig(config *tls.Config) {
 // logout records; use LoadCookieCredentials for the daemon's persisted
 // credentials.
 func (o *ServerOptions) SetCookieKey(key []byte) error {
-	panic("unported: mj-server/src/server.rs ServerOptions::set_cookie_key")
+	if len(key) < targets.CookieKeyBytes {
+		return fmt.Errorf("cookie signing key must be at least %d bytes", targets.CookieKeyBytes)
+	}
+	o.loginToken = deriveLoginToken(key)
+	o.cookieKey = key
+	return nil
 }
 
 // LoadCookieCredentials loads the signing key and durable logout records off
 // the request path (a blocking read and write of the key file).
 func (o *ServerOptions) LoadCookieCredentials(ctx context.Context, path string) error {
-	panic("unported: mj-server/src/server.rs ServerOptions::load_cookie_credentials")
+	type credentials struct {
+		key         []byte
+		revocations *viewerRevocations
+		err         error
+	}
+	loaded := make(chan credentials, 1)
+	go func() {
+		key, err := targets.LoadOrCreateCookieKey(path)
+		if err != nil {
+			loaded <- credentials{err: err}
+			return
+		}
+		besideKey := filepath.Dir(path)
+		revocations, err := loadViewerRevocations(core.DataLayoutAt(besideKey).PhoneCookieRevocations())
+		loaded <- credentials{key: key, revocations: revocations, err: err}
+	}()
+	select {
+	case result := <-loaded:
+		if result.err != nil {
+			return result.err
+		}
+		if err := o.SetCookieKey(result.key); err != nil {
+			return err
+		}
+		o.viewerRevocations = result.revocations
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("load viewer credentials task: %w", ctx.Err())
+	}
 }
 
 // DelegateImageBuildShutdown: the shared control loop will finish image
@@ -233,7 +307,11 @@ func (o *ServerOptions) SetPreferencesPath(path string) { o.preferencesPath = pa
 // target, or keep sessions alive: controller availability is required, just
 // like MJ's explicit remote-viewer model.
 func RunServer(ctx context.Context, options ServerOptions) error {
-	panic("unported: mj-server/src/server.rs run_server")
+	listener, err := net.Listen("tcp", options.Bind.String())
+	if err != nil {
+		return fmt.Errorf("bind web viewer to %s: %w", options.Bind, err)
+	}
+	return RunServerOnListener(ctx, options, listener)
 }
 
 // RunServerOnListener serves a reserved socket so readiness and advertised
@@ -241,5 +319,73 @@ func RunServer(ctx context.Context, options ServerOptions) error {
 // in-flight requests two seconds (axum_server's graceful shutdown), then
 // finishes the image builds unless they were delegated.
 func RunServerOnListener(ctx context.Context, options ServerOptions, listener net.Listener) error {
-	panic("unported: mj-server/src/server.rs run_server_on_listener")
+	bind := listener.Addr().String()
+	shutdown := options.Shutdown
+	if shutdown == nil {
+		shutdown = context.Background()
+	}
+	tlsConfig := options.tlsConfig
+	var imageBuilds *ImageBuilds
+	if options.finishImageBuildsOnStop {
+		imageBuilds = options.ImageBuilds
+	}
+	viewerCode := options.viewerCode
+	app := routesRouter(options)
+	core.DiagnosticStdout("Mjolnir viewer code: %s", viewerCode)
+
+	server := &http.Server{
+		Handler:  app,
+		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+	}
+	if tlsConfig != nil {
+		server.TLSConfig = tlsConfig.Clone()
+	} else {
+		// Plain HTTP serves HTTP/1.1 and HTTP/2 with prior knowledge, as the
+		// Rust server's auto-negotiating connection builder does.
+		server.Protocols = new(http.Protocols)
+		server.Protocols.SetHTTP1(true)
+		server.Protocols.SetUnencryptedHTTP2(true)
+	}
+	served := make(chan error, 1)
+	go func() {
+		if tlsConfig != nil {
+			// The certificate comes from TLSConfig, not from files.
+			served <- server.ServeTLS(listener, "", "")
+		} else {
+			served <- server.Serve(listener)
+		}
+	}()
+
+	var result error
+	select {
+	case err := <-served:
+		result = err
+	case <-shutdown.Done():
+		result = gracefulStop(server, served)
+	case <-ctx.Done():
+		result = gracefulStop(server, served)
+	}
+	if result != nil && !errors.Is(result, http.ErrServerClosed) {
+		result = fmt.Errorf("serve web viewer on %s: %w", bind, result)
+	} else {
+		result = nil
+	}
+	if imageBuilds != nil {
+		imageBuilds.Finish(context.WithoutCancel(ctx))
+	}
+	return result
+}
+
+// gracefulStop is axum_server's `graceful_shutdown(Some(2s))`: the listener
+// closes at once, requests in flight get two seconds, then their connections
+// are dropped. It returns what Serve returned.
+func gracefulStop(server *http.Server, served <-chan error) error {
+	grace, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := server.Shutdown(grace); err != nil {
+		if closeErr := server.Close(); closeErr != nil {
+			slog.Warn("close web viewer connections", "error", closeErr)
+		}
+	}
+	return <-served
 }

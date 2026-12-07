@@ -724,7 +724,7 @@ fn prune_empty_sandbox(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::test_support::git;

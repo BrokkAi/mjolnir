@@ -3,6 +3,7 @@
 package sessionruntime
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -49,5 +50,9 @@ const sessionManagerShutdownGrace = 750 * time.Millisecond
 // NotificationsRead builds the same idempotent read consequence on receipt
 // and relay attachment. ok is false when nothing needs reading.
 func NotificationsRead(live *core.RelayOperationalState, through uint64) (commandID string, command core.RelayCommand, readThrough uint64, ok bool) {
-	panic("unported: mj-session-runtime/src/session_manager.rs notifications_read")
+	through = min(through, live.LatestOrdinal)
+	if !(live.SupportsNotificationStack() && live.CheckpointBarrier == nil && through > live.NotificationsReadThrough) {
+		return "", nil, 0, false
+	}
+	return fmt.Sprintf("notifications-read-%d", through), core.RelayCommandNotificationsRead{Through: through}, through, true
 }

@@ -507,7 +507,7 @@ pub(crate) async fn prepare_kimi_runtime_event(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::relay::test_support::submit_relay;

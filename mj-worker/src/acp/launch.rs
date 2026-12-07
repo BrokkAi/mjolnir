@@ -155,6 +155,9 @@ pub(crate) fn launch_util_mcp_socket(
     github_subscribe: bool,
     profile_registration: bool,
 ) -> Option<UtilMcpSocket> {
+    if !crate::worker_runtime::supports_worker_integrations() {
+        return None;
+    }
     if mj_core::util_mcp::UtilMcpCapabilities::for_launch(harness, github_subscribe).is_empty() {
         return None;
     }
@@ -179,6 +182,9 @@ pub(crate) fn launch_subagent_mcp_socket(
     role: Option<mj_core::subagent::SubagentMcpRole>,
     profile_registration: bool,
 ) -> Option<SubagentMcpSocket> {
+    if !crate::worker_runtime::supports_worker_integrations() {
+        return None;
+    }
     role.map(|role| SubagentMcpSocket {
         path: root.join(crate::worker_runtime::subagents::SUBAGENT_SOCKET),
         role,
@@ -302,6 +308,9 @@ impl LaunchSpec {
 const MEMORY_MCP_SERVER: &str = mj_core::worker_launch::MEMORY_MCP_SERVER;
 
 pub(super) fn project_history_mcp(spec: &LaunchSpec) -> Vec<McpServer> {
+    if !crate::worker_runtime::supports_worker_integrations() {
+        return Vec::new();
+    }
     if spec
         .project_memory
         .as_ref()

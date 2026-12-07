@@ -4,27 +4,91 @@ package sessionruntime
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+// publishHook is a test seam, Rust's cfg(test) PUBLISH_HOOK: the next publish
+// takes it, signals started and waits for release before it publishes.
+var publishHook struct {
+	mu   sync.Mutex
+	hook *livePublishHook
+}
+
+type livePublishHook struct {
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+// setPublishHook installs the hook for the next publish; nil removes it.
+func setPublishHook(hook *livePublishHook) {
+	publishHook.mu.Lock()
+	defer publishHook.mu.Unlock()
+	publishHook.hook = hook
+}
+
+func takePublishHook() *livePublishHook {
+	publishHook.mu.Lock()
+	defer publishHook.mu.Unlock()
+	hook := publishHook.hook
+	publishHook.hook = nil
+	return hook
+}
 
 // relaySource reads a sync's bytes through a relay client; it is a
 // SyncByteSource.
 type relaySource struct {
 	client    *RelayClient
 	prepareID string
-	// cancel is the sync's context: cancellation between chunks.
-	ctx context.Context
-	// payloadBytes, base64Bytes and transferTime are counted in tests only.
-	payloadBytes uint64
-	base64Bytes  uint64
-	transferTime time.Duration
+	// measurement counts the bytes a test sync moved; nil outside tests.
+	measurement *liveSyncMeasurement
 }
 
 func (s *relaySource) Read(ctx context.Context, file string, offset uint64, length uint64) ([]byte, error) {
-	panic("unported: mj-session-runtime/src/session_manager/live_sync_run.rs RelaySource::read")
+	started := time.Now()
+	if ctx.Err() != nil {
+		return nil, errors.New("live sync cancelled")
+	}
+	response, err := s.client.Call(ctx, core.RelayRequestReadSyncRange{PrepareID: s.prepareID, File: file, Offset: offset, Len: length})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errors.New("live sync cancelled")
+		}
+		return nil, err
+	}
+	rangeResponse, ok := response.(core.RelayResponsePayloadSyncRange)
+	if !ok {
+		return nil, errors.New("unexpected live sync range response")
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(rangeResponse.Data)
+	if err != nil {
+		return nil, err
+	}
+	if uint64(len(data)) != length {
+		return nil, errors.New("live sync range length mismatch")
+	}
+	if s.measurement != nil {
+		s.measurement.PayloadBytes += uint64(len(data))
+		s.measurement.Base64Bytes += (uint64(len(data)) + 2) / 3 * 4
+		s.measurement.TransferTime += time.Since(started)
+	}
+	return data, nil
 }
 
 // SyncPublication is what a sync published. Run a sync while the caller owns
@@ -38,7 +102,7 @@ type SyncPublication struct {
 // RunLiveSync runs a sync while the caller holds the session's sync
 // exclusion (guard). nil publication means nothing needed publishing.
 func RunLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs) (*SyncPublication, error) {
-	panic("unported: mj-session-runtime/src/session_manager/live_sync_run.rs run_live_sync")
+	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, nil, nil)
 }
 
 // ProjectionRequest asks the actor to catch its projection up to an ordinal;
@@ -49,18 +113,321 @@ type ProjectionRequest struct {
 }
 
 func runFinalLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *core.Unbounded[ProjectionRequest]) (SyncPublication, error) {
-	panic("unported: mj-session-runtime/src/session_manager/live_sync_run.rs run_final_live_sync")
+	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, historyOnly, projection, nil)
+	if err != nil {
+		return SyncPublication{}, err
+	}
+	if publication == nil {
+		return SyncPublication{}, errors.New("final live sync publication was stale")
+	}
+	return *publication, nil
 }
+
+// liveSyncContextError is an error with the context anyhow's `.context()`
+// puts in front of it: its text is the context alone, and the cause stays
+// reachable through errors.Is and errors.As.
+type liveSyncContextError struct {
+	context string
+	cause   error
+}
+
+func (e *liveSyncContextError) Error() string { return e.context }
+func (e *liveSyncContextError) Unwrap() error { return e.cause }
 
 // runLiveSyncInner is the shared body of the live and final syncs. A nil
 // projection is a plain sync; measurement is the test-only counter.
 func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *core.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement) (*SyncPublication, error) {
-	panic("unported: mj-session-runtime/src/session_manager/live_sync_run.rs run_live_sync_inner")
+	sessionID := target.SessionID
+	isFinal := projection != nil
+	record, err := store.LoadPublishedGeneration(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var published *checkpoint.Manifest
+	if record != nil {
+		var manifest checkpoint.Manifest
+		if err := json.Unmarshal([]byte(record.ManifestJSON), &manifest); err != nil {
+			return nil, err
+		}
+		published = &manifest
+	}
+	var generation int64 = 1
+	if record != nil {
+		if record.Generation == math.MaxInt64 {
+			return nil, errors.New("mirror generation overflow")
+		}
+		generation = record.Generation + 1
+	}
+	bulkSpec := target.Spec
+	if bulk, ok := target.Spec.SSHBulkVariant(); ok {
+		bulkSpec = bulk
+	}
+	prepareStarted := time.Now()
+	var workerReadBefore uint64
+	if measurement != nil {
+		workerReadBefore = processReadBytes()
+	}
+	if ctx.Err() != nil {
+		return nil, errors.New("live sync cancelled")
+	}
+	client, err := ConnectRelayClient(ctx, &bulkSpec, sessionID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errors.New("live sync cancelled")
+		}
+		return nil, err
+	}
+	defer client.Close()
+	if client.ProtocolVersion() < core.RelayLiveSyncProtocol {
+		return nil, errors.New("worker does not support live sync")
+	}
+	repositories := inputs.Repositories
+	if projection != nil && !historyOnly && slices.ContainsFunc(repositories, func(repo core.SyncRepository) bool { return repo.Managed }) {
+		if client.ProtocolVersion() < core.RelayManagedWorktreeSyncProtocol {
+			return nil, errors.New("worker does not support managed linked-worktree capture for final sync")
+		}
+	}
+	reportDirectories := append([]string{}, inputs.ReportDirectories...)
+	expectedIDs := make([]string, 0, len(repositories))
+	for _, repository := range repositories {
+		expectedIDs = append(expectedIDs, repository.ID)
+	}
+	var primaryID string
+	if at := slices.IndexFunc(repositories, func(repo core.SyncRepository) bool { return repo.Primary }); at >= 0 {
+		primaryID = repositories[at].ID
+	}
+	captureTime := time.Now().UTC()
+	response, err := client.Call(ctx, core.RelayRequestPrepareSync{
+		Known:             checkpoint.KnownFiles(published),
+		Repositories:      repositories,
+		ReportDirectories: &reportDirectories,
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errors.New("live sync cancelled")
+		}
+		return nil, err
+	}
+	prepared, ok := response.(core.RelayResponsePayloadSyncPrepared)
+	if !ok {
+		return nil, errors.New("unexpected live sync preparation response")
+	}
+	prepareID, files, workerFieldsOrdinal, git := prepared.PrepareID, prepared.Files, prepared.WorkerFieldsOrdinal, prepared.Git
+	// A protocol-104 worker from before native-only generations reads an empty
+	// repository list as "capture the working directory" and answers with one
+	// unnamed capture. Nothing was requested, so a worker kept across a daemon
+	// upgrade must not fail every sync of a plain-directory session.
+	if len(expectedIDs) == 0 && len(git) == 1 && git[0].ID == "" {
+		git = nil
+		files = slices.DeleteFunc(slices.Clone(files), func(file core.SyncFile) bool { return strings.HasPrefix(file.Path, "git/") })
+	}
+	capturedIDs := make([]string, 0, len(git))
+	for _, capture := range git {
+		capturedIDs = append(capturedIDs, capture.ID)
+	}
+	if !slices.Equal(capturedIDs, expectedIDs) {
+		return nil, errors.New("worker returned an unexpected repository capture list")
+	}
+	// A periodic sync inherits the previous Git part for a failed capture; a
+	// final sync authorizes teardown, so it must cover every repository now.
+	if projection != nil {
+		for _, capture := range git {
+			if failed, isFailed := capture.Capture.(core.GitCaptureFailed); isFailed {
+				return nil, fmt.Errorf("final live sync could not capture repository %s: %s", core.RustDebugString(capture.ID), failed.Error)
+			}
+		}
+	}
+	checkpointMetadata, err := store.LoadSessionCheckpoint(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var checkpointTime *time.Time
+	if checkpointMetadata != nil {
+		parsed, ok := core.ParseChronoRFC3339(checkpointMetadata.CreatedAt)
+		if !ok {
+			return nil, errors.New("invalid checkpoint creation time")
+		}
+		checkpointTime = &parsed
+	}
+	answer := PrepareSyncAnswer{
+		CaptureTime:         captureTime,
+		CheckpointTime:      checkpointTime,
+		Files:               files,
+		WorkerFieldsOrdinal: workerFieldsOrdinal,
+		Git:                 git,
+		PrimaryID:           primaryID,
+	}
+	if measurement != nil {
+		measurement.Prepare = time.Since(prepareStarted)
+		if read := processReadBytes(); read > workerReadBefore {
+			measurement.WorkerReadBytes = read - workerReadBefore
+		}
+	}
+	layout := core.CurrentDataLayout()
+	dir := layout.SessionMirrorBuildDir(sessionID, "")
+	source := &relaySource{client: client, prepareID: prepareID, measurement: measurement}
+	result := func() (*SyncPublication, error) {
+		materializeStarted := time.Now()
+		built, err := materializeGenerationWithIntent(ctx, dir, published, &answer, trigger, source, historyOnly)
+		if err != nil {
+			return nil, err
+		}
+		// The build directory goes with the generation unless it is
+		// published; Rust's TempDir does the same when dropped.
+		keepBuild := false
+		defer func() {
+			if !keepBuild {
+				os.RemoveAll(built.BuildDir)
+			}
+		}()
+		if measurement != nil {
+			measurement.Transfer = source.measurement.TransferTime
+			measurement.materializeElapsed = time.Since(materializeStarted)
+			measurement.Materialize = max(measurement.materializeElapsed-measurement.Transfer, 0)
+		}
+		if ctx.Err() != nil {
+			return nil, errors.New("live sync cancelled")
+		}
+		if projection != nil {
+			reply, applied := NewOneshot[error]()
+			if err := projection.Send(ProjectionRequest{Ordinal: workerFieldsOrdinal, Reply: reply}); err != nil {
+				return nil, errors.New("session actor stopped before projection rendezvous")
+			}
+			result, err := applied.Recv(ctx)
+			switch {
+			case ctx.Err() != nil:
+				return nil, errors.New("live sync cancelled while waiting for projection")
+			case err != nil:
+				return nil, &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: err}
+			case result != nil:
+				return nil, result
+			}
+		}
+		buildName := filepath.Base(built.BuildDir)
+		manifestJSON, err := core.SerdeJSON(built.Manifest)
+		if err != nil {
+			return nil, err
+		}
+		if err := truncateAndWrite(filepath.Join(built.BuildDir, "manifest.json"), manifestJSON); err != nil {
+			return nil, err
+		}
+		if err := core.ReachTestHook("live_sync_build_before_publish"); err != nil {
+			return nil, err
+		}
+		if workerFieldsOrdinal > math.MaxInt64 {
+			return nil, errors.New("out of range integral type conversion attempted")
+		}
+		ordinal := int64(workerFieldsOrdinal)
+		publishStarted := time.Now()
+		if hook := takePublishHook(); hook != nil {
+			hook.started <- struct{}{}
+			<-hook.release
+		}
+		outcome, err := store.PublishGeneration(sessionID, generation, ordinal, buildName, string(manifestJSON), isFinal)
+		if err != nil {
+			return nil, err
+		}
+		if _, published := outcome.(store.PublishOutcomePublished); published {
+			keepBuild = true
+		}
+		if measurement != nil {
+			measurement.Publish = time.Since(publishStarted)
+		}
+		switch outcome := outcome.(type) {
+		case store.PublishOutcomePublished:
+			if err := core.ReachTestHook("live_sync_published_before_cleanup"); err != nil {
+				return nil, err
+			}
+			if outcome.ReplacedBuildDir != nil {
+				if err := os.RemoveAll(layout.SessionMirrorBuildDir(sessionID, *outcome.ReplacedBuildDir)); err != nil {
+					slog.Warn("live sync old generation cleanup failed", "session_id", sessionID, "error", err.Error())
+				}
+			}
+			for _, path := range built.Unreferenced {
+				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					slog.Warn("live sync file cleanup failed", "session_id", sessionID, "error", err.Error(), "path", path)
+				}
+			}
+			return &SyncPublication{Generation: outcome.Generation, WorkerFieldsOrdinal: workerFieldsOrdinal, PublishedAtMs: outcome.PublishedAtMs}, nil
+		case store.PublishOutcomeStale:
+			if !isFinal {
+				slog.Debug("ordinary live sync publication skipped", "session_id", sessionID)
+				return nil, nil
+			}
+			return nil, errors.New("live sync publication was stale")
+		}
+		return nil, fmt.Errorf("unknown publish outcome %T", outcome)
+	}
+	receipt, resultErr := result()
+	if ctx.Err() != nil {
+		return receipt, resultErr
+	}
+	released, releaseErr := client.Call(ctx, core.RelayRequestReleaseSync{PrepareID: prepareID})
+	if ctx.Err() != nil {
+		return receipt, resultErr
+	}
+	if releaseErr != nil {
+		releaseErr = fmt.Errorf("release live sync staging: %w", releaseErr)
+	} else if _, ok := released.(core.RelayResponsePayloadSyncReleased); !ok {
+		releaseErr = errors.New("unexpected live sync release response")
+	}
+	switch {
+	case resultErr == nil:
+		if releaseErr != nil {
+			slog.Warn("live sync staging cleanup failed", "session_id", sessionID, "error", releaseErr.Error())
+		}
+		return receipt, nil
+	case releaseErr == nil:
+		return nil, resultErr
+	default:
+		return nil, &liveSyncContextError{context: fmt.Sprintf("also failed to release staging: %s", releaseErr), cause: resultErr}
+	}
 }
 
-// liveSyncMeasurement counts the bytes a test sync moved.
+// liveSyncMeasurement counts the bytes and time a test sync moved.
 type liveSyncMeasurement struct {
-	PayloadBytes uint64
-	Base64Bytes  uint64
-	TransferTime time.Duration
+	Prepare         time.Duration
+	Transfer        time.Duration
+	Materialize     time.Duration
+	Publish         time.Duration
+	PayloadBytes    uint64
+	Base64Bytes     uint64
+	TransferTime    time.Duration
+	WorkerReadBytes uint64
+	// MaterializerWrittenByType is what the materializer wrote, by sync
+	// type name.
+	MaterializerWrittenByType map[string]uint64
+	materializeElapsed        time.Duration
+}
+
+// truncateAndWrite replaces the content of an existing file and syncs it.
+func truncateAndWrite(path string, content []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if _, err := file.Write(content); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+// processReadBytes is this process's `rchar` from /proc/self/io, or 0 when it
+// cannot be read. Only a measuring sync asks for it.
+func processReadBytes() uint64 {
+	data, err := os.ReadFile("/proc/self/io")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, "rchar:"); ok {
+			var parsed uint64
+			if _, err := fmt.Sscanf(strings.TrimSpace(value), "%d", &parsed); err == nil {
+				return parsed
+			}
+			return 0
+		}
+	}
+	return 0
 }

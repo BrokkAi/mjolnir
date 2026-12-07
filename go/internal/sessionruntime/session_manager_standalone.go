@@ -4,12 +4,26 @@ package sessionruntime
 
 import (
 	"context"
-	"sync"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"sort"
+	"sync/atomic"
 	"time"
 
+	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // GuardianStage1VerdictKind says which verdict the stage 1 classifier gave.
@@ -64,16 +78,33 @@ const ackGCRetryInterval = 60 * time.Second
 var nextConnectionGenerationCounter uint64
 
 func turnSettledInPage(events []core.RelayEvent, appliedOrdinal uint64) bool {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs turn_settled_in_page")
+	return slices.ContainsFunc(events, func(event core.RelayEvent) bool {
+		if event.Ordinal <= appliedOrdinal {
+			return false
+		}
+		switch observation := event.Observation.(type) {
+		case core.RelayObservationHarnessTurnSettled:
+			return true
+		case core.RelayObservationCommandCompleted:
+			_, prompt := observation.Outcome.(core.RelayCommandOutcomePrompt)
+			return prompt
+		}
+		return false
+	})
 }
 
 func nextConnectionGeneration() uint64 {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs next_connection_generation")
+	// fetch_add(1).wrapping_add(1).max(1): the counter wraps like a u64.
+	return max(atomic.AddUint64(&nextConnectionGenerationCounter, 1), 1)
 }
 
 // StandaloneSession is a session actor's relay connection with the
 // projection it applies. Exactly one goroutine owns it at a time: the actor,
 // or the lease holder it was handed to. None of its fields is shared.
+//
+// Rust drops it when the connection is retired, which aborts its history and
+// guardian jobs, stops its queue observer and closes its relay client; Go
+// callers call Close.
 type StandaloneSession struct {
 	lastAckSent *time.Time
 	// connectionGeneration is strictly increasing per fresh connection; see
@@ -100,6 +131,10 @@ type StandaloneSession struct {
 	historyActive            map[string]AbortHandle
 	guardianJobs             *JoinSet[core.GuardianReviewResult]
 	guardianActive           map[string]struct{}
+	// lifetime is the context of what this connection starts (history and
+	// guardian jobs, the queue observer); Close cancels it.
+	lifetime       context.Context
+	cancelLifetime context.CancelFunc
 }
 
 // ConnectionActivity is what wait_for_activity woke for: a sealed interface
@@ -122,110 +157,509 @@ func (ConnectionActivityRelayChanged) isConnectionActivity()      {}
 func (ConnectionActivityGuardianCompleted) isConnectionActivity() {}
 
 func (s *StandaloneSession) checkProjectionGeneration(durableGeneration uint64) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::check_projection_generation")
+	if durableGeneration != s.projectionGeneration {
+		return &store.ProjectionSupersededError{
+			SessionID:          s.Materialized.SessionID,
+			ExpectedGeneration: s.projectionGeneration,
+			DurableGeneration:  durableGeneration,
+		}
+	}
+	return nil
 }
 
 // ConnectionGeneration is the identity of this fresh connection. Every view
 // published for it carries the same value until a new connection replaces it.
 func (s *StandaloneSession) ConnectionGeneration() uint64 { return s.connectionGeneration }
 
+// Close retires the connection as dropping it does in Rust: it aborts the
+// history and guardian jobs, stops the queue observer's task and closes the
+// relay client. The owner calls it once, when it lets the connection go.
+func (s *StandaloneSession) Close() {
+	if s.cancelLifetime != nil {
+		s.cancelLifetime()
+	}
+	s.historyJobs.AbortAll()
+	s.guardianJobs.AbortAll()
+	if s.subagentQueue != nil {
+		s.subagentQueue.Close()
+		s.subagentQueue = nil
+	}
+	s.Client.Close()
+}
+
 func (s *StandaloneSession) CPUUsage(ctx context.Context) (*core.SessionCpuUsage, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::cpu_usage")
+	return s.Client.CPUUsage(ctx)
 }
 
 func (s *StandaloneSession) SetProjectMemoryTarget(target *sessiontypes.ProjectMemorySyncTarget) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::set_project_memory_target")
+	s.ProjectMemory = target
 }
 
 func ConnectStandaloneSession(ctx context.Context, target *sessiontypes.RelaySessionTarget) (*StandaloneSession, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::connect")
+	return connectStandaloneInner(ctx, target, nil, nil)
 }
 
 func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, prepared *RelayClient, baseline *core.LiveSessionBaseline) (*StandaloneSession, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::connect_inner")
+	sessionID := target.SessionID
+	expectedGeneration, err := relayBlocking(ctx, "projection generation read task failed", func() (uint64, error) {
+		generation, present, err := store.ReadProjectionGenerationIfPresent(sessionID)
+		if err != nil || !present {
+			return 0, err
+		}
+		return generation, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Reach the worker before reading the projection. A stored session can
+	// be tens of megabytes, and the reconnect loop would otherwise pay that
+	// whole synchronous read on every attempt against a worker that is down.
+	client := prepared
+	if client == nil {
+		client, err = ConnectRelayClient(ctx, &target.Spec, target.SessionID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// A failed connect closes the client it opened or was handed, as
+	// dropping it does.
+	connected := false
+	defer func() {
+		if !connected {
+			client.Close()
+		}
+	}()
+	operational, err := client.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	materialized, window, projectionGeneration, err := LoadProjection(ctx, target.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if projectionGeneration != expectedGeneration {
+		return nil, &store.ProjectionSupersededError{
+			SessionID:          target.SessionID,
+			ExpectedGeneration: expectedGeneration,
+			DurableGeneration:  projectionGeneration,
+		}
+	}
+	protocol := client.ProtocolVersion()
+	if _, err := relayBlocking(ctx, "record negotiated worker protocol", func() (struct{}, error) {
+		return struct{}{}, store.RecordOperatorAwayWorkerProtocol(sessionID, projectionGeneration, protocol)
+	}); err != nil {
+		return nil, fmt.Errorf("record negotiated worker protocol: %w", err)
+	}
+	attach := "attach"
+	lifetime, cancelLifetime := context.WithCancel(context.Background())
+	connection := &StandaloneSession{
+		connectionGeneration: nextConnectionGeneration(),
+		projectionGeneration: projectionGeneration,
+		Client:               client,
+		Materialized:         materialized,
+		Window:               window,
+		Operational:          core.NewSharedSnapshot(operational),
+		ProjectMemory:        target.ProjectMemory,
+		memorySyncTrigger:    true,
+		liveSyncTrigger:      &attach,
+		historyJobs:          NewJoinSet[core.HistoryResult](),
+		historyActive:        map[string]AbortHandle{},
+		guardianJobs:         NewJoinSet[core.GuardianReviewResult](),
+		guardianActive:       map[string]struct{}{},
+		lifetime:             lifetime,
+		cancelLifetime:       cancelLifetime,
+	}
+	defer func() {
+		if !connected {
+			cancelLifetime()
+			connection.historyJobs.AbortAll()
+		}
+	}()
+	if baseline != nil {
+		if baseline.State.SessionID != target.SessionID {
+			return nil, errors.New("live recovery cut belongs to another session")
+		}
+		if err := CacheBaselineAttachments(ctx, connection.Client, baseline); err != nil {
+			return nil, err
+		}
+		projection, err := transcript.MaterializedSessionFromLiveBaseline(baseline)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := store.InstallLiveSessionBaseline(&projection, *baseline, connection.projectionGeneration); err != nil {
+			return nil, err
+		}
+		materialized, window, generation, err := LoadProjection(ctx, target.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if err := connection.checkProjectionGeneration(generation); err != nil {
+			return nil, err
+		}
+		connection.Materialized, connection.Window = materialized, window
+	}
+	loadedOrdinal := connection.Materialized.AppliedEventOrdinal
+	if _, err := connection.SyncInPlace(ctx); err != nil {
+		return nil, err
+	}
+	if connection.Materialized.AppliedEventOrdinal == loadedOrdinal {
+		// An already-current projection can predate title publication.
+		// Backfill against the exact materialized frontier on attachment.
+		session := connection.Materialized.SessionID
+		digest := connection.Materialized.AppliedEventDigest
+		var title *string
+		if resolved, ok := connection.Window.ResolvedTitle(&connection.Materialized); ok {
+			title = &resolved
+		}
+		generation := connection.projectionGeneration
+		if _, err := relayBlocking(ctx, "backfill relay title task failed", func() (struct{}, error) {
+			return struct{}{}, store.SetSessionACPTitleAtProjection(session, generation, loadedOrdinal, digest, title)
+		}); err != nil {
+			return nil, fmt.Errorf("backfill relay title task failed: %w", err)
+		}
+	}
+	status, err := connection.Client.CommandRetentionStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if status != nil && (status.Active || len(status.CommandIDs) != 0) {
+		reconciled, err := reconcileCommandRetentionOwners(ctx, target.SessionID, status)
+		if err != nil {
+			return nil, fmt.Errorf("reconcile command retention owners: %w", err)
+		}
+		// Catch-up has validated this store against the worker before any
+		// receipt protection changes. Existing pins and the legacy hold
+		// protect receipts during that ACK; stale backups never release them.
+		if reconciled.legacy != nil {
+			if err := connection.Client.UpdateCommandRetention(ctx, reconciled.legacy.operation, reconciled.legacy.commandIDs, true); err != nil {
+				return nil, err
+			}
+		}
+		for _, operation := range reconciled.completed {
+			operation := operation
+			if err := connection.Client.UpdateCommandRetention(ctx, &operation, map[string]struct{}{}, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	connected = true
+	return connection, nil
+}
+
+// retentionReconciliation is what the worker's retention owners come to: the
+// legacy hold to settle (nil to leave it intact) and the pinned operations
+// that have completed.
+type retentionReconciliation struct {
+	legacy    *legacyRetention
+	completed []string
+}
+
+type legacyRetention struct {
+	operation  *string
+	commandIDs map[string]struct{}
+}
+
+// reconcileCommandRetentionOwners inspects only the owners this worker
+// reported. A concurrent new Move has a different identity and cannot be
+// cleared by this read.
+func reconcileCommandRetentionOwners(ctx context.Context, sessionID string, status *CommandRetentionStatus) (retentionReconciliation, error) {
+	legacyPending := status.Active
+	return relayBlocking(ctx, "reconcile command retention owners task failed", func() (retentionReconciliation, error) {
+		operation, err := store.LoadMoveOperation(sessionID)
+		if err != nil {
+			return retentionReconciliation{}, err
+		}
+		var pending *core.MoveOperation
+		if operation != nil && operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
+			pending = operation
+		}
+		var completed []string
+		for id := range status.CommandIDs {
+			if pending == nil || pending.OperationID != id {
+				completed = append(completed, id)
+			}
+		}
+		sort.Strings(completed)
+		if !legacyPending {
+			return retentionReconciliation{completed: completed}, nil
+		}
+		legacy, err := func() (*legacyRetention, error) {
+			if pending == nil || pending.Queue != core.ResumeQueueDispositionStart {
+				return &legacyRetention{commandIDs: map[string]struct{}{}}, nil
+			}
+			artifact := pending.RestoreArtifact()
+			if artifact == nil {
+				return nil, errors.New("pending Move queue archive is missing")
+			}
+			verified, err := checkpoint.VerifyArchiveStreaming(artifact.ArchivePath)
+			if err != nil {
+				return nil, err
+			}
+			if verified.ArchiveSha256 != artifact.Sha256 || verified.Manifest.Session.ID != sessionID {
+				return nil, errors.New("pending Move queue checkpoint verification failed")
+			}
+			operationID := pending.OperationID
+			return &legacyRetention{operation: &operationID, commandIDs: pending.QueueCommandIDs(&verified.CanonicalSession)}, nil
+		}()
+		if err != nil {
+			// Keep the worker's legacy receipt hold intact. Queue replay
+			// reports this error; ordinary attachment must still expose the
+			// live destination and its status.
+			slog.Warn(fmt.Sprintf("could not reconcile pending Move receipts; retaining legacy protection: %v", err), "session_id", sessionID)
+			legacy = nil
+		}
+		return retentionReconciliation{legacy: legacy, completed: completed}, nil
+	})
 }
 
 func CacheBaselineAttachments(ctx context.Context, relay *RelayClient, baseline *core.LiveSessionBaseline) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::cache_baseline_attachments")
+	var images []core.AttachmentRef
+	var files []core.FileAttachmentRef
+	for _, queued := range slices.Concat(baseline.Queue, baseline.DeliveredInitialPrompts) {
+		references, fileReferences, err := commandAttachmentReferences(queued.Command)
+		if err != nil {
+			return err
+		}
+		images = append(images, references...)
+		files = append(files, fileReferences...)
+	}
+	return relay.CacheAttachments(ctx, images, files)
+}
+
+// commandAttachmentReferences are the image and file attachments the prompt
+// of a command refers to; none for a command without a prompt.
+func commandAttachmentReferences(command core.RelayCommand) ([]core.AttachmentRef, []core.FileAttachmentRef, error) {
+	prompt, ok := core.RelayCommandPromptBlocks(command)
+	if !ok {
+		return nil, nil, nil
+	}
+	// The attachment module reads the unstable ACP schema; the two share the
+	// wire form, so the prompt crosses by its JSON.
+	encoded, err := json.Marshal(prompt)
+	if err != nil {
+		return nil, nil, err
+	}
+	var blocks []acpunstable.ContentBlock
+	if err := json.Unmarshal(encoded, &blocks); err != nil {
+		return nil, nil, err
+	}
+	images, err := core.References(blocks)
+	if err != nil {
+		return nil, nil, err
+	}
+	files, err := core.FileReferences(blocks)
+	if err != nil {
+		return nil, nil, err
+	}
+	return images, files, nil
 }
 
 func (s *StandaloneSession) cacheEventAttachments(ctx context.Context, events []core.RelayEvent) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::cache_event_attachments")
+	var images []core.AttachmentRef
+	var files []core.FileAttachmentRef
+	for _, event := range events {
+		queued, isQueued := event.Observation.(core.RelayObservationCommandQueued)
+		if !isQueued {
+			continue
+		}
+		references, fileReferences, err := commandAttachmentReferences(queued.Command)
+		if err != nil {
+			return err
+		}
+		images = append(images, references...)
+		files = append(files, fileReferences...)
+	}
+	return s.Client.CacheAttachments(ctx, images, files)
 }
 
 func PrepareAdoption(ctx context.Context, spec *core.CommandSpec, sessionID string) (*RelayClient, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::prepare_adoption")
+	return ConnectRelayClient(ctx, spec, sessionID)
 }
 
 // AdoptionNeedsCut probes only durable cursors; no history is acknowledged
 // during preparation.
 func AdoptionNeedsCut(ctx context.Context, relay *RelayClient, sessionID string) (bool, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::adoption_needs_cut")
+	type cursor struct {
+		ordinal uint64
+		digest  string
+	}
+	frontier := func(task string) (*cursor, error) {
+		return relayBlocking(ctx, task, func() (*cursor, error) {
+			ordinal, digest, present, err := store.MaterializedEventFrontier(sessionID)
+			if err != nil || !present {
+				return nil, err
+			}
+			return &cursor{ordinal, digest}, nil
+		})
+	}
+	read, err := frontier("read adoption cursor")
+	if err != nil {
+		return false, fmt.Errorf("read adoption cursor: %w", err)
+	}
+	current := cursor{0, core.RelayEventGenesisDigest}
+	if read != nil {
+		current = *read
+	}
+	if _, err := relay.Attach(ctx, current.ordinal, current.digest); err == nil {
+		return false, nil
+	} else if RelayDesynchronized(err) {
+		// A competing adopter may have committed and ACKed since our read.
+		reloaded, reloadErr := frontier("reload adoption cursor")
+		if reloadErr != nil {
+			return false, fmt.Errorf("reload adoption cursor: %w", reloadErr)
+		}
+		if reloaded != nil && reloaded.ordinal > 0 {
+			if _, err := relay.Attach(ctx, reloaded.ordinal, reloaded.digest); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+		status, statusErr := relay.Status(ctx)
+		if statusErr != nil {
+			return false, statusErr
+		}
+		if status.RetainedEventOrdinal() == 0 {
+			return false, err
+		}
+	} else {
+		return false, err
+	}
+	if relay.ProtocolVersion() < core.RelayLiveBaselineProtocol {
+		return false, LiveBaselineUnsupported{}
+	}
+	return true, nil
 }
 
 func ConnectCommand(ctx context.Context, spec *core.CommandSpec, sessionID string) (*StandaloneSession, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::connect_command")
+	return ConnectStandaloneSession(ctx, &sessiontypes.RelaySessionTarget{
+		SessionID: sessionID,
+		Spec:      *spec,
+	})
 }
 
 // ProtocolVersion is the protocol negotiated with the worker behind this
 // connection. Lifecycle operations use it to avoid sending a newly introduced
 // command to an older worker that cannot decode it.
 func (s *StandaloneSession) ProtocolVersion() uint32 {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::protocol_version")
+	return s.Client.ProtocolVersion()
 }
 
 func (s *StandaloneSession) AttachmentPresent(ctx context.Context, reference *core.AttachmentRef) (bool, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::attachment_present")
+	return s.Client.AttachmentPresent(ctx, reference)
 }
 
 func (s *StandaloneSession) EnsureFileAttachment(ctx context.Context, reference *core.FileAttachmentRef) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::ensure_file_attachment")
+	return s.Client.EnsureFileAttachment(ctx, reference)
 }
 
 // ReserveSuspendIdle reserves the idle worker for suspend: the accepted
 // ordinal, or the busy reason (non-nil) that refused it.
 func (s *StandaloneSession) ReserveSuspendIdle(ctx context.Context, commandID string) (ordinal uint64, busy core.SuspendBusyReason, err error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::reserve_suspend_idle")
+	return s.Client.ReserveSuspendIdle(ctx, commandID)
 }
 
 func (s *StandaloneSession) ReserveIdle(ctx context.Context, commandID string) (bool, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::reserve_idle")
+	return s.Client.ReserveIdle(ctx, commandID)
 }
 
+// Detach consumes the connection: it detaches the client and retires the
+// session.
 func (s *StandaloneSession) Detach(ctx context.Context) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::detach")
+	err := s.Client.Detach(ctx)
+	if s.cancelLifetime != nil {
+		s.cancelLifetime()
+	}
+	s.historyJobs.AbortAll()
+	s.guardianJobs.AbortAll()
+	if s.subagentQueue != nil {
+		s.subagentQueue.Close()
+		s.subagentQueue = nil
+	}
+	return err
 }
 
 func (s *StandaloneSession) Sync(ctx context.Context) (core.ManagedSessionSnapshot, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::sync")
+	if _, err := s.SyncInPlace(ctx); err != nil {
+		return core.ManagedSessionSnapshot{}, err
+	}
+	return s.Snapshot(), nil
 }
 
 func (s *StandaloneSession) ReleaseInPlaceMoveDispatchChecked(ctx context.Context, operationID string, expectedStoreID string, expectedHarnessRestarted *bool) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::release_in_place_move_dispatch_checked")
+	return s.Client.ReleaseInPlaceMoveDispatchChecked(ctx, operationID, expectedStoreID, expectedHarnessRestarted)
 }
 
 // WaitsForChanges is whether this session's worker reports changes as they
 // happen, so a quiet session need not be polled.
 func (s *StandaloneSession) WaitsForChanges() bool {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::waits_for_changes")
+	return s.subagentQueue != nil && s.subagentQueue.WaitsForChanges()
 }
 
 // waitForActivity waits for relay observations or a completed review without
-// borrowing the control client.
+// borrowing the control client. It returns nil when ctx ends first.
 func (s *StandaloneSession) waitForActivity(ctx context.Context) ConnectionActivity {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::wait_for_activity")
+	waits := newBlockingWaits(ctx)
+	var relayChanged <-chan ConnectionActivityRelayChanged
+	if queue := s.subagentQueue; queue != nil {
+		relayChanged = startBlockingWait(waits, func(ctx context.Context) (ConnectionActivityRelayChanged, bool) {
+			guardian, refs := queue.RelayChanged(ctx)
+			return ConnectionActivityRelayChanged{Guardian: guardian, Refs: refs}, ctx.Err() == nil
+		})
+	}
+	var guardianReady <-chan struct{}
+	if !s.guardianJobs.IsEmpty() {
+		guardianReady = s.guardianJobs.Ready()
+	}
+	var activity ConnectionActivity
+	select {
+	case <-guardianReady:
+		if result, ok := s.guardianJobs.TryJoinNext(); ok {
+			activity = ConnectionActivityGuardianCompleted{Result: result}
+		}
+	case changed := <-relayChanged:
+		activity = changed
+	case <-ctx.Done():
+	}
+	waits.finish()
+	if activity == nil && relayChanged != nil {
+		// The wait delivered while the pass was ending: it was consumed from
+		// its source, so it must still be reported.
+		if changed, ok := takeLate(relayChanged); ok {
+			activity = changed
+		}
+	}
+	return activity
 }
 
 // StartObserving: only the actor starts replication, after control sync
 // succeeds. Lifecycle connections never acquire their own background dialer.
 func (s *StandaloneSession) StartObserving(ctx context.Context, target *sessiontypes.RelaySessionTarget) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::start_observing")
+	// The worker serves control while preparing, but cannot serve its
+	// delegation queue yet. Its published preparation state owns readiness.
+	operational := s.Operational.Get()
+	preparation := operational.HarnessPreparation
+	var blocked bool
+	switch preparation.(type) {
+	case core.HarnessPreparationPreparing, core.HarnessPreparationFailed:
+		blocked = true
+	}
+	if operational.Execution == core.RelayExecutionStateClosed || blocked {
+		s.StopObserving(ctx)
+		return
+	}
+	if s.subagentQueue == nil {
+		s.subagentQueue = SpawnSubagentQueueObserver(s.lifetime, target)
+	}
 }
 
 // StopObserving joins cancellation before granting the lifecycle lease: its
 // owner may stop or replace the worker as soon as it receives the connection.
 func (s *StandaloneSession) StopObserving(ctx context.Context) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::stop_observing")
+	s.cancelGuardianJobs()
+	if queue := s.subagentQueue; queue != nil {
+		s.subagentQueue = nil
+		queue.Stop(ctx)
+	}
 }
 
 // FollowsClosely is whether the actor should follow this worker at the fast
@@ -239,11 +673,21 @@ func (s *StandaloneSession) StopObserving(ctx context.Context) {
 // its turn ended is left to the slow sweep, so no worker state can hold the
 // fast cadence forever.
 func (s *StandaloneSession) FollowsClosely() bool {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::follows_closely")
+	const freshClassificationMs = 60_000
+	now := core.EpochMillis()
+	if len(s.historyActive) != 0 || len(s.guardianActive) != 0 || s.Operational.Get().HasWorkInFlight() {
+		return true
+	}
+	assessment := s.Operational.Get().Assessment
+	return assessment != nil &&
+		assessment.Current() &&
+		assessment.NeedsClassification(now) &&
+		now-assessment.CompletedAtMs < freshClassificationMs
 }
 
 func (s *StandaloneSession) SyncInPlace(ctx context.Context) (bool, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::sync_in_place")
+	result, err := s.syncReads(ctx, nil, false)
+	return result.Changed, err
 }
 
 // syncReadsResult is what syncReads read: whether the state changed, and the
@@ -254,30 +698,290 @@ type syncReadsResult struct {
 }
 
 func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadActor, cpu bool) (syncReadsResult, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::sync_reads")
+	var cpuReply *Result[*core.SessionCpuUsage]
+	if s.ProtocolVersion() >= core.RelayOperatorAwayProtocol {
+		presence, err := relayBlocking(ctx, "read operator away setting", func() (core.OperatorPresence, error) {
+			return store.LoadOperatorPresence()
+		})
+		if err != nil {
+			return syncReadsResult{}, fmt.Errorf("read operator away setting: %w", err)
+		}
+		if s.operatorPresenceRevision == nil || *s.operatorPresenceRevision != presence.Revision {
+			if err := s.Client.SetOperatorAway(ctx, presence); err != nil {
+				return syncReadsResult{}, err
+			}
+			revision := presence.Revision
+			s.operatorPresenceRevision = &revision
+		}
+	}
+	if err := s.flushHistory(ctx); err != nil {
+		return syncReadsResult{}, err
+	}
+	originalOrdinal := s.Materialized.AppliedEventOrdinal
+	originalDigest := s.Materialized.AppliedEventDigest
+	originalOperational := s.Operational
+	repaired := false
+	repairedFrontiers := map[uint64]struct{}{}
+	firstPass := true
+	for {
+		afterOrdinal := s.Materialized.AppliedEventOrdinal
+		afterDigest := s.Materialized.AppliedEventDigest
+		attach := s.Client.attachRequest(afterOrdinal, afterDigest)
+		var requests []core.RelayRequest
+		if firstPass && core.RelayRequestSupportedAt(core.RelayRequestHistoryRequests{}, s.ProtocolVersion()) {
+			requests = append(requests, core.RelayRequestHistoryRequests{})
+		}
+		requests = append(requests, attach)
+		if firstPass && actor != nil && core.RelayRequestSupportedAt(core.RelayRequestGuardianRequests{}, s.ProtocolVersion()) {
+			requests = append(requests, core.RelayRequestGuardianRequests{})
+		}
+		if firstPass && cpu && core.RelayRequestSupportedAt(core.RelayRequestCpuUsage{}, s.ProtocolVersion()) {
+			requests = append(requests, core.RelayRequestCpuUsage{})
+		}
+		firstPass = false
+		methods := make([]string, 0, len(requests))
+		for _, request := range requests {
+			methods = append(methods, core.RelayRequestMethodName(request))
+		}
+		answers, err := s.Client.CallMany(ctx, requests)
+		if err != nil {
+			return syncReadsResult{}, err
+		}
+		replies := map[string]Result[core.RelayResponsePayload]{}
+		for index, method := range methods {
+			replies[method] = answers[index]
+		}
+		if reply, ok := replies["history_requests"]; ok {
+			delete(replies, "history_requests")
+			if reply.Err != nil {
+				return syncReadsResult{}, reply.Err
+			}
+			history, isHistory := reply.Value.(core.RelayResponsePayloadHistoryRequests)
+			if !isHistory {
+				return syncReadsResult{}, errors.New("unexpected history queue response")
+			}
+			s.applyHistory(ctx, history.Requests)
+		}
+		if reply, ok := replies["guardian_requests"]; ok {
+			delete(replies, "guardian_requests")
+			if reply.Err != nil {
+				return syncReadsResult{}, reply.Err
+			}
+			guardian, isGuardian := reply.Value.(core.RelayResponsePayloadGuardianRequests)
+			if !isGuardian {
+				return syncReadsResult{}, errors.New("unexpected guardian queue response")
+			}
+			var classifier GuardianStage1
+			var recorder GuardianStatsRecorder
+			if actor != nil {
+				classifier, recorder = actor.Classifier, actor.Recorder
+			}
+			s.applyGuardian(ctx, guardian.Requests, classifier, recorder)
+		}
+		if reply, ok := replies["cpu_usage"]; ok {
+			delete(replies, "cpu_usage")
+			cpuResult := Result[*core.SessionCpuUsage]{Err: reply.Err}
+			if reply.Err == nil {
+				if usage, isUsage := reply.Value.(core.RelayResponsePayloadCpuUsage); isUsage {
+					cpuResult.Value = usage.Usage
+				} else {
+					cpuResult.Err = errors.New("unexpected CPU response")
+				}
+			}
+			cpuReply = &cpuResult
+		}
+		attachReply := replies["attach"]
+		var result error
+		catchUp, err := func() (RelayCatchUp, error) {
+			if attachReply.Err != nil {
+				return RelayCatchUp{}, attachReply.Err
+			}
+			first, err := s.Client.decodeAttachment(attach, attachReply.Value)
+			if err != nil {
+				return RelayCatchUp{}, err
+			}
+			return catchUpFromAttachment(afterOrdinal, afterDigest, first)
+		}()
+		if err == nil {
+			result = s.applyCatchUp(ctx, catchUp)
+		} else {
+			result = err
+		}
+		if result == nil {
+			break
+		}
+		var advancement *ProjectionAdvancedError
+		isAdvancement := errors.As(result, &advancement)
+		if !isAdvancement && !RelayDesynchronized(result) {
+			return syncReadsResult{}, result
+		}
+		// Another connection can commit and ACK beyond our cursor. Try its
+		// durable projection first, then attach from that exact cursor.
+		durable, window, generation, err := LoadProjection(ctx, s.Materialized.SessionID)
+		if err != nil {
+			return syncReadsResult{}, err
+		}
+		if err := s.checkProjectionGeneration(generation); err != nil {
+			return syncReadsResult{}, err
+		}
+		if isAdvancement {
+			required := advancement.Required
+			if durable.AppliedEventOrdinal <= afterOrdinal ||
+				durable.AppliedEventOrdinal < required.Ordinal ||
+				(durable.AppliedEventOrdinal == required.Ordinal && durable.AppliedEventDigest != required.Digest) {
+				return syncReadsResult{}, core.ProjectionIntegrityError(fmt.Sprintf(
+					"durable projection for %s is at %d:%s and does not support advancement to %d:%s",
+					s.Materialized.SessionID,
+					durable.AppliedEventOrdinal,
+					durable.AppliedEventDigest,
+					required.Ordinal,
+					required.Digest,
+				))
+			}
+		}
+		if durable.AppliedEventOrdinal > afterOrdinal {
+			s.Materialized = durable
+			s.Window = window
+			continue
+		}
+		behindRetention := afterOrdinal < s.Operational.Get().RetainedEventOrdinal()
+		if err := s.RepairProjection(ctx); err != nil {
+			if behindRetention {
+				return syncReadsResult{}, fmt.Errorf("controller store is behind the worker's retained journal for %s at ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err)
+			}
+			return syncReadsResult{}, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err)
+		}
+		repaired = true
+		// Repair rebuilds from the same durable checkpoint every time. If
+		// catch-up still desyncs there, another repair cannot help.
+		frontier := s.Materialized.AppliedEventOrdinal
+		if _, seen := repairedFrontiers[frontier]; seen {
+			return syncReadsResult{}, fmt.Errorf("controller projection for %s cannot catch up: relay history is unreadable and rebuilding from checkpoint frontier %d does not get past it", s.Materialized.SessionID, frontier)
+		}
+		repairedFrontiers[frontier] = struct{}{}
+	}
+	if queue := s.subagentQueue; queue != nil {
+		if digest := s.Client.KnownStateDigest(); digest != nil {
+			queue.NoteSynced(s.Operational.Get().LatestOrdinal, *digest)
+		}
+	}
+	previousRequests := s.SubagentRequests
+	previousResults := s.SubagentCompletions
+	previousPeerAccepted := s.SubagentPeerAccepted
+	previousError := s.subagentQueueError
+	if queue := s.subagentQueue; queue != nil {
+		observed := queue.Observe(s.FollowsClosely())
+		s.SubagentRequests, s.SubagentCompletions, s.SubagentPeerAccepted, s.subagentQueueError = observed.Requests, observed.Completions, observed.PeerAccepted, observed.Error
+	}
+	changed := repaired ||
+		s.Materialized.AppliedEventOrdinal != originalOrdinal ||
+		s.Materialized.AppliedEventDigest != originalDigest ||
+		!sharedSnapshotEqual(s.Operational, originalOperational) ||
+		!sharedSnapshotEqual(s.SubagentRequests, previousRequests) ||
+		!sharedSnapshotEqual(s.SubagentCompletions, previousResults) ||
+		!sharedSnapshotEqual(s.SubagentPeerAccepted, previousPeerAccepted)
+	changed = changed || !core.ValueEqual(s.subagentQueueError, previousError)
+	return syncReadsResult{Changed: changed, CPUReply: cpuReply}, nil
+}
+
+// sharedSnapshotEqual is Rust's `==` on two Arc-shared values: the same
+// published value, or equal ones.
+func sharedSnapshotEqual[T any](a, b core.SharedSnapshot[T]) bool {
+	return a.PtrEq(b) || core.ValueEqual(*a.Get(), *b.Get())
 }
 
 // flushHistory polls only bounded messages here. Disk searches run
 // independently of this actor, and the owned JoinSet cancels them when the
 // connection is retired.
 func (s *StandaloneSession) flushHistory(ctx context.Context) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::flush_history")
+	for {
+		completed, ok := s.historyJobs.TryJoinNext()
+		if !ok {
+			return nil
+		}
+		switch {
+		case completed.Err == nil:
+			delete(s.historyActive, completed.Value.RequestID)
+			if err := s.Client.CompleteHistoryRequest(ctx, completed.Value); err != nil {
+				return err
+			}
+		case errors.Is(completed.Err, ErrAborted):
+			// Aborted because the worker no longer lists the request.
+			continue
+		default:
+			slog.Error("history task failed; pending requests will retry", "error", completed.Err.Error())
+			s.historyJobs.AbortAll()
+			for !s.historyJobs.IsEmpty() {
+				result, more := s.historyJobs.JoinNext(ctx)
+				if !more {
+					break
+				}
+				if result.Err != nil && !errors.Is(result.Err, ErrAborted) {
+					slog.Error("history task failed during cleanup", "error", result.Err.Error())
+				}
+			}
+			s.historyActive = map[string]AbortHandle{}
+		}
+	}
 }
 
 func (s *StandaloneSession) applyHistory(ctx context.Context, pending []core.HistoryRequest) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::apply_history")
+	// The worker drops a request when its caller gives up or it expires.
+	// Stop that work now, before it waits for a permit or runs a query.
+	listed := make(map[string]struct{}, len(pending))
+	for _, request := range pending {
+		listed[request.RequestID] = struct{}{}
+	}
+	for requestID, task := range s.historyActive {
+		if _, keep := listed[requestID]; !keep {
+			task.Abort()
+			delete(s.historyActive, requestID)
+		}
+	}
+	for _, request := range pending {
+		if len(s.historyActive) >= core.MaxPending {
+			break
+		}
+		if _, active := s.historyActive[request.RequestID]; !active {
+			request := request
+			sessionID := s.Materialized.SessionID
+			s.historyActive[request.RequestID] = s.historyJobs.Spawn(s.lifetime, func(ctx context.Context) core.HistoryResult {
+				return sessionwiki.HistoryExecute(ctx, request, &sessionID)
+			})
+		}
+	}
 }
 
 func (s *StandaloneSession) cancelGuardianJobs() {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::cancel_guardian_jobs")
+	// Dropping the JoinSet aborts the tasks without waiting for a model.
+	s.guardianJobs.AbortAll()
+	s.guardianJobs = NewJoinSet[core.GuardianReviewResult]()
+	s.guardianActive = map[string]struct{}{}
 }
 
 func (s *StandaloneSession) applyGuardian(ctx context.Context, requests []core.GuardianReviewRequest, classifier GuardianStage1, recorder GuardianStatsRecorder) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::apply_guardian")
+	for _, request := range requests {
+		if len(s.guardianActive) >= core.MaxPendingGuardianReviews {
+			break
+		}
+		if _, active := s.guardianActive[request.RequestID]; !active {
+			s.guardianActive[request.RequestID] = struct{}{}
+			request := request
+			s.guardianJobs.Spawn(s.lifetime, func(ctx context.Context) core.GuardianReviewResult {
+				return executeGuardianReview(ctx, request, classifier, recorder)
+			})
+		}
+	}
 }
 
 func (s *StandaloneSession) deliverGuardianReview(ctx context.Context, result JoinResult[core.GuardianReviewResult]) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::deliver_guardian_review")
+	if result.Err == nil {
+		delete(s.guardianActive, result.Value.RequestID)
+		return s.Client.CompleteGuardianRequest(ctx, result.Value)
+	}
+	slog.Error("guardian review task failed; pending requests will retry", "error", result.Err.Error())
+	s.cancelGuardianJobs()
+	return nil
 }
 
 // CatchUpFixedFrontier applies relay pages through the exact frontier
@@ -286,37 +990,209 @@ func (s *StandaloneSession) deliverGuardianReview(ctx context.Context, result Jo
 // avoids one snapshot fsync per transport-sized page without risking
 // redelivery.
 func (s *StandaloneSession) CatchUpFixedFrontier(ctx context.Context) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::catch_up_fixed_frontier")
+	after := core.RelayCursor{
+		Ordinal: s.Materialized.AppliedEventOrdinal,
+		Digest:  s.Materialized.AppliedEventDigest,
+	}
+	catchUp, err := s.Client.BeginCatchUp(ctx, after.Ordinal, after.Digest)
+	if err != nil {
+		return err
+	}
+	return s.applyCatchUp(ctx, catchUp)
 }
 
 func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatchUp) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::apply_catch_up")
+	cursor, err := s.ApplyEventPage(ctx, catchUp.FirstPage)
+	if err != nil {
+		return err
+	}
+	var pagesRemaining uint64
+	if catchUp.Frontier.Ordinal > cursor.Ordinal {
+		pagesRemaining = catchUp.Frontier.Ordinal - cursor.Ordinal
+	}
+	for cursor.Ordinal < catchUp.Frontier.Ordinal {
+		if pagesRemaining == 0 {
+			return errors.New("relay catch-up exceeded its fixed page bound")
+		}
+		pagesRemaining--
+		page, err := s.Client.NextCatchUpPage(ctx, &cursor, &catchUp.Frontier)
+		if err != nil {
+			return err
+		}
+		cursor, err = s.ApplyEventPage(ctx, page)
+		if err != nil {
+			return err
+		}
+	}
+	if cursor != catchUp.Frontier {
+		return errors.New("controller projection did not reach the captured relay frontier")
+	}
+	state := catchUp.State.Get()
+	if cursor.Ordinal > 0 &&
+		(state.AcknowledgedThrough != cursor.Ordinal ||
+			state.AcknowledgedDigest != cursor.Digest ||
+			s.lastAckSent == nil ||
+			time.Since(*s.lastAckSent) >= ackGCRetryInterval) {
+		acknowledged, err := s.Client.Acknowledge(ctx, cursor.Ordinal, cursor.Digest)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		s.lastAckSent = &now
+		// The reply carries the worker's global watermark. A newer ACK
+		// requires reloading the projection before publishing any state.
+		if acknowledged.Ordinal > cursor.Ordinal {
+			return &ProjectionAdvancedError{Required: acknowledged}
+		}
+		if acknowledged != cursor {
+			return fmt.Errorf("relay acknowledged cursor %d:%s instead of %d:%s", acknowledged.Ordinal, acknowledged.Digest, cursor.Ordinal, cursor.Digest)
+		}
+	}
+	operational := *catchUp.State.Get()
+	if operational.AcknowledgedThrough != cursor.Ordinal || operational.AcknowledgedDigest != cursor.Digest {
+		operational.AcknowledgedThrough = cursor.Ordinal
+		operational.AcknowledgedDigest = cursor.Digest
+	}
+	if !core.ValueEqual(*s.Operational.Get(), operational) {
+		operational.ShareUnchangedFields(s.Operational.Get())
+		s.Operational = core.NewSharedSnapshot(operational)
+	}
+	return nil
 }
 
 func (s *StandaloneSession) RepairProjection(ctx context.Context) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::repair_projection")
+	sessionID := s.Materialized.SessionID
+	record, err := relayBlocking(ctx, "projection repair record reader failed", func() (*core.SessionRecord, error) {
+		return store.LoadSessionRecord(sessionID)
+	})
+	if err != nil {
+		return fmt.Errorf("projection repair record reader failed: %w", err)
+	}
+	if record == nil {
+		return errors.New("controller session disappeared while repairing its projection")
+	}
+	if record.Checkpoint == nil {
+		replacement := core.MaterializedSessionEmpty(s.Materialized.SessionID)
+		if _, err := s.Client.Attach(ctx, replacement.AppliedEventOrdinal, replacement.AppliedEventDigest); err != nil {
+			return fmt.Errorf("relay cannot rebuild the projection from its genesis: %w", err)
+		}
+		return s.installRepairedProjection(ctx, replacement)
+	}
+	checkpointMetadata := record.Checkpoint
+	archive, err := relayBlocking(ctx, "projection repair archive verification task failed", func() (checkpoint.VerifiedArchiveMetadata, error) {
+		verified, err := checkpoint.VerifyArchiveStreaming(checkpointMetadata.ArchivePath)
+		if err != nil {
+			return verified, fmt.Errorf("verify projection repair checkpoint %s: %w", checkpointMetadata.ArchivePath, err)
+		}
+		return verified, nil
+	})
+	if err != nil {
+		return err
+	}
+	if archive.ArchiveSha256 != checkpointMetadata.Sha256 {
+		return errors.New("projection repair checkpoint checksum does not match controller metadata")
+	}
+	if archive.Manifest.Session.ID != s.Materialized.SessionID {
+		return fmt.Errorf("projection repair checkpoint belongs to session %s, not %s", archive.Manifest.Session.ID, s.Materialized.SessionID)
+	}
+	canonical := archive.CanonicalSession
+	if canonical.EventFrontier != checkpointMetadata.EventFrontier {
+		return fmt.Errorf("projection repair checkpoint metadata frontier %d does not match archive frontier %d", checkpointMetadata.EventFrontier, canonical.EventFrontier)
+	}
+	// Prove that the relay recognizes this exact event-chain cursor before
+	// replacing any controller state. A matching ordinal alone is not a
+	// repair proof.
+	if _, err := s.Client.Attach(ctx, canonical.EventFrontier, canonical.EventFrontierDigest); err != nil {
+		return fmt.Errorf("relay rejected the verified checkpoint repair cursor: %w", err)
+	}
+	replacement, err := transcript.MaterializedSessionFromCanonical(s.Materialized.SessionID, &canonical)
+	if err != nil {
+		return err
+	}
+	return s.installRepairedProjection(ctx, replacement)
 }
 
 func (s *StandaloneSession) installRepairedProjection(ctx context.Context, replacement core.MaterializedSession) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::install_repaired_projection")
+	ordinal := s.Materialized.AppliedEventOrdinal
+	digest := s.Materialized.AppliedEventDigest
+	generation := s.projectionGeneration
+	installed, err := relayBlocking(ctx, "projection repair writer failed", func() (bool, error) {
+		return store.RepairMaterializedSessionIfCurrent(&replacement, generation, ordinal, digest)
+	})
+	if err != nil {
+		return fmt.Errorf("projection repair writer failed: %w", err)
+	}
+	// Reload either the repair or the concurrent winner; never replay from a
+	// replacement that lost its atomic writer decision.
+	materialized, window, loadedGeneration, err := LoadProjection(ctx, s.Materialized.SessionID)
+	if err != nil {
+		return err
+	}
+	if err := s.checkProjectionGeneration(loadedGeneration); err != nil {
+		return err
+	}
+	s.Materialized, s.Window = materialized, window
+	if !installed {
+		slog.Debug("projection advanced during repair; using the durable winner", "session_id", s.Materialized.SessionID)
+	}
+	s.Window.Trim(&s.Materialized, store.ProjectionTailItems)
+	return nil
 }
 
 // OperationalState is the relay state as of the last sync, without copying
 // the projection.
 func (s *StandaloneSession) OperationalState() *core.RelayOperationalState {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::operational")
+	return s.Operational.Get()
 }
 
 func (s *StandaloneSession) Snapshot() core.ManagedSessionSnapshot {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::snapshot")
+	return core.ManagedSessionSnapshot{
+		Window:                       s.Window,
+		Materialized:                 cloneMaterializedSession(&s.Materialized),
+		Operational:                  s.Operational,
+		LatestCredentialSyncSignal:   s.LatestCredentialSyncSignal,
+		WorkerBuild:                  s.Client.WorkerBuild(),
+		SubagentRequests:             s.SubagentRequests,
+		SubagentCompletions:          s.SubagentCompletions,
+		SubagentPeerAcceptedRequests: s.SubagentPeerAccepted,
+		SubagentQueueError:           s.subagentQueueError,
+	}
+}
+
+// cloneMaterializedSession is Rust's `MaterializedSession::clone`: the
+// transcript keeps sharing its items (pointers), every other collection is
+// copied, so later edits of the source never reach the clone.
+func cloneMaterializedSession(source *core.MaterializedSession) core.MaterializedSession {
+	clone := *source
+	clone.Transcript = slices.Clone(source.Transcript)
+	clone.QueuedPrompts = slices.Clone(source.QueuedPrompts)
+	clone.PendingElicitations = slices.Clone(source.PendingElicitations)
+	clone.Configuration.Values = maps.Clone(source.Configuration.Values)
+	if source.Configuration.Goal != nil {
+		goal := *source.Configuration.Goal
+		clone.Configuration.Goal = &goal
+	}
+	if source.ActiveTurn != nil {
+		turn := *source.ActiveTurn
+		clone.ActiveTurn = &turn
+	}
+	if source.LastTurnOutcome != nil {
+		outcome := *source.LastTurnOutcome
+		clone.LastTurnOutcome = &outcome
+	}
+	if source.LastCommandResult != nil {
+		result := *source.LastCommandResult
+		clone.LastCommandResult = &result
+	}
+	return clone
 }
 
 func (s *StandaloneSession) CompleteSubagentRequest(ctx context.Context, result core.SubagentToolResult) (bool, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::complete_subagent_request")
+	return s.Client.CompleteSubagentRequest(ctx, result)
 }
 
 func (s *StandaloneSession) SetSubagentAdmission(ctx context.Context, open bool) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::set_subagent_admission")
+	return s.Client.SetSubagentAdmission(ctx, open)
 }
 
 // SubmitAccepted hands one command to the relay and returns the ordinal it
@@ -328,59 +1204,79 @@ func (s *StandaloneSession) SetSubagentAdmission(ctx context.Context, open bool)
 // it. It also stops a failed catch-up from looking like a failed submission
 // to a caller that would retry.
 func (s *StandaloneSession) SubmitAccepted(ctx context.Context, commandID string, command core.RelayCommand) (uint64, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::submit_accepted")
+	return s.Client.Submit(ctx, commandID, command)
 }
 
 func (s *StandaloneSession) UpdateCommandRetention(ctx context.Context, operationID *string, commandIDs map[string]struct{}, reconcileLegacy bool) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::update_command_retention")
+	return s.Client.UpdateCommandRetention(ctx, operationID, commandIDs, reconcileLegacy)
 }
 
 // ReadCheckpointMailbox is the mail the worker holds at a ready checkpoint
 // barrier's cut.
 func (s *StandaloneSession) ReadCheckpointMailbox(ctx context.Context, barrierCommandID string, cut core.RelayCursor) (core.CanonicalMailbox, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::read_checkpoint_mailbox")
+	return s.Client.ReadCheckpointMailbox(ctx, barrierCommandID, cut)
 }
 
 // ReadCheckpointMailboxPages is the whole mailbox and the queued mailbox
 // wakes' prompts at a ready checkpoint barrier's cut (protocol 97).
 func (s *StandaloneSession) ReadCheckpointMailboxPages(ctx context.Context, barrierCommandID string, cut core.RelayCursor) (core.CheckpointMailboxRead, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::read_checkpoint_mailbox_pages")
+	return s.Client.ReadCheckpointMailboxPages(ctx, barrierCommandID, cut)
 }
 
 func (s *StandaloneSession) ReadCheckpointQuotaInput(ctx context.Context, barrierCommandID string, cut core.RelayCursor) (core.CanonicalQuotaInput, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::read_checkpoint_quota_input")
+	return s.Client.ReadCheckpointQuotaInput(ctx, barrierCommandID, cut)
 }
 
 // ReadQueuedCommand is the command the worker's relay holds for a queued
 // entry; nil when none. Not tied to a checkpoint cut; a caller that needs one
 // proves it with a cut-bound read.
 func (s *StandaloneSession) ReadQueuedCommand(ctx context.Context, commandID string) (core.RelayCommand, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::read_queued_command")
+	command, _, err := s.Client.ReadQueuedCommand(ctx, commandID)
+	return command, err
 }
 
 // ReadCheckpointNativeUse is the worker-owned native-session-use evidence at
 // a ready checkpoint barrier's cut, with its source note.
 func (s *StandaloneSession) ReadCheckpointNativeUse(ctx context.Context, barrierCommandID string, cut core.RelayCursor) (*core.NativeSessionUseEvidence, *string, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::read_checkpoint_native_use")
+	return s.Client.ReadCheckpointNativeUse(ctx, barrierCommandID, cut)
 }
 
 func (s *StandaloneSession) Submit(ctx context.Context, commandID string, command core.RelayCommand) (uint64, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::submit")
+	ordinal, err := s.SubmitAccepted(ctx, commandID, command)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := s.SyncInPlace(ctx); err != nil {
+		return 0, err
+	}
+	return ordinal, nil
 }
 
 func (s *StandaloneSession) RespondElicitation(ctx context.Context, elicitationID string, response core.ElicitationResponse) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::respond_elicitation")
+	if err := s.Client.RespondElicitation(ctx, elicitationID, response); err != nil {
+		return err
+	}
+	_, err := s.SyncInPlace(ctx)
+	return err
 }
 
 func (s *StandaloneSession) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::stop_background_task")
+	if err := s.Client.StopBackgroundTask(ctx, backgroundTaskID); err != nil {
+		return err
+	}
+	_, err := s.SyncInPlace(ctx)
+	return err
 }
 
 // InstallPromptContext persists relay-private context for the next real
 // prompt through the journaled command stream, then catches the projection up
 // to its receipt.
 func (s *StandaloneSession) InstallPromptContext(ctx context.Context, text string) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::install_prompt_context")
+	if err := s.Client.InstallPromptContext(ctx, text); err != nil {
+		return err
+	}
+	_, err := s.SyncInPlace(ctx)
+	return err
 }
 
 // ApplyEventPage applies one relay transport page in bounded durable chunks.
@@ -388,7 +1284,316 @@ func (s *StandaloneSession) InstallPromptContext(ctx context.Context, text strin
 // writer; regularly releasing it lets other session actors keep their views
 // current. The relay GC watermark advances only after the complete page.
 func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventPage) (core.RelayCursor, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::apply_event_page")
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	// Reconnect pages can replay events not yet projected before restart.
+	// Only failures completed in the last backoff window create marks.
+	historyFloorMs := nowMs - 15*60*1000
+	if err := s.cacheEventAttachments(ctx, page.Events); err != nil {
+		return core.RelayCursor{}, err
+	}
+
+	events, throughOrdinal, throughDigest := page.Events, page.ThroughOrdinal, page.ThroughDigest
+	turnSettled := turnSettledInPage(events, s.Materialized.AppliedEventOrdinal)
+	s.memorySyncTrigger = s.memorySyncTrigger || turnSettled
+	if turnSettled {
+		trigger := "turn_settled"
+		s.liveSyncTrigger = &trigger
+	}
+	eventCount := len(events)
+	transactionCount := (eventCount + projectionTransactionEventBudget - 1) / projectionTransactionEventBudget
+	started := time.Now()
+	if len(events) == 0 {
+		sessionID := s.Materialized.SessionID
+		durableGeneration, err := relayBlocking(ctx, "projection generation read task failed", func() (uint64, error) {
+			generation, present, err := store.ReadProjectionGenerationIfPresent(sessionID)
+			if err != nil || !present {
+				return 0, err
+			}
+			return generation, nil
+		})
+		if err != nil {
+			return core.RelayCursor{}, err
+		}
+		if err := s.checkProjectionGeneration(durableGeneration); err != nil {
+			return core.RelayCursor{}, err
+		}
+	}
+	for start := 0; start < len(events); start += projectionTransactionEventBudget {
+		chunk := events[start:min(start+projectionTransactionEventBudget, len(events))]
+		if err := s.applyEventChunk(ctx, chunk, now, historyFloorMs); err != nil {
+			return core.RelayCursor{}, err
+		}
+	}
+	slog.Debug("projection page committed", "target", "mj_controller::latency", "session_id", s.Materialized.SessionID,
+		"through_ordinal", throughOrdinal, "event_count", eventCount, "transaction_count", transactionCount,
+		"elapsed_ms", float64(time.Since(started).Microseconds())/1000)
+	if transactionCount > 1 {
+		slog.Debug("applied a large relay page in bounded projection transactions",
+			"session_id", s.Materialized.SessionID, "event_count", eventCount, "transaction_count", transactionCount,
+			"elapsed_ms", time.Since(started).Milliseconds())
+	}
+	deliveredThrough := s.Materialized.AppliedEventOrdinal
+	if deliveredThrough != throughOrdinal {
+		return core.RelayCursor{}, fmt.Errorf("relay page claimed frontier %d but delivered through %d", throughOrdinal, deliveredThrough)
+	}
+	if s.Materialized.AppliedEventDigest != throughDigest {
+		return core.RelayCursor{}, errors.New("relay page digest does not match its claimed frontier")
+	}
+	if _, idle := s.Materialized.Execution.(core.MaterializedExecutionStateIdle); eventCount != 0 && idle {
+		sessionID := s.Materialized.SessionID
+		projectionGeneration := s.projectionGeneration
+		spilled, err := relayBlocking(ctx, "tool detail spill task failed", func() ([]core.TranscriptItem, error) {
+			return store.SpillAndTrimSettledToolsVersioned(sessionID, projectionGeneration, deliveredThrough)
+		})
+		var superseded *store.ProjectionSupersededError
+		switch {
+		case err == nil && len(spilled) != 0:
+			compacts := make(map[string]core.TranscriptItem, len(spilled))
+			for _, item := range spilled {
+				compacts[item.StableID] = item
+			}
+			for index, item := range s.Materialized.Transcript {
+				compact, found := compacts[item.StableID]
+				if !found {
+					continue
+				}
+				delete(compacts, item.StableID)
+				if core.ValueEqual(item.LastChangedAtMs, compact.LastChangedAtMs) && core.ValueEqual(item.LatestContentEventOrdinal, compact.LatestContentEventOrdinal) {
+					replacement := compact
+					s.Materialized.Transcript[index] = &replacement
+				}
+			}
+		case err == nil:
+		case errors.As(err, &superseded):
+			return core.RelayCursor{}, err
+		default:
+			slog.Warn("could not spill settled tool details at committed relay frontier",
+				"session_id", s.Materialized.SessionID, "error", err.Error())
+		}
+	}
+	return core.RelayCursor{Ordinal: deliveredThrough, Digest: s.Materialized.AppliedEventDigest}, nil
+}
+
+// profileHealthObservation is one finished turn's evidence for the provider
+// health marks.
+type profileHealthObservation struct {
+	commandID  string
+	observedAt time.Time
+	health     accounts.TurnHealth
+}
+
+// applyEventChunk applies one bounded chunk of a relay page: the profile
+// health observations first, then one durable projection page.
+func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, now time.Time, historyFloorMs int64) error {
+	priorOrdinal := s.Materialized.AppliedEventOrdinal
+	var healthObservations []profileHealthObservation
+	for index := range events {
+		event := &events[index]
+		if event.Ordinal <= priorOrdinal || event.RecordedAtMs < historyFloorMs {
+			continue
+		}
+		completed, isCompleted := event.Observation.(core.RelayObservationCommandCompleted)
+		if !isCompleted {
+			continue
+		}
+		prompt, isPrompt := completed.Outcome.(core.RelayCommandOutcomePrompt)
+		if !isPrompt {
+			continue
+		}
+		result := core.TurnOutcomeKindCompleted{StopReason: prompt.StopReason}.Result()
+		switch result.Kind {
+		case core.TurnResultKindFailed:
+			if prompt.Diagnostic == nil {
+				continue
+			}
+			fault, ok := accounts.ProfileFaultOf(prompt.Diagnostic)
+			if !ok {
+				continue
+			}
+			recordedAt := now
+			if event.RecordedAtMs >= 0 {
+				if recorded := time.UnixMilli(event.RecordedAtMs); recorded.Before(now) {
+					recordedAt = recorded
+				}
+			}
+			healthObservations = append(healthObservations, profileHealthObservation{
+				commandID:  completed.CommandID,
+				observedAt: recordedAt,
+				health:     accounts.TurnHealthFailed{Fault: fault, Diagnostic: *prompt.Diagnostic},
+			})
+		case core.TurnResultKindCompleted:
+			if event.RecordedAtMs >= 0 {
+				healthObservations = append(healthObservations, profileHealthObservation{
+					commandID:  completed.CommandID,
+					observedAt: now,
+					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(event.RecordedAtMs)},
+				})
+			}
+		}
+	}
+	projectionGeneration := s.projectionGeneration
+	sessionID := s.Materialized.SessionID
+	profileHealth := accounts.ProfileHealthShared()
+	for _, observation := range healthObservations {
+		// Skip the lookup for a success when no mark could change.
+		if _, succeeded := observation.health.(accounts.TurnHealthSucceeded); succeeded {
+			profileHealth.Lock()
+			marks := profileHealth.Health.HasMarks(now)
+			profileHealth.Unlock()
+			if !marks {
+				continue
+			}
+		}
+		commandID := observation.commandID
+		type turnIdentity struct {
+			profileID string
+			model     *string
+			found     bool
+		}
+		identity, err := relayBlocking(ctx, "profile health turn identity lookup task failed", func() (turnIdentity, error) {
+			profileID, model, found, err := store.LoadSessionTurnProfileModel(sessionID, commandID)
+			return turnIdentity{profileID, model, found}, err
+		})
+		if err != nil {
+			slog.Warn("could not load profile health turn identity before projection commit",
+				"session_id", sessionID, "command_id", commandID, "error", err.Error())
+			continue
+		}
+		if !identity.found {
+			slog.Debug("profile health has no stored turn selection", "session_id", sessionID, "command_id", commandID)
+			continue
+		}
+		var model string
+		if identity.model != nil {
+			model = *identity.model
+		} else if current, ok := func() (string, bool) {
+			surface := core.AcpSessionSurfaceFromConfiguration(s.Materialized.Configuration.Values)
+			return surface.CurrentModel()
+		}(); ok {
+			model = current
+		} else {
+			slog.Debug("profile health has no model for the completed turn", "session_id", sessionID, "command_id", commandID)
+			continue
+		}
+		// The provider failure happened even if the following projection
+		// commit fails.
+		accounts.ObserveSharedProfileHealth(identity.profileID, model, observation.health, observation.observedAt)
+	}
+	projection := cloneMaterializedSession(&s.Materialized)
+	window := s.Window
+	// Projection is CPU work and its durable page uses synchronous SQLite.
+	// Keep both off the caller's goroutine so independent sessions stay
+	// responsive during each bounded catch-up chunk.
+	result, err := relayBlocking(ctx, "relay projection page task failed", func() (projectedChunk, error) {
+		return projectEventChunk(sessionID, projectionGeneration, projection, window, events)
+	})
+	if err != nil {
+		return err
+	}
+	s.Materialized = result.projection
+	s.Window = result.window
+	if result.credentialSignal != nil {
+		s.LatestCredentialSyncSignal = result.credentialSignal
+	}
+	return nil
+}
+
+// projectedChunk is a projection page that is durable: the projection and
+// window it left, and the credential sync signal its events raised.
+type projectedChunk struct {
+	projection       core.MaterializedSession
+	window           core.ProjectionWindow
+	credentialSignal *core.CredentialSyncSignal
+}
+
+// projectEventChunk projects a chunk of events onto a working copy of the
+// projection and commits them as one durable page.
+func projectEventChunk(sessionID string, projectionGeneration uint64, projection core.MaterializedSession, window core.ProjectionWindow, events []core.RelayEvent) (projectedChunk, error) {
+	type applied = projectedChunk
+	// The in-memory projection advances on a working copy and is published
+	// only once its page is durable.
+	if window.OmittedItems > 0 {
+		historical, err := store.LoadProjectionReferences(&projection, events)
+		if err != nil {
+			return applied{}, err
+		}
+		if uint64(len(historical)) > uint64(window.OmittedItems) {
+			return applied{}, errors.New("projection reference count exceeds omitted history")
+		}
+		window.OmittedItems -= len(historical)
+		historical = append(historical, projection.Transcript...)
+		sort.SliceStable(historical, func(a, b int) bool {
+			if historical[a].Position != historical[b].Position {
+				return historical[a].Position < historical[b].Position
+			}
+			return historical[a].StableID < historical[b].StableID
+		})
+		projection.Transcript = historical
+	}
+	hydrated, err := hydrateReferencedToolDetails(&projection, events)
+	if err != nil {
+		return applied{}, err
+	}
+	projectionIndex := transcript.NewProjectionIndex(&projection)
+	var credentialSignal *core.CredentialSyncSignal
+	type preparedEvent struct {
+		ordinal        uint64
+		previousDigest string
+		digest         string
+		mutation       core.MaterializedSessionMutation
+		steering       core.SteeringEvent
+	}
+	prepared := make([]preparedEvent, 0, len(events))
+	for index := range events {
+		event := &events[index]
+		projected, err := transcript.ProjectRelayEventIndexed(&projection, projectionIndex, event)
+		if err != nil {
+			return applied{}, err
+		}
+		mutation := projected.Mutation
+		steering, _ := core.SteeringEventOf(event)
+		prepared = append(prepared, preparedEvent{event.Ordinal, event.PreviousDigest, event.Digest, mutation, steering})
+		if err := transcript.ApplyCommittedProjectionEventIndexed(&projection, projectionIndex, event, mutation); err != nil {
+			return applied{}, err
+		}
+		if reason, ok := core.RelayEventCredentialSyncReason(event); ok {
+			signal := core.CredentialSyncSignal{Ordinal: event.Ordinal, Reason: reason}
+			if fingerprint, ok := core.RelayEventLoginFingerprint(event); ok {
+				signal.LoginFingerprint = &fingerprint
+			}
+			credentialSignal = &signal
+		}
+	}
+	if len(hydrated) != 0 {
+		for index, item := range projection.Transcript {
+			if pair, found := hydrated[item.StableID]; found && item == pair[1] {
+				projection.Transcript[index] = pair[0]
+			}
+		}
+	}
+	return store.ApplyProjectionPage(sessionID, projectionGeneration, func(committed *store.ProjectionPage) (applied, error) {
+		for _, event := range prepared {
+			mutation := event.mutation
+			outcome, err := committed.Apply(event.ordinal, event.previousDigest, event.digest, &mutation)
+			if err != nil {
+				return applied{}, err
+			}
+			if outcome == core.ProjectionApplyOutcomeAlreadyApplied {
+				return applied{}, &ProjectionAdvancedError{Required: core.RelayCursor{Ordinal: event.ordinal, Digest: event.digest}}
+			}
+			committed.ApplySteering(event.steering)
+		}
+		window.Trim(&projection, store.ProjectionTailItems)
+		var title *string
+		if resolved, ok := window.ResolvedTitle(&projection); ok {
+			title = &resolved
+		}
+		if err := committed.SetResolvedTitle(title); err != nil {
+			return applied{}, err
+		}
+		return applied{projection, window, credentialSignal}, nil
+	})
 }
 
 // SyncProjectMemory reconciles this worker's project-memory replica at an
@@ -405,17 +1610,117 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 // A failure to open the connection is reported, not retried over the control
 // connection. ctx carries the cancellation.
 func (s *StandaloneSession) SyncProjectMemory(ctx context.Context, memoryRelay *core.CommandSpec, config *core.Config) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::sync_project_memory")
+	target := s.ProjectMemory
+	if target == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return errors.New("project-memory synchronization for checkpoint was cancelled")
+	}
+	relay, err := ConnectRelayClient(ctx, memoryRelay, s.Materialized.SessionID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return errors.New("project-memory synchronization for checkpoint was cancelled")
+		}
+		return fmt.Errorf("open the project-memory relay connection: %w", err)
+	}
+	result := s.syncProjectMemoryOn(ctx, relay, target, config)
+	if err := relay.Detach(context.WithoutCancel(ctx)); err != nil {
+		slog.Warn("could not close the project-memory relay connection",
+			"session_id", s.Materialized.SessionID, "error", err.Error())
+	}
+	return result
 }
 
 // FenceProjectMemory waits behind any admitted delivery and retires its
 // absorbed handout.
 func (s *StandaloneSession) FenceProjectMemory(ctx context.Context, memoryRelay *core.CommandSpec) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::fence_project_memory")
+	target := s.ProjectMemory
+	if target == nil {
+		return errors.New("session has no project-memory endpoint")
+	}
+	root := target.CanonicalRoot
+	canonical, err := core.ReadCanonicalState(root)
+	if ctx.Err() != nil {
+		return errors.New("project-memory fence was cancelled")
+	}
+	if err != nil {
+		return fmt.Errorf("canonical read task failed: %w", err)
+	}
+	relay, err := ConnectRelayClient(ctx, memoryRelay, s.Materialized.SessionID)
+	if ctx.Err() != nil {
+		return errors.New("project-memory fence was cancelled")
+	}
+	if err != nil {
+		return fmt.Errorf("open project-memory fence relay: %w", err)
+	}
+	var absorbed *string
+	if value, found := canonical.Absorbed[s.Materialized.SessionID]; found {
+		absorbed = &value
+	}
+	result := relay.FenceProjectMemorySnapshot(ctx, absorbed, canonical.Version)
+	if err := relay.Detach(context.WithoutCancel(ctx)); err != nil {
+		slog.Warn("could not close project-memory fence relay", "session_id", s.Materialized.SessionID, "error", err.Error())
+	}
+	return result
 }
 
 func (s *StandaloneSession) syncProjectMemoryOn(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, config *core.Config) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs StandaloneSession::sync_project_memory_on")
+	if !relay.SupportsProjectMemorySync() {
+		slog.Warn("worker protocol predates project-memory synchronization; preserving memory through checkpoints only",
+			"session_id", s.Materialized.SessionID)
+		s.ProjectMemory = nil
+		return nil
+	}
+	if relay.ProtocolVersion() >= core.RelayProjectMemoryTurnSyncProtocol {
+		completed, err := SyncTurnProjectMemory(ctx, relay, target, s.Materialized.SessionID, config)
+		if err != nil {
+			return err
+		}
+		if !completed {
+			return errors.New("worker was busy during project-memory snapshot")
+		}
+		return nil
+	}
+	if ctx.Err() != nil {
+		return errors.New("project-memory synchronization for checkpoint was cancelled")
+	}
+	baseline, replica, err := relay.ProjectMemorySnapshot(ctx)
+	if ctx.Err() != nil {
+		return errors.New("project-memory synchronization for checkpoint was cancelled")
+	}
+	if err != nil {
+		// Upgraded workers receive the current matching memory launch config.
+		// Transfer-state errors on their new transport must remain visible.
+		var rejected *RelayRejected
+		if relay.ProtocolVersion() < core.RelayProjectMemoryTransferProtocol && errors.As(err, &rejected) && rejected.Err.Code == core.RelayErrorCodeInvalidState {
+			slog.Warn("worker has no project-memory endpoint; preserving memory through checkpoints only",
+				"session_id", s.Materialized.SessionID)
+			s.ProjectMemory = nil
+			return nil
+		}
+		return err
+	}
+	resolver := NewUtilityModelConflictResolver(config)
+	outcome, err := MergeAndSwapCanonical(ctx, target.CanonicalRoot, &baseline, &replica, resolver)
+	if err != nil {
+		return err
+	}
+	if outcome.Swapped == nil {
+		slog.Warn("project memory changed during every canonical compare-and-swap attempt; checkpoint will continue",
+			"session_id", s.Materialized.SessionID, "attempts", outcome.AttemptsExhausted)
+		return nil
+	}
+	sync := *outcome.Swapped
+	for _, resolution := range sync.Resolutions {
+		slog.Warn("project memory conflict resolved", "session_id", s.Materialized.SessionID,
+			"path", resolution.Conflict.Path, "resolution", resolution.Method.String())
+		slog.Debug("project memory conflict source text", "session_id", s.Materialized.SessionID,
+			"path", resolution.Conflict.Path, "base", resolution.Conflict.Base,
+			"canonical", resolution.Conflict.Canonical, "replica", resolution.Conflict.Replica,
+			"replica_wins", resolution.Conflict.ReplicaWins)
+	}
+	return installProjectMemoryAndNotify(ctx, relay, s.Materialized.SessionID, &baseline, &replica, sync)
 }
 
 // SyncTurnProjectMemory synchronizes on the bulk connection. Once a commit or
@@ -423,83 +1728,230 @@ func (s *StandaloneSession) syncProjectMemoryOn(ctx context.Context, relay *Rela
 // surrounding sync. Returns false when cancelled or when a tool prevented the
 // Snapshot.
 func SyncTurnProjectMemory(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, sessionID string, config *core.Config) (bool, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs sync_turn_project_memory")
+	resolver := NewUtilityModelConflictResolver(config)
+	resolutions := NewConflictResolutionSession(ctx)
+	defer resolutions.Close()
+	// A commit or delivery that has started runs to its end, whatever the
+	// checkpoint does to ctx.
+	started := context.WithoutCancel(ctx)
+	readCanonical := func() (core.CanonicalMemory, bool, error) {
+		type read struct {
+			state core.CanonicalMemory
+			err   error
+		}
+		reads := make(chan read, 1)
+		go func() {
+			state, err := core.ReadCanonicalState(target.CanonicalRoot)
+			reads <- read{state, err}
+		}()
+		select {
+		case <-ctx.Done():
+			return core.CanonicalMemory{}, false, nil
+		case result := <-reads:
+			if result.err != nil {
+				return core.CanonicalMemory{}, false, fmt.Errorf("canonical read task failed: %w", result.err)
+			}
+			return result.state, true, nil
+		}
+	}
+	dirtyRound := false
+snapshot:
+	for {
+		canonical, ok, err := readCanonical()
+		if err != nil {
+			return false, err
+		}
+		if !ok || ctx.Err() != nil {
+			return false, nil
+		}
+		var absorbed *string
+		if value, found := canonical.Absorbed[sessionID]; found {
+			absorbed = &value
+		}
+		taken, err := relay.ProjectMemoryTurnSnapshot(ctx, absorbed, canonical.Version)
+		if err != nil {
+			return false, err
+		}
+		var base core.ProjectMemorySnapshot
+		var id string
+		var replica core.ProjectMemorySnapshot
+		switch result := taken.(type) {
+		case ProjectMemoryTurnSnapshotBusy:
+			return false, nil
+		case ProjectMemoryTurnSnapshotInSync:
+			return true, nil
+		case ProjectMemoryTurnSnapshotTaken:
+			base, id, replica = result.Base, result.ID, result.Tree
+		default:
+			return false, fmt.Errorf("unexpected project-memory turn snapshot %T", taken)
+		}
+		for {
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			merged, conflictResolutions, err := resolutions.MergeTurnTree(ctx, &base, &canonical.Tree, &replica, resolver)
+			if err != nil {
+				return false, err
+			}
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			expected := canonical
+			tree := merged
+			handout := id
+			outcome, err := relayBlocking(started, "canonical commit task failed", func() (core.SwapOutcome, error) {
+				return core.CommitCanonical(target.CanonicalRoot, &expected, sessionID, &tree, &handout)
+			})
+			if err != nil {
+				return false, fmt.Errorf("canonical commit task failed: %w", err)
+			}
+			var version core.TreeVersion
+			if outcome == core.SwapOutcomeSwapped {
+				version = merged.Version()
+			} else {
+				previousAbsorbed, hadAbsorbed := canonical.Absorbed[sessionID]
+				reread, ok, err := readCanonical()
+				if err != nil {
+					return false, err
+				}
+				if !ok {
+					return false, nil
+				}
+				canonical = reread
+				if current, has := canonical.Absorbed[sessionID]; has != hadAbsorbed || current != previousAbsorbed {
+					continue snapshot
+				}
+				continue
+			}
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			// Every delivery, including a pull-only round, follows a commit
+			// recording this handout as absorbed. A later Snapshot can fence
+			// it.
+			delivery, err := relay.DeliverProjectMemory(ctx, id, merged, version)
+			if err != nil {
+				return false, err
+			}
+			switch {
+			case delivery == core.ProjectMemoryDeliveryOutcomeDirty && !dirtyRound:
+				dirtyRound = true
+				continue snapshot
+			case delivery == core.ProjectMemoryDeliveryOutcomeDelivered:
+				if notice, ok := replicaChangeNotice(merged, conflictResolutions, &replica, WorkerInstallOutcomeReplaced); ok {
+					if err := enqueueProjectMemoryNotice(started, sessionID, notice); err != nil {
+						return false, err
+					}
+				}
+				return true, nil
+			default:
+				return true, nil
+			}
+		}
+	}
 }
 
 func installProjectMemoryAndNotify(ctx context.Context, worker ProjectMemoryWorker, sessionID string, baseline *core.ProjectMemorySnapshot, replica *core.ProjectMemorySnapshot, sync CanonicalSync) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs install_project_memory_and_notify")
+	if ctx.Err() != nil {
+		return errors.New("project-memory synchronization for checkpoint was cancelled")
+	}
+	install, installed, err := InstallMergedTree(ctx, worker, baseline, replica, sync.Tree)
+	if err != nil {
+		if ctx.Err() != nil {
+			return errors.New("project-memory synchronization for checkpoint was cancelled")
+		}
+		return err
+	}
+	if installed && install == WorkerInstallOutcomeReplicaChanged {
+		slog.Debug("worker project-memory replica changed after the snapshot; skipped installing the merged tree",
+			"session_id", sessionID)
+	}
+	if !installed {
+		return nil
+	}
+	notice, ok := sync.replicaChangeNotice(replica, install)
+	if !ok {
+		return nil
+	}
+	return enqueueProjectMemoryNotice(ctx, sessionID, notice)
 }
 
 func enqueueProjectMemoryNotice(ctx context.Context, sessionID string, notice ReplicaChangeNotice) error {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs enqueue_project_memory_notice")
+	// Give each successful installation its own occurrence key so recurring
+	// A -> B -> A -> B transitions are never suppressed by prior accepted
+	// rows; mailbox delivery reuses this persisted key across all worker
+	// retries.
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return fmt.Errorf("generate project-memory notice nonce: %w", err)
+	}
+	key := fmt.Sprintf("project-memory:%s:%s:%s:%s", sessionID, string(notice.Before), string(notice.After), core.LowerHex(nonce[:]))
+	createdAt := time.Now().UnixMilli()
+	if createdAt < 0 {
+		createdAt = 0
+	}
+	event := core.MailboxEvent{
+		Key:         key,
+		Source:      "project-memory",
+		Wake:        false,
+		CreatedAtMs: uint64(createdAt),
+		Body:        core.MailboxEventBodyPlainText{Text: notice.Text},
+	}
+	_, queuedErr := relayBlocking(ctx, "project-memory notice enqueue task failed", func() (struct{}, error) {
+		encoded, err := core.SerdeJSON(event)
+		if err != nil {
+			return struct{}{}, err
+		}
+		outcome, err := store.EnqueueMailboxEvent(event.Key, sessionID, string(encoded), false, false)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if _, gone := outcome.(store.EnqueuedTargetGone); gone {
+			return struct{}{}, errors.New("target session no longer exists")
+		}
+		return struct{}{}, nil
+	})
+	if queuedErr != nil {
+		slog.Warn("could not enqueue project-memory change notice after installing the replica",
+			"session_id", sessionID, "event_key", key, "error", queuedErr.Error())
+	}
+	return nil
 }
 
 func RelayDesynchronized(err error) bool {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs relay_desynchronized")
+	return errorChainAny(err, func(cause error) bool {
+		rejected, ok := cause.(*RelayRejected)
+		return ok && rejected.IsDesynchronized()
+	})
 }
 
 func ProjectionIntegrityFailure(err error) bool {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs projection_integrity_failure")
+	return errorChainAny(err, func(cause error) bool {
+		_, ok := cause.(core.ProjectionIntegrityError)
+		return ok
+	})
 }
 
-func executeGuardianReview(ctx context.Context, request core.GuardianReviewRequest, classifier GuardianStage1, recorder GuardianStatsRecorder) core.GuardianReviewResult {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs execute_guardian_review")
-}
-
-// guardianReviewProgress is how far one guardian review got.
-type guardianReviewProgress struct {
-	stage1Status    core.GuardianStage1Status
-	stage1ElapsedMs *uint64
-	reachedStage2   bool
-}
-
-// guardianReviewFields are the per-request fields every guardian record
-// carries.
-type guardianReviewFields struct {
-	sessionID string
-	requestID string
-	harness   core.HarnessKind
-	recorder  GuardianStatsRecorder
-	status    core.GuardianStage1Status
-	latency   *uint64
-}
-
-func recordGuardianTimeout(recorder GuardianStatsRecorder, sessionID string, requestID string, harness core.HarnessKind, progress *guardianReviewProgress) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs record_guardian_timeout")
-}
-
-// daemonFailure is a guardian failure with the config location (line and
-// column) it came from, when one is known.
-type daemonFailure struct {
-	kind           core.DaemonGuardianFailure
-	configLocation *[2]int
-}
-
-func newDaemonFailure(kind core.DaemonGuardianFailure) daemonFailure {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs DaemonFailure::new")
-}
-
-// guardianProgressSlot is Rust's `Arc<std::sync::Mutex<Option<GuardianReviewProgress>>>`.
-type guardianProgressSlot struct {
-	mu    sync.Mutex
-	value *guardianReviewProgress
-}
-
-func runGuardianReview(ctx context.Context, request *core.GuardianReviewRequest, classifier GuardianStage1, recorder GuardianStatsRecorder, progress *guardianProgressSlot) (core.GuardianReviewOutcome, *daemonFailure) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs run_guardian_review")
-}
-
-func finishGuardianUtility(utility mjimport.GuardianUtilityOutcome, fields guardianReviewFields, stage1Score *float64) (core.GuardianReviewOutcome, *daemonFailure) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs finish_guardian_utility")
-}
-
-// temporarilyHydratedItems maps an item's stable id to the compact and the
-// hydrated copies of a transcript item.
-type temporarilyHydratedItems map[string][2]*core.TranscriptItem
-
-// hydrateReferencedToolDetails supplies full inputs only to mutations that
-// can depend on them. Restore the compact copy after projection if no
-// observation actually changed the item.
-func hydrateReferencedToolDetails(projection *core.MaterializedSession, events []core.RelayEvent) (temporarilyHydratedItems, error) {
-	panic("unported: mj-session-runtime/src/session_manager/standalone.rs hydrate_referenced_tool_details")
+// errorChainAny is anyhow's `error.chain().any(..)`: visit reports whether a
+// cause matches, and every error reachable through Unwrap is a cause.
+func errorChainAny(err error, visit func(error) bool) bool {
+	for err != nil {
+		if visit(err) {
+			return true
+		}
+		switch wrapped := err.(type) {
+		case interface{ Unwrap() error }:
+			err = wrapped.Unwrap()
+		case interface{ Unwrap() []error }:
+			for _, inner := range wrapped.Unwrap() {
+				if errorChainAny(inner, visit) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
 }

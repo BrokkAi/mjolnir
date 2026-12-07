@@ -4,6 +4,9 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -205,7 +208,27 @@ func NewActorCommandQueue(commands *MpscReceiver[ActorCommand], sessionID string
 
 // CloseAndDrain closes the queue and rejects every command still in it.
 func (q *ActorCommandQueue) CloseAndDrain() {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorCommandQueue::close_and_drain")
+	q.commands.Close()
+	for {
+		command, ok, _ := q.commands.TryRecv()
+		if !ok {
+			return
+		}
+		switch command := command.(type) {
+		case ActorCommandSubmit:
+			if !command.Reply.Send(SubmitReply{Failure: failureOf("session manager stopped")}) {
+				slog.Debug("queued submit shutdown receiver was already closed", "session_id", q.sessionID, "operation", "submit")
+			}
+		case ActorCommandRelayJob:
+			command.Job.Refuse(&RelayJobDeferred{Reason: RelayJobActorStopped})
+		}
+	}
+}
+
+// failureOf is Rust's `From<&str> for SubmitFailure` as a pointer.
+func failureOf(message string) *SubmitFailure {
+	failure := SubmitFailureFromMessage(message)
+	return &failure
 }
 
 // Receiver is the wrapped receiver (Rust's Deref and DerefMut).
@@ -213,7 +236,7 @@ func (q *ActorCommandQueue) Receiver() *MpscReceiver[ActorCommand] { return q.co
 
 // Close is Rust's Drop: it closes and drains the queue.
 func (q *ActorCommandQueue) Close() {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorCommandQueue::drop")
+	q.CloseAndDrain()
 }
 
 // RelayConnectionJob is work run on a session actor's own relay connection,
@@ -246,25 +269,72 @@ type RelayJobDeferred struct {
 }
 
 func (e *RelayJobDeferred) Error() string {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs RelayJobDeferred::fmt")
+	return e.Reason
 }
 
 // RelayJobDeferredMarks reports whether err, or any cause behind it, is a
 // RelayJobDeferred.
 func RelayJobDeferredMarks(err error) bool {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs RelayJobDeferred::marks")
+	var deferred *RelayJobDeferred
+	return errors.As(err, &deferred)
 }
 
 // ActorCommandOperationName names the operation a command asks for, for logs
 // and refusals.
 func ActorCommandOperationName(command ActorCommand) string {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorCommand::operation_name")
+	switch command := command.(type) {
+	case ActorCommandSubmit:
+		return "submit"
+	case ActorCommandSync:
+		return "sync"
+	case ActorCommandFinalLiveSync:
+		return "final_live_sync"
+	case ActorCommandRespondElicitation:
+		return "respond_elicitation"
+	case ActorCommandStopBackgroundTask:
+		return "stop_background_task"
+	case ActorCommandInstallPromptContext:
+		return "install_prompt_context"
+	case ActorCommandReviewer:
+		return command.Action.OperationName()
+	case ActorCommandLease:
+		return "lease"
+	case ActorCommandRelayJob:
+		return "relay_job"
+	}
+	panic(fmt.Sprintf("unknown actor command %T", command))
 }
 
 // ActorCommandReject answers a command that will not run: its reply carries
 // message as the failure.
 func ActorCommandReject(command ActorCommand, sessionID string, message string) {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorCommand::reject")
+	rejected := func(delivered bool, operation string, what string) {
+		if !delivered {
+			slog.Debug(what+" rejection receiver was already closed", "session_id", sessionID, "operation", operation)
+		}
+	}
+	switch command := command.(type) {
+	case ActorCommandSubmit:
+		rejected(command.Reply.Send(SubmitReply{Failure: failureOf(message)}), "submit", "submit")
+	case ActorCommandFinalLiveSync:
+		// The receiver is allowed to be gone: nobody waits on a final sync
+		// that was refused.
+		command.Reply.Send(Result[FinalSyncReceipt]{Err: errors.New(message)})
+	case ActorCommandSync:
+		rejected(command.Reply.Send(errors.New(message)), "sync", "sync")
+	case ActorCommandRespondElicitation:
+		rejected(command.Reply.Send(errors.New(message)), "respond_elicitation", "elicitation")
+	case ActorCommandStopBackgroundTask:
+		rejected(command.Reply.Send(errors.New(message)), "stop_background_task", "background task stop")
+	case ActorCommandInstallPromptContext:
+		rejected(command.Reply.Send(errors.New(message)), "install_prompt_context", "prompt context")
+	case ActorCommandReviewer:
+		rejected(command.Reply.Send(Result[client.ReviewerOutcome]{Err: errors.New(message)}), "reviewer", "reviewer")
+	case ActorCommandLease:
+		rejected(command.Reply.Send(Result[*ManagedSessionLease]{Err: errors.New(message)}), "lease", "lease")
+	case ActorCommandRelayJob:
+		command.Job.Refuse(errors.New(message))
+	}
 }
 
 // ReturnedConnection is a leased connection coming back to its actor.
@@ -300,27 +370,36 @@ type ActiveLease struct {
 }
 
 func (l *ActorLifecycle) SetRetirementRequested(requested bool) {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorLifecycle::set_retirement_requested")
+	l.RetirementRequested = requested
 }
 
 func (l *ActorLifecycle) IsLeased() bool {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorLifecycle::is_leased")
+	return l.ActiveLease != nil
 }
 
 func (l *ActorLifecycle) ShouldStop() bool {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorLifecycle::should_stop")
+	return l.RetirementRequested && !l.IsLeased()
 }
 
 func (l *ActorLifecycle) AcceptsNewWork() bool {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorLifecycle::accepts_new_work")
+	return !l.RetirementRequested
 }
 
 func (l *ActorLifecycle) ActivateLease(leaseID uint64, admission *core.RelayLeaseAdmission) {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorLifecycle::activate_lease")
+	// Rust asserts (debug builds only) that no lease is active: the actor
+	// takes the next lease command only after the last one returned.
+	l.ActiveLease = &ActiveLease{ID: leaseID, Admission: admission}
 }
 
 func (l *ActorLifecycle) ReturnLease(leaseID uint64) bool {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs ActorLifecycle::return_lease")
+	if l.ActiveLease == nil || l.ActiveLease.ID != leaseID {
+		return false
+	}
+	// The lease's admission ends with the lease (Rust drops the tuple).
+	admission := l.ActiveLease.Admission
+	l.ActiveLease = nil
+	admission.Release()
+	return true
 }
 
 // ActorRegistration is the manager's record of one session actor.
@@ -374,10 +453,10 @@ type SubmitFailure struct {
 
 // SubmitFailureFromClient is Rust's `From<client SubmitFailure>`: no code.
 func SubmitFailureFromClient(failure client.SubmitFailure) SubmitFailure {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs SubmitFailure::from")
+	return SubmitFailure{Failure: failure}
 }
 
 // SubmitFailureFromMessage is Rust's `From<&str>` and `From<String>`.
 func SubmitFailureFromMessage(message string) SubmitFailure {
-	panic("unported: mj-session-runtime/src/session_manager/actor_types.rs SubmitFailure::from")
+	return SubmitFailureFromClient(client.SubmitFailureFrom(message))
 }

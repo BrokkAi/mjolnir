@@ -267,7 +267,7 @@ pub(super) async fn run_relay_coordinator_with_shells(
 
 // The coordinator owns one handle to each thing it serves; a struct of them
 // would only rename the arguments.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_relay_coordinator_with_verdict(
     relay: Arc<RelayCell>,
@@ -301,7 +301,7 @@ pub(crate) async fn run_relay_coordinator_with_verdict(
     .map(|_| ())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::too_many_arguments)]
 async fn run_relay_coordinator(
     relay: Arc<RelayCell>,
@@ -1470,7 +1470,7 @@ pub(super) async fn reload_failure_resolution(
         .write(move |state| reload_failure_resolution_locked(state, message))
         .await
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn reload_failure_resolution_blocking(
     relay: &Arc<RelayCell>,
     message: String,
@@ -1809,7 +1809,7 @@ async fn record_runtime_event_with_startup_async(
     }
     result
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn record_runtime_event_with_startup(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
@@ -1949,7 +1949,7 @@ pub(crate) fn track_user_shell_completion(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn record_runtime_event(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
@@ -2871,7 +2871,7 @@ pub(super) async fn wake_dispatch_async(
         }
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn wake_dispatch(
     relay: &Arc<RelayCell>,
     dispatch_wake: &mpsc::Sender<()>,
@@ -2900,10 +2900,10 @@ pub(crate) fn wake_dispatch(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod verdict_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod mcode_restart_tests {
     use super::*;
     use crate::relay::test_support::{prompt, submit_relay};
@@ -2969,7 +2969,7 @@ mod mcode_restart_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod startup_tests {
     use super::*;
 
@@ -4059,10 +4059,10 @@ mod startup_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod antigravity_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod staged_reload_tests {
     use super::*;
     use mj_core::relay::{
@@ -4525,7 +4525,7 @@ mod staged_reload_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod reload_boot_tests {
     use super::*;
 
@@ -4627,7 +4627,7 @@ mod reload_boot_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod live_sync_ref_tests {
     use super::*;
     use mj_checkpoint::archive::{GitCommand, GitCommandRunner, SystemGit};
