@@ -530,6 +530,27 @@ func (u *Unbounded[T]) IsEmpty() bool {
 	return len(u.queue) == 0
 }
 
+// closedUnboundedReady is the Ready channel of an Unbounded that already has
+// something to receive.
+var closedUnboundedReady = func() chan struct{} {
+	ready := make(chan struct{})
+	close(ready)
+	return ready
+}()
+
+// Ready is a channel that is closed once Recv would return at once: a value
+// is queued, or the channel is closed. A reader that selects over several
+// sources waits on it, then takes the value with TryRecv, which keeps the
+// choice cancel-safe (Go has no select over Recv).
+func (u *Unbounded[T]) Ready() <-chan struct{} {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.queue) > 0 || u.closed {
+		return closedUnboundedReady
+	}
+	return u.ready
+}
+
 // Recv waits for the next value; false when the channel is closed and empty,
 // or ctx ended.
 func (u *Unbounded[T]) Recv(ctx context.Context) (T, bool) {

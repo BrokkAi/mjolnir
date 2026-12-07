@@ -600,6 +600,10 @@ fn render_combined_themed(
         }
         chat.reset_component_geometry();
     }
+    // Before any layout reads the pane sizes, so a card arriving changes this
+    // frame's layout rather than the next one's.
+    let notification_entries = dashboard.notification_entries();
+    dashboard.sync_notification_visibility(notification_entries.len());
     dashboard.pane_areas = None;
     dashboard.notifications_area = None;
     dashboard.clear_workspace_tab_areas();
@@ -791,10 +795,7 @@ fn render_combined_themed(
             dashboard.pane_size(SupportPane::Targets),
         ),
         (SupportPane::Quota, dashboard.pane_size(SupportPane::Quota)),
-        (
-            SupportPane::Notifications,
-            dashboard.pane_size(SupportPane::Notifications),
-        ),
+        (SupportPane::Notifications, dashboard.notifications_size()),
     ];
     // The Sessions pane is as wide as the sidebar; its rows are laid out
     // once, for both the sizes asked here and the draw below.
@@ -807,7 +808,6 @@ fn render_combined_themed(
     } else {
         area.width
     };
-    let notification_entries = dashboard.notification_entries();
     dashboard.sync_notification_selection(notification_entries.first());
     let notification_text = notification_entries
         .first()
@@ -2538,9 +2538,6 @@ mod tests {
                     .height,
             )
         };
-        let mut no_cards = dashboard_with_session(running_session());
-        let empty = geometry(&mut no_cards, plain_chat());
-
         let mut one_line = dashboard_with_session(running_session());
         serve_attention(
             &mut one_line,
@@ -2552,7 +2549,8 @@ mod tests {
             .entry("session-1".into())
             .or_default()
             .last_agent_message = Some("Ship it?".into());
-        assert_eq!(geometry(&mut one_line, plain_chat()), empty);
+        // An empty pane is drawn minimized, so the one-line card is the baseline.
+        let empty = geometry(&mut one_line, plain_chat());
 
         let mut long = dashboard_with_session(running_session());
         serve_attention(
