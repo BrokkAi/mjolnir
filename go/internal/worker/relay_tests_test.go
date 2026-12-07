@@ -372,8 +372,9 @@ func TestRelayTimingPersistenceCountersTrackMailboxChunksAndAcknowledgements(t *
 	rtEqual(t, count, 0)
 	rtEqual(t, relay.timing.drainMailboxPersists, before.drainMailboxPersists)
 	rtMust(relay.RecordSessionUpdate(agentTextChunk("chunk")))
-	rtEqual(t, relay.timing.agentMessageChunkAppends, before.agentMessageChunkAppends+1)
+	rtEqual(t, relay.timing.agentMessageChunkAppends, before.agentMessageChunkAppends)
 	submitRelay(relay, "timing-deliver-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("timing", false)})
+	rtEqual(t, relay.timing.agentMessageChunkAppends, before.agentMessageChunkAppends+1)
 	_, count, lease := requestMailboxDrainForTest(t, relay, "drain")
 	rtEqual(t, count, 1)
 	rtEqual(t, relay.timing.drainMailboxPersists, before.drainMailboxPersists)
@@ -390,7 +391,7 @@ func TestRelayTimingPersistenceCountersTrackMailboxChunksAndAcknowledgements(t *
 	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatalf("acknowledge failed: %#v", response.Body)
 	}
-	rtEqual(t, relay.timing.acknowledgeSnapshotPersists, before.acknowledgeSnapshotPersists+1)
+	rtEqual(t, relay.timing.acknowledgeSnapshotPersists, before.acknowledgeSnapshotPersists)
 }
 
 // requestMailboxDrainForTest returns the drained text, the leased count and
@@ -5672,15 +5673,19 @@ func TestMailboxReopenKeepsLatestInstructionsWithoutThePreviousReply(t *testing.
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"mailbox-answer","content":{"type":"text","text":"mailbox prefix"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	relay = rtMust(DurableRelayOpen(temp, session, "mailbox-with-output"))
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "mailbox prefix")
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"mailbox-answer","content":{"type":"text","text":" plus suffix"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "mailbox prefix plus suffix")
 	rtEqual(t, rtRunningEvidence(relay).UserPromptTail, "Keep working under these instructions")
 	// Hard-won: 32f7cb9: authorization history reopened narration closed by a thought.
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	relay = rtMust(DurableRelayOpen(temp, session, "mailbox-after-thought"))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"new reply"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "new reply")
 }
 

@@ -1700,9 +1700,19 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		result, joinErr := clientTask.Join(context.Background())
 		return acceptStopped(result, joinErr)
 	}
+	// flushRelay journals what the relay holds in memory before a clean
+	// exit or a suspend: buffered streamed text and the acknowledgement.
+	flushRelay := func() error {
+		guard := relay.Lock()
+		defer guard.Unlock()
+		return guard.flushForCleanShutdown()
+	}
 	finishSuspended := func(request core.SuspendRequest) error {
 		abortClients()
 		<-clientTask.Done()
+		if err := flushRelay(); err != nil {
+			return err
+		}
 		// The receipt tells the controller the checkout is quiet, so the
 		// preparation writers (already stopped on every path here) are
 		// joined before it is written. This order is a deliberate
@@ -1761,7 +1771,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	case <-stopping:
 		stopPreparation(ctx, preparationCancel, prepTask)
 		abortClients()
-		return nil
+		<-clientTask.Done()
+		return flushRelay()
 	}
 
 	var running *runningHarness
@@ -1800,7 +1811,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return clientStopped()
 		case <-stopping:
 			abortClients()
-			return nil
+			<-clientTask.Done()
+			return flushRelay()
 		}
 	default:
 		abortClients()
@@ -1902,6 +1914,14 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		// coordinator's typed startup failure ends the worker and reaches
 		// the exit record.
 		abortClients()
+		<-clientTask.Done()
+		flush := flushRelay()
+		if acpResult == nil {
+			return flush
+		}
+		if flush != nil {
+			slog.Warn("clean-shutdown relay flush failed after ACP error", "error", flush)
+		}
 		return acpResult
 	}
 	if acpResult != nil {
@@ -1917,7 +1937,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		return clientStopped()
 	case <-stopping:
 		abortClients()
-		return nil
+		<-clientTask.Done()
+		return flushRelay()
 	}
 }
 

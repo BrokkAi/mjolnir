@@ -717,6 +717,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		guard = relay.Lock()
 		capacityDeadline, hasCapacityDeadline := guard.CapacityRetryDeadline()
 		mailboxLeaseDeadline, hasMailboxLeaseDeadline := guard.MailboxHookLeaseDeadline()
+		textDeadline, hasTextDeadline := guard.pendingTextChunkDeadline()
 		unansweredStop, hasUnansweredStop := guard.UnansweredHarnessTurnStop()
 		guard.Unlock()
 		if !hasCapacityDeadline {
@@ -736,10 +737,14 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		}
 
 		var stops []func()
-		var startupC, mailboxC, capacityC, stopC <-chan time.Time
+		var startupC, textC, mailboxC, capacityC, stopC <-chan time.Time
 		if !startupDeadline.IsZero() && !cutHeld {
 			fired, stop := startup.clock.at(startupDeadline)
 			startupC, stops = fired, append(stops, stop)
+		}
+		if hasTextDeadline {
+			fired, stop := coordinatorTimerAt(textDeadline)
+			textC, stops = fired, append(stops, stop)
 		}
 		if mailboxLeaseTimer != nil && !held {
 			fired, stop := coordinatorTimerAt(mailboxLeaseTimer.wake)
@@ -858,6 +863,11 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				return false, err
 			}
 			return false, dispatch()
+		}
+		onPendingText := func() (bool, error) {
+			guard := relay.Lock()
+			defer guard.Unlock()
+			return false, guard.flushPendingTextChunk()
 		}
 		onMailboxLease := func() (bool, error) {
 			deadline := mailboxLeaseTimer.deadline
@@ -1052,6 +1062,8 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				action = onWake
 			case event, open := <-events:
 				action = func() (bool, error) { return onEvent(event, open) }
+			case <-textC:
+				action = onPendingText
 			case <-mailboxC:
 				action = onMailboxLease
 			case <-capacityC:

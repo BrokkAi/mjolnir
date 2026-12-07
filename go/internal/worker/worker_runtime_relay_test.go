@@ -11563,3 +11563,33 @@ func TestInjectedSyncStallDoesNotBlockEmptyClaudeOrCodexHook(t *testing.T) {
 		<-holderDone
 	}
 }
+
+func TestCoalescingDeadlineFlushesWithoutAnotherEvent(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayCell(t, temp, "test")
+	events, receiver := runtimeEventChannel()
+	wakes := newDispatchWakeChannel()
+	commands := newCommandChannel(4)
+	coordinator, stopCoordinator := runtimeRelaySpawnCoordinator(relay, receiver, wakes, commands)
+	defer stopCoordinator()
+	update, err := json.Marshal(acpschema.SessionUpdate{
+		Kind:              acpschema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &acpschema.ContentChunk{Content: runtimeRelayTextBlock("timer")},
+	})
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, events.send(core.RuntimeEventSessionUpdate{Update: update}))
+	waitUntil(t, func() bool {
+		guard := relay.Lock()
+		defer guard.Unlock()
+		journaled, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
+		runtimeRelayMust(t, err)
+		return slices.ContainsFunc(journaled, func(event core.RelayEvent) bool {
+			update, ok := event.Observation.(core.RelayObservationSessionUpdate)
+			return ok && update.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk
+		})
+	}, "coalesced chunk did not flush on its timer")
+	events.close()
+	if value, joinErr := coordinator.Join(context.Background()); joinErr != nil || value != nil {
+		t.Fatalf("coordinator ended with %v, %v", value, joinErr)
+	}
+}
