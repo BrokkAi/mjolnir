@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -107,49 +106,10 @@ func sampleConfigState() (core.Config, core.StateState) {
 }
 
 // sampleSnapshot is the projection of the sample (`ViewerSnapshot::from_config_state`
-// with revision 1), which another unit builds. While that projection is
-// unported, the snapshot is built by hand with what the sample projects for
-// the fields the foundation tests read: the one session, the profile, the two
-// targets and the bundle.
-func sampleSnapshot() (snapshot ViewerSnapshot) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if text, ok := recovered.(string); !ok || !strings.HasPrefix(text, "unported:") {
-				panic(recovered)
-			}
-			snapshot = builtSampleSnapshot()
-		}
-	}()
+// with revision 1).
+func sampleSnapshot() ViewerSnapshot {
 	config, state := sampleConfigState()
 	return ViewerSnapshotFromConfigState(&config, &state, 1)
-}
-
-func builtSampleSnapshot() ViewerSnapshot {
-	github := "owner/hel"
-	snapshot := ViewerSnapshot{Revision: 1}
-	snapshot.Sessions.Rows = core.NewSnapshotMap[string, ViewerSession]()
-	snapshot.Sessions.Rows.Insert("session-1", ViewerSession{
-		ID:          "session-1",
-		WorkspaceID: core.DefaultWorkspaceID,
-		Title:       "Build Hel",
-		HarnessKind: "codex",
-		ProfileID:   "codex-1",
-		BundleID:    "hel",
-		TargetID:    "podman",
-		State:       "running",
-		Active:      true,
-	})
-	snapshot.Profiles = []ViewerProfile{{ID: "codex-1", HarnessKind: "codex"}}
-	snapshot.Targets = []ViewerTarget{
-		{ID: "podman", Kind: "local-podman", ResourceAllocationKind: core.ResourceAllocationKindContainer},
-		{ID: "raw", Kind: "local-bare", RequiresProjectDirectory: true, ResourceAllocationKind: core.ResourceAllocationKindFixed},
-	}
-	snapshot.Bundles = []ViewerBundle{{
-		ID:                "hel",
-		PrimaryRepository: "hel",
-		Repositories:      []ViewerRepository{{ID: "hel", Github: &github, Destination: "hel"}},
-	}}
-	return snapshot
 }
 
 // anySnapshot is sampleSnapshot, for a test that never reads what the
@@ -177,6 +137,10 @@ type testServer struct {
 	options    ServerOptions
 	snapshotTx *sessionruntime.WatchSender[ViewerSnapshot]
 	actions    *sessionruntime.MpscReceiver[ControllerRequest]
+	// bundles and purges are the calls a FakeBackend forwards for the test to
+	// answer (apiOptionsWithClientState).
+	bundles *sessionruntime.MpscReceiver[BundleCall]
+	purges  *sessionruntime.MpscReceiver[PurgeCall]
 }
 
 // newTestOptions is `test_options` over the given snapshot: generated
@@ -227,60 +191,9 @@ func (o ServerOptions) withTestCredentials(code string, key []byte) ServerOption
 	return o
 }
 
-// viewerLayersPorted reports whether the viewer's own layers
-// (securityHeaders, finalizeStaticETag), which another unit fills, exist yet.
-var viewerLayersPorted = sync.OnceValue(func() (ported bool) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if text, ok := recovered.(string); !ok || !strings.HasPrefix(text, "unported:") {
-				panic(recovered)
-			}
-			ported = false
-		}
-	}()
-	probe := httptest.NewRequest(http.MethodGet, "/", nil)
-	next := func(*http.Request) *Response { return NewResponse(http.StatusOK) }
-	if _, err := securityHeaders(&serverState{}, probe, next); err != nil {
-		return false
-	}
-	_, err := finalizeStaticETag(&serverState{}, probe, next)
-	return err == nil
-})
-
-// serve is `router(options)`. While the viewer's layers are unported it serves
-// the `/api/v1` routes alone under this unit's layers (the body limit,
-// compression and upgrade admission), which is all the API tests read.
+// serve is `router(options)`.
 func serve(options ServerOptions) http.Handler {
-	if viewerLayersPorted() {
-		return routesRouter(options)
-	}
-	state := newServerState(options)
-	return NewRouter().
-		Nest("/api/v1", router(state)).
-		Layer(namedBodyLimit(maxBodyBytes)).
-		Layer(compressionLayer).
-		Layer(upgradeAdmission(state.upgradeGate)).
-		Serve(state)
-}
-
-// requireViewerRoutes skips a test that needs the viewer's own routes and
-// layers (the login route, the security headers), which another unit fills.
-func requireViewerRoutes(t *testing.T) {
-	t.Helper()
-	if !viewerLayersPorted() {
-		t.Skip("needs the viewer's login route and layers (securityHeaders, finalizeStaticETag; not yet ported)")
-	}
-}
-
-// signedInCookie is `login_cookie`, or `cookie()` while the login route is
-// unported: a valid cookie for the test key, which is all those tests use it
-// for.
-func signedInCookie(t *testing.T, handler http.Handler) string {
-	t.Helper()
-	if viewerLayersPorted() {
-		return loginCookie(t, handler)
-	}
-	return testCookie()
+	return routesRouter(options)
 }
 
 const isolatedStoreChild = "MJ_SERVER_ISOLATED_STORE_CHILD"
@@ -326,12 +239,6 @@ func postJSON(handler http.Handler, target string, headers map[string]string, bo
 		merged[name] = value
 	}
 	return request(handler, http.MethodPost, target, merged, body)
-}
-
-// testCookie is `cookie()`: a valid session cookie for the test server's key,
-// without going through the login route.
-func testCookie() string {
-	return CookieName + "=" + signedCookieValue([]byte(testCookieKey), "test-viewer", nowUnix()+3600)
 }
 
 // loginCookie is `login_cookie`: the cookie the login route issues for the
@@ -419,6 +326,12 @@ func (*viewerTestBackend) Bundle(context.Context, string) (BundleExport, error) 
 func (*viewerTestBackend) SetConfig(context.Context, string, string, string) error { return errUnused }
 func (*viewerTestBackend) SubagentHandedBack(context.Context, string) (bool, error) {
 	return false, errUnused
+}
+func (b *viewerTestBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerAutoconfigureCandidates(ctx, b)
+}
+func (b *viewerTestBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
+	return DefaultReadContextFile(ctx, b, sessionID, path)
 }
 func (*viewerTestBackend) UnrestrictedProfileConfig(ctx context.Context, profile string) (core.ProfileConfig, error) {
 	return core.ProfileConfig{}, errUnused

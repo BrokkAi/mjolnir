@@ -239,7 +239,6 @@ func TestNewActionValidatesAllocationKindAndReportedContainerLimits(t *testing.T
 }
 
 func TestActionValidationAcceptsCrossHarnessResumeAndRejectsUnknown(t *testing.T) {
-	defer skipIfUnported(t)
 	config, state := sampleConfigState()
 	config.Profiles["claude-1"] = core.NewHarnessProfile(core.HarnessKindClaude, "/secret/claude")
 	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
@@ -261,7 +260,6 @@ func TestActionValidationAcceptsCrossHarnessResumeAndRejectsUnknown(t *testing.T
 }
 
 func TestResumeActionRefusesATargetTheSessionCannotUse(t *testing.T) {
-	defer skipIfUnported(t)
 	config, state := sampleConfigState()
 	// A project that only exists on GitHub cannot become a checkout on this
 	// machine, so the bare target stays out of reach for its sessions.
