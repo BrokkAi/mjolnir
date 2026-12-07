@@ -181,6 +181,16 @@ func TestWarmingPinsTheSourcesForTheNextDaemonWithoutTakingItsSnapshot(t *testin
 	if _, ok := IndexedPinnedWorker(cacheRoot, source); ok {
 		t.Fatal("the source was indexed before warming")
 	}
+	// An earlier build's pin, its index entry, and an interrupted copy.
+	stale := filepath.Join(cacheRoot, strings.Repeat("0", 64))
+	makeFixtureDir(t, stale)
+	writeFixture(t, filepath.Join(stale, "hel"), StampedWorker([]byte("earlier build")))
+	makeFixtureDir(t, filepath.Join(cacheRoot, "index"))
+	staleIndex := filepath.Join(cacheRoot, "index", strings.Repeat("1", 64))
+	writeFixture(t, staleIndex, []byte(strings.Repeat("0", 64)))
+	staging := filepath.Join(cacheRoot, ".tmpInterrupted")
+	writeFixture(t, staging, []byte("partial"))
+
 	if err := WarmWorkerBinarySources(); err != nil {
 		t.Fatal(err)
 	}
@@ -191,11 +201,27 @@ func TestWarmingPinsTheSourcesForTheNextDaemonWithoutTakingItsSnapshot(t *testin
 	if PinnedWorkerBinarySources.Get() != nil {
 		t.Fatal("warming must leave the pinned snapshot to the daemon")
 	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("only the daemon start collects the cache: %v", err)
+	}
+
 	if err := PinWorkerBinarySources(); err != nil {
 		t.Fatal(err)
 	}
 	if path := localWorkerPath(t); path != warmed {
 		t.Fatalf("pinned %s, warmed %s", path, warmed)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the daemon start removes pins it does not use: %v", err)
+	}
+	if _, err := os.Stat(staleIndex); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := os.Stat(staging); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%v", err)
+	}
+	if indexed, ok := IndexedPinnedWorker(cacheRoot, source); !ok || indexed != warmed {
+		t.Fatalf("%q %v, want %q", indexed, ok, warmed)
 	}
 }
 
