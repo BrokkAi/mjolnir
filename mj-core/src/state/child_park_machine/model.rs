@@ -24,7 +24,6 @@ use stateright::{Checker, Model, Property};
 // ---------------------------------------------------------------------------
 
 /// Each mutant removes one protecting rule, reintroducing a past defect.
-#[allow(dead_code)] // Constructed by the mutant tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mutant {
     None,
@@ -357,7 +356,6 @@ impl Child {
         }
     }
 
-    #[allow(dead_code)]
     fn mutant(mut self, mutant: Mutant) -> Self {
         self.mutant = mutant;
         self
@@ -368,7 +366,6 @@ impl Child {
         self
     }
 
-    #[allow(dead_code)]
     fn only(mut self, only: &'static [&'static str]) -> Self {
         self.only = Some(only);
         self
@@ -1648,7 +1645,6 @@ fn check_base(name: &str, model: Child) {
     println!("{name}: {:?}", start.elapsed());
 }
 
-#[allow(dead_code)]
 /// A mutant or known defect: the checker finds a counterexample and prints it.
 fn finds(name: &str, model: Child, property: &'static str) {
     let checker = model.checker().spawn_bfs().join();
@@ -1660,7 +1656,6 @@ fn finds(name: &str, model: Child, property: &'static str) {
     );
 }
 
-#[allow(dead_code)]
 /// A mutant that makes the protocol loop without settling.
 fn loops(name: &str, model: Child) {
     let report = crate::model_check::find_cycle(&model)
@@ -1787,5 +1782,160 @@ fn deeper_starting_child() {
             Scenario::Starting,
             CRASH | WORKER_CRASH | DRAIN | CLOSE | REJECT_LEGIT | REJECT_STALE | MAIL | SEND,
         ),
+    );
+}
+
+// -- mutants: one removed rule each, a past defect reintroduced --------------
+
+macro_rules! mutants {
+    ($($name:ident : $mutant:ident, $scenario:ident, $faults:expr => $property:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            finds(
+                stringify!($name),
+                Child::new(Scenario::$scenario, $faults)
+                    .mutant(Mutant::$mutant)
+                    .only(&[$property]),
+                $property,
+            );
+        }
+    )*};
+}
+
+mutants! {
+    // 6d36ecf2c
+    housekeeping_park_preempts_worker_owner_mutant
+        : ParkPreemptsOwner, Finished, REPLACE => "one_owner_of_the_worker";
+    // 594ffba6f
+    deferred_admission_guards_the_failed_start_stop_mutant
+        : DeferFailureStop, Starting, REJECT_LEGIT => "rejection_never_dropped";
+    // a69665ce7
+    park_admitted_while_handoff_drains_mutant
+        : ParkIgnoresDrain, Finished, DRAIN => "park_defers_while_draining";
+    // 4ab96beb2
+    declined_park_supersedes_retained_owner_mutant
+        : DeferDropsRetainedOwner, Finished, REPLACE => "declined_park_leaves_the_registry";
+    // d18c13c80, 427171943
+    unknown_liveness_reads_as_dead_in_a_failed_wake_mutant
+        : UnknownAsDead, Parked, SEND | PROBE_FAIL | WAKE_FAIL => "parked_has_no_live_worker";
+    unknown_liveness_retires_a_live_boot_intent_mutant
+        : UnknownAsDead, ParkedLegacyIntent, SEND | PROBE_FAIL => "one_owner_of_the_worker";
+    // d18c13c80
+    failed_wake_rollback_not_atomic_with_the_intent_mutant
+        : NonAtomicRollback, Parked, SEND | WAKE_FAIL | WORKER_CRASH => "parked_or_stopped_has_no_intent";
+    // 5f246a135
+    running_and_boot_intent_published_separately_mutant
+        : NonAtomicCommit, Parked, SEND => "parked_or_stopped_has_no_intent";
+    observation_timeout_stops_a_live_worker_mutant
+        : TimeoutStopsWorker, Parked, SEND => "wake_never_stops_a_live_worker";
+    // 85b7869b5
+    owner_writes_parked_after_releasing_admission_mutant
+        : ParkedWriteAfterRelease, Finished, CLOSE => "parked_write_never_overwrites_newer";
+    close_writes_under_a_running_park_mutant
+        : CloseBypassesRegistry, Finished, CLOSE => "parked_write_never_overwrites_newer";
+    park_ignores_the_parents_undelivered_mail_mutant
+        : ParkIgnoresMail, Finished, MAIL => "tasks_not_stopped_while_mail_pending";
+    // 88c36a368 and follow-ups through f952ffd12
+    failure_published_when_the_stop_found_the_worker_busy_mutant
+        : FailureOnBusy, Starting, REJECT_STALE => "failed_start_has_a_stopped_worker";
+    error_recorded_before_the_stop_is_confirmed_mutant
+        : ErrorBeforeStop, Starting, REJECT_LEGIT => "failure_recorded_after_stop";
+    // ba6c34276
+    refused_first_prompt_leaves_a_live_idle_child_mutant
+        : RejectionSkipsStop, Starting, REJECT_LEGIT => "failed_start_has_a_stopped_worker";
+    // The wake commit's `WHERE state='parked'` guard.
+    wake_commit_overwrites_a_closing_record_mutant
+        : UnparkIgnoresClose, Parked, SEND | CLOSE => "closing_is_never_woken";
+    // 64701b233
+    teardown_leaves_the_boot_intent_mutant
+        : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";
+    holding_admission_across_wake_waits_mutant
+        : HoldsAdmissionAcrossWaits, Parked, SEND => "admission_not_held_across_waits";
+}
+
+// 6a662bf71 and 1319afce6 show up as loops: a recurring action without a
+// budget or a state change.
+#[test]
+fn accepted_wake_restarted_without_backoff_mutant() {
+    loops(
+        "accepted_wake_restarted_without_backoff_mutant",
+        Child::new(Scenario::Finished, WORKER_CRASH).mutant(Mutant::NoBackoff),
+    );
+}
+
+#[test]
+fn coordinator_reparks_a_turn_it_settled_mutant() {
+    loops(
+        "coordinator_reparks_a_turn_it_settled_mutant",
+        Child::new(Scenario::Finished, SEND).mutant(Mutant::ReparksSettledTurn),
+    );
+}
+
+// -- known defects: the code violates these today -----------------------------
+
+// #1744 item 1: a foreground lifecycle cancels a committed worker replacement.
+#[test]
+fn known_defect_foreground_cancels_a_committed_worker_replacement() {
+    finds(
+        "1744-1",
+        Child::new(Scenario::Finished, REPLACE | FOREGROUND)
+            .only(&["committed_replacement_never_cancelled"]),
+        "committed_replacement_never_cancelled",
+    );
+}
+
+// #1744 item 2: a background task writes project memory after the last sync
+// and before the park stops the worker.
+#[test]
+fn known_defect_project_memory_written_after_the_last_sync() {
+    finds(
+        "1744-2",
+        Child::new(Scenario::Finished, MEMORY).only(&["project_memory_synced_before_stop"]),
+        "project_memory_synced_before_stop",
+    );
+}
+
+// #1744 item 3: a startup rejection decided on a lagging projection stops a
+// child whose brief the worker had accepted and completed.
+#[test]
+fn known_defect_started_child_fails_its_start() {
+    finds(
+        "1744-3",
+        Child::new(Scenario::Starting, REJECT_STALE).only(&["started_child_never_fails_start"]),
+        "started_child_never_fails_start",
+    );
+}
+
+// The proposed C1b check under the idle barrier removes the counterexample.
+#[test]
+fn started_child_never_fails_start_once_the_barrier_checks_the_brief() {
+    let mut model = Child::new(Scenario::Starting, REJECT_STALE | CRASH | WORKER_CRASH).only(&[
+        "started_child_never_fails_start",
+        "failed_start_has_a_stopped_worker",
+    ]);
+    model.brief_check = true;
+    crate::model_check::assert_acyclic(&model);
+    model.checker().spawn_bfs().join().assert_properties();
+}
+
+// Suspected: a person's close that cancels a running Park is accepted and then
+// ignored, so the park still stops the worker.
+#[test]
+fn known_defect_park_ignores_an_accepted_cancel() {
+    finds(
+        "park-cancel",
+        Child::new(Scenario::Finished, CLOSE).only(&["accepted_cancel_is_honoured"]),
+        "accepted_cancel_is_honoured",
+    );
+}
+
+// Found by the model: a wake that fails after it was accepted can leave the
+// child running and idle, and nothing parks it again.
+#[test]
+fn known_defect_a_woken_child_whose_input_never_arrives_is_never_parked_again() {
+    finds(
+        "woken-never-reparked",
+        Child::new(Scenario::Parked, SEND | WAKE_FAIL).only(&["woken_child_is_parked_again"]),
+        "woken_child_is_parked_again",
     );
 }
