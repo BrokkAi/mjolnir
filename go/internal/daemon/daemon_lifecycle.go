@@ -1281,6 +1281,11 @@ func runtimeStateWaitLifecycleResult(ctx context.Context, result lifecycleWatch)
 			return published.Value, nil
 		}
 		if err := result.Changed(ctx); err != nil {
+			// A waiter that gave up is not a lifecycle that stopped; Rust's
+			// waiter is dropped instead of told.
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, fmt.Errorf("daemon lifecycle operation stopped without a result: %w", err)
 		}
 	}
