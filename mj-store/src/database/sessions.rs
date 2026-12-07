@@ -1297,7 +1297,9 @@ pub fn save_lifecycle_session_with_close_kind(
             let tx =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             update_lifecycle_fields(&tx, &session)?;
-            combine_close_kind(&tx, &session.id, close_kind)?;
+            if combine_close_kind(&tx, &session.id, close_kind)? == CloseKind::Close {
+                clear_subagent_resume_with_parent(&tx, &session.id)?;
+            }
             tx.commit()?;
             Ok(())
         },
@@ -1770,11 +1772,20 @@ pub fn save_suspension_intent_with_origins(
         }
         validate_session_record(&session)?;
         update_lifecycle_fields(&tx, &session)?;
-        if persists_close_kind(session.state) {
-            combine_close_kind(&tx, &session.id, close_kind)?;
-        }
+        let effective_close_kind = if persists_close_kind(session.state) {
+            combine_close_kind(&tx, &session.id, close_kind)?
+        } else {
+            close_kind
+        };
         if let Some(resume_with_parent) = resume_with_parent {
-            set_subagent_resume_with_parent_with(&tx, &session.id, resume_with_parent)?;
+            set_subagent_resume_with_parent_with(
+                &tx,
+                &session.id,
+                resume_with_parent
+                    && effective_close_kind != mj_core::state::move_machine::CloseKind::Close,
+            )?;
+        } else if effective_close_kind == mj_core::state::move_machine::CloseKind::Close {
+            clear_subagent_resume_with_parent(&tx, &session.id)?;
         }
         tx.execute(
             "UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1",
@@ -1996,7 +2007,7 @@ fn combine_close_kind(
     tx: &Transaction<'_>,
     session_id: &str,
     requested: mj_core::state::move_machine::CloseKind,
-) -> Result<()> {
+) -> Result<mj_core::state::move_machine::CloseKind> {
     use mj_core::state::move_machine::{CloseKind, request_close_kind};
     let existing: Option<String> = tx.query_row(
         "SELECT close_kind FROM sessions WHERE session_id=?1",
@@ -2011,6 +2022,11 @@ fn combine_close_kind(
         "UPDATE sessions SET close_kind=?2 WHERE session_id=?1",
         params![session_id, kind.as_str()],
     )?;
+    Ok(kind)
+}
+
+fn clear_subagent_resume_with_parent(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
+    tx.execute("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.resume_with_parent') WHERE child_session_id=?1", [session_id])?;
     Ok(())
 }
 
@@ -2037,7 +2053,8 @@ fn settle_close_kind(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
         } else {
             CloseKind::Suspend
         },
-    )
+    )?;
+    Ok(())
 }
 
 /// A verified close of a restored destination also ends its cancelled Move.

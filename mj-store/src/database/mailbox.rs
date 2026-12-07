@@ -1025,6 +1025,57 @@ mod tests {
         assert!(!session_has_undelivered_mailbox_events_with(&connection, "other").unwrap());
     }
 
+    #[test]
+    fn permanent_child_close_survives_parent_suspend_intent() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_PERMANENT_CHILD_SUSPEND";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "permanent_child_close_survives_parent_suspend_intent",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        save_session(&super::super::tests::session("parent", "project")).unwrap();
+        let mut child = super::super::tests::session("child", "project");
+        child.state = SessionState::Closing;
+        save_session(&child).unwrap();
+        let connection = open(&database_path()).unwrap();
+        let mut relation = super::super::tests::test_subagent("parent", "child");
+        relation.resume_with_parent = true;
+        connection.execute("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", [serde_json::to_string(&relation).unwrap()]).unwrap();
+        for state in [SessionState::Closing, SessionState::Destroying] {
+            child.state = state;
+            save_lifecycle_session_with_close_kind(&child, CloseKind::Close).unwrap();
+            assert!(
+                !actor_submission_check("child", None)
+                    .unwrap()
+                    .resume_with_parent
+            );
+            for resume in [Some(true), None] {
+                save_suspension_intent_with_origins(
+                    &child,
+                    None,
+                    None,
+                    Default::default(),
+                    false,
+                    resume,
+                    CloseKind::Suspend,
+                )
+                .unwrap();
+                let snapshot = actor_submission_check("child", None).unwrap();
+                assert_eq!(snapshot.close_kind, Some(CloseKind::Close));
+                assert!(!snapshot.resume_with_parent);
+            }
+        }
+    }
+
     // Hard-won: #1765: suspend intent and queued work must serialize in SQLite.
     #[test]
     fn suspend_intent_atomically_checks_mailbox_and_startup() {

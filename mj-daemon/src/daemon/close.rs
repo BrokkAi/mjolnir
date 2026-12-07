@@ -151,6 +151,7 @@ impl RuntimeState {
             false,
             None,
             mj_core::state::move_machine::CloseKind::Suspend,
+            None,
         )
         .await
         .map(drop)
@@ -330,6 +331,7 @@ impl RuntimeState {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)] // The commit control arbitrates the parked borrower transition.
     pub(super) async fn persist_suspension_intent(
         self: &Arc<Self>,
         session_id: &str,
@@ -341,8 +343,10 @@ impl RuntimeState {
         require_idle_queues: bool,
         resume_with_parent: Option<bool>,
         close_kind: mj_core::state::move_machine::CloseKind,
+        commit: Option<&LifecycleControl>,
     ) -> Result<SessionRecord> {
         let consent = consent.cloned();
+        let commit = commit.cloned();
         let previous = blocking({
             let session_id = session_id.to_owned();
             move || {
@@ -374,6 +378,13 @@ impl RuntimeState {
                     ))
                 {
                     record.state = SessionState::Closing;
+                    record.last_error = None;
+                    record.updated_at = chrono::Utc::now().to_rfc3339();
+                } else if record.state == SessionState::Parked && !owns_environment {
+                    if let Some(control) = &commit {
+                        Self::commit_close(control)?;
+                    }
+                    record.state = SessionState::Destroying;
                     record.last_error = None;
                     record.updated_at = chrono::Utc::now().to_rfc3339();
                 } else if record.public_error().is_some() {
@@ -503,6 +514,18 @@ impl RuntimeState {
             let start = super::lifecycle::LifecycleStart {
                 origin,
                 ..super::lifecycle::LifecycleStart::request(key, None, Some(control.clone()))
+            };
+            let recovery_permanent = if invocation == SuspendInvocation::Recovery {
+                let id = session_id.clone();
+                let snapshot =
+                    blocking(move || mj_controller::database::actor_submission_check(&id, None))
+                        .await?;
+                snapshot.close_kind == Some(mj_core::state::move_machine::CloseKind::Close)
+                    || (snapshot.close_kind.is_none()
+                        && snapshot.is_subagent
+                        && !snapshot.resume_with_parent)
+            } else {
+                false
             };
             let work = move |state: Arc<Self>,
                              session_id: String,
@@ -678,7 +701,7 @@ impl RuntimeState {
                             mj_core::state::move_machine::CloseKind::Suspend
                         };
                         let accepted_record = state
-                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent, close_kind)
+                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent, close_kind, Some(&control))
                             .await?;
                         state.request_close(&session_id);
                         drop(_startup_enqueue);
@@ -727,6 +750,8 @@ impl RuntimeState {
                             }
                         }
                         accepted.send_replace(Some(Ok(())));
+                        #[cfg(all(test, unix))]
+                        super::tests::suspend_after_acceptance_test_hook().await;
                         let outcome = Box::pin(state.suspend_admitted(
                             &session_admission,
                             session_id.clone(),
@@ -766,7 +791,8 @@ impl RuntimeState {
                     }
                     result
                 };
-            let permanent_close = invocation == SuspendInvocation::PermanentClose
+            let permanent_close = recovery_permanent
+                || invocation == SuspendInvocation::PermanentClose
                 || (invocation == SuspendInvocation::Standalone
                     && self
                         .owner()
