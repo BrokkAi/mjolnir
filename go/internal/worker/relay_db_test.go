@@ -183,6 +183,62 @@ func TestAcknowledgementStaysInMemoryUntilADurableCommit(t *testing.T) {
 	}
 }
 
+func TestRolledBackWritePreservesAcceptedNonSyncingAcknowledgement(t *testing.T) {
+	root := t.TempDir()
+	relay := dbMust(DurableRelayOpen(root, "ack-rollback-test", "test"))
+	ordinal := dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: "first"}))
+	digest := relay.LatestDigest()
+	acknowledgeRelay(relay, "ack", ordinal)
+	if relay.snapshot.AcknowledgedThrough != ordinal {
+		t.Fatalf("acknowledged = %d, want %d", relay.snapshot.AcknowledgedThrough, ordinal)
+	}
+	if got := relay.db.committedSnapshot().AcknowledgedThrough; got != 0 {
+		t.Fatalf("committed acknowledgement = %d", got)
+	}
+
+	// Recoverable write failure rolls back the failed write without discarding the accepted ACK.
+	relay.injectCommitWriteFault()
+	if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "failed"}); err == nil {
+		t.Fatal("the write fault must fail the record")
+	}
+	if relay.snapshot.AcknowledgedThrough != ordinal {
+		t.Fatalf("acknowledged = %d, want %d", relay.snapshot.AcknowledgedThrough, ordinal)
+	}
+	if relay.snapshot.AcknowledgedDigest != digest {
+		t.Fatalf("acknowledged digest = %s, want %s", relay.snapshot.AcknowledgedDigest, digest)
+	}
+
+	// Attaching below the accepted frontier must remain Desynchronized.
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "attach-below",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestAttach{
+			AfterOrdinal: 0,
+			AfterDigest:  core.RelayEventGenesisDigest,
+		},
+	})
+	failure, isError := response.Body.(core.RelayResponseBodyError)
+	if !isError || failure.Error.Code != core.RelayErrorCodeDesynchronized {
+		t.Fatalf("attach below the frontier answered %#v", response.Body)
+	}
+
+	// Once storage recovers, clean shutdown flushes the accepted acknowledgement durably.
+	dbNoErr(relay.flushForCleanShutdown())
+	if got := relay.db.committedSnapshot().AcknowledgedThrough; got != ordinal {
+		t.Fatalf("committed acknowledgement = %d, want %d", got, ordinal)
+	}
+	relay.Shutdown()
+
+	reopened := dbMust(DurableRelayOpen(root, "ack-rollback-test", "test"))
+	defer reopened.Shutdown()
+	if reopened.snapshot.AcknowledgedThrough != ordinal {
+		t.Fatalf("reopened acknowledgement = %d, want %d", reopened.snapshot.AcknowledgedThrough, ordinal)
+	}
+	if reopened.snapshot.AcknowledgedDigest != digest {
+		t.Fatalf("reopened digest = %s, want %s", reopened.snapshot.AcknowledgedDigest, digest)
+	}
+}
+
 func TestDatabaseAndWalAreOwnerOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix file modes")

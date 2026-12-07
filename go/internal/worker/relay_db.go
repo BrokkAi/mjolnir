@@ -334,27 +334,56 @@ func relayDBInspectReadOnly(root string, includeEvents bool) (*relayInspectImage
 	}
 	var events []core.RelayEvent
 	if includeEvents {
-		rows, err := conn.Query("SELECT payload FROM outbox_events ORDER BY ordinal")
+		events, err = relayDBReadValidatedOutboxEvents(conn, &snapshot)
 		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var payload []byte
-			if err := rows.Scan(&payload); err != nil {
-				return nil, err
-			}
-			var event core.RelayEvent
-			if err := json.Unmarshal(payload, &event); err != nil {
-				return nil, err
-			}
-			events = append(events, event)
-		}
-		if err := rows.Err(); err != nil {
 			return nil, err
 		}
 	}
 	return &relayInspectImage{snapshot: snapshot, events: events}, nil
+}
+
+// relayDBReadValidatedOutboxEvents reads every retained event of an inspected
+// database and checks it: each one's own digest, the ordinal and digest the
+// row carries, the snapshot's frontier, and the link to the event before it.
+func relayDBReadValidatedOutboxEvents(conn *relayDBConnection, snapshot *core.RelaySnapshot) ([]core.RelayEvent, error) {
+	rows, err := conn.Query("SELECT ordinal, digest, payload FROM outbox_events ORDER BY ordinal")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []core.RelayEvent
+	for rows.Next() {
+		var ordinal uint64
+		var digest string
+		var payload []byte
+		if err := rows.Scan(&ordinal, &digest, &payload); err != nil {
+			return nil, err
+		}
+		var event core.RelayEvent
+		if err := json.Unmarshal(payload, &event); err != nil {
+			return nil, err
+		}
+		if err := core.ValidateRelayEventSelf(&event); err != nil {
+			return nil, relayWithContext(err, "validate exported outbox event")
+		}
+		if event.Ordinal != ordinal || event.Digest != digest {
+			return nil, fmt.Errorf("outbox event metadata mismatch at ordinal %d", ordinal)
+		}
+		if event.Ordinal == snapshot.LatestOrdinal && event.Digest != snapshot.LatestDigest {
+			return nil, fmt.Errorf("outbox event conflicts with snapshot at ordinal %d", event.Ordinal)
+		}
+		if count := len(events); count > 0 {
+			previous := &events[count-1]
+			if err := core.ValidateRelayEvent(previous.Ordinal, previous.Digest, &event); err != nil {
+				return nil, relayWithContext(err, "validate exported outbox event chain")
+			}
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 // relayDBOptionalStringEqual is Rust's `==` on two Option<String>.

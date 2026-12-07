@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,4 +165,31 @@ func TestReceiptCheckSkipsSealedSegmentsAlreadyCoveredBySnapshot(t *testing.T) {
 	rtNoErr(os.WriteFile(covered, []byte("not-gzip"), 0o666))
 	value := inspectTestValue(t, root, "receipt-check", []string{"covered-command"})
 	rtEqual(t, value["handled_commands"].(map[string]any)["covered-command"], true)
+}
+
+func TestInspectExportEventsRejectsTamperedSqlitePayload(t *testing.T) {
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
+	relay := rtMust(DurableRelayOpen(root, "inspect-test", "test"))
+	ordinal := rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: "original"}))
+	relay.Shutdown()
+
+	conn := rtMust(sql.Open("sqlite", core.SQLiteFileURI(filepath.Join(root, "relay.db"), "mode=rw")))
+	var payload []byte
+	rtNoErr(conn.QueryRow("SELECT payload FROM outbox_events WHERE ordinal = ?1", ordinal).Scan(&payload))
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
+	var event map[string]any
+	rtNoErr(decoder.Decode(&event))
+	data := event["observation"].(map[string]any)["data"].(map[string]any)
+	rtEqual(t, data["message"], "original")
+	data["message"] = "tampered"
+	_, err := conn.Exec("UPDATE outbox_events SET payload = ?1 WHERE ordinal = ?2", rtMust(json.Marshal(event)), ordinal)
+	rtNoErr(err)
+	rtNoErr(conn.Close())
+
+	_, err = InspectRoot(root, "export-events", nil)
+	if err == nil || !strings.Contains(err.Error(), "digest is invalid") {
+		t.Fatalf("expected digest validation error, got %v", err)
+	}
 }

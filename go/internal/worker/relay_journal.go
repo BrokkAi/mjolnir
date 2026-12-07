@@ -666,8 +666,8 @@ func (r *DurableRelay) stagesSnapshot(observation core.RelayObservation) bool {
 // commitImage makes the working snapshot and the events it follows durable
 // in one transaction. An acknowledgement that moved the retained frontier
 // prunes the outbox and the ledger entries below it in the same commit. A
-// failed write restores the committed snapshot; a failed sync fences every
-// later write.
+// failed write restores the committed snapshot, keeping the acknowledgement
+// the relay already accepted; a failed sync fences every later write.
 func (r *DurableRelay) commitImage(working *core.RelaySnapshot, events []core.RelayEvent) error {
 	if r.fatalSyncError != nil {
 		return fmt.Errorf("relay writes disabled after sync failure: %s", *r.fatalSyncError)
@@ -701,7 +701,13 @@ func (r *DurableRelay) commitImage(working *core.RelaySnapshot, events []core.Re
 	}
 	switch commitErr.kind {
 	case relayCommitWriteRolledBack:
+		acknowledgedThrough := r.snapshot.AcknowledgedThrough
+		acknowledgedDigest := r.snapshot.AcknowledgedDigest
 		r.snapshot = r.db.committedSnapshot().Clone()
+		if acknowledgedThrough > r.snapshot.AcknowledgedThrough {
+			r.snapshot.AcknowledgedThrough = acknowledgedThrough
+			r.snapshot.AcknowledgedDigest = acknowledgedDigest
+		}
 	case relayCommitFsyncFatal:
 		failure := fmt.Sprintf("%v", commitErr.err)
 		r.fatalSyncError = &failure
