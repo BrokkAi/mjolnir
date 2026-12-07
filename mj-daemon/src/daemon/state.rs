@@ -628,30 +628,6 @@ impl RuntimeState {
         operational: Option<&mj_core::relay::RelayOperationalState>,
     ) -> Result<StartupReadiness> {
         let owner = self.owner();
-        match owner
-            .controller()
-            .state
-            .sessions
-            .get(session_id)
-            .map(|record| record.state)
-        {
-            Some(
-                SessionState::Provisioning
-                | SessionState::Running
-                | SessionState::Disconnected
-                | SessionState::Checkpointing,
-            ) => {}
-            Some(state) => {
-                return Ok(StartupReadiness::Unavailable(format!(
-                    "session {session_id} is {state:?} before its hand-off"
-                )));
-            }
-            None => {
-                return Ok(StartupReadiness::Unavailable(format!(
-                    "session {session_id} disappeared before its hand-off"
-                )));
-            }
-        }
         let active = owner.lifecycle.get(session_id);
         let operation = owner
             .committed()
@@ -711,6 +687,30 @@ impl RuntimeState {
             })
         {
             return Ok(StartupReadiness::Wait);
+        }
+        match owner
+            .controller()
+            .state
+            .sessions
+            .get(session_id)
+            .map(|record| record.state)
+        {
+            Some(
+                SessionState::Provisioning
+                | SessionState::Running
+                | SessionState::Disconnected
+                | SessionState::Checkpointing,
+            ) => {}
+            Some(state) => {
+                return Ok(StartupReadiness::Unavailable(format!(
+                    "session {session_id} is {state:?} before its hand-off"
+                )));
+            }
+            None => {
+                return Ok(StartupReadiness::Unavailable(format!(
+                    "session {session_id} disappeared before its hand-off"
+                )));
+            }
         }
         if owner.in_progress_close_kind(session_id).is_some() {
             return Ok(StartupReadiness::Wait);
@@ -2709,6 +2709,58 @@ mod session_message_tests {
             .unwrap();
         assert_eq!(failed.phase, "failed");
         assert!(failed.error.unwrap().contains("Destroying"));
+    }
+
+    #[tokio::test]
+    async fn startup_move_decision_precedes_terminal_session_state() {
+        let state = super::super::tests::test_runtime_state();
+        state.owner().edit_sessions(|sessions| {
+            sessions.insert(
+                "target".into(),
+                super::super::tests::runtime_test_session(
+                    "target",
+                    "workspace",
+                    SessionState::Error,
+                ),
+            );
+        });
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let operation = state
+            .start_or_join_lifecycle(
+                "target".into(),
+                LifecycleKind::Move,
+                move |_, _, _, _| async move {
+                    started.send(()).unwrap();
+                    wait.await.unwrap();
+                    Err(anyhow!("move failed"))
+                },
+            )
+            .await
+            .unwrap();
+        ready.await.unwrap();
+        assert!(matches!(
+            state.startup_readiness("target", None, None).unwrap(),
+            StartupReadiness::Wait
+        ));
+        state
+            .owner()
+            .lifecycle
+            .get_mut("target")
+            .unwrap()
+            .move_operation_id = Some("move-origin".into());
+        release.send(()).unwrap();
+        assert!(
+            RuntimeState::wait_lifecycle_result(operation)
+                .await
+                .is_err()
+        );
+        let result = state.startup_readiness("target", Some("move-origin"), None);
+        let Err(error) = result else {
+            panic!("a failed Move must refuse its prompt")
+        };
+        assert!(error.is::<mj_client::session::Refused>());
+        assert!(format!("{error:#}").contains("failed or was cancelled"));
     }
 
     #[tokio::test]
