@@ -350,6 +350,10 @@ func feedComparableEqual[T comparable](a, b *T) bool { return *a == *b }
 
 func sessionVerdictEqual(a, b *SessionVerdict) bool { return a.Equal(*b) }
 
+// RuntimeSessionViewEqual is RuntimeSessionView's PartialEq, for the daemon's
+// diffs of the sessions map.
+func RuntimeSessionViewEqual(a, b *RuntimeSessionView) bool { return runtimeSessionViewEqual(a, b) }
+
 // runtimeSessionViewEqual is RuntimeSessionView's PartialEq: its serialized
 // fields and the in-process ones serde skips.
 func runtimeSessionViewEqual(a, b *RuntimeSessionView) bool {
