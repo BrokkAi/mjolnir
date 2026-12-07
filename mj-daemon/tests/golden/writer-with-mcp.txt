@@ -64,7 +64,8 @@ Other tools:
   `question` is `control_path`, `value_flow` or `call_path`. `value_flow` can
   take more than a minute.
 - `analyze_diff`: symbols the diff changes and the call edges it adds or
-  removes. Pass the review baseline and HEAD explicitly as base and target.
+  removes. Pass the baseline tree as `base` and the captured tree as `target`,
+  not `HEAD`: the captured tree is the change under review.
 - `scan_usages_by_location`, `get_symbol_sources`, `usage_graph`: usages,
   source and the usage graph of the symbol at a location.
 
