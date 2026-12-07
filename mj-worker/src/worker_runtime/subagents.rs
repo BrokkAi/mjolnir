@@ -1373,6 +1373,18 @@ impl Default for QueueState {
     }
 }
 
+impl QueueState {
+    fn request_slot(&self, id: &str) -> mj_core::mailbox::delivery_machine::RequestSlot {
+        mj_core::mailbox::delivery_machine::RequestSlot {
+            queued: self.requests.contains_key(id),
+            peer_in_flight: self.peer_send_in_flight.contains(id),
+            peer_accepted: self.peer_accepted_requests.contains(id),
+            daemon_claimed: self.claimed_requests.contains(id),
+            peer_mailbox_routed: self.peer_mailbox_routed_requests.contains(id),
+        }
+    }
+}
+
 fn default_mutating_admission() -> bool {
     true
 }
@@ -1725,6 +1737,37 @@ pub struct SubagentEndpoint {
 }
 
 impl SubagentEndpoint {
+    fn try_enter_quiesce_mutation(
+        &self,
+    ) -> Result<Option<Arc<crate::relay::RequestMutationGuard>>> {
+        match &self.relay {
+            Some(relay) => relay
+                .enter_archived_mutation()
+                .map(Some)
+                .context("relay session is quiescing"),
+            None => Ok(None),
+        }
+    }
+
+    async fn begin_unavailable_mutation(
+        &self,
+    ) -> Result<Option<Arc<crate::relay::RequestMutationGuard>>> {
+        // Passive waits hold no admission. Re-enter before outage recovery and
+        // serialize the cut change before taking the subagent queue lock.
+        let guard = self.try_enter_quiesce_mutation()?;
+        if let Some(relay) = &self.relay {
+            let held = guard.clone();
+            relay
+                .write(move |owner| {
+                    let _held = held;
+                    anyhow::ensure!(!owner.is_quiesced(), "relay session is quiescing");
+                    owner.spoil_checkpoint_cut()
+                })
+                .await?;
+        }
+        Ok(guard)
+    }
+
     pub(super) async fn execute(
         &self,
         action: mj_core::subagent::SubagentToolAction,
@@ -1789,6 +1832,7 @@ impl SubagentEndpoint {
     async fn check_handback(
         &self,
         request: &mut SubagentToolRequest,
+        mutation_guard: &Option<Arc<crate::relay::RequestMutationGuard>>,
     ) -> Result<Option<SubagentToolResult>> {
         use mj_core::subagent::{SubagentKind, SubagentToolAction};
         let SubagentToolAction::Handback { message } = &request.action else {
@@ -1809,8 +1853,12 @@ impl SubagentEndpoint {
             return Ok(None);
         };
         let message = message.clone();
+        let guard = mutation_guard.clone();
         let (prepared, origin) = relay
             .write(move |owner| -> Result<_> {
+                let _guard = guard;
+                anyhow::ensure!(!owner.is_quiesced(), "relay session is quiescing");
+                owner.spoil_checkpoint_cut()?;
                 if owner.uses_claude_harness_turns() {
                     owner.open_harness_turn_if_allowed()?;
                 }
@@ -1918,6 +1966,7 @@ impl SubagentEndpoint {
     async fn try_local_handback(
         &self,
         request: &mut SubagentToolRequest,
+        mutation_guard: &Option<Arc<crate::relay::RequestMutationGuard>>,
     ) -> Result<LocalHandbackOutcome> {
         use mj_core::subagent::{SubagentKind, SubagentToolAction};
         let SubagentToolAction::Handback { message } = &request.action else {
@@ -1950,8 +1999,12 @@ impl SubagentEndpoint {
         // Capture the turn before the classifier check. The check may take a
         // while, and a turn that ends meanwhile must still receive this
         // report rather than whichever turn is active afterwards.
+        let guard = mutation_guard.clone();
         let originating = relay
-            .write(|owner| -> Result<_> {
+            .write(move |owner| -> Result<_> {
+                let _guard = guard;
+                anyhow::ensure!(!owner.is_quiesced(), "relay session is quiescing");
+                owner.spoil_checkpoint_cut()?;
                 if owner.uses_claude_harness_turns() {
                     owner.open_harness_turn_if_allowed()?;
                 }
@@ -1975,7 +2028,7 @@ impl SubagentEndpoint {
                 &format!("{error:#}"),
             )));
         }
-        if let Some(bounce) = self.check_handback(request).await? {
+        if let Some(bounce) = self.check_handback(request, mutation_guard).await? {
             return Ok(LocalHandbackOutcome::Handled(bounce));
         }
         // A review may have opened while the classifier ran. If so, the daemon
@@ -1987,6 +2040,7 @@ impl SubagentEndpoint {
         // relay op, so a review cannot open between the check and the record.
         // The queue lock is taken second, matching the global order.
         let queue = self.state.clone();
+        let guard = mutation_guard.clone();
         let recorded = match relay
             .record_local_handback(
                 &format!("local-handback-{}", request.request_id),
@@ -1996,6 +2050,7 @@ impl SubagentEndpoint {
                     recorded_at_ms: mj_core::clock::epoch_millis(),
                 },
                 move || {
+                    let _guard = guard;
                     !queue
                         .lock()
                         .expect("sub-agent queue lock poisoned")
@@ -2103,8 +2158,12 @@ impl SubagentEndpoint {
             .and_then(|order| order.last().map(|(_, key)| key.clone()))
             .into_iter()
             .collect();
+        let Ok(guard) = self.try_enter_quiesce_mutation() else {
+            return;
+        };
         let endpoint = self.clone();
         mj_core::runtime::spawn(async move {
+            let _guard = guard;
             let outcome = super::peer_client::submit_peer_mailbox_to_parent(
                 &local_peer,
                 &event,
@@ -2308,14 +2367,14 @@ impl SubagentEndpoint {
         request_id: &str,
         target_id: &str,
     ) -> Result<PeerSendClaim> {
-        if state.peer_accepted_requests.contains(request_id) {
-            return Ok(PeerSendClaim::AlreadyAccepted);
-        }
-        if state.claimed_requests.contains(request_id) {
-            return Ok(PeerSendClaim::DaemonClaimed);
-        }
-        if !state.peer_send_in_flight.insert(request_id.to_owned()) {
-            return Ok(PeerSendClaim::Busy);
+        use mj_core::mailbox::delivery_machine::{PeerClaim, claim_peer};
+        match claim_peer(state.request_slot(request_id)) {
+            PeerClaim::AlreadyAccepted => return Ok(PeerSendClaim::AlreadyAccepted),
+            PeerClaim::DaemonClaimed => return Ok(PeerSendClaim::DaemonClaimed),
+            PeerClaim::Busy => return Ok(PeerSendClaim::Busy),
+            PeerClaim::Acquire => {
+                state.peer_send_in_flight.insert(request_id.to_owned());
+            }
         }
         // The single newest predecessor. FIFO delivery means a target holding
         // it also holds every earlier entry, so one key is enough.
@@ -2347,7 +2406,9 @@ impl SubagentEndpoint {
             }
             // A sibling caller may have withdrawn this request while we waited
             // on the peer slot; never deliver a withdrawn send.
-            if !state.requests.contains_key(request_id) {
+            if !mj_core::mailbox::delivery_machine::reclaim_withdrawn_request(
+                state.requests.contains_key(request_id),
+            ) {
                 return Ok(PeerSendReclaim::Withdrawn);
             }
             self.claim_peer_send_locked(&mut state, request_id, &send.target.peer.session_id)?
@@ -2408,6 +2469,7 @@ impl SubagentEndpoint {
                 let incoming = incoming_peer_send.clone();
                 let existing = existing_peer_send.clone();
                 relay.write_blocking(move |relay| {
+                    anyhow::ensure!(!relay.is_quiesced(), "relay session is quiescing");
                     this.enqueue_marked_at_origin_inner(
                         Some(relay),
                         req,
@@ -2475,22 +2537,29 @@ impl SubagentEndpoint {
         let request_id = request.request_id.clone();
         // A repeated request ID stays bound to the original queued operation,
         // never to a different target or action carried by the incoming call.
-        let effective_peer_send = if let Some(existing) = state.requests.get(&request_id) {
-            if existing.action == request.action && existing.created_at_ms == request.created_at_ms
-            {
-                incoming_peer_send
-            } else if let Some((action, created_at_ms, prepared)) = existing_peer_send
-                && action == existing.action
-                && created_at_ms == existing.created_at_ms
-            {
-                prepared
-            } else {
+        let existing = state.requests.get(&request_id);
+        let incoming_matches = existing.is_some_and(|old| {
+            old.action == request.action && old.created_at_ms == request.created_at_ms
+        });
+        let prepared_matches = existing.zip(existing_peer_send.as_ref()).is_some_and(
+            |(old, (action, created_at_ms, _))| {
+                old.action == *action && old.created_at_ms == *created_at_ms
+            },
+        );
+        let effective_peer_send = match mj_core::mailbox::delivery_machine::bind_request(
+            existing.is_some(),
+            incoming_matches,
+            prepared_matches,
+        ) {
+            mj_core::mailbox::delivery_machine::RequestBinding::Incoming => incoming_peer_send,
+            mj_core::mailbox::delivery_machine::RequestBinding::PreparedOriginal => {
+                existing_peer_send.expect("matched preparation").2
+            }
+            mj_core::mailbox::delivery_machine::RequestBinding::PrepareOriginal => {
                 return Ok(EnqueueInnerOutcome::PrepareExistingPeerSend(
-                    existing.clone(),
+                    existing.expect("existing request").clone(),
                 ));
             }
-        } else {
-            incoming_peer_send
         };
         let mut next = state.clone();
         let mut changed = false;
@@ -2551,7 +2620,10 @@ impl SubagentEndpoint {
         }
         let mut acquired_peer_send = false;
         let peer_plan = if let Some(send) = effective_peer_send {
-            if next.peer_accepted_requests.contains(&request_id) {
+            if matches!(
+                mj_core::mailbox::delivery_machine::claim_peer(next.request_slot(&request_id)),
+                mj_core::mailbox::delivery_machine::PeerClaim::AlreadyAccepted
+            ) {
                 // A target already accepted this request. A retry returns that
                 // same answer and must not add a second ordering entry or send
                 // the event again. An outcome-unknown request is deliberately
@@ -2562,7 +2634,10 @@ impl SubagentEndpoint {
                     already_accepted: true,
                     guard: None,
                 })
-            } else if next.claimed_requests.contains(&request_id) {
+            } else if matches!(
+                mj_core::mailbox::delivery_machine::claim_peer(next.request_slot(&request_id)),
+                mj_core::mailbox::delivery_machine::PeerClaim::DaemonClaimed
+            ) {
                 // The daemon owns this request now; it must execute through
                 // the mailbox route the worker published, never beside a peer
                 // submission.
@@ -2608,6 +2683,14 @@ impl SubagentEndpoint {
         } else {
             None
         };
+        if (changed
+            || peer_plan
+                .as_ref()
+                .is_some_and(|plan| !plan.already_accepted))
+            && let Some(relay) = &mut relay
+        {
+            relay.spoil_checkpoint_cut()?;
+        }
         if changed {
             self.persist(&mut next)?;
         }
@@ -2643,9 +2726,10 @@ impl SubagentEndpoint {
         request_ids: &[String],
     ) -> std::result::Result<ClaimedSubagentRequests, ClaimRequestsError> {
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
+        use mj_core::mailbox::delivery_machine::{DaemonClaim, claim_daemon};
         let in_flight = request_ids
             .iter()
-            .filter(|id| state.peer_send_in_flight.contains(*id))
+            .filter(|id| claim_daemon(state.request_slot(id)) == DaemonClaim::Retry)
             .cloned()
             .collect::<Vec<_>>();
         if !in_flight.is_empty() {
@@ -2654,7 +2738,10 @@ impl SubagentEndpoint {
         let mut next = state.clone();
         let mut claimed = Vec::new();
         for id in request_ids {
-            if next.requests.contains_key(id) || next.claimed_requests.contains(id) {
+            if matches!(
+                claim_daemon(next.request_slot(id)),
+                DaemonClaim::Claim { .. }
+            ) {
                 next.claimed_requests.insert(id.clone());
                 claimed.push(id.clone());
             }
@@ -2662,8 +2749,10 @@ impl SubagentEndpoint {
         let peer_accepted_request_ids = claimed
             .iter()
             .filter(|id| {
-                next.peer_accepted_requests.contains(*id)
-                    || next.peer_mailbox_routed_requests.contains(*id)
+                matches!(
+                    claim_daemon(next.request_slot(id)),
+                    DaemonClaim::Claim { mailbox: true }
+                )
             })
             .cloned()
             .collect();
@@ -2912,6 +3001,7 @@ impl SubagentEndpoint {
         &self,
         request_id: &str,
         mut plan: PeerSendPlan,
+        mut mutation_guard: Option<Arc<crate::relay::RequestMutationGuard>>,
         tool_name: &str,
         deadline: Instant,
         waiter: &mut LiveWaiter,
@@ -2944,6 +3034,7 @@ impl SubagentEndpoint {
                         ));
                     }
                     PeerSendReclaim::DaemonClaimed => {
+                        drop(mutation_guard.take());
                         return self
                             .wait_for_daemon_result(request_id, tool_name, deadline, waiter)
                             .await;
@@ -2998,6 +3089,7 @@ impl SubagentEndpoint {
                     // route stays for the daemon's catch-up.
                     self.clear_peer_delivery_unconfirmed(request_id)?;
                     drop(guard);
+                    drop(mutation_guard.take());
                     return self
                         .wait_for_daemon_result(request_id, tool_name, deadline, waiter)
                         .await;
@@ -3007,6 +3099,7 @@ impl SubagentEndpoint {
                 }) => {
                     // Connect or hello failed before commit: ordinary fallback.
                     drop(guard);
+                    drop(mutation_guard.take());
                     return self
                         .wait_for_daemon_result(request_id, tool_name, deadline, waiter)
                         .await;
@@ -3017,6 +3110,7 @@ impl SubagentEndpoint {
                     // to claim and complete this request through the mailbox
                     // route while this call passively waits.
                     drop(guard);
+                    drop(mutation_guard.take());
                     return self
                         .wait_after_lost_peer_ack(&attempt, tool_name, deadline, waiter)
                         .await;
@@ -3030,6 +3124,7 @@ impl SubagentEndpoint {
                         "could not commit a colocated peer mailbox route; falling back to the daemon"
                     );
                     drop(guard);
+                    drop(mutation_guard.take());
                     return self
                         .wait_for_daemon_result(request_id, tool_name, deadline, waiter)
                         .await;
@@ -3167,7 +3262,7 @@ impl SubagentEndpoint {
             Resubmit,
         }
         loop {
-            let action = tokio::select! {
+            let (action, mut quiesce_guard) = tokio::select! {
                 biased;
                 result = self.await_result_registered(request_id, deadline, waiter) => {
                     let result = result?;
@@ -3175,12 +3270,16 @@ impl SubagentEndpoint {
                     return Ok((true, result, acknowledgment_required));
                 }
                 _ = presence.wait_until_queue_unavailable() => {
+                    let quiesce_guard = match self.begin_unavailable_mutation().await {
+                        Ok(guard) => guard,
+                        Err(error) => { waiter.finish(); return Err(error); }
+                    };
                     let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
                     if let Some(result) = self.read_result(&state, request_id)? {
                         LiveWaiter::remove_from(&mut waiter.active, request_id, &mut state);
                         return Ok((true, Some(result), true));
                     }
-                    if !state.requests.contains_key(request_id) {
+                    let action = if !state.requests.contains_key(request_id) {
                         Action::Withdrawn
                     } else if !presence.is_queue_unavailable_now() {
                         Action::Continue
@@ -3194,7 +3293,8 @@ impl SubagentEndpoint {
                         Action::WaitRelease
                     } else {
                         Action::Resubmit
-                    }
+                    };
+                    (action, quiesce_guard)
                 }
             };
             match action {
@@ -3219,6 +3319,7 @@ impl SubagentEndpoint {
                     ));
                 }
                 Action::WaitRelease => {
+                    drop(quiesce_guard.take());
                     if !self
                         .wait_for_peer_send_release(request_id, deadline)
                         .await?
@@ -3242,6 +3343,7 @@ impl SubagentEndpoint {
                     after_event_keys,
                 } => (guard, after_event_keys),
                 PeerSendReclaim::Busy => {
+                    drop(quiesce_guard.take());
                     if !self
                         .wait_for_peer_send_release(request_id, deadline)
                         .await?
@@ -3312,6 +3414,7 @@ impl SubagentEndpoint {
                     drop(guard);
                     match reply {
                         UnavailableReply::StillConnected => {
+                            drop(quiesce_guard.take());
                             return self
                                 .wait_for_daemon_result(request_id, tool_name, deadline, waiter)
                                 .await;
@@ -3326,6 +3429,7 @@ impl SubagentEndpoint {
                                 .unavailable_peer_accepted_reply(request_id, tool_name, &presence);
                         }
                         UnavailableReply::PeerSendInFlight => {
+                            drop(quiesce_guard.take());
                             // The decision runs while this call holds the
                             // guard, so it cannot report our own claim.
                             return self
@@ -3449,11 +3553,16 @@ impl SubagentEndpoint {
                     return Ok((true, result, acknowledgment_required));
                 }
                 _ = presence.wait_until_queue_unavailable() => {
+                    let quiesce_guard = match self.begin_unavailable_mutation().await {
+                        Ok(guard) => guard,
+                        Err(error) => { waiter.finish(); return Err(error); }
+                    };
                     match self.answer_unavailable(request_id, tool_name, presence)? {
                         // A poll reconnected before the queue lock was taken;
                         // keep the ordinary wait.
                         UnavailableReply::StillConnected => continue,
                         UnavailableReply::PeerSendInFlight => {
+                            drop(quiesce_guard);
                             if !self
                                 .wait_for_peer_send_release(request_id, deadline)
                                 .await?
@@ -3574,6 +3683,7 @@ impl SubagentEndpoint {
     }
 
     fn persist(&self, state: &mut QueueState) -> Result<()> {
+        let _mutation_guard = self.try_enter_quiesce_mutation()?;
         let body = serde_json::to_vec_pretty(state)?;
         mj_core::config::atomic_write(&self.path, &body)
             .with_context(|| format!("write sub-agent queue {}", self.path.display()))?;
@@ -3673,6 +3783,68 @@ mod tests {
             })
             .unwrap();
         assert_eq!(pending.await.unwrap().unwrap().message, "{}");
+    }
+
+    #[tokio::test]
+    async fn quiescence_preserves_in_process_utility_reply_after_daemon_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(
+                root.path(),
+                "018f9dd2-a3b4-7c8d-9000-123456789abc",
+                "test",
+            )
+            .unwrap(),
+        ));
+        let mut endpoint = SubagentEndpoint::open(root.path()).unwrap();
+        endpoint.relay = Some(relay.clone());
+        let mut updates = endpoint.generations();
+        let caller = endpoint.clone();
+        let pending = mj_core::runtime::spawn(async move {
+            caller
+                .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub {
+                    target: "#42".into(),
+                })
+                .await
+        });
+        updates.changed().await.unwrap();
+        let id = endpoint.snapshot().0[0].request_id.clone();
+        endpoint.claim_requests(std::slice::from_ref(&id)).unwrap();
+        endpoint
+            .complete(SubagentToolResult {
+                request_id: id.clone(),
+                completed_at_ms: 1,
+                is_error: false,
+                message: "{}".into(),
+            })
+            .unwrap();
+        {
+            let _feed_guard = relay.mutation_gate.try_enter().unwrap();
+            endpoint
+                .acknowledge_replies(std::slice::from_ref(&id), false)
+                .unwrap();
+        }
+        relay.mutation_gate.state.lock().unwrap().quiesced = true;
+        assert_eq!(pending.await.unwrap().unwrap().message, "{}");
+        {
+            let state = endpoint.state.lock().unwrap();
+            assert!(!state.caller_acknowledged.contains(&id));
+            assert!(state.daemon_acknowledged.contains(&id));
+            assert!(endpoint.result_path(&id).exists());
+            let before = std::fs::read(&endpoint.path).unwrap();
+            let mut changed = state.clone();
+            changed.caller_acknowledged.insert(id.clone());
+            assert!(endpoint.persist(&mut changed).is_err());
+            assert_eq!(std::fs::read(&endpoint.path).unwrap(), before);
+        }
+        use tokio::io::AsyncWriteExt;
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let mut body = serde_json::to_vec(&serde_json::json!({"acknowledge_result": id})).unwrap();
+        body.push(b'\n');
+        client.write_all(&body).await.unwrap();
+        assert!(served.await.unwrap().is_err());
+        assert!(endpoint.result_path(&id).exists());
     }
 
     #[test]
@@ -6340,6 +6512,142 @@ enabled = false
             });
         }
 
+        #[tokio::test]
+        async fn quiescence_direct_peer_send_spoils_cut_and_holds_admission() {
+            let pair = WorkerPair::new(INSTANCE);
+            let (step, release) = delayed();
+            let mut peer = TestPeer::spawn(pair.child_root.clone(), CHILD_ID, vec![step]).await;
+            let relay = Arc::new(crate::relay::RelayCell::new(
+                crate::relay::DurableRelay::open(&pair.parent_root, PARENT_ID, "test").unwrap(),
+            ));
+            let mut endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+            endpoint.relay = Some(relay.clone());
+            endpoint.presence = Some(unavailable(&pair.parent_root));
+            let cut = relay
+                .write(|relay| {
+                    crate::relay::test_support::ready_checkpoint(relay, "barrier-command-1")
+                })
+                .await;
+            let (served, read, _write) =
+                start_call(&endpoint, send_request("cut-send", CHILD_ID, "hello")).await;
+            peer.next_attempt().await;
+            let (sender, receiver) = crate::runtime_event_channel::channel(1);
+            let event_gate = receiver.gate.as_ref().unwrap().clone();
+            let mutation_gate = relay.mutation_gate.clone();
+            let event = event_gate.clone();
+            let gate = mutation_gate.clone();
+            let checkout = pair.parent_root.clone();
+            let refusal = relay
+                .write(move |relay| {
+                    super::super::super::unix::try_accept_quiesce(
+                        relay,
+                        &event,
+                        &gate,
+                        mj_core::relay::RelayRequest::RequestQuiesce {
+                            operation: "op".into(),
+                            checkout,
+                            child_sessions: vec![],
+                            barrier_command_id: "barrier-command-1".into(),
+                            expected: cut,
+                        },
+                    )
+                })
+                .await;
+            let super::super::super::unix::QuiesceAttempt::Answer(body, None) = refusal else {
+                panic!("spoiled cut must be refused")
+            };
+            assert!(matches!(
+                *body,
+                mj_core::relay::RelayResponseBody::Error {
+                    error: mj_core::relay::RelayProtocolError {
+                        code: mj_core::relay::RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ));
+            let new_cut = relay
+                .write(|relay| {
+                    relay
+                        .cancel_checkpoint_barrier_on_disconnect("barrier-command-1")
+                        .unwrap();
+                    crate::relay::test_support::ready_checkpoint(relay, "barrier-command-2")
+                })
+                .await;
+            let test_gate = mutation_gate.clone();
+            let checkout = pair.parent_root.clone();
+            let check_event_gate = event_gate.clone();
+            let check_cut = new_cut.clone();
+            let result = relay
+                .write(move |relay| {
+                    super::super::super::unix::try_accept_quiesce(
+                        relay,
+                        &check_event_gate,
+                        &test_gate,
+                        mj_core::relay::RelayRequest::RequestQuiesce {
+                            operation: "op".into(),
+                            checkout,
+                            child_sessions: vec![],
+                            barrier_command_id: "barrier-command-2".into(),
+                            expected: check_cut,
+                        },
+                    )
+                })
+                .await;
+            assert!(matches!(
+                result,
+                super::super::super::unix::QuiesceAttempt::DrainMore
+            ));
+            release.send(()).unwrap();
+            let reply = read_reply(read).await;
+            assert_eq!(reply["accepted"], true);
+            served.await.unwrap().unwrap();
+            let test_gate = mutation_gate.clone();
+            let checkout = pair.parent_root.clone();
+            let recheck = relay
+                .write(move |relay| {
+                    super::super::super::unix::try_accept_quiesce(
+                        relay,
+                        &event_gate,
+                        &test_gate,
+                        mj_core::relay::RelayRequest::RequestQuiesce {
+                            operation: "op".into(),
+                            checkout,
+                            child_sessions: vec![],
+                            barrier_command_id: "barrier-command-2".into(),
+                            expected: new_cut,
+                        },
+                    )
+                })
+                .await;
+            let super::super::super::unix::QuiesceAttempt::Answer(body, None) = recheck else {
+                panic!("fresh cut crossed by an in-flight peer send must be refused")
+            };
+            assert!(matches!(
+                *body,
+                mj_core::relay::RelayResponseBody::Error {
+                    error: mj_core::relay::RelayProtocolError {
+                        code: mj_core::relay::RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ));
+            assert!(
+                !pair
+                    .parent_root
+                    .join(mj_core::worker_suspend::REQUEST)
+                    .exists()
+            );
+            assert_eq!(mutation_gate.state.lock().unwrap().in_flight, 0);
+            mutation_gate.state.lock().unwrap().quiesced = true;
+            assert!(
+                execute_request(send_request("after", CHILD_ID, "no"), &endpoint)
+                    .await
+                    .is_err()
+            );
+            drop(sender);
+            peer.shutdown();
+        }
+
         /// Parent -> own borrowed child over the sibling's real `control.sock`
         /// with no daemon collecting at all.
         #[tokio::test]
@@ -7676,17 +7984,13 @@ pub(super) fn serve(
 ) -> Result<SubagentSocketGuard> {
     let path = root.join(SUBAGENT_SOCKET);
     let _ = std::fs::remove_file(&path);
-    let listener = mj_core::local_sockets::bind_unix_listener(&path)
+    let (listener, socket) = mj_core::local_sockets::bind_owned_unix_listener(&path)
         .with_context(|| format!("bind sub-agent socket {}", path.display()))?;
     listener
         .set_nonblocking(true)
         .with_context(|| format!("set sub-agent socket {} nonblocking", path.display()))?;
     let listener = UnixListener::from_std(listener)
         .with_context(|| format!("register sub-agent socket {}", path.display()))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
     let service = endpoint.clone();
     let task = runtime.spawn(async move {
         let mut tasks = tokio::task::JoinSet::new();
@@ -7718,13 +8022,13 @@ pub(super) fn serve(
     });
     Ok(SubagentSocketGuard {
         task,
-        socket: Some(super::unix::SocketGuard(path)),
+        socket: Some(socket),
     })
 }
 
 pub(super) struct SubagentSocketGuard {
     task: tokio::task::JoinHandle<()>,
-    socket: Option<super::unix::SocketGuard>,
+    socket: Option<mj_core::local_sockets::SocketGuard>,
 }
 
 impl Drop for SubagentSocketGuard {
@@ -7774,6 +8078,9 @@ async fn execute_request(
     mut request: SubagentToolRequest,
     endpoint: &SubagentEndpoint,
 ) -> Result<SocketReply> {
+    // Enqueue and direct peer delivery share one admission with the cut.
+    // Even read-only tools persist a request in the daemon queue.
+    let mutation_guard = endpoint.try_enter_quiesce_mutation()?;
     // Origin attribution belongs to this worker, never to the socket caller.
     request.originating_command_id = None;
     let lane = if matches!(
@@ -7834,7 +8141,10 @@ async fn execute_request(
         request.action,
         mj_core::subagent::SubagentToolAction::Handback { .. }
     ) {
-        match endpoint.try_local_handback(&mut request).await? {
+        match endpoint
+            .try_local_handback(&mut request, &mutation_guard)
+            .await?
+        {
             LocalHandbackOutcome::Handled(result) => {
                 endpoint.complete_local(result.clone())?;
                 drop(handback_guard);
@@ -7849,7 +8159,11 @@ async fn execute_request(
         }
     }
     // The optional classifier fails open after five seconds.
-    if !handback_checked && let Some(result) = endpoint.check_handback(&mut request).await? {
+    if !handback_checked
+        && let Some(result) = endpoint
+            .check_handback(&mut request, &mutation_guard)
+            .await?
+    {
         endpoint.complete(result)?;
     }
     // Only a request this worker has not already seen can be refused before
@@ -7905,6 +8219,7 @@ async fn execute_request(
                     .run_peer_send(
                         &request_id,
                         plan,
+                        mutation_guard,
                         tool_name,
                         started + deadline_budget,
                         waiter.as_mut().expect("a waiting request has a waiter"),
@@ -7912,6 +8227,7 @@ async fn execute_request(
                     .await?
             }
             None => {
+                drop(mutation_guard);
                 endpoint
                     .wait_for_daemon_result(
                         &request_id,
@@ -8761,6 +9077,102 @@ mod local_report_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the local finish receipt was never recorded");
+    }
+
+    #[tokio::test]
+    async fn quiescence_local_finish_holds_admission_through_peer_and_receipt() {
+        use crate::worker_runtime::peer_client::test_support::delayed;
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        let (step, release) = delayed();
+        let mut parent = TestPeer::spawn(pair.parent_root.clone(), PARENT_ID, vec![step]).await;
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        endpoint.spawn_local_finish(reportable());
+        let attempt = parent.next_attempt().await;
+        let (_events, receiver) = crate::runtime_event_channel::channel(1);
+        let event_gate = receiver.gate.as_ref().unwrap().clone();
+        let mutation_gate = relay.mutation_gate.clone();
+        let checkout = pair.child_root.clone();
+        let request = mj_core::relay::RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout,
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut,
+        };
+        let event = event_gate.clone();
+        let gate = mutation_gate.clone();
+        let next = request.clone();
+        assert!(matches!(
+            relay
+                .write(move |state| super::super::unix::try_accept_quiesce(
+                    state, &event, &gate, next
+                ))
+                .await,
+            super::super::unix::QuiesceAttempt::DrainMore
+        ));
+        let (writer_started, writer_ready) = tokio::sync::oneshot::channel();
+        let (writer_release, writer_wait) = std::sync::mpsc::channel();
+        relay.write_detached(move |_| {
+            let _ = writer_started.send(());
+            writer_wait.recv().unwrap();
+        });
+        writer_ready.await.unwrap();
+        release.send(()).unwrap();
+        let key = attempt.event_key;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let key = key.clone();
+                if parent
+                    .relay
+                    .read(move |state| {
+                        state
+                            .operational_state()
+                            .undelivered_mailbox_event_keys
+                            .contains(&key)
+                    })
+                    .await
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            mutation_gate.state.lock().unwrap().in_flight > 0,
+            "receipt is still waiting for the relay writer"
+        );
+        writer_release.send(()).unwrap();
+        wait_for_receipt(&endpoint, 7).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while mutation_gate.state.lock().unwrap().in_flight != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let event = event_gate.clone();
+        let gate = mutation_gate.clone();
+        let decision = relay
+            .write(move |state| {
+                super::super::unix::try_accept_quiesce(state, &event, &gate, request)
+            })
+            .await;
+        assert!(matches!(
+            decision,
+            super::super::unix::QuiesceAttempt::Answer(_, None)
+        ));
+        mutation_gate.state.lock().unwrap().quiesced = true;
+        relay
+            .write(|state| state.set_quiesced_operation(Some("operation".into())))
+            .await;
+        endpoint.spawn_local_finish(reportable());
+        parent.no_attempt().await;
+        parent.shutdown();
     }
 
     #[tokio::test]

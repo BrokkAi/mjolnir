@@ -1685,6 +1685,26 @@ impl RelayClient {
         }
     }
 
+    pub async fn reserve_suspend_idle(
+        &mut self,
+        command_id: String,
+    ) -> Result<std::result::Result<u64, mj_core::relay::SuspendBusyReason>> {
+        match self
+            .call(RelayRequest::ReserveSuspendIdle { command_id })
+            .await?
+        {
+            RelayResponsePayload::SuspendReservation {
+                ordinal: Some(ordinal),
+                refused: None,
+            } => Ok(Ok(ordinal)),
+            RelayResponsePayload::SuspendReservation {
+                ordinal: None,
+                refused: Some(reason),
+            } => Ok(Err(reason)),
+            _ => bail!("relay returned an unexpected suspend reservation response"),
+        }
+    }
+
     pub async fn reserve_idle(&mut self, command_id: String) -> Result<bool> {
         match self.call(RelayRequest::ReserveIdle { command_id }).await? {
             RelayResponsePayload::IdleReservation { ordinal } => Ok(ordinal.is_some()),

@@ -35,7 +35,13 @@ const MIRROR_SEAL_REVISION: i64 = 173;
 const SPAWN_WORKTREE_REVISION: i64 = 176;
 const HISTORY_ONLY_INTENT_REVISION: i64 = 178;
 const MAILBOX_ATTEMPT_REVISION: i64 = 179;
-const SCHEMA_VERSION: i64 = MAILBOX_ATTEMPT_REVISION;
+const LIFECYCLE_MIRROR_INTENT_REVISION: i64 = 180;
+pub const PROJECTION_GENERATION_REVISION: i64 = 181;
+const TURN_SELECTION_START_REVISION: i64 = 182;
+const NATIVE_CONVERSATION_LOG_REVISION: i64 = 183;
+const INTERRUPT_CONSENT_REVISION: i64 = 184;
+const COMMAND_RESULTS_REVISION: i64 = 185;
+const SCHEMA_VERSION: i64 = COMMAND_RESULTS_REVISION;
 /// The schema revision this build reads and writes, for migration peers to compare.
 pub const STORE_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 
@@ -146,6 +152,7 @@ mod tests;
 pub fn test_session(id: &str, bundle: &str) -> SessionRecord {
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

@@ -4,6 +4,7 @@
 //! concerns of its own.
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize, Serializer};
@@ -93,8 +94,28 @@ pub struct SyncRepository {
     pub id: String,
     pub checkout: std::path::PathBuf,
     pub primary: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
     pub origin_override: Option<String>,
+    #[serde(default, skip_serializing_if = "AcceptedOrigin::is_not_accepted")]
+    pub accepted_origin: AcceptedOrigin,
     pub cutoff: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "url", rename_all = "snake_case")]
+pub enum AcceptedOrigin {
+    #[default]
+    NotAccepted,
+    Url(String),
+    NoOrigin,
+    PresentUrlUnknown,
+}
+
+impl AcceptedOrigin {
+    fn is_not_accepted(&self) -> bool {
+        matches!(self, Self::NotAccepted)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +131,7 @@ pub struct RepositoryGitCapture {
 pub enum GitCapture {
     Borrowed,
     Captured,
+    Retained { checkout: PathBuf },
     Failed { error: String },
 }
 
@@ -383,9 +405,18 @@ pub fn relay_transfer_chunk_capacity(envelope: &impl Serialize) -> Result<usize>
     deny_unknown_fields
 )]
 pub enum RelayRequest {
+    RequestQuiesce {
+        operation: String,
+        checkout: std::path::PathBuf,
+        child_sessions: Vec<String>,
+        barrier_command_id: String,
+        expected: super::RelayCursor,
+    },
     PrepareSync {
         known: Vec<KnownFile>,
         repositories: Vec<SyncRepository>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report_directories: Option<Vec<std::path::PathBuf>>,
     },
     ReadSyncRange {
         prepare_id: String,
@@ -549,6 +580,9 @@ pub enum RelayRequest {
     /// Atomically admit a checkpoint barrier only when no work would be lost.
     /// Uses the existing barrier journal and connection-disconnect cleanup.
     ReserveIdle {
+        command_id: String,
+    },
+    ReserveSuspendIdle {
         command_id: String,
     },
     AttachmentPresent {
@@ -846,6 +880,7 @@ impl ReviewerRequest {
 impl RelayRequest {
     pub const fn method_name(&self) -> &'static str {
         match self {
+            Self::RequestQuiesce { .. } => "request_quiesce",
             Self::SubmitPeerMailbox { .. } => "submit_peer_mailbox",
             Self::ClaimSubagentRequests { .. } => "claim_subagent_requests",
             Self::Hello { .. } => "hello",
@@ -873,6 +908,7 @@ impl RelayRequest {
             Self::DrainMailbox { .. } => "drain_mailbox",
             Self::AckMailbox { .. } => "ack_mailbox",
             Self::ReserveIdle { .. } => "reserve_idle",
+            Self::ReserveSuspendIdle { .. } => "reserve_suspend_idle",
             Self::InstallPromptContext { .. } => "install_prompt_context",
             Self::PrepareSync { .. } => "prepare_sync",
             Self::ReadSyncRange { .. } => "read_sync_range",
@@ -929,6 +965,7 @@ impl RelayRequest {
     /// protocol 31.
     pub fn minimum_protocol(&self) -> u32 {
         match self {
+            Self::RequestQuiesce { .. } => super::RELAY_CUT_CHECKED_QUIESCE_PROTOCOL,
             Self::ReadRetiredLogins { .. } | Self::AckRetiredLogin { .. } => {
                 super::RELAY_RETIRED_LOGIN_AND_CONTINUITY_PROTOCOL
             }
@@ -945,6 +982,7 @@ impl RelayRequest {
             Self::CpuUsage => super::RELAY_CPU_USAGE_PROTOCOL,
             Self::DrainMailbox { .. } | Self::AckMailbox { .. } => 33,
             Self::ReserveIdle { .. } => 21,
+            Self::ReserveSuspendIdle { .. } => super::RELAY_ATOMIC_SUSPEND_PROTOCOL,
             Self::HistoryQuery { query } => query.protocol_requirement().0,
             Self::HistoryRequests | Self::CompleteHistoryRequest { .. } => 16,
             Self::GuardianRequests | Self::CompleteGuardianRequest { .. } => {
@@ -1071,6 +1109,32 @@ impl Serialize for RelayRequestEnvelope {
         S: Serializer,
     {
         let mut request = serde_json::to_value(&self.request).map_err(serde::ser::Error::custom)?;
+        if self.protocol_version < super::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
+            && request["method"] == "prepare_sync"
+            && let Some(params) = request["params"].as_object_mut()
+        {
+            params.remove("report_directories");
+            if let Some(repositories) = params
+                .get_mut("repositories")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for repository in repositories {
+                    if let Some(repository) = repository.as_object_mut() {
+                        repository.remove("accepted_origin");
+                    }
+                }
+            }
+        }
+        if self.protocol_version < super::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL
+            && request["method"] == "prepare_sync"
+            && let Some(repositories) = request["params"]["repositories"].as_array_mut()
+        {
+            for repository in repositories {
+                if let Some(repository) = repository.as_object_mut() {
+                    repository.remove("managed");
+                }
+            }
+        }
         if self.protocol_version == RELAY_LEGACY_MAILBOX_PROTOCOL {
             rewrite_protocol_33_mailbox_commands(&mut request)
                 .map_err(serde::ser::Error::custom)?;
@@ -1263,6 +1327,7 @@ pub struct SyncWorkerFields {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum RelayResponsePayload {
+    QuiesceAccepted,
     SyncPrepared {
         prepare_id: String,
         files: Vec<SyncFile>,
@@ -1296,6 +1361,10 @@ pub enum RelayResponsePayload {
     /// `None` means work won the race; no barrier or other mutation occurred.
     IdleReservation {
         ordinal: Option<u64>,
+    },
+    SuspendReservation {
+        ordinal: Option<u64>,
+        refused: Option<SuspendBusyReason>,
     },
     Hello {
         negotiated: u32,
@@ -1691,6 +1760,116 @@ fn review_base_changed_default() -> bool {
 #[cfg(test)]
 mod project_memory_wire_tests {
     #[test]
+    fn prepare_sync_report_directories_are_backward_compatible() {
+        use super::*;
+        let old =
+            serde_json::json!({"method":"prepare_sync", "params":{"known":[], "repositories":[]}});
+        let decoded: RelayRequest = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(
+            &decoded,
+            RelayRequest::PrepareSync {
+                report_directories: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), old);
+        let unmanaged = SyncRepository {
+            id: "raw".into(),
+            checkout: "/raw".into(),
+            primary: false,
+            managed: false,
+            origin_override: None,
+            accepted_origin: Default::default(),
+            cutoff: None,
+        };
+        let wire = serde_json::to_value(&unmanaged).unwrap();
+        assert!(wire.get("managed").is_none());
+        assert_eq!(
+            serde_json::from_value::<SyncRepository>(wire).unwrap(),
+            unmanaged
+        );
+        let managed = SyncRepository {
+            managed: true,
+            ..unmanaged
+        };
+        let wire = serde_json::to_value(&managed).unwrap();
+        assert_eq!(wire["managed"], true);
+        assert_eq!(
+            serde_json::from_value::<SyncRepository>(wire).unwrap(),
+            managed
+        );
+        let current = RelayRequest::PrepareSync {
+            known: vec![],
+            repositories: vec![SyncRepository {
+                id: "repo".into(),
+                checkout: "/repo".into(),
+                primary: true,
+                managed: false,
+                origin_override: None,
+                accepted_origin: AcceptedOrigin::NoOrigin,
+                cutoff: None,
+            }],
+            report_directories: Some(vec!["/reports/child".into()]),
+        };
+        let wire = serde_json::to_value(&current).unwrap();
+        assert_eq!(wire["params"]["report_directories"][0], "/reports/child");
+        assert_eq!(
+            serde_json::from_value::<RelayRequest>(wire).unwrap(),
+            current
+        );
+        let legacy = RelayRequestEnvelope {
+            request_id: "old-worker".into(),
+            protocol_version: crate::relay::RELAY_LIVE_SYNC_PROTOCOL,
+            request: current,
+        };
+        let wire = serde_json::to_value(legacy).unwrap();
+        assert!(
+            wire["request"]["params"]
+                .get("report_directories")
+                .is_none()
+        );
+        assert!(
+            wire["request"]["params"]["repositories"][0]
+                .get("accepted_origin")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn managed_sync_repository_is_versioned() {
+        use super::*;
+        for version in [
+            super::super::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL - 1,
+            super::super::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL,
+        ] {
+            let envelope = RelayRequestEnvelope {
+                request_id: "test".into(),
+                protocol_version: version,
+                request: RelayRequest::PrepareSync {
+                    known: vec![],
+                    repositories: vec![SyncRepository {
+                        id: "repo".into(),
+                        checkout: "/repo".into(),
+                        primary: true,
+                        managed: true,
+                        origin_override: None,
+                        accepted_origin: Default::default(),
+                        cutoff: None,
+                    }],
+                    report_directories: None,
+                },
+            };
+            let wire = serde_json::to_value(envelope).unwrap();
+            assert_eq!(
+                wire["request"]["params"]["repositories"][0]
+                    .get("managed")
+                    .is_some(),
+                version >= super::super::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL
+            );
+        }
+    }
+
+    #[test]
     fn live_sync_protocol_requires_new_worker() {
         use super::*;
         for request in [
@@ -1700,9 +1879,12 @@ mod project_memory_wire_tests {
                     id: "secondary".into(),
                     checkout: "/workspace/secondary".into(),
                     primary: false,
+                    managed: false,
                     origin_override: Some("https://example.test/repo".into()),
+                    accepted_origin: Default::default(),
                     cutoff: Some(vec!["abc".into()]),
                 }],
+                report_directories: None,
             },
             RelayRequest::ReadSyncRange {
                 prepare_id: "p".into(),
@@ -1726,6 +1908,28 @@ mod project_memory_wire_tests {
                 request
             );
         }
+    }
+
+    #[test]
+    fn quiescence_request_requires_protocol_107() {
+        use super::*;
+        let request = RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: "/checkout".into(),
+            child_sessions: vec!["child".into()],
+            barrier_command_id: "barrier".into(),
+            expected: crate::relay::RelayCursor {
+                ordinal: 7,
+                digest: "digest".into(),
+            },
+        };
+        assert!(!request.supported_at(106));
+        assert!(request.supported_at(107));
+        let encoded = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<RelayRequest>(&encoded).unwrap(),
+            request
+        );
     }
 
     #[test]
@@ -1792,6 +1996,37 @@ mod project_memory_wire_tests {
 mod response_wire_tests {
     use super::*;
 
+    #[test]
+    fn atomic_suspend_wire_and_protocol_version() {
+        let request = RelayRequest::ReserveSuspendIdle {
+            command_id: "c".into(),
+        };
+        assert_eq!(request.method_name(), "reserve_suspend_idle");
+        assert_eq!(
+            request.minimum_protocol(),
+            super::super::RELAY_ATOMIC_SUSPEND_PROTOCOL
+        );
+        let encoded = serde_json::to_vec(&request).unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<RelayRequest>(&encoded).unwrap(), RelayRequest::ReserveSuspendIdle { command_id } if command_id == "c")
+        );
+        let payload = RelayResponsePayload::SuspendReservation {
+            ordinal: None,
+            refused: Some(SuspendBusyReason::LiveMonitor {
+                count: 1,
+                description: Some("monitor".into()),
+            }),
+        };
+        let encoded = serde_json::to_vec(&payload).unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<RelayResponsePayload>(&encoded).unwrap(),
+            RelayResponsePayload::SuspendReservation {
+                refused: Some(SuspendBusyReason::LiveMonitor { count: 1, .. }),
+                ..
+            }
+        ));
+    }
+
     /// The worker writes `result` before `payload`; another encoder may not.
     /// Both orders decode the same, an unknown field is ignored as the derived
     /// decoder ignored it, and a `result` that contradicts the body is refused.
@@ -1822,5 +2057,48 @@ mod response_wire_tests {
         }
         let contradiction = r#"{"request_id":"r","protocol_version":7,"result":"error","payload":{"type":"idle_reservation","data":{"ordinal":null}}}"#;
         assert!(serde_json::from_str::<RelayResponseEnvelope>(contradiction).is_err());
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SuspendBusyReason {
+    LiveMonitor {
+        count: usize,
+        description: Option<String>,
+    },
+    BackgroundTask {
+        detail: String,
+    },
+    UnknownBackgroundWork,
+    RunningOrStartingTurn,
+    QueuedPrompts {
+        count: usize,
+    },
+    UndeliveredMailbox {
+        count: usize,
+    },
+    ReviewInProgress,
+    ActiveCheckpointBarrier,
+}
+impl std::fmt::Display for SuspendBusyReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LiveMonitor { count, description } => write!(
+                f,
+                "{count} live monitor(s){}",
+                description
+                    .as_ref()
+                    .map(|d| format!(": {d}"))
+                    .unwrap_or_default()
+            ),
+            Self::BackgroundTask { detail } => write!(f, "background work: {detail}"),
+            Self::UnknownBackgroundWork => write!(f, "background work inventory is unknown"),
+            Self::RunningOrStartingTurn => write!(f, "a turn is running or starting"),
+            Self::QueuedPrompts { count } => write!(f, "{count} queued prompt(s)"),
+            Self::UndeliveredMailbox { count } => write!(f, "{count} undelivered mailbox event(s)"),
+            Self::ReviewInProgress => write!(f, "a review is in progress"),
+            Self::ActiveCheckpointBarrier => write!(f, "a checkpoint barrier is active"),
+        }
     }
 }

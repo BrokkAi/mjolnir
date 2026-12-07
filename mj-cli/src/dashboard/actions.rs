@@ -84,6 +84,9 @@ pub(super) fn start_suspension(
         context.session_notice_name(&session_id)
     ));
     let request = context.begin_lifecycle_operation(&session_id, SessionOperationKind::Suspending);
+    if let Some(operation) = context.lifecycle_operations.get_mut(&session_id) {
+        operation.suspend_consent = Some(consent.clone());
+    }
     mark_active_chat_retiring(context.chats.get_mut(&session_id), &session_id);
     spawn_lifecycle_operation(
         request,
@@ -96,6 +99,7 @@ pub(super) fn start_suspension(
                         &mut client,
                         daemon::SessionLifecycleRequest::Suspend {
                             session_id,
+                            interrupt: consent.interrupt,
                             discard_untracked: consent.discard_untracked,
                             abort_operations: consent.abort_operations,
                             without_checkpoint: consent.without_checkpoint,
@@ -2183,6 +2187,7 @@ impl DashboardContext {
                 cancelled: cancelled.clone(),
                 kind,
                 retry_launch: None,
+                suspend_consent: None,
                 notice_name,
             },
         );
@@ -2206,25 +2211,28 @@ impl DashboardContext {
 /// build must not look like the one that was asked for.
 fn spawn_daemon_restart(context: &mut DashboardContext) {
     let updates = context.dashboard_io_tx.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
     let guard = context
         .critical_operations
-        .begin("restarting the Mjolnir daemon");
+        .begin_cancellable("restarting the Mjolnir daemon", cancelled.clone());
     context
         .dashboard
         .set_notice("Restarting the Mjolnir daemon...");
     mj_core::runtime::spawn(async move {
-        let result = daemon::restart_daemon().await.map_or_else(
-            |error| Err(format!("Could not restart the Mjolnir daemon: {error:#}")),
-            |restarted| {
-                Ok(match restarted.runs_this_build {
-                    Some(true) => format!(
-                        "Mjolnir daemon restarted as PID {}, running this build.",
-                        restarted.pid
-                    ),
-                    _ => format!("Mjolnir daemon restarted as PID {}.", restarted.pid),
-                })
-            },
-        );
+        let result = daemon::restart_daemon_cancellable(cancelled)
+            .await
+            .map_or_else(
+                |error| Err(format!("Could not restart the Mjolnir daemon: {error:#}")),
+                |restarted| {
+                    Ok(match restarted.runs_this_build {
+                        Some(true) => format!(
+                            "Mjolnir daemon restarted as PID {}, running this build.",
+                            restarted.pid
+                        ),
+                        _ => format!("Mjolnir daemon restarted as PID {}.", restarted.pid),
+                    })
+                },
+            );
         if let Err(error) = updates.send(DashboardIoUpdate::DaemonRestarted(result)) {
             tracing::warn!(%error, "daemon restart outcome dropped because the surface closed");
         }

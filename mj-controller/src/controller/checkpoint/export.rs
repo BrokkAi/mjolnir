@@ -1098,6 +1098,7 @@ mod tests {
             git: GitCapture::Captured,
             git_ordinal: None,
             git_ordinals: Default::default(),
+            retained_checkouts: Default::default(),
             git_capture_times: None,
             history_only: false,
             git_notices: vec![],
@@ -1108,12 +1109,14 @@ mod tests {
             0,
             "build",
             &serde_json::to_string(&manifest).unwrap(),
+            false,
         )
         .unwrap();
         let selected = crate::controller::resume::select_restore_source(
             &record,
             &controller.config,
             crate::controller::resume::RestoreScope::FullRestore,
+            None,
         )
         .unwrap();
         assert!(matches!(

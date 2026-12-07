@@ -965,6 +965,10 @@ async fn stop_tasks(client: &ApiClient, args: &StopTaskArgs) -> Result<StopTaskR
 /// Scratch in `$MJ_KEEP_DIR` travels with Move but is not saved when the session is suspended.
 #[derive(Debug, Args)]
 pub(crate) struct SuspendArgs {
+    /// Stop running or starting turns, live monitors, or queued work instead of refusing.
+    /// Does not imply --discard-untracked or --abort-operation.
+    #[arg(long)]
+    interrupt: bool,
     /// Save conversation history and resume into a fresh checkout.
     /// Tearing down a managed clone also removes the shared .git directory used by
     /// any external linked worktrees.
@@ -1656,6 +1660,7 @@ pub(crate) fn name_suspend_flags(error: anyhow::Error) -> anyhow::Error {
         "acknowledge_unpublished_work=true",
         "--acknowledge-unpublished-work",
     );
+    let named = named.replace("interrupt=true", "--interrupt");
     if named == message {
         return error;
     }
@@ -2603,6 +2608,7 @@ pub(crate) async fn suspend(args: SuspendArgs) -> Result<()> {
         }
     }
     let consent = mj_core::suspend_consent::SuspendConsent {
+        interrupt: args.interrupt,
         history_only: args.history_only,
         discard_untracked: if args.discard_untracked {
             mj_core::suspend_consent::UntrackedConsent::Any
@@ -5633,6 +5639,14 @@ mod tests {
     // Hard-won: d7b2f496: the unpublished-work refusal named the API field instead of the CLI flag.
     #[test]
     fn a_refused_suspend_names_the_flag_the_user_types() {
+        assert_eq!(
+            name_suspend_flags(anyhow::anyhow!("retry with interrupt=true")).to_string(),
+            "retry with --interrupt"
+        );
+        let cli = Cli::try_parse_from(["mj", "suspend", "--interrupt"]).unwrap();
+        assert!(
+            matches!(cli.command, Some(Command::Suspend(args)) if args.interrupt && !args.discard_untracked && !args.abort_operation)
+        );
         for (api, cli) in [
             (
                 "the Mjolnir API answered 409 Conflict: publication status is unverified for this live clone; retry with acknowledge_unpublished_work=true to suspend it",

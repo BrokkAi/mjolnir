@@ -445,6 +445,7 @@ impl Controller {
         };
         let mut session = SessionRecord {
             published_mirror_at_ms: None,
+            lifecycle_generation_pinned: false,
             oracle_choice: None,
             oracle: false,
             notifications_ignored: true,

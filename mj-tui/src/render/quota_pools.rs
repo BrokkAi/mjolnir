@@ -106,10 +106,12 @@ impl ProviderDiscovery {
         self.refresh_requested = true;
     }
 
-    /// Start one task per enabled file-backed profile that has no reading
-    /// for its current configuration and none in flight.
+    /// Start one task per configured file-backed profile that has no reading
+    /// for its current configuration and none in flight. Switched-off
+    /// profiles are read too: a session that ran on one still names its
+    /// provider for "New session with these settings".
     fn spawn_missing(&mut self, config: &Config) {
-        for (id, profile) in config.enabled_profiles() {
+        for (id, profile) in &config.profiles {
             if !reads_files(profile)
                 || self.tasks.contains_key(id)
                 || self.resolved.get(id).is_some_and(|(seen, _, generation)| {
@@ -760,6 +762,19 @@ pub(crate) fn provider_pools(
         }
     }
     grouped.into_values().collect()
+}
+
+/// The provider a launch can name for this profile: `None` while discovery
+/// is still reading it or after discovery failed, when only a placeholder
+/// that matches no real provider is known.
+pub(crate) fn launch_provider(
+    id: &str,
+    profile: &HarnessProfile,
+    providers: &ProviderDiscovery,
+) -> Option<QuotaProvider> {
+    providers
+        .provider(id, profile)
+        .filter(|provider| *provider != provider_unavailable(profile))
 }
 
 pub(crate) fn profile_provider(

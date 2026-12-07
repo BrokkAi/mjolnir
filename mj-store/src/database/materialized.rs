@@ -13,6 +13,125 @@ pub fn load_materialized_session(session_id: &str) -> Result<Option<Materialized
     load_materialized_session_from(&database_path(), session_id)
 }
 
+#[derive(Debug)]
+pub struct ProjectionSupersededError {
+    pub session_id: String,
+    pub expected_generation: u64,
+    pub durable_generation: u64,
+}
+
+impl std::fmt::Display for ProjectionSupersededError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "projection for {} was superseded (expected generation {}, durable generation {})",
+            self.session_id, self.expected_generation, self.durable_generation
+        )
+    }
+}
+impl std::error::Error for ProjectionSupersededError {}
+
+pub(super) fn generation_with(connection: &Connection, session_id: &str) -> Result<u64> {
+    generation_if_present_with(connection, session_id)?
+        .with_context(|| format!("missing projection for {session_id}"))
+}
+
+pub(super) fn generation_if_present_with(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Option<u64>> {
+    Ok(connection
+        .query_row(
+            "SELECT projection_generation FROM materialized_sessions WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn check_generation(connection: &Connection, session_id: &str, expected: u64) -> Result<()> {
+    let durable = generation_with(connection, session_id)?;
+    if durable != expected {
+        return Err(ProjectionSupersededError {
+            session_id: session_id.to_owned(),
+            expected_generation: expected,
+            durable_generation: durable,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+pub fn read_projection_generation(session_id: &str) -> Result<u64> {
+    let mut reader = open_reader(&database_path())?;
+    let tx = reader.transaction()?;
+    generation_with(&tx, session_id)
+}
+
+pub fn read_projection_generation_if_present(session_id: &str) -> Result<Option<u64>> {
+    let mut reader = open_reader(&database_path())?;
+    let tx = reader.transaction()?;
+    generation_if_present_with(&tx, session_id)
+}
+
+pub fn load_materialized_session_with_generation(
+    session_id: &str,
+) -> Result<Option<(MaterializedSession, u64)>> {
+    let mut reader = open_reader(&database_path())?;
+    let tx = reader.transaction()?;
+    let Some(projection) = load_materialized_session_with(&tx, session_id)? else {
+        return Ok(None);
+    };
+    Ok(Some((projection, generation_with(&tx, session_id)?)))
+}
+
+pub fn advance_projection_generation_if_frontier(
+    session_id: &str,
+    expected_ordinal: u64,
+    expected_digest: &str,
+    replace_queue: Option<&[MaterializedQueuedPrompt]>,
+) -> Result<bool> {
+    let session_id = session_id.to_owned();
+    let expected_digest = expected_digest.to_owned();
+    let replace_queue = replace_queue.map(<[_]>::to_vec);
+    submit_database_write(
+        "advance projection generation if frontier matches",
+        move |connection| {
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let matched = advance_projection_generation_if_frontier_with(
+                &tx,
+                &session_id,
+                expected_ordinal,
+                &expected_digest,
+                replace_queue.as_deref(),
+            )?;
+            tx.commit()?;
+            Ok(matched)
+        },
+    )
+}
+
+pub(super) fn advance_projection_generation_if_frontier_with(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    expected_ordinal: u64,
+    expected_digest: &str,
+    replace_queue: Option<&[MaterializedQueuedPrompt]>,
+) -> Result<bool> {
+    let changed = tx.execute(
+        "UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3",
+        rusqlite::params![session_id, expected_ordinal, expected_digest],
+    )?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    if let Some(queued) = replace_queue {
+        replace_materialized_queue(tx, session_id, queued)?;
+    }
+    Ok(true)
+}
+
 /// The worker-reported steering state at the projection frontier. Present only
 /// when a projection page committed the state for that exact frontier; an
 /// older or missing row leaves the caller to fall back to its recovery copy.
@@ -518,24 +637,32 @@ pub fn load_materialized_turn_outcome(session_id: &str) -> Result<Option<Materia
     load_materialized_turn_outcome_from(&database_path(), session_id)
 }
 
+pub type MaterializedTurnWithQueue = (
+    MaterializedTurnState,
+    Vec<String>,
+    Option<mj_core::event_outcome::CommandResult>,
+);
+
 /// Read the turn and its queued continuations from the same committed projection.
 pub fn load_materialized_turn_with_queue(
     session_id: &str,
-) -> Result<Option<(MaterializedTurnState, Vec<String>)>> {
+) -> Result<Option<MaterializedTurnWithQueue>> {
     load_materialized_turn_with_queue_from(&database_path(), session_id)
 }
 
 pub(super) fn load_materialized_turn_with_queue_from(
     path: &Path,
     session_id: &str,
-) -> Result<Option<(MaterializedTurnState, Vec<String>)>> {
+) -> Result<Option<MaterializedTurnWithQueue>> {
     let mut reader = open_reader(path)?;
     let transaction = reader.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-    let Some(state) = read_materialized_turn_state(&transaction, session_id)? else {
+    let Some((state, result)) =
+        read_materialized_turn_and_command_result(&transaction, session_id)?
+    else {
         return Ok(None);
     };
     let queued_command_ids = read_materialized_queued_command_ids(&transaction, session_id)?;
-    Ok(Some((state, queued_command_ids)))
+    Ok(Some((state, queued_command_ids, result)))
 }
 
 /// Reconcile a replayed input after the worker has collected its command ledger.
@@ -712,6 +839,42 @@ pub(super) fn read_materialized_turn_state(
             .map(deserialize_turn_outcome)
             .transpose()
             .with_context(|| format!("parse last turn outcome for session {session_id}"))?,
+    )))
+}
+
+pub(super) fn read_materialized_turn_and_command_result(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<
+    Option<(
+        MaterializedTurnState,
+        Option<mj_core::event_outcome::CommandResult>,
+    )>,
+> {
+    let row = connection.query_row(
+        "SELECT execution_state, running_started_at_ms, active_turn_json, last_turn_outcome_json, last_command_result_json
+         FROM materialized_sessions WHERE session_id=?1",
+        [session_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?,
+                  row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?)),
+    ).optional()?;
+    let Some((execution, started, active, last, command)) = row else {
+        return Ok(None);
+    };
+    Ok(Some((
+        (
+            parse_materialized_execution(&execution, started)?,
+            active
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .with_context(|| format!("parse active turn for session {session_id}"))?,
+            last.as_deref()
+                .map(deserialize_turn_outcome)
+                .transpose()
+                .with_context(|| format!("parse last turn outcome for session {session_id}"))?,
+        ),
+        command.as_deref().map(serde_json::from_str).transpose()?,
     )))
 }
 
@@ -1077,7 +1240,10 @@ pub fn spill_and_trim_settled_tools_through(
     session_id: &str,
     frontier_ordinal: u64,
 ) -> Result<Vec<(String, TranscriptBody)>> {
-    spill_and_trim_settled_tools_versioned(session_id, frontier_ordinal).map(spilled_bodies)
+    drain_tool_detail_batches(|after| {
+        submit_tool_detail_batch(session_id, None, frontier_ordinal, after.cloned())
+    })
+    .map(|batch| spilled_bodies(batch.items))
 }
 
 pub fn spill_and_trim_settled_tools_through_from(
@@ -1091,6 +1257,7 @@ pub fn spill_and_trim_settled_tools_through_from(
             &mut connection,
             tool_details::data_dir_from(path),
             session_id,
+            None,
             frontier_ordinal,
             after,
             RETENTION_BATCH_ITEMS,
@@ -1110,10 +1277,16 @@ fn spilled_bodies(items: Vec<TranscriptItem>) -> Vec<(String, TranscriptBody)> {
 /// can reconcile the result with their own committed window.
 pub fn spill_and_trim_settled_tools_versioned(
     session_id: &str,
+    expected_generation: u64,
     frontier_ordinal: u64,
 ) -> Result<Vec<TranscriptItem>> {
     drain_tool_detail_batches(|after| {
-        submit_tool_detail_batch(session_id, frontier_ordinal, after.cloned())
+        submit_tool_detail_batch(
+            session_id,
+            Some(expected_generation),
+            frontier_ordinal,
+            after.cloned(),
+        )
     })
     .map(|batch| batch.items)
 }
@@ -1122,7 +1295,7 @@ pub fn compact_materialized_transcript_through(
     session_id: &str,
     event_frontier: u64,
 ) -> Result<TranscriptRetention> {
-    Ok(submit_tool_detail_batch(session_id, event_frontier, None)?.retention)
+    Ok(submit_tool_detail_batch(session_id, None, event_frontier, None)?.retention)
 }
 
 pub fn compact_materialized_transcript_all_through(
@@ -1130,7 +1303,7 @@ pub fn compact_materialized_transcript_all_through(
     event_frontier: u64,
 ) -> Result<TranscriptRetention> {
     drain_tool_detail_batches(|after| {
-        let mut batch = submit_tool_detail_batch(session_id, event_frontier, after.cloned())?;
+        let mut batch = submit_tool_detail_batch(session_id, None, event_frontier, after.cloned())?;
         batch.items.clear();
         Ok(batch)
     })
@@ -1147,6 +1320,7 @@ pub(super) fn compact_materialized_transcript_in(
         &mut open(path)?,
         tool_details::data_dir_from(path),
         session_id,
+        None,
         event_frontier,
         None,
         RETENTION_BATCH_ITEMS,
@@ -1167,6 +1341,7 @@ pub(super) fn compact_materialized_transcript_all_in(
             &mut connection,
             tool_details::data_dir_from(path),
             session_id,
+            None,
             event_frontier,
             after,
             batch_size,
@@ -1202,6 +1377,7 @@ fn drain_tool_detail_batches(
 
 fn submit_tool_detail_batch(
     session_id: &str,
+    expected_generation: Option<u64>,
     frontier_ordinal: u64,
     after: Option<ToolDetailCursor>,
 ) -> Result<SpilledToolBatch> {
@@ -1211,6 +1387,7 @@ fn submit_tool_detail_batch(
             connection,
             tool_details::data_dir_from(&database_path()),
             &session_id,
+            expected_generation,
             frontier_ordinal,
             after.as_ref(),
             RETENTION_BATCH_ITEMS,
@@ -1246,13 +1423,14 @@ pub fn backfill_tool_details_batch(
     frontier: u64,
     after: Option<ToolDetailCursor>,
 ) -> Result<Option<ToolDetailCursor>> {
-    Ok(submit_tool_detail_batch(session_id, frontier, after)?.next)
+    Ok(submit_tool_detail_batch(session_id, None, frontier, after)?.next)
 }
 
 fn spill_tool_detail_batch(
     connection: &mut Connection,
     data_dir: &Path,
     session_id: &str,
+    expected_generation: Option<u64>,
     frontier: u64,
     after: Option<&ToolDetailCursor>,
     batch_size: usize,
@@ -1261,6 +1439,9 @@ fn spill_tool_detail_batch(
     // working against an explicit database without the daemon's writer queue.
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(expected) = expected_generation {
+        check_generation(&transaction, session_id, expected)?;
+    }
     let unsettled_tool: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
          WHERE session_id = ?1 AND settled = 0 AND item_kind = 'tool')",
@@ -1617,11 +1798,28 @@ pub(super) fn load_materialized_actor_projection_from(
     path: &Path,
     session_id: &str,
 ) -> Result<Option<(MaterializedSession, ProjectionWindow)>> {
+    Ok(
+        load_materialized_actor_projection_with_generation_from(path, session_id)?
+            .map(|(projection, window, _)| (projection, window)),
+    )
+}
+
+pub fn load_materialized_actor_projection_with_generation(
+    session_id: &str,
+) -> Result<Option<(MaterializedSession, ProjectionWindow, u64)>> {
+    load_materialized_actor_projection_with_generation_from(&database_path(), session_id)
+}
+
+fn load_materialized_actor_projection_with_generation_from(
+    path: &Path,
+    session_id: &str,
+) -> Result<Option<(MaterializedSession, ProjectionWindow, u64)>> {
     let mut reader = open_reader(path)?;
     let connection = reader.transaction()?;
     let Some(fields) = read_materialized_session_fields(&connection, session_id)? else {
         return Ok(None);
     };
+    let generation = generation_with(&connection, session_id)?;
     let latest_turn = last_materialized_turn_start(&connection, session_id)?;
     let desired: Option<u64> = connection
         .query_row(
@@ -1695,9 +1893,10 @@ pub(super) fn load_materialized_actor_projection_from(
         pending_elicitations: fields.pending_elicitations,
         active_turn: fields.active_turn,
         last_turn_outcome: fields.last_turn_outcome,
+        last_command_result: fields.last_command_result,
     };
     materialized.validate()?;
-    Ok(Some((materialized, window)))
+    Ok(Some((materialized, window, generation)))
 }
 
 pub fn load_transcript_history(
@@ -1920,6 +2119,7 @@ pub(super) fn load_materialized_projection_tail_from(
         pending_elicitations: fields.pending_elicitations,
         active_turn: fields.active_turn,
         last_turn_outcome: fields.last_turn_outcome,
+        last_command_result: fields.last_command_result,
     };
     materialized.validate()?;
     Ok(Some((materialized, window)))
@@ -2169,6 +2369,7 @@ fn load_materialized_session_bounded(
         pending_elicitations: fields.pending_elicitations,
         active_turn: fields.active_turn,
         last_turn_outcome: fields.last_turn_outcome,
+        last_command_result: fields.last_command_result,
     };
     materialized.validate()?;
     Ok(Some(materialized))
@@ -2185,6 +2386,7 @@ pub(super) struct MaterializedSessionFields {
     pub(super) pending_elicitations: Vec<mj_core::elicitation::ElicitationRequest>,
     pub(super) active_turn: Option<MaterializedTurn>,
     pub(super) last_turn_outcome: Option<MaterializedTurnOutcome>,
+    pub(super) last_command_result: Option<mj_core::event_outcome::CommandResult>,
 }
 
 pub(super) fn read_materialized_session_fields(
@@ -2195,7 +2397,7 @@ pub(super) fn read_materialized_session_fields(
         .query_row(
             "SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms,
                     execution_state, running_started_at_ms, session_title, configuration_json,
-                    pending_elicitations_json, active_turn_json, last_turn_outcome_json
+                    pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json
              FROM materialized_sessions WHERE session_id = ?1",
             [session_id],
             |row| {
@@ -2210,6 +2412,7 @@ pub(super) fn read_materialized_session_fields(
                     row.get::<_, String>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             },
         )
@@ -2225,12 +2428,17 @@ pub(super) fn read_materialized_session_fields(
         pending_elicitations_json,
         active_turn_json,
         last_turn_outcome_json,
+        last_command_result_json,
     )) = row
     else {
         return Ok(None);
     };
     #[cfg(test)]
     super::tests::after_materialized_frontier_read();
+    let last_command_result = last_command_result_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
     Ok(Some(MaterializedSessionFields {
         applied_event_ordinal,
         applied_event_digest,
@@ -2247,6 +2455,7 @@ pub(super) fn read_materialized_session_fields(
             .map(serde_json::from_str)
             .transpose()
             .with_context(|| format!("parse active turn for session {session_id}"))?,
+        last_command_result,
         last_turn_outcome: last_turn_outcome_json
             .as_deref()
             .map(deserialize_turn_outcome)
@@ -2380,6 +2589,11 @@ pub(super) fn read_materialized_queued_prompts(
         .collect()
 }
 
+pub fn load_session_queued_prompts(session_id: &str) -> Result<Vec<MaterializedQueuedPrompt>> {
+    let connection = open_reader(&database_path())?;
+    read_materialized_queued_prompts(&connection, session_id)
+}
+
 /// Replace a complete projection, primarily when seeding a restored
 /// checkpoint. Operational `SessionRecord` metadata and read receipts are not
 /// modified.
@@ -2390,10 +2604,66 @@ pub fn save_materialized_session(materialized: &MaterializedSession) -> Result<(
     })
 }
 
+/// Rebuild a Move destination's projection without taking ownership of its queue.
+pub fn save_move_materialized_session(materialized: &MaterializedSession) -> Result<()> {
+    let materialized = materialized.clone();
+    submit_database_write("save Move projection", move |connection| {
+        save_move_materialized_session_with(connection, &materialized)
+    })
+}
+
+pub(super) fn save_move_materialized_session_with(
+    connection: &mut Connection,
+    materialized: &MaterializedSession,
+) -> Result<()> {
+    materialized.validate()?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if !session_exists(&tx, &materialized.session_id)? {
+        bail!("unknown session {}", materialized.session_id);
+    }
+    write_materialized_session(&tx, materialized, true, true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod move_projection_tests {
+    use super::*;
+
+    #[test]
+    fn projection_rebuild_preserves_move_owned_queue() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("move-queue", "project");
+        super::super::save_new_session_to(&path, &session, None, false, false).unwrap();
+        let original = MaterializedQueuedPrompt {
+            accepted_ordinal: Some(7),
+            command_id: "queued".into(),
+            kind: mj_core::state::QueuedCommandKind::Prompt,
+            content: vec![serde_json::json!({"type":"text","text":"preserved"})],
+            queued_at_ms: 12,
+        };
+        replace_materialized_queued_prompts_in(
+            &path,
+            "move-queue",
+            std::slice::from_ref(&original),
+        )
+        .unwrap();
+        let mut connection = open(&path).unwrap();
+        let projection = MaterializedSession::empty("move-queue");
+        save_move_materialized_session_with(&mut connection, &projection).unwrap();
+        assert_eq!(
+            read_materialized_queued_prompts(&connection, "move-queue").unwrap(),
+            vec![original]
+        );
+    }
+}
+
 /// Repair only the projection whose exact cursor the caller observed. A
 /// concurrent projector owns its committed history, even when repair rewinds.
 pub fn repair_materialized_session_if_current(
     materialized: &MaterializedSession,
+    expected_generation: u64,
     expected_ordinal: u64,
     expected_digest: &str,
 ) -> Result<bool> {
@@ -2403,6 +2673,7 @@ pub fn repair_materialized_session_if_current(
         repair_materialized_session_if_current_to(
             &database_path(),
             &materialized,
+            expected_generation,
             expected_ordinal,
             &expected_digest,
         )
@@ -2412,12 +2683,14 @@ pub fn repair_materialized_session_if_current(
 pub(super) fn repair_materialized_session_if_current_to(
     path: &Path,
     materialized: &MaterializedSession,
+    expected_generation: u64,
     expected_ordinal: u64,
     expected_digest: &str,
 ) -> Result<bool> {
     materialized.validate()?;
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    check_generation(&tx, &materialized.session_id, expected_generation)?;
     let current = tx.query_row(
         "SELECT applied_event_ordinal, applied_event_digest FROM materialized_sessions WHERE session_id=?1",
         [&materialized.session_id],
@@ -2440,7 +2713,7 @@ pub(super) fn repair_materialized_session_if_current_to(
     if !session_exists(&tx, &materialized.session_id)? {
         bail!("unknown session {}", materialized.session_id);
     }
-    write_materialized_session(&tx, materialized)?;
+    write_materialized_session(&tx, materialized, false, false)?;
     tx.commit()?;
     Ok(true)
 }
@@ -2452,7 +2725,7 @@ pub fn save_materialized_session_to(path: &Path, materialized: &MaterializedSess
     if !session_exists(&tx, &materialized.session_id)? {
         bail!("unknown session {}", materialized.session_id);
     }
-    write_materialized_session(&tx, materialized)?;
+    write_materialized_session(&tx, materialized, false, true)?;
     tx.commit()?;
     Ok(())
 }
@@ -2462,10 +2735,16 @@ pub fn save_materialized_session_to(path: &Path, materialized: &MaterializedSess
 pub fn install_live_session_baseline(
     materialized: &MaterializedSession,
     baseline: mj_core::relay::LiveSessionBaseline,
+    expected_generation: u64,
 ) -> Result<bool> {
     let materialized = materialized.clone();
     submit_database_write("install_live_session_baseline", move |_| {
-        install_live_session_baseline_to(&database_path(), &materialized, &baseline)
+        install_live_session_baseline_to(
+            &database_path(),
+            &materialized,
+            &baseline,
+            expected_generation,
+        )
     })
 }
 
@@ -2473,10 +2752,12 @@ pub(super) fn install_live_session_baseline_to(
     path: &Path,
     materialized: &MaterializedSession,
     baseline: &mj_core::relay::LiveSessionBaseline,
+    expected_generation: u64,
 ) -> Result<bool> {
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let installed = install_live_session_baseline_with(&tx, materialized, baseline)?;
+    let installed =
+        install_live_session_baseline_with(&tx, materialized, baseline, expected_generation)?;
     tx.commit()?;
     if installed && !materialized.pending_elicitations.is_empty() {
         crate::mailbox_outbox::notify_mailbox_outbox_changed();
@@ -2488,7 +2769,17 @@ pub(super) fn install_live_session_baseline_with(
     tx: &Transaction<'_>,
     materialized: &MaterializedSession,
     baseline: &mj_core::relay::LiveSessionBaseline,
+    expected_generation: u64,
 ) -> Result<bool> {
+    let durable = generation_if_present_with(tx, &materialized.session_id)?.unwrap_or(0);
+    if durable != expected_generation {
+        return Err(ProjectionSupersededError {
+            session_id: materialized.session_id.clone(),
+            expected_generation,
+            durable_generation: durable,
+        }
+        .into());
+    }
     materialized.validate()?;
     ensure!(
         materialized.session_id == baseline.state.session_id
@@ -2533,7 +2824,7 @@ pub(super) fn install_live_session_baseline_with(
             1,
         )?;
     }
-    write_materialized_session(tx, materialized)?;
+    write_materialized_session(tx, materialized, false, false)?;
     // The baseline carries the worker's full operational state at this cut, so
     // its steering is known even when no steering event was projected yet.
     tx.execute(
@@ -2764,12 +3055,15 @@ impl ProjectionPage<'_> {
             .config_results
             .extend(mutation.config_results.clone());
         if let Some(active_turn) = &mutation.active_turn {
-            if let Some(turn) = active_turn {
-                super::usage::record_turn_selection(
+            if let Some(turn) = active_turn
+                && turn.steered_into.is_none()
+            {
+                super::usage::record_turn_selection_at(
                     &self.transaction,
                     session_id,
                     &turn.command_id,
                     &self.usage_configuration,
+                    Some(turn.started_at_ms),
                 )?;
             }
             self.pending.active_turn = Some(active_turn.clone());
@@ -2781,6 +3075,9 @@ impl ProjectionPage<'_> {
         if let Some(last_turn_outcome) = &mutation.last_turn_outcome {
             self.pending_turns.push(last_turn_outcome.clone());
             self.pending.last_turn_outcome = Some(last_turn_outcome.clone());
+        }
+        if let Some(result) = &mutation.last_command_result {
+            self.pending.last_command_result = Some(result.clone());
         }
         if let Some(cost) = &mutation.provider_cost {
             self.pending.provider_cost = Some(cost.clone());
@@ -2943,6 +3240,9 @@ impl ProjectionPage<'_> {
                 params![session_id, serialize_turn_outcome(last_turn_outcome)?],
             )?;
         }
+        if let Some(result) = &self.pending.last_command_result {
+            tx.execute("UPDATE materialized_sessions SET last_command_result_json = ?2 WHERE session_id = ?1", params![session_id, serde_json::to_string(result)?])?;
+        }
         if self.steering_known && self.steering_observed {
             tx.execute(
                 "INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
@@ -2988,6 +3288,7 @@ impl ProjectionPage<'_> {
 /// acknowledge the page's last ordinal to the relay after this returns.
 pub fn apply_projection_page<T>(
     session_id: &str,
+    expected_generation: u64,
     fill: impl FnOnce(&mut ProjectionPage<'_>) -> Result<T> + Send + 'static,
 ) -> Result<T>
 where
@@ -2995,7 +3296,7 @@ where
 {
     let session_id = session_id.to_owned();
     submit_database_write("apply_projection_page", move |connection| {
-        apply_projection_page_with(connection, &session_id, fill)
+        apply_projection_page_with(connection, &session_id, expected_generation, fill)
     })
 }
 
@@ -3003,20 +3304,22 @@ where
 pub(super) fn apply_projection_page_to<T>(
     path: &Path,
     session_id: &str,
+    expected_generation: u64,
     fill: impl FnOnce(&mut ProjectionPage<'_>) -> Result<T>,
 ) -> Result<T> {
     let mut connection = open(path)?;
-    apply_projection_page_with(&mut connection, session_id, fill)
+    apply_projection_page_with(&mut connection, session_id, expected_generation, fill)
 }
 
 pub(super) fn apply_projection_page_with<T>(
     connection: &mut Connection,
     session_id: &str,
+    expected_generation: u64,
     fill: impl FnOnce(&mut ProjectionPage<'_>) -> Result<T>,
 ) -> Result<T> {
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let mut page = load_projection_page(transaction, session_id)?;
+    let mut page = load_projection_page(transaction, session_id, expected_generation)?;
     // Dropping the page on failure rolls the whole transaction back, leaving
     // the projection at the frontier the relay last saw acknowledged.
     let filled = fill(&mut page)?;
@@ -3045,7 +3348,9 @@ fn commit_projection_page(page: ProjectionPage<'_>) -> Result<()> {
 fn load_projection_page<'a>(
     transaction: Transaction<'a>,
     session_id: &'a str,
+    expected_generation: u64,
 ) -> Result<ProjectionPage<'a>> {
+    check_generation(&transaction, session_id, expected_generation)?;
     let (applied_ordinal, applied_digest, input_required_event_frontier, operator_away_event_frontier) = transaction
         .query_row(
             "SELECT applied_event_ordinal, applied_event_digest, input_required_event_frontier, operator_away_event_frontier
@@ -3106,6 +3411,7 @@ fn load_projection_page<'a>(
 /// Apply exactly one relay event, as a page of one.
 pub fn apply_projection_event(
     session_id: &str,
+    expected_generation: u64,
     event_ordinal: u64,
     previous_event_digest: &str,
     event_digest: &str,
@@ -3116,7 +3422,7 @@ pub fn apply_projection_event(
     let event_digest = event_digest.to_owned();
     let mutation = mutation.clone();
     submit_database_write("apply_projection_event", move |connection| {
-        apply_projection_page_with(connection, &session_id, |page| {
+        apply_projection_page_with(connection, &session_id, expected_generation, |page| {
             page.apply(
                 event_ordinal,
                 &previous_event_digest,
@@ -3131,12 +3437,13 @@ pub fn apply_projection_event(
 pub(super) fn apply_projection_event_to(
     path: &Path,
     session_id: &str,
+    expected_generation: u64,
     event_ordinal: u64,
     previous_event_digest: &str,
     event_digest: &str,
     mutation: &MaterializedSessionMutation,
 ) -> Result<ProjectionApplyOutcome> {
-    apply_projection_page_to(path, session_id, |page| {
+    apply_projection_page_to(path, session_id, expected_generation, |page| {
         page.apply(event_ordinal, previous_event_digest, event_digest, mutation)
     })
 }
@@ -3272,6 +3579,50 @@ pub(super) fn load_continuation_evidence_from(
 #[cfg(test)]
 mod query_plan_tests {
     use super::*;
+
+    #[test]
+    fn last_command_result_round_trips_and_rewind_clears_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mj.sqlite3");
+        let id = "command-result";
+        save_session_to(&path, &test_session(id, "project")).unwrap();
+        let mut initial = MaterializedSession::empty(id);
+        save_materialized_session_to(&path, &initial).unwrap();
+        let mut result = mj_core::event_outcome::CommandResult::worker(
+            "clear",
+            mj_core::relay::RelayCommandKind::ClearContext,
+            mj_core::event_outcome::CommandResultKind::Succeeded,
+            None,
+            None,
+        );
+        result.accepted_ordinal = Some(1);
+        let mutation = MaterializedSessionMutation {
+            last_command_result: Some(result.clone()),
+            ..Default::default()
+        };
+        apply_projection_page_test(&path, id, |page| {
+            page.apply(
+                1,
+                mj_core::relay::RELAY_EVENT_GENESIS_DIGEST,
+                &"1".repeat(64),
+                &mutation,
+            )?;
+            page.apply_steering(None);
+            Ok(())
+        })
+        .unwrap();
+        let saved = load_materialized_session_from(&path, id).unwrap().unwrap();
+        assert_eq!(saved.last_command_result, Some(result));
+        initial.last_command_result = None;
+        save_materialized_session_to(&path, &initial).unwrap();
+        assert_eq!(
+            load_materialized_session_from(&path, id)
+                .unwrap()
+                .unwrap()
+                .last_command_result,
+            None
+        );
+    }
 
     #[test]
     fn transcript_page_and_old_unsettled_scan_use_metadata_indexes() {
@@ -3597,8 +3948,10 @@ fn load_projected_mailbox_deliveries_from_parts(
         } else if let Some(discarded) = discarded {
             reason = Some(discarded);
             Status::Failed
-        } else {
+        } else if accepted_ordinal.is_some() {
             Status::Accepted
+        } else {
+            Status::Unknown
         };
         deliveries.insert(
             event_key.clone(),
@@ -3641,6 +3994,19 @@ fn load_projected_mailbox_deliveries_from_parts(
                 existing.sender_session_id = sender_session_id;
             }
             existing.from_parent |= event.is_parent_message();
+            if existing.accepted_ordinal.is_none()
+                && existing.carrier_command_id.is_none()
+                && existing.status == Status::Unknown
+            {
+                existing.status = if failure.is_some() {
+                    Status::Failed
+                } else if accepted {
+                    Status::Unknown
+                } else {
+                    Status::Queued
+                };
+                existing.reason = failure.clone();
+            }
             if existing.accepted_ordinal.is_none() {
                 existing.accepted_ordinal = accepted_ordinal;
             }
@@ -3809,4 +4175,56 @@ pub(super) fn load_child_progress_snapshots_from(
             ))
         })
         .collect()
+}
+
+#[cfg(test)]
+pub(super) fn apply_projection_page_test<T>(
+    path: &Path,
+    session_id: &str,
+    fill: impl FnOnce(&mut ProjectionPage<'_>) -> Result<T>,
+) -> Result<T> {
+    let generation = generation_with(&open(path)?, session_id)?;
+    apply_projection_page_to(path, session_id, generation, fill)
+}
+#[cfg(test)]
+pub(super) fn apply_projection_page_with_test<T>(
+    connection: &mut Connection,
+    session_id: &str,
+    fill: impl FnOnce(&mut ProjectionPage<'_>) -> Result<T>,
+) -> Result<T> {
+    let generation = generation_with(connection, session_id)?;
+    apply_projection_page_with(connection, session_id, generation, fill)
+}
+#[cfg(test)]
+pub(super) fn apply_projection_event_test(
+    path: &Path,
+    session_id: &str,
+    ordinal: u64,
+    previous: &str,
+    digest: &str,
+    mutation: &MaterializedSessionMutation,
+) -> Result<ProjectionApplyOutcome> {
+    let generation = generation_with(&open(path)?, session_id)?;
+    apply_projection_event_to(
+        path, session_id, generation, ordinal, previous, digest, mutation,
+    )
+}
+#[cfg(test)]
+pub(super) fn install_live_session_baseline_test(
+    path: &Path,
+    materialized: &MaterializedSession,
+    baseline: &mj_core::relay::LiveSessionBaseline,
+) -> Result<bool> {
+    let generation = generation_with(&open(path)?, &materialized.session_id)?;
+    install_live_session_baseline_to(path, materialized, baseline, generation)
+}
+#[cfg(test)]
+pub(super) fn repair_materialized_session_if_current_test(
+    path: &Path,
+    materialized: &MaterializedSession,
+    ordinal: u64,
+    digest: &str,
+) -> Result<bool> {
+    let generation = generation_with(&open(path)?, &materialized.session_id)?;
+    repair_materialized_session_if_current_to(path, materialized, generation, ordinal, digest)
 }

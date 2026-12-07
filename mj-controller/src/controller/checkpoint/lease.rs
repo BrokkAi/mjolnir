@@ -19,18 +19,6 @@ pub struct CheckpointArtifact {
     )>,
 }
 
-/// Where the target-exported archive goes after export finishes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::controller) enum CheckpointDelivery {
-    /// Download to daemon `sessions/`, verify, remove from target, and publish
-    /// to host snapshot cache (ordinary suspend).
-    DownloadToDaemon,
-    /// Leave the exported archive on the source target so cross-target Move
-    /// streams it directly to the destination without touching daemon disk or
-    /// overwriting `session.checkpoint`.
-    KeepOnSourceTarget,
-}
-
 /// The relay connection one lifecycle operation talks to.
 ///
 /// A managed operation borrows the session actor's own connection instead of
@@ -44,6 +32,35 @@ pub(in crate::controller) enum ControllerRelayLease {
         lease: Option<ManagedSessionLease>,
     },
     Standalone(StandaloneSession),
+}
+
+/// Close the old cut before trusting stop records read after it.
+pub(in crate::controller) async fn close_checkpoint_barrier(
+    connection: &mut StandaloneSession,
+    expected_barrier: Option<&str>,
+) -> Result<(ManagedSessionSnapshot, bool)> {
+    let mut snapshot = connection.sync().await?;
+    let barrier = snapshot.operational.checkpoint_barrier.clone();
+    let matching = barrier
+        .as_deref()
+        .filter(|id| expected_barrier.is_none_or(|expected| *id == expected));
+    if let Some(id) = matching {
+        connection
+            .submit(
+                new_command_id("abandon-cut")?,
+                RelayCommand::ReleaseCheckpoint {
+                    barrier_command_id: id.to_owned(),
+                },
+            )
+            .await?;
+        snapshot = connection.sync().await?;
+        let closed = match expected_barrier {
+            Some(expected) => snapshot.operational.checkpoint_barrier.as_deref() != Some(expected),
+            None => snapshot.operational.checkpoint_barrier.is_none(),
+        };
+        return Ok((snapshot, closed));
+    }
+    Ok((snapshot, true))
 }
 
 impl ControllerRelayLease {
@@ -101,7 +118,7 @@ impl ControllerRelayLease {
     /// Return the connection to its session actor now that the projection is
     /// latched. Releasing keeps the connection alive, so the relay barrier it
     /// opened stays open. Idempotent.
-    pub(super) fn end_latch(&mut self) {
+    pub(in crate::controller) fn end_latch(&mut self) {
         if let Self::Managed { lease, .. } = self
             && let Some(lease) = lease.take()
         {
@@ -134,6 +151,29 @@ impl ControllerRelayLease {
         Ok(())
     }
 
+    /// Confirm that a timed-out cut can no longer admit a stop request.
+    pub(in crate::controller) async fn confirm_barrier_closed(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        barrier_command_id: &str,
+    ) -> Result<bool> {
+        if !matches!(self, Self::Managed { .. }) {
+            return Ok(false);
+        }
+        self.cancel_abandoned_barrier(admission).await?;
+        let Self::Managed { handle, lease } = self else {
+            unreachable!("managed lease checked above")
+        };
+        let mut fresh = handle.lease_connection(admission).await?;
+        let result = close_checkpoint_barrier(fresh.connection_mut(), Some(barrier_command_id))
+            .await
+            .map(|(_, closed)| closed);
+        if result.is_ok() {
+            *lease = Some(fresh);
+        }
+        result
+    }
+
     pub(in crate::controller) fn release(self) {
         if let Self::Managed {
             lease: Some(lease), ..
@@ -147,46 +187,25 @@ impl ControllerRelayLease {
 /// Whether a checkpoint keeps its exclusive connection after latching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::controller) enum LatchExclusivity {
-    /// Ordinary and recovery checkpoints only need exclusivity to latch the
-    /// projection at the barrier's ready cursor. Everything after that runs
-    /// through the session actor, so prompts keep flowing while the archive
-    /// exports and transfers.
-    ReleaseAfterLatch,
     /// Close seals the relay at the exact latched cursor, so nothing else may
     /// reach the relay between the barrier and its Close command.
-    HoldThroughClose,
-    /// A close nobody asked for, such as recreating a container after an
-    /// upgrade. It holds the relay through Close like [`Self::HoldThroughClose`],
-    /// but only on a session with nothing to lose: it defers instead of
-    /// interrupting work, and it never restarts the worker.
-    HoldThroughIdleClose,
+    Interrupt,
     /// A quota Move preserves the active goal but defers for all new work.
-    HoldThroughQuotaClose,
+    Quota,
 }
 
 impl LatchExclusivity {
     pub(in crate::controller) fn close_purpose(self) -> Option<mj_core::activity::MovePurpose> {
         match self {
-            Self::HoldThroughIdleClose => Some(mj_core::activity::MovePurpose::Manual),
-            Self::HoldThroughQuotaClose => Some(mj_core::activity::MovePurpose::QuotaRetry),
+            Self::Quota => Some(mj_core::activity::MovePurpose::QuotaRetry),
             _ => None,
         }
-    }
-
-    /// Whether this checkpoint keeps its connection until the relay is sealed.
-    pub(in crate::controller) fn holds_through_close(self) -> bool {
-        matches!(
-            self,
-            Self::HoldThroughClose | Self::HoldThroughIdleClose | Self::HoldThroughQuotaClose
-        )
     }
 }
 
 /// Whether a latched checkpoint must export a fresh archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::controller) enum CheckpointExportPolicy {
-    /// Always export, transfer, and install a new archive.
-    Always,
     /// Save conversation and repository identity without workspace Git state.
     HistoryOnly,
     /// Explicit suspend of an independent managed clone.
@@ -202,29 +221,4 @@ pub(in crate::controller) enum CheckpointExportPolicy {
     /// session content. Relay bookkeeping (the checkpoint commands themselves)
     /// always moves the event frontier, so only content can decide this.
     ReuseUnchangedArchive,
-}
-
-/// How a latched checkpoint ends the barrier it opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::controller) enum CheckpointCompletion {
-    /// The barrier is still open. Completing it resumes ACP dispatch and
-    /// advances the relay's recovery floor in one durable step; abandoning it
-    /// cancels the barrier and leaves the floor alone.
-    HeldBarrier,
-    /// Dispatch resumed after target capture. Older workers still need their
-    /// recovery-floor update once the archive is durably installed.
-    ReleasedAfterCapture,
-}
-
-/// A latched checkpoint owns an open relay barrier, and that barrier freezes
-/// ACP dispatch until something ends it. The close that took it keeps its
-/// lease through the durable Close and CompleteCheckpoint decisions; losing
-/// the connection preserves its sealed cut for recovery.
-pub(in crate::controller) struct LatchedCheckpoint {
-    pub(in crate::controller) artifact: CheckpointArtifact,
-    pub(in crate::controller) relay: ControllerRelayLease,
-    pub(in crate::controller) barrier_command_id: String,
-    pub(in crate::controller) cursor: RelayCursor,
-    // Declared last: relay cleanup must finish before another operation enters.
-    pub(in crate::controller) _worker_owner: crate::worker_lifecycle::WorkerPermit,
 }

@@ -11,6 +11,23 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
 
+const INTERRUPT_REFUSAL_HINT = 'pass --interrupt';
+const UNREADABLE_IDENTITY_PREFIX = 'unreadable:';
+
+export function isInterruptSuspendRefusal(message: string): boolean {
+  return message.includes(INTERRUPT_REFUSAL_HINT);
+}
+
+export function hasUnreadableUntracked(preflight: SuspendPreflight): boolean {
+  return !preflight.raw && [
+    ...preflight.untracked, ...preflight.nested_repositories, ...preflight.keep_dir_entries,
+  ].some(entry => entry.identity.startsWith(UNREADABLE_IDENTITY_PREFIX));
+}
+
+function unreadable(identity: string): boolean {
+  return identity.startsWith(UNREADABLE_IDENTITY_PREFIX);
+}
+
 /** The exact externally tagged `UntrackedConsent::Shown` items for a preflight. */
 export function shownUntrackedItems(preflight: SuspendPreflight): UntrackedItem[] {
   const items: UntrackedItem[] = [];
@@ -97,17 +114,23 @@ export function SuspendDialog({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [interruptActiveWork, setInterruptActiveWork] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [withoutCheckpoint, setWithoutCheckpoint] = useState(false);
   const [historyOnly, setHistoryOnly] = useState(false);
   const [acknowledgeUntracked, setAcknowledgeUntracked] = useState(false);
+  const [acknowledgeDiscardAllUntracked, setAcknowledgeDiscardAllUntracked] = useState(false);
+  const [lastSubmittedInterrupt, setLastSubmittedInterrupt] = useState(false);
   const [acknowledgeOperations, setAcknowledgeOperations] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
     setLoading(true);
+    setInterruptActiveWork(false);
     setError(null);
+    setLastSubmittedInterrupt(false);
+    setAcknowledgeDiscardAllUntracked(false);
     suspendPreflight(
       session.id,
       { without_checkpoint: withoutCheckpoint, history_only: historyOnly },
@@ -116,7 +139,10 @@ export function SuspendDialog({
       .then(result => {
         if (cancelled) return;
         setPreflight(result);
+        setInterruptActiveWork(false);
         setAcknowledgeUntracked(false);
+        setAcknowledgeDiscardAllUntracked(false);
+        setLastSubmittedInterrupt(false);
         setAcknowledgeOperations(false);
         setLoading(false);
       })
@@ -135,21 +161,25 @@ export function SuspendDialog({
   const operations = preflight?.operations ?? [];
   const blockers = preflight?.blockers ?? [];
   const needsUntracked = untrackedItems.length > 0 && !preflight?.raw;
+  const discardAll = preflight ? hasUnreadableUntracked(preflight) : false;
   const needsOperations = operations.length > 0;
   const blocked = blockers.length > 0 && !historyOnly;
   const confirmationMissing =
-    (needsUntracked && !acknowledgeUntracked) || (needsOperations && !acknowledgeOperations);
+    (needsUntracked && !(discardAll ? acknowledgeDiscardAllUntracked : acknowledgeUntracked)) || (needsOperations && !acknowledgeOperations);
   const canSubmit = Boolean(preflight) && !loading && !busy && !blocked && !confirmationMissing;
 
-  const submit = async () => {
+  const submit = async (options?: { interrupt?: boolean }) => {
     if (!canSubmit) return;
+    const shouldInterrupt = Boolean(options?.interrupt || interruptActiveWork);
+    setLastSubmittedInterrupt(shouldInterrupt);
     setBusy(true);
     setError(null);
     const action: Extract<ControllerAction, { action: 'suspend' }> = {
       action: 'suspend',
       session_id: session.id,
     };
-    if (needsUntracked) action.discard_untracked = { Shown: untrackedItems };
+    if (shouldInterrupt) action.interrupt = true;
+    if (needsUntracked) action.discard_untracked = discardAll ? 'Any' : { Shown: untrackedItems };
     if (needsOperations) action.abort_operations = { Shown: operations };
     if (withoutCheckpoint) {
       action.without_checkpoint = true;
@@ -179,7 +209,7 @@ export function SuspendDialog({
           </DialogButton>
           <DialogButton tone="danger" onClick={() => void submit()} disabled={!canSubmit}>
             {busy && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-            Suspend session
+            {discardAll ? 'Discard all untracked and suspend' : 'Suspend session'}
           </DialogButton>
         </>
       }
@@ -198,6 +228,12 @@ export function SuspendDialog({
         {error && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger/10 p-2.5 text-sm text-danger">
             <span className="min-w-0 break-words">{error}</span>
+            {!lastSubmittedInterrupt && isInterruptSuspendRefusal(error) && (
+              <button type="button" disabled={!canSubmit} onClick={() => void submit({ interrupt: true })}
+                className="inline-flex h-8 items-center rounded-lg border border-danger/40 px-2 text-xs font-medium">
+                Interrupt &amp; suspend
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setReloadKey(key => key + 1)}
@@ -218,7 +254,7 @@ export function SuspendDialog({
             )}
 
             {preflight.interrupting && (
-              <p className="text-xs text-warn">The current turn will be interrupted.</p>
+              <p className="text-xs text-warn">A turn was running when this check ran. Select "Interrupt active work" below to stop active work, or leave it unchecked to suspend only if idle.</p>
             )}
 
             {preflight.existing_checkpoint && (
@@ -261,7 +297,7 @@ export function SuspendDialog({
                   <div>
                     <p className="text-xs font-medium text-fg">Files</p>
                     {pathList(
-                      preflight.untracked.map(entry => entry.path),
+                      preflight.untracked.map(entry => `${entry.path}${unreadable(entry.identity) ? ' (unreadable)' : ''}`),
                       'None',
                     )}
                   </div>
@@ -270,7 +306,7 @@ export function SuspendDialog({
                   <div>
                     <p className="text-xs font-medium text-fg">Nested repositories</p>
                     {pathList(
-                      preflight.nested_repositories.map(entry => `${entry.path} (nested repository)`),
+                      preflight.nested_repositories.map(entry => `${entry.path} (nested repository${unreadable(entry.identity) ? ', unreadable' : ''})`),
                       'None',
                     )}
                   </div>
@@ -290,23 +326,25 @@ export function SuspendDialog({
                   <div>
                     <p className="text-xs font-medium text-fg">Keep directory files</p>
                     {pathList(
-                      preflight.keep_dir_entries.map(entry => `.mj/keep/${entry.path}`),
+                      preflight.keep_dir_entries.map(entry => `.mj/keep/${entry.path}${unreadable(entry.identity) ? ' (unreadable)' : ''}`),
                       'None',
                     )}
                   </div>
                 )}
+                {discardAll && <p className="text-xs text-danger">Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.</p>}
                 {needsUntracked && (
                   <label className="mt-1 flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">
                     <input
                       type="checkbox"
-                      checked={acknowledgeUntracked}
-                      disabled={busy}
-                      onChange={event => setAcknowledgeUntracked(event.target.checked)}
+                      checked={discardAll ? acknowledgeDiscardAllUntracked : acknowledgeUntracked}
+                      disabled={busy || loading}
+                      onChange={event => discardAll ? setAcknowledgeDiscardAllUntracked(event.target.checked) : setAcknowledgeUntracked(event.target.checked)}
                       className="mt-0.5 size-4 shrink-0"
                     />
                     <span>
-                      I understand these untracked files, nested repositories, stashes and keep
-                      files will be discarded.
+                      {discardAll
+                        ? 'I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.'
+                        : 'I understand these untracked files, nested repositories, stashes and keep files will be discarded.'}
                     </span>
                   </label>
                 )}
@@ -330,7 +368,7 @@ export function SuspendDialog({
                   <input
                     type="checkbox"
                     checked={acknowledgeOperations}
-                    disabled={busy}
+                    disabled={busy || loading}
                     onChange={event => setAcknowledgeOperations(event.target.checked)}
                     className="mt-0.5 size-4 shrink-0"
                   />
@@ -373,6 +411,10 @@ export function SuspendDialog({
 
             <div className="flex flex-col gap-2 rounded-lg border border-line p-2.5">
               <p className="text-xs font-semibold text-fg">Options</p>
+              <label className="flex items-start gap-2 text-xs text-fg">
+                <input type="checkbox" checked={interruptActiveWork} disabled={busy || loading} onChange={event => setInterruptActiveWork(event.target.checked)} className="mt-0.5 size-4 shrink-0" />
+                <span>Interrupt active work<span className="mt-0.5 block text-muted">Stop running turns, monitors, or queued work instead of refusing.</span></span>
+              </label>
               <label className="flex items-start gap-2 text-xs text-fg">
                 <input
                   type="checkbox"

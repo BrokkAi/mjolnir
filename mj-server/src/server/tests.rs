@@ -203,6 +203,7 @@ pub(super) fn sample_config_state() -> (Config, AppState) {
             "session-1".into(),
             SessionRecord {
                 published_mirror_at_ms: None,
+                lifecycle_generation_pinned: false,
                 oracle_choice: None,
                 oracle: true,
                 notifications_ignored: false,
@@ -3389,6 +3390,7 @@ async fn action_validation_accepts_cross_harness_resume_and_rejects_unknown() {
 
     let error = validate_action(
         &ControllerAction::Suspend {
+            interrupt: false,
             session_id: "not-managed".into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -3904,6 +3906,33 @@ async fn conversation_endpoint_rejects_cached_transcript_during_transition() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn viewer_suspend_dispatches_interrupt_and_discard_all() {
+    let (app, mut actions, _, _) = app();
+    let cookie = login_cookie(&app).await;
+    let response = mj_core::runtime::spawn(app.oneshot(
+        Request::post("/api/v1/actions")
+            .header(COOKIE, cookie)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"action":"suspend","session_id":"session-1","interrupt":true,"discard_untracked":"Any"}"#))
+            .unwrap(),
+    ));
+    let request = actions.recv().await.unwrap();
+    assert!(matches!(
+        request.action,
+        ControllerAction::Suspend {
+            interrupt: true,
+            discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
+            ..
+        }
+    ));
+    request.reply.send(ActionOutcome::accepted()).unwrap();
+    assert_eq!(
+        response.await.unwrap().unwrap().status(),
+        StatusCode::ACCEPTED
+    );
 }
 
 #[tokio::test]
@@ -5702,6 +5731,7 @@ async fn notification_message_reads_only_entries_on_the_current_card() {
     };
     mj_store::database::apply_projection_event(
         "session-1",
+        mj_store::database::read_projection_generation("session-1").unwrap(),
         5,
         "",
         &format!("{:064x}", 5),

@@ -270,6 +270,16 @@ impl Controller {
             };
             record.last_error = failure.map(str::to_owned);
             record.updated_at = super::now();
+            // Park is a lifecycle handoff, so the row takes the identity the
+            // worker's journal owned at it. A `/clear` starts a conversation
+            // the row does not carry, and the parked Move sites read the row.
+            // The lifecycle save deliberately does not own this column, so it
+            // is adopted through the store's own narrow writer.
+            if let Some(native_session_id) = snapshot.operational.native_session_id.clone() {
+                crate::database::adopt_native_session_id(session_id, &native_session_id)
+                    .context("record the stopped sub-agent's native session")?;
+                record.native_session_id = Some(native_session_id);
+            }
             crate::database::save_lifecycle_session(&record)
                 .context("record the stopped sub-agent")?;
             let released = tokio::time::timeout(PARK_RELEASE_TIMEOUT, async {
@@ -1388,7 +1398,7 @@ pub(in crate::controller) mod tests {
             mj_worker::relay::DurableRelay::open(root.path(), LATCH_RELAY_SESSION, "1.0.0")
                 .unwrap();
         seed.record_observation(mj_core::relay::RelayObservation::SessionOpened {
-            native_session_id: "old-codex-thread".into(),
+            native_session_id: "pre-clear-thread".into(),
             resumed: true,
             native_continuity_lost: false,
             replaced_unused_native_session_id: None,
@@ -1397,6 +1407,26 @@ pub(in crate::controller) mod tests {
         seed.record_observation(mj_core::relay::RelayObservation::SessionConfigured {
             config_options: vec![],
         })
+        .unwrap();
+        // The child ran `/clear` before it was parked, so its journal owns a
+        // second conversation, and park recorded that one in the row.
+        seed.set_turn_verdict_harness(mj_core::config::HarnessKind::Codex);
+        seed.handle(mj_core::relay::RelayRequestEnvelope {
+            request_id: "clear-context".into(),
+            protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+            request: mj_core::relay::RelayRequest::Submit {
+                command_id: "clear-context".into(),
+                command: RelayCommand::ClearContext,
+            },
+        });
+        assert_eq!(seed.claim_pending_commands(true).unwrap().len(), 1);
+        seed.record_command_completed(
+            "clear-context",
+            mj_core::relay::RelayCommandOutcome::ContextCleared {
+                native_session_id: "cleared-codex-thread".into(),
+                memory: None,
+            },
+        )
         .unwrap();
         seed.handle(mj_core::relay::RelayRequestEnvelope {
             request_id: "previous-assignment".into(),
@@ -1443,7 +1473,7 @@ pub(in crate::controller) mod tests {
             .sessions
             .get_mut(LATCH_RELAY_SESSION)
             .unwrap()
-            .native_session_id = Some("old-codex-thread".into());
+            .native_session_id = Some("cleared-codex-thread".into());
         controller
             .state
             .sessions
@@ -1644,7 +1674,8 @@ pub(in crate::controller) mod tests {
         assert_eq!(parked.operation_id, operation.operation_id);
         assert_eq!(
             parked.discard_native_session_id.as_deref(),
-            cross_harness.then_some("old-codex-thread")
+            cross_harness.then_some("cleared-codex-thread"),
+            "the Move discards the conversation the parked child's row names"
         );
         assert_eq!(
             parked.discard_queued_prompts,
@@ -1678,7 +1709,8 @@ pub(in crate::controller) mod tests {
         }
         assert_eq!(
             launch.native_session_id.as_deref(),
-            (!cross_harness).then_some("old-codex-thread")
+            (!cross_harness).then_some("cleared-codex-thread"),
+            "the destination continues the conversation the parked child's row names"
         );
         if cross_harness {
             operation.phase = mj_core::state::MovePhase::DestinationStarting;
@@ -2197,6 +2229,24 @@ pub(in crate::controller) mod tests {
         let _writer = crate::database::install_isolated_test_writer();
         let root = tempfile::tempdir().unwrap();
         register_child(root.path());
+        // The child ran `/clear`: its row still names the conversation from
+        // before, while its worker's journal owns the one it is in now.
+        let mut child = crate::database::load_session_record(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        child.native_session_id = Some("pre-clear-thread".into());
+        crate::database::save_session(&child).unwrap();
+        let mut seed =
+            mj_worker::relay::DurableRelay::open(root.path(), LATCH_RELAY_SESSION, "1.0.0")
+                .unwrap();
+        seed.record_observation(mj_core::relay::RelayObservation::SessionOpened {
+            native_session_id: "post-clear-thread".into(),
+            resumed: false,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
+        drop(seed);
         let crate::session_manager::SessionManagerChannels {
             session_cpu: _,
             targets,
@@ -2273,6 +2323,26 @@ pub(in crate::controller) mod tests {
         assert_eq!(child.state, SessionState::Parked);
         assert!(child.target.is_some(), "a parked child keeps its target");
         assert!(stored.subagents.contains_key(LATCH_RELAY_SESSION));
+        // Park is a lifecycle handoff, so the row now names the conversation
+        // the worker's journal owned at it, which the parked Move reads.
+        assert_eq!(
+            child.native_session_id.as_deref(),
+            Some("post-clear-thread")
+        );
+        // Nothing logged the conversation from before the clear: the row
+        // alone would leave it with no owner, and its transcript would
+        // resurface as a top-level wiki and import row. Park's overwrite is
+        // what logs it, so the ownership view the wiki builds from the store
+        // still owns both.
+        for native_session_id in ["pre-clear-thread", "post-clear-thread"] {
+            assert_eq!(
+                crate::sessionwiki::child_session_owning_native_conversation(native_session_id)
+                    .unwrap()
+                    .as_deref(),
+                Some(LATCH_RELAY_SESSION),
+                "the parked child still owns {native_session_id}"
+            );
+        }
         assert_eq!(
             crate::database::load_subagent_report(LATCH_RELAY_SESSION)
                 .unwrap()

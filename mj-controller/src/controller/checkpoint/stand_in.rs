@@ -114,6 +114,10 @@ pub fn latch_relay_target(
     }
     for key in [
         "MJ_TEST_QUOTA_BARRIER_RACE",
+        "MJ_TEST_CUT_QUIESCE_HOOK",
+        "MJ_TEST_CUT_QUIESCE_MODE",
+        "MJ_TEST_MOVE_RECOVERY_WIRE_ROOT",
+        "MJ_TEST_MOVE_RECOVERY_MODE",
         LATCH_RELAY_MAX_PROTOCOL,
         LATCH_REJECT_PROJECT_MEMORY,
         LATCH_RECORD_SUBAGENT_ADMISSION,

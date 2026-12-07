@@ -1049,6 +1049,7 @@ mod tests {
                 cancelled: current.clone(),
                 kind: SessionOperationKind::Resuming,
                 retry_launch: None,
+                suspend_consent: None,
                 notice_name: "session".into(),
             },
         )]);

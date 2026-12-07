@@ -1,7 +1,67 @@
 use super::*;
 
+/// Only an explicitly retryable stale turn, or an upstream runtime failure,
+/// warrants replacing MiniMax's bridge after its prompt has returned.
+fn mcode_prompt_needs_restart(
+    harness: HarnessKind,
+    error: &agent_client_protocol::Error,
+    has_pending_elicitations: bool,
+    cancelling: bool,
+) -> bool {
+    if harness != HarnessKind::Mcode || has_pending_elicitations || cancelling {
+        return false;
+    }
+    let mut diagnostic = mj_core::diagnostic::TurnDiagnostic::from_acp(error);
+    let raw = error.to_string();
+    diagnostic.message = raw.clone();
+    if matches!(
+        error.code,
+        agent_client_protocol::ErrorCode::AUTH_REQUIRED
+            | agent_client_protocol::ErrorCode::REQUEST_CANCELLED
+    ) || diagnostic.is_usage_limit()
+        || mj_core::credentials::turn_diagnostic_reports_auth_failure(&diagnostic)
+        || mj_core::credentials::auth_failure_signature(harness, &raw)
+    {
+        return false;
+    }
+    if let Some(data) = error.data.as_ref()
+        && data.get("code").and_then(serde_json::Value::as_str) == Some("local_session_busy")
+    {
+        return mcode_stale_turn_timeout(error);
+    }
+    error.code == agent_client_protocol::ErrorCode::INTERNAL_ERROR
+        && raw.contains("MiniMax Code Runtime failed:")
+        && raw.contains("upstream error:")
+}
+
+fn mcode_stale_turn_timeout(error: &agent_client_protocol::Error) -> bool {
+    error.data.as_ref().is_some_and(|data| {
+        data.get("code").and_then(serde_json::Value::as_str) == Some("local_session_busy")
+            && data.get("retryable").and_then(serde_json::Value::as_bool) == Some(true)
+            && data.get("reason").and_then(serde_json::Value::as_str) == Some("turn-wait-timeout")
+    })
+}
+
+fn mcode_restart_after_prompt(
+    harness: HarnessKind,
+    response: &std::result::Result<PromptResponse, agent_client_protocol::Error>,
+    pending: bool,
+    cancelling: bool,
+    already_restarted: &mut bool,
+) -> bool {
+    let stale = matches!(response, Err(error) if mcode_stale_turn_timeout(error));
+    let restart = matches!(response, Err(error) if mcode_prompt_needs_restart(harness, error, pending, cancelling))
+        && !(stale && *already_restarted);
+    if !stale {
+        *already_restarted = false;
+    } else if restart {
+        *already_restarted = true;
+    }
+    restart
+}
+
 async fn fold_antigravity_segment(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     accumulated: &mut Option<mj_core::usage::TokenUsage>,
     response: &PromptResponse,
     whole_turn: bool,
@@ -54,7 +114,7 @@ enum SteerOutcome {
 }
 
 async fn settle_prompt_steer_response(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request_id: String,
     queued_command_id: String,
     response: &PromptResponse,
@@ -86,7 +146,7 @@ async fn settle_prompt_steer_response(
 }
 
 async fn return_preparing_steer(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending_steer: &mut Option<PendingSteer>,
     steering_deadline: &mut Option<tokio::time::Instant>,
 ) -> Result<()> {
@@ -109,7 +169,7 @@ async fn return_preparing_steer(
 }
 
 async fn report_prompt_steer_error(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request_id: String,
     error: &agent_client_protocol::Error,
 ) -> Result<()> {
@@ -140,7 +200,7 @@ async fn report_prompt_steer_error(
 }
 
 async fn report_previous_prompt(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     accumulated: &mut Option<mj_core::usage::TokenUsage>,
     response: &std::result::Result<PromptResponse, agent_client_protocol::Error>,
     whole_turn: bool,
@@ -196,7 +256,7 @@ pub(super) const CLIENT_NAME: &str = "brokk-mj-worker";
 /// Record possible native history only when the prompt is ready to be sent.
 async fn record_prompt_use(
     opened: &Arc<Mutex<Option<OpenedSession>>>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
 ) -> Result<()> {
     // Mark before sending: even a failed reply cannot prove the
     // agent did not receive and persist this prompt.
@@ -240,7 +300,7 @@ pub(super) fn accept_live_history(live_history_enabled: &AtomicBool) {
 async fn load_at_replay_boundary(
     connection: &ConnectionTo<Agent>,
     request: LoadSessionRequest,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     native_children: bool,
     live_history_enabled: &Arc<AtomicBool>,
 ) -> std::result::Result<
@@ -314,7 +374,7 @@ pub(super) async fn serve_session(
     connection: &ConnectionTo<Agent>,
     spec: &LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     terminals: &TerminalRegistry,
     pending_elicitations: &PendingElicitations,
     plan_implementation_slot: &PlanImplementationSlot,
@@ -757,6 +817,7 @@ pub(super) async fn serve_session(
     // modes are selected after the session exists, before any prompt can run.
     let enforcement = session_enforcement(spec);
     let mut config_options = config_options.unwrap_or_default();
+    normalize_config_options(spec.harness, &mut config_options)?;
     let mut modes = modes;
     // Model selection can replace the effort catalogue. Both must be
     // restored before SessionConfigured releases queued prompts. They are
@@ -1205,6 +1266,9 @@ pub(super) async fn serve_session(
                 }));
             }
             CommandRequest::Prompt { request_id, prompt } => {
+                if mj_core::continuation::GeneratedPrompt::of(&request_id).is_none() {
+                    *session_open.mcode_stale_turn_restarted = false;
+                }
                 if prompt.is_empty() {
                     emit_runtime_event(
                         events,
@@ -1377,6 +1441,10 @@ pub(super) async fn serve_session(
                                 }).await?;
                             }
                             settle_steer_at_turn_end(events, &mut pending_steer).await?;
+                            let restarting_harness = mcode_restart_after_prompt(
+                                spec.harness, &response, !pending_elicitations.is_empty(),
+                                cancel_deadline.is_some(), session_open.mcode_stale_turn_restarted,
+                            );
                             // A rejected prompt fails the turn, not the worker: the
                             // bridge can still serve later prompts. A JSON-RPC
                             // error stays on this connection; a dead transport
@@ -1502,6 +1570,9 @@ pub(super) async fn serve_session(
                             {
                                 diagnostic.login_fingerprint = login_fingerprint.clone();
                             }
+                            if restarting_harness {
+                                spec.operator_away.restart_after_prompt(request_id.clone());
+                            }
                             emit_runtime_event(
                                 events,
                                 RuntimeEvent::PromptFinished {
@@ -1512,6 +1583,9 @@ pub(super) async fn serve_session(
                                 },
                             )
                             .await?;
+                            if restarting_harness {
+                                return Ok(Some(SessionRestart::Resume(session_id.to_string())));
+                            }
                             // An acknowledged cancel leaves the bridge in
                             // place; the next prompt goes to the same session.
                             break;
@@ -2355,4 +2429,94 @@ fn codex_has_goal(spec: &LaunchSpec) -> bool {
             .state
             .snapshot
             .is_some()
+}
+
+#[cfg(test)]
+mod mcode_restart_tests {
+    use super::*;
+
+    // Hard-won: #1751: a failed MiniMax prompt left its runtime turn active.
+    #[test]
+    fn mcode_only_restarts_for_recoverable_failures_without_pending_input() {
+        let busy = agent_client_protocol::Error::internal_error().data(serde_json::json!({
+            "code": "local_session_busy", "retryable": true, "reason": "turn-wait-timeout"
+        }));
+        assert!(mcode_prompt_needs_restart(
+            HarnessKind::Mcode,
+            &busy,
+            false,
+            false
+        ));
+        assert!(!mcode_prompt_needs_restart(
+            HarnessKind::Mcode,
+            &busy,
+            true,
+            false
+        ));
+        assert!(!mcode_prompt_needs_restart(
+            HarnessKind::Mcode,
+            &busy,
+            false,
+            true
+        ));
+        assert!(!mcode_prompt_needs_restart(
+            HarnessKind::Codex,
+            &busy,
+            false,
+            false
+        ));
+        let not_retryable =
+            agent_client_protocol::Error::internal_error().data(serde_json::json!({
+                "code": "local_session_busy", "retryable": false, "reason": "turn-wait-timeout"
+            }));
+        assert!(!mcode_prompt_needs_restart(
+            HarnessKind::Mcode,
+            &not_retryable,
+            false,
+            false
+        ));
+        let decision_blocked =
+            agent_client_protocol::Error::internal_error().data(serde_json::json!({
+                "code": "local_session_busy", "retryable": true, "reason": "turn-awaiting-decision"
+            }));
+        assert!(!mcode_prompt_needs_restart(
+            HarnessKind::Mcode,
+            &decision_blocked,
+            false,
+            false
+        ));
+        let upstream = agent_client_protocol::Error::internal_error().data(serde_json::json!(
+            "MiniMax Code Runtime failed: BYOK provider minimax_api upstream error: terminated"
+        ));
+        assert!(mcode_prompt_needs_restart(
+            HarnessKind::Mcode,
+            &upstream,
+            false,
+            false
+        ));
+        let mut restarted = false;
+        let failed = Err(busy);
+        assert!(mcode_restart_after_prompt(
+            HarnessKind::Mcode,
+            &failed,
+            false,
+            false,
+            &mut restarted
+        ));
+        assert!(!mcode_restart_after_prompt(
+            HarnessKind::Mcode,
+            &failed,
+            false,
+            false,
+            &mut restarted
+        ));
+        assert!(!mcode_restart_after_prompt(
+            HarnessKind::Mcode,
+            &Err(not_retryable),
+            false,
+            false,
+            &mut restarted
+        ));
+        assert!(!restarted);
+    }
 }

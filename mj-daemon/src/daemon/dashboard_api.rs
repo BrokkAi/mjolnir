@@ -175,7 +175,7 @@ impl DashboardBackend for RuntimeState {
     }
 
     fn resume_candidates(&self) -> BoxFuture<'_, Result<ResumeCandidates>> {
-        Box::pin(async move { Ok(RuntimeState::resume_candidates(self)) })
+        Box::pin(async move { RuntimeState::resume_candidates(self).await })
     }
 
     fn session_record_with_verdict(

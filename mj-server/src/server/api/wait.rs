@@ -443,10 +443,22 @@ pub(super) fn build_observation(
             .clone_from(&snapshot.materialized.pending_elicitations);
         observation.observe_worker_turn(snapshot);
     } else if let Some(durable) = durable {
+        let stale_turn_activity = match &observation.activity {
+            mj_core::activity::ActivityState::Turn { .. } => true,
+            mj_core::activity::ActivityState::Unknown { last_known, .. } => matches!(
+                last_known.as_ref(),
+                mj_core::activity::ActivityState::Turn { .. }
+            ),
+            _ => false,
+        };
+        if durable.execution == MaterializedExecutionState::Idle && stale_turn_activity {
+            observation.activity = mj_core::activity::while_disconnected(durable.execution, None);
+        }
         observation.observe_turn(
             durable.execution,
             durable.active_turn.clone(),
             durable.last_turn_outcome.clone(),
+            durable.last_command_result.clone(),
             durable.queued_command_ids.clone(),
         );
     }

@@ -9,7 +9,7 @@
 //! move it between the daemon's look and its Close (campaign finding I2-3).
 //!
 //! What waits is output that changes no agent work: harness notifications,
-//! notices and warnings, native-agent reports. The relay decides this at the
+//! notices and warnings, native-agent output updates. The relay decides this at the
 //! one place every journal write passes, `append_relay_event`: anything it is
 //! about to journal other than those, and other than the barrier's own
 //! commands and a Close sealed at the cut, ends the hold, with the held
@@ -53,7 +53,9 @@ fn observation_can_wait(observation: &RelayObservation) -> bool {
         RelayObservation::SessionUpdate { .. }
             | RelayObservation::Notice { .. }
             | RelayObservation::Warning { .. }
-            | RelayObservation::NativeAgent { .. }
+            | RelayObservation::NativeAgent {
+                event: mj_core::native_agent::NativeAgentEvent::Update { .. }
+            }
     )
 }
 
@@ -134,13 +136,16 @@ impl DurableRelay {
     /// still the one the barrier made. The only place Close acceptance reads
     /// the cut: the barrier, its ready cursor, the journal frontier, and
     /// whether work started after it.
-    pub(super) fn close_cut_refusal(
+    pub(crate) fn close_cut_refusal(
         &self,
         barrier_command_id: &str,
         expected: &RelayCursor,
     ) -> Option<&'static str> {
         if !self.at_checkpoint_cut(barrier_command_id, expected) {
             return Some("close does not match the current checkpoint cut");
+        }
+        if self.has_in_flight_work_reservation() {
+            return Some("in-flight session work started after the checkpoint cut");
         }
         (self.cut_spoiled_for.as_deref() == self.snapshot.checkpoint_barrier.as_deref()).then_some(
             "background work started after the checkpoint cut or checkpoint state changed",
@@ -346,7 +351,7 @@ impl DurableRelay {
     }
 
     /// Spoil the ready barrier's cut for changes the frontier cannot show.
-    pub(super) fn spoil_checkpoint_cut(&mut self) -> Result<()> {
+    pub(crate) fn spoil_checkpoint_cut(&mut self) -> Result<()> {
         if self.snapshot.checkpoint_ready_through.is_none() {
             return Ok(());
         }
@@ -368,6 +373,11 @@ impl DurableRelay {
             self.active_agent_terminals
                 .keys()
                 .map(|id| format!("terminal:{id}")),
+        );
+        current.extend(
+            self.active_monitors
+                .keys()
+                .map(|id| format!("monitor:{id}")),
         );
         current
     }
@@ -519,13 +529,14 @@ impl DurableRelay {
     }
 
     fn replay_held_writes(&mut self) -> Result<()> {
+        // These writes entered before the cut and were held for ordered replay.
         for write in std::mem::take(&mut self.held_writes) {
             match write {
                 HeldWrite::SessionUpdate(update) => {
-                    self.record_session_update(*update)?;
+                    self.record_admitted_session_update(*update)?;
                 }
                 HeldWrite::Observation(observation) => {
-                    self.record_observation(*observation)?;
+                    self.record_admitted_observation(*observation)?;
                 }
             }
         }

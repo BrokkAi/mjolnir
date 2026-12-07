@@ -373,6 +373,10 @@ pub fn recover_cancelled_session_restart(session_id: &str, operation_id: &str) -
                 "DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2",
                 params![session_id, operation_id],
             )?;
+            tx.execute(
+                "DELETE FROM session_suspend_generations WHERE session_id=?1",
+                [&session_id],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -383,10 +387,38 @@ pub fn finish_session_restart(session_id: &str, operation_id: &str) -> Result<()
     let session_id = session_id.to_owned();
     let operation_id = operation_id.to_owned();
     submit_database_write("finish_session_restart", move |connection| {
-        connection.execute(
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let removed = tx.execute(
             "DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2",
             params![session_id, operation_id],
         )?;
+        if removed == 1 {
+            tx.execute(
+                "DELETE FROM session_suspend_generations WHERE session_id=?1",
+                [&session_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// Finish the in-place restore and release its final generation together.
+pub fn complete_session_restart(session_id: &str, operation_id: &str) -> Result<()> {
+    let session_id = session_id.to_owned();
+    let operation_id = operation_id.to_owned();
+    submit_database_write("complete session restart", move |connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let removed = tx.execute(
+            "DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2",
+            params![session_id, operation_id],
+        )?;
+        ensure!(removed == 1, "Restart intent changed before completion");
+        tx.execute(
+            "DELETE FROM session_suspend_generations WHERE session_id=?1",
+            [&session_id],
+        )?;
+        tx.commit()?;
         Ok(())
     })
 }

@@ -21,6 +21,7 @@ struct OperatorAwayState {
     /// A request that arrives later in that turn is answered `cancelled` too,
     /// until the turn ends.
     withdrawn_turns: BTreeSet<u64>,
+    restart_after_prompt: Option<String>,
     changed: tokio::sync::watch::Sender<()>,
 }
 
@@ -42,6 +43,7 @@ impl Default for OperatorAwayState {
             reviews: Default::default(),
             next_review: 0,
             withdrawn_turns: Default::default(),
+            restart_after_prompt: None,
             changed: tokio::sync::watch::channel(()).0,
         }
     }
@@ -119,6 +121,22 @@ pub(super) enum AwayRequest {
 }
 
 impl OperatorAway {
+    pub(crate) fn restart_after_prompt(&self, request_id: String) {
+        self.0
+            .lock()
+            .expect("operator-away state lock poisoned")
+            .restart_after_prompt = Some(request_id);
+    }
+
+    pub(crate) fn take_restart_after_prompt(&self, request_id: &str) -> bool {
+        let mut state = self.0.lock().expect("operator-away state lock poisoned");
+        if state.restart_after_prompt.as_deref() == Some(request_id) {
+            state.restart_after_prompt = None;
+            true
+        } else {
+            false
+        }
+    }
     pub(crate) fn keep_fixture_question_live(&self, question: ElicitationRequest) -> Box<dyn Send> {
         let bridge = self.pending_for_bridge_with_source(Some(VerdictSource::Disabled), None);
         let answer = bridge.register(question, String::new(), AwayRequest::Question);

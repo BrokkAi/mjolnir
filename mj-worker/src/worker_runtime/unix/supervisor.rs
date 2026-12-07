@@ -20,14 +20,22 @@ pub(crate) async fn stop_peer_and_return(
     Err(error.context(context))
 }
 
-pub(crate) async fn stop_failed_coordinator(peer: &mut tokio::task::JoinHandle<Result<()>>) {
+pub(crate) async fn stop_failed_coordinator<T>(peer: &mut tokio::task::JoinHandle<Result<T>>) {
     peer.abort();
     match peer.await {
-        Ok(Ok(())) => {}
+        Ok(Ok(_)) => {}
         Err(error) if error.is_cancelled() => {}
         Ok(Err(error)) => tracing::warn!(%error, "relay coordinator failed during shutdown"),
         Err(error) => tracing::warn!(%error, "relay coordinator task failed during shutdown"),
     }
+}
+
+pub(crate) async fn await_coordinator_after_acp(
+    peer: &mut tokio::task::JoinHandle<Result<Option<mj_core::worker_suspend::SuspendRequest>>>,
+    acp_exited: &CancellationToken,
+) -> Result<Option<mj_core::worker_suspend::SuspendRequest>> {
+    acp_exited.cancel();
+    peer.await.context("relay event task stopped")?
 }
 
 pub(crate) async fn read_bounded_line(

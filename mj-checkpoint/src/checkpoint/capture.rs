@@ -941,12 +941,7 @@ fn verify_origin_delta_capture_scope(
     let checkout = if let Some(capture) = launch.suspend_capture {
         // The caller holds the relay barrier. This worker serves that barrier
         // only after draining writers under its root lock.
-        let operation: String = wire::read(relay_root, wire::ACCEPTED)?
-            .context("managed clone capture has no accepted suspend operation")?;
-        ensure!(
-            capture.operation == operation,
-            "capture worker belongs to a different suspend operation"
-        );
+        wire::validate_capture_acceptance(relay_root, &capture)?;
         capture.checkout
     } else {
         // restart_worker_for_checkpoint can replace hel while retaining a
@@ -1352,8 +1347,9 @@ fn collect_checkpoint_repositories_with_policy(
             };
             reject_dirty_submodules(git, &path)
                 .with_context(|| format!("repository '{}'", repository.id))?;
-            for worktree in crate::archive::linked_worktree_directories(git, &path)
-                .with_context(|| format!("repository '{}'", repository.id))?
+            for worktree in
+                crate::archive::linked_worktree_directories_for_history(git, &path, &history)
+                    .with_context(|| format!("repository '{}'", repository.id))?
             {
                 reject_dirty_submodules(git, &worktree).with_context(|| {
                     format!(
@@ -1496,7 +1492,9 @@ pub fn collect_checkpoint_supplemental_artifacts(
     let launch = read_project_memory_checkpoint_endpoint(&launch_path);
     // Children share the parent's workspace; only the parent's checkpoint
     // carries that report tree. The stable launch flag owns this distinction.
-    let (reports, omitted_reports) = if launch.as_ref().is_ok_and(|launch| launch.handback_tool) {
+    let (reports, omitted_reports) = if report_directories.is_none()
+        && launch.as_ref().is_ok_and(|launch| launch.handback_tool)
+    {
         (Vec::new(), CheckpointReportOmissions::default())
     } else {
         collect_subagent_reports(workspace_root, report_directories)?
@@ -1619,4 +1617,133 @@ pub(super) fn validate_checkpoint_source(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod suspend_scope_tests {
+    use super::*;
+    use mj_core::worker_suspend::{self as wire, SuspendCapture};
+
+    #[test]
+    fn capture_accepts_legacy_and_scoped_suspend_and_rejects_mismatched_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().to_owned(),
+            child_sessions: vec!["child-a".into(), "child-b".into()],
+        };
+        let launch = serde_json::json!({
+            "session_id": "session", "harness": "codex", "bridge_command": "codex-acp",
+            "bridge_args": [], "environment": {}, "cwd": root.path(),
+            "execution_policy": "configured_approvals", "run_mode": "checkpoint_only",
+            "suspend_capture": scope,
+        });
+        std::fs::write(
+            root.path().join("launch.json"),
+            serde_json::to_vec(&launch).unwrap(),
+        )
+        .unwrap();
+        let check = || {
+            verify_origin_delta_capture_scope(
+                root.path(),
+                root.path(),
+                "session",
+                &[],
+                &crate::archive::SystemGit,
+            )
+        };
+        wire::write(root.path(), wire::ACCEPTED, &"op").unwrap();
+        check().unwrap();
+        let mut accepted = scope.clone();
+        accepted.child_sessions.reverse();
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+        check().unwrap();
+        for field in ["operation", "checkout", "children"] {
+            let mut bad = scope.clone();
+            match field {
+                "operation" => bad.operation = "other".into(),
+                "checkout" => bad.checkout = root.path().join("other"),
+                _ => bad.child_sessions.push("other".into()),
+            }
+            wire::write(root.path(), wire::ACCEPTED, &bad).unwrap();
+            assert!(check().is_err(), "{field}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod external_worktree_audit_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_clone_refuses_dirty_submodule_in_external_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let module = temp.path().join("module");
+        let external = temp.path().join("external");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&module).unwrap();
+        let git = |path: &Path, args: &[&str]| {
+            let command = GitCommand {
+                arguments: [
+                    "-c",
+                    "protocol.file.allow=always",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ]
+                .into_iter()
+                .chain(args.iter().copied())
+                .map(Into::into)
+                .collect(),
+                ..Default::default()
+            };
+            let output = SystemGit.run(path, &command).unwrap();
+            assert_eq!(
+                output.status,
+                0,
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&module, &["init"]);
+        fs::write(module.join("file"), "clean\n").unwrap();
+        git(&module, &["add", "file"]);
+        git(&module, &["commit", "-m", "module"]);
+        git(&root, &["init"]);
+        git(
+            &root,
+            &["submodule", "add", module.to_str().unwrap(), "sub"],
+        );
+        git(&root, &["commit", "-am", "root"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                external.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        git(&external, &["submodule", "update", "--init", "sub"]);
+        fs::write(external.join("sub/file"), "dirty\n").unwrap();
+        let repository = CheckpointRepositorySpec {
+            id: "root".into(),
+            relative_destination: "root".into(),
+            capture: CheckpointRepositoryCapture::ManagedClone { base_commit: base },
+            origin_override: None,
+        };
+        let error =
+            collect_checkpoint_repositories(temp.path(), &[repository], &SystemGit, temp.path())
+                .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("submodule sub has uncommitted changes")
+                && format!("{error:#}").contains(&external.display().to_string()),
+            "{error:#}"
+        );
+    }
 }

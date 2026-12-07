@@ -2056,6 +2056,7 @@ impl DashboardState {
                         viewing_all_untracked: false,
                         resolving_blockers: false,
                         confirming_history_only: false,
+                        confirming_discard_all_untracked: false,
                         can_prompt: !matches!(
                             session.state,
                             mj_core::state::SessionState::Stopped

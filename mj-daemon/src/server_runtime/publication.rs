@@ -177,13 +177,33 @@ impl ViewerPublication {
                 self.dirty.insert(owner.clone());
             }
         }
-        for (id, operation) in self.runtime.moves.changes(&next.moves) {
-            match operation.and_then(crate::server::ViewerMoveRecovery::from_operation) {
-                Some(recovery) => {
+        let move_changes: BTreeSet<_> = self
+            .runtime
+            .moves
+            .changes(&next.moves)
+            .map(|(id, _)| id.clone())
+            .chain(
+                self.runtime
+                    .records
+                    .changes(&next.records)
+                    .map(|(id, _)| id.clone()),
+            )
+            .collect();
+        for id in move_changes {
+            match next
+                .moves
+                .get(&id)
+                .and_then(crate::server::ViewerMoveRecovery::from_operation)
+            {
+                Some(mut recovery) => {
+                    recovery.checkpoint_retained |= next
+                        .records
+                        .get(&id)
+                        .is_some_and(|record| record.lifecycle_generation_pinned);
                     moves.insert(id.clone(), recovery);
                 }
                 None => {
-                    moves.remove(id);
+                    moves.remove(&id);
                 }
             }
             self.dirty.insert(id.clone());

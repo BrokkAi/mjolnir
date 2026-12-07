@@ -6898,6 +6898,20 @@ fn air_tasks_survive_prompt_boundaries_until_the_terminal_updates() {
 }
 
 #[test]
+fn terminal_registration_rolls_back_inventory_on_commit_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = claude_relay(temp.path());
+    let terminal = ActiveAgentTerminal {
+        terminal_id: "terminal".into(),
+        command: "original".into(),
+        started_at_ms: 1,
+    };
+    relay.inject_commit_write_fault();
+    assert!(relay.agent_terminal_started(terminal).is_err());
+    assert!(relay.operational_state().active_agent_terminals.is_empty());
+}
+
+#[test]
 fn background_task_stop_targets_are_live_capability_checked_and_namespaced() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = claude_relay(temp.path());
@@ -11186,14 +11200,31 @@ fn mailbox_wake_waits_for_checkpoint_close_and_cancellation() {
         },
     );
     let event = mailbox_fixture_event("barrier-wake-event", true);
-    submit_relay(
-        &mut relay,
-        "barrier-wake-event-command",
-        RelayCommand::DeliverMailboxEvent {
-            event: event.clone(),
+    let refused = relay.handle(relay_request(
+        "request-barrier-wake-event-command",
+        RelayRequest::Submit {
+            command_id: "barrier-wake-event-command".into(),
+            command: RelayCommand::DeliverMailboxEvent {
+                event: event.clone(),
+            },
         },
+    ));
+    assert!(
+        matches!(
+            refused.body,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    retryable: true,
+                    ref message,
+                    ..
+                }
+            } if message.contains("checkpoint barrier")
+        ),
+        "expected retryable barrier refusal, got {:?}",
+        refused.body
     );
-    assert!(relay.snapshot.pending_mailbox_events.contains(&event));
+    assert!(!relay.snapshot.pending_mailbox_events.contains(&event));
     assert!(
         !relay
             .snapshot
@@ -11228,6 +11259,63 @@ fn mailbox_wake_waits_for_checkpoint_close_and_cancellation() {
             .dispatches
             .values()
             .any(|dispatch| matches!(&dispatch.command, RelayCommand::MailboxWake { .. }))
+    );
+
+    // Releasing the checkpoint barrier allows the durable outbox retry to land and wake.
+    let retry_root = tempfile::tempdir().unwrap();
+    let mut retry_relay = DurableRelay::open(retry_root.path(), SESSION, "test").unwrap();
+    retry_relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    submit_relay(
+        &mut retry_relay,
+        "retry-checkpoint",
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
+    );
+    let retry_refused = retry_relay.handle(relay_request(
+        "request-retry-wake-event-command",
+        RelayRequest::Submit {
+            command_id: "retry-wake-event-command".into(),
+            command: RelayCommand::DeliverMailboxEvent {
+                event: event.clone(),
+            },
+        },
+    ));
+    assert!(matches!(
+        retry_refused.body,
+        RelayResponseBody::Error {
+            error: RelayProtocolError {
+                code: RelayErrorCode::InvalidState,
+                retryable: true,
+                ..
+            }
+        }
+    ));
+    let _ = crate::relay::test_support::ready_checkpoint(&mut retry_relay, "retry-checkpoint");
+    submit_relay(
+        &mut retry_relay,
+        "retry-release",
+        RelayCommand::ReleaseCheckpoint {
+            barrier_command_id: "retry-checkpoint".into(),
+        },
+    );
+    let _ = retry_relay.claim_pending_commands(true).unwrap();
+    submit_relay(
+        &mut retry_relay,
+        "retry-wake-event-command",
+        RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+    );
+    let claimed = retry_relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(
+        matches!(&claimed[0].command, RelayCommand::MailboxWake { events } if events == &[event])
     );
 
     let cancel_root = tempfile::tempdir().unwrap();
@@ -11434,7 +11522,7 @@ fn capacity_retry_interrupt_is_local_until_the_same_retry_promotes() {
                     config_options: Vec::new(),
                 })
                 .unwrap();
-            assert!(relay.submit_due_capacity_retry(60_000).unwrap());
+            assert!(relay.submit_due_capacity_retry(60_000, 60_000).unwrap());
             assert_eq!(
                 relay.claim_pending_commands(true).unwrap()[0].command_id,
                 retry_id
@@ -12811,14 +12899,16 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
         );
         relay.claim_pending_user_shell_commands_up_to(1).unwrap();
     });
-    relay.write_blocking(move |relay| {
-        relay.native_goal_resume_sent(1, Some(
+    relay
+        .write_blocking(move |relay| {
+            relay.native_goal_resume_sent(1, Some(
         serde_json::from_value(
             serde_json::json!({"objective":"resume this goal", "createdAt":1, "status":"paused"}),
         )
         .unwrap(),
     ))
-    });
+        })
+        .unwrap();
     let mut cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     assert!(cut.try_recv().is_err());
     assert!(relay.read_blocking(|relay| {
@@ -12895,7 +12985,9 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
     assert!(cut.try_recv().unwrap().is_ok());
     // A local request error/timeout is not proof of rejection. A later goal
     // clear is authoritative and supersedes the already-sent resume.
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(2, None));
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(2, None))
+        .unwrap();
     let mut rejected_cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     assert!(rejected_cut.try_recv().is_err());
     // Hard-won: 1f0ee89: arrival after a marker did not tie idle to that resume.
@@ -12928,7 +13020,9 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
         .unwrap();
     assert!(rejected_cut.try_recv().unwrap().is_ok());
     // Hard-won: 282a657: an explicit clear could not retire a resume with no known goal.
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(20, None));
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(20, None))
+        .unwrap();
     assert!(relay.read_blocking(|relay| relay.pending_native_resumes[0].goal.is_none()));
     let mut unknown_cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     relay
@@ -12951,24 +13045,30 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
         .unwrap();
     assert!(unknown_cut.try_recv().unwrap().is_ok());
     // Hard-won: 655be2b: a definitive refusal must not retire another request.
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(3, None));
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(4, None));
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(3, None))
+        .unwrap();
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(4, None))
+        .unwrap();
     let mut refused_cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     relay.write_blocking(move |relay| relay.native_goal_resume_rejected(3));
     assert!(refused_cut.try_recv().is_err());
     relay.write_blocking(move |relay| relay.native_goal_resume_rejected(4));
     assert!(refused_cut.try_recv().unwrap().is_ok());
-    relay.write_blocking(move |relay| {
-        relay.native_goal_resume_sent(
-            6,
-            Some(
-                serde_json::from_value(serde_json::json!({
-                    "objective":"new goal", "createdAt":2, "status":"paused"
-                }))
-                .unwrap(),
-            ),
-        )
-    });
+    relay
+        .write_blocking(move |relay| {
+            relay.native_goal_resume_sent(
+                6,
+                Some(
+                    serde_json::from_value(serde_json::json!({
+                        "objective":"new goal", "createdAt":2, "status":"paused"
+                    }))
+                    .unwrap(),
+                ),
+            )
+        })
+        .unwrap();
     relay.write_blocking(move |relay| relay.record_session_update(serde_json::from_value(serde_json::json!({
         "sessionUpdate":"session_info_update", "_meta":{"goal":{"objective":"new goal", "createdAt":2, "status":"paused"}}
     })).unwrap())).unwrap();
@@ -12978,7 +13078,9 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
         "sessionUpdate":"session_info_update", "_meta":{"goal":{"objective":"new goal", "createdAt":2, "status":"complete"}}
     })).unwrap())).unwrap();
     assert!(deactivated_cut.try_recv().unwrap().is_ok());
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(5, None));
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(5, None))
+        .unwrap();
     let mut exited_cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     assert!(exited_cut.try_recv().is_err());
     relay
@@ -13098,7 +13200,7 @@ fn clear_bridge_retirement_releases_resumes_before_success_or_rollback() {
             relay.write_blocking(|state| {
                 submit_relay(state, "clear-request", RelayCommand::ClearContext);
                 assert_eq!(state.claim_pending_commands(true).unwrap().len(), 1);
-                state.native_goal_resume_sent(1, None);
+                state.native_goal_resume_sent(1, None).unwrap();
             });
             let mut cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
             assert!(cut.try_recv().is_err());
@@ -13116,7 +13218,9 @@ fn clear_bridge_retirement_releases_resumes_before_success_or_rollback() {
             // Retiring the old bridge must not retire a later bridge's work
             // when either outcome of the clear is subsequently applied.
             if replacement_has_resume {
-                relay.write_blocking(move |relay| relay.native_goal_resume_sent(2, None));
+                relay
+                    .write_blocking(move |relay| relay.native_goal_resume_sent(2, None))
+                    .unwrap();
             }
             assert!(cut.try_recv().is_err());
             crate::worker_runtime::record_runtime_event(
@@ -14854,4 +14958,386 @@ fn ack_mailbox_releases_active_lease_only_after_journal_commit() {
         request_mailbox_drain_for_test(&mut relay, "ack-commit-drain-2");
     assert_eq!(next_count, 1);
     assert!(next_lease.is_some());
+}
+
+fn ready_suspend_relay(path: &std::path::Path) -> DurableRelay {
+    let mut relay = DurableRelay::open(path, SESSION, "test").unwrap();
+    relay.set_turn_verdict_harness(HarnessKind::Claude);
+    relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(relay.operational_state().acp_ready, Some(true));
+    relay
+}
+
+// Hard-won: #1765: a monitor exit must not leave a gap before its wake is durable.
+#[test]
+fn reserve_suspend_monitor_exit_has_no_unprotected_gap() {
+    use mj_core::relay::SuspendBusyReason;
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    relay
+        .register_monitor("monitor".into(), "watching".into())
+        .unwrap();
+    assert!(matches!(
+        relay.suspend_busy_reason(None),
+        Some(SuspendBusyReason::LiveMonitor { count: 1, .. })
+    ));
+    let upgrade = relay.handle(relay_request(
+        "idle",
+        RelayRequest::ReserveIdle {
+            command_id: "upgrade".into(),
+        },
+    ));
+    assert!(matches!(
+        upgrade.body,
+        RelayResponseBody::Ok {
+            payload: RelayResponsePayload::IdleReservation { ordinal: None }
+        }
+    ));
+    relay.snapshot.checkpoint_barrier = Some("barrier".into());
+    assert!(
+        !relay
+            .register_monitor("other".into(), "other".into())
+            .unwrap()
+    );
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Retry
+    );
+    assert!(relay.active_monitors.contains_key("monitor"));
+    relay.snapshot.checkpoint_barrier = None;
+    // Hold mailbox dispatch so the durable wake remains pending for inspection.
+    relay.active_hook_lease = Some(MailboxHookLease {
+        lease_id: "existing-lease".into(),
+        events: vec![],
+        hook_event: "test".into(),
+        expires_at_ms: i64::MAX,
+        steering: None,
+    });
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Delivered
+    );
+    assert!(!relay.cancel_monitor("monitor"));
+    relay.active_hook_lease = None;
+    assert!(
+        matches!(
+            relay.suspend_busy_reason(None),
+            Some(SuspendBusyReason::UndeliveredMailbox { count: 1 })
+        ),
+        "state: {:#?}",
+        relay.operational_state()
+    );
+}
+
+#[test]
+fn reserve_suspend_cancelled_monitor_suppresses_retried_wake() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    assert!(
+        relay
+            .register_monitor("monitor".into(), "watching".into())
+            .unwrap()
+    );
+    relay.snapshot.checkpoint_barrier = Some("barrier".into());
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Retry
+    );
+    // Cancelling under the relay lock keeps the monitor registered until exit
+    // while preventing retried stdout or completion wakes once the barrier clears.
+    assert!(relay.cancel_monitor("monitor"));
+    assert!(relay.active_monitors.contains_key("monitor"));
+    relay.snapshot.checkpoint_barrier = None;
+    assert_eq!(
+        relay
+            .deliver_monitor_output_wake("monitor", "monitor-out", "line".into())
+            .unwrap(),
+        MonitorFinishOutcome::Cancelled
+    );
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Cancelled
+    );
+    assert!(!relay.active_monitors.contains_key("monitor"));
+    assert_eq!(relay.suspend_busy_reason(None), None);
+}
+
+// Hard-won: #1765: checkpoint-only workers must accept idle suspension while refusing queued work.
+#[test]
+fn reserve_suspend_checkpoint_only_accepts_idle_and_refuses_queued_work() {
+    for kimi in [false, true] {
+        for queued in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut relay = ready_suspend_relay(temp.path());
+            if kimi {
+                relay.set_harness_turn_policy(HarnessTurnPolicy::KimiNative);
+                relay.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
+                relay.set_turn_verdict_harness(HarnessKind::Kimi);
+                assert_eq!(relay.operational_state().background_work_known, Some(false));
+            }
+            relay.checkpoint_only = true;
+            relay.set_acp_ready(false);
+            if queued {
+                relay.snapshot.queued_prompts.push(QueuedRelayPrompt {
+                    command_id: "queued".into(),
+                    created_at_ms: 1,
+                });
+            }
+            let response = relay.handle(relay_request(
+                "reserve",
+                RelayRequest::ReserveSuspendIdle {
+                    command_id: "suspend-command".into(),
+                },
+            ));
+            assert!(
+                matches!(
+                    response.body,
+                    RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::SuspendReservation {
+                            ordinal: Some(_),
+                            refused: None
+                        }
+                    }
+                ) && !queued
+                    || matches!(
+                        response.body,
+                        RelayResponseBody::Ok {
+                            payload: RelayResponsePayload::SuspendReservation {
+                                ordinal: None,
+                                refused: Some(
+                                    mj_core::relay::SuspendBusyReason::QueuedPrompts { .. }
+                                )
+                            }
+                        }
+                    ) && queued,
+                "kimi={kimi} queued={queued}: {response:?}"
+            );
+        }
+    }
+}
+
+// Hard-won: #1765: an idle suspend reservation must be idempotent and hold the barrier.
+#[test]
+fn reserve_suspend_idle_is_idempotent() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    assert!(relay.operational_state().clear_context);
+    let request = RelayRequest::ReserveSuspendIdle {
+        command_id: "suspend-command".into(),
+    };
+    let response = relay.handle(relay_request("first", request.clone()));
+    let RelayResponseBody::Ok {
+        payload:
+            RelayResponsePayload::SuspendReservation {
+                ordinal: Some(first),
+                refused: None,
+            },
+    } = response.body
+    else {
+        panic!("{response:?}")
+    };
+    assert!(
+        !relay
+            .register_monitor("late-monitor".into(), "late".into())
+            .unwrap()
+    );
+    assert!(
+        relay
+            .deliver_agent_wake("test", "late-wake", "late".into())
+            .is_err()
+    );
+    let response = relay.handle(relay_request("second", request.clone()));
+    assert!(
+        matches!(response.body, RelayResponseBody::Ok { payload: RelayResponsePayload::SuspendReservation { ordinal: Some(ordinal), refused: None } } if ordinal == first)
+    );
+    relay.claim_pending_commands(true).unwrap();
+    relay.record_checkpoint_ready("suspend-command").unwrap();
+    let response = relay.handle(relay_request("third", request));
+    assert!(
+        matches!(response.body, RelayResponseBody::Ok { payload: RelayResponsePayload::SuspendReservation { ordinal: Some(ordinal), refused: None } } if ordinal == first)
+    );
+    assert_eq!(
+        relay.snapshot.checkpoint_barrier.as_deref(),
+        Some("suspend-command")
+    );
+    relay
+        .cancel_checkpoint_barrier_on_disconnect("suspend-command")
+        .unwrap();
+    assert!(relay.snapshot.checkpoint_barrier.is_none());
+}
+
+#[test]
+fn reserve_suspend_recheck_rejects_spoiled_or_cancelled_cut() {
+    use mj_core::relay::SuspendBusyReason as R;
+    for case in 0..3 {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = ready_suspend_relay(temp.path());
+        let request = RelayRequest::ReserveSuspendIdle {
+            command_id: "reservation".into(),
+        };
+        relay.handle(relay_request("first", request.clone()));
+        relay.claim_pending_commands(true).unwrap();
+        relay.record_checkpoint_ready("reservation").unwrap();
+        match case {
+            0 => relay.end_checkpoint_hold().unwrap(),
+            1 => relay.spoil_checkpoint_cut().unwrap(),
+            _ => {
+                relay
+                    .cancel_checkpoint_barrier_on_disconnect("reservation")
+                    .unwrap();
+            }
+        }
+        let response = relay.handle(relay_request("again", request));
+        let RelayResponseBody::Ok {
+            payload:
+                RelayResponsePayload::SuspendReservation {
+                    ordinal: None,
+                    refused: Some(reason),
+                },
+        } = response.body
+        else {
+            panic!("{response:?}")
+        };
+        assert!(
+            match case {
+                0 => matches!(reason, R::RunningOrStartingTurn),
+                1 => matches!(reason, R::BackgroundTask { .. }),
+                _ => matches!(reason, R::ActiveCheckpointBarrier),
+            },
+            "{reason:?}"
+        );
+    }
+}
+
+#[test]
+fn reserve_suspend_recheck_refuses_buffered_turn_before_barrier_ready() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    let request = RelayRequest::ReserveSuspendIdle {
+        command_id: "suspend-command".into(),
+    };
+    let first = relay.handle(relay_request("first", request.clone()));
+    assert!(matches!(
+        first.body,
+        RelayResponseBody::Ok {
+            payload: RelayResponsePayload::SuspendReservation {
+                ordinal: Some(_),
+                ..
+            }
+        }
+    ));
+    relay
+        .record_observation(RelayObservation::HarnessTurnStarted { started_at_ms: 1 })
+        .unwrap();
+    let second = relay.handle(relay_request("second", request));
+    assert!(matches!(
+        second.body,
+        RelayResponseBody::Ok {
+            payload: RelayResponsePayload::SuspendReservation {
+                ordinal: None,
+                refused: Some(mj_core::relay::SuspendBusyReason::RunningOrStartingTurn)
+            }
+        }
+    ));
+}
+
+// Hard-won: #1765: suspend must refuse work instead of interrupting it.
+#[test]
+fn reserve_suspend_refuses_each_busy_state_without_mutation() {
+    use mj_core::relay::SuspendBusyReason as R;
+    for case in 0..11 {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = ready_suspend_relay(temp.path());
+        match case {
+            0 => relay.snapshot.execution = RelayExecutionState::Running,
+            1 => {
+                relay
+                    .agent_terminal_started(ActiveAgentTerminal {
+                        terminal_id: "terminal".into(),
+                        command: "sleep".into(),
+                        started_at_ms: 1,
+                    })
+                    .unwrap();
+            }
+            2 => relay.set_background_work_policy(BackgroundWorkPolicy::KimiTasks),
+            3 => {
+                relay.snapshot.queued_prompts.push(QueuedRelayPrompt {
+                    command_id: "prompt-command".into(),
+                    created_at_ms: 1,
+                });
+            }
+            4 => {
+                submit_relay(
+                    &mut relay,
+                    "mailbox-event-command",
+                    RelayCommand::DeliverMailboxEvent {
+                        event: mailbox_fixture_event("pending-key", false),
+                    },
+                );
+            }
+            5 => {
+                relay.reviewer_admissions.insert(1, "review".into());
+            }
+            6 => relay.set_acp_ready(false),
+            7 => relay.snapshot.review_open = true,
+            8 => {
+                relay.active_hook_lease = Some(MailboxHookLease {
+                    lease_id: "lease".into(),
+                    events: vec![mailbox_fixture_event("leased-key", true)],
+                    hook_event: "test".into(),
+                    expires_at_ms: i64::MAX,
+                    steering: None,
+                })
+            }
+            9 => relay.task_settled_at_ms = Some(epoch_millis()),
+            10 => relay.set_turn_verdict_harness(HarnessKind::Codex),
+            _ => unreachable!(),
+        }
+        let before = relay.operational_state().latest_ordinal;
+        let response = relay.handle(relay_request(
+            "reserve",
+            RelayRequest::ReserveSuspendIdle {
+                command_id: "suspend-command".into(),
+            },
+        ));
+        let RelayResponseBody::Ok {
+            payload:
+                RelayResponsePayload::SuspendReservation {
+                    ordinal: None,
+                    refused: Some(reason),
+                },
+        } = response.body
+        else {
+            panic!("{response:?}")
+        };
+        assert!(
+            match case {
+                0 => matches!(reason, R::RunningOrStartingTurn),
+                1 => matches!(reason, R::BackgroundTask { .. }),
+                2 => matches!(reason, R::UnknownBackgroundWork),
+                3 => matches!(reason, R::QueuedPrompts { .. }),
+                4 => matches!(reason, R::UndeliveredMailbox { .. }),
+                5 | 7 => matches!(reason, R::ReviewInProgress),
+                6 | 9 => matches!(reason, R::RunningOrStartingTurn),
+                8 => matches!(reason, R::UndeliveredMailbox { count: 1 }),
+                10 => matches!(reason, R::UnknownBackgroundWork),
+                _ => unreachable!(),
+            },
+            "case {case}: {reason:?}, state: {:#?}",
+            relay.operational_state()
+        );
+        assert_eq!(relay.operational_state().latest_ordinal, before);
+    }
 }

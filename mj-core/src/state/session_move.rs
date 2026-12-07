@@ -430,6 +430,21 @@ pub enum MovePhase {
 }
 
 impl MovePhase {
+    /// Whether this phase represents a Move still being executed.
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Capturing
+                | Self::Transferring
+                | Self::Restoring
+                | Self::DestinationStarting
+                | Self::DestinationOwns
+                | Self::SourceRetired
+                | Self::QueueAdmitted
+                | Self::DispatchReleased
+        )
+    }
+
     /// True once the cross-target Move has crossed its commit point and the
     /// destination durably owns the session.
     pub const fn destination_owns(self) -> bool {
@@ -581,7 +596,9 @@ impl LegacyMoveOperation {
     pub fn into_retryable_move_operation(&self, session_id: &str) -> MoveOperation {
         let sel = self.selection.as_ref();
         MoveOperation {
+            accepted_origins: Default::default(),
             quota_stop_reason: self.quota_stop_reason.clone(),
+            quota_completed_command_id: None,
             quota_continuation: self.quota_continuation,
             prepared_destination: self.prepared_destination.clone(),
             accepted_preparation: None,
@@ -932,9 +949,14 @@ impl InPlaceMoveState {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "MoveOperationWire")]
 pub struct MoveOperation {
+    #[serde(default)]
+    pub accepted_origins:
+        std::collections::BTreeMap<String, crate::relay::protocol::AcceptedOrigin>,
     /// Daemon-owned continuation after an automatic quota profile switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_completed_command_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_continuation: Option<QuotaMoveContinuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1014,8 +1036,12 @@ pub struct MoveOperation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MoveOperationWire {
+    #[serde(default)]
+    accepted_origins: std::collections::BTreeMap<String, crate::relay::protocol::AcceptedOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quota_stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quota_completed_command_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quota_continuation: Option<QuotaMoveContinuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1082,8 +1108,13 @@ struct MoveOperationWire {
 
 #[derive(Serialize)]
 struct MoveOperationSerialize<'a> {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    accepted_origins:
+        &'a std::collections::BTreeMap<String, crate::relay::protocol::AcceptedOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     quota_stop_reason: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota_completed_command_id: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     quota_continuation: &'a Option<QuotaMoveContinuation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1150,7 +1181,9 @@ fn slice_is_empty<T>(values: &&[T]) -> bool {
 impl<'a> From<&'a MoveOperation> for MoveOperationSerialize<'a> {
     fn from(op: &'a MoveOperation) -> Self {
         Self {
+            accepted_origins: &op.accepted_origins,
             quota_stop_reason: &op.quota_stop_reason,
+            quota_completed_command_id: &op.quota_completed_command_id,
             quota_continuation: &op.quota_continuation,
             prepared_destination: &op.prepared_destination,
             accepted_preparation: &op.accepted_preparation,
@@ -1237,7 +1270,9 @@ impl TryFrom<MoveOperationWire> for MoveOperation {
             }
         };
         Ok(MoveOperation {
+            accepted_origins: wire.accepted_origins,
             quota_stop_reason: wire.quota_stop_reason,
+            quota_completed_command_id: wire.quota_completed_command_id,
             quota_continuation: wire.quota_continuation,
             prepared_destination: wire.prepared_destination,
             accepted_preparation: wire.accepted_preparation,
@@ -1426,17 +1461,7 @@ impl MoveOperation {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(
-            self.phase,
-            MovePhase::Capturing
-                | MovePhase::Transferring
-                | MovePhase::Restoring
-                | MovePhase::DestinationStarting
-                | MovePhase::DestinationOwns
-                | MovePhase::SourceRetired
-                | MovePhase::QueueAdmitted
-                | MovePhase::DispatchReleased
-        )
+        self.phase.is_active()
     }
 }
 

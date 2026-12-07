@@ -26,6 +26,19 @@ pub(super) fn retains_prompt_input(outcome: &RelayCommandOutcome) -> bool {
 }
 
 impl RelaySnapshot {
+    pub(super) fn apply_steering_decision(&mut self, event: SteeringEvent) {
+        use crate::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(self);
+        let Some(DispatchEffect::SteeringState(steering)) =
+            step(&mut machine, DispatchEvent::SteeringTransition(event)).pop()
+        else {
+            unreachable!("steering transition must return a state")
+        };
+        self.steering = steering;
+    }
+
     /// Drop execution payloads only after every side effect of a terminal event.
     pub fn compact_terminal_commands(&mut self) -> Result<bool> {
         let mut changed = false;
@@ -89,14 +102,19 @@ pub(super) fn cancels_capacity_retry(command: &RelayCommand) -> bool {
 impl RelaySnapshot {
     pub fn finalize_steering_and_cancelling(&mut self) {
         let snapshot = self;
-        if let Some(steering) = snapshot.steering.as_mut()
-            && (steering.holds_queue() || steering.status == SteeringStatus::Failed)
-            && !snapshot
-                .queued_prompts
-                .iter()
-                .any(|q| q.command_id == steering.queued_prompt_id)
-        {
-            steering.status = SteeringStatus::Resolved;
+        if snapshot.steering.is_some() {
+            use crate::relay::dispatch_machine::{
+                DispatchEffect, DispatchEvent, DispatchMachine, step,
+            };
+            let mut machine = DispatchMachine::borrowed(snapshot);
+            let Some(DispatchEffect::FinalizeSteering(resolve)) =
+                step(&mut machine, DispatchEvent::FinalizeSteering).pop()
+            else {
+                unreachable!("steering finalization must return a state")
+            };
+            if resolve && let Some(steering) = snapshot.steering.as_mut() {
+                steering.status = SteeringStatus::Resolved;
+            }
         }
         if snapshot.cancelling_prompt_id.as_ref().is_some_and(|id| {
             snapshot.active_prompt.as_ref().map(|p| &p.command_id) != Some(id)
@@ -586,13 +604,13 @@ impl RelaySnapshot {
                 active_prompt_id,
                 queued_prompt_id,
             } => {
-                snapshot.steering = Some(SteeringOperation {
+                snapshot.apply_steering_decision(SteeringEvent::Queued(SteeringOperation {
                     command_id: command_id.to_owned(),
                     active_prompt_id: active_prompt_id.clone(),
                     queued_prompt_id: queued_prompt_id.clone(),
                     status: SteeringStatus::Pending,
                     message: None,
-                });
+                }));
             }
             RelayCommand::CancelTurnFor { active_prompt_id }
             | RelayCommand::ApplyQueuedFor {
@@ -1197,18 +1215,17 @@ impl RelaySnapshot {
                     if steering.command_id != steering_id {
                         bail!("steering identity changed");
                     }
-                    steering.status = SteeringStatus::Resolved;
+                    snapshot.apply_steering_decision(SteeringEvent::ResolveCompleted);
                 }
             }
             (
                 control @ (RelayCommand::Cancel | RelayCommand::Steer { .. }),
                 RelayCommandOutcome::Steered { queued_command_id },
             ) => {
-                if let Some(steering) = snapshot.steering.as_mut()
-                    && steering.command_id == command_id
-                {
-                    steering.status = SteeringStatus::Applied;
-                    steering.message = None;
+                if snapshot.steering.is_some() {
+                    snapshot.apply_steering_decision(SteeringEvent::Applied {
+                        command_id: command_id.to_owned(),
+                    });
                 }
                 let queued = snapshot
                     .queued_prompts
@@ -1287,11 +1304,10 @@ impl RelaySnapshot {
                 // The turn it targeted had already ended, so nothing was
                 // delivered and there is nothing for the user to decide:
                 // the prompt runs next from the queue.
-                if let Some(steering) = snapshot.steering.as_mut()
-                    && steering.command_id == command_id
-                {
-                    steering.status = SteeringStatus::Resolved;
-                    steering.message = None;
+                if snapshot.steering.is_some() {
+                    snapshot.apply_steering_decision(SteeringEvent::Returned {
+                        command_id: command_id.to_owned(),
+                    });
                 }
             }
             (RelayCommand::Close { .. }, RelayCommandOutcome::Closed) => {
@@ -1560,15 +1576,18 @@ impl RelaySnapshot {
         if command.kind() != observed_command {
             bail!("terminated command {command_id} has the wrong command identity");
         }
-        if let Some(steering) = snapshot.steering.as_mut()
-            && steering.command_id == command_id
-        {
-            steering.status = if state == RelayDispatchState::Rejected {
-                SteeringStatus::Failed
+        if snapshot.steering.is_some() {
+            snapshot.apply_steering_decision(if state == RelayDispatchState::Rejected {
+                SteeringEvent::Failed {
+                    command_id: command_id.to_owned(),
+                    message: message.to_owned(),
+                }
             } else {
-                SteeringStatus::Unconfirmed
-            };
-            steering.message = Some(message.to_owned());
+                SteeringEvent::Interrupted {
+                    command_id: command_id.to_owned(),
+                    message: message.to_owned(),
+                }
+            });
         }
         if let RelayCommand::CancelTurnFor { active_prompt_id }
         | RelayCommand::ApplyQueuedFor {

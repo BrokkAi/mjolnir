@@ -22,7 +22,8 @@ impl ReviewerAdmission {
         relay
             .write(move |owner| -> Result<Self> {
                 anyhow::ensure!(
-                    !owner.checkpoint_only
+                    !owner.is_quiesced()
+                        && !owner.checkpoint_only
                         && owner.snapshot.execution != RelayExecutionState::Closed
                         && owner.snapshot.checkpoint_barrier.is_none()
                         && !owner.pending_checkpoint_barrier(),

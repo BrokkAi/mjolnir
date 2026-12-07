@@ -2051,6 +2051,28 @@ fn controller_store_lock_excludes_a_second_process_owner() {
     run_controller_lock_probe(directory.path(), false);
 }
 
+#[test]
+fn controller_lock_is_free_does_not_create_or_validate_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("absent");
+    assert!(ControllerStoreGuard::lock_is_free_at(&root).unwrap());
+    assert!(!root.exists());
+
+    std::fs::create_dir(&root).unwrap();
+    let layout = mj_core::config::DataLayout::at(&root);
+    std::fs::write(layout.instance_identity(), b"invalid identity").unwrap();
+    let file = std::fs::File::create(layout.controller_lock()).unwrap();
+    assert!(ControllerStoreGuard::lock_is_free_at(&root).unwrap());
+    file.try_lock().unwrap();
+    assert!(!ControllerStoreGuard::lock_is_free_at(&root).unwrap());
+    file.unlock().unwrap();
+    assert!(ControllerStoreGuard::lock_is_free_at(&root).unwrap());
+    assert_eq!(
+        std::fs::read(layout.instance_identity()).unwrap(),
+        b"invalid identity"
+    );
+}
+
 // A corrupt or unreadable ownership identity must stop the controller from
 // starting. Replacing it would orphan every worker stamped with the old value.
 #[test]

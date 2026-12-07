@@ -23,6 +23,9 @@ use crate::targets::{AdditionalMount, validate_additional_mounts};
 
 pub const STATE_VERSION: u32 = 1;
 
+pub mod source_cut_machine;
+pub mod worker_restart_machine;
+
 mod target_runtime;
 pub use target_runtime::{
     ContainerSettings, TargetConnection, TargetRuntimeSettings, ToolCachePlacement,
@@ -32,6 +35,7 @@ pub use target_runtime::{
 mod session_configuration;
 pub use session_configuration::SessionConfiguration;
 
+pub mod move_machine;
 mod session_move;
 pub use session_move::*;
 mod container_upgrade;
@@ -410,6 +414,8 @@ pub struct MaterializedSession {
     /// caller can still read how the last turn ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_outcome: Option<MaterializedTurnOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_command_result: Option<crate::event_outcome::CommandResult>,
 }
 
 /// The small portion of a durable projection needed to populate dashboard
@@ -491,6 +497,7 @@ impl MaterializedSession {
             pending_elicitations: Vec::new(),
             active_turn: None,
             last_turn_outcome: None,
+            last_command_result: None,
         }
     }
 
@@ -1811,6 +1818,16 @@ pub struct SessionRecord {
     /// proves its machine.
     #[serde(skip)]
     pub machine_id: Option<crate::config::MachineId>,
+    /// The native conversation this session was in as of its last lifecycle
+    /// handoff (adoption, park, repair, Move), not a live copy: while a worker
+    /// runs, its relay journal owns the current native session ID, which a
+    /// `/clear` or an unused-thread replacement changes without the daemon. A
+    /// running session's current post-clear conversation is therefore
+    /// recognized only from its next lifecycle handoff, when the row is written
+    /// and the store logs the identity it replaced. Readers that must
+    /// recognize every conversation a session has been in take the union of
+    /// this and the store's conversation log
+    /// (`session_native_conversations`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1847,6 +1864,9 @@ pub struct SessionRecord {
     /// Committed mirror publication, loaded from the store and never persisted in session JSON.
     #[serde(skip)]
     pub published_mirror_at_ms: Option<i64>,
+    /// Lifecycle generation ownership, loaded from the store for daemon decisions.
+    #[serde(skip)]
+    pub lifecycle_generation_pinned: bool,
 }
 
 impl SessionRecord {

@@ -283,11 +283,12 @@ fn recover_worker_with_admission(
             .transpose()?
             .flatten()
             .is_some_and(|intent| intent.target == plan.source_target);
-        match String::from_utf8_lossy(&output.stdout).trim() {
-            "alive" if restart_pending => Ok(WorkerRecoveryOutcome::Starting),
-            "starting" => Ok(WorkerRecoveryOutcome::Starting),
-            "alive" if !restart_unresponsive => Ok(WorkerRecoveryOutcome::Alive),
-            "alive" => {
+        let liveness = String::from_utf8_lossy(&output.stdout);
+        use mj_core::state::worker_restart_machine::{Recovery, recovery};
+        match recovery(liveness.trim(), restart_pending, restart_unresponsive) {
+            Recovery::Starting => Ok(WorkerRecoveryOutcome::Starting),
+            Recovery::Alive => Ok(WorkerRecoveryOutcome::Alive),
+            Recovery::RestartUnresponsive => {
                 if let Some(full) = storage_forbids_restart(&plan, session_id) {
                     return Ok(full);
                 }
@@ -305,7 +306,7 @@ fn recover_worker_with_admission(
                 restart_owned_worker(&plan, session_id, executor, false)?;
                 Ok(WorkerRecoveryOutcome::RestartedUnresponsive)
             }
-            "dead" => {
+            Recovery::Dead => {
                 // Reading the exit record tells the storage owner about a
                 // full disk. Check that first: a harness that failed to open
                 // for lack of space waits and restarts once space returns, as
@@ -356,7 +357,10 @@ fn recover_worker_with_admission(
                 restart_owned_worker(&plan, session_id, executor, true)?;
                 Ok(WorkerRecoveryOutcome::RestartedDead)
             }
-            output => bail!("worker liveness probe returned unexpected output {output:?}"),
+            Recovery::Unknown => bail!(
+                "worker liveness probe returned unexpected output {:?}",
+                liveness.trim()
+            ),
         }
     };
     match owner {
@@ -429,15 +433,20 @@ fn restart_owned_worker(
             }
         }
     }
+    if let Some(owner) = owner.as_ref() {
+        match mj_core::state::worker_restart_machine::before_start_worker() {
+            mj_core::state::worker_restart_machine::Effect::AdvancePhase(phase) => {
+                crate::database::advance_worker_restart(
+                    owner.session_id(),
+                    owner.operation_id(),
+                    phase,
+                )?;
+            }
+            _ => unreachable!("worker launch returned an unrelated effect"),
+        }
+    }
     plan.restart
         .execute(executor, &mj_worker_staging::worker_binary::ControlWorker)?;
-    if let Some(owner) = owner.as_ref() {
-        crate::database::advance_worker_restart(
-            owner.session_id(),
-            owner.operation_id(),
-            crate::database::WorkerRestartPhase::AwaitingReadiness,
-        )?;
-    }
     Ok(())
 }
 

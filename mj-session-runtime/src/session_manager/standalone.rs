@@ -85,6 +85,7 @@ pub struct StandaloneSession {
     /// Strictly increasing per fresh connection; see
     /// [`NEXT_CONNECTION_GENERATION`].
     connection_generation: u64,
+    projection_generation: u64,
     pub client: RelayClient,
     pub materialized: MaterializedSession,
     pub window: mj_core::state::ProjectionWindow,
@@ -115,6 +116,18 @@ pub(super) enum ConnectionActivity {
 }
 
 impl StandaloneSession {
+    fn check_projection_generation(&self, durable_generation: u64) -> Result<()> {
+        if durable_generation != self.projection_generation {
+            return Err(crate::database::ProjectionSupersededError {
+                session_id: self.materialized.session_id.clone(),
+                expected_generation: self.projection_generation,
+                durable_generation,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     /// The identity of this fresh connection. Every view published for it
     /// carries the same value until a new connection replaces it.
     pub fn connection_generation(&self) -> u64 {
@@ -138,6 +151,12 @@ impl StandaloneSession {
         prepared: Option<RelayClient>,
         baseline: Option<mj_core::relay::LiveSessionBaseline>,
     ) -> Result<Self> {
+        let session = target.session_id.clone();
+        let expected_generation = mj_core::runtime::spawn_blocking(move || {
+            crate::database::read_projection_generation_if_present(&session)
+        })
+        .await??
+        .unwrap_or(0);
         // Reach the worker before reading the projection. A stored session can
         // be tens of megabytes, and the reconnect loop would otherwise pay that
         // whole synchronous read on every attempt against a worker that is down.
@@ -145,18 +164,32 @@ impl StandaloneSession {
             Some(client) => client,
             None => RelayClient::connect(&target.spec, &target.session_id).await?,
         };
+        let operational = client.status().await?;
+        let (materialized, window, projection_generation) =
+            load_projection(&target.session_id).await?;
+        if projection_generation != expected_generation {
+            return Err(crate::database::ProjectionSupersededError {
+                session_id: target.session_id.clone(),
+                expected_generation,
+                durable_generation: projection_generation,
+            }
+            .into());
+        }
         let session = target.session_id.clone();
         let protocol = client.protocol_version();
         mj_core::runtime::spawn_blocking(move || {
-            crate::database::record_operator_away_worker_protocol(session, protocol)
+            crate::database::record_operator_away_worker_protocol(
+                session,
+                projection_generation,
+                protocol,
+            )
         })
         .await
         .context("record negotiated worker protocol")??;
-        let operational = client.status().await?;
-        let (materialized, window) = load_projection(&target.session_id).await?;
         let mut connection = Self {
             last_ack_sent: None,
             connection_generation: next_connection_generation(),
+            projection_generation,
             client,
             materialized,
             window,
@@ -184,9 +217,14 @@ impl StandaloneSession {
             Self::cache_baseline_attachments(&mut connection.client, &baseline).await?;
             let projection =
                 mj_transcript::projection::materialized_session_from_live_baseline(&baseline)?;
-            crate::database::install_live_session_baseline(&projection, baseline)?;
-            (connection.materialized, connection.window) =
-                load_projection(&target.session_id).await?;
+            crate::database::install_live_session_baseline(
+                &projection,
+                baseline,
+                connection.projection_generation,
+            )?;
+            let (materialized, window, generation) = load_projection(&target.session_id).await?;
+            connection.check_projection_generation(generation)?;
+            (connection.materialized, connection.window) = (materialized, window);
         }
         let loaded_ordinal = connection.materialized.applied_event_ordinal;
         connection.sync_in_place().await?;
@@ -196,9 +234,11 @@ impl StandaloneSession {
             let session = connection.materialized.session_id.clone();
             let digest = connection.materialized.applied_event_digest.clone();
             let title = connection.window.resolved_title(&connection.materialized);
+            let generation = connection.projection_generation;
             mj_core::runtime::spawn_blocking(move || {
                 crate::database::set_session_acp_title_at_projection(
                     session,
+                    generation,
                     loaded_ordinal,
                     digest,
                     title,
@@ -413,6 +453,13 @@ impl StandaloneSession {
         reference: &mj_core::attachment::FileAttachmentRef,
     ) -> Result<()> {
         self.client.ensure_file_attachment(reference).await
+    }
+
+    pub async fn reserve_suspend_idle(
+        &mut self,
+        command_id: String,
+    ) -> Result<std::result::Result<u64, mj_core::relay::SuspendBusyReason>> {
+        self.client.reserve_suspend_idle(command_id).await
     }
 
     pub async fn reserve_idle(&mut self, command_id: String) -> Result<bool> {
@@ -631,7 +678,9 @@ impl StandaloneSession {
             }
             // Another connection can commit and ACK beyond our cursor. Try
             // its durable projection first, then attach from that exact cursor.
-            let (durable, window) = load_projection(&self.materialized.session_id).await?;
+            let (durable, window, generation) =
+                load_projection(&self.materialized.session_id).await?;
+            self.check_projection_generation(generation)?;
             if let Some(ProjectionAdvancedError { required }) = advancement
                 && (durable.applied_event_ordinal <= after_ordinal
                     || durable.applied_event_ordinal < required.ordinal
@@ -952,14 +1001,23 @@ impl StandaloneSession {
     ) -> Result<()> {
         let ordinal = self.materialized.applied_event_ordinal;
         let digest = self.materialized.applied_event_digest.clone();
+        let generation = self.projection_generation;
         let installed = mj_core::runtime::spawn_blocking(move || {
-            crate::database::repair_materialized_session_if_current(&replacement, ordinal, &digest)
+            crate::database::repair_materialized_session_if_current(
+                &replacement,
+                generation,
+                ordinal,
+                &digest,
+            )
         })
         .await
         .context("projection repair writer failed")??;
         // Reload either the repair or the concurrent winner; never replay from
         // a replacement that lost its atomic writer decision.
-        (self.materialized, self.window) = load_projection(&self.materialized.session_id).await?;
+        let (materialized, window, generation) =
+            load_projection(&self.materialized.session_id).await?;
+        self.check_projection_generation(generation)?;
+        (self.materialized, self.window) = (materialized, window);
         if !installed {
             tracing::debug!(session_id = %self.materialized.session_id,
                 "projection advanced during repair; using the durable winner");
@@ -1144,6 +1202,15 @@ impl StandaloneSession {
         let event_count = events.len();
         let transaction_count = event_count.div_ceil(PROJECTION_TRANSACTION_EVENT_BUDGET);
         let started = Instant::now();
+        if events.is_empty() {
+            let session = self.materialized.session_id.clone();
+            let durable_generation = mj_core::runtime::spawn_blocking(move || {
+                crate::database::read_projection_generation_if_present(&session)
+            })
+            .await??
+            .unwrap_or(0);
+            self.check_projection_generation(durable_generation)?;
+        }
         for events in events.chunks(PROJECTION_TRANSACTION_EVENT_BUDGET) {
             let prior_ordinal = self.materialized.applied_event_ordinal;
             let mut health_observations = Vec::new();
@@ -1208,6 +1275,7 @@ impl StandaloneSession {
                     | mj_core::event_outcome::TurnResultKind::Interrupted => {}
                 }
             }
+            let projection_generation = self.projection_generation;
             let session_id = self.materialized.session_id.clone();
             let profile_health = crate::profile_health::shared();
             for (command_id, observed_at, observation) in health_observations {
@@ -1332,7 +1400,7 @@ impl StandaloneSession {
                             }
                         }
                     }
-                    apply_projection_page(&session_id, move |committed| {
+                    apply_projection_page(&session_id, projection_generation, move |committed| {
                         for (ordinal, previous_digest, digest, mutation, steering) in prepared {
                             match committed.apply(ordinal, &previous_digest, &digest, &mutation)? {
                                 ProjectionApplyOutcome::Applied => {}
@@ -1383,9 +1451,11 @@ impl StandaloneSession {
         );
         if event_count != 0 && self.materialized.execution == MaterializedExecutionState::Idle {
             let session_id = self.materialized.session_id.clone();
+            let projection_generation = self.projection_generation;
             match mj_core::runtime::spawn_blocking(move || {
                 crate::database::spill_and_trim_settled_tools_versioned(
                     &session_id,
+                    projection_generation,
                     delivered_through,
                 )
             })
@@ -1409,6 +1479,9 @@ impl StandaloneSession {
                     }
                 }
                 Ok(_) => {}
+                Err(error) if error.is::<crate::database::ProjectionSupersededError>() => {
+                    return Err(error);
+                }
                 Err(error) => tracing::warn!(
                     session_id = %self.materialized.session_id, error = %format!("{error:#}"),
                     "could not spill settled tool details at committed relay frontier"

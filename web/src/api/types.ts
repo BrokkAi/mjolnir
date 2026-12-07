@@ -1264,6 +1264,7 @@ export type OperationConsent = 'None' | 'Any' | { Shown: GitOperation[] };
 
 /** `mj-core/src/suspend_consent.rs` `SuspendConsent`. */
 export interface SuspendConsent {
+  interrupt?: boolean;
   discard_untracked?: UntrackedConsent;
   abort_operations?: OperationConsent;
   without_checkpoint?: boolean;
@@ -1949,6 +1950,7 @@ export type ControllerAction =
   | {
       action: 'suspend';
       session_id: string;
+      interrupt?: boolean;
       discard_untracked?: UntrackedConsent;
       abort_operations?: OperationConsent;
       without_checkpoint?: boolean;

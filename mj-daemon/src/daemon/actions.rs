@@ -27,6 +27,7 @@ pub(super) async fn handle_action(
                 .map(ToString::to_string)
                 .collect(),
         )),
+        DaemonAction::LaunchIdentity => Ok(DaemonReply::LaunchIdentity(state.launch_id.clone())),
         DaemonAction::Identity => Ok(DaemonReply::Identity(DaemonIdentity {
             instance_id: metadata.instance_id.clone(),
             build_version: metadata.build_version.clone(),

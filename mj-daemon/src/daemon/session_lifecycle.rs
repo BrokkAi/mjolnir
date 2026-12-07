@@ -54,6 +54,7 @@ impl RuntimeState {
         let started = match request {
             SessionLifecycleRequest::Suspend {
                 session_id,
+                interrupt,
                 discard_untracked,
                 abort_operations,
                 without_checkpoint,
@@ -63,6 +64,7 @@ impl RuntimeState {
                 self.start_suspend_session(
                     session_id,
                     mj_core::suspend_consent::SuspendConsent {
+                        interrupt,
                         discard_untracked,
                         abort_operations,
                         without_checkpoint,

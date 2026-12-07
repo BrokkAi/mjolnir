@@ -68,6 +68,11 @@ pub struct WaitObservation {
     pub execution: MaterializedExecutionState,
     pub active_turn: Option<MaterializedTurn>,
     pub last_turn_outcome: Option<MaterializedTurnOutcome>,
+    /// The durable result of the command the wait targets, read by its relay
+    /// acceptance ordinal. A command that ends without a turn — a `/clear`,
+    /// whose completion deliberately leaves no turn outcome — is answerable
+    /// only through this.
+    pub last_command_result: Option<mj_core::event_outcome::CommandResult>,
     /// Command ids of the prompts queued behind the active turn.
     pub queued: Vec<String>,
 
@@ -98,11 +103,13 @@ impl WaitObservation {
         execution: MaterializedExecutionState,
         active_turn: Option<MaterializedTurn>,
         last_turn_outcome: Option<MaterializedTurnOutcome>,
+        last_command_result: Option<mj_core::event_outcome::CommandResult>,
         queued_command_ids: Vec<String>,
     ) {
         self.execution = execution;
         self.active_turn = active_turn;
         self.last_turn_outcome = last_turn_outcome;
+        self.last_command_result = last_command_result;
         self.queued = queued_command_ids;
     }
 
@@ -115,6 +122,7 @@ impl WaitObservation {
             materialized.execution,
             materialized.active_turn.clone(),
             materialized.last_turn_outcome.clone(),
+            materialized.last_command_result.clone(),
             materialized
                 .queued_prompts
                 .iter()
@@ -370,6 +378,25 @@ impl WaitDecision {
             }),
         }
     }
+
+    /// How the command the wait targets ended, from its durable result. A
+    /// command that is not a prompt leaves no turn outcome, so this is the only
+    /// answer a wait on its acceptance ordinal has.
+    pub fn from_command_result(result: &mj_core::event_outcome::CommandResult) -> Self {
+        use mj_core::event_outcome::CommandResultKind;
+        let outcome = match result.outcome {
+            CommandResultKind::Succeeded => WaitOutcome::Finished,
+            CommandResultKind::Cancelled => WaitOutcome::Cancelled,
+            CommandResultKind::Rejected | CommandResultKind::Failed => WaitOutcome::Error,
+        };
+        Self {
+            outcome,
+            stop_reason: None,
+            message: result.message.clone(),
+            turn_id: result.accepted_ordinal,
+            turn: None,
+        }
+    }
 }
 
 /// Decide whether this observation ends the wait.
@@ -401,10 +428,13 @@ impl WaitDecision {
 ///    any initialization result that raced with the close request.
 /// 2. A launch failure or failed initialization is reported before a turn; a durable
 ///    failed lifecycle ends it as `error` even after a daemon restart.
-/// 3. A wait on turn N answers once the latest turn outcome was accepted at or
-///    after N and that turn has ended. It never waits for what the session
-///    does next; the response names that as `next`. A session keeps only its
-///    latest outcome, so the answer can describe a later turn than N.
+/// 3. A wait on turn N answers first from the durable result of the command
+///    accepted at exactly N, when one was recorded: a command that ends without
+///    a turn (`/clear`) has no turn outcome at all. Otherwise it answers once
+///    the latest turn outcome was accepted at or after N and that turn has
+///    ended. It never waits for what the session does next; the response names
+///    that as `next`. A session keeps only its latest outcome, so the answer
+///    can describe a later turn than N.
 /// 4. A wait without a turn answers once the session has settled, with how
 ///    the latest turn ended. A settled session with no turn at all has
 ///    nothing to wait for and answers `finished` at once.
@@ -479,6 +509,17 @@ pub fn resolve_wait(observation: &WaitObservation, request: &WaitRequest) -> Opt
         ));
     }
     if let Some(target) = request.turn_id {
+        // The result of the command accepted at exactly `target` answers first.
+        // It is the only answer for a command that ends without a turn, and it
+        // must win over the session's latest turn outcome, which a later prompt
+        // would otherwise pass off as this command's ending.
+        if let Some(result) = observation
+            .last_command_result
+            .as_ref()
+            .filter(|result| result.accepted_ordinal == Some(target))
+        {
+            return Some(WaitDecision::from_command_result(result));
+        }
         let ended = observation
             .last_turn_outcome
             .as_ref()

@@ -9,42 +9,25 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::checkpoint_transfer::{
-    CheckpointTransfer, capture_stdin_command, export_stdin_command, pack_stdin_command,
-};
 use crate::session_manager::{
     ManagedSessionHandle, ManagedSessionLease, SessionManagerControl, StandaloneSession,
     new_command_id, worker_connect_needs_restart,
 };
 use crate::worker_client::RelayRejected;
-use mj_checkpoint::archive::{
-    BundleManifest, CanonicalSessionSnapshot, SessionManifest, TargetManifest,
-    verify_archive_streaming,
-};
 use mj_checkpoint::checkpoint::{
-    CHECKPOINT_STAGING_PROTOCOL_VERSION, CapturedCheckpoint, CheckpointCaptureSpec,
-    CheckpointExportSpec, CheckpointPackSpecRef, CheckpointRepositoryCapture,
-    CheckpointRepositorySpec, NO_SESSION_ARTIFACTS, checkpoint_sha256,
-    current_native_session_is_unused,
+    CheckpointRepositoryCapture, CheckpointRepositorySpec, checkpoint_sha256,
 };
 use mj_core::config::HarnessKind;
 use mj_core::state::{
     CheckpointMetadata, ManagedSessionSnapshot, SessionRecord, SessionState, State,
 };
-use mj_transcript::projection::canonical_session_from_materialized_owned;
 
-use crate::targets::{
-    self, CommandExecutor, CommandOutput, CommandSpec, ProvisionStage, ProvisionStageGuard,
-};
+use crate::targets::{self, CommandExecutor, CommandOutput, CommandSpec};
 use mj_core::relay::{RelayCommand, RelayCursor, RelayExecutionState};
 
 use super::backend::backend_locator;
-use super::readiness::wait_for_native_session_in_stage;
 use super::worker_restart::{InstalledWorkerRestart, RESTART_FOR_CHECKPOINT};
-use super::{
-    Controller, execute_checked, now, persist_session_record_transition_or_restore,
-    target_profile_home,
-};
+use super::{Controller, execute_checked};
 
 /// Where one session's work lives on its target.
 ///
@@ -89,21 +72,6 @@ pub(in crate::controller) const CHECKPOINT_CANCEL_TIMEOUT: Duration = Duration::
 pub(in crate::controller) const CHECKPOINT_BARRIER_TIMEOUT_AFTER_RESTART: Duration =
     Duration::from_secs(300);
 
-/// Whether a checkpoint whose worker restart failed should start the worker
-/// once more without its harness. That restart only fails this way when the
-/// worker was stopped and none came back, often because the harness itself
-/// cannot start (R4-3). A checkpoint needs only the relay journal and the
-/// files on the target, so a suspend or move, which holds the latch through
-/// close and is ending the session anyway, can still save it. A routine
-/// recovery copy does not: the session would be left unable to run.
-pub(super) fn restart_falls_back_to_checkpoint_only(
-    exclusivity: LatchExclusivity,
-    error: &anyhow::Error,
-) -> bool {
-    exclusivity == LatchExclusivity::HoldThroughClose
-        && super::worker_restart::WorkerRestartLeftNoWorker::marks(error)
-}
-
 mod archives;
 pub use archives::*;
 mod export;
@@ -118,9 +86,7 @@ mod lease;
 pub use lease::*;
 mod barrier;
 mod latched;
-pub(in crate::controller) use latched::{
-    BarrierRecovery, BarrierRecoveryOutcome, lost_wakes_notice,
-};
+pub(in crate::controller) use latched::{BarrierRecoveryOutcome, lost_wakes_notice};
 pub(super) mod layout;
 mod persist;
 mod relay;

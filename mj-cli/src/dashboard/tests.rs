@@ -137,6 +137,7 @@ fn populated_dashboard_with(adjust: impl FnOnce(&mut State)) -> DashboardState {
             id.into(),
             mj_core::state::SessionRecord {
                 published_mirror_at_ms: None,
+                lifecycle_generation_pinned: false,
                 oracle_choice: None,
                 oracle: true,
                 notifications_ignored: false,
@@ -1105,6 +1106,7 @@ fn missing_target_poll_preserves_the_daemon_notice() {
 fn live_session(id: &str, created_at: &str) -> mj_core::state::SessionRecord {
     mj_core::state::SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

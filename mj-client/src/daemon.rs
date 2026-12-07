@@ -704,6 +704,8 @@ pub struct ResumeSessionRequest {
 pub enum SessionLifecycleRequest {
     Suspend {
         session_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupt: bool,
         #[serde(default)]
         discard_untracked: mj_core::suspend_consent::UntrackedConsent,
         #[serde(default)]
@@ -956,6 +958,9 @@ pub enum DaemonAction {
     /// treat any failure, including a dropped connection or an error frame,
     /// as "unknown" and say nothing about what the upgrade is waiting for.
     UpgradeBlockers,
+    /// Launch ID of this daemon, if it has an exit waiter. Older daemons may
+    /// close the connection on this unknown request; callers must reconnect.
+    LaunchIdentity,
     /// This daemon's per-start identity, build and placement. Added after
     /// protocol 74, so it is deliberately not part of the frozen management
     /// subset: a client asks only a daemon of its own protocol.
@@ -1055,6 +1060,7 @@ pub enum DaemonReply {
     /// Labels for the work holding an automatic handoff open, empty when
     /// nothing is. Answers `DaemonAction::UpgradeBlockers`.
     UpgradeBlockers(Vec<String>),
+    LaunchIdentity(Option<String>),
     Identity(DaemonIdentity),
     Status(DaemonStatus),
     Done,
@@ -1384,7 +1390,7 @@ pub fn process_is_alive(pid: u32) -> bool {
 pub fn read_metadata() -> Result<DaemonMetadata> {
     let metadata = read_metadata_any()?;
     ensure!(
-        metadata.protocol_version == PROTOCOL_VERSION,
+        same_daemon_protocol(metadata.protocol_version),
         "daemon protocol {} is incompatible with client protocol {}",
         metadata.protocol_version,
         PROTOCOL_VERSION
@@ -1687,6 +1693,13 @@ impl DaemonClient {
 
     pub async fn http(&mut self) -> Result<crate::http::HttpDaemonClient> {
         crate::http::HttpDaemonClient::from_daemon_client(self).await
+    }
+
+    pub async fn launch_identity(&mut self) -> Result<Option<String>> {
+        match self.request(DaemonAction::LaunchIdentity).await? {
+            DaemonReply::LaunchIdentity(id) => Ok(id),
+            reply => bail!("unexpected daemon launch identity reply {reply:?}"),
+        }
     }
 
     pub async fn identity(&mut self) -> Result<DaemonIdentity> {
@@ -2147,7 +2160,7 @@ impl DaemonClient {
         acknowledge_container_recreation: bool,
     ) -> Result<()> {
         ensure!(
-            self.metadata.protocol_version == PROTOCOL_VERSION,
+            same_daemon_protocol(self.metadata.protocol_version),
             "cannot Restart a session: daemon protocol {} does not match client protocol {}; restart the daemon, then try again",
             self.metadata.protocol_version,
             PROTOCOL_VERSION
@@ -2239,6 +2252,10 @@ impl ManagementClient {
         &self.inner.metadata
     }
 
+    pub async fn launch_identity(&mut self) -> Result<Option<String>> {
+        self.inner.launch_identity().await
+    }
+
     pub async fn identity(&mut self) -> Result<DaemonIdentity> {
         self.inner.identity().await
     }
@@ -2258,6 +2275,11 @@ pub async fn connect_management() -> Result<ManagementClient> {
     Ok(ManagementClient {
         inner: DaemonClient::connect(read_metadata_any()?).await?,
     })
+}
+
+/// Whether the daemon and client use the same wire contract.
+pub fn same_daemon_protocol(protocol: u32) -> bool {
+    protocol == PROTOCOL_VERSION
 }
 
 /// Refuse to speak to a daemon whose protocol this build does not know.

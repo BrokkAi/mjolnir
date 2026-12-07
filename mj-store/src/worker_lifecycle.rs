@@ -52,6 +52,25 @@ pub fn require(session_id: &str) -> Result<WorkerPermit> {
         .with_context(|| format!("worker mutation for {session_id} has no lifecycle owner"))
 }
 
+/// A replacement may open a different native session only when it identifies
+/// the previous one as unused and therefore safely replaceable.
+pub fn restored_native_session_accepted(
+    previous: &str,
+    opened: &str,
+    replaced_unused: Option<&str>,
+) -> bool {
+    mj_core::state::worker_restart_machine::native_session_accepted(
+        previous,
+        opened,
+        replaced_unused,
+    )
+}
+
+pub fn adopt_replacement_native_session(session_id: &str, opened: &str) -> Result<()> {
+    let _owner = require(session_id)?;
+    crate::database::adopt_native_session_id(session_id, opened)
+}
+
 /// Observe a completed boot while holding ownership through the snapshot read.
 /// A live swap retains its owner; an abandoned failed boot can be retried.
 pub fn observe_worker_restart_outcome(
@@ -64,38 +83,33 @@ pub fn observe_worker_restart_outcome(
         let Some(intent) = crate::database::load_worker_restart(session_id)? else {
             return Ok(());
         };
-        if &intent.target != target {
-            return Ok(());
-        }
-        let failed = snapshot.operational.harness_preparation_failed();
-        let ready = snapshot.operational.native_session_is_ready()
-            || snapshot.operational.checkpoint_only
-            || snapshot.operational.execution == mj_core::relay::RelayExecutionState::Closed;
-        if !ready && !failed {
+        use mj_core::state::worker_restart_machine::{is_observable, snapshot_readiness, step, Effect};
+        let (ready, failed) = snapshot_readiness(&snapshot.operational);
+        // Preserve the early return: a foreign or incomplete snapshot must not
+        // trigger a phase read or settle another target's intent.
+        if !is_observable(&intent.target == target, ready, failed) {
             return Ok(());
         }
         if failed {
-            tracing::warn!(
-                session_id,
-                preparation = ?snapshot.operational.harness_preparation,
-                "replacement worker failed harness preparation; releasing failed intent"
-            );
+            tracing::warn!(session_id, preparation = ?snapshot.operational.harness_preparation,
+                "replacement worker failed harness preparation; releasing failed intent");
         }
-        let prepared = crate::database::worker_restart_phase(session_id)?
-            == Some(crate::database::WorkerRestartPhase::Prepared);
-        if !failed && !prepared && !intent.desired_build.is_empty()
-            && snapshot.worker_build.as_ref() != Some(&intent.desired_build) {
-            // Handoff can interrupt a swap before the old process stops. A
-            // ready old worker is an aborted swap, not a pending boot to kill.
+        let phase = crate::database::worker_restart_phase(session_id)?;
+        let outcome = step(true, ready, failed, phase, &intent.desired_build, snapshot.worker_build.as_deref());
+        if outcome == Effect::RetireIntent && !failed && phase != Some(crate::database::WorkerRestartPhase::Prepared) {
             tracing::warn!(session_id, expected = %intent.desired_build,
                 actual = ?snapshot.worker_build, "ready worker did not reach replacement build; releasing failed intent");
         }
-        if !failed && !prepared
-            && (intent.desired_build.is_empty() || snapshot.worker_build.as_ref() == Some(&intent.desired_build))
-        {
-            crate::database::activate_worker_restart(session_id, &intent.operation_id)?;
-        } else {
-            crate::database::finish_worker_restart(session_id, &intent.operation_id)?;
+        match outcome {
+            Effect::Wait => {},
+            Effect::ActivateIntent => {
+                if let Some(opened) = snapshot.operational.native_session_id.as_deref() {
+                    adopt_replacement_native_session(session_id, opened)?;
+                }
+                crate::database::activate_worker_restart(session_id, &intent.operation_id)?;
+            }
+            Effect::RetireIntent => crate::database::finish_worker_restart(session_id, &intent.operation_id)?,
+            _ => unreachable!("observation returned an unrelated effect"),
         }
         Ok(())
     })

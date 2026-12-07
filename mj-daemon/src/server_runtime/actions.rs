@@ -318,6 +318,7 @@ pub(super) async fn apply_phone_action(
         }
         ControllerAction::Suspend {
             session_id,
+            interrupt,
             discard_untracked,
             abort_operations,
             without_checkpoint,
@@ -329,6 +330,7 @@ pub(super) async fn apply_phone_action(
                 .suspend_session_with_consent(
                     session_id,
                     mj_core::suspend_consent::SuspendConsent {
+                        interrupt,
                         discard_untracked,
                         abort_operations,
                         without_checkpoint,

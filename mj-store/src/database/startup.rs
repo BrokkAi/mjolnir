@@ -649,6 +649,13 @@ pub fn fail_unavailable_startup_groups(session_id: &str, error: &str) -> Result<
 }
 
 /// Read only the first unfinished step using the pending-session index.
+pub(super) fn has_pending_startup_delivery_with(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<bool> {
+    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM startup_steps WHERE session_id=?1 AND phase IN ('pending','delivering','accepted','cancelling','rejecting'))", [session_id], |row| row.get(0))?)
+}
+
 pub fn next_startup_delivery(session_id: &str) -> Result<Option<StartupDelivery>> {
     let connection = open_reader(&database_path())?;
     connection.query_row(

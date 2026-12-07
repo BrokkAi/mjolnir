@@ -6,7 +6,6 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use mj_checkpoint::checkpoint::CHECKPOINT_CAPTURE_TEMPORARY_PREFIX;
 use mj_core::remove_tree;
@@ -15,7 +14,6 @@ use crate::database::{
     HostSnapshotCacheEntry, delete_host_snapshot_cache_entry,
     list_overdue_host_snapshot_cache_entries,
 };
-use crate::session_manager::new_command_id;
 use crate::targets::CommandExecutor;
 
 use super::host_cache::{
@@ -27,28 +25,6 @@ use super::host_cache::{
 pub const HOST_SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(48 * 3600);
 
 const OPERATION_PREFIX: &str = "checkpoint";
-
-/// The names one checkpoint operation gives its files in its worker root.
-///
-/// The stage and the archive are named by the operation ID, so two
-/// checkpoints of one session never share one. [`is_checkpoint_leftover`]
-/// recognises the same names.
-pub(super) struct TargetCheckpointOperation {
-    pub(super) id: String,
-    pub(super) stage: String,
-    pub(super) archive: String,
-}
-
-impl TargetCheckpointOperation {
-    pub(super) fn new(worker_root: &str) -> Result<Self> {
-        let id = new_command_id(OPERATION_PREFIX)?;
-        Ok(Self {
-            stage: format!("{worker_root}/{id}-stage"),
-            archive: format!("{worker_root}/{id}.hel.zip"),
-            id,
-        })
-    }
-}
 
 /// Whether a worker root entry is a file a checkpoint operation writes: its
 /// stage, its archive, or the temporary directory the worker seals a stage
@@ -530,6 +506,7 @@ fn tree_bytes(path: &Path) -> u64 {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use anyhow::Result;
     use std::path::PathBuf;
     use std::time::Duration;
 

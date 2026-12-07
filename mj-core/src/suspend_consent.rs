@@ -1,6 +1,16 @@
 //! Typed suspend/move consent and preflight contracts shared across the
 //! checkpoint engine, daemon wire protocol, store, CLI, TUI, and web viewer.
 
+/// Prefix marking fallback metadata identities for unreadable untracked files.
+pub const UNREADABLE_IDENTITY_PREFIX: &str = "unreadable:";
+
+/// Shared hint token for suspend refusals that explicit interrupt consent bypasses.
+pub const INTERRUPT_REFUSAL_HINT: &str = "pass --interrupt";
+
+pub fn is_interrupt_suspend_refusal(error: &str) -> bool {
+    error.contains(INTERRUPT_REFUSAL_HINT)
+}
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -58,6 +68,19 @@ pub enum UntrackedItem {
     },
 }
 
+impl UntrackedItem {
+    pub fn has_unreadable_identity(&self) -> bool {
+        match self {
+            Self::Path { identity, .. }
+            | Self::NestedRepository { identity, .. }
+            | Self::KeepDirFile { identity, .. } => {
+                identity.as_str().starts_with(UNREADABLE_IDENTITY_PREFIX)
+            }
+            Self::Stash { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum UntrackedConsent {
     #[default]
@@ -75,7 +98,9 @@ impl UntrackedConsent {
         match self {
             Self::None => false,
             Self::Any => true,
-            Self::Shown(items) => items.iter().any(|shown| shown == item),
+            Self::Shown(items) => {
+                !item.has_unreadable_identity() && items.iter().any(|shown| shown == item)
+            }
         }
     }
 }
@@ -150,6 +175,8 @@ pub struct CaptureConsent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SuspendConsent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupt: bool,
     #[serde(default)]
     pub discard_untracked: UntrackedConsent,
     #[serde(default)]
@@ -341,6 +368,8 @@ pub struct WorkerPreflightRepo {
     pub keep_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_override: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted_origin_override: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -350,11 +379,15 @@ pub struct WorkerSuspendPreflightSpec {
     pub repositories: Vec<WorkerPreflightRepo>,
     #[serde(default)]
     pub dry_run: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_origins: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerSuspendPreflightResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_origins: Option<std::collections::BTreeMap<String, Option<String>>>,
     #[serde(default)]
     pub untracked: Vec<UntrackedPath>,
     #[serde(default)]
@@ -378,6 +411,9 @@ pub struct WorkerSuspendPreflightResult {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SuspendPreflight {
+    #[serde(skip)]
+    pub accepted_origins:
+        Box<std::collections::BTreeMap<String, crate::relay::protocol::AcceptedOrigin>>,
     pub session_id: String,
     #[serde(default)]
     pub untracked: Vec<UntrackedPath>,
@@ -422,6 +458,26 @@ pub fn owning_children_suspend_warning(count: usize) -> Option<String> {
 impl SuspendPreflight {
     pub fn has_blockers(&self) -> bool {
         !self.blockers.is_empty()
+    }
+
+    pub fn has_unreadable_untracked(&self) -> bool {
+        !self.raw
+            && (self.untracked.iter().any(|entry| {
+                entry
+                    .identity
+                    .as_str()
+                    .starts_with(UNREADABLE_IDENTITY_PREFIX)
+            }) || self.nested_repositories.iter().any(|entry| {
+                entry
+                    .identity
+                    .as_str()
+                    .starts_with(UNREADABLE_IDENTITY_PREFIX)
+            }) || self.keep_dir_entries.iter().any(|entry| {
+                entry
+                    .identity
+                    .as_str()
+                    .starts_with(UNREADABLE_IDENTITY_PREFIX)
+            }))
     }
 
     pub fn untracked_count(&self) -> usize {
@@ -495,6 +551,7 @@ impl SuspendPreflight {
 
     pub fn shown_consent(&self) -> SuspendConsent {
         SuspendConsent {
+            interrupt: false,
             discard_untracked: self.shown_untracked_consent(),
             abort_operations: self.shown_operation_consent(),
             without_checkpoint: false,
@@ -617,6 +674,32 @@ impl ResolveSuspendBlockersResponse {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn suspend_consent_interrupt_preflight_and_refusal_hint() {
+        let mut preflight = super::SuspendPreflight::default();
+        assert!(!preflight.shown_consent().interrupt);
+        preflight.interrupting = true;
+        assert!(!preflight.shown_consent().interrupt);
+        assert!(super::is_interrupt_suspend_refusal(
+            "retry later or pass --interrupt"
+        ));
+        assert!(!super::is_interrupt_suspend_refusal("other failure"));
+    }
+    #[test]
+    fn suspend_consent_interrupt_wire_compatibility() {
+        let default = super::SuspendConsent::default();
+        let json = serde_json::to_value(&default).unwrap();
+        assert!(json.get("interrupt").is_none());
+        let enabled = super::SuspendConsent {
+            interrupt: true,
+            ..default
+        };
+        let json = serde_json::to_string(&enabled).unwrap();
+        assert_eq!(
+            serde_json::from_str::<super::SuspendConsent>(&json).unwrap(),
+            enabled
+        );
+    }
     use super::*;
 
     #[test]
@@ -657,5 +740,80 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod unreadable_consent_tests {
+    use super::*;
+
+    #[test]
+    fn suspend_consent_detects_unreadable_preflight_entries() {
+        for identity in ["readable", "unreadable:file"] {
+            for kind in 0..3 {
+                let mut p = SuspendPreflight::default();
+                let path = UntrackedPath {
+                    checkout: CheckoutKey::default(),
+                    path: "file".into(),
+                    bytes: 0,
+                    identity: FileIdentity::new(identity.into()),
+                };
+                match kind {
+                    0 => p.untracked.push(path),
+                    1 => p.nested_repositories.push(path),
+                    _ => p.keep_dir_entries.push(KeepDirEntry {
+                        checkout: path.checkout,
+                        path: path.path,
+                        bytes: path.bytes,
+                        identity: path.identity,
+                    }),
+                }
+                assert_eq!(
+                    p.has_unreadable_untracked(),
+                    identity.starts_with("unreadable:")
+                );
+                p.raw = true;
+                assert!(!p.has_unreadable_untracked());
+            }
+        }
+    }
+
+    // Hard-won: #1765: shown consent cannot authorize an unverifiable identity.
+    #[test]
+    fn suspend_consent_unreadable_identities_require_any() {
+        for identity in ["unreadable:missing", "readable"] {
+            let make = || {
+                (
+                    CheckoutKey::default(),
+                    PathBuf::from("file"),
+                    FileIdentity::new(identity.into()),
+                )
+            };
+            let (checkout, path, identity_value) = make();
+            let a = UntrackedItem::Path {
+                checkout,
+                path,
+                identity: identity_value,
+            };
+            let (checkout, path, identity_value) = make();
+            let b = UntrackedItem::NestedRepository {
+                checkout,
+                path,
+                identity: identity_value,
+            };
+            let (checkout, path, identity_value) = make();
+            let c = UntrackedItem::KeepDirFile {
+                checkout,
+                path,
+                identity: identity_value,
+            };
+            for item in [a, b, c] {
+                assert!(UntrackedConsent::Any.covers(&item));
+                assert_eq!(
+                    UntrackedConsent::Shown(vec![item.clone()]).covers(&item),
+                    identity == "readable"
+                );
+            }
+        }
     }
 }

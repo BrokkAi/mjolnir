@@ -43,6 +43,26 @@ pub(super) fn apply_cutoff_policy(
 }
 
 impl Controller {
+    pub fn live_sync_inputs(
+        &self,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        repositories: Option<Vec<mj_core::relay::SyncRepository>>,
+    ) -> Result<crate::session_manager::SyncInputs> {
+        let report_directories = if self.state.owns_environment(session_id) == Some(true) {
+            self.checkpoint_report_directories(session_id)?
+        } else {
+            Vec::new()
+        };
+        Ok(crate::session_manager::SyncInputs {
+            repositories: match repositories {
+                Some(repositories) => repositories,
+                None => self.live_sync_repositories(session_id, executor)?,
+            },
+            report_directories,
+        })
+    }
+
     /// Resolve live sync inputs using the same target layout as suspend.
     pub fn live_sync_repositories(
         &self,
@@ -67,6 +87,13 @@ impl Controller {
             .filter(|repository| repository.capture != CheckpointRepositoryCapture::PlainDirectory)
             .map(|repository| {
                 let primary = repository.id == layout.primary_repository;
+                let managed = matches!(
+                    &repository.capture,
+                    CheckpointRepositoryCapture::ManagedClone { .. }
+                        | CheckpointRepositoryCapture::OriginDelta
+                        | CheckpointRepositoryCapture::OriginDeltaCutoff { .. }
+                        | CheckpointRepositoryCapture::RemoteWorkspace
+                );
                 let cutoff = match repository.capture {
                     CheckpointRepositoryCapture::OriginDeltaCutoff { exclude_commits } => {
                         Some(exclude_commits)
@@ -80,9 +107,11 @@ impl Controller {
                         &repository.relative_destination,
                     ),
                     primary,
+                    managed,
                     origin_override: repository
                         .origin_override
                         .or_else(|| primary.then(|| managed_origin.clone()).flatten()),
+                    accepted_origin: Default::default(),
                     cutoff,
                 }
             })

@@ -860,6 +860,9 @@ impl ApiClient {
             "without_checkpoint": consent.without_checkpoint,
             "history_only": consent.history_only,
         });
+        if consent.interrupt {
+            payload["interrupt"] = serde_json::json!(true);
+        }
         if consent.confirm_no_checkpoint {
             payload["confirm_no_checkpoint"] = serde_json::json!(true);
         }
@@ -1689,6 +1692,7 @@ mod tests {
                 "session-1",
                 &mj_core::suspend_consent::SuspendConsent {
                     discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
+                    interrupt: true,
                     ..Default::default()
                 },
             )
@@ -1701,10 +1705,12 @@ mod tests {
         assert_eq!(first["discard_untracked"], "None");
         assert_eq!(first["abort_operations"], "None");
         assert_eq!(first["without_checkpoint"], false);
+        assert!(first.get("interrupt").is_none());
         let second: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
         assert_eq!(second["discard_untracked"], "Any");
         assert_eq!(second["abort_operations"], "None");
         assert_eq!(second["without_checkpoint"], false);
+        assert_eq!(second["interrupt"], true);
     }
 
     #[tokio::test]

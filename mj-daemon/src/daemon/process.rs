@@ -323,7 +323,79 @@ fn parse_api_listen_address(
     Ok(address)
 }
 
-pub async fn run_daemon_process() -> Result<()> {
+fn check_launch_admission(
+    layout: &mj_core::config::DataLayout,
+    launch_id: Option<&str>,
+) -> Result<()> {
+    let Some(id) = launch_id else {
+        return Ok(());
+    };
+    let live = if mj_core::daemon_exit::valid_launch_id(id) {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(layout.daemon_launch_lock(id))
+        {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => {
+                    mj_core::file_lock::FileLock::new(file).release()?;
+                    false
+                }
+                Err(std::fs::TryLockError::WouldBlock) => true,
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(error).context("check daemon launch lock");
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error).context("open daemon launch lock"),
+        }
+    } else {
+        false
+    };
+    use mj_core::daemon_launch::{DaemonDecision, DaemonFence, daemon_at_fence};
+    if live {
+        return Ok(());
+    }
+    match daemon_at_fence(DaemonFence::LaunchEnded) {
+        DaemonDecision::ExitSuperseded => Err(mj_core::daemon_exit::SupersededDaemonLaunch.into()),
+        _ => unreachable!("ended launch decision"),
+    }
+}
+
+fn update_daemon_launch_sidecar(
+    sidecar: &std::path::Path,
+    launch_id: Option<&str>,
+    log_file: Option<&str>,
+) -> Result<()> {
+    if let Some(id) = launch_id {
+        let launch = mj_core::daemon_exit::DaemonLaunch {
+            pid: std::process::id(),
+            launch_id: id.to_owned(),
+            log_file: log_file.map(str::to_owned),
+        };
+        mj_core::config::atomic_write(sidecar, &serde_json::to_vec(&launch)?)
+            .context("write daemon launch identity")?;
+    } else {
+        match std::fs::remove_file(sidecar) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("remove stale daemon launch identity"),
+        }
+    }
+    Ok(())
+}
+
+fn maintain_daemon_launch_sidecar(
+    sidecar: &std::path::Path,
+    launch_id: Option<&str>,
+    log_file: Option<&str>,
+) {
+    if let Err(error) = update_daemon_launch_sidecar(sidecar, launch_id, log_file) {
+        tracing::warn!(%error, path = %sidecar.display(), "could not update daemon launch identity");
+    }
+}
+
+pub async fn run_daemon_process(launch_id: Option<&str>, log_file: Option<&str>) -> Result<()> {
     if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
         tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
     }
@@ -332,12 +404,63 @@ pub async fn run_daemon_process() -> Result<()> {
     let owner_pid = owner_pid_to_watch()?;
     let cancellation = mj_controller::termination::Coordinator::install().token();
     let opening = Instant::now();
-    let guard = ControllerStoreGuard::acquire()?;
-    super::previous_daemon::report_unclean_previous_daemon();
+    let layout = mj_core::config::DataLayout::current();
+    mj_core::config::create_owner_only_directory(layout.root())?;
+    let fence = mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_store_fence_lock())
+        .context("acquire daemon store fence")?;
+    check_launch_admission(&layout, launch_id)?;
+    let guard = match ControllerStoreGuard::acquire() {
+        Ok(guard) => guard,
+        Err(error) if error.is::<mj_controller::controller::StoreAlreadyOwnedError>() => {
+            match mj_core::daemon_launch::daemon_at_fence(
+                mj_core::daemon_launch::DaemonFence::StoreBusy,
+            ) {
+                mj_core::daemon_launch::DaemonDecision::ExitStoreOwned => return Err(error),
+                _ => unreachable!("store-busy decision"),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    // Reopen by path: unlinking admission while the store was being acquired
+    // must supersede this launch before it can serve.
+    if let Err(error) = check_launch_admission(&layout, launch_id) {
+        drop(guard);
+        drop(fence);
+        return Err(error);
+    }
+    match mj_core::daemon_launch::daemon_at_fence(mj_core::daemon_launch::DaemonFence::Admitted) {
+        mj_core::daemon_launch::DaemonDecision::Start => {}
+        _ => unreachable!("admitted launch decision"),
+    }
+    drop(fence);
+    let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
+    let previous_launch = match std::fs::read(&sidecar) {
+        Ok(bytes) => match serde_json::from_slice::<mj_core::daemon_exit::DaemonLaunch>(&bytes) {
+            Ok(launch) => Some(launch),
+            Err(error) => {
+                tracing::warn!(%error, "could not read previous daemon launch identity");
+                None
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(%error, "could not read previous daemon launch identity");
+            None
+        }
+    };
+    // Preserve the predecessor's identity until its crash has been reported.
+    super::previous_daemon::report_unclean_previous_daemon(previous_launch.as_ref());
+    maintain_daemon_launch_sidecar(&sidecar, launch_id, log_file);
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
     let epilogue_started = AtomicBool::new(false);
-    let mut outcome = run_daemon_runtime(&epilogue_started, owner_pid, cancellation.clone()).await;
+    let mut outcome = run_daemon_runtime(
+        &epilogue_started,
+        owner_pid,
+        cancellation.clone(),
+        launch_id,
+    )
+    .await;
     cancellation.cancel();
     if !epilogue_started.load(Ordering::Acquire) {
         // Initialization failed before the runtime-owned epilogue existed.
@@ -360,6 +483,10 @@ pub async fn run_daemon_process() -> Result<()> {
         );
     }
     record_daemon_cleanup(&mut outcome, "shut down database writer", writer_shutdown);
+    if outcome.is_ok() && launch_id.is_some() {
+        let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
+        maintain_daemon_launch_sidecar(&sidecar, None, None);
+    }
     outcome
 }
 
@@ -367,6 +494,7 @@ pub(super) async fn run_daemon_runtime(
     epilogue_started: &AtomicBool,
     owner_pid: Option<u32>,
     cancellation: CancellationToken,
+    launch_id: Option<&str>,
 ) -> Result<()> {
     let uploads = mj_core::config::DataLayout::current().uploads_dir();
     if tokio::fs::try_exists(&uploads).await? {
@@ -502,7 +630,7 @@ pub(super) async fn run_daemon_runtime(
         manager_control.clone(),
         &session_gate,
     );
-    let state = Arc::new(RuntimeState::new(
+    let mut state = RuntimeState::new(
         manager_control.clone(),
         Controller {
             config: controller.config.clone(),
@@ -511,10 +639,12 @@ pub(super) async fn run_daemon_runtime(
         session_gate.clone(),
         worker_upgrades.observer(),
         workspaces,
-    ));
+    );
+    state.launch_id = launch_id.map(str::to_owned);
+    let state = Arc::new(state);
     state.owner().seed_materialized(materialized_seed);
     let sync_runtime = Arc::downgrade(&state);
-    manager_control.install_sync_repository_provider(Arc::new(move |id| {
+    manager_control.install_sync_repository_provider(Arc::new(move |id, repositories| {
         let runtime = sync_runtime
             .upgrade()
             .context("daemon stopped before repository resolution")?;
@@ -526,7 +656,7 @@ pub(super) async fn run_daemon_runtime(
                 state: source.state.clone(),
             }
         };
-        controller.live_sync_repositories(id, &mj_core::targets::ProcessExecutor)
+        controller.live_sync_inputs(id, &mj_core::targets::ProcessExecutor, repositories)
     }));
     let failure_runtime = Arc::downgrade(&state);
     manager_control.install_harness_failure_handler(Arc::new(move |id, failure| {
@@ -1153,6 +1283,8 @@ pub(super) async fn run_daemon_runtime(
     // publication. From here on every exit, including an error from the test
     // hook or the event loop, flows through the same bounded epilogue.
     let tool_detail_backfill = mj_core::runtime::spawn(backfill_tool_details(cancellation.clone()));
+    let turn_selection_backfill =
+        mj_core::runtime::spawn(reconcile_turn_selections(cancellation.clone()));
     let mut auto_afk = auto_afk::spawn(state.clone(), cancellation.clone());
     let mut auto_afk_outcome = None;
     let mut outcome = async {
@@ -1337,6 +1469,9 @@ pub(super) async fn run_daemon_runtime(
     cancellation.cancel();
     if let Err(error) = tool_detail_backfill.await {
         tracing::warn!(%error, "tool detail backfill task failed");
+    }
+    if let Err(error) = turn_selection_backfill.await {
+        tracing::warn!(%error, "turn selection reconciliation task failed");
     }
     epilogue.record(
         &mut outcome,
@@ -1648,6 +1783,81 @@ pub(super) fn tombstone_session_ids(controller: &Controller) -> Vec<String> {
         })
         .map(|session| session.id.clone())
         .collect()
+}
+
+async fn reconcile_turn_selections(cancellation: CancellationToken) {
+    let drain = mj_controller::upgrade::gate().wait_until_draining();
+    tokio::pin!(drain);
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return,
+        () = &mut drain => return,
+        () = mj_controller::upgrade::wait_for_startup_recovery() => {}
+    }
+    let result = async {
+        let mut session_after = String::new();
+        let mut command_after: Option<String> = None;
+        'sessions: loop {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => break,
+                () = &mut drain => break,
+                () = tokio::task::yield_now() => {}
+            }
+            let scan_session = session_after.clone();
+            let scan_command = command_after.clone();
+            let scan = mj_core::runtime::spawn_blocking(move || {
+                mj_controller::database::next_legacy_turn_selection_session(
+                    &scan_session,
+                    scan_command.as_deref(),
+                )
+            })
+            .await??;
+            let (session, frontier) = match scan {
+                mj_controller::database::LegacyTurnSelectionScan::Done => break,
+                mj_controller::database::LegacyTurnSelectionScan::Continue {
+                    session_after: next_session,
+                    command_after: next_command,
+                } => {
+                    session_after = next_session;
+                    command_after = Some(next_command);
+                    continue;
+                }
+                mj_controller::database::LegacyTurnSelectionScan::Found {
+                    session_id,
+                    frontier,
+                } => {
+                    session_after = session_id.clone();
+                    command_after = None;
+                    (session_id, frontier)
+                }
+            };
+            let mut after = 0;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => break 'sessions,
+                    () = &mut drain => break 'sessions,
+                    () = tokio::task::yield_now() => {}
+                }
+                let id = session.clone();
+                match mj_core::runtime::spawn_blocking(move || {
+                    mj_controller::database::reconcile_legacy_turn_selections_batch(&id, after, frontier)
+                }).await? {
+                    Ok(Some(next)) => after = next,
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(%session, error = %format!("{error:#}"), "could not reconcile turn selections");
+                        break;
+                    }
+                }
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    if let Err(error) = result {
+        tracing::warn!(error = %format!("{error:#}"), "could not scan legacy turn selections");
+    }
 }
 
 /// Stop between batches on either handoff or normal shutdown. Every committed
@@ -2266,6 +2476,44 @@ pub(super) async fn refresh_runtime_controller(state: &RuntimeState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unusable_launch_sidecar_does_not_block_startup_or_shutdown() {
+        let directory = tempfile::tempdir().unwrap();
+        let sidecar = directory.path().join("daemon-launch");
+        std::fs::create_dir(&sidecar).unwrap();
+        let id = "a".repeat(64);
+        for launch_id in [None, Some(id.as_str())] {
+            assert!(update_daemon_launch_sidecar(&sidecar, launch_id, None).is_err());
+            maintain_daemon_launch_sidecar(&sidecar, launch_id, None);
+            assert!(sidecar.is_dir());
+        }
+    }
+
+    #[test]
+    fn untracked_daemon_retires_predecessor_launch_sidecar() {
+        let directory = tempfile::tempdir().unwrap();
+        let sidecar = directory.path().join("daemon-launch");
+        let predecessor = mj_core::daemon_exit::DaemonLaunch {
+            pid: 42,
+            launch_id: "a".repeat(64),
+            log_file: None,
+        };
+        std::fs::write(&sidecar, serde_json::to_vec(&predecessor).unwrap()).unwrap();
+        update_daemon_launch_sidecar(&sidecar, None, None).unwrap();
+        assert!(!sidecar.exists());
+        update_daemon_launch_sidecar(&sidecar, None, None).unwrap();
+        let next_id = "b".repeat(64);
+        let log = "mj-daemon-20261106T163501.626Z-42.log";
+        update_daemon_launch_sidecar(&sidecar, Some(&next_id), Some(log)).unwrap();
+        let next: mj_core::daemon_exit::DaemonLaunch =
+            serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+        assert_eq!(next.pid, std::process::id());
+        assert_eq!(next.launch_id, next_id);
+        assert_eq!(next.log_file.as_deref(), Some(log));
+        maintain_daemon_launch_sidecar(&sidecar, None, None);
+        assert!(!sidecar.exists());
+    }
 
     // Hard-won: #1383: a service finishing on cancellation made clean daemon shutdown fail.
     #[tokio::test]

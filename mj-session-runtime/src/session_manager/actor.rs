@@ -7,7 +7,7 @@ struct PendingFinalSync {
     trigger: &'static str,
     repositories: Option<Vec<mj_core::relay::SyncRepository>>,
     history_only: bool,
-    replies: Vec<oneshot::Sender<Result<FinalSyncReceipt>>>,
+    reply: oneshot::Sender<Result<FinalSyncReceipt>>,
 }
 
 fn schedule_memory_sync(
@@ -545,7 +545,7 @@ async fn run_session_actor_inner(
     let mut memory_pending = false;
     let mut live_pending = None;
     let mut final_pending: VecDeque<PendingFinalSync> = VecDeque::new();
-    let mut final_active: Vec<oneshot::Sender<Result<FinalSyncReceipt>>> = Vec::new();
+    let mut final_active: Option<oneshot::Sender<Result<FinalSyncReceipt>>> = None;
     let mut live_result = None;
     let (projection_tx, mut projection_rx) = mpsc::unbounded_channel();
     let live_last_error = Arc::new(Mutex::new(None));
@@ -599,11 +599,9 @@ async fn run_session_actor_inner(
             && !final_pending.is_empty()
         {
             for pending in final_pending.drain(..) {
-                for reply in pending.replies {
-                    let _ = reply.send(Err(anyhow::anyhow!(
-                        "worker does not support live sync (protocol too old)"
-                    )));
-                }
+                let _ = pending.reply.send(Err(anyhow::anyhow!(
+                    "worker does not support live sync (protocol too old)"
+                )));
             }
             live_pending = None;
         }
@@ -631,33 +629,41 @@ async fn run_session_actor_inner(
             move |target, guard, trigger, cancel| async move {
                 let result = async {
                     let id = target.session_id.clone();
-                    let repositories = if let Some(repositories) = selected_repositories {
-                        repositories
-                    } else {
-                        let provider = repository_provider
-                            .context("live sync repository provider is unavailable")?;
-                        mj_core::runtime::spawn_blocking(move || provider(&id)).await??
-                    };
+                    let provider = repository_provider
+                        .context("live sync repository provider is unavailable")?;
+                    let inputs = mj_core::runtime::spawn_blocking(move || {
+                        provider(&id, selected_repositories)
+                    })
+                    .await??;
                     if let Some(projection) = projection {
                         super::live_sync_run::run_final_live_sync(
                             &target,
                             &guard,
                             trigger.into(),
                             cancel,
-                            repositories,
+                            inputs,
                             history_only,
                             projection,
                         )
                         .await
+                        .map(|publication| {
+                            Some(FinalSyncReceipt {
+                                generation: publication.generation,
+                                worker_fields_ordinal: publication.worker_fields_ordinal,
+                                published_at_ms: publication.published_at_ms,
+                                sync_exclusion: guard,
+                            })
+                        })
                     } else {
                         super::live_sync_run::run_live_sync(
                             &target,
                             &guard,
                             trigger.into(),
                             cancel,
-                            repositories,
+                            inputs,
                         )
                         .await
+                        .map(|_| None)
                     }
                 }
                 .await;
@@ -671,10 +677,7 @@ async fn run_session_actor_inner(
         );
         if was_idle && memory_task.is_some() {
             live_result = Some(result_rx);
-            final_active = final_pending
-                .pop_front()
-                .map(|pending| pending.replies)
-                .unwrap_or_default();
+            final_active = final_pending.pop_front().map(|pending| pending.reply);
             cancel_on_drop = memory_cancel.clone().map(|cancel| cancel.drop_guard());
         }
         let usable = connection.is_some() && !lifecycle.is_leased();
@@ -1023,11 +1026,9 @@ async fn run_session_actor_inner(
                     let result = result.try_recv().unwrap_or_else(|_| {
                         Err(anyhow::anyhow!("live sync task ended without a result"))
                     });
-                    for reply in final_active.drain(..) {
+                    if let Some(reply) = final_active.take() {
                         let answer = result
-                            .as_ref()
-                            .map(Clone::clone)
-                            .map_err(|e| anyhow::anyhow!("final live sync failed: {e:#}"));
+                            .and_then(|receipt| receipt.context("final sync produced no receipt"));
                         let _ = reply.send(answer);
                     }
                 }
@@ -1186,6 +1187,13 @@ async fn run_session_actor_inner(
                                 }
                             }
                         }
+                    }
+                    Err(error) if error.is::<crate::database::ProjectionSupersededError>() => {
+                        harness_readiness.lost_contact();
+                        connection = None;
+                        updates.publish_cpu(&target.session_id, None);
+                        tracing::debug!(session_id = %target.session_id, error = %error, "projection connection superseded");
+                        schedule.after(RECONNECT_INTERVAL);
                     }
                     Err(error) if error.is::<RelayJobDeferred>() => {
                         harness_readiness.lost_contact();
@@ -1540,11 +1548,9 @@ async fn run_session_actor_inner(
                                         _ => unreachable!(),
                                     };
                                     for pending in final_pending.drain(..) {
-                                        for reply in pending.replies {
-                                            let _ = reply.send(Err(anyhow::anyhow!(
-                                                "the session's target is missing; {detail}"
-                                            )));
-                                        }
+                                        let _ = pending.reply.send(Err(anyhow::anyhow!(
+                                            "the session's target is missing; {detail}"
+                                        )));
                                     }
                                     live_pending = None;
                                     let snapshot = view_tx.borrow().snapshot.clone();
@@ -1628,7 +1634,7 @@ async fn run_session_actor_inner(
                     && !matches!(
                         command,
                         ActorCommand::Lease {
-                            idle_replacement: None,
+                            mode: LeaseMode::Normal | LeaseMode::IdleSuspend { .. },
                             ..
                         }
                     )
@@ -1645,19 +1651,12 @@ async fn run_session_actor_inner(
                         history_only,
                         reply,
                     } => {
-                        if let Some(pending) = final_pending.back_mut()
-                            && pending.repositories == repositories
-                            && pending.history_only == history_only
-                        {
-                            pending.replies.push(reply);
-                        } else {
-                            final_pending.push_back(PendingFinalSync {
-                                trigger,
-                                repositories,
-                                history_only,
-                                replies: vec![reply],
-                            });
-                        }
+                        final_pending.push_back(PendingFinalSync {
+                            trigger,
+                            repositories,
+                            history_only,
+                            reply,
+                        });
                     }
                     ActorCommand::Submit {
                         queued_at,
@@ -2089,20 +2088,23 @@ async fn run_session_actor_inner(
                     ActorCommand::Lease {
                         admission,
                         returns,
-                        idle_replacement,
-                        reply,
+                        mode,
+                        mut reply,
                     } => {
                         // Cancelled callers must not create relay work behind
                         // the request that is currently holding the actor.
                         if reply.is_closed() {
                             continue;
                         }
-                        if idle_replacement.is_some()
+                        if !matches!(mode, LeaseMode::Normal)
                             && !lifecycle.is_leased()
                             && !reviewer_tasks.is_empty()
                         {
                             if reply
-                                .send(Err(super::handle::SessionNotIdle.into()))
+                                .send(Err(match &mode {
+                                    LeaseMode::IdleSuspend { .. } => mj_core::refusal::Refusal::precondition("cannot suspend: session has a review in progress; retry later or pass --interrupt").into(),
+                                    _ => super::handle::SessionNotIdle.into(),
+                                }))
                                 .is_err()
                             {
                                 tracing::debug!(session_id = %target.session_id, "idle lease requester disconnected");
@@ -2153,13 +2155,13 @@ async fn run_session_actor_inner(
                         }
                         // Decide before taking the control channel or cancelling
                         // reviewers. A stale idle observation must not hold steering.
-                        if idle_replacement.is_some_and(|(harness, replacement)| {
+                        if matches!(&mode, LeaseMode::IdleReplacement(harness, replacement) if {
                             !connection
                                 .as_ref()
                                 .expect("synced connection")
                                 .snapshot()
                                 .operational
-                                .safe_to_replace_for(harness, replacement)
+                                .safe_to_replace_for(*harness, *replacement)
                         }) {
                             if reply
                                 .send(Err(super::handle::SessionNotIdle.into()))
@@ -2168,6 +2170,80 @@ async fn run_session_actor_inner(
                                 tracing::debug!(session_id = %target.session_id, "idle lease requester disconnected");
                             }
                             continue;
+                        }
+                        if let LeaseMode::IdleSuspend { command_id } = &mode {
+                            if connection
+                                .as_ref()
+                                .expect("synced connection")
+                                .protocol_version()
+                                < mj_core::relay::RELAY_ATOMIC_SUSPEND_PROTOCOL
+                            {
+                                let _ = reply.send(Err(mj_core::refusal::Refusal::precondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt").into()));
+                                continue;
+                            }
+                            match connection
+                                .as_mut()
+                                .expect("synced connection")
+                                .reserve_suspend_idle(command_id.clone())
+                                .await
+                            {
+                                Ok(Ok(_)) => {
+                                    const IDLE_SUSPEND_BARRIER_TIMEOUT: Duration =
+                                        Duration::from_secs(30); // matches IDLE_WORKER_RESERVATION_TIMEOUT
+                                    let deadline =
+                                        tokio::time::Instant::now() + IDLE_SUSPEND_BARRIER_TIMEOUT;
+                                    let result = loop {
+                                        if reply.is_closed() {
+                                            break Err(None);
+                                        }
+                                        let conn = connection.as_mut().expect("synced connection");
+                                        let snapshot = match conn.sync().await {
+                                            Ok(snapshot) => snapshot,
+                                            Err(error) => break Err(Some(error)),
+                                        };
+                                        let ready = snapshot.operational.execution
+                                            == mj_core::relay::RelayExecutionState::Closed
+                                            || (snapshot.operational.checkpoint_barrier.as_deref()
+                                                == Some(command_id.as_str())
+                                                && snapshot.operational.checkpoint_ready.is_some());
+                                        match conn.reserve_suspend_idle(command_id.clone()).await {
+                                            Ok(Ok(_)) if ready => break Ok(()),
+                                            Ok(Ok(_)) => {},
+                                            Ok(Err(reason)) => break Err(Some(mj_core::refusal::Refusal::precondition(format!("cannot suspend: {reason}; retry later or pass --interrupt")).into())),
+                                            Err(error) => break Err(Some(error)),
+                                        }
+                                        if tokio::time::Instant::now() >= deadline {
+                                            break Err(Some(anyhow::anyhow!(
+                                                "idle suspend reservation timed out waiting for worker checkpoint barrier; worker was left running"
+                                            )));
+                                        }
+                                        tokio::select! {
+                                            _ = reply.closed() => break Err(None),
+                                            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                                        }
+                                    };
+                                    if let Err(error) = result {
+                                        connection = None;
+                                        if let Some(error) = error {
+                                            let _ = reply.send(Err(error));
+                                        }
+                                        continue;
+                                    }
+                                    if reply.is_closed() {
+                                        connection = None;
+                                        continue;
+                                    }
+                                }
+                                Ok(Err(reason)) => {
+                                    let _ = reply.send(Err(mj_core::refusal::Refusal::precondition(format!("cannot suspend: {reason}; retry later or pass --interrupt")).into()));
+                                    continue;
+                                }
+                                Err(error) => {
+                                    connection = None;
+                                    let _ = reply.send(Err(error));
+                                    continue;
+                                }
+                            }
                         }
                         reviewer_cancellation.cancel();
                         reviewer_cancellation = tokio_util::sync::CancellationToken::new();
@@ -2190,7 +2266,11 @@ async fn run_session_actor_inner(
                             Ok(()) => lifecycle.activate_lease(lease_id, admission),
                             Err(Ok(mut returned)) => {
                                 returned.lease_id.take();
-                                connection = returned.connection.take();
+                                if matches!(mode, LeaseMode::IdleSuspend { .. }) {
+                                    drop(returned.connection.take());
+                                } else {
+                                    connection = returned.connection.take();
+                                }
                             }
                             Err(Err(_)) => {}
                         }
@@ -2869,34 +2949,32 @@ async fn reopen_subagent_admission_after_move(
     connection: &mut StandaloneSession,
     readiness_owner: Option<&crate::worker_lifecycle::WorkerPermit>,
 ) -> Result<AdmissionRepairOutcome> {
-    // A failed harness has no delegation service to reopen. Keep its snapshot
-    // attached so background policy can replace the worker that failed startup.
-    if connection.operational().harness_preparation_failed() {
-        return Ok(AdmissionRepairOutcome::Done {
-            worker_mutated: false,
-        });
-    }
-    let owner = if let Some(owner) = readiness_owner {
-        Some(owner.clone())
-    } else {
-        match gate.try_start(
-            &target.session_id,
-            crate::recovery_gate::BackgroundWork::WorkerObservation,
-        ) {
-            Ok(admission) => Some(crate::worker_lifecycle::WorkerPermit::acquire(
+    use mj_core::state::move_machine::{HoldRepairAdmission, hold_repair_admission};
+    let owner = match hold_repair_admission(
+        connection.operational().harness_preparation_failed(),
+        readiness_owner.is_some(),
+    ) {
+        HoldRepairAdmission::SkipFailedWorker => {
+            // A failed harness has no delegation service to reopen.
+            return Ok(AdmissionRepairOutcome::Done {
+                worker_mutated: false,
+            });
+        }
+        HoldRepairAdmission::ExistingOwner => {
+            readiness_owner.expect("existing repair owner").clone()
+        }
+        HoldRepairAdmission::AcquireObservation => {
+            match gate.try_start(
                 &target.session_id,
-                &admission,
-            )?),
-            // A lifecycle operation owns this worker. Its durable phase
-            // decides when it is safe to open admission again, and the actor
-            // retries when that owner releases the gate.
-            Err(refusal) => {
-                return Ok(AdmissionRepairOutcome::GateBusy(refusal.cause));
+                crate::recovery_gate::BackgroundWork::WorkerObservation,
+            ) {
+                Ok(admission) => {
+                    crate::worker_lifecycle::WorkerPermit::acquire(&target.session_id, &admission)?
+                }
+                // The lifecycle owns this worker until it releases the gate.
+                Err(refusal) => return Ok(AdmissionRepairOutcome::GateBusy(refusal.cause)),
             }
         }
-    };
-    let Some(owner) = owner else {
-        unreachable!("repair ownership");
     };
 
     let id = target.session_id.clone();
@@ -3137,14 +3215,15 @@ pub fn publish_view(
 /// other actors share.
 pub async fn load_projection(
     session_id: &str,
-) -> Result<(MaterializedSession, mj_core::state::ProjectionWindow)> {
+) -> Result<(MaterializedSession, mj_core::state::ProjectionWindow, u64)> {
     let session_id = session_id.to_owned();
     mj_core::runtime::spawn_blocking(move || {
-        let loaded = crate::database::load_materialized_actor_projection(&session_id)?;
+        let loaded =
+            crate::database::load_materialized_actor_projection_with_generation(&session_id)?;
         Ok(loaded.unwrap_or_else(|| {
             let materialized = MaterializedSession::empty(session_id);
             let window = mj_core::state::ProjectionWindow::of(&materialized);
-            (materialized, window)
+            (materialized, window, 0)
         }))
     })
     .await

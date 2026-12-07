@@ -3,6 +3,79 @@
 use super::*;
 use mj_core::state::{MoveOperation, MovePhase};
 
+pub(super) struct SourceStopRecoveryState {
+    operation_id: String,
+    generation: u64,
+    failures: u32,
+    in_flight: bool,
+}
+
+/// If the caller disappears while admission is pending, leave a timer owning
+/// the durable intent rather than leaving an in-flight marker behind.
+struct SourceStopAdmissionGuard {
+    state: Arc<RuntimeState>,
+    session_id: String,
+    operation_id: String,
+    armed: bool,
+}
+
+impl Drop for SourceStopAdmissionGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let retry = {
+            let mut entries = self
+                .state
+                .source_stop_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = entries
+                .get_mut(&self.session_id)
+                .filter(|entry| entry.operation_id == self.operation_id && entry.in_flight)
+            {
+                entry.in_flight = false;
+                entry.failures = entry.failures.saturating_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if retry {
+            self.state
+                .arm_source_stop_recovery(&self.session_id, &self.operation_id, false);
+        }
+    }
+}
+
+fn unsettled_source_stop(id: &str, operation_id: &str) -> Result<Option<MoveOperation>> {
+    Ok(current_unsettled_source_stop(id)?
+        .filter(|operation| operation.operation_id == operation_id))
+}
+
+fn current_unsettled_source_stop(id: &str) -> Result<Option<MoveOperation>> {
+    let Some(operation) = mj_controller::database::load_move_operation(id)? else {
+        return Ok(None);
+    };
+    let Some(session) = mj_controller::database::read_durable_session_record(id)? else {
+        return Ok(None);
+    };
+    if mj_controller::database::move_has_close_request(id, &operation.operation_id)?
+        || !mj_core::state::source_cut_machine::move_awaits_source_stop_reconciliation(
+            operation.in_place,
+            operation.phase,
+            operation.queue_admission_started,
+            session.state,
+            operation.recovery_session.is_some(),
+            operation.checkpoint_retained(),
+            mj_controller::database::load_suspend_generation(id)?.is_some(),
+        )
+    {
+        return Ok(None);
+    }
+    Ok(Some(operation))
+}
+
 /// What a daemon-side lifecycle cancel did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CancelLifecycleOutcome {
@@ -434,6 +507,7 @@ impl RuntimeState {
     ) -> Result<StartedLifecycle> {
         let selection = request.preparation.selection.clone();
         let operation_id = request.preparation.operation_id.clone();
+        let in_place = request.preparation.in_place;
         // Preparation resolves inherited settings. Compare those settings,
         // never just the verb or a freshly generated preparation identifier.
         let key = serde_json::to_string(&(
@@ -532,6 +606,12 @@ impl RuntimeState {
                         state
                             .tell_live_parent_about_stopped_subagents(&session_id)
                             .await;
+                    }
+                    if let Ok(outcome) = &result
+                        && outcome.outcome == "interrupted"
+                        && !in_place
+                    {
+                        state.arm_source_stop_recovery(&session_id, &outcome.operation_id, true);
                     }
                     result.map(DaemonLifecycleResult::Move)
                 },
@@ -730,6 +810,7 @@ impl RuntimeState {
                 continue;
             }
             let id = operation.selection.session_id.clone();
+            let in_place = operation.in_place;
             let key = format!("recovery:{}", operation.operation_id);
             let phase = if operation.recovery_session.is_some() {
                 LifecyclePhase::MovingDestination
@@ -777,6 +858,11 @@ impl RuntimeState {
                 let channel = result.clone();
                 match Self::wait_lifecycle_result(result).await {
                     Ok(DaemonLifecycleResult::Move(outcome))
+                        if outcome.outcome == "interrupted" && !in_place =>
+                    {
+                        state.arm_source_stop_recovery(&id, &outcome.operation_id, true);
+                    }
+                    Ok(DaemonLifecycleResult::Move(outcome))
                         if !matches!(outcome.outcome.as_str(), "completed" | "interrupted") =>
                     {
                         state.push_notice(
@@ -819,6 +905,282 @@ impl RuntimeState {
     fn fenced_in_place_move_needs_recovery(operation: &MoveOperation) -> bool {
         operation.awaits_worker_reload()
             || (operation.in_place && operation.phase == MovePhase::DispatchReleased)
+    }
+
+    fn arm_source_stop_recovery(
+        self: &Arc<Self>,
+        session_id: &str,
+        operation_id: &str,
+        replace: bool,
+    ) {
+        let (generation, delay) = {
+            let mut entries = self
+                .source_stop_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !replace && !entries.contains_key(session_id) {
+                return;
+            }
+            let entry =
+                entries
+                    .entry(session_id.to_owned())
+                    .or_insert_with(|| SourceStopRecoveryState {
+                        operation_id: operation_id.to_owned(),
+                        generation: 0,
+                        failures: 0,
+                        in_flight: false,
+                    });
+            if entry.operation_id != operation_id {
+                if !replace {
+                    return;
+                }
+                *entry = SourceStopRecoveryState {
+                    operation_id: operation_id.to_owned(),
+                    generation: 0,
+                    failures: 0,
+                    in_flight: false,
+                };
+            }
+            if entry.in_flight {
+                return;
+            }
+            entry.generation += 1;
+            (
+                entry.generation,
+                mj_controller::session_manager::reconnect_delay(entry.failures),
+            )
+        };
+        let state = self.clone();
+        let id = session_id.to_owned();
+        let operation = operation_id.to_owned();
+        mj_core::runtime::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if !mj_controller::upgrade::gate().wait_after_draining().await {
+                return;
+            }
+            let current = state
+                .source_stop_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .is_some_and(|entry| {
+                    entry.operation_id == operation
+                        && entry.generation == generation
+                        && !entry.in_flight
+                });
+            if current && let Err(error) = state.recover_source_stop(&id, &operation, false).await {
+                tracing::debug!(session_id=%id, %error, "Move source stop recovery was not admitted");
+                if let Some(entry) = state
+                    .source_stop_recovery
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_mut(&id)
+                    .filter(|entry| entry.operation_id == operation)
+                {
+                    entry.failures = entry.failures.saturating_add(1);
+                }
+                state.arm_source_stop_recovery(&id, &operation, false);
+            }
+        });
+    }
+
+    async fn recover_source_stop(
+        self: &Arc<Self>,
+        session_id: &str,
+        operation_id: &str,
+        force: bool,
+    ) -> Result<bool> {
+        let id = session_id.to_owned();
+        let current = blocking(move || current_unsettled_source_stop(&id)).await?;
+        if let Some(newer) = &current
+            && newer.operation_id != operation_id
+        {
+            if force {
+                bail!("Move {operation_id} is no longer current for session {session_id}");
+            }
+            let owns_entry = {
+                let mut entries = self
+                    .source_stop_recovery
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if entries
+                    .get(session_id)
+                    .is_some_and(|entry| entry.operation_id == operation_id)
+                {
+                    entries.remove(session_id);
+                    true
+                } else {
+                    false
+                }
+            };
+            if owns_entry {
+                self.arm_source_stop_recovery(session_id, &newer.operation_id, true);
+            }
+            return Ok(false);
+        }
+        if current.is_none() {
+            let mut entries = self
+                .source_stop_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if entries
+                .get(session_id)
+                .is_some_and(|e| e.operation_id == operation_id)
+            {
+                entries.remove(session_id);
+            }
+            return Ok(false);
+        }
+        {
+            let mut entries = self
+                .source_stop_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let entry =
+                entries
+                    .entry(session_id.to_owned())
+                    .or_insert_with(|| SourceStopRecoveryState {
+                        operation_id: operation_id.to_owned(),
+                        generation: 0,
+                        failures: 0,
+                        in_flight: false,
+                    });
+            if entry.operation_id != operation_id {
+                if !force {
+                    return Ok(false);
+                }
+                *entry = SourceStopRecoveryState {
+                    operation_id: operation_id.to_owned(),
+                    generation: 0,
+                    failures: 0,
+                    in_flight: false,
+                };
+            }
+            if entry.in_flight {
+                return Ok(force);
+            }
+            entry.in_flight = true;
+            entry.generation += 1;
+        }
+        let mut admission_guard = SourceStopAdmissionGuard {
+            state: self.clone(),
+            session_id: session_id.to_owned(),
+            operation_id: operation_id.to_owned(),
+            armed: true,
+        };
+        let expected = operation_id.to_owned();
+        let admitted = self
+            .admit_lifecycle(
+                session_id.to_owned(),
+                LifecycleKind::Move,
+                super::lifecycle::LifecycleStart {
+                    origin: super::lifecycle::LifecycleOrigin::Automatic,
+                    resume_workspace_id: None,
+                    request_key: None,
+                    control: None,
+                    phase: LifecyclePhase::Executing,
+                    move_operation_id: Some(expected.clone()),
+                    deferrable_admission: Some("Move source stop recovery"),
+                    holds_through_drain: false,
+                },
+                move |state, session_id, control, admission| async move {
+                    let id = session_id.clone();
+                    state
+                        .run_move_controller_work(
+                            session_id,
+                            control,
+                            move |mut controller, executor, manager| async move {
+                                let Some(current) = unsettled_source_stop(&id, &expected)? else {
+                                    return Ok(RuntimeState::unchanged_move_outcome(
+                                        &id, &expected,
+                                    ));
+                                };
+                                controller
+                                    .recover_move_managed_controlled(
+                                        &admission, current, &executor, &manager,
+                                    )
+                                    .await
+                            },
+                        )
+                        .await
+                        .map(DaemonLifecycleResult::Move)
+                },
+            )
+            .await;
+        admission_guard.armed = false;
+        let watch = match admitted {
+            Ok(watch) => watch,
+            Err(error) => {
+                if let Some(entry) = self
+                    .source_stop_recovery
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_mut(session_id)
+                    .filter(|e| e.operation_id == operation_id)
+                {
+                    entry.in_flight = false;
+                    entry.failures = entry.failures.saturating_add(1);
+                }
+                self.arm_source_stop_recovery(session_id, operation_id, false);
+                if force {
+                    return Err(error.context("Move source stop recovery was not admitted"));
+                }
+                return Ok(false);
+            }
+        };
+        let state = self.clone();
+        let id = session_id.to_owned();
+        let op = operation_id.to_owned();
+        mj_core::runtime::spawn(async move {
+            let channel = watch.clone();
+            let outcome = Self::wait_lifecycle_result(watch).await;
+            state.remove_completed_lifecycle(&channel);
+            if let Ok(DaemonLifecycleResult::Move(outcome)) = &outcome
+                && !matches!(
+                    outcome.outcome.as_str(),
+                    "completed" | "cancelled" | "interrupted" | "unchanged"
+                )
+            {
+                state.push_notice(
+                    &id,
+                    outcome
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Move recovery needs attention".into()),
+                );
+            }
+            let query_id = id.clone();
+            let query_op = op.clone();
+            let pending = blocking(move || unsettled_source_stop(&query_id, &query_op)).await;
+            let retry = match pending {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(error) => {
+                    tracing::warn!(session_id=%id, %error, "could not inspect Move recovery");
+                    true
+                }
+            };
+            {
+                let mut entries = state
+                    .source_stop_recovery
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(entry) = entries.get_mut(&id).filter(|e| e.operation_id == op) {
+                    if retry {
+                        entry.in_flight = false;
+                        entry.failures = entry.failures.saturating_add(1);
+                    } else {
+                        entries.remove(&id);
+                    }
+                } else {
+                    return;
+                }
+            }
+            if retry {
+                state.arm_source_stop_recovery(&id, &op, false);
+            }
+        });
+        Ok(true)
     }
 
     fn clear_fenced_move_recovery(&self, session_id: &str) {
@@ -1406,6 +1768,13 @@ impl RuntimeState {
         if close_requested {
             return Ok(CancelLifecycleOutcome::NotRunning);
         }
+        if !operation.in_place
+            && self
+                .recover_source_stop(session_id, &operation.operation_id, true)
+                .await?
+        {
+            return Ok(CancelLifecycleOutcome::StartedDormantCancel);
+        }
         if operation.in_place && operation.phase == MovePhase::DispatchReleased {
             self.clear_fenced_move_recovery(session_id);
             if !self
@@ -1478,30 +1847,21 @@ impl RuntimeState {
         // have persisted its row yet; `request_lifecycle_cancel` and the
         // post-write re-read decide that case. Only a dormant session can
         // prove the stored row is stale here.
-        if let Some(expected) = expected_operation_id
-            && running.is_none()
-            && operation
+        use mj_core::state::move_machine::{CancelTarget, select_cancel_target};
+        let target_operation_id = match select_cancel_target(
+            expected_operation_id,
+            running.as_ref().map(|(_, id)| id.as_deref()),
+            operation
                 .as_ref()
-                .map(|operation| operation.operation_id.as_str())
-                != Some(expected)
-        {
-            bail!("Move {expected} is no longer current for session {session_id}");
-        }
-        // Bind the cancellation to the one Move this call decided on, even
-        // when the caller omitted the ID. Every later step (close intent, the
-        // durable flag, the lifecycle cancel, the re-read, and recovery) must
-        // name the same operation, so a Move that starts mid-flight can never
-        // be cancelled by a call that saw an older one.
-        let target_operation_id = if let Some(expected) = expected_operation_id {
-            Some(expected.to_owned())
-        } else if let Some((_, Some(running_id))) = &running {
-            Some(running_id.clone())
-        } else if let Some(operation) = &operation {
-            Some(operation.operation_id.clone())
-        } else if running.is_some() {
-            None
-        } else {
-            return Ok(CancelLifecycleOutcome::NotRunning);
+                .map(|operation| operation.operation_id.as_str()),
+        ) {
+            CancelTarget::Stale => {
+                let expected = expected_operation_id.expect("stale target has an expected ID");
+                bail!("Move {expected} is no longer current for session {session_id}");
+            }
+            CancelTarget::NotRunning => return Ok(CancelLifecycleOutcome::NotRunning),
+            CancelTarget::RunningWithoutId => None,
+            CancelTarget::Operation(id) => Some(id.to_owned()),
         };
         if let Some(target) = &target_operation_id {
             let close_session = session_id.to_owned();
@@ -1544,15 +1904,26 @@ impl RuntimeState {
         let Some(operation) = operation else {
             return Ok(CancelLifecycleOutcome::NotRunning);
         };
-        if let Some(target) = target_operation_id.as_deref()
-            && operation.operation_id != target
-        {
+        use mj_core::state::move_machine::{CancelRecovery, cancel_recovery};
+        let recovery = cancel_recovery(target_operation_id.as_deref(), &operation);
+        if recovery == CancelRecovery::Stale {
+            let target = target_operation_id
+                .as_deref()
+                .expect("stale recovery has a target");
             bail!("Move {target} is no longer current for session {session_id}");
         }
-        if operation.is_resolved() {
+        if !operation.is_resolved()
+            && !operation.in_place
+            && self
+                .recover_source_stop(session_id, &operation.operation_id, true)
+                .await?
+        {
+            return Ok(CancelLifecycleOutcome::StartedDormantCancel);
+        }
+        if recovery == CancelRecovery::NotRunning {
             return Ok(CancelLifecycleOutcome::NotRunning);
         }
-        if operation.in_place && operation.phase == MovePhase::DispatchReleased {
+        if recovery == CancelRecovery::CompleteDispatchRelease {
             self.clear_fenced_move_recovery_for(session_id, Some(&operation.operation_id));
             if !self
                 .maybe_recover_fenced_in_place_move(
@@ -1571,7 +1942,7 @@ impl RuntimeState {
             );
             return Ok(CancelLifecycleOutcome::CompletingDispatchReleased);
         }
-        if operation.awaits_worker_reload() {
+        if recovery == CancelRecovery::SettleWorkerReload {
             self.clear_fenced_move_recovery_for(session_id, Some(&operation.operation_id));
             if !self
                 .maybe_recover_fenced_in_place_move(
@@ -1984,6 +2355,7 @@ mod admission_tests {
             git: mj_core::relay::GitCapture::Borrowed,
             git_ordinal: None,
             git_ordinals: Default::default(),
+            retained_checkouts: Default::default(),
             git_capture_times: None,
             history_only: false,
             git_notices: Vec::new(),
@@ -1994,6 +2366,7 @@ mod admission_tests {
             0,
             "missing",
             &serde_json::to_string(&manifest).unwrap(),
+            false,
         )
         .unwrap();
         mj_controller::database::replace_materialized_queued_prompts(
@@ -2092,7 +2465,9 @@ mod admission_tests {
             "legacy archive queue must replace current queued work"
         );
         let operation = mj_core::state::MoveOperation {
+            accepted_origins: Default::default(),
             quota_stop_reason: None,
+            quota_completed_command_id: None,
             quota_continuation: None,
             prepared_destination: None,
             accepted_preparation: None,
@@ -2553,6 +2928,290 @@ mod fenced_recovery_tests {
         operation.in_place_state.fence_dispatch("store-1".into());
         mj_controller::database::save_move_operation(&operation).unwrap();
         operation
+    }
+
+    #[test]
+    fn source_stop_recovery_ignores_historical_moves_and_retained_snapshots() {
+        if !isolated("source_stop_recovery_ignores_historical_moves_and_retained_snapshots") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let mut session = fixture.controller.state.sessions[LATCH_RELAY_SESSION].clone();
+        session.state = SessionState::Closing;
+        mj_controller::database::save_session(&session).unwrap();
+        let mut operation =
+            mj_controller::controller::move_session::test_fixtures::source_recovery_operation(
+                &session,
+            );
+        for phase in [MovePhase::Failed, MovePhase::Cancelled] {
+            operation.phase = phase;
+            operation.queue_admission_finished = phase == MovePhase::Cancelled;
+            mj_controller::database::save_move_operation(&operation).unwrap();
+            assert!(
+                current_unsettled_source_stop(LATCH_RELAY_SESSION)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        operation.phase = MovePhase::Capturing;
+        operation.queue_admission_finished = false;
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        assert!(
+            current_unsettled_source_stop(LATCH_RELAY_SESSION)
+                .unwrap()
+                .is_some()
+        );
+        operation.source_snapshot = Some(Box::new(mj_core::state::MoveSourceSnapshot {
+            archive_path: std::path::PathBuf::from("legacy-snapshot"),
+            sha256: "a".repeat(64),
+            manifest: None,
+            queued_prompts: Vec::new(),
+            mailbox: None,
+            uncertain_steering: None,
+        }));
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        assert!(
+            current_unsettled_source_stop(LATCH_RELAY_SESSION)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn source_stop_recovery_dropped_admission_rearms() {
+        if !isolated("source_stop_recovery_dropped_admission_rearms") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let (state, _upgrades, channels) = failing_runtime();
+        state.source_stop_recovery.lock().unwrap().insert(
+            LATCH_RELAY_SESSION.into(),
+            SourceStopRecoveryState {
+                operation_id: "move".into(),
+                generation: 1,
+                failures: 0,
+                in_flight: true,
+            },
+        );
+        drop(SourceStopAdmissionGuard {
+            state: state.clone(),
+            session_id: LATCH_RELAY_SESSION.into(),
+            operation_id: "move".into(),
+            armed: true,
+        });
+        {
+            let entries = state.source_stop_recovery.lock().unwrap();
+            let entry = entries.get(LATCH_RELAY_SESSION).unwrap();
+            assert!(!entry.in_flight);
+            assert_eq!(entry.failures, 1);
+            assert_eq!(entry.generation, 2);
+        }
+        state
+            .source_stop_recovery
+            .lock()
+            .unwrap()
+            .remove(LATCH_RELAY_SESSION);
+        channels.shutdown.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn source_stop_recovery_stale_timer_preserves_new_move() {
+        if !isolated("source_stop_recovery_stale_timer_preserves_new_move") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let mut session = fixture.controller.state.sessions[LATCH_RELAY_SESSION].clone();
+        session.state = SessionState::Closing;
+        mj_controller::database::save_session(&session).unwrap();
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.operation_id = "move-new".into();
+        operation.in_place = false;
+        operation.phase = MovePhase::Capturing;
+        operation.recovery_session = None;
+        operation.checkpoint = None;
+        operation.queue_admission_started = false;
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        let (state, _upgrades, channels) = failing_runtime();
+        state.arm_source_stop_recovery(LATCH_RELAY_SESSION, "move-old", true);
+        assert!(
+            !state
+                .recover_source_stop(LATCH_RELAY_SESSION, "move-old", false)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            state
+                .source_stop_recovery
+                .lock()
+                .unwrap()
+                .get(LATCH_RELAY_SESSION)
+                .unwrap()
+                .operation_id,
+            "move-new"
+        );
+        state
+            .source_stop_recovery
+            .lock()
+            .unwrap()
+            .remove(LATCH_RELAY_SESSION);
+        channels.shutdown.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn source_stop_recovery_retries_and_dormant_cancel_wakes_it() {
+        if !isolated("source_stop_recovery_retries_and_dormant_cancel_wakes_it") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let mut session = fixture.controller.state.sessions[LATCH_RELAY_SESSION].clone();
+        session.state = SessionState::Closing;
+        mj_controller::database::save_session(&session).unwrap();
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.in_place = false;
+        operation.phase = MovePhase::Capturing;
+        operation.error = Some("unreachable source".into());
+        operation.recovery_session = None;
+        operation.checkpoint = None;
+        operation.queue_admission_started = false;
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        let (state, _upgrades, channels) = failing_runtime();
+        mj_controller::upgrade::gate().begin_draining();
+        state.arm_source_stop_recovery(LATCH_RELAY_SESSION, &operation.operation_id, true);
+        tokio::time::sleep(
+            mj_controller::session_manager::reconnect_delay(0) + Duration::from_millis(50),
+        )
+        .await;
+        assert!(
+            state
+                .source_stop_recovery
+                .lock()
+                .unwrap()
+                .get(LATCH_RELAY_SESSION)
+                .is_some_and(|entry| entry.failures == 0 && !entry.in_flight)
+        );
+        mj_controller::upgrade::gate().expire_drain_for_test();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let failed = state
+                    .source_stop_recovery
+                    .lock()
+                    .unwrap()
+                    .get(LATCH_RELAY_SESSION)
+                    .is_some_and(|entry| entry.failures > 0 && !entry.in_flight);
+                if failed {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            state
+                .cancel_move_lifecycle(LATCH_RELAY_SESSION, Some(&operation.operation_id))
+                .await
+                .unwrap(),
+            CancelLifecycleOutcome::StartedDormantCancel
+        ));
+        assert!(
+            mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+                .unwrap()
+                .unwrap()
+                .cancellation_requested
+        );
+        channels.shutdown.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn source_stop_recovery_restores_running_without_daemon_restart() {
+        use mj_controller::controller::checkpoint::stand_in::close_cut_controller_with;
+        use mj_controller::controller::move_session::test_fixtures::source_recovery_operation;
+        use mj_core::worker_suspend as wire;
+        const MODE: &str = "MJ_SOURCE_STOP_RECOVERY_MODE";
+        const NAME: &str = "source_stop_recovery_restores_running_without_daemon_restart";
+        if std::env::var_os(MODE).is_none() {
+            for mode in ["automatic", "cancel"] {
+                let directory = tempfile::tempdir().unwrap();
+                IsolatedTest::new(test_name(module_path!(), NAME))
+                    .env(MODE, mode)
+                    .env("MJ_INSTANCE", "source-stop-recovery-test")
+                    .env(
+                        "MJ_TEST_LATCH_RELAY_MAX_PROTOCOL",
+                        mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+                    )
+                    .isolated_store(directory.path())
+                    .run();
+            }
+            return;
+        }
+        let mode = std::env::var(MODE).unwrap();
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let (mut controller, channels, _handle) =
+            close_cut_controller_with(SessionState::Closing, false).await;
+        let id = LATCH_RELAY_SESSION;
+        let root = mj_core::config::DataLayout::current()
+            .root()
+            .join("workers")
+            .join(id);
+        let checkout = root.join("origin").join(".mj/clones").join(id);
+        std::fs::create_dir_all(&checkout).unwrap();
+        let session = controller.state.sessions.get_mut(id).unwrap();
+        session.project_directory = Some(checkout.clone());
+        session.managed_worktree = Some(Box::new(mj_core::state::ManagedWorktree {
+            source_repository: root.join("origin"),
+            source_project_directory: root.join("origin"),
+            worktree_root: checkout,
+            branch: "main".into(),
+            base_commit: None,
+            kind: mj_core::state::ManagedCheckoutKind::Clone,
+            target: mj_core::state::ManagedWorktreeTarget::Local,
+        }));
+        mj_controller::database::save_lifecycle_session(session).unwrap();
+        let mut operation = source_recovery_operation(session);
+        operation.error = Some("source temporarily unreachable".into());
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        wire::write(&root, wire::ACCEPTED, &"suspend-operation".to_owned()).unwrap();
+        controller.config.save().unwrap();
+        let state = RuntimeState::move_test_runtime(controller, channels.control.clone());
+        state.arm_source_stop_recovery(id, &operation.operation_id, true);
+        if mode == "cancel" {
+            assert!(matches!(
+                state.cancel_lifecycle_or_dormant_move(id).await.unwrap(),
+                CancelLifecycleOutcome::StartedDormantCancel
+            ));
+        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let op = mj_controller::database::load_move_operation(id)
+                    .unwrap()
+                    .unwrap();
+                let session = mj_controller::database::read_durable_session_record(id)
+                    .unwrap()
+                    .unwrap();
+                if session.state == SessionState::Running && !op.is_active() {
+                    assert_eq!(
+                        op.phase,
+                        if mode == "cancel" {
+                            MovePhase::Cancelled
+                        } else {
+                            MovePhase::Failed
+                        }
+                    );
+                    if mode == "cancel" {
+                        assert!(op.is_resolved());
+                    }
+                    assert!(!root.join(wire::ACCEPTED).exists());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("live daemon must reconcile source stop");
+        channels.shutdown.shutdown().await.unwrap();
     }
 
     fn entry(

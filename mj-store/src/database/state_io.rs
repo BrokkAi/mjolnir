@@ -412,16 +412,19 @@ pub(super) fn session_exists(tx: &Transaction<'_>, session_id: &str) -> Result<b
 pub(super) fn write_materialized_session(
     tx: &Transaction<'_>,
     materialized: &MaterializedSession,
+    preserve_queue: bool,
+    advance_generation: bool,
 ) -> Result<()> {
     let (execution, running_started_at_ms) = materialized_execution_columns(materialized.execution);
     tx.execute(
         "INSERT INTO materialized_sessions(
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
-             pending_elicitations_json, active_turn_json, last_turn_outcome_json,
+             pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json,
              input_required_event_frontier
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?2)
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2)
          ON CONFLICT(session_id) DO UPDATE SET
+             projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
                  materialized_sessions.applied_event_ordinal, excluded.applied_event_ordinal),
              applied_event_ordinal = excluded.applied_event_ordinal,
@@ -433,7 +436,8 @@ pub(super) fn write_materialized_session(
              last_activity_at_ms = excluded.last_activity_at_ms,
              pending_elicitations_json = excluded.pending_elicitations_json,
              active_turn_json = excluded.active_turn_json,
-             last_turn_outcome_json = excluded.last_turn_outcome_json",
+             last_turn_outcome_json = excluded.last_turn_outcome_json,
+             last_command_result_json = excluded.last_command_result_json",
         params![
             materialized.session_id,
             materialized.applied_event_ordinal,
@@ -454,6 +458,8 @@ pub(super) fn write_materialized_session(
                 .as_ref()
                 .map(serialize_turn_outcome)
                 .transpose()?,
+            advance_generation,
+            materialized.last_command_result.as_ref().map(serde_json::to_string).transpose()?,
         ],
     )?;
     // A full replacement invalidates the steering state projected with the old
@@ -510,7 +516,9 @@ pub(super) fn write_materialized_session(
             upsert_transcript_item(tx, session_id, item)?;
         }
     }
-    replace_materialized_queue(tx, &materialized.session_id, &materialized.queued_prompts)?;
+    if !preserve_queue {
+        replace_materialized_queue(tx, &materialized.session_id, &materialized.queued_prompts)?;
+    }
     Ok(())
 }
 
@@ -930,6 +938,7 @@ pub(super) fn update_lifecycle_fields(tx: &Transaction<'_>, session: &SessionRec
         // Written by `replace_checkpoint`.
         checkpoint: _,
         published_mirror_at_ms: _,
+        lifecycle_generation_pinned: _,
     } = session;
     let changed = tx.execute(
         // The detach ordinal only ever moves forward, so a transition that
@@ -1002,15 +1011,6 @@ pub(super) fn update_lifecycle_fields(tx: &Transaction<'_>, session: &SessionRec
         "UPDATE session_contexts SET profile_id = ?2 WHERE session_id = ?1",
         params![id, last_profile],
     )?;
-    if !matches!(
-        session.state,
-        SessionState::Closing | SessionState::Destroying
-    ) {
-        tx.execute(
-            "DELETE FROM session_suspend_generations WHERE session_id=?1",
-            [&session.id],
-        )?;
-    }
     super::events::record_session_fault_transition(tx, session, previous_error)?;
     super::session_create::settle_create_intent(tx, session)?;
     replace_targets(tx, session)
@@ -1991,7 +1991,8 @@ const SESSION_QUERY: &str =
                 s.launch_branch, s.publication_json, s.checkout_json, s.project_json,
                 s.review_json, s.no_project_memory, s.no_mailbox, s.oracle, s.oracle_choice,
                 s.no_github_credentials, s.notifications_ignored, s.dismissed_failure_json, s.failure_generation,
-                s.staged_aws_profile, (SELECT m.published_at FROM session_mirrors m WHERE m.session_id=s.session_id) AS published_mirror_at
+                s.staged_aws_profile, (SELECT m.published_at FROM session_mirrors m WHERE m.session_id=s.session_id) AS published_mirror_at,
+                EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) AS lifecycle_generation_pinned
          FROM sessions s JOIN session_contexts c USING(session_id)";
 
 fn decode_session(
@@ -2014,6 +2015,7 @@ fn decode_session(
                 })
             })
             .transpose()?,
+        lifecycle_generation_pinned: row.get("lifecycle_generation_pinned")?,
         oracle: row.get(34)?,
         project: decode_shared(row, 30, &mut interns.projects)?,
         target_runtime: decode_shared(row, 26, &mut interns.runtimes)?,
@@ -2238,9 +2240,24 @@ pub fn set_operator_away(away: bool, auto_afk_window: std::time::Duration) -> Re
 
 /// Persist the last negotiated worker protocol so AFK-off remains correct
 /// before the daemon has reattached every worker after a restart.
-pub fn record_operator_away_worker_protocol(session: String, protocol: u32) -> Result<()> {
+pub fn record_operator_away_worker_protocol(
+    session: String,
+    expected_generation: u64,
+    protocol: u32,
+) -> Result<()> {
     submit_database_write("operator away worker protocol", move |connection| {
-        connection.execute("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol", params![session,protocol])?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let durable = super::materialized::generation_if_present_with(&tx, &session)?.unwrap_or(0);
+        if durable != expected_generation {
+            return Err(super::materialized::ProjectionSupersededError {
+                session_id: session,
+                expected_generation,
+                durable_generation: durable,
+            }
+            .into());
+        }
+        tx.execute("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol", params![session,protocol])?;
+        tx.commit()?;
         Ok(())
     })
 }

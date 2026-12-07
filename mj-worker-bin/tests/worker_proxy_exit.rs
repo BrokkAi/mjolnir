@@ -43,6 +43,14 @@ fn accept_within(listener: &UnixListener, wait: Duration) -> UnixStream {
                 stream
                     .set_nonblocking(false)
                     .expect("read the accepted proxy connection");
+                // Every fake-worker read and write fails the test instead of
+                // hanging it when the proxy stops moving bytes.
+                stream
+                    .set_read_timeout(Some(wait))
+                    .expect("bound the fake worker reads");
+                stream
+                    .set_write_timeout(Some(wait))
+                    .expect("bound the fake worker writes");
                 return stream;
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -80,9 +88,6 @@ fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() {
     let _client_stdout = proxy.0.stdout.take().expect("relay proxy stdout");
 
     let mut worker = accept_within(&listener, ACCEPT_WAIT);
-    worker
-        .set_read_timeout(Some(ACCEPT_WAIT))
-        .expect("bound the fake worker read");
     // The proxy forwards nothing until its client speaks first.
     client_stdin
         .write_all(b"hello\n")
@@ -115,4 +120,49 @@ fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() {
         "a proxy that outlives its worker exits cleanly, got {status}"
     );
     drop(client_stdin);
+}
+
+#[test]
+fn proxy_stdin_eof_half_closes_worker_socket() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(root.path().join("control.sock")).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mj-worker"));
+    command
+        .args(["worker", "proxy", "--root"])
+        .arg(root.path())
+        .env("MJ_DATA_DIR", root.path().join("data"))
+        .env("MJ_CONFIG_DIR", root.path().join("config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut proxy = ReapChild(command.spawn().unwrap());
+    let mut stdin = proxy.0.stdin.take().unwrap();
+    let mut stdout = proxy.0.stdout.take().unwrap();
+    let (output_sender, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = output_sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
+    });
+    let mut worker = accept_within(&listener, ACCEPT_WAIT);
+    stdin.write_all(b"request").unwrap();
+    let mut request = [0; 7];
+    worker.read_exact(&mut request).unwrap();
+    drop(stdin);
+    let mut byte = [0; 1];
+    assert_eq!(worker.read(&mut byte).unwrap(), 0);
+    // A half-close, not a full close: the reply written after EOF still
+    // reaches the client whole, across more than one 64 KiB pipe buffer.
+    let reply: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
+    worker.write_all(&reply).unwrap();
+    drop(worker);
+    let output = output
+        .recv_timeout(EXIT_WAIT)
+        .expect("the proxy closes stdout after its worker closes")
+        .unwrap();
+    assert!(
+        output == reply,
+        "received {} of {} reply bytes",
+        output.len(),
+        reply.len()
+    );
 }

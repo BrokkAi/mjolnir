@@ -30,7 +30,7 @@ Deliver the smallest change that satisfies the user's literal request using
 existing mechanisms before starting adjacent improvements. Avoid stopgap fixes
 when planned work will soon remove the defect's cause; record and reproduce it
 for the real fix instead, unless waiting causes wrong answers, data loss, or
-growing operational harm. Fix legitimate P2 bugs when the design is sound; never override real bugs to save a round. Three consecutive non-clean review rounds trigger a design-fragility check-in: `request_review` and `override_review` pause until the user approves how to proceed, or the parent approves after an orchestrator calls `handback`, even when a redesign is already needed.
+growing operational harm. Fix legitimate P2 bugs when the design is sound; never override real bugs to save a round. Three consecutive non-clean review rounds trigger a design-fragility check-in: `request_review` and `override_review` pause until the user approves how to proceed, or the parent approves after an orchestrator calls `handback`, even when a redesign is already needed. One option worth weighing is pushing a clean subset first while the tricky pieces keep iterating.
 
 Prefer spawned children for bounded slices; create a helper session only when
 work fans out to multiple children or needs a target or bundle a child cannot
@@ -125,7 +125,7 @@ The instruction "commit" means that you must commit on the current branch. It do
 
 Stage and commit only the files that you changed. Do not run `git add -A`. Do not include unrelated working-tree changes in the commit.
 
-Never bypass push hooks. After each push to `master`, check `gh run list --branch master --workflow CI --limit 3` before starting the next landing, and treat a red run on your commit as priority zero. After an upstream-only merge on reviewed work, rerun tests only if upstream changed overlapping structs or code paths.
+Never bypass push hooks. After an upstream-only merge on reviewed work, rerun tests only if upstream changed overlapping structs or code paths.
 
 Pushing code does not authorize installing a live build (`scripts/install.sh`). Without an install instruction, stop at the pushed commit; ask only if installation is needed for the requested outcome. Once the user authorizes installation for a line of work, install its pushed follow-ups without asking again, but do not carry that authority to a separate bug and honor any later no-install instruction. Never commit, merge, pull, check out, or edit source files in a clone while `scripts/install.sh` is building; wait for it to exit or use a separate worktree. If an older installed daemon rejects a config key written by a newer build, confirm the key exists upstream and offer an install rather than deleting the user's setting.
 
@@ -199,7 +199,10 @@ migration, and service readiness before serving the upgraded client, including
 when the wire protocol is unchanged. Retain forward migrations for every shipped
 database revision; never require an intermediate release, manual daemon restart,
 or data reset. Preserve active workers and terminal drafts across handoff, and
-never automatically downgrade a newer daemon or incompatible store. Changes to
+never automatically downgrade a newer daemon or incompatible store. Downgrading
+to an older release is unsupported; do not add compatibility or diagnostic
+machinery solely to handle running an older binary against state left by a
+newer one. Changes to
 startup, schema, protocol, or release installation must preserve the isolated
 upgrade regressions. Keep terminal upgrade handoff formats backward compatible.
 

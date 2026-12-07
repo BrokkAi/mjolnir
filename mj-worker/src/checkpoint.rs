@@ -94,6 +94,9 @@ pub fn run_suspend_preflight(
     git: &dyn mj_checkpoint::archive::GitCommandRunner,
 ) -> Result<mj_core::suspend_consent::WorkerSuspendPreflightResult> {
     let mut result = mj_core::suspend_consent::WorkerSuspendPreflightResult::default();
+    if spec.include_origins {
+        result.accepted_origins = Some(Default::default());
+    }
     let mut git_delta_total: Option<u64> = if spec.dry_run { Some(0) } else { None };
     let mut git_delta_unavailable: Option<String> = None;
 
@@ -125,12 +128,18 @@ pub fn run_suspend_preflight(
         };
         input.keep_dir = repo.keep_dir.clone();
 
-        let inventories =
-            mj_checkpoint::snapshot::session_inventory(git, std::slice::from_ref(&input))?;
+        let inventories = mj_checkpoint::snapshot::session_inventory_with_accepted_origin(
+            git,
+            std::slice::from_ref(&input),
+            repo.accepted_origin_override,
+        )?;
         let (_, inventory) = inventories
             .into_iter()
             .next()
             .context("session inventory returned no repository")?;
+        if let Some(origins) = &mut result.accepted_origins {
+            origins.insert(repo.id.clone(), inventory.observed_origin.clone());
+        }
 
         if let Some(keep_dir) = &input.keep_dir {
             let (entries, bytes) =

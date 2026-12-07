@@ -196,6 +196,7 @@ mod tests {
             "session-1".into(),
             SessionRecord {
                 published_mirror_at_ms: None,
+                lifecycle_generation_pinned: false,
                 oracle_choice: None,
                 oracle: true,
                 notifications_ignored: false,
@@ -332,6 +333,7 @@ mod tests {
         let materialized = MaterializedSession {
             active_turn: None,
             last_turn_outcome: None,
+            last_command_result: None,
             session_id: "session-1".into(),
             applied_event_ordinal: 0,
             applied_event_digest: RELAY_EVENT_GENESIS_DIGEST.into(),

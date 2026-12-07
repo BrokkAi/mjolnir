@@ -709,6 +709,7 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
     let mut spec = mj_core::suspend_consent::WorkerSuspendPreflightSpec {
         session_id: "s1".to_owned(),
         repositories: vec![mj_core::suspend_consent::WorkerPreflightRepo {
+            accepted_origin_override: false,
             id: "workspace".to_owned(),
             path: repo.clone(),
             raw: false,
@@ -717,6 +718,7 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
             origin_override: None,
         }],
         dry_run: true,
+        include_origins: false,
     };
     let result =
         crate::checkpoint::run_suspend_preflight(&spec, &mj_checkpoint::archive::SystemGit)
@@ -744,6 +746,23 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
     raw_repo.exclude_commits = None;
     raw_repo.keep_dir = None;
     spec.dry_run = false;
+    assert!(
+        serde_json::to_value(&spec)
+            .unwrap()
+            .get("include_origins")
+            .is_none()
+    );
+    git(&["remote", "add", "origin", repo.to_str().unwrap()]);
+    spec.include_origins = true;
+    let inventory =
+        crate::checkpoint::run_suspend_preflight(&spec, &mj_checkpoint::archive::SystemGit)
+            .unwrap();
+    assert_eq!(
+        inventory.accepted_origins.unwrap()["workspace"].as_deref(),
+        repo.to_str()
+    );
+    git(&["remote", "remove", "origin"]);
+    spec.include_origins = false;
     let module_source = temp.path().join("module-source");
     let module_source = module_source.to_str().unwrap();
     git(&["clone", ".", module_source]);

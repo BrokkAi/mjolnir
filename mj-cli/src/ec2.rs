@@ -2429,7 +2429,11 @@ set -euxo pipefail
 {sysctl_setup}
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y podman uidmap slirp4netns fuse-overlayfs dbus-user-session git curl ca-certificates xfsprogs {packages}
+# Match /mnt/optane so mbx can clone files immediately after writing.
+printf 'options zfs zfs_bclone_enabled=1 zfs_bclone_wait_dirty=1\n' > /etc/modprobe.d/mj-zfs.conf
+apt-get install -y podman uidmap slirp4netns fuse-overlayfs dbus-user-session git curl ca-certificates zfsutils-linux
+modprobe zfs
+{pool_setup}
 {ebs_setup}
 {storage_setup}
 loginctl enable-linger ubuntu
@@ -2438,8 +2442,8 @@ sudo -u ubuntu XDG_RUNTIME_DIR=/run/user/1000 podman info --format '{{{{.Host.Se
 "#,
         ssh_setup = include_str!("ec2_sshd.sh"),
         sysctl_setup = include_str!("ec2_sysctl.sh"),
+        pool_setup = include_str!("ec2_zpool.sh"),
         ebs_setup = include_str!("ec2_ebs.sh"),
-        packages = if zfs_cache { "zfsutils-linux" } else { "" }
     )
 }
 
@@ -2647,7 +2651,7 @@ elif op == 'run-instances':
         assert 'go-containerregistry_Linux_x86_64.tar.gz' in bootstrap
         assert '0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0' in bootstrap
         assert 'podman' not in bootstrap.lower() and 'zfs' not in bootstrap.lower()
-        assert '/mnt/ebs' not in bootstrap and 'xfsprogs' not in bootstrap
+        assert '/mnt/ebs' not in bootstrap
     elif (root/'nvme').exists():
         assert 'cache_dir = "/mnt/nvme/mbx"' in bootstrap
         assert 'graphroot = "/mnt/nvme/podman"' in bootstrap
@@ -2657,11 +2661,14 @@ elif op == 'run-instances':
     else:
         assert 'cache_dir = "/mnt/ebs/mbx"' in bootstrap
         assert 'graphroot = "/home/ubuntu/.local/share/containers/storage"' in bootstrap
-        assert 'mount_program' not in bootstrap
+        assert 'mount_program = "/usr/bin/fuse-overlayfs"' in bootstrap
         assert '/mnt/nvme/podman' not in bootstrap
     if not (root/'nitro').exists():
-        assert ' xfsprogs ' in bootstrap
-        assert 'mkfs.xfs -m crc=1,reflink=1 "$ebs_disk"' in bootstrap
+        assert ' zfsutils-linux\n' in bootstrap
+        assert 'compression=lz4' in bootstrap
+        assert 'mj-ec2-create-pool -m legacy mjebs "$ebs_disk"' in bootstrap
+        assert 'mjebs /mnt/ebs zfs defaults,x-systemd.requires=zfs-import.target 0 0' in bootstrap
+        assert 'options zfs zfs_bclone_enabled=1 zfs_bclone_wait_dirty=1' in bootstrap
         assert '/mnt/ebs/tmp /tmp none bind,x-systemd.requires-mounts-for=/mnt/ebs 0 0' in bootstrap
         assert '/mnt/ebs/ubuntu /home/ubuntu none bind,x-systemd.requires-mounts-for=/mnt/ebs 0 0' in bootstrap
         assert 'RequiresMountsFor=/mnt/ebs /home/ubuntu /tmp' in bootstrap
@@ -4729,42 +4736,55 @@ else:
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let bin = root.join("bin");
-        let sys_block = root.join("sys/block");
         let dev = root.join("dev");
+        let by_id = dev.join("disk/by-id");
         let fstab = root.join("fstab");
         fs::create_dir_all(&bin).unwrap();
-        fs::create_dir_all(&dev).unwrap();
+        fs::create_dir_all(&by_id).unwrap();
         fs::write(&fstab, "# /tmp and /mnt/ebs comments must not suppress entries\nLABEL=cloudimg-rootfs / ext4 defaults 0 1\n").unwrap();
         // Out-of-order Nitro enumeration: nvme0n1 is the secondary EBS disk,
         // nvme1n1 backs /, and nvme2n1 is a local NVMe instance-store SSD.
-        for (disk, model) in [
-            ("nvme0n1", "Amazon Elastic Block Store\n"),
-            ("nvme1n1", "Amazon Elastic Block Store\n"),
-            ("nvme2n1", "Amazon EC2 NVMe Instance Storage\n"),
-        ] {
-            let model_dir = sys_block.join(disk).join("device");
-            fs::create_dir_all(&model_dir).unwrap();
-            fs::write(model_dir.join("model"), model).unwrap();
+        for disk in ["nvme0n1", "nvme0n1p1", "nvme1n1", "nvme2n1"] {
             fs::write(dev.join(disk), "").unwrap();
+        }
+        for (disk, alias) in [
+            ("nvme0n1", "nvme-Amazon_Elastic_Block_Store_vol01"),
+            ("nvme0n1", "nvme-Amazon_Elastic_Block_Store_vol01_1"),
+            ("nvme0n1p1", "nvme-Amazon_Elastic_Block_Store_vol01-part1"),
+            ("nvme1n1", "nvme-Amazon_Elastic_Block_Store_vol02"),
+            ("nvme2n1", "nvme-Amazon_EC2_NVMe_Instance_Storage_AWS01"),
+        ] {
+            std::os::unix::fs::symlink(dev.join(disk), by_id.join(alias)).unwrap();
         }
         for (tool, body) in [
             ("udevadm", "#!/bin/sh\nexit 0\n"),
             (
                 "findmnt",
-                "#!/bin/sh\nif [ \"$*\" = '-n -o SOURCE /' ]; then printf '%s/nvme1n1p1\\n' \"$MJ_TEST_DEV\"; else printf 'xfs\\n'; fi\n",
+                "#!/bin/sh\nprintf '%s/nvme1n1p1\\n' \"$MJ_TEST_DEV\"\n",
             ),
             ("lsblk", "#!/bin/sh\nprintf 'nvme1n1\\n'\n"),
             (
-                "blkid",
-                "#!/bin/sh\nif [ \"$2\" = TYPE ]; then cat \"$MJ_TEST_STATE/fs_type\" 2>/dev/null || true; else printf '11111111-2222-3333-4444-555555555555\\n'; fi\n",
+                "zpool",
+                r#"#!/bin/sh
+set -eu
+case "$1" in
+    list) test -f "$MJ_TEST_STATE/imported" ;;
+    create)
+        printf '%s\n' "$*" >> "$MJ_TEST_STATE/create-calls"
+        touch "$MJ_TEST_STATE/imported"
+        ;;
+    import)
+        test -f "$MJ_TEST_STATE/exported"
+        printf '%s\n' "$*" > "$MJ_TEST_STATE/import-call"
+        touch "$MJ_TEST_STATE/imported"
+        ;;
+    *) exit 2 ;;
+esac
+"#,
             ),
             (
                 "wipefs",
                 "#!/bin/sh\ncat \"$MJ_TEST_STATE/signatures\" 2>/dev/null || true\n",
-            ),
-            (
-                "mkfs.xfs",
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MJ_TEST_STATE/mkfs-calls\"\nprintf 'xfs\\n' > \"$MJ_TEST_STATE/fs_type\"\n",
             ),
         ] {
             let path = bin.join(tool);
@@ -4773,12 +4793,15 @@ else:
         }
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
-        let script = include_str!("ec2_ebs.sh")
-            .split("mkdir -p /mnt/ebs")
-            .next()
-            .unwrap()
-            .replace("/sys/block", sys_block.to_str().unwrap())
-            .replace("\"/dev/", &format!("\"{}/", dev.display()));
+        let pool_setup =
+            include_str!("ec2_zpool.sh").replace("/usr/local/sbin", bin.to_str().unwrap());
+        let ebs_setup = include_str!("ec2_ebs.sh");
+        let (pool, _) = ebs_setup.split_once("mountpoint -q /mnt/ebs").unwrap();
+        let pool = pool
+            .replace("/dev/", &format!("{}/", dev.display()))
+            .replace("/usr/local/sbin", bin.to_str().unwrap())
+            .replace("mkdir -p /mnt/ebs", "")
+            .replace("/etc/fstab", fstab.to_str().unwrap());
         let fstab_tail = include_str!("ec2_ebs.sh")
             .split("cp -a /home/ubuntu/. /mnt/ebs/ubuntu/\nfi\n")
             .nth(1)
@@ -4787,7 +4810,7 @@ else:
             .next()
             .unwrap()
             .replace("/etc/fstab", fstab.to_str().unwrap());
-        let combined = format!("set -euo pipefail\n{script}\n{fstab_tail}\n");
+        let combined = format!("set -euo pipefail\n{pool_setup}\n{pool}\n{fstab_tail}\n");
         let mut paths = vec![bin];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         let run_script = || {
@@ -4809,9 +4832,9 @@ else:
             "{}",
             String::from_utf8_lossy(&refused.stderr)
         );
-        assert!(!state.join("mkfs-calls").exists());
+        assert!(!state.join("create-calls").exists());
 
-        // Blank secondary EBS disk formats once with CRC + reflinks and writes UUID fstab lines.
+        // Use the stable volume link for the pool even when the data disk enumerates first.
         fs::remove_file(state.join("signatures")).unwrap();
         let first = run_script();
         assert!(
@@ -4820,19 +4843,31 @@ else:
             String::from_utf8_lossy(&first.stderr)
         );
         assert_eq!(
-            fs::read_to_string(state.join("mkfs-calls")).unwrap(),
-            format!("-m crc=1,reflink=1 {}/nvme0n1\n", dev.display())
+            fs::read_to_string(state.join("create-calls")).unwrap(),
+            format!(
+                "create -o ashift=12 -O compression=lz4 -O recordsize=128K -O xattr=sa -O dnodesize=auto -O atime=on -O relatime=on -m legacy mjebs {}/nvme-Amazon_Elastic_Block_Store_vol01\n",
+                by_id.display()
+            )
         );
 
-        // Re-running on an already-formatted XFS volume neither reformats nor duplicates fstab lines.
-        let second = run_script();
-        assert!(
-            second.status.success(),
-            "{}",
-            String::from_utf8_lossy(&second.stderr)
+        // An imported pool is reused even when the disk has ZFS signatures.
+        fs::write(state.join("signatures"), "gpt\n").unwrap();
+        let imported = run_script();
+        assert!(imported.status.success(), "{imported:?}");
+        assert!(!state.join("import-call").exists());
+
+        // An exported pool can be recovered through the same EBS volume link.
+        fs::remove_file(state.join("imported")).unwrap();
+        fs::write(state.join("exported"), "").unwrap();
+        let reimported = run_script();
+        assert!(reimported.status.success(), "{reimported:?}");
+        let volume = by_id.join("nvme-Amazon_Elastic_Block_Store_vol01");
+        assert_eq!(
+            fs::read_to_string(state.join("import-call")).unwrap(),
+            format!("import -N -d {0} -d {0}-part1 mjebs\n", volume.display())
         );
         assert_eq!(
-            fs::read_to_string(state.join("mkfs-calls"))
+            fs::read_to_string(state.join("create-calls"))
                 .unwrap()
                 .lines()
                 .count(),
@@ -4848,7 +4883,7 @@ else:
             fstab_lines,
             [
                 "LABEL=cloudimg-rootfs / ext4 defaults 0 1",
-                "UUID=11111111-2222-3333-4444-555555555555 /mnt/ebs xfs defaults 0 2",
+                "mjebs /mnt/ebs zfs defaults,x-systemd.requires=zfs-import.target 0 0",
                 "/mnt/ebs/tmp /tmp none bind,x-systemd.requires-mounts-for=/mnt/ebs 0 0",
                 "/mnt/ebs/ubuntu /home/ubuntu none bind,x-systemd.requires-mounts-for=/mnt/ebs 0 0",
             ]

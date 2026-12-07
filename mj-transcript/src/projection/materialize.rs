@@ -224,6 +224,7 @@ pub fn materialized_session_from_entries(
         // identity can be reconstructed for them.
         active_turn: None,
         last_turn_outcome: None,
+        last_command_result: None,
     }
 }
 
@@ -372,21 +373,27 @@ pub fn canonical_session_from_materialized_owned(
             configuration,
         },
         transcript,
-        queued_prompts: queued_prompts
-            .into_iter()
-            .map(|prompt| CanonicalQueuedPrompt {
-                command_id: prompt.command_id,
-                kind: match prompt.kind {
-                    QueuedCommandKind::Prompt => CanonicalQueuedCommandKind::Prompt,
-                    QueuedCommandKind::SetConfig { key, value } => {
-                        CanonicalQueuedCommandKind::SetConfig { key, value }
-                    }
-                },
-                content: prompt.content,
-                queued_at_ms: prompt.queued_at_ms,
-            })
-            .collect(),
+        queued_prompts: canonical_queued_prompts_from_materialized(queued_prompts),
     })
+}
+
+pub fn canonical_queued_prompts_from_materialized(
+    queued_prompts: Vec<MaterializedQueuedPrompt>,
+) -> Vec<CanonicalQueuedPrompt> {
+    queued_prompts
+        .into_iter()
+        .map(|prompt| CanonicalQueuedPrompt {
+            command_id: prompt.command_id,
+            kind: match prompt.kind {
+                QueuedCommandKind::Prompt => CanonicalQueuedCommandKind::Prompt,
+                QueuedCommandKind::SetConfig { key, value } => {
+                    CanonicalQueuedCommandKind::SetConfig { key, value }
+                }
+            },
+            content: prompt.content,
+            queued_at_ms: prompt.queued_at_ms,
+        })
+        .collect()
 }
 
 fn canonical_item_owned(item: TranscriptItem) -> CanonicalTranscriptItem {
@@ -535,10 +542,10 @@ pub fn materialized_session_from_canonical(
         transcript,
         queued_prompts: materialized_queued_prompts_from_canonical(&canonical.queued_prompts),
         pending_elicitations: Vec::new(),
-        // The checkpoint archive does not carry turn identity, so a resumed
-        // session starts with no active turn and no last outcome.
+        // Checkpoint archives carry neither turn nor command-result identity.
         active_turn: None,
         last_turn_outcome: None,
+        last_command_result: None,
     })
 }
 

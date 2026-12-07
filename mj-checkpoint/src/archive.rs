@@ -3075,7 +3075,7 @@ pub use file_input::{write_session_file, write_session_file_from_reader};
 
 pub(crate) mod git;
 
-pub(crate) use git::linked_worktree_directories;
+pub(crate) use git::linked_worktree_directories_for_history;
 #[cfg(test)]
 pub(crate) use git::restore_linked_worktrees as restore_linked_worktrees_for_test;
 pub use git::{

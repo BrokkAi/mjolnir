@@ -53,6 +53,8 @@ pub struct SessionVerdict {
     pub live_dashboard: bool,
     pub needs_person: bool,
     pub move_queue_held: bool,
+    #[serde(default)]
+    pub move_retry: bool,
     pub idle: bool,
     pub working: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -934,6 +936,7 @@ fn transcript_header(materialized: &MaterializedSession) -> MaterializedSession 
         pending_elicitations,
         active_turn,
         last_turn_outcome,
+        last_command_result,
     } = materialized;
     MaterializedSession {
         session_id: session_id.clone(),
@@ -948,6 +951,7 @@ fn transcript_header(materialized: &MaterializedSession) -> MaterializedSession 
         pending_elicitations: pending_elicitations.clone(),
         active_turn: active_turn.clone(),
         last_turn_outcome: last_turn_outcome.clone(),
+        last_command_result: last_command_result.clone(),
     }
 }
 
@@ -963,6 +967,7 @@ fn same_header(header: &MaterializedSession, materialized: &MaterializedSession)
         && header.pending_elicitations == materialized.pending_elicitations
         && header.active_turn == materialized.active_turn
         && header.last_turn_outcome == materialized.last_turn_outcome
+        && header.last_command_result == materialized.last_command_result
 }
 
 /// A session's whole tail at one feed cursor, answered on request.

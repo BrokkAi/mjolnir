@@ -69,6 +69,10 @@ const VIEWER: &str = "viewer";
 const SSH: &str = "ssh";
 const CONTROLLER_LOCK: &str = "controller.lock";
 const DAEMON_START_LOCK: &str = "daemon-start.lock";
+const DAEMON_STORE_FENCE_LOCK: &str = "daemon-store-fence.lock";
+const DAEMON_WAITER_LOCK: &str = "daemon-waiter.lock";
+const DAEMON_LAUNCH_SIDECAR: &str = "daemon-launch";
+const DAEMON_LAUNCHES: &str = "daemon-launches";
 const SETUP_LOCK: &str = "setup.lock";
 const SETUP_STATE: &str = "setup-state";
 const DAEMON_JSON: &str = "daemon.json";
@@ -132,6 +136,10 @@ const DATA_ENTRIES: &[(&str, MigrateAction)] = &[
     (SSH, MigrateAction::Recreate),
     (CONTROLLER_LOCK, MigrateAction::Skip),
     (DAEMON_START_LOCK, MigrateAction::Skip),
+    (DAEMON_STORE_FENCE_LOCK, MigrateAction::Skip),
+    (DAEMON_WAITER_LOCK, MigrateAction::Skip),
+    (DAEMON_LAUNCH_SIDECAR, MigrateAction::Skip),
+    (DAEMON_LAUNCHES, MigrateAction::Skip),
     (SETUP_LOCK, MigrateAction::Skip),
     (SETUP_STATE, MigrateAction::Skip),
     (DAEMON_JSON, MigrateAction::Skip),
@@ -411,6 +419,22 @@ impl DataLayout {
     }
     pub fn daemon_start_lock(&self) -> PathBuf {
         self.entry(DAEMON_START_LOCK)
+    }
+    pub fn daemon_store_fence_lock(&self) -> PathBuf {
+        self.entry(DAEMON_STORE_FENCE_LOCK)
+    }
+    pub fn daemon_launches_dir(&self) -> PathBuf {
+        self.entry(DAEMON_LAUNCHES)
+    }
+    pub fn daemon_launch_lock(&self, id: &str) -> PathBuf {
+        self.daemon_launches_dir().join(format!("launch-{id}.lock"))
+    }
+    pub fn daemon_launch_waiter_lock(&self, id: &str) -> PathBuf {
+        self.daemon_launches_dir()
+            .join(format!("launch-{id}.waiter.lock"))
+    }
+    pub fn daemon_launch_sidecar(&self) -> PathBuf {
+        self.entry(DAEMON_LAUNCH_SIDECAR)
     }
     pub fn setup_lock(&self) -> PathBuf {
         self.entry(SETUP_LOCK)

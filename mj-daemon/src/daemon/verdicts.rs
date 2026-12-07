@@ -377,6 +377,15 @@ fn own_verdict(
         recovery_available: record.has_recovery_copy()
             || (state == SessionState::Error && record.target.is_some()),
         published_mirror_at_ms: record.published_mirror_at_ms,
+        move_retry: move_op.is_some_and(|operation| {
+            operation.offers_retry()
+                || (record.lifecycle_generation_pinned
+                    && matches!(
+                        operation.phase,
+                        mj_core::state::MovePhase::Failed | mj_core::state::MovePhase::Cancelled
+                    )
+                    && !operation.is_resolved())
+        }),
         live_dashboard: !record.archived && (state.is_active() || transition.is_some()),
         move_queue_held: queue_held,
         idle: transition.is_none()
@@ -2084,6 +2093,7 @@ mod tests {
         committed.turns.insert_shared(
             "child".into(),
             mj_controller::database::CommittedTurn {
+                last_command_result: None,
                 queued_command_ids: Vec::new(),
                 state: (
                     mj_core::state::MaterializedExecutionState::Idle,

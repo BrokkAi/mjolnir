@@ -140,6 +140,7 @@ impl RuntimeState {
             .quota_reserve_refresh
             .clone();
         Self {
+            launch_id: None,
             attachments: Mutex::new(BTreeMap::new()),
             phone_status: Mutex::new(WebViewerStatus::Starting),
             web_viewer: crate::web_viewer::ViewerControl::new(),
@@ -162,6 +163,7 @@ impl RuntimeState {
             availability_requested: tokio::sync::Notify::new(),
             committed: None,
             fenced_move_recovery: Mutex::new(BTreeMap::new()),
+            source_stop_recovery: Mutex::new(BTreeMap::new()),
             workspace_closes: Mutex::new(BTreeMap::new()),
             login_terminals: Mutex::new(BTreeMap::new()),
             workspace_resume_admission: Mutex::new(BTreeMap::new()),

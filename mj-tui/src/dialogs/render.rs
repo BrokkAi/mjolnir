@@ -39,9 +39,16 @@ pub(crate) fn confirmation_buttons(
         Confirmation::InstallMbx { .. } => borrowed(&["Cancel", "Install mbx"]),
         Confirmation::ConvertRawCheckout { .. } => borrowed(&["Cancel", "Confirm"]),
         Confirmation::DestroyStopped { .. } => borrowed(&["Cancel", "Destroy session"]),
+        Confirmation::SuspendInterrupt { .. } => {
+            borrowed(&["Cancel", "Retry", "Interrupt & suspend"])
+        }
         Confirmation::CloseFailed { .. } => {
             borrowed(&["Cancel", "Retry suspension", "Suspend without checkpoint…"])
         }
+        Confirmation::SuspendSession {
+            confirming_discard_all_untracked: true,
+            ..
+        } => borrowed(&["Back", "Discard all untracked and suspend"]),
         Confirmation::SuspendSession {
             confirming_history_only: true,
             ..
@@ -68,6 +75,9 @@ pub(crate) fn confirmation_buttons(
             preflight: Some(preflight),
             ..
         } => {
+            if preflight.has_unreadable_untracked() {
+                return borrowed(&["Cancel", "Discard all untracked…"]);
+            }
             let untracked = preflight.untracked_discard_count();
             if untracked > 0 {
                 vec![
@@ -201,6 +211,7 @@ pub(crate) fn initial_confirmation_button<S: AsRef<str>>(
             | Confirmation::ForceDestroy { .. }
             | Confirmation::DestroyStopped { .. }
             | Confirmation::CloseFailed { .. }
+            | Confirmation::SuspendInterrupt { .. }
             | Confirmation::SuspendSession { .. }
             | Confirmation::InterruptWork { .. }
             | Confirmation::RestartContainer { .. }
@@ -1482,6 +1493,36 @@ pub(crate) fn confirmation_body(
                 ),
             ],
         ),
+        Confirmation::SuspendInterrupt {
+            session_id,
+            error,
+            consent,
+        } => {
+            let mut lines = vec![
+                session_line(session_id, session_name, width),
+                Line::raw(""),
+                Line::styled(
+                    format!("Suspension refused: {error}"),
+                    Style::default().fg(theme::palette().warning),
+                ),
+                Line::raw(""),
+                Line::raw(
+                    "Wait for active work to finish and retry, or interrupt it and suspend now.",
+                ),
+            ];
+            if !matches!(
+                consent.discard_untracked,
+                mj_core::suspend_consent::UntrackedConsent::None
+            ) || !matches!(
+                consent.abort_operations,
+                mj_core::suspend_consent::OperationConsent::None
+            ) {
+                lines.push(Line::raw(
+                    "Previously confirmed workspace discard and operation consent is preserved.",
+                ));
+            }
+            (" Interrupt work to suspend? ", lines)
+        }
         Confirmation::CloseFailed {
             session_id, error, ..
         } => {
@@ -1615,9 +1656,16 @@ pub(crate) fn confirmation_body(
             viewing_all_untracked,
             resolving_blockers,
             confirming_history_only,
+            confirming_discard_all_untracked,
             ..
         } => {
             let mut lines = vec![session_line(session_id, session_name, width)];
+            if *confirming_discard_all_untracked {
+                lines.push(Line::raw(
+                    "Some untracked files could not be read to verify their contents.",
+                ));
+                lines.push(Line::raw("Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint."));
+            }
             if *confirming_history_only {
                 lines.push(Line::raw(
                     "Discard workspace Git changes and save session history only?",
@@ -1660,7 +1708,10 @@ pub(crate) fn confirmation_body(
                         }
                         lines.push(Line::raw(format!("  Fix: {}", blocker.remedy)));
                     }
-                } else if !confirming_history_only {
+                } else if !confirming_history_only && !confirming_discard_all_untracked {
+                    if preflight.has_unreadable_untracked() {
+                        lines.push(Line::styled("Some untracked files could not be read, so their contents cannot be verified before discarding.", Style::default().fg(theme::palette().warning)));
+                    }
                     lines.push(Line::raw(
                         "Save a recovery copy and release the environment.",
                     ));
@@ -1730,7 +1781,9 @@ pub(crate) fn confirmation_body(
                     ));
                 }
                 if preflight.interrupting {
-                    lines.push(Line::raw("The current turn will be interrupted."));
+                    lines.push(Line::raw(
+                        "A turn is currently running; suspend will ask before interrupting.",
+                    ));
                 }
                 if let Some(warning) =
                     mj_core::subagent::suspend_warning_naming(child_warning_titles)
@@ -1874,7 +1927,7 @@ pub(crate) fn render_confirmation(
         Confirmation::Dismiss { .. } => 8,
         Confirmation::InstallMbx { .. } => 12,
         Confirmation::ConvertRawCheckout { .. } => 16,
-        Confirmation::CloseFailed { .. } => 12,
+        Confirmation::CloseFailed { .. } | Confirmation::SuspendInterrupt { .. } => 12,
         Confirmation::SuspendSession { .. } => 16,
         Confirmation::InterruptWork { .. } => 10,
         Confirmation::RestartContainer { .. } => 15,

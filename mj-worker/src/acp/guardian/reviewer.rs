@@ -351,7 +351,7 @@ impl Guardian {
     pub(in crate::acp) fn record_settled_review(
         &self,
         review: PriorGuardianReview,
-        journal: mpsc::Permit<'_, RuntimeEvent>,
+        journal: crate::runtime_event_channel::RuntimeEventPermit<'_>,
     ) -> bool {
         let denied = review.outcome == Outcome::Deny;
         self.record_escalated_review(review, journal);
@@ -361,7 +361,7 @@ impl Guardian {
     pub(in crate::acp) fn record_escalated_review(
         &self,
         review: PriorGuardianReview,
-        journal: mpsc::Permit<'_, RuntimeEvent>,
+        journal: crate::runtime_event_channel::RuntimeEventPermit<'_>,
     ) {
         self.spec
             .turn_context
@@ -1008,6 +1008,7 @@ impl ReviewerHost {
         };
         self.replies.open(&session.id.to_string());
         let mut options = created.config_options.unwrap_or_default();
+        normalize_config_options(spec.harness, &mut options)?;
         let mut modes = created.modes;
         // The reviewed session's policy, so whatever would ask there asks
         // here and is refused.

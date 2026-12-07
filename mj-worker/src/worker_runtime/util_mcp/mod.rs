@@ -46,6 +46,13 @@ struct Service {
     dispatch: mpsc::Sender<()>,
     cancel: CancellationToken,
     monitors: Mutex<BTreeMap<String, monitor::Monitor>>,
+    #[cfg(test)]
+    monitor_before_spawn: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
     jobs: Mutex<BTreeMap<String, cron::Job>>,
     wakeup: Mutex<Option<(u64, JoinHandle<()>)>>,
     fetch_cache: web_fetch::FetchCache,
@@ -237,7 +244,7 @@ impl UtilMcpController {
 pub struct UtilMcpShutdownGuard {
     service: Arc<Service>,
     listener: JoinHandle<()>,
-    path: PathBuf,
+    socket: Mutex<Option<mj_core::local_sockets::SocketGuard>>,
 }
 impl UtilMcpShutdownGuard {
     pub fn update_runtime(
@@ -263,11 +270,7 @@ impl UtilMcpShutdownGuard {
             job.task.abort();
         }
         self.listener.abort();
-        if let Err(error) = std::fs::remove_file(&self.path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error,"unlink utility socket");
-        }
+        self.socket.lock().unwrap().take();
     }
 }
 impl Drop for UtilMcpShutdownGuard {
@@ -309,16 +312,14 @@ fn start_service(
     dispatch_wake: mpsc::Sender<()>,
     runtime: &tokio::runtime::Handle,
 ) -> Result<UtilMcpShutdownGuard> {
-    use std::os::unix::fs::PermissionsExt;
     let path = worker_root.join(UTIL_MCP_SOCKET);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let listener = mj_core::local_sockets::bind_unix_listener(&path)?;
+    let (listener, socket) = mj_core::local_sockets::bind_owned_unix_listener(&path)?;
     listener.set_nonblocking(true)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let _entered = runtime.enter();
     let listener = tokio::net::UnixListener::from_std(listener)?;
     let service = Arc::new(Service {
@@ -333,6 +334,8 @@ fn start_service(
         dispatch: dispatch_wake,
         cancel: CancellationToken::new(),
         monitors: Mutex::new(BTreeMap::new()),
+        #[cfg(test)]
+        monitor_before_spawn: Mutex::new(None),
         jobs: Mutex::new(BTreeMap::new()),
         wakeup: Mutex::new(None),
         fetch_cache: web_fetch::FetchCache::default(),
@@ -363,7 +366,7 @@ fn start_service(
     Ok(UtilMcpShutdownGuard {
         service,
         listener: task,
-        path,
+        socket: Mutex::new(Some(socket)),
     })
 }
 

@@ -11,6 +11,7 @@ pub fn materialized_session(session_id: &str) -> MaterializedSession {
     MaterializedSession {
         active_turn: None,
         last_turn_outcome: None,
+        last_command_result: None,
         session_id: session_id.into(),
         applied_event_ordinal: 7,
         applied_event_digest: event_digest(7),
@@ -136,6 +137,7 @@ pub fn retire_test_harness(session_id: &str) -> Result<()> {
 pub fn checkpoint_test_session(session_id: &str) -> SessionRecord {
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

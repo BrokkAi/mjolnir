@@ -166,7 +166,9 @@ impl Drop for TestProxyGroupGuard {
 
 pub fn source_recovery_operation(session: &mj_core::state::SessionRecord) -> MoveOperation {
     MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,
@@ -661,7 +663,9 @@ pub fn in_place_operation(controller: &Controller, destination_profile: &str) ->
     };
     let source = &controller.state.sessions[LATCH_RELAY_SESSION];
     MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,

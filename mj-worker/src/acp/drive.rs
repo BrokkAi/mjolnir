@@ -1,6 +1,16 @@
 use super::*;
 use mj_core::guardian::ManualPermissionDecision;
 
+#[cfg(test)]
+pub(super) struct TerminalSpawnTestGate {
+    pub reached: tokio::sync::oneshot::Sender<()>,
+    pub release: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+pub(super) static TERMINAL_SPAWN_TEST_GATE: std::sync::Mutex<Option<TerminalSpawnTestGate>> =
+    std::sync::Mutex::new(None);
+
 /// How long a `session/cancel` may take to settle `session/prompt` before Hel
 /// kills the bridge and reloads the native session. A cooperative cancel can
 /// flush thinking; this bound is for the case that never acks.
@@ -22,7 +32,7 @@ pub(super) async fn drive<T: ConnectTo<Client>>(
     transport: T,
     spec: LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: impl Into<crate::runtime_event_channel::RuntimeEventSender> + Send,
     opened: Arc<Mutex<Option<OpenedSession>>>,
     replacing_previous_bridge: bool,
 ) -> Result<Option<SessionRestart>> {
@@ -31,13 +41,14 @@ pub(super) async fn drive<T: ConnectTo<Client>>(
         transport,
         spec,
         requests,
-        events,
+        events.into(),
         opened,
         BridgeSessionOpen {
             replacing_previous_bridge,
             replace_unused_codex_thread,
             first_replaced_unused_native_session_id: &mut None,
             pending_reload_ack: &mut None,
+            mcode_stale_turn_restarted: &mut false,
         },
     )
     .await
@@ -48,7 +59,7 @@ pub(super) async fn drive_bridge<T>(
     transport: T,
     spec: LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: impl Into<crate::runtime_event_channel::RuntimeEventSender> + Send,
     opened: Arc<Mutex<Option<OpenedSession>>>,
     session_open: BridgeSessionOpen<'_>,
 ) -> Result<Option<SessionRestart>>
@@ -60,7 +71,7 @@ where
         transport,
         spec,
         requests,
-        events,
+        events.into(),
         opened,
         session_open,
         BridgeOwned {
@@ -88,7 +99,7 @@ pub(super) async fn drive_with_terminals<T>(
     transport: T,
     spec: LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: crate::runtime_event_channel::RuntimeEventSender,
     opened: Arc<Mutex<Option<OpenedSession>>>,
     session_open: BridgeSessionOpen<'_>,
     owned: BridgeOwned,
@@ -304,6 +315,11 @@ where
                         }
                     },
                 };
+                if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
+                    normalize_config_options(notification_harness, &mut config.config_options)
+                        .map_err(|error| agent_client_protocol::Error::internal_error()
+                            .data(serde_json::Value::String(format!("normalize ACP config options: {error:#}"))))?;
+                }
                 if !notification_live_history_enabled.load(Ordering::Acquire) {
                     if !session_update_is_session_state(&update) {
                         return Ok(());
@@ -903,22 +919,42 @@ where
                 let owner = create_terminal_owner.as_ref().map(|owner| owner.upgrade().ok_or_else(|| anyhow::anyhow!("the relay owner is gone; refusing to spawn an unregistered terminal"))).transpose();
                 let mut registered = false;
                 let mut announced = false;
+                #[cfg(unix)]
+                let mut _mutation_guard = None;
                 let spawned = async {
                     if let Some(owner) = owner.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))? {
-                        registered = true;
+                        #[cfg(unix)]
+                        { _mutation_guard = Some(owner.mutation_gate.try_enter().context("relay session is quiescing")?); }
                         let terminal = mj_core::relay::ActiveAgentTerminal {
                             terminal_id: terminal_id.clone(), command: command.clone(), started_at_ms,
                         };
                         owner.write(move |relay| relay.agent_terminal_started(terminal)).await?;
+                        registered = true;
                     }
                     create_events.send(RuntimeEvent::TerminalStarted {
                         terminal_id: terminal_id.clone(), command, started_at_ms,
                     }).await.map_err(|_| relay_event_channel_error())?;
                     announced = true;
                     if registered {
+                        #[cfg(test)]
+                        {
+                            let gate = TERMINAL_SPAWN_TEST_GATE.lock().unwrap().take();
+                            if let Some(gate) = gate {
+                                let _ = gate.reached.send(());
+                                let _ = gate.release.await;
+                            }
+                        }
                         mj_core::test_hooks::reach_test_hook("adoption_terminal_admitted_before_spawn")?;
                     }
-                    create_terminals.create_with_id(terminal_id.clone(), spawn, create_events.clone())
+                    let spawned_id = create_terminals.create_with_id(terminal_id.clone(), spawn, create_events.clone())?;
+                    if let Ok(Some(owner)) = &owner {
+                        owner.write(|relay| {
+                            if let Err(error) = relay.spoil_checkpoint_cut() {
+                                tracing::warn!(%error, "could not invalidate checkpoint cut after starting terminal");
+                            }
+                        }).await;
+                    }
+                    Ok::<_, anyhow::Error>(spawned_id)
                 }.await;
                 match spawned {
                     Ok(terminal_id) => {
@@ -1860,7 +1896,7 @@ pub(super) async fn drive_connection(
     connection: ConnectionTo<Agent>,
     spec: &LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     terminals: TerminalRegistry,
     pending_elicitations: PendingElicitations,
     plan_implementation_slot: PlanImplementationSlot,
@@ -1901,7 +1937,7 @@ pub(super) async fn apply_cancel(
     connection: &ConnectionTo<Agent>,
     session_id: &SessionId,
     cancel_id: String,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     terminals: &TerminalRegistry,
     pending: &PendingElicitations,
 ) -> Result<Option<String>> {
@@ -1910,7 +1946,7 @@ pub(super) async fn apply_cancel(
 }
 
 pub(super) async fn report_cancel(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     cancel_id: String,
     outcome: std::result::Result<(), agent_client_protocol::Error>,
 ) -> Result<Option<String>> {
@@ -2037,7 +2073,7 @@ pub(super) fn start_steer(
 }
 
 pub(super) async fn settle_steer(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending: PendingSteer,
     outcome: std::result::Result<serde_json::Value, agent_client_protocol::Error>,
 ) -> Result<()> {
@@ -2124,7 +2160,7 @@ pub(super) async fn settle_steer(
 /// The acknowledgement normally follows at once; without it within two
 /// seconds, delivery is reported as unconfirmed and the queued input is held.
 pub(super) async fn settle_steer_at_turn_end(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending_steer: &mut Option<PendingSteer>,
 ) -> Result<()> {
     let Some(mut pending) = pending_steer.take() else {
@@ -2230,14 +2266,14 @@ fn selected_permission_decision(
 
 /// The original ACP responder closes the form; no later RPC can cancel a reused id.
 async fn record_delegated_question(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request: ElicitationRequest,
 ) -> std::result::Result<(), agent_client_protocol::Error> {
     record_refused_question(events, request, "cancel").await
 }
 
 async fn record_refused_question(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request: ElicitationRequest,
     action: &str,
 ) -> std::result::Result<(), agent_client_protocol::Error> {

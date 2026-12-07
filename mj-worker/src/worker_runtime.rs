@@ -612,6 +612,8 @@ pub(crate) use unix::PreparationGate;
 
 #[cfg(all(test, unix))]
 pub(crate) use unix::{KimiTaskMonitor, record_runtime_event, run_relay_coordinator_with_verdict};
+#[cfg(all(test, unix))]
+pub(crate) use unix::{QuiesceAttempt, try_accept_quiesce};
 
 #[cfg(not(unix))]
 pub async fn run_daemon(

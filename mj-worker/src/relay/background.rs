@@ -211,6 +211,7 @@ fn kimi_agent_description(
 pub(crate) enum ReserveIdleAntigravityCheck {
     ProceedDirectly,
     RejectNow,
+    RefuseSuspend(mj_core::relay::SuspendBusyReason),
     RefreshFirst,
 }
 
@@ -243,12 +244,23 @@ impl DurableRelay {
     pub(crate) fn reserve_idle_antigravity_check(
         &self,
         command_id: &str,
+        suspend: bool,
+        preparation: Option<&HarnessPreparation>,
     ) -> ReserveIdleAntigravityCheck {
         if self.background_work != BackgroundWorkPolicy::AntigravityTasks
             || self.has_handled_command(command_id)
+            || self.has_no_live_harness(preparation)
         {
             ReserveIdleAntigravityCheck::ProceedDirectly
-        } else if !self.reviewer_admissions.is_empty()
+        } else if suspend {
+            match self.suspend_busy_reason(preparation) {
+                Some(mj_core::relay::SuspendBusyReason::UnknownBackgroundWork) | None => {
+                    ReserveIdleAntigravityCheck::RefreshFirst
+                }
+                Some(reason) => ReserveIdleAntigravityCheck::RefuseSuspend(reason),
+            }
+        } else if !self.active_monitors.is_empty()
+            || !self.reviewer_admissions.is_empty()
             || !self
                 .verdict_harness
                 .is_some_and(|h| self.operational_state().safe_to_replace(h))
@@ -1003,7 +1015,8 @@ impl DurableRelay {
         self.antigravity_work.pending_turn_settle.is_some()
     }
 
-    #[cfg(test)]
+    // Read only by the Unix dispatcher's Antigravity tests.
+    #[cfg(all(test, unix))]
     pub(crate) fn antigravity_turn_saw_running(&self) -> bool {
         self.antigravity_work.harness_turn_saw_running
     }
@@ -1143,6 +1156,7 @@ impl DurableRelay {
     }
 
     pub fn agent_terminal_started(&mut self, terminal: ActiveAgentTerminal) -> Result<()> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         self.register_agent_terminal(terminal)?;
         Ok(())
     }
@@ -1152,9 +1166,16 @@ impl DurableRelay {
         if self.closed_agent_terminals.contains(&terminal.terminal_id) {
             return Ok(false);
         }
-        self.active_agent_terminals
-            .insert(terminal.terminal_id.clone(), terminal);
-        self.persist_activity_transition()?;
+        let id = terminal.terminal_id.clone();
+        let previous = self.active_agent_terminals.insert(id.clone(), terminal);
+        if let Err(error) = self.persist_activity_transition() {
+            if let Some(previous) = previous {
+                self.active_agent_terminals.insert(id, previous);
+            } else {
+                self.active_agent_terminals.remove(&id);
+            }
+            return Err(error);
+        }
         Ok(true)
     }
 
@@ -1410,6 +1431,10 @@ impl DurableRelay {
 
 #[cfg(test)]
 impl DurableRelay {
+    pub(crate) fn test_note_task_settled(&mut self) {
+        self.note_task_settled();
+    }
+
     pub(crate) fn apply_claude_task_fixture(
         &mut self,
         task_id: String,

@@ -1,5 +1,71 @@
 use super::*;
 
+#[derive(Debug)]
+pub struct SuspendActorUnavailable;
+impl std::fmt::Display for SuspendActorUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("session actor is unavailable")
+    }
+}
+impl std::error::Error for SuspendActorUnavailable {}
+
+/// An exclusive worker connection holding the suspend barrier. Dropping it
+/// disconnects the lease and cancels any abandoned worker barrier.
+pub struct SuspendRelayReservation {
+    pub(in crate::controller) lease: ControllerRelayLease,
+    pub(in crate::controller) barrier_command_id: String,
+}
+
+impl SuspendRelayReservation {
+    pub async fn confirm_idle(&mut self) -> Result<()> {
+        self.lease
+            .connection_mut()
+            .reserve_suspend_idle(self.barrier_command_id.clone())
+            .await?
+            .map(|_| ())
+            .map_err(|reason| {
+                mj_core::refusal::Refusal::precondition(format!(
+                    "cannot suspend: {reason}; retry later or pass --interrupt"
+                ))
+                .into()
+            })
+    }
+
+    pub async fn cancel(
+        mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+    ) -> Result<()> {
+        self.lease.cancel_abandoned_barrier(admission).await
+    }
+}
+
+pub async fn reserve_suspend_idle(
+    admission: &crate::recovery_gate::SessionAdmission,
+    manager: &SessionManagerControl,
+    session_id: &str,
+    disconnected: bool,
+) -> Result<SuspendRelayReservation> {
+    let handle = if disconnected {
+        manager.session(session_id.to_owned()).await
+    } else {
+        manager
+            .wait_for_session(session_id, Duration::from_secs(5))
+            .await
+    }
+    .map_err(|error| anyhow::Error::new(SuspendActorUnavailable).context(error))?;
+    let command_id = new_command_id("suspend-barrier")?;
+    let lease = handle
+        .lease_connection_for_idle_suspend(admission, command_id.clone())
+        .await?;
+    Ok(SuspendRelayReservation {
+        lease: ControllerRelayLease::Managed {
+            handle,
+            lease: Some(lease),
+        },
+        barrier_command_id: command_id,
+    })
+}
+
 pub(in crate::controller) async fn connect_checkpoint_relay(
     admission: &crate::recovery_gate::SessionAdmission,
     session_id: &str,
@@ -10,7 +76,8 @@ pub(in crate::controller) async fn connect_checkpoint_relay(
     if let Some(manager) = manager {
         let handle = manager
             .wait_for_session(session_id, Duration::from_secs(5))
-            .await?;
+            .await
+            .map_err(|error| anyhow::Error::new(SuspendActorUnavailable).context(error))?;
         let mut lease = handle.lease_connection(admission).await?;
         lease
             .connection_mut()
@@ -65,12 +132,6 @@ pub(in crate::controller) async fn adopt_restarted_checkpoint_relay(
 /// What waiting for a barrier does while the session is working.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::controller) enum BarrierBusyPolicy {
-    /// Give up as soon as the session is seen working. A checkpoint that can
-    /// run again later has nothing to gain from holding a barrier behind a
-    /// prompt or a turn the harness started on its own: the wait would only
-    /// end at the deadline, and the deadline means "wedged", which restarts
-    /// the worker and kills the work in flight.
-    DeferWhileRunning,
     DeferQuotaMove,
     /// Request non-steering cancellation and wait for the turn to settle.
     /// Close may interrupt work, but only an unresponsive or incompatible
@@ -81,12 +142,124 @@ pub(in crate::controller) enum BarrierBusyPolicy {
 impl BarrierBusyPolicy {
     pub(super) fn of(exclusivity: LatchExclusivity) -> Self {
         match exclusivity {
-            LatchExclusivity::ReleaseAfterLatch | LatchExclusivity::HoldThroughIdleClose => {
-                Self::DeferWhileRunning
-            }
-            LatchExclusivity::HoldThroughQuotaClose => Self::DeferQuotaMove,
-            LatchExclusivity::HoldThroughClose => Self::InterruptWhileRunning,
+            LatchExclusivity::Quota => Self::DeferQuotaMove,
+            LatchExclusivity::Interrupt => Self::InterruptWhileRunning,
         }
+    }
+}
+
+/// Open the close barrier and check the same idle predicate on both sides.
+pub(in crate::controller) async fn begin_close_barrier(
+    admission: &crate::recovery_gate::SessionAdmission,
+    relay: &mut ControllerRelayLease,
+    session_id: &str,
+    harness: HarnessKind,
+    exclusivity: LatchExclusivity,
+    timeout: Duration,
+    operation_id: Option<&str>,
+) -> Result<(ManagedSessionSnapshot, String)> {
+    let mut quota_recovery = None;
+    if let Some(purpose) = exclusivity.close_purpose() {
+        let snapshot = relay.connection_mut().sync().await?;
+        if !snapshot.operational.safe_to_move(harness, purpose) {
+            relay.end_latch();
+            return Err(CheckpointDeferred::harness_busy().into());
+        }
+        if exclusivity == LatchExclusivity::Quota {
+            quota_recovery = Some(quota_move_recovery(&snapshot.operational)?.clone());
+        }
+    }
+    let command_id = new_command_id("checkpoint")?;
+    if let Some(operation_id) = operation_id {
+        crate::database::correlate_checkpoint_barrier(session_id, operation_id, &command_id)?;
+    }
+    let connection = relay.connection_mut();
+    let preserves_uncertain_steering = connection.protocol_version()
+        >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL;
+    connection
+        .submit(
+            command_id.clone(),
+            RelayCommand::BeginCheckpoint {
+                reason: Some("controller checkpoint".into()),
+                preserves_uncertain_steering,
+            },
+        )
+        .await?;
+    let snapshot = wait_for_checkpoint_barrier(
+        connection,
+        session_id,
+        &command_id,
+        timeout,
+        BarrierBusyPolicy::of(exclusivity),
+        harness,
+    )
+    .await?;
+    if let Some(purpose) = exclusivity.close_purpose() {
+        let mut operational = snapshot.operational.clone();
+        operational.checkpoint_barrier = None;
+        if !operational.safe_to_move(harness, purpose) {
+            return Err(CheckpointDeferred::harness_busy().into());
+        }
+    }
+    if let Some(expected) = &quota_recovery
+        && let Err(error) = validate_quota_move_recovery(expected, &snapshot.operational)
+    {
+        relay.cancel_abandoned_barrier(admission).await?;
+        return Err(error);
+    }
+    Ok((snapshot, command_id))
+}
+
+fn validate_quota_move_recovery(
+    expected: &mj_core::continuation::QuotaRecovery,
+    operational: &mj_core::relay::RelayOperationalState,
+) -> Result<()> {
+    ensure!(
+        quota_move_recovery(operational).ok() == Some(expected),
+        "quota Move recovery changed before source close"
+    );
+    Ok(())
+}
+
+fn quota_move_recovery(
+    operational: &mj_core::relay::RelayOperationalState,
+) -> Result<&mj_core::continuation::QuotaRecovery> {
+    mj_core::state::source_cut_machine::quota_recovery(operational)
+        .context("quota Move recovery was superseded")
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+
+    #[test]
+    fn quota_recovery_must_still_identify_the_same_turn_after_the_barrier() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = mj_worker::relay::DurableRelay::open(root.path(), "quota-cut", "test").unwrap();
+        let mut operational = relay.operational_state();
+        operational.continuation.user_command_id = Some("prompt".into());
+        operational.continuation.completed_command_id = Some("turn".into());
+        let expected = mj_core::continuation::QuotaRecovery {
+            user_command_id: "prompt".into(),
+            completed_command_id: "turn".into(),
+            profile_id: "profile".into(),
+            reset_at_ms: None,
+            retry_at_ms: None,
+            notice: "retry".into(),
+            submitted: false,
+        };
+        operational.continuation.quota_recovery = Some(expected.clone());
+        validate_quota_move_recovery(&expected, &operational).unwrap();
+        operational
+            .continuation
+            .quota_recovery
+            .as_mut()
+            .unwrap()
+            .profile_id = "new-profile".into();
+        assert!(validate_quota_move_recovery(&expected, &operational).is_err());
+        operational.continuation.quota_recovery = Some(expected.clone());
+        operational.continuation.quota_suppressed = true;
+        assert!(validate_quota_move_recovery(&expected, &operational).is_err());
     }
 }
 
@@ -110,16 +283,6 @@ pub(in crate::controller) async fn wait_for_checkpoint_barrier(
             if !operational.safe_to_move(harness, mj_core::activity::MovePurpose::QuotaRetry) {
                 return Err(CheckpointDeferred::harness_busy().into());
             }
-        }
-        if busy == BarrierBusyPolicy::DeferWhileRunning
-            && let Some(wait) = snapshot.operational.routine_checkpoint_wait(harness)
-        {
-            // Provider-owned work, a foreground tool, a turn the execution
-            // flag has not caught up with, or queued work can all appear
-            // after the initial sync and before the queued BeginCheckpoint is
-            // processed. Defer rather than let the deadline classify the
-            // worker as wedged and restart it underneath that work.
-            return Err(CheckpointDeferred::from(wait).into());
         }
         if checkpoint_barrier_is_ready(&snapshot, command_id) {
             if let Some(started_at) = cancel_started_at {
@@ -220,15 +383,10 @@ pub(super) fn checkpoint_barrier_wait_ended(
     if snapshot.operational.execution == RelayExecutionState::Closed {
         return Some(CheckpointBarrierUnreachable::runtime_stopped().into());
     }
-    if busy != BarrierBusyPolicy::InterruptWhileRunning {
-        let working = if busy == BarrierBusyPolicy::DeferQuotaMove {
-            let mut operational = snapshot.operational.clone();
-            operational.checkpoint_barrier = None;
-            !operational.safe_to_move(harness, mj_core::activity::MovePurpose::QuotaRetry)
-        } else {
-            snapshot.operational.has_work_in_flight()
-        };
-        if working {
+    if busy == BarrierBusyPolicy::DeferQuotaMove {
+        let mut operational = snapshot.operational.clone();
+        operational.checkpoint_barrier = None;
+        if !operational.safe_to_move(harness, mj_core::activity::MovePurpose::QuotaRetry) {
             return Some(CheckpointDeferred::harness_busy().into());
         }
         return out_of_time.then(|| CheckpointBarrierUnreachable::not_admitted(command_id).into());
@@ -330,46 +488,6 @@ impl CheckpointDeferred {
     pub fn sub_agents_in_container() -> Self {
         Self(
             "a sub-agent still has its worker in this container; try again once it has stopped"
-                .to_owned(),
-        )
-    }
-
-    pub(super) fn background_work() -> Self {
-        Self("Kimi background-agent state could not be synchronized; checkpoint requires a synchronized empty task list".into())
-    }
-
-    pub(super) fn pending_context_worker_upgrade() -> Self {
-        Self(
-            "checkpoint deferred until the older worker is upgraded to save pending prompt context"
-                .into(),
-        )
-    }
-
-    pub(super) fn background_snapshot(
-        state: &mj_core::relay::RelayOperationalState,
-        harness: HarnessKind,
-    ) -> Self {
-        Self(
-            state
-                .checkpoint_background_blocker(harness)
-                .unwrap_or("background state changed during checkpoint")
-                .into(),
-        )
-    }
-
-    pub(super) fn frontier_moved() -> Self {
-        Self(
-            "the session moved past the checkpoint-ready cursor before the barrier latched, so this checkpoint was deferred"
-                .to_owned(),
-        )
-    }
-
-    /// A worker older than `RELAY_CHECKPOINT_MAILBOX_PROTOCOL` cannot give the
-    /// checkpoint a queued mailbox wake's prompt. Its harness starts the wake
-    /// once the barrier lets go, and the next checkpoint finds it gone.
-    pub(super) fn queued_mailbox_wake() -> Self {
-        Self(
-            "a delivered message is waiting to start its turn, and this worker cannot save it; try again once it has started"
                 .to_owned(),
         )
     }

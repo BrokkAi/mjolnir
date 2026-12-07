@@ -33,6 +33,7 @@ fn phone_move_action(session_id: &str) -> ControllerAction {
 fn web_suspend_restart_resume_and_move_use_the_lifecycle_cancellation_control() {
     for action in [
         ControllerAction::Suspend {
+            interrupt: false,
             session_id: "suspend-web-session".into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -368,7 +369,9 @@ fn bare_preflight_config() -> Config {
 
 fn move_recovery_fixture() -> mj_core::state::MoveOperation {
     mj_core::state::MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,
@@ -2317,6 +2320,7 @@ fn insert_session_fixture(controller: &mut Controller, record: SessionRecord, ow
 fn phone_session(id: &str, viewed_through_event_ordinal: u64) -> SessionRecord {
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,
@@ -2488,6 +2492,7 @@ fn actions_on_other_sessions_do_not_block_admission_but_same_session_actions_do(
         Err(ActionOutcome::SessionBusy)
     );
     let close = ControllerAction::Suspend {
+        interrupt: false,
         session_id: "session-1".into(),
         discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
         abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -3789,6 +3794,7 @@ fn phone_resume_preview_uses_the_selected_mirror_after_checkout_disappears() {
         git: mj_core::relay::GitCapture::Captured,
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
@@ -3799,6 +3805,7 @@ fn phone_resume_preview_uses_the_selected_mirror_after_checkout_disappears() {
         0,
         "one",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     std::fs::remove_dir_all(checkout.path()).unwrap();

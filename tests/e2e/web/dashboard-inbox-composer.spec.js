@@ -74,6 +74,12 @@ test('inbox sorts newest-first, expands the full message, dismisses and toggles 
   server.handle('GET', '/api/v1/sessions/n1/notification-message', () => ({
     json: { session_id: 'n1', text: '**Full** question body' },
   }));
+  server.handle('POST', '/api/v1/actions', ({ entry }) => {
+    if (entry.body?.action === 'set-operator-away') {
+      server.publishDelta({ metadata: { operator_away: entry.body.away } });
+    }
+    return {};
+  });
   const { context, page, guards } = await guardedPage(browser, {
     viewport: PHONE,
     allowSignedOut401: true,

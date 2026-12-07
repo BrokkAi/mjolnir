@@ -216,7 +216,9 @@ fn state_with(sessions: Vec<SessionRecord>) -> State {
 
 fn incomplete_move() -> MoveOperation {
     MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,
@@ -306,8 +308,8 @@ fn incomplete_move_resume_row_opens_same_destination_retry_controls() {
                 &["session-1"],
                 mj_core::attention::SessionAttention::NeedsInput,
             );
-            publish_fixture_verdicts(&mut dashboard);
         }
+        publish_fixture_verdicts(&mut dashboard);
         open_resume_dialog(&mut dashboard, 1, Vec::new());
         if live {
             resume_dialog_mut(&mut dashboard.mode)

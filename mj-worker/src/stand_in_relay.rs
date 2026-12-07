@@ -258,6 +258,9 @@ impl LatchRelayState {
                 .unwrap();
             self.configured = true;
         }
+        if root.join("test-native-not-ready").exists() {
+            relay.set_acp_ready(false);
+        }
         if matches!(
             &request.request,
             mj_core::relay::RelayRequest::Submit {
@@ -636,6 +639,25 @@ impl LatchRelayState {
             response
         };
         let disconnected = mj_core::relay::write_relay_frame(writer, &response).is_err();
+        let buffered_turn = root.join("idle-suspend-buffered-turn");
+        if buffered_turn.exists()
+            && matches!(
+                response.body,
+                mj_core::relay::RelayResponseBody::Ok {
+                    payload: mj_core::relay::RelayResponsePayload::SuspendReservation {
+                        ordinal: Some(_),
+                        ..
+                    }
+                }
+            )
+        {
+            std::fs::remove_file(buffered_turn).unwrap();
+            relay
+                .record_observation(mj_core::relay::RelayObservation::HarnessTurnStarted {
+                    started_at_ms: mj_core::clock::epoch_millis(),
+                })
+                .unwrap();
+        }
         if checkpoint_only {
             relay.dispatch_checkpoint_only().unwrap();
         }
@@ -949,7 +971,6 @@ fn record_latch_relay_start() {
 #[cfg(unix)]
 fn run_latch_relay_daemon(root: PathBuf) {
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Condvar, Mutex};
 
     struct DaemonPeers {
@@ -997,7 +1018,8 @@ fn run_latch_relay_daemon(root: PathBuf) {
         }
     }
     let _ = std::fs::remove_file(&sock_path);
-    let listener = UnixListener::bind(&sock_path).expect("bind stand-in relay socket");
+    let (listener, socket) = mj_core::local_sockets::bind_owned_unix_listener(&sock_path)
+        .expect("bind stand-in relay socket");
     let state = Arc::new(Mutex::new(LatchRelayState::new(root)));
     let peers = Arc::new((
         Mutex::new(DaemonPeers {
@@ -1057,7 +1079,19 @@ fn run_latch_relay_daemon(root: PathBuf) {
                 {
                     return;
                 }
+                let mut race_barrier = None;
                 while let Ok(Some(peer_req)) = mj_core::relay::read_relay_frame(&mut peer_reader) {
+                    if let mj_core::relay::RelayRequest::ReserveSuspendIdle { command_id } =
+                        &peer_req.request
+                        && state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .root
+                            .join("idle-suspend-buffered-turn")
+                            .exists()
+                    {
+                        race_barrier = Some(command_id.clone());
+                    }
                     let outcome = state
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1090,6 +1124,17 @@ fn run_latch_relay_daemon(root: PathBuf) {
                         }
                     }
                 }
+                if let Some(command_id) = race_barrier
+                    && let Some((_, relay)) = state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .relay
+                        .as_mut()
+                {
+                    relay
+                        .cancel_checkpoint_barrier_on_disconnect(&command_id)
+                        .unwrap();
+                }
             });
         }
     });
@@ -1100,7 +1145,7 @@ fn run_latch_relay_daemon(root: PathBuf) {
     loop {
         if status.active == 0 && (status.seen_any || started.elapsed() >= Duration::from_secs(10)) {
             status.shutting_down = true;
-            let _ = std::fs::remove_file(&sock_path);
+            drop(socket);
             break;
         }
         let (next, _) = cv
@@ -1188,6 +1233,9 @@ fn serve_latch_relay_unix(
         mj_core::relay::read_relay_frame(reader).expect("read a relay request")
     {
         let max_protocol = latch_max_protocol();
+        if cut_quiescence_test_hook(&request, writer) || move_recovery_test_hook(&request, writer) {
+            continue;
+        }
         if handle_pre_relay_request(&root, &request, max_protocol, writer) {
             continue;
         }
@@ -1218,6 +1266,147 @@ fn serve_latch_relay_unix(
             }
         }
     }
+}
+
+// Emulate a stop published by a decision serialized just before barrier release.
+#[cfg(unix)]
+fn move_recovery_test_hook(
+    request: &mj_core::relay::RelayRequestEnvelope,
+    writer: &mut impl std::io::Write,
+) -> bool {
+    let Some(root) = std::env::var_os("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT").map(PathBuf::from) else {
+        return false;
+    };
+    let mode = std::env::var("MJ_TEST_MOVE_RECOVERY_MODE").unwrap();
+    if mode == "legacy_disconnect" && root.join("test-arm-disconnect").exists() {
+        std::process::exit(0);
+    }
+    let disconnect = mode == "late_disconnect"
+        && root.join("test-arm-disconnect").exists()
+        && matches!(request.request, mj_core::relay::RelayRequest::Status);
+    if !requests_checkpoint_release(request) && !disconnect {
+        return false;
+    }
+    if mode == "stays_open" {
+        let mj_core::relay::RelayRequest::Submit { command_id, .. } = &request.request else {
+            unreachable!()
+        };
+        let response = mj_core::relay::RelayResponseEnvelope {
+            request_id: request.request_id.clone(),
+            protocol_version: request.protocol_version,
+            body: mj_core::relay::RelayResponseBody::Ok {
+                payload: mj_core::relay::RelayResponsePayload::Accepted {
+                    command_id: command_id.clone(),
+                    ordinal: 0,
+                },
+            },
+        };
+        serde_json::to_writer(&mut *writer, &response).unwrap();
+        writeln!(writer).unwrap();
+        writer.flush().unwrap();
+        return true;
+    }
+    if mode == "late_request" || mode == "late_reject" || mode == "late_disconnect" {
+        let operation = mj_core::worker_suspend::read::<mj_core::worker_suspend::AcceptedSuspend>(
+            &root,
+            mj_core::worker_suspend::ACCEPTED,
+        )
+        .unwrap()
+        .unwrap()
+        .operation()
+        .to_owned();
+        let request = mj_core::worker_suspend::SuspendRequest {
+            operation,
+            worker: if mode == "late_disconnect" {
+                mj_core::worker_suspend::read(&root, "test-draining-worker.json")
+                    .unwrap()
+                    .unwrap()
+            } else {
+                mj_core::worker_suspend::WorkerIdentity {
+                    pid: 999_999_999,
+                    start: 1,
+                }
+            },
+            checkout: root
+                .join("origin")
+                .join(".mj/clones")
+                .join(LATCH_RELAY_SESSION),
+            child_sessions: vec![],
+        };
+        mj_core::worker_suspend::write(&root, mj_core::worker_suspend::REQUEST, &request).unwrap();
+        if mode == "late_disconnect" {
+            std::process::exit(0);
+        }
+    }
+    if mode == "reject" || mode == "late_reject" {
+        let response = mj_core::relay::RelayResponseEnvelope {
+            request_id: request.request_id.clone(),
+            protocol_version: request.protocol_version,
+            body: mj_core::relay::relay_error(
+                mj_core::relay::RelayErrorCode::InvalidState,
+                "injected release refusal",
+                false,
+                None,
+            ),
+        };
+        serde_json::to_writer(&mut *writer, &response).unwrap();
+        writeln!(writer).unwrap();
+        writer.flush().unwrap();
+        return true;
+    }
+    false
+}
+
+// Test-only proxy fault points: a held RPC or a held reconnect after a refusal.
+#[cfg(unix)]
+fn cut_quiescence_test_hook(
+    request: &mj_core::relay::RelayRequestEnvelope,
+    writer: &mut impl std::io::Write,
+) -> bool {
+    use mj_core::relay::{RelayErrorCode, RelayRequest};
+    let Some(path) = std::env::var_os("MJ_TEST_CUT_QUIESCE_HOOK").map(PathBuf::from) else {
+        return false;
+    };
+    let mode = std::env::var("MJ_TEST_CUT_QUIESCE_MODE").unwrap();
+    if matches!(request.request, RelayRequest::RequestQuiesce { .. }) {
+        std::fs::write(path.with_extension("requested"), b"requested").unwrap();
+        if mode == "rpc"
+            || mode == "invalid"
+            || mode == "readmission"
+            || mode == "user_empty"
+            || mode == "user_recorded"
+        {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !path.with_extension("release").exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let code = if mode == "invalid" || mode == "readmission" {
+            RelayErrorCode::InvalidState
+        } else {
+            RelayErrorCode::Internal
+        };
+        let response = mj_core::relay::RelayResponseEnvelope {
+            request_id: request.request_id.clone(),
+            protocol_version: request.protocol_version,
+            body: mj_core::relay::relay_error(code, "injected quiesce refusal", false, None),
+        };
+        serde_json::to_writer(&mut *writer, &response).unwrap();
+        writeln!(writer).unwrap();
+        writer.flush().unwrap();
+        return true;
+    }
+    if mode == "confirm"
+        && path.with_extension("requested").exists()
+        && matches!(request.request, RelayRequest::Status)
+    {
+        std::fs::write(path.with_extension("confirm"), b"confirm").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !path.with_extension("release").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    false
 }
 
 /// See [`LATCH_RELAY_HOLD_COMMAND`]. Only the first matching request waits.
@@ -1848,6 +2037,9 @@ pub fn serve_leased_relay() {
                     "1.0.0",
                 )
                 .expect("open the test relay journal");
+                if PathBuf::from(&root).join("report-acp-ready").exists() {
+                    relay.set_acp_ready(true);
+                }
                 if std::env::var_os(CLEAR_MAILBOX_CONTROL).is_some() {
                     relay.set_turn_verdict_harness(mj_core::config::HarnessKind::Codex);
                     if relay.operational_state().native_session_id.is_none() {
@@ -2019,6 +2211,47 @@ fn policy_test_options() -> Vec<agent_client_protocol::v1::schema::SessionConfig
         )
         .category(SessionConfigOptionCategory::Model),
     ]
+}
+
+/// Seed a completed context clear in a stand-in worker's real relay journal.
+pub fn seed_context_clear(root: &Path, old: &str, new: &str) {
+    use mj_core::relay::{
+        RelayCommand, RelayCommandOutcome, RelayObservation, RelayRequest, RelayRequestEnvelope,
+    };
+    let mut relay = crate::relay::DurableRelay::open(root, LEASED_RELAY_SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::SessionOpened {
+            native_session_id: old.into(),
+            resumed: false,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
+    relay.set_turn_verdict_harness(mj_core::config::HarnessKind::Codex);
+    relay.set_acp_ready(true);
+    let command_id = mj_core::relay::new_command_id("clear").unwrap();
+    let response = relay.handle(RelayRequestEnvelope {
+        request_id: "clear-request".into(),
+        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Submit {
+            command_id: command_id.clone(),
+            command: RelayCommand::ClearContext,
+        },
+    });
+    assert!(
+        matches!(response.body, mj_core::relay::RelayResponseBody::Ok { .. }),
+        "{response:?}"
+    );
+    relay.claim_pending_commands(true).unwrap();
+    relay
+        .record_command_completed(
+            &command_id,
+            RelayCommandOutcome::ContextCleared {
+                native_session_id: new.into(),
+                memory: None,
+            },
+        )
+        .unwrap();
 }
 
 /// The source relay journal an in-place move starts from.

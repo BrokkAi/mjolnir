@@ -233,21 +233,20 @@ fn a_relay_proxy_refused_by_max_sessions_retries_without_a_warning() {
 /// A connection dropped before authentication can mean a master died, so its
 /// retry stays a warning, and it still names what ssh said.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_relay_proxy_dropped_before_authentication_still_warns() {
+#[test]
+fn a_relay_proxy_dropped_before_authentication_still_warns() {
+    let Some(log) =
+        global_log_in_isolated_child("a_relay_proxy_dropped_before_authentication_still_warns")
+    else {
+        return;
+    };
     mj_core::targets::set_ssh_retry_backoff_for_test(Some(Duration::from_millis(5)));
     let directory = tempfile::tempdir().expect("temp dir");
     let spec = relay_proxy_refused_once(
         directory.path(),
         r"kex_exchange_identification: read: Connection reset by peer\n",
     );
-    let log = CapturedLog::default();
-    let connected = {
-        let _default = tracing::subscriber::set_default(log.clone());
-        RelayClient::connect_with_timeout(&spec, SESSION_ID, Duration::from_secs(10)).await
-    };
-    mj_core::targets::set_ssh_retry_backoff_for_test(None);
-    connected.expect("the dropped connection is retried");
+    connect_and_let_reapers_report(&spec).expect("the dropped connection is retried");
 
     let warnings = log.at_or_above(tracing::Level::WARN);
     assert_eq!(warnings.len(), 1, "{warnings:#?}");
@@ -424,15 +423,16 @@ fn a_worker_socket_that_appears_within_the_retry_budget_is_not_a_warning() {
 /// A socket still missing after the retry budget returns the dead-transport
 /// error to the caller that owns recovery and reachability warnings.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_worker_socket_still_missing_returns_the_failure_to_its_owner() {
+#[test]
+fn a_worker_socket_still_missing_returns_the_failure_to_its_owner() {
+    let Some(log) = global_log_in_isolated_child(
+        "a_worker_socket_still_missing_returns_the_failure_to_its_owner",
+    ) else {
+        return;
+    };
     let directory = tempfile::tempdir().expect("temp dir");
     let spec = relay_proxy_before_the_worker_binds(directory.path(), None);
-    let log = CapturedLog::default();
-    let connected = {
-        let _default = tracing::subscriber::set_default(log.clone());
-        RelayClient::connect_with_timeout(&spec, SESSION_ID, Duration::from_secs(10)).await
-    };
+    let connected = connect_and_let_reapers_report(&spec);
     let Err(error) = connected else {
         panic!("a worker that never binds its socket cannot be reached");
     };
@@ -7059,6 +7059,7 @@ fn canonical_skills_for_secondary_profile_uses_layered_sources() {
     assert_eq!(paths, ["skills/one/file", "skills/two/file"]);
 }
 
+// Hard-won: 8dd7f6384: omitting an empty stack let restore seed a cleared notification.
 #[cfg(unix)]
 #[tokio::test]
 async fn final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
@@ -7147,6 +7148,19 @@ async fn final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_stag
             replaced_unused_native_session_id: None,
         })
         .unwrap();
+    let waiting = mj_core::mailbox::MailboxEvent {
+        key: "waiting-message".into(),
+        source: "parent".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "read this with your next prompt".into(),
+        },
+    };
+    durable
+        .submit_peer_mailbox("deliver-waiting", waiting.clone(), &[])
+        .unwrap()
+        .unwrap();
     durable
         .record_observation(RelayObservation::Closed)
         .unwrap();
@@ -7211,14 +7225,18 @@ while True:
             id: "primary".into(),
             checkout: repo.clone(),
             primary: true,
+            managed: false,
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         },
         mj_core::relay::SyncRepository {
             id: "second".into(),
             checkout: second_repo,
             primary: false,
+            managed: false,
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         },
     ];
@@ -7302,7 +7320,23 @@ while True:
             );
         }
     }
-    assert!(manifest.files.iter().any(|file| file.path == "fields.json"));
+    let fields_file = manifest
+        .files
+        .iter()
+        .find(|file| file.path == "fields.json")
+        .unwrap();
+    let fields: mj_core::relay::SyncWorkerFields = serde_json::from_reader(
+        mj_checkpoint::mirror::open_published_file(&mirror, fields_file).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        fields
+            .notification_stack
+            .expect("the empty stack must be explicit")
+            .entries
+            .is_empty()
+    );
+    assert_eq!(fields.mailbox.mailbox.pending_events, vec![waiting]);
     assert_eq!(manifest.repositories_covered, vec!["primary", "second"]);
     for id in ["primary", "second"] {
         for name in ["metadata.json", "checkout.json", "pack"] {
@@ -7356,6 +7390,7 @@ while True:
         request: RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![],
+            report_directories: None,
         },
     };
     let mut frame = serde_json::to_vec(&prepare).unwrap();
@@ -7395,6 +7430,7 @@ while True:
         .call(RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![],
+            report_directories: None,
         })
         .await
         .unwrap()
@@ -7458,7 +7494,9 @@ while True:
     let (updates, _updates_rx) = coalesced_update_channel();
     updates
         .sync_repositories
-        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .set(std::sync::Arc::new(|_, repositories| {
+            Ok(repositories.unwrap_or_default().into())
+        }))
         .ok()
         .unwrap();
     let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
@@ -7518,6 +7556,7 @@ while True:
         current.capture_ordinal,
         &current.build_dir,
         &current.manifest_json,
+        false,
     )
     .unwrap();
     assert!(matches!(
@@ -7552,14 +7591,20 @@ while True:
         .sync_repositories
         .set(std::sync::Arc::new({
             let repo = repo.clone();
-            move |_| {
-                Ok(vec![mj_core::relay::SyncRepository {
-                    id: "primary".into(),
-                    checkout: repo.clone(),
-                    primary: true,
-                    origin_override: None,
-                    cutoff: None,
-                }])
+            move |_, repositories| {
+                Ok(repositories
+                    .unwrap_or_else(|| {
+                        vec![mj_core::relay::SyncRepository {
+                            id: "primary".into(),
+                            checkout: repo.clone(),
+                            primary: true,
+                            managed: false,
+                            origin_override: None,
+                            accepted_origin: Default::default(),
+                            cutoff: None,
+                        }]
+                    })
+                    .into())
             }
         }))
         .ok()
@@ -7615,6 +7660,8 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&current.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "after-periodic");
+    assert!(actor_slot.start_turn().is_none());
+    drop(receipt);
 
     // Return a freshly attached connection after a final request was queued.
     // Its ordinary attach trigger must not displace the final trigger.
@@ -7624,7 +7671,7 @@ while True:
         .send(ActorCommand::Lease {
             admission: crate::database::test_fixtures::relay_admission(SESSION_ID),
             returns: returns.clone(),
-            idle_replacement: None,
+            mode: crate::session_manager::test_internals::LeaseMode::Normal,
             reply: lease_reply,
         })
         .await
@@ -7671,12 +7718,16 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&record.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "survives-attach");
+    let generation = receipt.generation;
+    let worker_fields_ordinal = receipt.worker_fields_ordinal;
+    assert!(actor_slot.start_turn().is_none());
+    drop(receipt);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let record = crate::database::load_published_generation(SESSION_ID)
                 .unwrap()
                 .unwrap();
-            if record.generation > receipt.generation {
+            if record.generation > generation {
                 let manifest: mj_checkpoint::mirror::Manifest =
                     serde_json::from_str(&record.manifest_json).unwrap();
                 assert_eq!(manifest.trigger, "attach");
@@ -7696,7 +7747,7 @@ while True:
     let (projection, _) = crate::database::load_materialized_actor_projection(SESSION_ID)
         .unwrap()
         .unwrap();
-    assert!(projection.applied_event_ordinal >= receipt.worker_fields_ordinal);
+    assert!(projection.applied_event_ordinal >= worker_fields_ordinal);
 
     // Distinct selections queued before either run must each get a later generation.
     let hold = actor_slot.checkpoint().await;
@@ -7732,18 +7783,22 @@ while True:
         .unwrap()
         .unwrap()
         .unwrap();
+    let first_generation = first.generation;
+    assert!(actor_slot.start_turn().is_none());
+    drop(first);
     let second = tokio::time::timeout(Duration::from_secs(10), second_response)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(second.generation > first.generation);
+    assert!(second.generation > first_generation);
     let current = crate::database::load_published_generation(SESSION_ID)
         .unwrap()
         .unwrap();
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&current.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "empty-selection");
+    drop(second);
     // A history-only final generation followed by a retained worker reattach
     // must be replaced by the ordinary attach sync with Git included.
     let (reply, response) = tokio::sync::oneshot::channel();
@@ -7773,13 +7828,15 @@ while True:
             .iter()
             .all(|file| !file.path.starts_with("git/"))
     );
+    let history_generation = history.generation;
+    drop(history);
     let hold = actor_slot.checkpoint().await;
     let (lease_reply, lease_response) = tokio::sync::oneshot::channel();
     commands
         .send(ActorCommand::Lease {
             admission: crate::database::test_fixtures::relay_admission(SESSION_ID),
             returns: returns.clone(),
-            idle_replacement: None,
+            mode: crate::session_manager::test_internals::LeaseMode::Normal,
             reply: lease_reply,
         })
         .await
@@ -7797,7 +7854,7 @@ while True:
             let record = crate::database::load_published_generation(SESSION_ID)
                 .unwrap()
                 .unwrap();
-            if record.generation > history.generation {
+            if record.generation > history_generation {
                 let manifest: mj_checkpoint::mirror::Manifest =
                     serde_json::from_str(&record.manifest_json).unwrap();
                 assert_eq!(manifest.trigger, "attach");
@@ -8155,6 +8212,7 @@ for line in sys.stdin:
     if method == 'hello':
         payload = {'type':'hello','data':{'negotiated':104,'relay_version':'old-worker','session_id':sys.argv[2]}}
     elif method == 'prepare_sync':
+        assert 'report_directories' not in req['request']['params']
         repos = req['request']['params']['repositories']
         if failed:
             assert [r['id'] for r in repos] == ['primary', 'broken']
@@ -8215,7 +8273,10 @@ async fn live_sync_protocol_104_legacy_empty_repository_capture() {
         &guard,
         "legacy".into(),
         tokio_util::sync::CancellationToken::new(),
-        vec![],
+        crate::session_manager::SyncInputs {
+            repositories: vec![],
+            report_directories: vec!["/reports/child".into()],
+        },
     )
     .await
     .unwrap();
@@ -8270,13 +8331,15 @@ async fn final_live_sync_failed_repository_does_not_publish() {
         .unwrap()
         .unwrap()
         .generation;
-    let repositories = ["primary", "broken"]
+    let repositories: Vec<_> = ["primary", "broken"]
         .into_iter()
         .map(|id| mj_core::relay::SyncRepository {
             id: id.into(),
             checkout: id.into(),
             primary: id == "primary",
+            managed: false,
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         })
         .collect();
@@ -8312,4 +8375,52 @@ async fn final_live_sync_failed_repository_does_not_publish() {
         before
     );
     responder.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn request_quiescence_waits_past_the_ordinary_rpc_timeout() {
+    let (controller, worker) = tokio::io::duplex(4096);
+    let mut client = duplex_relay_client(controller, SESSION_ID);
+    client.request_timeout = Duration::from_millis(100);
+    let peer = mj_core::runtime::spawn(async move {
+        let (reader, mut writer) = tokio::io::split(worker);
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let request: RelayRequestEnvelope = serde_json::from_str(&line).unwrap();
+        assert!(matches!(
+            request.request,
+            RelayRequest::RequestQuiesce { .. }
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut frame = serde_json::to_vec(&RelayResponseEnvelope {
+            request_id: request.request_id,
+            protocol_version: request.protocol_version,
+            body: RelayResponseBody::Ok {
+                payload: RelayResponsePayload::QuiesceAccepted,
+            },
+        })
+        .unwrap();
+        frame.push(b'\n');
+        writer.write_all(&frame).await.unwrap();
+    });
+    let reply = tokio::time::timeout(
+        Duration::from_secs(1),
+        client.call(RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: "/checkout".into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier".into(),
+            expected: mj_core::relay::RelayCursor {
+                ordinal: 0,
+                digest: RELAY_EVENT_GENESIS_DIGEST.into(),
+            },
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(reply, RelayResponsePayload::QuiesceAccepted));
+    assert!(client.abandoned.is_none());
+    peer.await.unwrap();
 }

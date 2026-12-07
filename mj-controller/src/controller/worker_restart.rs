@@ -33,6 +33,80 @@ const WORKER_RESTART_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a quiet session's upgrade waits for its actor and its lease.
 const UPGRADE_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy)]
+struct WorkerSwap {
+    purpose: WorkerSwapPurpose,
+    interrupt: bool,
+}
+
+#[derive(Clone, Copy)]
+enum WorkerSwapPurpose {
+    Restart,
+    SuspendUpgrade,
+}
+
+impl WorkerSwapPurpose {
+    fn action_phrase(self) -> &'static str {
+        match self {
+            Self::Restart => "restart session worker",
+            Self::SuspendUpgrade => "upgrade older worker before suspend",
+        }
+    }
+
+    fn prepare_admission_label(self) -> &'static str {
+        match self {
+            Self::Restart => "prepare worker restart",
+            Self::SuspendUpgrade => "prepare worker upgrade for suspend",
+        }
+    }
+
+    fn swap_admission_label(self) -> &'static str {
+        match self {
+            Self::Restart => "worker swap for restart",
+            Self::SuspendUpgrade => "worker swap for suspend",
+        }
+    }
+
+    fn interrupt_command_prefix(self) -> &'static str {
+        match self {
+            Self::Restart => "worker-restart-interrupt",
+            Self::SuspendUpgrade => "suspend-upgrade-interrupt",
+        }
+    }
+
+    fn busy_refusal_message(self, session_id: &str, state: &str) -> String {
+        match self {
+            Self::Restart => format!(
+                "cannot restart session worker: {state}; wait for active work to finish (or run `mj interrupt-turn --session {session_id}`) and retry `mj restart --session {session_id}`"
+            ),
+            Self::SuspendUpgrade => format!(
+                "cannot upgrade older worker before suspend: {state}; wait for active work to finish (or run `mj interrupt-turn --session {session_id}`) and retry"
+            ),
+        }
+    }
+
+    fn container_upgrade_refusal(self) -> String {
+        format!(
+            "cannot {}: container upgrade owns target; wait for the container upgrade to finish and retry",
+            self.action_phrase()
+        )
+    }
+
+    fn restart_in_progress_refusal(self) -> String {
+        format!(
+            "cannot {}: another worker restart is already in progress; wait for it to finish and retry",
+            self.action_phrase()
+        )
+    }
+
+    fn draining_context(self) -> String {
+        format!(
+            "cannot {} while daemon is draining; wait for the daemon upgrade or restart to finish and retry",
+            self.action_phrase()
+        )
+    }
+}
+
 /// The worker was stopped so it could be replaced, and no worker came back:
 /// the binary swap, start, connect, or ACP readiness after it failed. The
 /// session has no live worker until something restarts one.
@@ -67,6 +141,38 @@ fn mark_if_transport_died(error: anyhow::Error) -> anyhow::Error {
     } else {
         error
     }
+}
+
+/// Apply the same boot observation decision as reconnect recovery.
+fn worker_restart_observation(
+    session_id: &str,
+    connection: &StandaloneSession,
+    desired_build: &str,
+) -> Result<mj_core::state::worker_restart_machine::Effect> {
+    use mj_core::state::worker_restart_machine::{snapshot_readiness, step};
+    let (ready, failed) = snapshot_readiness(connection.operational());
+    Ok(step(
+        true,
+        ready,
+        failed,
+        crate::database::worker_restart_phase(session_id)?,
+        desired_build,
+        connection.client.worker_build(),
+    ))
+}
+
+/// Settle only a boot the same decision accepts on reconnect.
+fn ensure_worker_restart_ready(
+    session_id: &str,
+    connection: &StandaloneSession,
+    desired_build: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        worker_restart_observation(session_id, connection, desired_build)?
+            == mj_core::state::worker_restart_machine::Effect::ActivateIntent,
+        "replacement worker did not report a ready session on the expected build"
+    );
+    Ok(())
 }
 
 /// What one restart tells the operator at each step. The steps are identical;
@@ -149,62 +255,6 @@ fn worker_runs_installed_build(reported: Option<&str>, installed: &str) -> bool 
 }
 
 impl Controller {
-    /// Replace a checkpoint-only worker without losing its installed launch or
-    /// holding daemon handoff while the binary is prepared and the relay boots.
-    pub(super) async fn upgrade_checkpoint_only_worker(
-        &self,
-        session_id: &str,
-        executor: &(impl CommandExecutor + Sync),
-        backend: &targets::TargetLocator,
-        worker_root: &str,
-        reconnect: &CommandSpec,
-    ) -> Result<StandaloneSession> {
-        executor.begin_resumable_work()?;
-        let result = async {
-            // Reuse the installed launch byte-for-byte, including suspend capture.
-            // Check it before stopping the worker so a stale launch cannot start
-            // the harness this checkpoint-only worker was avoiding.
-            let launch: serde_json::Value = super::lifecycle::origin_delta::read_wire(
-                backend,
-                session_id,
-                worker_root,
-                "launch.json",
-                executor,
-            )?
-            .context("checkpoint-only worker launch is missing")?;
-            anyhow::ensure!(
-                launch.get("run_mode").and_then(serde_json::Value::as_str)
-                    == Some("checkpoint_only"),
-                "checkpoint-only worker launch no longer specifies checkpoint-only mode"
-            );
-            let worker = WorkerInstall::for_target(backend, executor)?;
-            let staging = stage_worker_binary_for_upgrade(executor, backend, session_id, &worker)?;
-            let swap = crate::upgrade::activity_unless_draining("checkpoint-only worker swap")?;
-            staging.install(&crate::worker_lifecycle::require(session_id)?)?;
-            self.restart_worker_with_installed_binary(
-                session_id,
-                executor,
-                InstalledWorkerRestart {
-                    backend,
-                    worker_root,
-                    reconnect,
-                    launch: None,
-                    prepared: true,
-                    discard_queued_prompts: None,
-                    staged_aws_profile: None,
-                    swap_admission: Some(swap),
-                    messages: &RESTART_FOR_CHECKPOINT,
-                },
-            )
-            .await
-        }
-        .await;
-        // The restart releases the swap after durable launch; on every earlier
-        // failure its guard drops before this resumes the lifecycle admission.
-        executor.end_resumable_work("record checkpoint-only worker readiness")?;
-        result
-    }
-
     /// A reconstructed pathname cannot repair a process's unlinked cwd.
     /// Reuse the upgrade reservation before replacing only this parent.
     pub(in crate::controller) async fn restart_worker_after_checkout_recovery(
@@ -373,7 +423,10 @@ impl Controller {
                     // the launch chosen by the current durable session.
                     return Ok(WorkerUpgradeOutcome::Deferred);
                 }
-                if crate::database::load_worker_restart(session_id)?.is_some() {
+                if mj_core::state::worker_restart_machine::admission(
+                    false,
+                    crate::database::load_worker_restart(session_id)?.is_some(),
+                ) == mj_core::state::worker_restart_machine::Effect::Refuse {
                     return Ok(WorkerUpgradeOutcome::Deferred);
                 }
                 let handle = manager
@@ -412,13 +465,27 @@ impl Controller {
                 };
                 {
                     crate::database::begin_worker_restart(session_id, &intent)?;
-                    install_staged_worker_binary(&owner, &staging, executor, &backend, session_id)
-                        .context("install the prepared worker under its idle reservation")?;
-                    crate::database::advance_worker_restart(
-                        session_id,
-                        &operation_id,
-                        crate::database::WorkerRestartPhase::Swapping,
-                    )?;
+                    let pre_stop = (|| -> Result<()> {
+                        install_staged_worker_binary(&owner, &staging, executor, &backend, session_id)
+                            .context("install the prepared worker under its idle reservation")?;
+                        crate::database::advance_worker_restart(
+                            session_id,
+                            &operation_id,
+                            crate::database::WorkerRestartPhase::Swapping,
+                        )?;
+                        Ok(())
+                    })();
+                    match (mj_core::state::worker_restart_machine::pre_stop(pre_stop.is_ok()), pre_stop) {
+                        (mj_core::state::worker_restart_machine::Effect::StopWorker, Ok(())) => {},
+                        (mj_core::state::worker_restart_machine::Effect::RetireIntent, Err(error)) => {
+                            if let Err(cleanup) = crate::database::finish_worker_restart(session_id, &operation_id) {
+                                tracing::warn!(%session_id, %cleanup,
+                                    "could not clear worker restart intent after pre-stop failure");
+                            }
+                            return Err(error);
+                        },
+                        _ => unreachable!("pre-stop decision disagrees with preparation"),
+                    }
                     stop_worker_after_target_recovery(executor, &backend, session_id, &worker_root)
                         .context(RESTART_FOR_UPGRADE.stop)?;
                     tracing::info!(%session_id, worker_root = %worker_root, "worker restart confirmed old process tree stopped");
@@ -474,7 +541,12 @@ impl Controller {
                     }
                 };
                 connection.set_project_memory_target(project_memory);
-                wait_for_native_session(&mut connection, executor, harness).await?;
+                let opened = wait_for_native_session(&mut connection, executor, harness).await?;
+                ensure_worker_restart_ready(session_id, &connection, &installed)?;
+                crate::worker_lifecycle::adopt_replacement_native_session(
+                    session_id,
+                    &opened,
+                )?;
                 crate::database::finish_worker_restart(session_id, &operation_id)?;
                 lease.finish_replacement(connection);
                 Ok(WorkerUpgradeOutcome::Upgraded { build: installed })
@@ -484,15 +556,39 @@ impl Controller {
 
     /// Upgrade an older worker in place before an OriginDelta suspend instead
     /// of falling back to version-2 capture. Unlike `upgrade_session_worker`,
-    /// this interrupts any running turn first and fails clearly (rather than
-    /// returning `Deferred`) if the worker cannot be reserved idle.
+    /// Explicit closes may interrupt a turn; automatic closes defer if busy.
     pub(super) fn upgrade_session_worker_for_suspend<'a>(
         &'a self,
         admission: &'a crate::recovery_gate::SessionAdmission,
         session_id: &'a str,
         executor: &'a (impl CommandExecutor + Sync),
         manager: &'a SessionManagerControl,
+        interrupt: bool,
+        on_accepted: impl FnOnce() + Send + 'a,
     ) -> std::pin::Pin<Box<impl Future<Output = Result<()>> + 'a>> {
+        self.replace_session_worker_for(
+            admission,
+            session_id,
+            executor,
+            manager,
+            WorkerSwap {
+                purpose: WorkerSwapPurpose::SuspendUpgrade,
+                interrupt,
+            },
+            on_accepted,
+        )
+    }
+
+    fn replace_session_worker_for<'a>(
+        &'a self,
+        admission: &'a crate::recovery_gate::SessionAdmission,
+        session_id: &'a str,
+        executor: &'a (impl CommandExecutor + Sync),
+        manager: &'a SessionManagerControl,
+        swap_options: WorkerSwap,
+        on_accepted: impl FnOnce() + Send + 'a,
+    ) -> std::pin::Pin<Box<impl Future<Output = Result<()>> + 'a>> {
+        let WorkerSwap { purpose, interrupt } = swap_options;
         // Construct the upgrade future here: embedding it in checkpoint capture
         // exhausted the daemon's debug thread stack during suspend.
         Box::pin(async move {
@@ -504,9 +600,10 @@ impl Controller {
                 .context("reconnect plan is empty")?;
             let installed = mj_core::worker_build::worker_build_id().to_owned();
             if crate::database::container_upgrade_owns_target(session_id)? {
-                anyhow::bail!(
-                    "cannot upgrade older worker before suspend: container upgrade owns target"
-                );
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.container_upgrade_refusal(),
+                )
+                .into());
             }
             // Worker-upgrade preparation can download a managed harness and take
             // minutes; release daemon handoff admission until the swap itself.
@@ -534,7 +631,7 @@ impl Controller {
                         )?;
                 Ok((launch, staging))
             })();
-            executor.end_resumable_work("prepare worker upgrade for suspend")?;
+            executor.end_resumable_work(purpose.prepare_admission_label())?;
             let (launch, staging) = prepared?;
 
             let owner = crate::worker_lifecycle::require(session_id)?;
@@ -544,21 +641,27 @@ impl Controller {
                 .context("worker upgrade has no target")?;
             owner.verify_target(target)?;
             if crate::database::container_upgrade_owns_target(session_id)? {
-                anyhow::bail!(
-                    "cannot upgrade older worker before suspend: container upgrade owns target"
-                );
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.container_upgrade_refusal(),
+                )
+                .into());
             }
-            if crate::database::load_worker_restart(session_id)?.is_some() {
-                anyhow::bail!(
-                    "cannot upgrade older worker before suspend: another worker restart is already in progress"
-                );
+            if mj_core::state::worker_restart_machine::admission(
+                false,
+                crate::database::load_worker_restart(session_id)?.is_some(),
+            ) == mj_core::state::worker_restart_machine::Effect::Refuse
+            {
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.restart_in_progress_refusal(),
+                )
+                .into());
             }
 
             let handle = manager
                 .wait_for_session(session_id, UPGRADE_LEASE_TIMEOUT)
                 .await?;
             // Interrupt any running turn before attempting the atomic idle lease.
-            {
+            if interrupt {
                 let mut lease = handle.lease_connection(admission).await?;
                 if lease.connection_mut().sync().await?.operational.execution
                     == mj_core::relay::RelayExecutionState::Running
@@ -566,7 +669,9 @@ impl Controller {
                     lease
                         .connection_mut()
                         .submit(
-                            crate::session_manager::new_command_id("suspend-upgrade-interrupt")?,
+                            crate::session_manager::new_command_id(
+                                purpose.interrupt_command_prefix(),
+                            )?,
                             mj_core::relay::RelayCommand::CancelTurn,
                         )
                         .await?;
@@ -584,8 +689,8 @@ impl Controller {
             }
 
             let harness = self.state.sessions[session_id].harness_kind;
-            let swap = crate::upgrade::activity_unless_draining("worker swap for suspend")
-                .context("cannot upgrade older worker before suspend while daemon is draining")?;
+            let swap = crate::upgrade::activity_unless_draining(purpose.swap_admission_label())
+                .with_context(|| purpose.draining_context())?;
             let Some(mut lease) = super::IdleWorkspaceLease::acquire_for_replacement(
                 admission,
                 &handle,
@@ -594,12 +699,22 @@ impl Controller {
             )
             .await?
             else {
-                anyhow::bail!("cannot upgrade older worker before suspend: worker is not idle");
+                if !interrupt {
+                    return Err(super::checkpoint::CheckpointDeferred::harness_busy().into());
+                }
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.busy_refusal_message(session_id, "worker is not idle"),
+                )
+                .into());
             };
             if !lease.verify_for_upgrade().await? {
-                anyhow::bail!(
-                    "cannot upgrade older worker before suspend: worker is no longer idle"
-                );
+                if !interrupt {
+                    return Err(super::checkpoint::CheckpointDeferred::harness_busy().into());
+                }
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.busy_refusal_message(session_id, "worker is no longer idle"),
+                )
+                .into());
             }
 
             let operation_id = owner.operation_id().to_owned();
@@ -613,6 +728,7 @@ impl Controller {
             };
             {
                 crate::database::begin_worker_restart(session_id, &intent)?;
+                on_accepted();
                 let pre_stop = (|| -> Result<()> {
                     install_staged_worker_binary(&owner, &staging, executor, &backend, session_id)
                         .context("install the prepared worker under its idle reservation")?;
@@ -623,17 +739,21 @@ impl Controller {
                     )?;
                     Ok(())
                 })();
-                if let Err(error) = pre_stop {
-                    if let Err(cleanup) =
-                        crate::database::finish_worker_restart(session_id, &operation_id)
-                    {
-                        tracing::warn!(
-                            %session_id,
-                            %cleanup,
-                            "could not clear worker restart intent after pre-stop failure"
-                        );
+                match (
+                    mj_core::state::worker_restart_machine::pre_stop(pre_stop.is_ok()),
+                    pre_stop,
+                ) {
+                    (mj_core::state::worker_restart_machine::Effect::RetireIntent, Err(error)) => {
+                        if let Err(cleanup) =
+                            crate::database::finish_worker_restart(session_id, &operation_id)
+                        {
+                            tracing::warn!(%session_id, %cleanup,
+                                "could not clear worker restart intent after pre-stop failure");
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
+                    (mj_core::state::worker_restart_machine::Effect::StopWorker, Ok(())) => {}
+                    _ => unreachable!("pre-stop decision disagrees with preparation"),
                 }
                 stop_worker_after_target_recovery(executor, &backend, session_id, &worker_root)
                     .context(RESTART_FOR_UPGRADE.stop)
@@ -698,13 +818,44 @@ impl Controller {
                 }
             };
             connection.set_project_memory_target(project_memory);
-            crate::database::finish_worker_restart(session_id, &operation_id)?;
-            wait_for_native_session(&mut connection, executor, harness)
+            let opened = wait_for_native_session(&mut connection, executor, harness)
                 .await
                 .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
+            ensure_worker_restart_ready(session_id, &connection, &installed)
+                .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
+            crate::worker_lifecycle::adopt_replacement_native_session(session_id, &opened)?;
+            crate::database::finish_worker_restart(session_id, &operation_id)?;
             lease.finish_replacement(connection);
             Ok(())
         })
+    }
+
+    /// Replace the worker in its existing environment and retain its journal.
+    pub async fn restart_session_worker(
+        &self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        manager: &SessionManagerControl,
+        interrupt: bool,
+        on_accepted: impl FnOnce() + Send,
+    ) -> Result<()> {
+        crate::worker_lifecycle::run_admitted(
+            admission,
+            session_id,
+            self.replace_session_worker_for(
+                admission,
+                session_id,
+                executor,
+                manager,
+                WorkerSwap {
+                    purpose: WorkerSwapPurpose::Restart,
+                    interrupt,
+                },
+                on_accepted,
+            ),
+        )
+        .await
     }
 
     /// Stop the worker, install the binary this controller would provision,
@@ -802,9 +953,11 @@ impl Controller {
                 if let Some(intent) = crate::database::load_worker_restart(session_id)? {
                     // The checkpoint-only fallback may retry after a proved dead
                     // boot. Never stop or overwrite a still-live replacement.
-                    if intent.operation_id != owner.operation_id()
-                        || crate::database::worker_restart_phase(session_id)?
-                            == Some(crate::database::WorkerRestartPhase::AwaitingReadiness)
+                    if mj_core::state::worker_restart_machine::launch(
+                        crate::database::worker_restart_phase(session_id)?,
+                        intent.operation_id == owner.operation_id(),
+                        true,
+                    ) == mj_core::state::worker_restart_machine::Effect::ProbeDeadAndSettle
                     {
                         let output = super::worker_binary::probe_worker_liveness(
                             executor,
@@ -1019,6 +1172,17 @@ impl Controller {
                 .and_then(|session| session.target.as_ref())
                 .is_some()
         {
+            let desired_build = crate::database::load_worker_restart(session_id)?
+                .map_or_else(String::new, |intent| intent.desired_build);
+            let outcome = worker_restart_observation(session_id, &connection, &desired_build)?;
+            anyhow::ensure!(
+                matches!(
+                    outcome,
+                    mj_core::state::worker_restart_machine::Effect::ActivateIntent
+                        | mj_core::state::worker_restart_machine::Effect::RetireIntent
+                ),
+                "restarted worker did not finish preparation"
+            );
             crate::database::finish_worker_restart(session_id, owner.operation_id())?;
         }
         Ok(connection)
@@ -1114,7 +1278,7 @@ mod tests {
                     assert!(self.discarded.load(Ordering::SeqCst));
                     assert_eq!(
                         crate::database::worker_restart_phase(ID)?,
-                        Some(crate::database::WorkerRestartPhase::Swapping)
+                        Some(crate::database::WorkerRestartPhase::AwaitingReadiness)
                     );
                     self.started.store(true, Ordering::SeqCst);
                 }

@@ -405,7 +405,7 @@ impl Drop for ActivePlanImplementation {
 pub async fn run(
     spec: LaunchSpec,
     requests: mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: impl Into<crate::runtime_event_channel::RuntimeEventSender> + Send,
 ) -> Result<()> {
     run_with_shutdown(
         spec,
@@ -420,7 +420,7 @@ pub async fn run(
 pub async fn run_with_shutdown(
     spec: LaunchSpec,
     requests: mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: impl Into<crate::runtime_event_channel::RuntimeEventSender> + Send,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     run_with_guardian(spec, requests, events, shutdown, None).await
@@ -429,10 +429,11 @@ pub async fn run_with_shutdown(
 pub(crate) async fn run_with_guardian(
     spec: LaunchSpec,
     requests: mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: impl Into<crate::runtime_event_channel::RuntimeEventSender> + Send,
     shutdown: tokio_util::sync::CancellationToken,
     guardian_endpoint: Option<Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>>,
 ) -> Result<()> {
+    let events = events.into();
     let result = run_inner(spec, requests, events.clone(), shutdown, guardian_endpoint).await;
     if let Err(error) = &result {
         emit_runtime_event(
@@ -446,6 +447,64 @@ pub(crate) async fn run_with_guardian(
     }
     emit_runtime_event(&events, RuntimeEvent::Stopped).await?;
     result
+}
+
+// MiniMax Code lists a model once per variant: a plain entry ("M4") without
+// an effort option, and "M4 · thinking", which carries one. Name the thinking
+// entry after the model so "m4" with an effort resolves to it, as MiniMax
+// Code's own /model does, and keep the plain entry as "M4 · default". Every
+// value stays offered. Normalize on receipt so every consumer sees the same
+// names; the values sent to MiniMax Code are unchanged.
+fn name_mcode_model_variants(options: &mut serde_json::Value) {
+    let Some(options) = options.as_array_mut() else {
+        return;
+    };
+    let base = |choice: &serde_json::Value, variant: &str| {
+        let value = choice.get("value")?.as_str()?;
+        let base = value.strip_prefix("m:")?.strip_suffix(variant)?;
+        Some(base.to_owned())
+    };
+    for option in options {
+        if option.get("category").and_then(|v| v.as_str()) != Some("model") {
+            continue;
+        }
+        let Some(choices) = option.get_mut("options").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        let thinking = choices
+            .iter()
+            .filter_map(|choice| base(choice, ":v:thinking"))
+            .collect::<std::collections::HashSet<_>>();
+        let plain_names = choices
+            .iter()
+            .filter_map(|choice| {
+                let base = base(choice, ":v:").filter(|base| thinking.contains(base))?;
+                Some((base, choice.get("name")?.as_str()?.to_owned()))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        for choice in choices.iter_mut() {
+            if let Some(name) = base(choice, ":v:").and_then(|base| plain_names.get(&base)) {
+                choice["name"] = format!("{name} · default").into();
+            } else if let Some(name) =
+                base(choice, ":v:thinking").and_then(|base| plain_names.get(&base))
+            {
+                choice["name"] = name.clone().into();
+            }
+        }
+    }
+}
+
+/// Normalize the current bridge's options at every ACP ingress.
+fn normalize_config_options(
+    harness: HarnessKind,
+    options: &mut Vec<SessionConfigOption>,
+) -> Result<()> {
+    if harness == HarnessKind::Mcode {
+        let mut value = serde_json::to_value(&*options)?;
+        name_mcode_model_variants(&mut value);
+        *options = serde_json::from_value(value)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -553,12 +612,13 @@ struct BridgeSessionOpen<'a> {
     replace_unused_codex_thread: bool,
     first_replaced_unused_native_session_id: &'a mut Option<String>,
     pending_reload_ack: &'a mut Option<oneshot::Sender<ReloadResolution>>,
+    mcode_stale_turn_restarted: &'a mut bool,
 }
 
 async fn run_inner(
     mut spec: LaunchSpec,
     mut requests: mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: crate::runtime_event_channel::RuntimeEventSender,
     shutdown: tokio_util::sync::CancellationToken,
     guardian_endpoint: Option<Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>>,
 ) -> Result<()> {
@@ -567,6 +627,7 @@ async fn run_inner(
     let mut rapid_deaths = 0_u32;
     let mut replacing_previous_bridge = false;
     let mut restart_notice = None;
+    let mut mcode_stale_turn_restarted = false;
     // A new worker starts from the relay journal's latest native session ID.
     // Within this worker, restore readiness can first see any replacement.
     let mut first_replaced_unused_native_session_id = None;
@@ -678,6 +739,7 @@ async fn run_inner(
                 first_replaced_unused_native_session_id:
                     &mut first_replaced_unused_native_session_id,
                 pending_reload_ack: &mut pending_reload_ack,
+                mcode_stale_turn_restarted: &mut mcode_stale_turn_restarted,
             },
             &shutdown,
             guardian_endpoint.clone(),
@@ -854,7 +916,7 @@ async fn run_inner(
 async fn run_bridge(
     spec: &LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     opened: Arc<Mutex<Option<OpenedSession>>>,
     session_open: BridgeSessionOpen<'_>,
     shutdown: &tokio_util::sync::CancellationToken,
@@ -1287,7 +1349,7 @@ fn actionable_stderr_tail(tail: &str) -> Option<String> {
 }
 
 async fn emit_runtime_event(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     event: RuntimeEvent,
 ) -> Result<()> {
     events
@@ -1298,7 +1360,7 @@ async fn emit_runtime_event(
 
 /// Publish human evidence before handing control back to the harness.
 async fn emit_elicitation_resolution(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     turn_context: &mj_transcript::turn_context::TurnContext,
     form: &ElicitationRequest,
     action: &str,
@@ -1346,7 +1408,7 @@ async fn emit_elicitation_resolution(
 /// its runtime down after this either way. Treat that answer as applied;
 /// rejecting it leaves the session stuck in "closing" forever.
 async fn emit_close_outcome<T>(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request_id: String,
     outcome: std::result::Result<T, agent_client_protocol::Error>,
 ) -> Result<()> {

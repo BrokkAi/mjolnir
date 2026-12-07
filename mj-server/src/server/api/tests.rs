@@ -1401,6 +1401,7 @@ const SPAWNED_CHILD: &str = "spawned-child-1";
 struct FakeSession {
     session_id: String,
     view: ManagedSessionView,
+    live_rx: Option<watch::Receiver<ManagedSessionView>>,
     submissions: Arc<Mutex<Vec<(String, mj_core::relay::RelayCommand)>>>,
 }
 
@@ -1436,7 +1437,8 @@ impl SessionHandleBackend for FakeSession {
         &self,
         _command_id: String,
     ) -> BoxFuture<'_, AnyResult<Option<Option<String>>>> {
-        Box::pin(async { Ok(self.view.connected.then_some(None)) })
+        let connected = self.view().connected;
+        Box::pin(async move { Ok(connected.then_some(None)) })
     }
     fn clone_box(&self) -> Box<dyn SessionHandleBackend> {
         Box::new(self.clone())
@@ -1445,16 +1447,28 @@ impl SessionHandleBackend for FakeSession {
         &self.session_id
     }
     fn view(&self) -> ManagedSessionView {
-        self.view.clone()
+        self.live_rx
+            .as_ref()
+            .map(|rx| rx.borrow().clone())
+            .unwrap_or_else(|| self.view.clone())
     }
     fn is_stopped(&self) -> bool {
         false
     }
     fn has_changed(&self) -> AnyResult<bool> {
-        Ok(false)
+        match &self.live_rx {
+            Some(rx) => Ok(rx.has_changed()?),
+            None => Ok(false),
+        }
     }
     fn changed(&mut self) -> BoxFuture<'_, AnyResult<ManagedSessionView>> {
-        Box::pin(std::future::pending())
+        match &mut self.live_rx {
+            Some(rx) => Box::pin(async move {
+                rx.changed().await?;
+                Ok(rx.borrow().clone())
+            }),
+            None => Box::pin(std::future::pending()),
+        }
     }
     fn enqueue_submit(
         &self,
@@ -1499,6 +1513,7 @@ type FakeToolDetails =
 
 #[derive(Default)]
 struct FakeBackend {
+    cancelled_starts: Mutex<Vec<String>>,
     live_checkpoint_published_at: Option<String>,
     profile_backend: bool,
     preferred_profiles: terminal_operations::test_profile_backend::RecordedPreferredProfiles,
@@ -1568,6 +1583,7 @@ struct FakeBackend {
     /// controller snapshot deliberately disagrees with it in the tests that
     /// set this, which is the lag a configuration change has to survive.
     live_view: Option<ManagedSessionView>,
+    live_view_rx: Option<watch::Receiver<ManagedSessionView>>,
     shutdown: tokio_util::sync::CancellationToken,
     /// This server's own upgrade admission, so a test can close it without
     /// closing the process-wide gate every other test shares.
@@ -1596,6 +1612,10 @@ impl FakeBackend {
 }
 
 impl SubagentBackend for FakeBackend {
+    fn cancel_start(&self, session_id: String) -> BoxFuture<'_, AnyResult<()>> {
+        self.cancelled_starts.lock().unwrap().push(session_id);
+        Box::pin(async { Ok(()) })
+    }
     fn live_checkpoint_published_at(
         &self,
         _session_id: String,
@@ -1933,11 +1953,22 @@ impl SubagentBackend for FakeBackend {
         session_id: String,
     ) -> BoxFuture<'_, AnyResult<Option<SessionHandle>>> {
         let view = self.live_view.clone();
+        let live_rx = self.live_view_rx.clone();
         Box::pin(async move {
+            if let Some(live_rx) = live_rx {
+                let view = live_rx.borrow().clone();
+                return Ok(Some(SessionHandle::new(FakeSession {
+                    session_id,
+                    view,
+                    live_rx: Some(live_rx),
+                    submissions: self.submissions.clone(),
+                })));
+            }
             Ok(view.map(|view| {
                 SessionHandle::new(FakeSession {
                     session_id,
                     view,
+                    live_rx: None,
                     submissions: self.submissions.clone(),
                 })
             }))
@@ -4683,6 +4714,42 @@ async fn a_session_with_no_projection_row_has_no_transcript() {
 }
 
 #[tokio::test]
+async fn suspend_interrupt_controls_start_cancellation_and_is_forwarded() {
+    for (body, interrupt) in [
+        (r#"{}"#, false),
+        (r#"{"interrupt":true}"#, true),
+        (r#"{"suspend_consent":{"interrupt":true}}"#, true),
+    ] {
+        let backend = Arc::new(FakeBackend::default());
+        let (app, mut actions, _snapshot_tx, _bundles) = api_app(backend.clone(), |_| {});
+        let response = mj_core::runtime::spawn(
+            app.oneshot(
+                bearer(Request::post("/api/v1/sessions/session-1/suspend"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            ),
+        );
+        let request = actions.recv().await.unwrap();
+        assert!(
+            matches!(request.action, ControllerAction::Suspend { interrupt: value, .. } if value == interrupt)
+        );
+        assert_eq!(
+            backend.cancelled_starts.lock().unwrap().len(),
+            usize::from(interrupt)
+        );
+        request
+            .reply
+            .send(super::super::ActionOutcome::accepted())
+            .unwrap();
+        assert_eq!(
+            response.await.unwrap().unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+    }
+}
+
+#[tokio::test]
 async fn suspend_forwards_typed_consent_without_publication_409() {
     let (app, mut actions, _snapshot_tx, _bundles) =
         api_app(Arc::new(FakeBackend::default()), |snapshot| {
@@ -4702,6 +4769,7 @@ async fn suspend_forwards_typed_consent_without_publication_409() {
     assert_eq!(
         request.action,
         ControllerAction::Suspend {
+            interrupt: false,
             session_id: "session-1".into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -4734,6 +4802,7 @@ async fn suspend_forwards_typed_consent_without_publication_409() {
     assert_eq!(
         request.action,
         ControllerAction::Suspend {
+            interrupt: false,
             session_id: "session-1".into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -4897,6 +4966,7 @@ async fn cancel_turn_is_refused_when_there_is_no_turn_to_cancel() {
 async fn wait_for_an_earlier_turn_names_the_later_turn_it_answers_about() {
     let backend = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            last_command_result: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -4953,6 +5023,7 @@ async fn wait_preserves_quota_diagnostic_without_scheduling_retry() {
     turn.answered_through = Some(9);
     let backend = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            last_command_result: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -5001,6 +5072,7 @@ async fn wait_preserves_quota_diagnostic_without_scheduling_retry() {
 async fn wait_reports_a_timeout_rather_than_guessing_at_a_running_turn() {
     let backend = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            last_command_result: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 10 },
             active_turn: Some(MaterializedTurn {
@@ -5044,6 +5116,7 @@ async fn a_wait_ended_by_an_upgrade_handoff_tells_its_client_to_ask_the_next_dae
     for handoff in [true, false] {
         let backend = Arc::new(FakeBackend {
             turn_states: Mutex::new(vec![Some(TurnState {
+                last_command_result: None,
                 queued_command_ids: Vec::new(),
                 execution: MaterializedExecutionState::Running { started_at_ms: 10 },
                 active_turn: Some(MaterializedTurn {
@@ -5104,6 +5177,7 @@ async fn a_wait_ended_by_an_upgrade_handoff_tells_its_client_to_ask_the_next_dae
 async fn a_wait_whose_feed_closes_during_a_handoff_still_sends_its_client_on() {
     let backend = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            last_command_result: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 10 },
             active_turn: Some(MaterializedTurn {
@@ -5300,6 +5374,7 @@ fn a_wait_never_concludes_finished_while_the_session_is_unaccounted_for() {
         Some(1),
     ));
     let durable = TurnState {
+        last_command_result: None,
         queued_command_ids: Vec::new(),
         execution: MaterializedExecutionState::Running { started_at_ms: 1 },
         active_turn: Some(MaterializedTurn {
@@ -5383,6 +5458,7 @@ fn a_wait_without_a_turn_waits_until_the_session_can_take_a_prompt() {
 async fn a_wait_right_after_creating_with_a_prompt_waits_for_that_prompt() {
     let idle_session = || {
         Some(TurnState {
+            last_command_result: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -5823,6 +5899,7 @@ fn a_wait_on_a_turn_follows_the_workers_retry_of_it() {
             let viewer = ViewerSnapshot::from_config_state(&config, &state, 1);
             let session = &viewer.sessions[0];
             let mut durable = TurnState {
+                last_command_result: None,
                 execution: MaterializedExecutionState::Idle,
                 active_turn: None,
                 last_turn_outcome: Some(refused.clone()),
@@ -8632,6 +8709,7 @@ async fn a_waiter_reads_nothing_for_other_sessions_revisions_and_answers_its_own
     let backend = Arc::new(FakeBackend {
         live_view: Some(actor_without_projection()),
         turn_states: Mutex::new(vec![Some(TurnState {
+            last_command_result: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 10 },
             active_turn: Some(MaterializedTurn {
@@ -8723,6 +8801,7 @@ async fn a_waiter_answers_a_durable_turn_change_before_the_viewer_row_changes() 
     let backend = Arc::new(FakeBackend {
         live_view: Some(actor_without_projection()),
         turn_states: Mutex::new(vec![Some(TurnState {
+            last_command_result: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 10 },
             active_turn: Some(MaterializedTurn {
@@ -8748,6 +8827,7 @@ async fn a_waiter_answers_a_durable_turn_change_before_the_viewer_row_changes() 
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(!waiter.is_finished());
     *backend.turn_states.lock().unwrap() = vec![Some(TurnState {
+        last_command_result: None,
         queued_command_ids: Vec::new(),
         execution: MaterializedExecutionState::Idle,
         active_turn: None,
@@ -8779,6 +8859,7 @@ async fn a_waiter_answers_when_its_child_s_report_lands() {
     let backend = Arc::new(FakeBackend {
         live_view: Some(actor_without_projection()),
         turn_states: Mutex::new(vec![Some(TurnState {
+            last_command_result: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -9426,6 +9507,7 @@ fn harness_completion_answers_started_prompts_but_not_queued_prompts() {
     let (config, state) = sample_config_state();
     let snapshot = ViewerSnapshot::from_config_state(&config, &state, 1);
     let durable = TurnState {
+        last_command_result: None,
         queued_command_ids: Vec::new(),
         execution: MaterializedExecutionState::Idle,
         active_turn: None,
@@ -10436,4 +10518,588 @@ async fn quota_preferred_endpoint_dispatches_profile_and_flag_to_setup_backend()
         *backend.preferred_profiles.lock().unwrap(),
         [("codex".to_owned(), true), ("codex".to_owned(), false)]
     );
+}
+
+fn cleared_context(
+    accepted_ordinal: u64,
+    outcome: mj_core::event_outcome::CommandResultKind,
+    message: Option<&str>,
+) -> mj_core::event_outcome::CommandResult {
+    mj_core::event_outcome::CommandResult {
+        owner: mj_core::event_outcome::CommandOwner::Worker,
+        command_id: "api-clear".into(),
+        command_kind: "clear_context".into(),
+        outcome,
+        reason: None,
+        message: message.map(str::to_owned),
+        related_command_ids: Vec::new(),
+        accepted_ordinal: Some(accepted_ordinal),
+    }
+}
+
+/// A `/clear` completes without leaving a turn outcome, so a wait on the
+/// ordinal the relay accepted it at has only the command's own result to answer
+/// from. `mj prompt /clear` waits on exactly that ordinal.
+// Hard-won: #1768: `mj prompt /clear` hung until its timeout because the clear left no turn outcome.
+#[test]
+fn a_wait_on_a_cleared_context_answers_from_its_command_result() {
+    let request = WaitRequest {
+        turn_id: Some(5),
+        ..WaitRequest::default()
+    };
+    let observing = |result: mj_core::event_outcome::CommandResult| WaitObservation {
+        last_command_result: Some(result),
+        ..idle(None)
+    };
+
+    let finished = resolve_wait(
+        &observing(cleared_context(
+            5,
+            mj_core::event_outcome::CommandResultKind::Succeeded,
+            None,
+        )),
+        &request,
+    )
+    .expect("the clear's own result ends the wait");
+    assert_eq!(finished.outcome, WaitOutcome::Finished);
+    assert_eq!(finished.turn_id, Some(5));
+
+    let refused = resolve_wait(
+        &observing(cleared_context(
+            5,
+            mj_core::event_outcome::CommandResultKind::Rejected,
+            Some("the session is busy"),
+        )),
+        &request,
+    )
+    .expect("a refused clear ends the wait");
+    assert_eq!(refused.outcome, WaitOutcome::Error);
+    assert_eq!(refused.message.as_deref(), Some("the session is busy"));
+
+    // A clear still running has no result, and nothing else answers for it.
+    assert_eq!(resolve_wait(&idle(None), &request), None);
+
+    // The clear's own result wins over a later prompt's outcome, which would
+    // otherwise be read as the clear's ending.
+    let mut later_prompt = observing(cleared_context(
+        5,
+        mj_core::event_outcome::CommandResultKind::Succeeded,
+        None,
+    ));
+    later_prompt.last_turn_outcome = Some(completed(6, "end_turn"));
+    assert_eq!(
+        resolve_wait(&later_prompt, &request).unwrap().turn_id,
+        Some(5)
+    );
+
+    // A result for a different acceptance never answers this wait.
+    assert_eq!(
+        resolve_wait(
+            &observing(cleared_context(
+                6,
+                mj_core::event_outcome::CommandResultKind::Succeeded,
+                None,
+            )),
+            &request
+        ),
+        None
+    );
+}
+
+/// The route has to read the durable result by the ordinal the caller was
+/// handed, and stop reading it while that ordinal still names work in flight.
+// Hard-won: #1768: `mj prompt /clear` hung until its timeout because the clear left no turn outcome.
+#[tokio::test(start_paused = true)]
+async fn a_wait_on_a_cleared_context_reads_its_result_by_acceptance_ordinal() {
+    let idle_session = |result| {
+        Some(TurnState {
+            last_command_result: Some(result),
+            queued_command_ids: Vec::new(),
+            execution: MaterializedExecutionState::Idle,
+            active_turn: None,
+            last_turn_outcome: None,
+        })
+    };
+    let can_take_prompt = |snapshot: &mut ViewerSnapshot| {
+        snapshot.sessions[0].capabilities.prompt = true;
+    };
+    let wait = |app: axum::Router| async move {
+        let response = app
+            .oneshot(
+                bearer(Request::post("/api/v1/sessions/session-1/wait"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"turn_id":5,"timeout_secs":2}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    };
+
+    let succeeded = Arc::new(FakeBackend {
+        turn_states: Mutex::new(vec![idle_session(cleared_context(
+            5,
+            mj_core::event_outcome::CommandResultKind::Succeeded,
+            None,
+        ))]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(succeeded, can_take_prompt);
+    let body = wait(app).await;
+    assert_eq!(body["outcome"], "finished", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+    let refused = Arc::new(FakeBackend {
+        turn_states: Mutex::new(vec![idle_session(cleared_context(
+            5,
+            mj_core::event_outcome::CommandResultKind::Rejected,
+            Some("the session is busy"),
+        ))]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(refused, can_take_prompt);
+    let body = wait(app).await;
+    assert_eq!(body["outcome"], "error", "{body}");
+    assert_eq!(body["message"], "the session is busy", "{body}");
+
+    // The ordinal names a turn that is still running, so no result can exist
+    // and the wait keeps waiting without reading the event log.
+    let running = Arc::new(FakeBackend {
+        turn_states: Mutex::new(vec![Some(TurnState {
+            last_command_result: None,
+            queued_command_ids: Vec::new(),
+            execution: MaterializedExecutionState::Running { started_at_ms: 1 },
+            active_turn: Some(MaterializedTurn {
+                command_id: "api-clear".into(),
+                accepted_ordinal: Some(5),
+                turn_start_position: 6,
+                started_at_ms: 1,
+                steered_into: None,
+            }),
+            last_turn_outcome: None,
+        })]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(running.clone(), can_take_prompt);
+    assert_eq!(wait(app).await["outcome"], "timeout");
+}
+
+#[tokio::test]
+async fn wait_for_clear_waits_for_live_snapshot_to_reach_completion_frontier() {
+    let root = tempfile::tempdir().unwrap();
+    let relay = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
+    let mut pre_clear = mj_core::state::MaterializedSession::empty("session-1");
+    pre_clear.applied_event_ordinal = 5;
+    pre_clear.execution = MaterializedExecutionState::Running { started_at_ms: 1 };
+    pre_clear.last_turn_outcome = Some(MaterializedTurnOutcome {
+        command_id: "prior-prompt".into(),
+        accepted_ordinal: Some(1),
+        turn_start_position: Some(2),
+        completed_ordinal: 3,
+        completed_at_ms: 3,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    });
+    let make_view = |materialized: mj_core::state::MaterializedSession,
+                     execution: mj_core::relay::RelayExecutionState| {
+        let mut operational = relay.operational_state();
+        operational.execution = execution;
+        mj_client::session::ManagedSessionView {
+            attention: Default::default(),
+            connected: true,
+            connection_generation: 1,
+            error: None,
+            snapshot: Some(mj_core::state::ManagedSessionSnapshot {
+                subagent_requests: Default::default(),
+                subagent_completions: Default::default(),
+                subagent_peer_accepted_requests: Default::default(),
+                subagent_queue_error: None,
+                window: mj_core::state::ProjectionWindow::of(&materialized),
+                materialized,
+                operational: operational.into(),
+                latest_credential_sync_signal: None,
+                worker_build: None,
+            }),
+        }
+    };
+    let (live_tx, live_rx) = watch::channel(make_view(
+        pre_clear,
+        mj_core::relay::RelayExecutionState::Running,
+    ));
+    let mut cleared = mj_core::event_outcome::CommandResult::worker(
+        "api-clear",
+        mj_core::relay::RelayCommandKind::ClearContext,
+        mj_core::event_outcome::CommandResultKind::Succeeded,
+        None,
+        None,
+    );
+    cleared.accepted_ordinal = Some(5);
+    let backend = Arc::new(FakeBackend {
+        live_view_rx: Some(live_rx),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(backend.clone(), |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.lifecycle = ViewerLifecycleCategory::Live;
+        session.capabilities.prompt = true;
+        session.is_idle = false;
+        session.chat_phase = crate::server::ViewerChatPhase::Running;
+    });
+
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err(),
+        "wait must not answer from the sidecar before the live snapshot reaches completed_ordinal"
+    );
+
+    let mut post_clear = mj_core::state::MaterializedSession::empty("session-1");
+    post_clear.applied_event_ordinal = 6;
+    post_clear.execution = MaterializedExecutionState::Idle;
+    post_clear.last_command_result = Some(cleared);
+    live_tx
+        .send(make_view(
+            post_clear,
+            mj_core::relay::RelayExecutionState::Idle,
+        ))
+        .unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("wait did not resolve after live snapshot reached completed_ordinal")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "finished", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+    assert!(
+        body["next"].is_null(),
+        "stale running next state must not leak into the response: {body}"
+    );
+    assert_eq!(body["session"]["is_idle"], true, "{body}");
+    assert_eq!(body["session"]["chat_phase"], "idle", "{body}");
+    assert!(
+        body["session"]["last_turn_outcome"].is_null(),
+        "stale pre-clear last_turn_outcome must not leak into the response: {body}"
+    );
+}
+
+#[tokio::test]
+async fn wait_for_clear_during_reconnect_waits_for_durable_frontier() {
+    let prior_prompt = MaterializedTurnOutcome {
+        command_id: "prior-prompt".into(),
+        accepted_ordinal: Some(1),
+        turn_start_position: Some(2),
+        completed_ordinal: 3,
+        completed_at_ms: 3,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let backend = Arc::new(FakeBackend {
+        live_view: Some(actor_without_projection()),
+        turn_states: Mutex::new(vec![Some(TurnState {
+            execution: MaterializedExecutionState::Running { started_at_ms: 1 },
+            active_turn: None,
+            last_turn_outcome: Some(prior_prompt),
+            queued_command_ids: Vec::new(),
+            last_command_result: None,
+        })]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, snapshot_tx, _bundles) = api_app(backend.clone(), |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.capabilities.prompt = true;
+        session.chat_phase = crate::server::ViewerChatPhase::Running;
+        session.activity_state = Some(mj_core::activity::ActivityState::Turn {
+            started_at_ms: Some(1),
+            last_activity_at_ms: None,
+        });
+    });
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err()
+    );
+    *backend.turn_states.lock().unwrap() = vec![Some(TurnState {
+        execution: MaterializedExecutionState::Idle,
+        active_turn: None,
+        last_turn_outcome: None,
+        queued_command_ids: Vec::new(),
+        last_command_result: Some(cleared_context(
+            5,
+            mj_core::event_outcome::CommandResultKind::Succeeded,
+            None,
+        )),
+    })];
+    backend
+        .wait_revision
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    snapshot_tx.send_modify(|snapshot| snapshot.revision += 1);
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "finished", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+    assert!(body["session"]["last_turn_outcome"].is_null(), "{body}");
+    assert_eq!(body["session"]["chat_phase"], "idle", "{body}");
+    assert_eq!(
+        body["session"]["activity_state"]["state"], "unknown",
+        "{body}"
+    );
+    assert_ne!(body["next"]["state"], "turn", "{body}");
+}
+
+#[tokio::test]
+async fn wait_preserves_matching_jev_assessment_when_relay_disconnects() {
+    use mj_core::assessment::{Action, Status};
+
+    let root = tempfile::tempdir().unwrap();
+    let relay = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
+    let turn = MaterializedTurnOutcome {
+        command_id: "prompt-5".into(),
+        accepted_ordinal: Some(5),
+        turn_start_position: Some(5),
+        completed_ordinal: 6,
+        completed_at_ms: 6,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let make_disconnected_view = |assessment: mj_core::assessment::TurnAssessment| {
+        let mut materialized = mj_core::state::MaterializedSession::empty("session-1");
+        materialized.applied_event_ordinal = 6;
+        materialized.execution = MaterializedExecutionState::Idle;
+        materialized.last_turn_outcome = Some(turn.clone());
+        let mut operational = relay.operational_state();
+        operational.execution = mj_core::relay::RelayExecutionState::Idle;
+        operational.assessment = Some(Arc::new(assessment));
+        mj_client::session::ManagedSessionView {
+            attention: Default::default(),
+            connected: false,
+            connection_generation: 1,
+            error: Some(mj_client::session::ViewError::Unreachable(
+                "disconnected while Jev assessed".into(),
+            )),
+            snapshot: Some(mj_core::state::ManagedSessionSnapshot {
+                subagent_requests: Default::default(),
+                subagent_completions: Default::default(),
+                subagent_peer_accepted_requests: Default::default(),
+                subagent_queue_error: None,
+                window: mj_core::state::ProjectionWindow::of(&materialized),
+                materialized,
+                operational: operational.into(),
+                latest_credential_sync_signal: None,
+                worker_build: None,
+            }),
+        }
+    };
+
+    let (live_tx, live_rx) = watch::channel(make_disconnected_view(assessment_of(
+        &turn,
+        Status::Pending,
+        None,
+    )));
+    let backend = Arc::new(FakeBackend {
+        live_view_rx: Some(live_rx),
+        turn_states: Mutex::new(vec![Some(TurnState {
+            execution: MaterializedExecutionState::Idle,
+            active_turn: None,
+            last_turn_outcome: Some(turn.clone()),
+            queued_command_ids: Vec::new(),
+            last_command_result: None,
+        })]),
+        summary: Some(TurnSummary {
+            turn_number: 1,
+            turn_started_at_ms: 1,
+            last_changed_at_ms: 6,
+            final_message: Some("Which option should I use?".into()),
+            tool_calls: 0,
+        }),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(backend, |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.lifecycle = ViewerLifecycleCategory::Live;
+        session.capabilities.prompt = true;
+    });
+
+    // While disconnected with a pending assessment matching the durable
+    // completion, a targeted wait must stay open rather than returning finished.
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err(),
+        "pending Jev assessment on disconnected snapshot must hold targeted wait"
+    );
+
+    // Once the disconnected snapshot carries an AwaitInput verdict for that
+    // same completion, the wait answers input_required rather than finished.
+    live_tx
+        .send(make_disconnected_view(assessment_of(
+            &turn,
+            Status::Assessed,
+            Some(Action::AwaitInput),
+        )))
+        .unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("wait should resolve once assessment verdict lands")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "input_required", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+}
+
+#[tokio::test]
+async fn wait_for_prompt_stays_open_when_relay_disconnects_with_stale_running_snapshot() {
+    use mj_core::assessment::{Action, Status};
+
+    let root = tempfile::tempdir().unwrap();
+    let relay = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
+    let mut running = mj_core::state::MaterializedSession::empty("session-1");
+    running.applied_event_ordinal = 5;
+    running.execution = MaterializedExecutionState::Running { started_at_ms: 1 };
+    running.active_turn = Some(MaterializedTurn {
+        command_id: "prompt-5".into(),
+        accepted_ordinal: Some(5),
+        turn_start_position: 5,
+        started_at_ms: 1,
+        steered_into: None,
+    });
+    let mut running_operational = relay.operational_state();
+    running_operational.execution = mj_core::relay::RelayExecutionState::Running;
+    let completed_turn = MaterializedTurnOutcome {
+        command_id: "prompt-5".into(),
+        accepted_ordinal: Some(5),
+        turn_start_position: Some(5),
+        completed_ordinal: 6,
+        completed_at_ms: 6,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let (live_tx, live_rx) = watch::channel(mj_client::session::ManagedSessionView {
+        attention: Default::default(),
+        connected: false,
+        connection_generation: 1,
+        error: Some(mj_client::session::ViewError::Unreachable(
+            "disconnected before publishing completion".into(),
+        )),
+        snapshot: Some(mj_core::state::ManagedSessionSnapshot {
+            subagent_requests: Default::default(),
+            subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
+            subagent_queue_error: None,
+            window: mj_core::state::ProjectionWindow::of(&running),
+            materialized: running,
+            operational: running_operational.into(),
+            latest_credential_sync_signal: None,
+            worker_build: None,
+        }),
+    });
+    // The committed store already has the prompt completion, but the worker
+    // has not published its Jev/retry resolution for it yet.
+    let backend = Arc::new(FakeBackend {
+        live_view_rx: Some(live_rx),
+        turn_states: Mutex::new(vec![Some(TurnState {
+            execution: MaterializedExecutionState::Idle,
+            active_turn: None,
+            last_turn_outcome: Some(completed_turn.clone()),
+            queued_command_ids: Vec::new(),
+            last_command_result: None,
+        })]),
+        summary: Some(TurnSummary {
+            turn_number: 1,
+            turn_started_at_ms: 1,
+            last_changed_at_ms: 6,
+            final_message: Some("Which option should I use?".into()),
+            tool_calls: 0,
+        }),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(backend, |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.lifecycle = ViewerLifecycleCategory::Live;
+        session.capabilities.prompt = true;
+    });
+
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err(),
+        "targeted prompt wait must stay open while disconnected actor retains running snapshot"
+    );
+
+    // Upon reconnect, the worker publishes the completion with Jev's AwaitInput
+    // verdict, which the wait must answer instead of raw finished.
+    let mut completed_materialized = mj_core::state::MaterializedSession::empty("session-1");
+    completed_materialized.applied_event_ordinal = 6;
+    completed_materialized.execution = MaterializedExecutionState::Idle;
+    completed_materialized.last_turn_outcome = Some(completed_turn.clone());
+    let mut completed_operational = relay.operational_state();
+    completed_operational.execution = mj_core::relay::RelayExecutionState::Idle;
+    completed_operational.assessment = Some(Arc::new(assessment_of(
+        &completed_turn,
+        Status::Assessed,
+        Some(Action::AwaitInput),
+    )));
+    live_tx
+        .send(mj_client::session::ManagedSessionView {
+            attention: Default::default(),
+            connected: true,
+            connection_generation: 2,
+            error: None,
+            snapshot: Some(mj_core::state::ManagedSessionSnapshot {
+                subagent_requests: Default::default(),
+                subagent_completions: Default::default(),
+                subagent_peer_accepted_requests: Default::default(),
+                subagent_queue_error: None,
+                window: mj_core::state::ProjectionWindow::of(&completed_materialized),
+                materialized: completed_materialized,
+                operational: completed_operational.into(),
+                latest_credential_sync_signal: None,
+                worker_build: None,
+            }),
+        })
+        .unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("prompt wait should resolve after reconnect publishes worker verdict")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "input_required", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
 }

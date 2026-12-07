@@ -18,6 +18,7 @@ pub mod confined_path;
 pub mod credentials;
 pub mod daemon_ancestry;
 pub mod daemon_exit;
+pub mod daemon_launch;
 pub mod diagnostic;
 pub mod diff;
 pub mod draft;

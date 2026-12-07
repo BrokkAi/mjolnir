@@ -279,6 +279,7 @@ struct SurfaceNotice {
 }
 
 pub struct RuntimeState {
+    launch_id: Option<String>,
     attachments: Mutex<BTreeMap<String, Attachment>>,
     phone_status: Mutex<WebViewerStatus>,
     pub web_viewer: crate::web_viewer::ViewerControl,
@@ -313,6 +314,7 @@ pub struct RuntimeState {
     /// Automatic recovery attempts for fenced in-place Moves, keyed by
     /// session. See `maybe_recover_fenced_in_place_move`.
     fenced_move_recovery: Mutex<BTreeMap<String, FencedMoveRecoveryState>>,
+    source_stop_recovery: Mutex<BTreeMap<String, session_move::SourceStopRecoveryState>>,
     /// Archive refusals for unchanged session records, reset on daemon restart.
     workspace_closes: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     login_terminals: Mutex<BTreeMap<String, terminal_streams::LoginInput>>,
@@ -701,18 +703,24 @@ impl ActiveLifecycle {
         workspace: Option<&str>,
         child_close: bool,
     ) -> Result<()> {
-        ensure!(
-            child_close || self.request_key.as_deref() == key,
-            "another lifecycle request with different selections is already running for session {session_id}"
-        );
-        ensure!(
+        use mj_core::state::move_machine::{JoinDecision, admit_join};
+        match admit_join(
+            child_close,
+            self.request_key.as_deref() == key,
             self.kind == kind,
-            "another lifecycle operation is already running for session {session_id}"
-        );
-        ensure!(
             workspace.is_none() || self.resume_workspace_id.as_deref() == workspace,
-            "session {session_id} is already resuming into another workspace"
-        );
+        ) {
+            JoinDecision::DifferentRequest => anyhow::bail!(
+                "another lifecycle request with different selections is already running for session {session_id}"
+            ),
+            JoinDecision::DifferentOperation => anyhow::bail!(
+                "another lifecycle operation is already running for session {session_id}"
+            ),
+            JoinDecision::DifferentWorkspace => {
+                anyhow::bail!("session {session_id} is already resuming into another workspace")
+            }
+            JoinDecision::Join => {}
+        }
         Ok(())
     }
 
@@ -749,19 +757,21 @@ impl ActiveLifecycle {
     }
 
     fn cancel_with(&mut self, cancel: impl FnOnce(&LifecycleControl) -> bool) -> bool {
-        if !self.pending_upgrade_failed()
-            && !matches!(
-                self.phase,
-                LifecyclePhase::Executing | LifecyclePhase::MovingDestination
-            )
-        {
+        use mj_core::state::move_machine::{CancelDecision, admit_cancellation};
+        let decision = admit_cancellation(
+            self.pending_upgrade_failed(),
+            matches!(self.phase, LifecyclePhase::Executing),
+            matches!(self.phase, LifecyclePhase::MovingDestination),
+        );
+        if decision == CancelDecision::Refuse {
             return false;
         }
         let accepted = cancel(&self.control);
         if accepted {
-            self.phase = match self.phase {
-                LifecyclePhase::MovingDestination => LifecyclePhase::CancellingMoveDestination,
-                _ => LifecyclePhase::Cancelling,
+            self.phase = match decision {
+                CancelDecision::CancelDestination => LifecyclePhase::CancellingMoveDestination,
+                CancelDecision::Cancel => LifecyclePhase::Cancelling,
+                CancelDecision::Refuse => unreachable!(),
             };
         }
         accepted
@@ -867,9 +877,6 @@ type LifecycleWatch = tokio::sync::watch::Receiver<Option<LifecycleResult>>;
 
 type LifecycleAcceptance =
     tokio::sync::watch::Receiver<Option<std::result::Result<(), LifecycleFailure>>>;
-
-type LifecycleAcceptanceSender =
-    tokio::sync::watch::Sender<Option<std::result::Result<(), LifecycleFailure>>>;
 
 pub(crate) struct StartedLifecycle {
     receipt: LifecycleReceipt,
