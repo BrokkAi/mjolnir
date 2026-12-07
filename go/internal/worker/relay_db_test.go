@@ -1210,3 +1210,57 @@ func TestNewerDatabaseSchemaWithChangedMetaColumnsIsNotOverwritten(t *testing.T)
 		t.Fatalf("newer PRAGMA user_version must be refused even without meta table: %v", err)
 	}
 }
+
+func TestLegacyImportReplaysJournalWhenSnapshotIsAbsent(t *testing.T) {
+	warning := func(ordinal uint64, previous string, recordedAt int64, message string) core.RelayEvent {
+		event := core.RelayEvent{
+			Ordinal:        ordinal,
+			Format:         core.RelayEventFormatV1,
+			PreviousDigest: previous,
+			RecordedAtMs:   recordedAt,
+			Observation:    core.RelayObservationWarning{Message: message},
+		}
+		event.Digest = dbMust(core.RelayEventDigest(&event))
+		return event
+	}
+	// 1. Journal-only root (no relay-state.json, no relay-seed.json).
+	root := t.TempDir()
+	expected := core.NewRelaySnapshot("journal-only")
+	first := warning(1, expected.LatestDigest, 10, "survived without snapshot")
+	dbNoErr(core.ApplyRelayEvent(&expected, &first))
+	journal := filepath.Join(root, core.RelayJournalDir)
+	dbNoErr(os.MkdirAll(journal, 0o777))
+	dbNoErr(os.WriteFile(filepath.Join(journal, core.RelayActiveSegment), append(dbMust(core.SerdeJSON(first)), '\n'), 0o666))
+	db, imported, err := relayDBOpenOrMigrate(root, "journal-only")
+	dbNoErr(err)
+	if imported.LatestOrdinal != 1 || imported.LatestDigest != first.Digest {
+		t.Fatalf("imported frontier = %d %s", imported.LatestOrdinal, imported.LatestDigest)
+	}
+	page := dbMust(db.readOutboxPage(0, core.NewRelaySnapshot("journal-only").LatestDigest, 64*1024))
+	if len(page.events) != 1 || page.events[0].Ordinal != 1 {
+		t.Fatalf("page = %+v", page)
+	}
+	dbClose(db)
+
+	// 2. Restored seed + journal (no relay-state.json).
+	seeded := t.TempDir()
+	dbWriteSeed(seeded, "from-seed")
+	seedBase := dbMust(restoredRelaySnapshot(seeded, "seed-j"))
+	second := warning(seedBase.LatestOrdinal+1, seedBase.LatestDigest, 20, "replayed after seed")
+	seededJournal := filepath.Join(seeded, core.RelayJournalDir)
+	dbNoErr(os.MkdirAll(seededJournal, 0o777))
+	dbNoErr(os.WriteFile(filepath.Join(seededJournal, core.RelayActiveSegment), append(dbMust(core.SerdeJSON(second)), '\n'), 0o666))
+	db2, imported2, err := relayDBOpenOrMigrate(seeded, "seed-j")
+	dbNoErr(err)
+	defer dbClose(db2)
+	if imported2.LatestOrdinal != second.Ordinal || imported2.LatestDigest != second.Digest {
+		t.Fatalf("imported frontier = %d %s", imported2.LatestOrdinal, imported2.LatestDigest)
+	}
+	if imported2.PendingPromptContext == nil || imported2.PendingPromptContext.Text != "from-seed" {
+		t.Fatalf("pending context = %+v", imported2.PendingPromptContext)
+	}
+	page2 := dbMust(db2.readOutboxPage(seedBase.LatestOrdinal, seedBase.LatestDigest, 64*1024))
+	if len(page2.events) != 1 || page2.events[0].Ordinal != second.Ordinal {
+		t.Fatalf("page = %+v", page2)
+	}
+}

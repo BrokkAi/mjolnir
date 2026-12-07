@@ -51,13 +51,18 @@ type relayDBSource int
 
 const (
 	relayDBSourceNone relayDBSource = iota
-	relayDBSourceLegacy
+	// relayDBSourceLegacyState is a legacy relay-state.json and its journal.
+	relayDBSourceLegacyState
+	// relayDBSourceSeed is a restore seed, with whatever journal sits beside
+	// it.
 	relayDBSourceSeed
+	// relayDBSourceJournalOnly is a legacy journal with no snapshot.
+	relayDBSourceJournalOnly
 )
 
 // relayDBSourceDigest hashes the files an import reads, so a later open can
 // tell that the source it imported from has not changed.
-func relayDBSourceDigest(root string, seed bool) (string, error) {
+func relayDBSourceDigest(root string, source relayDBSource) (string, error) {
 	hash := sha256.New()
 	hashFile := func(path string, includeLength bool) error {
 		file, err := os.Open(path)
@@ -77,40 +82,66 @@ func relayDBSourceDigest(root string, seed bool) (string, error) {
 		_, err = io.Copy(hash, file)
 		return err
 	}
-	if seed {
-		if err := hashFile(filepath.Join(root, core.RestoredRelaySeedFile), false); err != nil {
-			return "", err
-		}
-	} else {
+	switch source {
+	case relayDBSourceLegacyState:
+		hash.Write([]byte("state\x00"))
 		if err := hashFile(filepath.Join(root, core.RelayStateFile), true); err != nil {
 			return "", err
 		}
-		dir := filepath.Join(root, core.RelayJournalDir)
-		if relayPathExists(dir) {
-			paths, err := relayDBSortedEntries(dir)
-			if err != nil {
-				return "", err
+	case relayDBSourceSeed:
+		hash.Write([]byte("seed\x00"))
+		if err := hashFile(filepath.Join(root, core.RestoredRelaySeedFile), true); err != nil {
+			return "", err
+		}
+	case relayDBSourceJournalOnly:
+		hash.Write([]byte("journal\x00"))
+	}
+	dir := filepath.Join(root, core.RelayJournalDir)
+	if relayPathExists(dir) {
+		paths, err := relayDBSortedEntries(dir)
+		if err != nil {
+			return "", err
+		}
+		for _, path := range paths {
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
 			}
-			for _, path := range paths {
-				info, err := os.Stat(path)
-				if err != nil || !info.Mode().IsRegular() {
-					continue
-				}
-				name := filepath.Base(path)
-				if name != core.RelayActiveSegment && filepath.Ext(path) != ".gz" {
-					continue
-				}
-				var length [8]byte
-				binary.BigEndian.PutUint64(length[:], uint64(len(name)))
-				hash.Write(length[:])
-				hash.Write([]byte(name))
-				if err := hashFile(path, true); err != nil {
-					return "", err
-				}
+			name := filepath.Base(path)
+			if name != core.RelayActiveSegment && filepath.Ext(path) != ".gz" {
+				continue
+			}
+			var length [8]byte
+			binary.BigEndian.PutUint64(length[:], uint64(len(name)))
+			hash.Write(length[:])
+			hash.Write([]byte(name))
+			if err := hashFile(path, true); err != nil {
+				return "", err
 			}
 		}
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// relayDBHasLegacyJournal is whether the root holds a legacy journal file.
+func relayDBHasLegacyJournal(root string) (bool, error) {
+	dir := filepath.Join(root, core.RelayJournalDir)
+	if !relayPathExists(dir) {
+		return false, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() &&
+			(entry.Name() == core.RelayActiveSegment || filepath.Ext(path) == ".gz") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // relayDBSortedEntries lists a directory's entries as paths in the order
@@ -281,18 +312,30 @@ func relayDBIsActive(path string) int {
 // relayDBReadLegacy reads the legacy snapshot, upgrades it to the current
 // schema and replays its journal over it, copying every retained event into
 // the outbox, and recovers the evidence only the journal still holds.
-func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnapshot, error) {
-	snapshot, err := readRelaySnapshot(filepath.Join(root, core.RelayStateFile))
-	if err != nil {
-		return core.RelaySnapshot{}, err
+func relayDBReadLegacy(root, sessionID string, source relayDBSource, tx relayDBExecer) (core.RelaySnapshot, error) {
+	var snapshot core.RelaySnapshot
+	var err error
+	switch source {
+	case relayDBSourceLegacyState:
+		snapshot, err = readRelaySnapshot(filepath.Join(root, core.RelayStateFile))
+		if err != nil {
+			return core.RelaySnapshot{}, err
+		}
+		if snapshot.FormatVersion > core.RelayStateVersion {
+			return core.RelaySnapshot{}, fmt.Errorf("relay state schema %d is newer than supported schema %d", snapshot.FormatVersion, core.RelayStateVersion)
+		}
+		if snapshot.SessionID != sessionID {
+			return core.RelaySnapshot{}, fmt.Errorf("relay state belongs to session %s, not %s", snapshot.SessionID, sessionID)
+		}
+		upgradeRelaySnapshot(&snapshot)
+	case relayDBSourceSeed:
+		snapshot, err = restoredRelaySnapshot(root, sessionID)
+		if err != nil {
+			return core.RelaySnapshot{}, err
+		}
+	default:
+		snapshot = core.NewRelaySnapshot(sessionID)
 	}
-	if snapshot.FormatVersion > core.RelayStateVersion {
-		return core.RelaySnapshot{}, fmt.Errorf("relay state schema %d is newer than supported schema %d", snapshot.FormatVersion, core.RelayStateVersion)
-	}
-	if snapshot.SessionID != sessionID {
-		return core.RelaySnapshot{}, fmt.Errorf("relay state belongs to session %s, not %s", snapshot.SessionID, sessionID)
-	}
-	upgradeRelaySnapshot(&snapshot)
 	if _, err := snapshot.CompactTerminalCommands(); err != nil {
 		return core.RelaySnapshot{}, err
 	}
@@ -473,9 +516,19 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 	source := relayDBSourceNone
 	switch {
 	case state == relayDBStateLegacy:
-		source = relayDBSourceLegacy
+		source = relayDBSourceLegacyState
 	case seed:
 		source = relayDBSourceSeed
+	default:
+		if state == relayDBStateMissing {
+			journal, err := relayDBHasLegacyJournal(root)
+			if err != nil {
+				return nil, core.RelaySnapshot{}, err
+			}
+			if journal {
+				source = relayDBSourceJournalOnly
+			}
+		}
 	}
 	mayReinitialize := source != relayDBSourceNone || state == relayDBStateMissing
 	var existing *relayDBConnection
@@ -539,7 +592,7 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 	}
 	var sourceHash *string
 	if source != relayDBSourceNone {
-		hash, err := relayDBSourceDigest(root, source == relayDBSourceSeed)
+		hash, err := relayDBSourceDigest(root, source)
 		if err != nil {
 			if existing != nil {
 				existing.Close()
@@ -652,14 +705,9 @@ func relayDBStageReplacement(root, sessionID, stagingPath string, source relayDB
 	if err := relayDBCreateSchema(tx); err != nil {
 		return core.RelaySnapshot{}, err
 	}
-	var snapshot core.RelaySnapshot
-	switch source {
-	case relayDBSourceLegacy:
-		snapshot, err = relayDBReadLegacy(root, sessionID, tx)
-	case relayDBSourceSeed:
-		snapshot, err = restoredRelaySnapshot(root, sessionID)
-	default:
-		snapshot = core.NewRelaySnapshot(sessionID)
+	snapshot := core.NewRelaySnapshot(sessionID)
+	if source != relayDBSourceNone {
+		snapshot, err = relayDBReadLegacy(root, sessionID, source, tx)
 	}
 	if err != nil {
 		return core.RelaySnapshot{}, err
@@ -752,7 +800,7 @@ func relayDBProbeState(conn *relayDBConnection) (state string, digest *string, p
 // relay-state.json, so no older worker reads the legacy files.
 func relayDBFinishCleanup(root string, state relayDBStateFile, source relayDBSource) error {
 	seed := filepath.Join(root, core.RestoredRelaySeedFile)
-	if source == relayDBSourceLegacy && relayPathExists(seed) {
+	if source == relayDBSourceLegacyState && relayPathExists(seed) {
 		if err := os.Remove(seed); err != nil {
 			return err
 		}
