@@ -2,7 +2,11 @@
 
 package server
 
-import "net/http"
+import (
+	"fmt"
+	"net/http"
+	"strings"
+)
 
 // errorBody is the JSON every phone-surface failure carries: `{"error": ..,
 // "code": ..}`, the code left out when there is none.
@@ -34,7 +38,7 @@ func (e *apiError) withCode(code *string) *apiError {
 }
 
 func apiErrorUnauthorized() *apiError {
-	panic("unported: mj-server/src/server/errors.rs ApiError::unauthorized")
+	return newApiError(http.StatusUnauthorized, "unauthorized")
 }
 
 func apiErrorBadRequest(message string) *apiError {
@@ -46,7 +50,7 @@ func apiErrorNotFound(message string) *apiError {
 }
 
 func apiErrorControllerUnavailable() *apiError {
-	panic("unported: mj-server/src/server/errors.rs ApiError::controller_unavailable")
+	return newApiError(http.StatusServiceUnavailable, "controller unavailable")
 }
 
 // Error makes *apiError an error; the text is the message.
@@ -54,12 +58,16 @@ func (e *apiError) Error() string { return e.message }
 
 // apiErrorFromFailure is `From<ApiFailure> for ApiError`.
 func apiErrorFromFailure(failure *ApiFailure) *apiError {
-	panic("unported: mj-server/src/server/errors.rs From<ApiFailure> for ApiError")
+	return newApiError(failure.Status, failure.Message).withCode(failure.Code)
 }
 
-// IntoResponse is `{"error": message[, "code": code]}` with the status.
+// IntoResponse is `{"error": message[, "code": code]}` with the status. The
+// handoff code answers as ApiFailure does, with its retry marks.
 func (e *apiError) IntoResponse() *Response {
-	panic("unported: mj-server/src/server/errors.rs ApiError::into_response")
+	if e.code != nil && *e.code == DaemonHandoffCode {
+		return apiFailureFromApiError(e).IntoResponse()
+	}
+	return JSONResponse(e.status, errorBody{Error: e.message, Code: e.code})
 }
 
 // namedBodyLimit is a request body limit whose refusal says what the limit
@@ -69,8 +77,35 @@ func (e *apiError) IntoResponse() *Response {
 // exceeded", which leaves a caller to guess how much would have fit (#1556).
 // The refusal is recognized by its status and plain-text type, so a 413 a
 // handler writes itself, which is JSON, passes through untouched, and so does
-// an inner limit's refusal under an outer one. In Go the limit is enforced by
-// http.MaxBytesReader on the request body and the refusal is rewritten here.
+// an inner limit's refusal under an outer one. In Go the limit is the request
+// context's body limit, which ExtractBytes enforces, and the refusal is
+// rewritten here.
 func namedBodyLimit(limit int) Middleware {
-	panic("unported: mj-server/src/server/errors.rs named_body_limit")
+	limiter := bodyLimit(limit)
+	return func(state *serverState, r *http.Request, next Next) (*Response, error) {
+		response, err := limiter(state, r, next)
+		if err != nil {
+			return nil, err
+		}
+		plainText := strings.HasPrefix(response.Header.Get("Content-Type"), "text/plain")
+		if response.Status != http.StatusRequestEntityTooLarge || !plainText {
+			return response, nil
+		}
+		// Only the body and its type change. Headers the layers inside added,
+		// such as `mj-api-version`, which a client checks before it reads a
+		// refusal, stay.
+		if response.Body != nil {
+			response.Body.Close()
+		}
+		refusal := newApiError(
+			http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("the request body is larger than this request accepts (%d bytes)", limit),
+		).IntoResponse()
+		response.Header.Del("Content-Length")
+		if contentType := refusal.Header.Get("Content-Type"); contentType != "" {
+			response.Header.Set("Content-Type", contentType)
+		}
+		response.Body = refusal.Body
+		return response, nil
+	}
 }
