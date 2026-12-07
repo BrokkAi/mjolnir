@@ -7,9 +7,8 @@
 // tool a user runs. Mjolnir links it as a library and registers MjolnirAdapter
 // beside SessionWiki's built-in adapters, so a Mjolnir session is searchable
 // next to a Claude Code or Codex one. The adapter is a "shared store" adapter:
-// checkpoints are not one-file-per-session in a shape SessionWiki can parse,
-// so the indexer enumerates sessions by key and asks this adapter to parse
-// the ones whose checkpoint changed.
+// the indexer enumerates recorded sessions and asks this adapter to parse
+// transcripts whose stored activity has changed.
 //
 // Rust re-exports mj_core::state::ArchiveSpacePreview here; Go has no
 // re-exports, so callers use core.ArchiveSpacePreview.
@@ -47,7 +46,7 @@ const mjolnirTool = "mjolnir"
 // sessionParseFormatVersion: the low token slot identifies the Session
 // projection format. Raising it makes rows indexed by older parse rules
 // stale exactly once.
-const sessionParseFormatVersion int64 = 1
+const sessionParseFormatVersion int64 = 2
 const changeTokenSlotBits uint32 = 10
 
 // sessionChangeToken packs a session's change token with the summary and
@@ -77,8 +76,7 @@ type indexedProjectDirectoryResult struct {
 
 // indexedSessions is Rust's `Sessions`: what indexing needs from controller
 // state: which sessions exist, which of them are sub-agent children, and
-// which are still running with their conversation in the daemon's own
-// database rather than in a checkpoint.
+// which have a stored conversation.
 type indexedSessions struct {
 	records   core.SnapshotMap[string, core.SessionRecord]
 	ownership topLevelSnapshot
@@ -88,16 +86,25 @@ type indexedSessions struct {
 	projectDirectories map[string]indexedProjectDirectoryResult
 	// live is session id to change token, for sessions indexed from the
 	// projection.
-	live map[string]int64
+	live          map[string]int64
+	activityError bool
 }
 
 // indexedSessionsOf is Rust's Sessions::of.
 func indexedSessionsOf(state *core.StateState, config *core.Config) indexedSessions {
+	activity, err := liveTokens(state)
+	activityError := err != nil
+	live := activity
+	if err != nil {
+		slog.Warn("could not read session activity for SessionWiki", "error", err)
+		live = map[string]int64{}
+	}
 	return indexedSessions{
 		records:            state.Sessions,
 		ownership:          topLevelSnapshotFromState(state),
 		projectDirectories: projectDirectoriesOf(state, config),
-		live:               liveTokens(state),
+		live:               live,
+		activityError:      activityError,
 	}
 }
 
@@ -112,13 +119,10 @@ func IndexedProjectDirectory(state *core.StateState, config *core.Config, sessio
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs indexed_project_directory")
 }
 
-// liveTokens is the change token of every session whose transcript is still
-// only in the daemon's database: its activity watermark in whole seconds.
-//
-// A stopped session keeps being indexed from its checkpoint, which never
-// changes again. Everything else is indexed from the projection, so a running
-// session is findable before it has ever been closed.
-func liveTokens(state *core.StateState) map[string]int64 {
+// liveTokens is the change token of every session with a stored transcript,
+// including stopped sessions. The activity query reads only session headers
+// and indexed existence checks.
+func liveTokens(state *core.StateState) (map[string]int64, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs live_tokens")
 }
 
@@ -196,10 +200,9 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs MjolnirAdapter::checkpointed_transcript")
 }
 
-// projectedTranscript is the conversation of a session that has not
-// stopped, read from the daemon's own projection. It is the same
-// conversation the checkpoint would hold, minus whatever has not happened
-// yet.
+// projectedTranscript is the conversation of a session, read from the
+// daemon's own projection. It is the same conversation the checkpoint would
+// hold, minus whatever has not happened yet.
 func (a *MjolnirAdapter) projectedTranscript(sessionID string) (indexedTranscript, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs MjolnirAdapter::projected_transcript")
 }

@@ -1873,10 +1873,12 @@ func replaceMaterializedQueuedPromptsIn(path string, sessionID string, queuedPro
 // which live conversations have moved since it last looked, and loading each
 // one's transcript to find out would cost the whole corpus every sync.
 func LoadTranscribedSessionActivity() (map[string]*int64, error) {
-	return loadTranscribedSessionActivityFrom(DatabasePath())
+	return LoadTranscribedSessionActivityFrom(DatabasePath())
 }
 
-func loadTranscribedSessionActivityFrom(path string) (map[string]*int64, error) {
+// LoadTranscribedSessionActivityFrom is LoadTranscribedSessionActivity over
+// the database at path.
+func LoadTranscribedSessionActivityFrom(path string) (map[string]*int64, error) {
 	connection, err := openReader(path)
 	if err != nil {
 		return nil, err
