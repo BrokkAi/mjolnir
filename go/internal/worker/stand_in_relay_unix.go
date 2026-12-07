@@ -11,12 +11,14 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -79,26 +81,18 @@ func runLatchRelayDaemonIfAsked(root string) bool {
 
 // latchRelayPeers counts the proxied connections of the daemon. The daemon
 // retires once it has had a peer and has none, or has had none for ten
-// seconds.
+// seconds; shuttingDown refuses every connection that arrives after that.
 type latchRelayPeers struct {
-	mu      sync.Mutex
-	count   int
-	started bool
-	changed chan struct{}
-}
-
-func (p *latchRelayPeers) connected() {
-	p.mu.Lock()
-	p.count++
-	p.started = true
-	p.mu.Unlock()
+	mu           sync.Mutex
+	active       int
+	seenAny      bool
+	shuttingDown bool
+	changed      chan struct{}
 }
 
 func (p *latchRelayPeers) disconnected() {
 	p.mu.Lock()
-	if p.count > 0 {
-		p.count--
-	}
+	p.active--
 	p.mu.Unlock()
 	select {
 	case p.changed <- struct{}{}:
@@ -108,7 +102,8 @@ func (p *latchRelayPeers) disconnected() {
 
 // runLatchRelayDaemon serves the latch relay on a Unix socket in root to every
 // proxy that connects, from one relay journal, and exits when the last proxy
-// has gone.
+// has gone. A proxy opens with a line holding its standInPeerConfig, which
+// the daemon answers "OK" once it has adopted it.
 func runLatchRelayDaemon(root string) {
 	lockPath := filepath.Join(root, standInRelayLock)
 	sockPath := standInRelaySockPath(root)
@@ -142,18 +137,42 @@ func runLatchRelayDaemon(root string) {
 			if err != nil {
 				return
 			}
-			peers.connected()
+			peers.mu.Lock()
+			if peers.shuttingDown {
+				peers.mu.Unlock()
+				conn.Close()
+				return
+			}
+			peers.active++
+			peers.mu.Unlock()
 			go func() {
 				defer conn.Close()
 				defer peers.disconnected()
 				reader := bufio.NewReader(conn)
+				line, err := reader.ReadBytes('\n')
+				if err != nil || len(line) == 0 {
+					return
+				}
+				var peerConfig standInPeerConfig
+				if json.Unmarshal(line, &peerConfig) != nil {
+					return
+				}
+				peers.mu.Lock()
+				peers.seenAny = true
+				peers.mu.Unlock()
+				stateMu.Lock()
+				state.applyPeerConfig(&peerConfig)
+				stateMu.Unlock()
+				if _, err := conn.Write([]byte("OK\n")); err != nil {
+					return
+				}
 				for {
 					request, err := core.ReadRelayFrame(reader)
 					if err != nil || request == nil {
 						return
 					}
 					stateMu.Lock()
-					outcome := state.handleRelayRequest(request, latchMaxProtocol(), conn)
+					outcome := state.handleRelayRequest(request, peerConfig.MaxProtocol, conn)
 					if outcome == latchFrameExitAfterFlush || outcome == latchFrameStallAndExit {
 						state.drop()
 					}
@@ -174,20 +193,21 @@ func runLatchRelayDaemon(root string) {
 	started := time.Now()
 	for {
 		peers.mu.Lock()
-		done := peers.started && peers.count == 0
-		idle := !peers.started && time.Since(started) >= 10*time.Second
-		peers.mu.Unlock()
-		if done || idle {
+		if (peers.seenAny && peers.active == 0) || (!peers.seenAny && time.Since(started) >= 10*time.Second) {
+			peers.shuttingDown = true
+			_ = os.Remove(sockPath)
+			peers.mu.Unlock()
 			break
 		}
+		peers.mu.Unlock()
 		select {
 		case <-peers.changed:
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	_ = os.Remove(sockPath)
 	stateMu.Lock()
 	if state.relay != nil {
+		_ = state.relay.flushForCleanShutdown()
 		state.relay.Shutdown()
 		state.relay = nil
 	}
@@ -196,16 +216,27 @@ func runLatchRelayDaemon(root string) {
 	os.Exit(0)
 }
 
-// connectLatchRelayDaemon connects to the daemon of the latch relay in root,
-// starting it first when nothing listens: a copy of this test binary, in a
-// process group of its own so it outlives the proxy that started it.
-func connectLatchRelayDaemon(root string) net.Conn {
+// connectLatchRelayDaemon connects to the daemon of the latch relay in root
+// and hands it config, starting the daemon first when nothing listens: a copy
+// of this test binary, in a process group of its own so it outlives the proxy
+// that started it. A daemon that does not answer the handshake is retiring,
+// so a new one is started.
+func connectLatchRelayDaemon(root string, config *standInPeerConfig) (net.Conn, *bufio.Reader) {
 	sockPath := standInRelaySockPath(root)
 	spawned := false
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		if conn, err := net.Dial("unix", sockPath); err == nil {
-			return conn
+			reader := bufio.NewReader(conn)
+			if encoded, err := core.SerdeJSON(config); err == nil {
+				if _, err := conn.Write(append(encoded, '\n')); err == nil {
+					if line, err := reader.ReadString('\n'); err == nil && strings.TrimRight(line, "\r\n") == "OK" {
+						return conn, reader
+					}
+				}
+			}
+			conn.Close()
+			spawned = false
 		}
 		if !spawned {
 			spawned = true
@@ -234,6 +265,7 @@ func connectLatchRelayDaemon(root string) net.Conn {
 func serveLatchRelayConnection(root string, reader *bufio.Reader, writer io.Writer) {
 	var proxy net.Conn
 	var proxyReader *bufio.Reader
+	config := standInPeerConfigFromEnv()
 	for {
 		request, err := core.ReadRelayFrame(reader)
 		standInMust(err, "read a relay request")
@@ -250,9 +282,8 @@ func serveLatchRelayConnection(root string, reader *bufio.Reader, writer io.Writ
 
 		if proxy == nil {
 			recordLatchRelayStart()
-			proxy = connectLatchRelayDaemon(root)
+			proxy, proxyReader = connectLatchRelayDaemon(root, &config)
 			defer proxy.Close()
-			proxyReader = bufio.NewReader(proxy)
 		}
 		encoded, err := core.SerdeJSON(request)
 		if err != nil {

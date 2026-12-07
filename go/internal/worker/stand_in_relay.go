@@ -122,6 +122,61 @@ const (
 	latchFrameStallAndExit
 )
 
+// standInPeerConfig is what a proxied connection asks of the stand-in relay
+// daemon: the environment its parent test set for the stand-in, sent as the
+// handshake header of the connection. MaxProtocol is Rust's Option<u32>,
+// which latchMaxProtocol always fills.
+type standInPeerConfig struct {
+	CheckpointOnly          bool    `json:"checkpoint_only"`
+	MaxProtocol             uint32  `json:"max_protocol"`
+	StartupDelayMs          uint64  `json:"startup_delay_ms"`
+	RejectRelease           bool    `json:"reject_release"`
+	LateWrite               *string `json:"late_write"`
+	Running                 bool    `json:"running"`
+	AnswerPrompts           bool    `json:"answer_prompts"`
+	FreshNative             *string `json:"fresh_native"`
+	ReplacedUnused          *string `json:"replaced_unused"`
+	QuotaBarrierRace        bool    `json:"quota_barrier_race"`
+	RecordSubagentAdmission bool    `json:"record_subagent_admission"`
+	DropAdmissionCloseReply bool    `json:"drop_admission_close_reply"`
+}
+
+func standInOptionalEnv(name string) *string {
+	if value, ok := os.LookupEnv(name); ok {
+		return &value
+	}
+	return nil
+}
+
+func standInPeerConfigFromEnv() standInPeerConfig {
+	delayMs := uint64(0)
+	if value, ok := os.LookupEnv(core.LatchRelayStartupDelayMs); ok {
+		parsed, err := strconv.ParseUint(value, 10, 64)
+		standInMust(err, "parse the startup delay")
+		delayMs = parsed
+	}
+	_, checkpointOnly := os.LookupEnv(core.LatchCheckpointOnly)
+	_, rejectRelease := os.LookupEnv(core.LatchRelayRejectRelease)
+	_, running := os.LookupEnv(core.LatchRelayRunning)
+	_, answerPrompts := os.LookupEnv(core.LatchRelayAnswerPrompts)
+	_, recordSubagentAdmission := os.LookupEnv(core.LatchRecordSubagentAdmission)
+	_, dropAdmissionCloseReply := os.LookupEnv(core.LatchDropAdmissionCloseReply)
+	return standInPeerConfig{
+		CheckpointOnly:          checkpointOnly,
+		MaxProtocol:             latchMaxProtocol(),
+		StartupDelayMs:          delayMs,
+		RejectRelease:           rejectRelease,
+		LateWrite:               standInOptionalEnv(core.LatchRelayJournalsBeforeClose),
+		Running:                 running,
+		AnswerPrompts:           answerPrompts,
+		FreshNative:             standInOptionalEnv(core.LatchRelayFreshNative),
+		ReplacedUnused:          standInOptionalEnv(core.LatchRelayReplacedUnused),
+		QuotaBarrierRace:        os.Getenv("MJ_TEST_QUOTA_BARRIER_RACE") == "1",
+		RecordSubagentAdmission: recordSubagentAdmission,
+		DropAdmissionCloseReply: dropAdmissionCloseReply,
+	}
+}
+
 // latchRelayState is one stand-in relay: the journal it owns once the first
 // request needs it, and what its parent test asked of it.
 type latchRelayState struct {
@@ -133,11 +188,16 @@ type latchRelayState struct {
 	rejectRelease   bool
 	// lateWrite is the write the harness makes before a Close;
 	// journalsBeforeClose is whether the test asked for one.
-	lateWrite           string
-	journalsBeforeClose bool
-	running             bool
-	answerPrompts       bool
-	configured          bool
+	lateWrite               string
+	journalsBeforeClose     bool
+	running                 bool
+	answerPrompts           bool
+	configured              bool
+	freshNative             *string
+	replacedUnused          *string
+	quotaBarrierRace        bool
+	recordSubagentAdmission bool
+	dropAdmissionCloseReply bool
 }
 
 // drop flushes what the relay holds in memory only, as Rust's Drop for
@@ -149,26 +209,51 @@ func (s *latchRelayState) drop() {
 }
 
 func latchRelayStateFromEnv(root string) *latchRelayState {
-	delayMs := uint64(0)
-	if value, ok := os.LookupEnv(core.LatchRelayStartupDelayMs); ok {
-		parsed, err := strconv.ParseUint(value, 10, 64)
-		standInMust(err, "parse the startup delay")
-		delayMs = parsed
+	cfg := standInPeerConfigFromEnv()
+	state := &latchRelayState{
+		root:           root,
+		checkpointOnly: cfg.CheckpointOnly,
+		readyAt:        time.Now().Add(time.Duration(cfg.StartupDelayMs) * time.Millisecond),
 	}
-	_, checkpointOnly := os.LookupEnv(core.LatchCheckpointOnly)
-	_, rejectRelease := os.LookupEnv(core.LatchRelayRejectRelease)
-	lateWrite, journalsBeforeClose := os.LookupEnv(core.LatchRelayJournalsBeforeClose)
-	_, running := os.LookupEnv(core.LatchRelayRunning)
-	_, answerPrompts := os.LookupEnv(core.LatchRelayAnswerPrompts)
-	return &latchRelayState{
-		root:                root,
-		checkpointOnly:      checkpointOnly,
-		readyAt:             time.Now().Add(time.Duration(delayMs) * time.Millisecond),
-		rejectRelease:       rejectRelease,
-		lateWrite:           lateWrite,
-		journalsBeforeClose: journalsBeforeClose,
-		running:             running,
-		answerPrompts:       answerPrompts,
+	state.takeConfig(&cfg)
+	return state
+}
+
+// takeConfig adopts what a connection asked of the stand-in, except the
+// checkpoint mode and the startup delay, which applyPeerConfig and the
+// constructor handle.
+func (s *latchRelayState) takeConfig(cfg *standInPeerConfig) {
+	s.rejectRelease = cfg.RejectRelease
+	s.lateWrite = ""
+	if cfg.LateWrite != nil {
+		s.lateWrite = *cfg.LateWrite
+	}
+	s.journalsBeforeClose = cfg.LateWrite != nil
+	s.running = cfg.Running
+	s.answerPrompts = cfg.AnswerPrompts
+	s.freshNative = cfg.FreshNative
+	s.replacedUnused = cfg.ReplacedUnused
+	s.quotaBarrierRace = cfg.QuotaBarrierRace
+	s.recordSubagentAdmission = cfg.RecordSubagentAdmission
+	s.dropAdmissionCloseReply = cfg.DropAdmissionCloseReply
+}
+
+// applyPeerConfig adopts what a newly connected proxy asked of the stand-in.
+// A change of checkpoint mode flushes and closes the relay, so the next
+// request reopens it in the new mode.
+func (s *latchRelayState) applyPeerConfig(cfg *standInPeerConfig) {
+	if s.checkpointOnly != cfg.CheckpointOnly {
+		if s.relay != nil {
+			standInMust(s.relay.flushForCleanShutdown(), "flush stand-in relay")
+			s.relay.Shutdown()
+			s.relay = nil
+		}
+		s.checkpointOnly = cfg.CheckpointOnly
+		s.configured = false
+	}
+	s.takeConfig(cfg)
+	if s.relay == nil {
+		s.readyAt = time.Now().Add(time.Duration(cfg.StartupDelayMs) * time.Millisecond)
 	}
 }
 
@@ -195,7 +280,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		}
 	}
 	if s.relay == nil {
-		s.relay = openLatchRelay(root, checkpointOnly, running)
+		s.relay = openLatchRelay(root, checkpointOnly, running, s.freshNative, s.replacedUnused)
 	}
 	relay := s.relay
 	if command, commandID, ok := standInSubmitted(request.Request); ok && commandID == "discard-before-ready" {
@@ -215,7 +300,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			panic("checkpoint submitted before current ACP startup finished")
 		}
 	}
-	if os.Getenv("MJ_TEST_QUOTA_BARRIER_RACE") == "1" {
+	if s.quotaBarrierRace {
 		_, holding := request.Request.(core.RelayRequestHoldInPlaceMoveDispatch)
 		if standInSubmits[core.RelayCommandBeginCheckpoint](request.Request) || holding {
 			_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()})
@@ -257,11 +342,11 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			panic(fmt.Sprintf("unknown late write %s", strconv.Quote(lateWrite)))
 		}
 	}
-	if _, record := os.LookupEnv(core.LatchRecordSubagentAdmission); record {
+	if s.recordSubagentAdmission {
 		if admission, ok := request.Request.(core.RelayRequestSetSubagentAdmission); ok {
 			recordTestSubagentAdmission(root, admission.Open)
 			marker := filepath.Join(root, "drop-admission-close-reply-once")
-			if _, drop := os.LookupEnv(core.LatchDropAdmissionCloseReply); !admission.Open && drop && !standInExists(marker) {
+			if !admission.Open && s.dropAdmissionCloseReply && !standInExists(marker) {
 				standInMust(os.WriteFile(marker, []byte("dropped"), 0o666), "record the dropped close reply")
 				return latchFrameBreak
 			}
@@ -616,7 +701,7 @@ func recordLatchRelayStart() {
 
 // openLatchRelay opens the latch test's relay journal the first time a
 // request needs it, recording what a worker would have recorded by then.
-func openLatchRelay(root string, checkpointOnly, running bool) *DurableRelay {
+func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUnused *string) *DurableRelay {
 	var relay *DurableRelay
 	var err error
 	if checkpointOnly {
@@ -634,16 +719,12 @@ func openLatchRelay(root string, checkpointOnly, running bool) *DurableRelay {
 			standInMust(err, "read the stand-in worker's launch configuration")
 			return launch.NativeSessionID != nil
 		}
-		fresh, hasFresh := os.LookupEnv(core.LatchRelayFreshNative)
 		switch {
-		case hasFresh && !launchNamesNative():
-			_, err := relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: fresh})
+		case fresh != nil && !launchNamesNative():
+			_, err := relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: *fresh})
 			standInMust(err, "record the opened session")
-		case hasFresh:
-			var replaced *string
-			if value, ok := os.LookupEnv(core.LatchRelayReplacedUnused); ok {
-				replaced = &value
-			}
+		case fresh != nil:
+			replaced := replacedUnused
 			// What a worker restored from a checkpoint journals when the
 			// harness cannot reload the archived native session and this
 			// session never used it.
@@ -654,7 +735,7 @@ func openLatchRelay(root string, checkpointOnly, running bool) *DurableRelay {
 			})
 			standInMust(err, "record the warning")
 			_, err = relay.RecordObservation(core.RelayObservationSessionOpened{
-				NativeSessionID:               fresh,
+				NativeSessionID:               *fresh,
 				ReplacedUnusedNativeSessionID: replaced,
 			})
 			standInMust(err, "record the opened session")
