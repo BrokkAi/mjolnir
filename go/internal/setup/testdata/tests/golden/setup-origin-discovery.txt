@@ -1,0 +1,19 @@
+=== origin and a fork ===
+No coding agent found yet. Mjolnir can install one and sign you in. Project: https://github.com/BrokkAi/hel.git.
+git -C /work/hel remote get-url origin
+=== sole SSH remote ===
+No coding agent found yet. Mjolnir can install one and sign you in. Project: ssh://git@git.example.com/team/hel.git.
+git -C /work/hel remote get-url origin
+git -C /work/hel remote
+git -C /work/hel remote get-url upstream
+=== HTTP credentials ===
+Removed credentials from the HTTP Git URL. Configure Git credentials on the target.
+No coding agent found yet. Mjolnir can install one and sign you in. Project: https://git.example.com/team/hel.git?ref=1#clone.
+git -C /work/hel remote get-url origin
+=== relative remote ===
+No coding agent found yet. Mjolnir can install one and sign you in.
+git -C /work/hel remote get-url origin
+=== ambiguous remotes ===
+No coding agent found yet. Mjolnir can install one and sign you in.
+git -C /work/hel remote get-url origin
+git -C /work/hel remote

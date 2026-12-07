@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -192,6 +193,10 @@ func newFakeManager(t *testing.T, session string) *fakeManager {
 			break
 		}
 	}
+	// Rust's `new` ends with its `updates` receiver dropped, so a session
+	// update published later finds the feed closed and holds no daemon
+	// handoff admission.
+	channels.Updates.Wake.Close()
 	return manager
 }
 
@@ -835,7 +840,7 @@ func (e *fakeEnvironment) CloseChild(_ context.Context, child string) error {
 			break
 		}
 	}
-	time.Sleep(0)
+	runtime.Gosched()
 	defer e.closesInFlight.Add(-1)
 	if e.closeFails.Load() {
 		return errors.New("worker restart queue is full")
