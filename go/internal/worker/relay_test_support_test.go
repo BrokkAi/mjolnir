@@ -248,3 +248,22 @@ func exportLegacyRoot(relay *DurableRelay) {
 		panic(err)
 	}
 }
+
+// persistRelaySnapshot persists the snapshot without ever recreating the
+// worker root. Session teardown deletes that directory while this daemon may
+// still be alive, and a recreated root holding only a snapshot cannot be
+// reopened: its frontier would run ahead of a journal that no longer exists.
+func persistRelaySnapshot(root string, snapshot *core.RelaySnapshot) error {
+	body, err := workerRuntimeMarshalJSON(snapshot)
+	if err != nil {
+		return err
+	}
+	return core.AtomicWriteExisting(filepath.Join(root, core.RelayStateFile), body)
+}
+
+// consumeTestClaudeStop is the acknowledgement of a Claude task stop, as the
+// adapter writes it.
+func consumeTestClaudeStop(relay *DurableRelay, sessionID string) bool {
+	update := standInSessionUpdate(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"**Task stopped by user:** sleeper."}}`)
+	return relay.consumeClaudeStopAcknowledgement(&sessionID, &update)
+}
