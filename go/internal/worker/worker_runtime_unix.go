@@ -2752,6 +2752,26 @@ func applyProfileConfiguration(
 		}
 		// DSH receives its MCP servers through ACP.
 		profileRegistration = false
+	case config.Harness == core.HarnessKindMcode:
+		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		home, err := credentialHome()
+		if err != nil {
+			return false, false, nil, err
+		}
+		sessionID := config.SessionID
+		suppressNative := config.Subagents.SuppressesNative()
+		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+			if stepCtx.Err() != nil {
+				return struct{}{}, errors.New("preparation cancelled before configuring the mcode profile")
+			}
+			return struct{}{}, configureMcodeNativeSubagents(root, sessionID, home, suppressNative)
+		}); err != nil {
+			return false, false, nil, fmt.Errorf("prepare mcode profile: %w", err)
+		}
+		profileRegistration = false
 	}
 	cacheEnvironment := maps.Clone(baseEnvironment)
 	if cacheEnvironment == nil {

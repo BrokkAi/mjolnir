@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -23,12 +24,16 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"go.yaml.in/yaml/v3"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 )
@@ -301,6 +306,104 @@ func configureDshNativeSubagents(root string, sessionID string, home string, sup
 		return fmt.Errorf("write DSH home patch %s: %w", path, err)
 	}
 	return nil
+}
+
+// configureMcodeNativeSubagents sets agents.default.features.delegation in
+// the session's private mcode config.yaml from the policy: off when the
+// session suppresses native delegation, on otherwise. mcode then stops
+// offering task and task_append; task_query, task_output and task_stop stay
+// because they also manage background shell commands. A home that is not the
+// session's private staged profile may be the person's own and is left alone.
+//
+// Rust edits the document with yaml-rust2 and dumps it with its emitter; Go
+// edits the parsed document with go-yaml and dumps it with that emitter. The
+// two write the same document in different layout (indentation, quoting and
+// the document marker), which mcode reads alike.
+func configureMcodeNativeSubagents(root string, sessionID string, home string, suppressNative bool) error {
+	if !privateStagedHome(root, sessionID, home) {
+		return nil
+	}
+	path := filepath.Join(home, "config.yaml")
+	if !regularFileOrAbsent(path) {
+		return errors.New("mcode configuration is not a regular file")
+	}
+	input, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read mcode configuration %s: %w", path, err)
+	}
+	if !utf8.Valid(input) {
+		return fmt.Errorf("read mcode configuration %s: stream did not contain valid UTF-8", path)
+	}
+	var documents []*yaml.Node
+	decoder := yaml.NewDecoder(bytes.NewReader(input))
+	for {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("parse mcode configuration: %w", err)
+		}
+		documents = append(documents, &document)
+	}
+	if len(documents) != 1 {
+		return errors.New("mcode configuration must contain one document")
+	}
+	node := documents[0].Content[0]
+	for _, key := range []string{"agents", "default", "features"} {
+		if node.Kind != yaml.MappingNode {
+			return errors.New("mcode configuration must contain mappings")
+		}
+		node = mcodeConfigEntry(node, key)
+	}
+	if node.Kind != yaml.MappingNode {
+		return errors.New("mcode features must be a mapping")
+	}
+	// Task control tools also manage background shell commands.
+	mcodeConfigSetBool(node, "delegation", !suppressNative)
+	var output bytes.Buffer
+	encoder := yaml.NewEncoder(&output)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(documents[0]); err != nil {
+		return fmt.Errorf("render mcode configuration: %w", err)
+	}
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("render mcode configuration: %w", err)
+	}
+	if err := core.AtomicWrite(path, output.Bytes()); err != nil {
+		return fmt.Errorf("write mcode configuration %s: %w", path, err)
+	}
+	return nil
+}
+
+// mcodeConfigEntry is the value of key in a YAML mapping, added as an empty
+// mapping when the key is absent (Rust's `entry(key).or_insert(Hash::new())`).
+func mcodeConfigEntry(mapping *yaml.Node, key string) *yaml.Node {
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		if k := mapping.Content[index]; k.Kind == yaml.ScalarNode && k.Tag == "!!str" && k.Value == key {
+			return mapping.Content[index+1]
+		}
+	}
+	value := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	mapping.Content = append(mapping.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
+	return value
+}
+
+// mcodeConfigSetBool sets key in a YAML mapping to a boolean: in place when
+// the key exists, at the end otherwise (Rust's `Hash::insert`).
+func mcodeConfigSetBool(mapping *yaml.Node, key string, value bool) {
+	text := strconv.FormatBool(value)
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		if k := mapping.Content[index]; k.Kind == yaml.ScalarNode && k.Tag == "!!str" && k.Value == key {
+			mapping.Content[index+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: text}
+			return
+		}
+	}
+	mapping.Content = append(mapping.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: text})
 }
 
 func configureKimiSubagentMCPWithGithub(root string, sessionID string, home string, role *core.SubagentMcpRole, reviewTools bool, githubSubscribe bool) error {

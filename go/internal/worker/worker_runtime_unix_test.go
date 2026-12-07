@@ -28,6 +28,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -307,6 +308,38 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		}
 		if want := core.DshNativeSubagentsPatch(policy.SuppressesNative()); string(written) != want {
 			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
+		}
+	}
+	config.Harness = core.HarnessKindMcode
+	config.Environment = map[string]string{core.HarnessKindMcode.HomeEnv(): home}
+	mcodeConfig := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(mcodeConfig, []byte("defaultModel: minimax_api/MiniMax-M4\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if got := core.SubagentPolicyDefaultFor(core.HarnessKindMcode); got.Mode != core.SubagentPolicyNative {
+		t.Fatalf("mcode's default policy is %+v", got)
+	}
+	for _, policy := range []core.SubagentPolicy{
+		{Mode: core.SubagentPolicyNone},
+		{Mode: core.SubagentPolicyNative},
+		{Mode: core.SubagentPolicyMjolnir, Orchestrators: false, Straightforward: nil, Subtle: nil},
+	} {
+		config.Subagents = policy
+		apply(&config)
+		written, err := os.ReadFile(mcodeConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var document map[string]any
+		if err := yaml.Unmarshal(written, &document); err != nil {
+			t.Fatal(err)
+		}
+		if document["defaultModel"] != "minimax_api/MiniMax-M4" {
+			t.Fatalf("%+v: defaultModel %v", policy, document["defaultModel"])
+		}
+		features := document["agents"].(map[string]any)["default"].(map[string]any)["features"].(map[string]any)
+		if features["delegation"] != !policy.SuppressesNative() {
+			t.Fatalf("%+v: delegation %v", policy, features["delegation"])
 		}
 	}
 }
