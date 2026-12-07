@@ -30,6 +30,8 @@ struct State {
     // Volatile coordinator and worker state.
     daemon_up: bool,
     daemon_observed: bool,
+    query_reply: bool,
+    query_reply_lost: bool,
     worker_up: bool,
     pending_local_finish: bool,
     peer_inflight: bool,
@@ -50,7 +52,9 @@ enum Action {
     LoseNoticeReply,
     SettlementReply,
     LoseSettlementReply,
-    Reobserve,
+    QueryWorker,
+    QueryReply,
+    LoseQueryReply,
     DaemonCrash,
     RestartDaemon,
     PeerSend,
@@ -108,7 +112,9 @@ impl Model for CrashModel {
                 unanswered,
                 park_order_violation: false,
                 daemon_up: true,
-                daemon_observed: true,
+                daemon_observed: false,
+                query_reply: false,
+                query_reply_lost: false,
                 worker_up: true,
                 pending_local_finish: true,
                 peer_inflight: false,
@@ -139,8 +145,14 @@ impl Model for CrashModel {
                 out.push(Action::LoseSettlementReply);
             }
         }
-        if s.daemon_up && !s.daemon_observed && s.worker_up {
-            out.push(Action::Reobserve);
+        if s.daemon_up && !s.daemon_observed && s.worker_up && !s.query_reply {
+            out.push(Action::QueryWorker);
+        }
+        if s.daemon_up && s.query_reply {
+            out.push(Action::QueryReply);
+            if !s.query_reply_lost {
+                out.push(Action::LoseQueryReply);
+            }
         }
         if s.daemon_up && !s.daemon_crashed && !s.parked {
             out.push(Action::DaemonCrash);
@@ -222,37 +234,34 @@ impl Model for CrashModel {
                 n.settlement_reply_lost = true;
                 n.daemon_observed = false;
             }
-            Action::Reobserve => {
+            Action::QueryWorker => n.query_reply = true,
+            Action::QueryReply => {
                 let image = ChildFinishImage {
                     completed_ordinal: 1,
                     noticed_turn: s.noticed.then_some(1),
                     ..Default::default()
                 };
-                if !recover(&image).contains(&ChildEffect::EnqueueReport) || self.forget_recovery {
-                    return None;
-                }
-                n.daemon_observed = true;
+                n.query_reply = false;
+                n.daemon_observed = s.handback
+                    && recover(&image).contains(&ChildEffect::EnqueueReport)
+                    && !self.forget_recovery;
+            }
+            Action::LoseQueryReply => {
+                n.query_reply = false;
+                n.query_reply_lost = true;
             }
             Action::DaemonCrash => {
                 n.daemon_up = false;
                 n.daemon_observed = false;
                 n.outbox_reply = None;
+                n.query_reply = false;
                 n.notice_reply_pending = false;
                 n.settlement_reply_pending = false;
                 n.daemon_crashed = true;
                 n.daemon_notice_window = s.noticed && !s.marker;
             }
             Action::RestartDaemon => {
-                let image = ChildFinishImage {
-                    completed_ordinal: 1,
-                    noticed_turn: s.noticed.then_some(1),
-                    ..Default::default()
-                };
                 n.daemon_up = true;
-                n.daemon_observed = s.worker_up
-                    && s.handback
-                    && recover(&image).contains(&ChildEffect::EnqueueReport)
-                    && !self.forget_recovery;
             }
             Action::PeerSend => {
                 n.pending_local_finish = false;
@@ -307,16 +316,6 @@ impl Model for CrashModel {
             }
             Action::RestartWorker => {
                 n.worker_up = true;
-                if s.daemon_up && !s.daemon_observed {
-                    let image = ChildFinishImage {
-                        completed_ordinal: 1,
-                        noticed_turn: s.noticed.then_some(1),
-                        ..Default::default()
-                    };
-                    n.daemon_observed = s.handback
-                        && recover(&image).contains(&ChildEffect::EnqueueReport)
-                        && !self.forget_recovery;
-                }
             }
             Action::Settle => {
                 let progress = ChildFinishImage {
@@ -476,6 +475,9 @@ impl Model for CrashModel {
                     && (s.worker_up
                         || (!s.pending_local_finish && !s.peer_inflight && s.peer_reply.is_none()))
             }),
+            Property::sometimes("query_reply_loss_reachable", |_, s: &State| {
+                s.query_reply_lost
+            }),
             Property::sometimes("notice_commit_reply_loss_reachable", |_, s: &State| {
                 s.notice_reply_lost
             }),
@@ -573,25 +575,18 @@ fn outbox_acceptance_is_used_as_peer_receipt_mutant() {
 
 #[test]
 fn recovery_discards_rediscovered_work_mutant() {
-    let checker = CrashModel {
+    let model = CrashModel {
         ignore_row_gate: false,
         receipt_from_outbox: false,
         forget_recovery: true,
         keep_volatile: false,
-    }
-    .checker()
-    .spawn_bfs()
-    .join();
-    println!(
-        "model_metrics states={} unique={}",
-        checker.state_count(),
-        checker.unique_state_count()
-    );
-    println!(
-        "{:?}",
-        checker.assert_any_discovery("crash_recovery_settles")
+    };
+    assert!(
+        crate::model_check::find_cycle(&model).is_some(),
+        "lost recovery should livelock"
     );
 }
+
 #[test]
 fn worker_crash_keeps_volatile_state_mutant() {
     let checker = CrashModel {
