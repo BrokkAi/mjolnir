@@ -14,8 +14,8 @@ use clap::{Args, Parser, Subcommand};
 use mj_checkpoint::archive::{EXPORT_REFUSED_EXIT_CODE, PushBranchError, SessionExportError};
 use mj_core::worker_launch::WorkerLaunchConfig;
 use mj_worker::worker_runtime::{
-    AcpSupervisorSpec, WorkerRootOwner, lead_process_group, prepare_managed_harness, proxy,
-    record_startup_step, run_acp_supervisor, run_daemon_owned,
+    AcpSupervisorSpec, ExitRecordGate, WorkerRootOwner, lead_process_group,
+    prepare_managed_harness, proxy, record_startup_step, run_acp_supervisor, run_daemon_owned,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -408,14 +408,14 @@ fn write_worker_exit_record(root: &Path, reason: &str) {
     }
 }
 
-fn install_worker_last_words(root: &Path) {
+fn install_worker_last_words(root: &Path, gate: ExitRecordGate) {
     let root = root.to_path_buf();
     // Do not chain the default hook: stderr is a disk-backed worker log.
     let _ = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let reason = format!("panic: {}", mj_core::logging::panic_message(info));
         mj_core::diagnostic_stderr!("{reason}");
-        write_worker_exit_record(&root, &reason);
+        gate.record_once_nonblocking(|| write_worker_exit_record(&root, &reason));
     }));
 }
 
@@ -691,20 +691,20 @@ fn main() -> Result<()> {
     // record has to cover the whole of startup: a panic or an error in the
     // login-environment bootstrap or in the runtime build happens before
     // `run_command` and would otherwise leave nothing behind at all.
-    let exit_root = match &args.command {
-        WorkerCommand::Run { .. } => root_owner.as_ref().map(|owner| owner.root().to_owned()),
-        _ => None,
-    };
-    if let Some(root) = &exit_root {
-        install_worker_last_words(root);
-        record_startup_step(root, "start");
+    if let Some(owner) = &root_owner {
+        install_worker_last_words(owner.root(), owner.exit_gate());
+        record_startup_step(owner.root(), "start");
     }
     // The exit record is written before the runtime drops: dropping it closes
     // every control.sock client, and a controller that sees that close then
     // reads this file, so it has to be on disk already. Errors from the worker
     // run itself are recorded by `run_daemon_owned` before it disconnects its
-    // clients; this covers the rest.
-    let runtime = build_worker_runtime(&cli, exit_root.as_deref(), root_owner.as_ref());
+    // clients; this covers the rest, serialized through the same exit gate.
+    let runtime = build_worker_runtime(
+        &cli,
+        root_owner.as_ref().map(WorkerRootOwner::root),
+        root_owner.as_ref(),
+    );
     let (result, runtime) = match runtime {
         Ok(runtime) => (
             runtime.block_on(run_command(cli.command, root_owner.as_ref())),
@@ -712,14 +712,8 @@ fn main() -> Result<()> {
         ),
         Err(error) => (Err(error), None),
     };
-    if let Some(root) = &exit_root {
-        record_worker_exit(
-            root,
-            root_owner
-                .as_ref()
-                .is_some_and(WorkerRootOwner::exit_recorded),
-            &result,
-        );
+    if let Some(owner) = &root_owner {
+        record_worker_exit(owner, &result);
     }
     drop(runtime);
     if let Err(error) = &result
@@ -742,12 +736,17 @@ fn main() -> Result<()> {
 /// Write the worker's exit record for `result`, unless one was already
 /// written. An `ExportRefused` is a precondition the caller can fix and has
 /// its own exit path, so it leaves no record.
-fn record_worker_exit(root: &Path, already_recorded: bool, result: &Result<()>) {
+fn record_worker_exit(owner: &WorkerRootOwner, result: &Result<()>) {
     match result {
-        _ if already_recorded => {}
-        Ok(()) => write_worker_exit_record(root, "worker stopped"),
-        Err(error) if error.is::<ExportRefused>() => {}
-        Err(error) => mj_worker::exit_record::record_worker_error(root, error),
+        Ok(()) => {
+            owner
+                .exit_gate()
+                .record_once(|| write_worker_exit_record(owner.root(), "worker stopped"));
+        }
+        Err(error) if error.downcast_ref::<ExportRefused>().is_some() => {}
+        Err(error) => {
+            owner.record_exit_error(error);
+        }
     }
 }
 
@@ -1294,7 +1293,7 @@ mod tests {
                     .raw_os_error(),
                 Some(libc::ENOSPC)
             );
-            install_worker_last_words(&root);
+            install_worker_last_words(&root, ExitRecordGate::default());
             install_stderr_logging().unwrap();
             mj_worker::exit_record::reserve(&root).unwrap();
             for index in 0..1000 {

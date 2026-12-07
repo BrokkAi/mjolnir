@@ -8,12 +8,49 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use mj_core::file_lock::FileLock;
 
+/// Serializes every exit-record writer for one worker run (ordinary errors,
+/// clean shutdown, and panics on any thread) so only the first writer writes
+/// and no second write can overlap or clobber it.
+#[derive(Clone, Default)]
+pub struct ExitRecordGate(std::sync::Arc<std::sync::Mutex<bool>>);
+
+impl ExitRecordGate {
+    /// Run `write` under the gate if no exit record has been written yet.
+    pub fn record_once(&self, write: impl FnOnce()) -> bool {
+        let mut recorded = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *recorded {
+            return false;
+        }
+        *recorded = true;
+        write();
+        true
+    }
+
+    /// Non-blocking variant for panic hooks: skips if another writer already
+    /// holds the gate (avoiding both overlap and same-thread re-entrant
+    /// deadlock) or already wrote the record.
+    pub fn record_once_nonblocking(&self, write: impl FnOnce()) -> bool {
+        let mut recorded = match self.0.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        if *recorded {
+            return false;
+        }
+        *recorded = true;
+        write();
+        true
+    }
+}
+
 pub struct WorkerRootOwner {
     root: PathBuf,
     _file: FileLock,
-    /// Set once this run's exit record is written, so the first writer is
-    /// the only one: a later write would race a controller already reading it.
-    exit_recorded: std::sync::atomic::AtomicBool,
+    exit_gate: ExitRecordGate,
 }
 
 const PROBE_HOLD_ALLOWANCE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -89,7 +126,7 @@ impl WorkerRootOwner {
         Self {
             root,
             _file: file,
-            exit_recorded: std::sync::atomic::AtomicBool::new(false),
+            exit_gate: ExitRecordGate::default(),
         }
     }
 
@@ -97,21 +134,17 @@ impl WorkerRootOwner {
         &self.root
     }
 
+    /// Shared exit-record gate for this worker run (used by panic hooks and
+    /// clean shutdown beside [`Self::record_exit_error`]).
+    pub fn exit_gate(&self) -> ExitRecordGate {
+        self.exit_gate.clone()
+    }
+
     /// Record `error` as this worker's exit, unless an exit was already
     /// recorded. Returns whether this call wrote it.
     pub fn record_exit_error(&self, error: &anyhow::Error) -> bool {
-        use std::sync::atomic::Ordering;
-        let first = !self.exit_recorded.swap(true, Ordering::AcqRel);
-        if first {
-            crate::exit_record::record_worker_error(&self.root, error);
-        }
-        first
-    }
-
-    /// Whether [`Self::record_exit_error`] has run.
-    pub fn exit_recorded(&self) -> bool {
-        self.exit_recorded
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.exit_gate
+            .record_once(|| crate::exit_record::record_worker_error(&self.root, error))
     }
 
     /// The descriptor is inherited only by login re-exec, never by harnesses.
@@ -428,5 +461,26 @@ mod process_tests {
             "owned"
         );
         assert!(WorkerRootOwner::acquire(root.path()).is_ok());
+    }
+
+    #[test]
+    fn exit_record_gate_serializes_ordinary_and_panic_writers() {
+        let gate = ExitRecordGate::default();
+        let mut writes = Vec::new();
+        assert!(gate.record_once(|| {
+            writes.push("ordinary");
+            // A panic while the gate is held must neither deadlock nor overlap.
+            assert!(!gate.record_once_nonblocking(|| writes.push("reentrant-panic")));
+        }));
+        assert!(!gate.record_once_nonblocking(|| writes.push("later-panic")));
+        assert!(!gate.record_once(|| writes.push("later-ordinary")));
+        assert_eq!(writes, ["ordinary"]);
+
+        // If a panic records first, a later ordinary writer does not clobber it.
+        let panic_first = ExitRecordGate::default();
+        let mut order = Vec::new();
+        assert!(panic_first.record_once_nonblocking(|| order.push("panic")));
+        assert!(!panic_first.record_once(|| order.push("ordinary")));
+        assert_eq!(order, ["panic"]);
     }
 }
