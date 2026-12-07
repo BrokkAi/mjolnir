@@ -2170,6 +2170,7 @@ fn the_task_dialog_claims_only_the_pointer_over_itself() {
                 },
                 false,
                 false,
+                false,
             )
         })
         .expect("draw the background-task dialog");
@@ -3546,7 +3547,7 @@ async fn golden_active_chat_render() {
     tasks.task_dialog_open = true;
     let mut terminal = Terminal::new(TestBackend::new(140, 40)).expect("overlay terminal");
     terminal
-        .draw(|frame| render_in(frame, &mut tasks, regions(), false, false))
+        .draw(|frame| render_in(frame, &mut tasks, regions(), false, false, false))
         .expect("draw task dialog in pane");
     let task_buffer = terminal.backend().buffer().clone();
     let task_body = tasks
@@ -3576,7 +3577,7 @@ async fn golden_active_chat_render() {
         pane_focused: false,
     };
     terminal
-        .draw(|frame| render_in(frame, &mut regions_chat, custom_regions, true, false))
+        .draw(|frame| render_in(frame, &mut regions_chat, custom_regions, true, false, false))
         .expect("draw custom chat regions");
     let regions_buffer = terminal.backend().buffer().clone();
     let region_transcript = regions_chat
@@ -3611,7 +3612,7 @@ async fn golden_active_chat_render() {
     };
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("cursor terminal");
     terminal
-        .draw(|frame| render_in(frame, &mut cursor, cursor_regions, false, false))
+        .draw(|frame| render_in(frame, &mut cursor, cursor_regions, false, false, false))
         .expect("draw unfocused composer");
     let unfocused = terminal.backend().buffer().clone();
     let unfocused_cursor = terminal.backend_mut().get_cursor_position();
@@ -3622,7 +3623,7 @@ async fn golden_active_chat_render() {
         &[format!("cursor={unfocused_cursor:?}")],
     );
     terminal
-        .draw(|frame| render_in(frame, &mut cursor, cursor_regions, true, false))
+        .draw(|frame| render_in(frame, &mut cursor, cursor_regions, true, false, false))
         .expect("draw focused composer");
     let focused = terminal.backend().buffer().clone();
     let focused_cursor = terminal.backend_mut().get_cursor_position();
@@ -3631,6 +3632,17 @@ async fn golden_active_chat_render() {
         "composer with keyboard focus",
         &focused,
         &[format!("cursor={focused_cursor:?}")],
+    );
+    terminal
+        .draw(|frame| render_in(frame, &mut cursor, cursor_regions, false, true, false))
+        .expect("draw transcript with keyboard focus");
+    let transcript_focused = terminal.backend().buffer().clone();
+    let transcript_cursor = terminal.backend_mut().get_cursor_position();
+    append_active_golden_state(
+        &mut output,
+        "transcript with keyboard focus",
+        &transcript_focused,
+        &[format!("cursor={transcript_cursor:?}")],
     );
 
     mj_core::golden::assert_platform_golden(

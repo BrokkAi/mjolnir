@@ -2951,6 +2951,40 @@ fn scrolling_under_a_frozen_base_moves_the_registered_top_row_by_the_rows_crosse
 }
 
 #[test]
+fn transcript_focus_scrolls_without_editing_the_composer() {
+    let mut chat = numbered_chat(60);
+    drawn_transcript(&mut chat, 40, 12);
+    chat.input = "unsent draft".into();
+
+    assert_eq!(
+        chat.handle_transcript_key(key(KeyCode::Up)),
+        Some(ChatAction::None)
+    );
+    assert!(matches!(chat.anchor, TranscriptAnchor::Row { .. }));
+    assert_eq!(chat.input, "unsent draft");
+
+    assert_eq!(
+        chat.handle_transcript_key(key(KeyCode::End)),
+        Some(ChatAction::None)
+    );
+    assert_eq!(chat.anchor, TranscriptAnchor::Bottom);
+
+    // A letter is not a transcript key: the host may still offer it to the
+    // dashboard, and it never reaches the composer behind the transcript.
+    assert_eq!(chat.handle_transcript_key(key(KeyCode::Char('x'))), None);
+    assert_eq!(chat.input, "unsent draft");
+
+    assert_eq!(
+        chat.handle_transcript_key(key(KeyCode::Tab)),
+        Some(ChatAction::CycleFocus { reverse: false })
+    );
+    assert_eq!(
+        chat.handle_transcript_key(key(KeyCode::BackTab)),
+        Some(ChatAction::CycleFocus { reverse: true })
+    );
+}
+
+#[test]
 fn a_width_change_or_a_rebuilt_cache_invalidates_a_frozen_row_space() {
     let mut chat = numbered_chat(60);
     drawn_transcript(&mut chat, 40, 12);
