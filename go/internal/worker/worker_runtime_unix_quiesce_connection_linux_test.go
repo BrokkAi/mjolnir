@@ -154,9 +154,12 @@ func TestQuiescencePreparationWaitsForCancelledBlockingMutation(t *testing.T) {
 	}
 	runtimeRelayNotified(t, block.started, "the project memory mutation to start")
 	cut := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayCursor { return readyCheckpoint(guard, "barrier-1") })
-	// The caller goes away; its blocking mutation is still running.
+	// The caller is aborted; its blocking mutation is still running. Rust's
+	// abort drops the connection's future at once. Here the connection task
+	// is cancelled but still awaits an admitted write (see
+	// runSerializedProjectMemoryIO), so it is not joined until the mutation
+	// is released: the gate is held by the same blocking mutation either way.
 	mutation.abort()
-	_, _ = mutation.task.Join(context.Background())
 	preparation := core.NewWatch(preparationSnapshot{state: core.HarnessPreparationPreparing{Step: "test", SinceMs: 0}})
 	cancel, cancelled := quiesceCancelFlag()
 	server := preparationStartControlServer(t, root, relay, newDispatchWakeChannel(), preparation, cancel)
