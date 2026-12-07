@@ -3,9 +3,21 @@
 package daemon
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
+
+// clonedPointer is `Option<T>::clone` for an optional value held by pointer.
+func clonedPointer[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
 
 // Why the control loop is stopping because one of its feeds ended.
 //
@@ -13,14 +25,90 @@ import (
 // means the phone server has lost the machinery it exists to drive, so it
 // says which feed and exits non-zero instead of reporting success.
 func feedStopped(shuttingDown bool, reason string) error {
-	panic("unported: mj-daemon/src/server_runtime/support.rs feed_stopped")
+	if shuttingDown {
+		return nil
+	}
+	return errors.New(reason)
 }
 
 func controllerActionSessionID(action server.ControllerAction) (string, bool) {
-	panic("unported: mj-daemon/src/server_runtime/support.rs controller_action_session_id")
+	switch action := action.(type) {
+	case server.ControllerActionPushSubscribe, server.ControllerActionPushRenew,
+		server.ControllerActionPushUnsubscribe, server.ControllerActionPushTest,
+		server.ControllerActionNew, server.ControllerActionCheckAvailability,
+		server.ControllerActionRecordOperatorActivity, server.ControllerActionSetOperatorAway:
+		return "", false
+	case server.ControllerActionPrompt:
+		return action.SessionID, true
+	case server.ControllerActionRunShell:
+		return action.SessionID, true
+	case server.ControllerActionCancelShell:
+		return action.SessionID, true
+	case server.ControllerActionSuspend:
+		return action.SessionID, true
+	case server.ControllerActionDestroy:
+		return action.SessionID, true
+	case server.ControllerActionResume:
+		return action.SessionID, true
+	case server.ControllerActionOpen:
+		return action.SessionID, true
+	case server.ControllerActionCancel:
+		return action.SessionID, true
+	case server.ControllerActionCancelContainerUpgrade:
+		return action.SessionID, true
+	case server.ControllerActionRemoveQueuedPrompt:
+		return action.SessionID, true
+	case server.ControllerActionRespondElicitation:
+		return action.SessionID, true
+	case server.ControllerActionRename:
+		return action.SessionID, true
+	case server.ControllerActionDismissNotification:
+		return action.SessionID, true
+	case server.ControllerActionSetSessionNotificationsIgnored:
+		return action.SessionID, true
+	case server.ControllerActionTurnControl:
+		return action.SessionID, true
+	case server.ControllerActionInterruptTurn:
+		return action.SessionID, true
+	case server.ControllerActionSetConfig:
+		return action.SessionID, true
+	case server.ControllerActionSetPlanMode:
+		return action.SessionID, true
+	case server.ControllerActionChangeWorkspace:
+		return action.SessionID, true
+	case server.ControllerActionSetContainerSettings:
+		return action.SessionID, true
+	case server.ControllerActionRestart:
+		return action.SessionID, true
+	case server.ControllerActionInterruptAll:
+		return action.SessionID, true
+	case server.ControllerActionStartReview:
+		return action.SessionID, true
+	case server.ControllerActionUpgradeContainer:
+		return action.Request.Selection.SessionID, true
+	case server.ControllerActionMove:
+		return action.Request.Preparation.Selection.SessionID, true
+	// A refresh belongs to a profile or a target rather than a session, so
+	// it takes no session slot and cannot be refused as session-busy.
+	case server.ControllerActionRefreshQuota, server.ControllerActionRefreshCapacity:
+		return "", false
+	}
+	// Rust's match is exhaustive. A variant added to the Go enum without a
+	// decision here must not silently take no session slot.
+	panic(fmt.Sprintf("controller action %T has no session-slot decision", action))
 }
 
 // Flatten a joined blocking result into the answer a viewer receives.
+//
+// The outer error is the task dying (a join error); the inner one is the
+// task's own failure, shown as `{:#}`.
 func flattenStored[T any](joined sessionruntime.Result[sessionruntime.Result[T]]) (T, error) {
-	panic("unported: mj-daemon/src/server_runtime/support.rs flatten_stored")
+	var zero T
+	if joined.Err != nil {
+		return zero, fmt.Errorf("viewer state task failed: %w", joined.Err)
+	}
+	if joined.Value.Err != nil {
+		return zero, errors.New(errorChainText(joined.Value.Err))
+	}
+	return joined.Value.Value, nil
 }

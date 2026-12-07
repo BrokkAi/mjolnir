@@ -624,6 +624,7 @@ func readFile(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	response.Header.Set("Content-Length", strconv.FormatUint(fetched.Len(), 10))
 	response.Header.Set(FetchedPathHeader, core.FormURLEncode(fetched.Path))
 	response.Body = &fetchedBody{fetched: &fetched, reader: fetched.Reader(), shutdown: state.shutdown}
+	response.AbortOnReadError = true
 	return response, nil
 }
 

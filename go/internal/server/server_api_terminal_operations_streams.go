@@ -180,5 +180,6 @@ func ndjsonResponse(stream TerminalStream) *Response {
 	body.ctx, body.cancel = context.WithCancel(context.Background())
 	response.Body = body
 	response.Stream = true
+	response.AbortOnReadError = true
 	return response
 }
