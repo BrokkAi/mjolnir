@@ -1729,18 +1729,21 @@ func TestAHistoryCutoffInitializesAndFetchesByObjectIDInsteadOfCloning(t *testin
 		}
 	}
 
-	// A prepared cutoff bundle replaces the network, and is never a
-	// `--reference` whose alternates would lend the checkout every object.
-	bundle = cutoffBundle(stringPointer("/run/hel/git-cache/key.bundle"))
+	bundle = cutoffBundle(stringPointer("/run/hel/git-cache/key.git"))
 	commands = CloneCommands(&bundle, "/workspace", nil, wrap)
+	argv = make([]string, 0, len(commands))
 	for _, command := range commands {
-		if slices.ContainsFunc(command.Args, func(arg string) bool { return arg == "clone" || strings.HasPrefix(arg, "--reference") }) {
-			t.Fatalf("%q", command.Args)
-		}
+		argv = append(argv, strings.Join(append([]string{command.Program}, command.Args...), " "))
 	}
-	fetch := commands[2].Args
-	if !slices.Equal(fetch[len(fetch)-4:], []string{"--", "/run/hel/git-cache/key.bundle", "refs/mj/head", "refs/mj/base:refs/mj/base"}) {
-		t.Fatalf("%q", fetch)
+	want = []string{
+		"mkdir -p /workspace",
+		"git -c safe.directory=/run/hel/git-cache/key.git clone --quiet --no-tags --no-checkout --shared -- /run/hel/git-cache/key.git /workspace/app",
+		"git -C /workspace/app remote remove origin",
+		fmt.Sprintf("git -C /workspace/app update-ref refs/mj/base %s", base),
+		fmt.Sprintf("git -C /workspace/app checkout --quiet --detach %s", head),
+	}
+	if !slices.Equal(argv, want) {
+		t.Fatalf("%q", argv)
 	}
 }
 
@@ -1766,6 +1769,16 @@ func TestAWSCutoffFetchReceivesGithubTokenOnStdinOnly(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprintf("%+v", plan.Commands), token) {
 		t.Fatal("the rendered plan leaks the token")
+	}
+	repositories.Repositories[0].Reference = stringPointer("/run/hel/git-cache/key.git")
+	cached, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, &token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range cached.Commands {
+		if strings.Contains(lastArg(&command), "GH_TOKEN") {
+			t.Fatalf("%+v", cached.Commands)
+		}
 	}
 }
 
