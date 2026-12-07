@@ -26,6 +26,10 @@ pub(super) enum Fault {
     MarkerRecoveryQuery,
     CoexistA,
     CoexistB,
+    NoticeOld,
+    NoticeNew,
+    SettlementOld,
+    SettlementNew,
 }
 impl Fault {
     pub(super) fn bit(self) -> u64 {

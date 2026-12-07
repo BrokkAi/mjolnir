@@ -255,18 +255,7 @@ fn fault_property(fault: Fault) -> Property<HandbackModel> {
                 s.faults.fired(Fault::LocalHandback)
             })
         }
-        Fault::SnapshotRead
-        | Fault::FollowUp
-        | Fault::MarkerOriginalCommit
-        | Fault::MarkerFailedCommit
-        | Fault::MarkerReconcile
-        | Fault::MarkerFailedQuery
-        | Fault::MarkerOriginalQuery
-        | Fault::MarkerRecoveryQuery
-        | Fault::CoexistA
-        | Fault::CoexistB => {
-            unreachable!("this scenario does not use that request")
-        }
+        _ => unreachable!("this scenario does not use that request"),
     }
 }
 // Every action must declare its fault requirements, including an empty list
