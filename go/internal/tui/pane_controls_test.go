@@ -419,15 +419,13 @@ var paneControlsTitleMenus = []struct {
 // entry directly: 1 is Refresh, and 2 and 3 are Runtimes… and Machines… on
 // Targets. The keyboard path: `.` on the focused pane opens the same menu,
 // Enter runs the entry under the cursor, and Esc closes it without running
-// anything. Minimized, with Notifications minimized as well, Targets and
-// Profiles are the last rows above the footer, so neither has room for the
-// menu under its title and the menu opens upward, still starting at the
-// title's first column. (A Standard Notifications band reserves its full
-// height below them, which would leave room for the menu to open down.)
+// anything. Minimized Targets and Profiles are the last rows above the
+// footer, so neither has room for the menu under its title. The menu opens
+// upward, still starting at the title's first column.
 func TestAMinimizedPaneMenuOpensAboveItsRow(t *testing.T) {
 	for _, menu := range paneControlsTitleMenus {
 		d := dashboardWithSession(runningSession())
-		for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota, SupportPaneNotifications} {
+		for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota} {
 			d.SetPaneSize(pane, core.PaneSizeMinimized)
 		}
 		drawn(d, 140, 40)
@@ -452,7 +450,7 @@ func TestAMinimizedPaneMenuOpensAboveItsRow(t *testing.T) {
 		// The minimized row carries the same dropdown mark, and clicking it
 		// opens the same menu from the same cell.
 		d = dashboardWithSession(runningSession())
-		for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota, SupportPaneNotifications} {
+		for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota} {
 			d.SetPaneSize(pane, core.PaneSizeMinimized)
 		}
 		lines = drawn(d, 140, 40)

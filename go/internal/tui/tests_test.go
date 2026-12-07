@@ -398,10 +398,10 @@ func TestEscapeNeverQuitsTheCombinedSurface(t *testing.T) {
 
 	for _, expected := range []Focus{
 		FocusSessions,
+		FocusNotifications,
 		FocusPrompt,
 		FocusTargets,
 		FocusQuota,
-		FocusNotifications,
 		FocusWorkspaces,
 	} {
 		if dashboard.focus != expected {

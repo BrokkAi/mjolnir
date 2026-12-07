@@ -1081,6 +1081,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	targets := dashboardWithSession(runningSession())
 	targets.CycleFocus(false)
 	targets.CycleFocus(false)
+	targets.CycleFocus(false)
 	action := targets.HandleKey(key('e'))
 	fmt.Fprintf(&output, "action: %s\n", dialogsDebugAction(action))
 	lines := drawn(targets, 120, 34)

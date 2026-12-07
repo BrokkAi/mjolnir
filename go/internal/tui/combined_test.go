@@ -212,7 +212,11 @@ func TestALongConversationTitleEndsInAnEllipsisBeforeThePaneChips(t *testing.T) 
 			renderCombinedForTest(frame, dashboard, chats, map[PaneId]string{}, false)
 		})
 		lines := bufferLines(buffer)
-		row := lines[0]
+		transcript, ok := dashboard.focusedTranscriptArea()
+		if !ok {
+			t.Fatalf("%d: no transcript area", width)
+		}
+		row := lines[transcript.Min.Y]
 		_, title, found := strings.Cut(row, "| Conversation")
 		if !found {
 			t.Fatalf("%d: no pane title in %s", width, row)

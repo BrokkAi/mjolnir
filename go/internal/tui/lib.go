@@ -1181,15 +1181,16 @@ func (f Focus) SupportPane() (pane SupportPane, ok bool) {
 	}
 }
 
-// focusOrder is the Tab order: Workspaces, then Sessions, the composer, and
-// the remaining support panes. Shift-Tab walks it backwards.
+// focusOrder is the Tab order, which follows the layout from Workspaces and
+// Sessions through Notifications, the composer, Targets and Profiles.
+// Shift-Tab reverses it.
 var focusOrder = [6]Focus{
 	FocusWorkspaces,
 	FocusSessions,
+	FocusNotifications,
 	FocusPrompt,
 	FocusTargets,
 	FocusQuota,
-	FocusNotifications,
 }
 
 // Mode is the dialog, wizard or overlay that owns the dashboard, or

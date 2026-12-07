@@ -236,7 +236,7 @@ func pinNotificationAges(lines []string) {
 			continue
 		}
 		start := len(strings.TrimRightFunc(line[:end], func(ch rune) bool { return ch >= '0' && ch <= '9' }))
-		if start == end || strings.Count(line[:start], " · ") < 2 {
+		if start == end || (strings.Count(line[:start], " · ") < 2 && strings.Count(line[:start], " - ") < 2) {
 			continue
 		}
 		hasHeader := false
