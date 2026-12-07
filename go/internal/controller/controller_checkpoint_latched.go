@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -13,7 +14,14 @@ import (
 // not receive them. `missed` is a past participle ("saved"), and `reason` a
 // whole clause.
 func lostWakesNotice(count int, missed string, reason string) string {
-	panic("unported: mj-controller/src/controller/checkpoint/latched.rs lost_wakes_notice")
+	turns, their := "turns", "Their"
+	if count == 1 {
+		turns, their = "turn", "Its"
+	}
+	return fmt.Sprintf(
+		"%d queued message %s could not be %s: %s. %s messages stay in the transcript, but the agent will not receive them.",
+		count, turns, missed, reason, their,
+	)
 }
 
 // A rejected close leaves the original worker untouched. Restart errors are
