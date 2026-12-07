@@ -177,102 +177,62 @@ func standInPeerConfigFromEnv() standInPeerConfig {
 	}
 }
 
+// latchOpenRelay is the relay a stand-in has open, tagged with the
+// checkpoint-only mode it was opened in.
+type latchOpenRelay struct {
+	checkpointOnly bool
+	relay          *DurableRelay
+}
+
 // latchRelayState is one stand-in relay: the journal it owns once the first
-// request needs it, and what its parent test asked of it.
+// request needs it. What the parent test asked of it travels with each
+// request (standInPeerConfig).
 type latchRelayState struct {
 	root            string
 	resumeDiscarded bool
-	checkpointOnly  bool
-	relay           *DurableRelay
-	readyAt         time.Time
-	rejectRelease   bool
-	// lateWrite is the write the harness makes before a Close;
-	// journalsBeforeClose is whether the test asked for one.
-	lateWrite               string
-	journalsBeforeClose     bool
-	running                 bool
-	answerPrompts           bool
-	configured              bool
-	freshNative             *string
-	replacedUnused          *string
-	quotaBarrierRace        bool
-	recordSubagentAdmission bool
-	dropAdmissionCloseReply bool
+	// relay is the open relay, tagged with the checkpoint-only mode it was
+	// opened in.
+	relay      *latchOpenRelay
+	configured bool
 }
 
 // drop flushes what the relay holds in memory only, as Rust's Drop for
 // LatchRelayState does when the state goes away.
 func (s *latchRelayState) drop() {
 	if s.relay != nil {
-		_ = s.relay.flushForCleanShutdown()
+		_ = s.relay.relay.flushForCleanShutdown()
 	}
 }
 
-func latchRelayStateFromEnv(root string) *latchRelayState {
-	cfg := standInPeerConfigFromEnv()
-	state := &latchRelayState{
-		root:           root,
-		checkpointOnly: cfg.CheckpointOnly,
-		readyAt:        time.Now().Add(time.Duration(cfg.StartupDelayMs) * time.Millisecond),
-	}
-	state.takeConfig(&cfg)
-	return state
-}
-
-// takeConfig adopts what a connection asked of the stand-in, except the
-// checkpoint mode and the startup delay, which applyPeerConfig and the
-// constructor handle.
-func (s *latchRelayState) takeConfig(cfg *standInPeerConfig) {
-	s.rejectRelease = cfg.RejectRelease
-	s.lateWrite = ""
-	if cfg.LateWrite != nil {
-		s.lateWrite = *cfg.LateWrite
-	}
-	s.journalsBeforeClose = cfg.LateWrite != nil
-	s.running = cfg.Running
-	s.answerPrompts = cfg.AnswerPrompts
-	s.freshNative = cfg.FreshNative
-	s.replacedUnused = cfg.ReplacedUnused
-	s.quotaBarrierRace = cfg.QuotaBarrierRace
-	s.recordSubagentAdmission = cfg.RecordSubagentAdmission
-	s.dropAdmissionCloseReply = cfg.DropAdmissionCloseReply
-}
-
-// applyPeerConfig adopts what a newly connected proxy asked of the stand-in.
-// A change of checkpoint mode flushes and closes the relay, so the next
-// request reopens it in the new mode.
-func (s *latchRelayState) applyPeerConfig(cfg *standInPeerConfig) {
-	if s.checkpointOnly != cfg.CheckpointOnly {
-		if s.relay != nil {
-			standInMust(s.relay.flushForCleanShutdown(), "flush stand-in relay")
-			s.relay.Shutdown()
-			s.relay = nil
-		}
-		s.checkpointOnly = cfg.CheckpointOnly
-		s.configured = false
-	}
-	s.takeConfig(cfg)
-	if s.relay == nil {
-		s.readyAt = time.Now().Add(time.Duration(cfg.StartupDelayMs) * time.Millisecond)
-	}
+func newLatchRelayState(root string) *latchRelayState {
+	return &latchRelayState{root: root}
 }
 
 // handleRelayRequest answers one request that reaches the relay itself, and
 // then runs the one step the worker runtime performs for what it claimed.
-func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope, maxProtocol uint32, writer io.Writer) latchFrameOutcome {
+func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope, cfg *standInPeerConfig, readyAt time.Time, writer io.Writer) latchFrameOutcome {
 	root := s.root
-	checkpointOnly := s.checkpointOnly
-	readyAt := s.readyAt
-	rejectRelease := s.rejectRelease
-	lateWrite := s.lateWrite
-	journalsBeforeClose := s.journalsBeforeClose
-	running := s.running
-	answerPrompts := s.answerPrompts
+	checkpointOnly := cfg.CheckpointOnly
+	maxProtocol := cfg.MaxProtocol
+	rejectRelease := cfg.RejectRelease
+	lateWrite := ""
+	if cfg.LateWrite != nil {
+		lateWrite = *cfg.LateWrite
+	}
+	journalsBeforeClose := cfg.LateWrite != nil
+	running := cfg.Running
+	answerPrompts := cfg.AnswerPrompts
+	if s.relay != nil && s.relay.checkpointOnly != checkpointOnly {
+		standInMust(s.relay.relay.flushForCleanShutdown(), "flush stand-in relay")
+		s.relay.relay.Shutdown()
+		s.relay = nil
+		s.configured = false
+	}
 	if reserve, ok := request.Request.(core.RelayRequestReserveIdle); ok && standInExists(filepath.Join(root, "upgrade-goal-peer")) &&
 		maxProtocol < core.RelayIdleGoalIntentProtocol {
 		accepted := false
 		if s.relay != nil {
-			barrier := s.relay.OperationalState().CheckpointBarrier
+			barrier := s.relay.relay.OperationalState().CheckpointBarrier
 			accepted = barrier != nil && *barrier == reserve.CommandID
 		}
 		if !accepted {
@@ -280,9 +240,12 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		}
 	}
 	if s.relay == nil {
-		s.relay = openLatchRelay(root, checkpointOnly, running, s.freshNative, s.replacedUnused)
+		s.relay = &latchOpenRelay{
+			checkpointOnly: checkpointOnly,
+			relay:          openLatchRelay(root, checkpointOnly, running, cfg.FreshNative, cfg.ReplacedUnused),
+		}
 	}
-	relay := s.relay
+	relay := s.relay.relay
 	if command, commandID, ok := standInSubmitted(request.Request); ok && commandID == "discard-before-ready" {
 		if _, clear := command.(core.RelayCommandClearQueuedPrompts); clear {
 			s.resumeDiscarded = true
@@ -300,7 +263,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			panic("checkpoint submitted before current ACP startup finished")
 		}
 	}
-	if s.quotaBarrierRace {
+	if cfg.QuotaBarrierRace {
 		_, holding := request.Request.(core.RelayRequestHoldInPlaceMoveDispatch)
 		if standInSubmits[core.RelayCommandBeginCheckpoint](request.Request) || holding {
 			_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()})
@@ -342,11 +305,11 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			panic(fmt.Sprintf("unknown late write %s", strconv.Quote(lateWrite)))
 		}
 	}
-	if s.recordSubagentAdmission {
+	if cfg.RecordSubagentAdmission {
 		if admission, ok := request.Request.(core.RelayRequestSetSubagentAdmission); ok {
 			recordTestSubagentAdmission(root, admission.Open)
 			marker := filepath.Join(root, "drop-admission-close-reply-once")
-			if !admission.Open && s.dropAdmissionCloseReply && !standInExists(marker) {
+			if !admission.Open && cfg.DropAdmissionCloseReply && !standInExists(marker) {
 				standInMust(os.WriteFile(marker, []byte("dropped"), 0o666), "record the dropped close reply")
 				return latchFrameBreak
 			}

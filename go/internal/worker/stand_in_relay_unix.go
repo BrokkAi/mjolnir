@@ -103,7 +103,8 @@ func (p *latchRelayPeers) disconnected() {
 // runLatchRelayDaemon serves the latch relay on a Unix socket in root to every
 // proxy that connects, from one relay journal, and exits when the last proxy
 // has gone. A proxy opens with a line holding its standInPeerConfig, which
-// the daemon answers "OK" once it has adopted it.
+// the daemon answers "OK" once it has read it; the configuration then travels
+// with every request of that connection.
 func runLatchRelayDaemon(root string) {
 	lockPath := filepath.Join(root, standInRelayLock)
 	sockPath := standInRelaySockPath(root)
@@ -129,7 +130,7 @@ func runLatchRelayDaemon(root string) {
 	// itself below.
 	listener.SetUnlinkOnClose(false)
 	var stateMu sync.Mutex
-	state := latchRelayStateFromEnv(root)
+	state := newLatchRelayState(root)
 	peers := &latchRelayPeers{changed: make(chan struct{}, 1)}
 	go func() {
 		for {
@@ -160,9 +161,7 @@ func runLatchRelayDaemon(root string) {
 				peers.mu.Lock()
 				peers.seenAny = true
 				peers.mu.Unlock()
-				stateMu.Lock()
-				state.applyPeerConfig(&peerConfig)
-				stateMu.Unlock()
+				readyAt := time.Now().Add(time.Duration(peerConfig.StartupDelayMs) * time.Millisecond)
 				if _, err := conn.Write([]byte("OK\n")); err != nil {
 					return
 				}
@@ -172,7 +171,7 @@ func runLatchRelayDaemon(root string) {
 						return
 					}
 					stateMu.Lock()
-					outcome := state.handleRelayRequest(request, peerConfig.MaxProtocol, conn)
+					outcome := state.handleRelayRequest(request, &peerConfig, readyAt, conn)
 					if outcome == latchFrameExitAfterFlush || outcome == latchFrameStallAndExit {
 						state.drop()
 					}
@@ -207,8 +206,8 @@ func runLatchRelayDaemon(root string) {
 	}
 	stateMu.Lock()
 	if state.relay != nil {
-		_ = state.relay.flushForCleanShutdown()
-		state.relay.Shutdown()
+		_ = state.relay.relay.flushForCleanShutdown()
+		state.relay.relay.Shutdown()
 		state.relay = nil
 	}
 	stateMu.Unlock()

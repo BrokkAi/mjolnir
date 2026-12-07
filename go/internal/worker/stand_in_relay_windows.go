@@ -33,7 +33,9 @@ func runLatchRelayDaemonIfAsked(root string) bool {
 // owned by this process.
 func serveLatchRelayConnection(root string, reader *bufio.Reader, writer io.Writer) {
 	recordedStart := false
-	state := latchRelayStateFromEnv(root)
+	config := standInPeerConfigFromEnv()
+	readyAt := time.Now().Add(time.Duration(config.StartupDelayMs) * time.Millisecond)
+	state := newLatchRelayState(root)
 	defer state.drop()
 	for {
 		request, err := core.ReadRelayFrame(reader)
@@ -41,7 +43,7 @@ func serveLatchRelayConnection(root string, reader *bufio.Reader, writer io.Writ
 		if request == nil {
 			return
 		}
-		maxProtocol := latchMaxProtocol()
+		maxProtocol := config.MaxProtocol
 		if handlePreRelayRequest(root, request, maxProtocol, writer) {
 			continue
 		}
@@ -49,7 +51,7 @@ func serveLatchRelayConnection(root string, reader *bufio.Reader, writer io.Writ
 			recordedStart = true
 			recordLatchRelayStart()
 		}
-		switch state.handleRelayRequest(request, maxProtocol, writer) {
+		switch state.handleRelayRequest(request, &config, readyAt, writer) {
 		case latchFrameContinue:
 		case latchFrameBreak:
 			return
