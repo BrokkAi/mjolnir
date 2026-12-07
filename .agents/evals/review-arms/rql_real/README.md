@@ -9,7 +9,31 @@ and authorized-keys files, and set `RQL_PILOT_CONFIG`,
 `RQL_TRANSPORT_CONFIG`, `RQL_AUTHORIZED_KEYS` and `RQL_SSH_HOST_PUBLIC_KEY`
 as in the mock transport setup. The host must support user `systemd-run`
 scopes with `MemoryMax` and the sealed repositories and cache must not be
-mounted into writer containers.
+mounted into writer containers. Enable the serving user's user manager before
+starting the dedicated no-PAM SSH daemon:
+
+```sh
+loginctl enable-linger "$(id -un)"
+```
+
+Before Experiment #1, run this one-time host smoke check as that same user. It
+starts with the two variables unset, reconstructs the forced command's default
+bus environment, and verifies that the required scoped process can start:
+
+```sh
+env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS sh -c '
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+  export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+  systemd-run --user --scope -p MemoryMax=48G -p MemorySwapMax=0 true
+'
+```
+
+Then test the registered session's actual forced command with its key, for
+example `ssh -F <ssh_config> -i <session_key> <endpoint> <session_id>`. Send
+an MCP `initialize` request, `notifications/initialized`, and `tools/list`
+over its stdin and check that the replies arrive. This tests the same
+session-bound path used by the writer; close stdin to stop the proxy.
 
 Prepare a template whose rows identify the intended corpus diffs. Supply a
 JSON array of selected keys to `make_manifest.py --template TEMPLATE

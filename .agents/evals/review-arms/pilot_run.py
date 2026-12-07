@@ -459,6 +459,12 @@ def publish_tool_assignment(path, args, job, diff, sid, *, engine_identity):
         assignment = path / "tool-assignment.json"
         record = {"session_id": sid, "arm": arm, "manifest": str(args.manifest)}
         if arm != "none":
+            endpoint = "bifrost" if arm == REAL_ARM else "rql"
+            installer = args.bifrost_hook if endpoint == "bifrost" else args.rql_hook
+            env_names = ("RQL_TRANSPORT_CONFIG", "RQL_AUTHORIZED_KEYS", "RQL_PILOT_CONFIG")
+            record["revocation"] = {"endpoint": endpoint, "installer": str(Path(installer).resolve()),
+                                    "environment": {name: str(Path(os.environ[name]).resolve())
+                                                    for name in env_names if name in os.environ}}
             log = path / f"queries-{sid}.jsonl"
             if arm == REAL_ARM:
                 inputs_path = path / "inputs.json"
@@ -625,22 +631,47 @@ class Pilot:
             return record
         return None
 
-    def revoke_assignment(self, path, sid):
+    def revoke_assignment(self, path, sid, *, pending=None):
         assignment = path / "tool-assignment.json"
         if not assignment.exists():
             return
         record = read_json(assignment)
         if record["session_id"] != sid:
             raise ValueError("the assignment does not belong to the recorded launch")
-        if record["arm"] != "none":
-            subprocess.run([str(self.args.bifrost_hook if getattr(self, "real_mode", False) else self.args.rql_hook), "--revoke", str(assignment)],
-                           check=True, stdout=subprocess.PIPE)
+        if record["arm"] == "none":
+            return
+        if pending is None and (path / "pending-revoke.json").exists():
+            pending = read_json(path / "pending-revoke.json")
+        if pending is not None and pending.get("session_id") != sid:
+            raise ValueError("the pending revocation belongs to another session")
+        if pending and ("installer" in pending or "endpoint" in pending):
+            endpoint = pending["endpoint"]
+            expected = "bifrost" if record["arm"] == REAL_ARM else "rql"
+            installer = Path(pending["installer"])
+            if endpoint != expected or not installer.is_absolute():
+                raise ValueError("pending revocation has an invalid endpoint or installer")
+            env_names = ("RQL_TRANSPORT_CONFIG", "RQL_AUTHORIZED_KEYS", "RQL_PILOT_CONFIG")
+            saved = pending.get("environment")
+            env = None
+            if saved is not None:
+                if (not isinstance(saved, dict) or any(name not in env_names or not isinstance(value, str)
+                                                       for name, value in saved.items())):
+                    raise ValueError("pending revocation has invalid transport settings")
+                env = {key: value for key, value in os.environ.items() if key not in env_names}
+                env.update(saved)
+        else:
+            # Legacy entries have no installer; retain their original current-run behavior.
+            installer = self.args.bifrost_hook if getattr(self, "real_mode", False) else self.args.rql_hook
+            env = None
+        subprocess.run([str(installer), "--revoke", str(assignment)], check=True,
+                       stdout=subprocess.PIPE, env=env)
 
     def retry_pending_revoke(self, marker):
         if not marker.exists():
             return
         try:
-            self.revoke_assignment(marker.parent, read_json(marker)["session_id"])
+            pending = read_json(marker)
+            self.revoke_assignment(marker.parent, pending["session_id"], pending=pending)
             marker.unlink()
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             print(f"RQL assignment revocation still pending at {marker}: {error}", file=sys.stderr, flush=True)

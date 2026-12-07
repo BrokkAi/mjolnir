@@ -519,7 +519,14 @@ def finish_pilot_writer(pilot, sid, bug_id, profile):
     if state != "done":
         return state
     if inputs["rql_tools"]:
-        save(d / "pending-revoke.json", {"session_id": sid})
+        assignment = d / "tool-assignment.json"
+        revocation = {}
+        if assignment.exists():
+            assigned = json.loads(assignment.read_text())
+            if assigned["session_id"] != sid:
+                raise ValueError("tool assignment belongs to a different session")
+            revocation = assigned.get("revocation", {})
+        save(d / "pending-revoke.json", {"session_id": sid, **revocation})
     if interruption := interrupt_on_rql_quota(pilot, sid):
         return interruption
     save(d / "done.json", dict(accepted, bug=bug_id, session_id=sid,

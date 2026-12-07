@@ -542,6 +542,47 @@ class PilotTest(unittest.TestCase):
         self.assertEqual([record["retained_session"] for record in report], receipts)
         self.assertTrue(all(Path(record["receipt"]).is_file() for record in report))
 
+    def test_pending_revocation_uses_recorded_other_endpoint_and_transport(self):
+        for current, recorded, arm in (("bifrost", "rql", "R"), ("rql", "bifrost", "R-real")):
+            with self.subTest(current=current), TemporaryDirectory() as temp:
+                root = Path(temp)
+                hook = root / "recorded-installer"
+                hook.write_text("""#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path(sys.argv[2]).with_name('used.json').write_text(json.dumps({
+    'args': sys.argv[1:], 'transport': os.environ.get('RQL_TRANSPORT_CONFIG'),
+    'authorized': os.environ.get('RQL_AUTHORIZED_KEYS'), 'config': os.environ.get('RQL_PILOT_CONFIG')}))
+""")
+                hook.chmod(0o700)
+                wrong = root / "wrong-installer"
+                wrong.write_text('#!/bin/sh\nexit 99\n')
+                wrong.chmod(0o700)
+                sid = 'a' * 32
+                pilot.driver.save(root / "tool-assignment.json", {"session_id": sid, "arm": arm})
+                marker = root / "pending-revoke.json"
+                pilot.driver.save(marker, {"session_id": sid, "endpoint": recorded, "installer": str(hook),
+                                           "environment": {"RQL_TRANSPORT_CONFIG": "/correct/transport",
+                                                           "RQL_AUTHORIZED_KEYS": "/correct/keys"}})
+                runner = pilot.Pilot.__new__(pilot.Pilot)
+                runner.real_mode = current == "bifrost"
+                runner.args = SimpleNamespace(rql_hook=wrong, bifrost_hook=wrong)
+                with unittest.mock.patch.dict(os.environ, {"RQL_TRANSPORT_CONFIG": "/wrong/transport",
+                                                           "RQL_AUTHORIZED_KEYS": "/wrong/keys",
+                                                           "RQL_PILOT_CONFIG": "/wrong/config"}):
+                    runner.retry_pending_revoke(marker)
+                self.assertFalse(marker.exists())
+                used = pilot.read_json(root / "used.json")
+                self.assertEqual(used['args'], ['--revoke', str(root / 'tool-assignment.json')])
+                self.assertEqual((used['transport'], used['authorized'], used['config']),
+                                 ('/correct/transport', '/correct/keys', None))
+                # Old markers continue to use the current run's installer.
+                (root / 'used.json').unlink()
+                pilot.driver.save(marker, {'session_id': sid})
+                runner.args = SimpleNamespace(rql_hook=hook, bifrost_hook=hook)
+                runner.retry_pending_revoke(marker)
+                self.assertFalse(marker.exists())
+                self.assertTrue((root / 'used.json').exists())
+
     def test_revoke_failure_keeps_writer_done_and_retries_without_relaunch(self):
         job = next(job for job in self.manifest["jobs"] if job["kind"] == "writer" and job["arm"] == "R")
         path = pilot.job_path(self.root, job)
@@ -572,7 +613,8 @@ if not (attempt / "recover").exists():
             launches.append(sid)
             driver = brief_driver.driver
             driver.save(path / "launch.json", {"session_id": sid})
-            driver.save(path / "tool-assignment.json", {"session_id": sid, "arm": "R"})
+            driver.save(path / "tool-assignment.json", {"session_id": sid, "arm": "R",
+                        "revocation": {"endpoint": "rql", "installer": str(hook), "environment": {}}})
             driver.save(path / "accepted.json", {"brief_sha256": hashlib.sha256(brief).hexdigest()})
             driver.save(path / "mcp-reconnect-result.json",
                         {"session_id": sid, "passed": True, "expected_tools": ["rql_query"]})
@@ -597,7 +639,8 @@ if not (attempt / "recover").exists():
                                               FakeQuota("90")), 0)
         self.assertIn("revocation still pending", reports.getvalue())
         marker = path / "pending-revoke.json"
-        self.assertEqual(pilot.read_json(marker), {"session_id": sid})
+        self.assertEqual(pilot.read_json(marker), {"session_id": sid, "endpoint": "rql",
+                                                  "installer": str(hook), "environment": {}})
         self.assertFalse((path / "failed.json").exists())
         accepted = (path / "done.json").read_bytes()
         (path / "recover").touch()
@@ -979,6 +1022,8 @@ if not (attempt / "recover").exists():
             if job["kind"] == "writer" and job["arm"] in ("R", "R-loc"):
                 self.assertEqual(assignment["arm"], job["arm"])
                 self.assertEqual(assignment["intro"], diff["intro"])
+                self.assertEqual(assignment["revocation"]["endpoint"], "rql")
+                self.assertEqual(assignment["revocation"]["installer"], str(hook.resolve()))
                 self.assertEqual({key: assignment[key] for key in identity}, identity)
                 self.assertEqual(endpoint, {"session_id": sid, "tools": ["rql_query"]})
                 self.assertTrue((path / f"queries-{sid}.jsonl").exists())
