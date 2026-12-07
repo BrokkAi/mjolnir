@@ -4,6 +4,10 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -24,7 +28,8 @@ type FinalSyncReceipt struct {
 
 // String is Rust's Debug.
 func (r FinalSyncReceipt) String() string {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs FinalSyncReceipt::fmt")
+	return fmt.Sprintf("FinalSyncReceipt { generation: %d, worker_fields_ordinal: %d, published_at_ms: %d, .. }",
+		r.Generation, r.WorkerFieldsOrdinal, r.PublishedAtMs)
 }
 
 // SessionManagerControl is the cloneable command side of a session manager.
@@ -52,12 +57,34 @@ type StartingSessionRegistration struct {
 }
 
 func (r *StartingSessionRegistration) Publish() error {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs StartingSessionRegistration::publish")
+	if r.SessionID == nil {
+		panic("registration is held")
+	}
+	reply, response := NewOneshot[error]()
+	if err := r.Launches.Send(StartingEventPublished{SessionID: *r.SessionID, Reply: reply}); err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	published, err := response.Recv(context.Background())
+	if err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	if published != nil {
+		return published
+	}
+	r.SessionID = nil
+	return nil
 }
 
 // Close is Rust's Drop: it releases an unpublished registration.
 func (r *StartingSessionRegistration) Close() {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs StartingSessionRegistration::drop")
+	if r.SessionID == nil {
+		return
+	}
+	sessionID := *r.SessionID
+	r.SessionID = nil
+	if err := r.Launches.Send(StartingEventAborted{SessionID: sessionID}); err != nil {
+		slog.Debug("session manager already stopped before launch registration release", "session_id", sessionID)
+	}
 }
 
 // ManagedSessionHandle is a session actor's command side and latest view. It
@@ -74,29 +101,57 @@ type ManagedSessionHandle struct {
 // resolves them through the provider; a non-nil one uses exactly the supplied
 // list, including an empty list for native-only capture.
 func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool) (FinalSyncReceipt, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs SessionManagerControl::final_live_sync")
+	actor, err := c.FindSession(ctx, sessionID)
+	if err != nil {
+		return FinalSyncReceipt{}, err
+	}
+	if actor == nil {
+		return FinalSyncReceipt{}, fmt.Errorf("cannot perform final live sync for %s: the session's worker must be running and registered as its desired target", sessionID)
+	}
+	reply, response := NewOneshot[Result[FinalSyncReceipt]]()
+	if err := actor.Commands.Send(ctx, ActorCommandFinalLiveSync{
+		Trigger:      trigger,
+		Repositories: repositories,
+		HistoryOnly:  historyOnly,
+		Reply:        reply,
+	}); err != nil {
+		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped before final live sync: %w", err)
+	}
+	result, err := response.Recv(ctx)
+	if err != nil {
+		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped during final live sync: %w", err)
+	}
+	return result.Value, result.Err
 }
 
 // HoldLiveSync excludes mirror work even when the session currently has no
 // actor.
 func (c SessionManagerControl) HoldLiveSync(ctx context.Context, sessionID string) (*core.ProjectMemorySyncGuard, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs SessionManagerControl::hold_live_sync")
+	return c.SessionGate.ProjectMemorySyncSlot(sessionID).Checkpoint(ctx)
 }
 
 func (c SessionManagerControl) InstallSyncRepositoryProvider(provider SyncRepositoryProvider) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs SessionManagerControl::install_sync_repository_provider")
+	if !c.SyncRepositories.Set(provider) {
+		panic("sync repository provider installed once")
+	}
 }
 
 func (c SessionManagerControl) InstallGuardianStatsRecorder(recorder GuardianStatsRecorder) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs SessionManagerControl::install_guardian_stats_recorder")
+	if !c.GuardianStats.Set(recorder) {
+		panic("Guardian stats recorder installed once")
+	}
 }
 
 func (c SessionManagerControl) InstallGuardianStage1(classifier GuardianStage1) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs SessionManagerControl::install_guardian_stage1")
+	if !c.GuardianStage1.Set(classifier) {
+		panic("Guardian Stage 1 classifier installed once")
+	}
 }
 
 func (c SessionManagerControl) InstallHarnessFailureHandler(handler HarnessFailureHandler) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs SessionManagerControl::install_harness_failure_handler")
+	if !c.HarnessFailure.Set(handler) {
+		panic("readiness failure handler installed once")
+	}
 }
 
 // ManagedSessionLease is exclusive ownership of a session actor's existing
@@ -118,24 +173,50 @@ type ManagedSessionLease struct {
 
 // ConnectionMut is the leased connection.
 func (l *ManagedSessionLease) ConnectionMut() *StandaloneSession {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionLease::connection_mut")
+	if l.Connection == nil {
+		panic("managed session lease has already been released")
+	}
+	return l.Connection
 }
 
 // ReplaceConnection swaps the leased proxy after the worker process behind it
 // was replaced. The actor stays leased, so queued prompts cannot race the new
 // latch.
 func (l *ManagedSessionLease) ReplaceConnection(connection *StandaloneSession) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionLease::replace_connection")
+	discardRelay(l.Connection)
+	l.Connection = connection
 }
 
 // Release hands the connection back to its actor.
 func (l *ManagedSessionLease) Release() {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionLease::release")
+	if l.LeaseID == nil {
+		panic("managed session lease has already been released")
+	}
+	leaseID := *l.LeaseID
+	l.LeaseID = nil
+	connection := l.Connection
+	l.Connection = nil
+	if err := l.Releases.Send(ReturnedConnection{LeaseID: leaseID, Connection: connection}); err != nil {
+		slog.Warn("session actor stopped before receiving released relay connection",
+			"session_id", l.SessionID, "operation", "lease_release", "error", err.Error())
+	}
 }
 
 // Close is Rust's Drop: an unreleased lease drops its connection.
 func (l *ManagedSessionLease) Close() {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionLease::drop")
+	if l.LeaseID == nil {
+		return
+	}
+	leaseID := *l.LeaseID
+	l.LeaseID = nil
+	// Drop the proxy before telling the actor to reconnect so the relay
+	// observes EOF and releases any abandoned checkpoint barrier first.
+	discardRelay(l.Connection)
+	l.Connection = nil
+	if err := l.Releases.Send(ReturnedConnection{LeaseID: leaseID, Connection: nil}); err != nil {
+		slog.Warn("session actor stopped before receiving dropped relay lease",
+			"session_id", l.SessionID, "operation", "lease_drop", "error", err.Error())
+	}
 }
 
 // Clone is a copy of the handle with a receiver of its own (Rust's Clone):
@@ -147,65 +228,138 @@ func (h *ManagedSessionHandle) Clone() *ManagedSessionHandle {
 // Client narrows this controller-owned handle to the operations a control
 // surface uses.
 func (h *ManagedSessionHandle) Client() client.SessionHandle {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::client")
+	return client.NewSessionHandle(&ClientSessionHandle{Handle: h.Clone()})
 }
 
 func (h *ManagedSessionHandle) ID() string { return h.SessionID }
 
 func (h *ManagedSessionHandle) CurrentView() client.ManagedSessionView {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::view")
+	return h.View.Borrow()
 }
 
 // IsStopped reports whether the per-session actor behind this handle has
 // retired. The manager itself may still be alive with a replacement actor, so
 // callers holding long-lived handles use this to reacquire the current one.
 func (h *ManagedSessionHandle) IsStopped() bool {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::is_stopped")
+	return h.Commands.IsClosed()
 }
 
 func (h *ManagedSessionHandle) HasChanged() (bool, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::has_changed")
+	changed, err := h.View.HasChanged()
+	if err != nil {
+		return false, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return changed, nil
 }
 
 func (h *ManagedSessionHandle) Changed(ctx context.Context) (client.ManagedSessionView, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::changed")
+	if err := h.View.Changed(ctx); err != nil {
+		return client.ManagedSessionView{}, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return h.CurrentView(), nil
 }
 
 func (h *ManagedSessionHandle) Submit(ctx context.Context, commandID string, command core.RelayCommand) (uint64, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::submit")
+	pending, err := h.EnqueueSubmit(ctx, commandID, command)
+	if err != nil {
+		return 0, err
+	}
+	return pending.Wait(ctx)
 }
 
 func (h *ManagedSessionHandle) EnqueueSubmit(ctx context.Context, commandID string, command core.RelayCommand) (PendingRelaySubmit, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::enqueue_submit")
+	return h.EnqueueSubmitInner(ctx, commandID, command)
 }
 
 // DeliverMailboxEvent: mailbox submissions share ordinary actor admission and
 // command-ID retries, but expose terminal outbox disposition to their
 // delivery owner.
 func (h *ManagedSessionHandle) DeliverMailboxEvent(ctx context.Context, event core.MailboxEvent) (store.MailboxEventDelivery, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::deliver_mailbox_event")
+	eventKey := event.Key
+	pending, err := h.EnqueueSubmit(ctx, store.MailboxCommandID(eventKey), core.RelayCommandDeliverMailboxEvent{Event: event})
+	if err != nil {
+		return nil, err
+	}
+	reply, err := pending.Response.Recv(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	if reply.Failure == nil {
+		return store.MailboxEventDeliveryAccepted{Value: reply.Ordinal}, nil
+	}
+	failure := reply.Failure
+	sessionID := h.SessionID
+	status, err := relayBlocking(ctx, "mailbox disposition reader failed", func() (store.MailboxDeliveryState, error) {
+		return store.MailboxDeliveryStateOf(sessionID, eventKey)
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch state := status.(type) {
+	case store.MailboxDeliveryStateDiscarded:
+		return store.MailboxEventDeliveryDiscarded{}, nil
+	case store.MailboxDeliveryStateFailed:
+		return store.MailboxEventDeliveryFailed{Value: state.Value}, nil
+	case store.MailboxDeliveryStateAccepted:
+		return store.MailboxEventDeliveryAccepted{Value: state.Value}, nil
+	default:
+		// Pending.
+		if !failure.Failure.Unconfirmed && !failure.Failure.Refused {
+			return store.MailboxEventDeliveryPending{Value: failure.Failure.Message}, nil
+		}
+		return nil, errors.New(failure.Failure.Message)
+	}
 }
 
 func (h *ManagedSessionHandle) EnqueueSubmitInner(ctx context.Context, commandID string, command core.RelayCommand) (PendingRelaySubmit, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::enqueue_submit_inner")
+	reply, response := NewOneshot[SubmitReply]()
+	if err := h.Commands.Send(ctx, ActorCommandSubmit{
+		QueuedAt:  time.Now(),
+		CommandID: commandID,
+		Command:   command,
+		Reply:     reply,
+	}); err != nil {
+		return PendingRelaySubmit{}, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return PendingRelaySubmit{Response: response}, nil
 }
 
 func (h *ManagedSessionHandle) SyncNow(ctx context.Context) error {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::sync_now")
+	pending, err := h.EnqueueSync(ctx)
+	if err != nil {
+		return err
+	}
+	return pending.Wait(ctx)
 }
 
 func (h *ManagedSessionHandle) RespondElicitation(ctx context.Context, elicitationID string, response core.ElicitationResponse) error {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::respond_elicitation")
+	reply, result := NewOneshot[error]()
+	if err := h.Commands.Send(ctx, ActorCommandRespondElicitation{
+		ElicitationID: elicitationID,
+		Response:      response,
+		Reply:         reply,
+	}); err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	return h.receiveActorReply(ctx, result)
 }
 
 func (h *ManagedSessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::stop_background_task")
+	reply, result := NewOneshot[error]()
+	if err := h.Commands.Send(ctx, ActorCommandStopBackgroundTask{BackgroundTaskID: backgroundTaskID, Reply: reply}); err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	return h.receiveActorReply(ctx, result)
 }
 
 // InstallPromptContext installs background text the harness reads with the
 // next real prompt. It creates no transcript turn, so the user never sees it.
 func (h *ManagedSessionHandle) InstallPromptContext(ctx context.Context, text string) error {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::install_prompt_context")
+	reply, result := NewOneshot[error]()
+	if err := h.Commands.Send(ctx, ActorCommandInstallPromptContext{Text: text, Reply: reply}); err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	return h.receiveActorReply(ctx, result)
 }
 
 // Reviewer drives the session's turn-review reviewer.
@@ -214,17 +368,34 @@ func (h *ManagedSessionHandle) InstallPromptContext(ctx context.Context, text st
 // behind the session's own and are refused while a lifecycle operation holds
 // the connection.
 func (h *ManagedSessionHandle) Reviewer(ctx context.Context, action client.ReviewerAction) (client.ReviewerOutcome, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::reviewer")
+	reply, result := NewOneshot[Result[client.ReviewerOutcome]]()
+	if err := h.Commands.Send(ctx, ActorCommandReviewer{QueuedAt: time.Now(), Role: nil, Action: action, Reply: reply}); err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	// A caller that stops waiting drops the receiver, which is what tells the
+	// actor (and a remote manager's owner) the reply is no longer wanted.
+	defer result.Drop()
+	outcome, err := result.Recv(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return outcome.Value, outcome.Err
 }
 
 func (h *ManagedSessionHandle) EnqueueSync(ctx context.Context) (PendingRelaySync, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::enqueue_sync")
+	reply, response := NewOneshot[error]()
+	if err := h.Commands.Send(ctx, ActorCommandSync{Reply: reply}); err != nil {
+		return PendingRelaySync{}, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return PendingRelaySync{Response: response}, nil
 }
 
 // RunOnConnection runs job on this session actor's own relay connection. The
 // job is refused, never dropped, when the actor cannot run it.
 func (h *ManagedSessionHandle) RunOnConnection(ctx context.Context, job RelayConnectionJob) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::run_on_connection")
+	if err := h.Commands.Send(ctx, ActorCommandRelayJob{Job: job}); err != nil {
+		job.Refuse(&RelayJobDeferred{Reason: RelayJobActorStopped})
+	}
 }
 
 // ClaimSubagentRequests durably claims queued sub-agent requests on this
@@ -234,32 +405,71 @@ func (h *ManagedSessionHandle) RunOnConnection(ctx context.Context, job RelayCon
 // caller executes as before. A transport failure is an error: the caller must
 // keep the request retryable rather than treat it as withdrawn.
 func (h *ManagedSessionHandle) ClaimSubagentRequests(ctx context.Context, requestIDs []string) (client.SubagentRequestClaim, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::claim_subagent_requests")
+	reply, response := NewOneshot[Result[client.SubagentRequestClaim]]()
+	h.RunOnConnection(ctx, &claimSubagentRequestsJob{requestIDs: requestIDs, reply: reply})
+	claimed, err := response.Recv(ctx)
+	if err != nil {
+		return client.SubagentRequestClaim{}, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return claimed.Value, claimed.Err
 }
 
 // InstallGithubToken replaces the worker's token on its actor-owned relay
 // connection. This keeps export from opening a second connection while a turn
 // is active.
 func (h *ManagedSessionHandle) InstallGithubToken(ctx context.Context, token string) error {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::install_github_token")
+	reply, response := NewOneshot[error]()
+	h.RunOnConnection(ctx, &installGithubTokenJob{token: token, reply: reply})
+	installed, err := response.Recv(ctx)
+	if err != nil {
+		return fmt.Errorf("GitHub token refresh did not receive a relay result: %w", err)
+	}
+	return installed
 }
 
 func (h *ManagedSessionHandle) LeaseConnection(ctx context.Context, admission core.HoldsSession) (*ManagedSessionLease, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::lease_connection")
+	return h.leaseConnectionFor(ctx, LeaseModeNormal{}, admission)
 }
 
 // LeaseIdleConnection reserves a worker's control channel only once it is
 // safe to replace; nil when the worker is not idle.
 func (h *ManagedSessionHandle) LeaseIdleConnection(ctx context.Context, harness core.HarnessKind, replacement core.WorkerReplacement, admission core.HoldsSession) (*ManagedSessionLease, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::lease_idle_connection")
+	lease, err := h.leaseConnectionFor(ctx, LeaseModeIdleReplacement{Harness: harness, Replacement: replacement}, admission)
+	if err != nil {
+		var notIdle SessionNotIdle
+		if errors.As(err, &notIdle) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return lease, nil
 }
 
 func (h *ManagedSessionHandle) LeaseConnectionForIdleSuspend(ctx context.Context, admission core.HoldsSession, commandID string) (*ManagedSessionLease, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::lease_connection_for_idle_suspend")
+	return h.leaseConnectionFor(ctx, LeaseModeIdleSuspend{CommandID: commandID}, admission)
 }
 
 func (h *ManagedSessionHandle) leaseConnectionFor(ctx context.Context, mode LeaseMode, admission core.HoldsSession) (*ManagedSessionLease, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ManagedSessionHandle::lease_connection_for")
+	held := admission.Admission()
+	defer held.Release()
+	relayAdmission, err := held.Lease(ctx, h.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	reply, response := NewOneshot[Result[*ManagedSessionLease]]()
+	if err := h.Commands.Send(ctx, ActorCommandLease{
+		Admission: relayAdmission,
+		Returns:   h.Releases,
+		Mode:      mode,
+		Reply:     reply,
+	}); err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	leased, err := response.Recv(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return leased.Value, leased.Err
 }
 
 // claimSubagentRequestsJob is the relay job behind ClaimSubagentRequests.
@@ -269,11 +479,22 @@ type claimSubagentRequestsJob struct {
 }
 
 func (j *claimSubagentRequestsJob) Run(ctx context.Context, relay *RelayClient) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ClaimSubagentRequestsJob::run")
+	var result Result[client.SubagentRequestClaim]
+	if relay.ProtocolVersion() < core.RelayColocatedP2PProtocol {
+		result.Value = client.SubagentRequestClaim{Unsupported: true}
+	} else {
+		claimed, peerAccepted, err := relay.ClaimSubagentRequests(ctx, j.requestIDs)
+		if err != nil {
+			result.Err = errors.New(err.Error())
+		} else {
+			result.Value = client.SubagentRequestClaim{Claimed: claimed, PeerAcceptedRequestIDs: peerAccepted}
+		}
+	}
+	j.reply.Send(result)
 }
 
 func (j *claimSubagentRequestsJob) Refuse(err error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs ClaimSubagentRequestsJob::refuse")
+	j.reply.Send(Result[client.SubagentRequestClaim]{Err: errors.New(err.Error())})
 }
 
 // WakeWhenUsable is the trait's default: false.
@@ -286,11 +507,21 @@ type installGithubTokenJob struct {
 }
 
 func (j *installGithubTokenJob) Run(ctx context.Context, relay *RelayClient) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs InstallGithubTokenJob::run")
+	expected := core.GithubTokenSnapshotOf(j.token)
+	installed, err := relay.InstallGithubToken(ctx, j.token)
+	if err == nil && installed != expected {
+		err = errors.New("worker GitHub token fingerprint did not match after install")
+	}
+	if err != nil {
+		err = errors.New(err.Error())
+	}
+	if !j.reply.Send(err) {
+		slog.Debug("GitHub token refresh result receiver was dropped")
+	}
 }
 
 func (j *installGithubTokenJob) Refuse(err error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs InstallGithubTokenJob::refuse")
+	j.reply.Send(errors.New(err.Error()))
 }
 
 // WakeWhenUsable is the trait's default: false.
@@ -300,7 +531,7 @@ func (j *installGithubTokenJob) WakeWhenUsable() bool { return false }
 type SessionNotIdle struct{}
 
 func (SessionNotIdle) Error() string {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs SessionNotIdle::fmt")
+	return "session still has work in flight; upgrade deferred"
 }
 
 // PendingRelaySubmit is a submit the actor has accepted for queueing: its
@@ -310,7 +541,25 @@ type PendingRelaySubmit struct {
 }
 
 func (p PendingRelaySubmit) Wait(ctx context.Context) (uint64, error) {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs PendingRelaySubmit::wait")
+	reply, err := p.Response.Recv(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", client.DeliveryUnconfirmed{}, err)
+	}
+	if reply.Failure == nil {
+		return reply.Ordinal, nil
+	}
+	failure := reply.Failure
+	result := errors.New(failure.Failure.Message)
+	if failure.Code != nil {
+		result = fmt.Errorf("%w: %w", SubmitRefusalCode{Code: *failure.Code}, result)
+	}
+	switch {
+	case failure.Failure.Unconfirmed:
+		result = fmt.Errorf("%w: %w", client.DeliveryUnconfirmed{}, result)
+	case failure.Failure.Refused:
+		result = fmt.Errorf("%w: %w", client.Refused{}, result)
+	}
+	return 0, result
 }
 
 // PendingRelaySync is a sync the actor has accepted for queueing.
@@ -319,7 +568,11 @@ type PendingRelaySync struct {
 }
 
 func (p PendingRelaySync) Wait(ctx context.Context) error {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs PendingRelaySync::wait")
+	synced, err := p.Response.Recv(ctx)
+	if err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	return synced
 }
 
 // SubmitRefusalCode is in-process refusal detail; the client failure's wire
@@ -329,5 +582,16 @@ type SubmitRefusalCode struct {
 }
 
 func (e SubmitRefusalCode) Error() string {
-	panic("unported: mj-session-runtime/src/session_manager/handle.rs SubmitRefusalCode::fmt")
+	return fmt.Sprintf("relay refusal (%s)", relayErrorCodeDebug(e.Code))
+}
+
+// receiveActorReply waits for an actor's answer to a command whose reply is
+// an error (Rust's `result.await.context("session manager stopped")?
+// .map_err(anyhow::Error::msg)`).
+func (h *ManagedSessionHandle) receiveActorReply(ctx context.Context, result *OneshotReceiver[error]) error {
+	answer, err := result.Recv(ctx)
+	if err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	return answer
 }

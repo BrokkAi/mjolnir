@@ -1,14 +1,14 @@
 === machines without a runtime say why (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ───────                                                                                                    ────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its │                     │
 │hel ───────────────  │ build cache settings.                                                                        │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │   nas                             No runtime  ›                                        Add   │                     │
-│  │ No messages yet  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │  ───────────────────╯
-│  │                  │ that nas is up.                                                                              │  ────────── ◇   ⋯───╮
+│  │ No messages yet  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
+│  │                  │ that nas is up.                                                                              │                     │
 │                     │   local                           1 setting  ›                                               │                     │
 │                     │   builder                         No runtime  ›                                              │                     │
 │                     │ Save it; opening New session then finds what it can run and adds those runtimes.             │                     │
@@ -35,16 +35,16 @@
 Enter open · / searc                                                                                                     : / ? palette
 
 === detection adds each machine's runtimes under it (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ───────                                                                                                    ────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
 │hel ───────────────  │ hosts under Machines.                                                                        │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │   podman                          13 settings  ›                         Add                 │                     │
-│  │ No messages yet  │   builder                         4 settings  ›                          Detect runtimes     │  ───────────────────╯
-│  │                  │   builder-docker                  13 settings  ›                         Machines            │  ────────── ◇   ⋯───╮
+│  │ No messages yet  │   builder                         4 settings  ›                          Detect runtimes     │                     │
+│  │                  │   builder-docker                  13 settings  ›                         Machines            │                     │
 │                     │                                                                          Detection results   │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -71,16 +71,16 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === detection results lists each refusal and its fix (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ───────                                                                                                    ────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ─────────────────────────────────────────────────────────────── Detection results ╮                     │
 ╭ Sessions ─────────  │ Why the last Detect runtimes left each one out. Esc returns to Runtimes.                     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │ Podman on builder                                                                            │                     │
 │  Stopped  podman    │ Podman is not installed.                                                                     │                     │
-│  │ No messages yet  │                                                                                              │  ───────────────────╯
-│  │                  │ nas                                                                                          │  ────────── ◇   ⋯───╮
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │ nas                                                                                          │                     │
 │                     │ `ssh dev@nas.example.test true` failed: Connection timed out                                 │                     │
 │                     │   Fix: Check that nas.example.test is up.                                                    │                     │
 │                     │                                                                                              │                     │
@@ -107,16 +107,16 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === esc from detection results returns to runtimes (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ───────                                                                                                    ────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
 │hel ───────────────  │ hosts under Machines.                                                                        │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │   podman                          13 settings  ›                         Add                 │                     │
-│  │ No messages yet  │   builder                         4 settings  ›                          Detect runtimes     │  ───────────────────╯
-│  │                  │   builder-docker                  13 settings  ›                         Machines            │  ────────── ◇   ⋯───╮
+│  │ No messages yet  │   builder                         4 settings  ›                          Detect runtimes     │                     │
+│  │                  │   builder-docker                  13 settings  ›                         Machines            │                     │
 │                     │                                                                          Detection results   │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -143,16 +143,16 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === only the unreachable machine still lacks a runtime (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ───────                                                                                                    ────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its │                     │
 │hel ───────────────  │ build cache settings.                                                                        │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │   nas                             No runtime  ›                                        Add   │                     │
-│  │ No messages yet  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │  ───────────────────╯
-│  │                  │ that nas is up.                                                                              │  ────────── ◇   ⋯───╮
+│  │ No messages yet  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
+│  │                  │ that nas is up.                                                                              │                     │
 │                     │   local                           1 setting  ›                                               │                     │
 │                     │   builder                         7 settings  ›                                              │                     │
 │                     │                                                                                              │                     │

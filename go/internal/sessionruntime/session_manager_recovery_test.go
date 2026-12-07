@@ -1,0 +1,401 @@
+// Tests of mj-session-runtime/src/session_manager/tests.rs that exercise
+// recovery.rs: the worker recovery plans, run against real commands.
+
+package sessionruntime
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// Rust's `cfg!(test)` in recover_worker_admitted holds for this package's
+// tests: they recover workers that have no session.
+func init() {
+	allowRecoveryWithoutSession = true
+}
+
+// recoverWorker is Rust's cfg(test) `recover_worker`.
+func recoverWorker(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool) (WorkerRecoveryOutcome, error) {
+	return RecoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, restartUnresponsive, nil)
+}
+
+func skipRecoveryOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("#1296: process cancellation and relay recovery assume Unix")
+	}
+}
+
+// recoverySpec is a command with a purpose, as the Rust tests build them.
+func recoverySpec(program string, purpose string, args ...string) core.CommandSpec {
+	spec := core.NewCommandSpec(program, args)
+	if purpose != "" {
+		spec = spec.WithPurpose(purpose)
+	}
+	return spec
+}
+
+func withRecoveryEnv(spec core.CommandSpec, pairs ...string) core.CommandSpec {
+	env := map[string]string{}
+	for key, value := range spec.Env {
+		env[key] = value
+	}
+	for index := 0; index+1 < len(pairs); index += 2 {
+		env[pairs[index]] = pairs[index+1]
+	}
+	spec.Env = env
+	return spec
+}
+
+func recoveryRestartPlan(description string, commands ...core.CommandSpec) targets.WorkerControlPlan {
+	return targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{Description: description, Commands: commands})
+}
+
+func touchSpec(path string, purpose string) core.CommandSpec {
+	return recoverySpec("touch", purpose, path)
+}
+
+func mustExist(t *testing.T, path string, message string) {
+	t.Helper()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("%s: %v", message, err)
+	}
+}
+
+func mustNotExist(t *testing.T, path string, message string) {
+	t.Helper()
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal(message)
+	}
+}
+
+func expectOutcome(t *testing.T, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, want WorkerRecoveryOutcome) {
+	t.Helper()
+	got, err := recoverWorker(plan, restartUnresponsive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("outcome = %+v, want %+v", got, want)
+	}
+}
+
+// Hard-won: 9317fe87c: recovery exhausted its 30-second deadline during staging.
+func TestRecoveryAllowsPreparationLongerThanThePreviousThirtySecondDeadline(t *testing.T) {
+	skipRecoveryOnWindows(t)
+	directory := t.TempDir()
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:  smRecoverySourceTarget(),
+		LivenessProbe: smControlPlan(recoverySpec("sh", "probe slowly staged recovery", "-c", "sleep 31; printf dead")),
+		Restart: recoveryRestartPlan("restart after slow preparation",
+			recoverySpec("touch", "", filepath.Join(directory, "restarted"))),
+	}
+	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	mustExist(t, filepath.Join(directory, "restarted"), "the worker was not restarted")
+}
+
+func TestOnlyDeadWorkerConnectionFailuresRequestARestart(t *testing.T) {
+	// The wording is deliberately unlike anything a matcher could have
+	// been written against: the marker, not the message, decides.
+	reworded := fmt.Errorf("connect to the session worker for checkpoint: %w",
+		NewRelayTransportDead("the session proxy vanished mid-conversation"))
+	if !WorkerConnectNeedsRestart(reworded) {
+		t.Fatalf("%v does not request a restart", reworded)
+	}
+	if WorkerConnectAllowsLiveRestart(reworded) {
+		t.Fatal("a transport that never failed its handshake allows a live restart")
+	}
+
+	// Text alone proves nothing now, not even the exact text the producing
+	// sites still use: an unmarked failure must never restart a worker.
+	for _, detail := range []string{
+		"relay proxy disconnected during hello",
+		"Connection refused (os error 111)",
+		"relay negotiated unsupported protocol 9",
+		"controller projection is corrupt",
+	} {
+		if WorkerConnectNeedsRestart(errors.New(detail)) {
+			t.Fatalf("%q requests a restart", detail)
+		}
+	}
+}
+
+func TestRecoveryRestartsALiveWorkerOnlyAfterAFailedHandshake(t *testing.T) {
+	skipRecoveryOnWindows(t)
+	directory := t.TempDir()
+	restarted := filepath.Join(directory, "restarted")
+	recovery := func(liveness string) sessiontypes.WorkerRecoveryPlan {
+		return sessiontypes.WorkerRecoveryPlan{
+			SourceTarget: smRecoverySourceTarget(),
+			Workspace: &sessiontypes.WorkerWorkspace{
+				Target:    core.ManagedWorktreeTargetLocal{},
+				Directory: directory,
+			},
+			LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", liveness+"\n")),
+			Restart:       recoveryRestartPlan("restart test worker", touchSpec(restarted, "restart test worker")),
+		}
+	}
+
+	expectOutcome(t, recovery("alive"), false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive})
+	mustNotExist(t, restarted, "a live worker must not be restarted")
+
+	expectOutcome(t, recovery("starting"), true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting})
+	mustNotExist(t, restarted, "a worker recovering its journal must not be restarted")
+
+	expectOutcome(t, recovery("alive"), true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive})
+	mustExist(t, restarted, "a worker that cannot serve a fresh handshake is restarted")
+	if err := os.Remove(restarted); err != nil {
+		t.Fatal(err)
+	}
+
+	expectOutcome(t, recovery("dead"), false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	mustExist(t, restarted, "a confirmed dead worker is restarted")
+}
+
+func TestRecoveryReportsAMissingBareWorkspaceWithoutRestarting(t *testing.T) {
+	skipRecoveryOnWindows(t)
+	directory := t.TempDir()
+	missing := filepath.Join(directory, "removed-worktree")
+	restarted := filepath.Join(directory, "worker-restarted")
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget: smRecoverySourceTarget(),
+		Workspace: &sessiontypes.WorkerWorkspace{
+			Target:    core.ManagedWorktreeTargetLocal{},
+			Directory: missing,
+		},
+		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
+		Restart:       recoveryRestartPlan("must not restart missing workspace worker", touchSpec(restarted, "restart test worker")),
+	}
+
+	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindWorkspaceMissing, WorkspaceMissing: missing})
+	mustNotExist(t, restarted, "a missing workspace must not be restarted")
+}
+
+func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
+	skipRecoveryOnWindows(t)
+	// The storage board is per process; this host name is this test's own.
+	host := "full-disk-recovery-host"
+	directory := t.TempDir()
+	restarted := filepath.Join(directory, "worker-restarted")
+	stoppedAt := time.Now().UTC().Add(-60 * time.Second)
+	// The marker says the harness never opened; the full disk is why, so
+	// space returning must restart it rather than end in Error.
+	exitRecord := fmt.Sprintf(
+		`{"reason":"relay coordinator failed: append journal: No space left on device (os error 28)","refusal":null,"at":"%s","version":"test","recent_log":["failed diagnostic\n"],"harness_startup_failure":{"message":"ACP runtime failed: No space left on device (os error 28)"}}    `,
+		stoppedAt.Format("2006-01-02T15:04:05Z"))
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget: core.TargetLocatorSshBare{
+			Host: host,
+			// The workspace is on a mount of its own, apart from the worker
+			// root, and the exit record does not say which one was full.
+			Workspace: "/home/jonathan/Projects/app",
+		},
+		ExitRecord:    ptrTo(recoverySpec("printf", "read test worker exit record", "%s", exitRecord)),
+		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
+		Restart:       recoveryRestartPlan("restart test worker", touchSpec(restarted, "restart test worker")),
+	}
+
+	outcome, err := recoverWorker(plan, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Kind != WorkerRecoveryOutcomeKindStorageFull {
+		t.Fatalf("expected a full-disk wait, got %+v", outcome)
+	}
+	if outcome.Host != host {
+		t.Fatalf("host = %q", outcome.Host)
+	}
+	if !strings.HasPrefix(outcome.Problem, "disk full: ") {
+		t.Fatal(outcome.Problem)
+	}
+	if !strings.Contains(outcome.Problem, "No space left on device") {
+		t.Fatal(outcome.Problem)
+	}
+	mustNotExist(t, restarted, "a worker on a full disk was restarted")
+
+	// Still full by measurement: still no restart.
+	now := uint64(time.Now().Unix())
+	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 0, 40<<30)}, now)
+	outcome, err = recoverWorker(plan, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Kind != WorkerRecoveryOutcomeKindStorageFull {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	mustNotExist(t, restarted, "a worker on a full disk was restarted")
+
+	// The worker root has room, but the workspace's mount is still full: a
+	// restart would fail the same way.
+	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 40<<30, 0)}, now)
+	outcome, err = recoverWorker(plan, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Kind != WorkerRecoveryOutcomeKindStorageFull {
+		t.Fatalf("expected a wait on the workspace's mount, got %+v", outcome)
+	}
+	if !strings.Contains(outcome.Problem, "/home/jonathan/Projects") {
+		t.Fatal(outcome.Problem)
+	}
+	mustNotExist(t, restarted, "a worker on a full mount was restarted")
+
+	// Space was freed. The old exit record predates this measurement, so it
+	// no longer holds recovery back.
+	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 40<<30, 40<<30)}, now+1)
+	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	mustExist(t, restarted, "recovery did not resume once space was free")
+}
+
+func ptrTo[T any](value T) *T { return &value }
+
+func TestRecoveryReplacesOnlyAStaleWorkerBinaryBeforeRestart(t *testing.T) {
+	skipRecoveryOnWindows(t)
+	directory := t.TempDir()
+	source := filepath.Join(directory, "current-worker")
+	refreshed := filepath.Join(directory, "worker-refreshed")
+	restarted := filepath.Join(directory, "worker-restarted")
+	contents := "current worker binary" + core.WorkerBuildStamp()
+	if err := os.WriteFile(source, []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(contents))
+	currentDigest := core.LowerHex(digest[:])
+	recovery := func(installedDigest string, requireRefresh bool) sessiontypes.WorkerRecoveryPlan {
+		var restart core.CommandSpec
+		if requireRefresh {
+			restart = recoverySpec("sh", "restart test worker", "-c", `test -f "$MJ_TEST_REFRESHED" && touch -- "$MJ_TEST_RESTARTED"`)
+		} else {
+			restart = touchSpec(restarted, "restart test worker")
+		}
+		restart = withRecoveryEnv(restart, "MJ_TEST_REFRESHED", refreshed, "MJ_TEST_RESTARTED", restarted)
+		return sessiontypes.WorkerRecoveryPlan{
+			SourceTarget:  smRecoverySourceTarget(),
+			LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
+			BinaryRefresh: sessiontypes.WorkerBinaryRefreshPrepared{Plan: sessiontypes.WorkerBinaryRefreshPlan{
+				Source:          source,
+				InstalledDigest: recoverySpec("printf", "identify test worker binary", installedDigest+"  /worker/hel\n"),
+				Replace: core.CommandPlan{
+					Description: "refresh test worker",
+					Commands:    []core.CommandSpec{touchSpec(refreshed, "refresh test worker")},
+				},
+			}},
+			Restart: recoveryRestartPlan("restart test worker", restart),
+		}
+	}
+
+	expectOutcome(t, recovery(currentDigest, false), false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	mustNotExist(t, refreshed, "a current binary must not be copied")
+	mustExist(t, restarted, "the worker was not restarted")
+
+	if err := os.Remove(restarted); err != nil {
+		t.Fatal(err)
+	}
+	expectOutcome(t, recovery(strings.Repeat("0", 64), true), false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	mustExist(t, refreshed, "a stale binary must be refreshed")
+	mustExist(t, restarted, "refresh must finish before restart")
+}
+
+func TestRecoveryRefreshesAStaleLaunchConfigBeforeRestart(t *testing.T) {
+	skipRecoveryOnWindows(t)
+	directory := t.TempDir()
+	refreshed := filepath.Join(directory, "launch-refreshed")
+	restarted := filepath.Join(directory, "worker-restarted")
+	restart := withRecoveryEnv(
+		recoverySpec("sh", "restart test worker", "-c", `test -f "$MJ_TEST_REFRESHED" && touch -- "$MJ_TEST_RESTARTED"`),
+		"MJ_TEST_REFRESHED", refreshed, "MJ_TEST_RESTARTED", restarted)
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:  smRecoverySourceTarget(),
+		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
+		LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{
+			ExpectedSHA256:  strings.Repeat("a", 64),
+			InstalledDigest: recoverySpec("printf", "identify test launch config", strings.Repeat("b", 64)+"  /worker/launch.json\n"),
+			Replace: core.CommandPlan{
+				Description: "refresh test launch config",
+				Commands:    []core.CommandSpec{touchSpec(refreshed, "refresh test launch config")},
+			},
+		},
+		Restart: recoveryRestartPlan("restart test worker", restart),
+	}
+
+	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	mustExist(t, refreshed, "the launch config was not refreshed")
+	mustExist(t, restarted, "config refresh must finish before restart")
+}
+
+func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
+	skipRecoveryOnWindows(t)
+	directory := t.TempDir()
+	targetStarted := filepath.Join(directory, "target-started")
+	workerRestarted := filepath.Join(directory, "worker-restarted")
+	inspection := func(status string) string {
+		encoded, err := json.Marshal([]map[string]any{{
+			"Config": map[string]any{"Labels": map[string]string{
+				core.ManagedLabel: "true",
+				core.SessionLabel: "session-1",
+			}},
+			"State": map[string]any{"Status": status},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	inspect := withRecoveryEnv(
+		recoverySpec("sh", "inspect test target", "-c",
+			`if [ -f "$MJ_TEST_TARGET_STARTED" ]; then printf '%s\n' "$MJ_TEST_RUNNING"; else printf '%s\n' "$MJ_TEST_EXITED"; fi`),
+		"MJ_TEST_TARGET_STARTED", targetStarted,
+		"MJ_TEST_RUNNING", inspection("running"),
+		"MJ_TEST_EXITED", inspection("exited"))
+	start := withRecoveryEnv(
+		recoverySpec("sh", "start test target", "-c", `touch -- "$MJ_TEST_TARGET_STARTED"`),
+		"MJ_TEST_TARGET_STARTED", targetStarted)
+	liveness := withRecoveryEnv(
+		recoverySpec("sh", "probe test worker after target start", "-c", `test -f "$MJ_TEST_TARGET_STARTED" && printf 'dead\n'`),
+		"MJ_TEST_TARGET_STARTED", targetStarted)
+
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget: smRecoverySourceTarget(),
+		Target: &core.TargetRecoveryPlan{
+			Exists:    recoverySpec("true", "check test target"),
+			Inspect:   inspect,
+			Start:     start,
+			SessionID: "session-1",
+		},
+		LivenessProbe: smControlPlan(liveness),
+		Restart:       recoveryRestartPlan("restart test worker", touchSpec(workerRestarted, "restart test worker")),
+	}
+	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	mustExist(t, targetStarted, "the target was not started")
+	mustExist(t, workerRestarted, "the worker was not restarted")
+}
+
+func TestRecoveryReportsAMissingTargetWithoutRunningWorkerCommands(t *testing.T) {
+	skipRecoveryOnWindows(t)
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget: smRecoverySourceTarget(),
+		Target: &core.TargetRecoveryPlan{
+			Exists:    recoverySpec("false", ""),
+			Inspect:   recoverySpec("false", ""),
+			Start:     recoverySpec("false", ""),
+			SessionID: "session-1",
+		},
+		LivenessProbe: smControlPlan(recoverySpec("false", "")),
+		Restart:       recoveryRestartPlan("must not restart", recoverySpec("false", "")),
+	}
+	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing})
+}

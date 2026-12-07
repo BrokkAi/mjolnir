@@ -4,10 +4,25 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+var (
+	_ client.SessionHandleBackend      = (*ClientSessionHandle)(nil)
+	_ client.TranscriptHistoryBackend  = (*ClientSessionHandle)(nil)
+	_ client.GithubTokenBackend        = (*ClientSessionHandle)(nil)
+	_ client.SubagentClaimBackend      = (*ClientSessionHandle)(nil)
+	_ client.SessionControlBackend     = (*ClientSessionControl)(nil)
+	_ client.ParentMessageRouteBackend = (*ClientSessionControl)(nil)
+	_ client.SessionSnapshotBackend    = (*ClientSessionControl)(nil)
+	_ client.FindSessionBackend        = (*ClientSessionControl)(nil)
 )
 
 // ClientSessionHandle adapts a ManagedSessionHandle to
@@ -16,78 +31,136 @@ type ClientSessionHandle struct {
 	Handle *ManagedSessionHandle
 }
 
-func (h *ClientSessionHandle) ToolCallDetail(ctx context.Context, stableID string) (*core.ToolCallDetailResult, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::tool_call_detail")
+func (h *ClientSessionHandle) ToolCallDetail(ctx context.Context, stableID string) (core.ToolCallDetailResult, error) {
+	sessionID := h.Handle.SessionID
+	detail, err := relayBlocking(ctx, "tool detail lookup task failed", func() (core.ToolCallDetailResult, error) {
+		return LoadToolCallDetailWithCheckpointFallback(sessionID, stableID)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tool detail lookup task failed: %w", err)
+	}
+	return detail, nil
 }
 
 func (h *ClientSessionHandle) TranscriptHistory(ctx context.Context, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::transcript_history")
+	sessionID := h.Handle.SessionID
+	page, err := relayBlocking(ctx, "earlier conversation history task failed", func() (*core.TranscriptHistoryPage, error) {
+		page, err := store.LoadTranscriptHistory(sessionID, before, 128)
+		if err != nil {
+			return nil, err
+		}
+		if page == nil {
+			return nil, errors.New("session history is unavailable")
+		}
+		return page, nil
+	})
+	if err != nil {
+		return core.TranscriptHistoryPage{}, err
+	}
+	return *page, nil
 }
 
 func (h *ClientSessionHandle) SearchPrompts(ctx context.Context, bundleID string, scope core.HistoryScope, query string, after *core.HistoryCursor, limit int) (core.PromptHistoryPage, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::search_prompts")
+	sessionID := h.Handle.SessionID
+	page, err := relayBlocking(ctx, "history search task", func() (core.PromptHistoryPage, error) {
+		return store.SearchPromptPage(sessionID, bundleID, scope, query, after, limit)
+	})
+	if err != nil {
+		return core.PromptHistoryPage{}, fmt.Errorf("history search task: %w", err)
+	}
+	return page, nil
 }
 
 func (h *ClientSessionHandle) SessionPrompts(ctx context.Context) ([]core.PromptHistoryEntry, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::session_prompts")
+	sessionID := h.Handle.SessionID
+	prompts, err := relayBlocking(ctx, "session history task", func() ([]core.PromptHistoryEntry, error) {
+		return store.SessionPrompts(sessionID)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("session history task: %w", err)
+	}
+	return prompts, nil
 }
 
-// ConfigResult is the stored result of a config command: the outer pointer is
-// nil when the command is unknown, the inner one nil when it succeeded.
-func (h *ClientSessionHandle) ConfigResult(ctx context.Context, commandID string) (**string, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::config_result")
+// ConfigResult is the outcome of a configuration command: done is false while
+// it is pending; otherwise rejection is the reason it was refused, nil when it
+// succeeded.
+func (h *ClientSessionHandle) ConfigResult(ctx context.Context, commandID string) (rejection *string, done bool, err error) {
+	sessionID := h.Handle.SessionID
+	type outcome struct {
+		rejection *string
+		done      bool
+	}
+	result, err := relayBlocking(ctx, "read configuration completion task", func() (outcome, error) {
+		rejection, done, err := store.LoadConfigResult(sessionID, commandID)
+		return outcome{rejection, done}, err
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("read configuration completion task: %w", err)
+	}
+	return result.rejection, result.done, nil
 }
 
 func (h *ClientSessionHandle) CloneBox() client.SessionHandleBackend {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::clone_box")
+	return &ClientSessionHandle{Handle: h.Handle.Clone()}
 }
 
 func (h *ClientSessionHandle) SessionID() string {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::session_id")
+	return h.Handle.SessionID
 }
 
 func (h *ClientSessionHandle) View() client.ManagedSessionView {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::view")
+	return h.Handle.CurrentView()
 }
 
 func (h *ClientSessionHandle) IsStopped() bool {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::is_stopped")
+	return h.Handle.IsStopped()
 }
 
 func (h *ClientSessionHandle) HasChanged() (bool, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::has_changed")
+	return h.Handle.HasChanged()
 }
 
 func (h *ClientSessionHandle) Changed(ctx context.Context) (client.ManagedSessionView, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::changed")
+	return h.Handle.Changed(ctx)
 }
 
 func (h *ClientSessionHandle) EnqueueSubmit(ctx context.Context, commandID string, command core.RelayCommand) (client.PendingRelaySubmit, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::enqueue_submit")
+	pending, err := h.Handle.EnqueueSubmit(ctx, commandID, command)
+	if err != nil {
+		return client.PendingRelaySubmit{}, err
+	}
+	return client.NewPendingRelaySubmit(pending.Wait), nil
 }
 
 func (h *ClientSessionHandle) EnqueueSync(ctx context.Context) (client.PendingRelaySync, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::enqueue_sync")
+	pending, err := h.Handle.EnqueueSync(ctx)
+	if err != nil {
+		return client.PendingRelaySync{}, err
+	}
+	return client.NewPendingRelaySync(pending.Wait), nil
 }
 
 func (h *ClientSessionHandle) RespondElicitation(ctx context.Context, elicitationID string, response core.ElicitationResponse) error {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::respond_elicitation")
+	return h.Handle.RespondElicitation(ctx, elicitationID, response)
 }
 
 func (h *ClientSessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::stop_background_task")
+	return h.Handle.StopBackgroundTask(ctx, backgroundTaskID)
 }
 
 func (h *ClientSessionHandle) InstallGithubToken(ctx context.Context, token string) error {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::install_github_token")
+	return h.Handle.InstallGithubToken(ctx, token)
 }
 
 func (h *ClientSessionHandle) ClaimSubagentRequests(ctx context.Context, requestIDs []string) (client.SubagentRequestClaim, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::claim_subagent_requests")
+	return h.Handle.ClaimSubagentRequests(ctx, requestIDs)
 }
 
+// Reviewer drives the session's reviewer. The role is not routed: this
+// handle's actor owns one reviewer connection.
 func (h *ClientSessionHandle) Reviewer(ctx context.Context, role *string, action client.ReviewerAction) (client.ReviewerOutcome, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionHandle::reviewer")
+	return h.Handle.Reviewer(ctx, action)
 }
 
 // ClientSessionControl adapts a SessionManagerControl to
@@ -97,55 +170,154 @@ type ClientSessionControl struct {
 }
 
 func (c *ClientSessionControl) ParentMessageRoute(ctx context.Context, sessionID string) (client.ParentMessageRoute, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionControl::parent_message_route")
+	reply, response := NewOneshot[client.ParentMessageRoute]()
+	if err := c.Control.Launches.Send(StartingEventRoute{SessionID: sessionID, Reply: reply}); err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	route, err := response.Recv(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return route, nil
 }
 
 func (c *ClientSessionControl) Snapshot(ctx context.Context, sessionID string) (core.MaterializedSession, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionControl::snapshot")
+	handle, err := c.Control.FindSession(ctx, sessionID)
+	if err != nil {
+		return core.MaterializedSession{}, err
+	}
+	if handle != nil {
+		defer handle.View.Close()
+		if err := handle.SyncNow(ctx); err != nil {
+			return core.MaterializedSession{}, err
+		}
+		snapshot := handle.CurrentView().Snapshot
+		if snapshot == nil {
+			return core.MaterializedSession{}, errors.New("session has no transcript yet")
+		}
+		return snapshot.Materialized, nil
+	}
+	loaded, err := relayBlocking(ctx, "load reviewer transcript", func() (*core.MaterializedSession, error) {
+		return store.LoadMaterializedSession(sessionID)
+	})
+	if err != nil {
+		return core.MaterializedSession{}, fmt.Errorf("load reviewer transcript: %w", err)
+	}
+	if loaded == nil {
+		return core.MaterializedSession{}, errors.New("session transcript is unavailable")
+	}
+	return *loaded, nil
 }
 
 func (c *ClientSessionControl) Session(ctx context.Context, sessionID string) (client.SessionHandle, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionControl::session")
+	handle, err := c.Control.Session(ctx, sessionID)
+	if err != nil {
+		return client.SessionHandle{}, err
+	}
+	return handle.Client(), nil
 }
 
 func (c *ClientSessionControl) FindSession(ctx context.Context, sessionID string) (*client.SessionHandle, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs ClientSessionControl::find_session")
+	handle, err := c.Control.FindSession(ctx, sessionID)
+	if err != nil || handle == nil {
+		return nil, err
+	}
+	narrowed := handle.Client()
+	return &narrowed, nil
 }
 
 // RegisterStartingBlocking is called off the runtime before committing a
 // newly addressable child.
 func (c SessionManagerControl) RegisterStartingBlocking(sessionID string) (*StartingSessionRegistration, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs SessionManagerControl::register_starting_blocking")
+	reply, response := NewOneshot[Result[*StartingSessionRegistration]]()
+	if err := c.Launches.Send(StartingEventRegister{SessionID: sessionID, Launches: c.Launches, Reply: reply}); err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	registered, err := response.Recv(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return registered.Value, registered.Err
 }
 
 // RestoreStarting restores ownership of an already committed child create
 // before serving messages or resuming its launch after daemon replacement.
 func (c SessionManagerControl) RestoreStarting(ctx context.Context, sessionID string) error {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs SessionManagerControl::restore_starting")
+	reply, response := NewOneshot[error]()
+	if err := c.Launches.Send(StartingEventRestore{SessionID: sessionID, Reply: reply}); err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	restored, err := response.Recv(ctx)
+	if err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	return restored
 }
 
 // Client narrows this controller-owned manager to session lookup for a
 // control surface.
 func (c SessionManagerControl) Client() client.SessionControl {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs SessionManagerControl::client")
+	return client.NewSessionControl(&ClientSessionControl{Control: c})
 }
 
 func (c SessionManagerControl) Session(ctx context.Context, sessionID string) (*ManagedSessionHandle, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs SessionManagerControl::session")
+	handle, err := c.FindSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if handle == nil {
+		return nil, fmt.Errorf("session %s is not managed", sessionID)
+	}
+	return handle, nil
 }
 
 // FindSession is the session's handle, or nil while it has no actor.
 func (c SessionManagerControl) FindSession(ctx context.Context, sessionID string) (*ManagedSessionHandle, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs SessionManagerControl::find_session")
+	reply, response := NewOneshot[*ManagedSessionHandle]()
+	if err := c.Commands.Send(ctx, ManagerCommandSession{SessionID: sessionID, Reply: reply}); err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	// Awaiting a oneshot consumes its receiver in Rust, so giving up closes the
+	// reply for the manager, which then sees its caller gone.
+	defer response.Drop()
+	handle, err := response.Recv(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return handle, nil
 }
 
 // WaitForSessionReady waits until the session manager has a live actor
 // matching the session's current target, without polling or a guessed
 // timeout.
 func (c SessionManagerControl) WaitForSessionReady(ctx context.Context, sessionID string) (*ManagedSessionHandle, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs SessionManagerControl::wait_for_session_ready")
+	reply, response := NewOneshot[Result[*ManagedSessionHandle]]()
+	if err := c.Commands.Send(ctx, ManagerCommandWaitForSession{SessionID: sessionID, Reply: reply}); err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	ready, err := response.Recv(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("session manager stopped: %w", err)
+	}
+	return ready.Value, ready.Err
 }
 
 func (c SessionManagerControl) WaitForSession(ctx context.Context, sessionID string, timeout time.Duration) (*ManagedSessionHandle, error) {
-	panic("unported: mj-session-runtime/src/session_manager/client_backend.rs SessionManagerControl::wait_for_session")
+	bounded, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		handle, err := c.Session(bounded, sessionID)
+		if err == nil {
+			return handle, nil
+		}
+		slog.Debug(fmt.Sprintf("waiting for session actor: %v", err), "session_id", sessionID)
+		select {
+		case <-time.After(25 * time.Millisecond):
+		case <-bounded.Done():
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("session %s did not become available within %d seconds", sessionID, int64(timeout/time.Second))
+		}
+	}
 }

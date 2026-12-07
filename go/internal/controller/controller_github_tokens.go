@@ -1,0 +1,44 @@
+// Port of mj-controller/src/controller/github_tokens.rs.
+
+// The controller's GitHub credentials, read from its configuration and
+// records by `crate::github_app`.
+
+package controller
+
+import (
+	"context"
+
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+)
+
+// Reject a new bundle before admitting its session when its repositories
+// resolve to more than one App installation.
+func (c *Controller) ValidateGithubBundleInstallations(ctx context.Context, bundleID string) error {
+	// A typed nil pointer must not become a non-nil error.
+	if selection := sessionruntime.ValidateBundleInstallations(ctx, &c.Config, bundleID); selection != nil {
+		return selection
+	}
+	return nil
+}
+
+// Resolve this session's GitHub credential, using the App installation
+// selected by its accepted repository bundle.
+func (c *Controller) GithubTokenForSession(ctx context.Context, sessionID string) (string, bool, error) {
+	return optionalToken(sessionruntime.TokenForSession(ctx, &c.Config, &c.State, sessionID))
+}
+
+func (c *Controller) GithubTokenForRepository(ctx context.Context, owner string, repo string, sessionID string) (string, bool, error) {
+	return optionalToken(sessionruntime.TokenForRepository(ctx, &c.Config, &c.State, owner, repo, sessionID))
+}
+
+func (c *Controller) githubTokenForRepositoryPreflight(ctx context.Context, sessionID string) (string, bool, error) {
+	return optionalToken(sessionruntime.TokenForRepositoryPreflight(ctx, &c.Config, &c.State, sessionID))
+}
+
+// optionalToken is Rust's `Result<Option<String>>` for a token.
+func optionalToken(token *string, err error) (string, bool, error) {
+	if err != nil || token == nil {
+		return "", false, err
+	}
+	return *token, true, nil
+}
