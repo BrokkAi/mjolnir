@@ -405,11 +405,14 @@ fn id(index: usize) -> String {
 }
 
 impl Budget {
-    /// Nothing may happen; a scenario switches on what it needs.
-    fn none() -> Self {
+    /// The environment faults every scenario allows, and no other action. A
+    /// scenario switches on the actions it needs and may raise a fault, but
+    /// never lower one: `init_states` refuses a model that does.
+    fn faults() -> Self {
         Self {
-            crash: 0,
-            worker_crash: 0,
+            crash: 1,
+            worker_crash: 1,
+            lost: 1,
             regs: 0,
             wakes: 0,
             parks: 0,
@@ -419,7 +422,6 @@ impl Budget {
             resume: 0,
             disconnect: 0,
             upgrades: 0,
-            lost: 0,
             conn_drop: 0,
         }
     }
@@ -431,12 +433,12 @@ type Slots = [Option<Rec>; 2];
 type Scenario = fn(Mutant) -> Borrow;
 
 impl Borrow {
-    fn scenario(mutant: Mutant, init: Vec<Slots>, mut budget: Budget) -> Self {
-        // Every scenario allows each environment fault at least once, and
-        // `borrow_machine_model` requires every scenario to reach each one.
-        budget.crash = budget.crash.max(1);
-        budget.worker_crash = budget.worker_crash.max(1);
-        budget.lost = budget.lost.max(1);
+    fn scenario(mutant: Mutant, init: Vec<Slots>, actions: impl FnOnce(&mut Budget)) -> Self {
+        // Every scenario starts with each environment fault once; `actions`
+        // adds what the scenario does. `init_states` refuses a model with a
+        // fault at zero, so no scenario or test can turn one off.
+        let mut budget = Budget::faults();
+        actions(&mut budget);
         Self {
             mutant,
             harness: HarnessKind::Claude,
@@ -459,10 +461,9 @@ impl Borrow {
                 // Two free slots: competing registrations.
                 [None, None],
             ],
-            Budget {
-                regs: 2,
-                ops: 1,
-                ..Budget::none()
+            |b| {
+                b.regs = 2;
+                b.ops = 1;
             },
         );
         model.kinds = vec![SubagentKind::Worker, SubagentKind::Reviewer];
@@ -472,15 +473,10 @@ impl Borrow {
     /// The registration fences that need no repair: one live oracle and the
     /// container-upgrade fence.
     fn registration(mutant: Mutant) -> Self {
-        let mut model = Self::scenario(
-            mutant,
-            vec![[None, None]],
-            Budget {
-                regs: 2,
-                upgrades: 1,
-                ..Budget::none()
-            },
-        );
+        let mut model = Self::scenario(mutant, vec![[None, None]], |b| {
+            b.regs = 2;
+            b.upgrades = 1;
+        });
         model.kinds = vec![SubagentKind::Worker, SubagentKind::Oracle];
         model
     }
@@ -493,14 +489,11 @@ impl Borrow {
         let mut model = Self::scenario(
             mutant,
             vec![[Some(rec(Running, worker)), Some(rec(Parked, worker))]],
-            Budget {
-                ops: 1,
-                prompts: 1,
-                wakes: 1,
-                replace: 1,
-                worker_crash: 1,
-                crash: 1,
-                ..Budget::none()
+            |b| {
+                b.ops = 1;
+                b.prompts = 1;
+                b.wakes = 1;
+                b.replace = 1;
             },
         );
         // Room for a wake next to the running borrower.
@@ -515,10 +508,9 @@ impl Borrow {
         Self::scenario(
             mutant,
             vec![[Some(rec(SessionState::Error, worker)), None]],
-            Budget {
-                regs: 1,
-                ops: 1,
-                ..Budget::none()
+            |b| {
+                b.regs = 1;
+                b.ops = 1;
             },
         )
     }
@@ -535,11 +527,10 @@ impl Borrow {
                 ],
                 [None, None],
             ],
-            Budget {
-                regs: 2,
-                wakes: 2,
-                parks: 1,
-                ..Budget::none()
+            |b| {
+                b.regs = 2;
+                b.wakes = 2;
+                b.parks = 1;
             },
         )
     }
@@ -552,15 +543,10 @@ impl Borrow {
             kind: SubagentKind::Worker,
             prompt: true,
         };
-        let mut model = Self::scenario(
-            mutant,
-            vec![[Some(stopped), None]],
-            Budget {
-                ops: 1,
-                resume: 1,
-                ..Budget::none()
-            },
-        );
+        let mut model = Self::scenario(mutant, vec![[Some(stopped), None]], |b| {
+            b.ops = 1;
+            b.resume = 1;
+        });
         model.resume_reachable = true;
         model
     }
@@ -579,12 +565,11 @@ impl Borrow {
                 Some(rec(SessionState::Running, worker)),
                 Some(rec(SessionState::Parked, worker)),
             ]],
-            Budget {
-                ops: 1,
-                prompts: 1,
-                wakes: 1,
-                regs: 1,
-                ..Budget::none()
+            |b| {
+                b.ops = 1;
+                b.prompts = 1;
+                b.wakes = 1;
+                b.regs = 1;
             },
         );
         model.uploads = true;
@@ -836,6 +821,10 @@ impl Model for Borrow {
     type Action = Action;
 
     fn init_states(&self) -> Vec<State> {
+        assert!(
+            self.budget.crash > 0 && self.budget.worker_crash > 0 && self.budget.lost > 0,
+            "a scenario may not disable a fault: daemon crash, worker crash or lost reply"
+        );
         self.init
             .iter()
             .map(|slots| {
@@ -2235,6 +2224,15 @@ fn a_restart_leaves_an_interrupted_turn_queued() {
     assert!(!restart_recovery(false, false));
 }
 
+/// No scenario or test can turn a fault off: the model refuses to start.
+#[test]
+#[should_panic(expected = "may not disable a fault")]
+fn a_model_with_a_fault_off_is_refused() {
+    let mut model = Borrow::gate(Mutant::None);
+    model.budget.lost = 0;
+    let _ = model.init_states();
+}
+
 #[test]
 fn borrow_machine_registration_scenario() {
     check_scenario("registration", Borrow::registration);
@@ -2449,13 +2447,11 @@ fn known_defect_wake_cap_race() {
 #[test]
 fn known_defect_connection_drop_unfences_a_repair() {
     let mut model = Borrow::repair_scenario(Mutant::None);
-    // Only what the counterexample needs, so it reads short.
-    model.budget = Budget {
-        ops: 1,
-        prompts: 1,
-        conn_drop: 1,
-        ..Budget::none()
-    };
+    // Narrow the other actions, not the faults, so the counterexample reads
+    // short: every fault stays on.
+    model.budget.conn_drop = 1;
+    model.budget.wakes = 0;
+    model.budget.replace = 0;
     println!(
         "connection drop during repair: {:?}",
         actions_of(run(model).assert_any_discovery("repair_fences_checkout"))
@@ -2468,12 +2464,9 @@ fn known_defect_connection_drop_unfences_a_repair() {
 #[test]
 fn known_defect_connection_drop_opens_a_window_in_an_upload() {
     let mut model = Borrow::upload(Mutant::None);
-    model.budget = Budget {
-        ops: 1,
-        prompts: 1,
-        conn_drop: 1,
-        ..Budget::none()
-    };
+    model.budget.conn_drop = 1;
+    model.budget.wakes = 0;
+    model.budget.regs = 0;
     println!(
         "connection drop during upload: {:?}",
         actions_of(run(model).assert_any_discovery("upload_fences_its_target"))
