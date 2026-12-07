@@ -1679,7 +1679,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 }
 
 func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
-	for _, corruption := range []string{"json", "payload", "metadata", "gap", "link", "latest"} {
+	for _, corruption := range []string{"json", "payload", "metadata", "gap", "link", "latest", "missing_frontier"} {
 		root := t.TempDir()
 		relay := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
 		for index := 1; index <= 4; index++ {
@@ -1703,6 +1703,8 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = 'invalid' WHERE ordinal = 2")
 		case "gap":
 			dbExec(relay.db.conn, "DELETE FROM outbox_events WHERE ordinal = 2")
+		case "missing_frontier":
+			dbExec(relay.db.conn, "DELETE FROM outbox_events WHERE ordinal = 4")
 		default:
 			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 4")
 		}
@@ -1715,7 +1717,7 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			},
 		}
 		expected := events[2]
-		if corruption == "latest" {
+		if corruption == "latest" || corruption == "missing_frontier" {
 			expected = events[3]
 		}
 		response := relay.Handle(request)
@@ -1759,7 +1761,7 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 		if !isDetail || refusalDetail.EarliestAvailable != expected.Ordinal || refusalDetail.EarliestDigest != expected.Digest {
 			t.Fatalf("%s: refusal detail %#v", corruption, refusal.Detail)
 		}
-		if corruption != "latest" {
+		if corruption != "latest" && corruption != "missing_frontier" {
 			retry := relay.Handle(core.RelayRequestEnvelope{
 				RequestID:       "retry",
 				ProtocolVersion: core.RelayProtocolVersion,
@@ -1776,7 +1778,7 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			t.Fatalf("%s: the damaged outbox warmed", corruption)
 		}
 		relay.Shutdown()
-		if reopened, err := DurableRelayOpen(root, "corrupt", "test"); err == nil {
+		if reopened, err := DurableRelayOpen(root, "corrupt-test", "test"); err == nil {
 			reopened.Shutdown()
 			t.Fatalf("%s: the damaged root opened", corruption)
 		}

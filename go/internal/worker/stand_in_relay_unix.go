@@ -9,6 +9,8 @@ package worker
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -51,9 +53,19 @@ func standInLockExclusiveNow(file *os.File) (bool, error) {
 
 const (
 	standInRelayLock      = "s.lock"
-	standInRelaySock      = "s.sock"
 	standInLatchDaemonEnv = "MJ_STAND_IN_LATCH_DAEMON"
 )
+
+// standInRelaySockPath keeps the stand-in socket path well under macOS's
+// 104-byte sun_path limit regardless of how deep the test fixture root is.
+func standInRelaySockPath(root string) string {
+	canonical, err := core.Canonicalize(root)
+	if err != nil {
+		canonical = root
+	}
+	digest := sha256.Sum256([]byte(canonical))
+	return filepath.Join(os.TempDir(), "mjl-"+hex.EncodeToString(digest[:8])+".sock")
+}
 
 // runLatchRelayDaemonIfAsked runs the detached latch relay daemon when the
 // environment says this process is one, and reports whether it did.
@@ -99,7 +111,7 @@ func (p *latchRelayPeers) disconnected() {
 // has gone.
 func runLatchRelayDaemon(root string) {
 	lockPath := filepath.Join(root, standInRelayLock)
-	sockPath := filepath.Join(root, standInRelaySock)
+	sockPath := standInRelaySockPath(root)
 	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o666)
 	standInMust(err, "open stand-in relay daemon lock")
 	locked, err := standInLockExclusiveNow(lock)
@@ -188,7 +200,7 @@ func runLatchRelayDaemon(root string) {
 // starting it first when nothing listens: a copy of this test binary, in a
 // process group of its own so it outlives the proxy that started it.
 func connectLatchRelayDaemon(root string) net.Conn {
-	sockPath := filepath.Join(root, standInRelaySock)
+	sockPath := standInRelaySockPath(root)
 	spawned := false
 	deadline := time.Now().Add(15 * time.Second)
 	for {

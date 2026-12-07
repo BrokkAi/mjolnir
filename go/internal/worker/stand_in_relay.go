@@ -451,7 +451,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		response = relay.Handle(envelope)
 		response.ProtocolVersion = min(maxProtocol, core.RelayProtocolVersion)
 	}
-	standInWrite(writer, response, "answer a relay request")
+	disconnected := core.WriteRelayFrame(writer, response) != nil
 	if checkpointOnly {
 		standInMust(relay.DispatchCheckpointOnly(), "dispatch the checkpoint-only relay")
 	}
@@ -501,6 +501,9 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			_, err = relay.RecordCommandCompleted(promptID, core.RelayCommandOutcomePrompt{StopReason: "cancelled"})
 			standInMust(err, "complete the cancelled prompt")
 		}
+	}
+	if disconnected {
+		return latchFrameBreak
 	}
 	return latchFrameContinue
 }

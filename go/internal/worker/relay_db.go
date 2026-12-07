@@ -507,6 +507,15 @@ func (d *relayDB) recentOutboxEvents(limit int) ([]core.RelayEvent, error) {
 		}
 		events = append(events, event)
 	}
+	if committed := d.committed; limit > 0 && committed.LatestOrdinal > committed.RetainedThrough() {
+		if len(events) == 0 {
+			return nil, fmt.Errorf("outbox missing committed frontier %d", committed.LatestOrdinal)
+		}
+		last := &events[len(events)-1]
+		if last.Ordinal != committed.LatestOrdinal || last.Digest != committed.LatestDigest {
+			return nil, fmt.Errorf("outbox frontier mismatch: expected %d, got %d", committed.LatestOrdinal, last.Ordinal)
+		}
+	}
 	return events, nil
 }
 
