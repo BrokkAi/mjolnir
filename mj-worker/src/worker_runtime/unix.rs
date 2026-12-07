@@ -2519,21 +2519,30 @@ pub async fn run_daemon(root: PathBuf, config: WorkerLaunchConfig) -> Result<()>
     run_daemon_owned(&owner, config).await
 }
 
+struct AbortSlotOnDrop(std::sync::OnceLock<tokio::task::AbortHandle>);
+
+impl Drop for AbortSlotOnDrop {
+    fn drop(&mut self) {
+        if let Some(clients) = self.0.get() {
+            clients.abort();
+        }
+    }
+}
+
 pub async fn run_daemon_owned(
     owner: &super::WorkerRootOwner,
     config: WorkerLaunchConfig,
 ) -> Result<()> {
     // Clients watch their connection for the worker's death and then read its
     // exit record, so the record is written before they are disconnected. The
-    // body never disconnects them on a failure; this does, after recording.
-    let clients = std::sync::OnceLock::new();
-    let result = run_daemon_body(owner, config, &clients).await;
+    // body never disconnects them on a failure; dropping `clients` does, after
+    // recording on an ordinary error and immediately if this future is cancelled.
+    let clients = AbortSlotOnDrop(std::sync::OnceLock::new());
+    let result = run_daemon_body(owner, config, &clients.0).await;
     if let Err(error) = &result {
         owner.record_exit_error(error);
     }
-    if let Some(clients) = clients.get() {
-        clients.abort();
-    }
+    drop(clients);
     result
 }
 
