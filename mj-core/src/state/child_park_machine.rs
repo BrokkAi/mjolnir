@@ -143,6 +143,11 @@ pub enum ParkOutcome {
     /// The child is not a running sub-agent any more (it is closing, already
     /// parked, or gone), so there was nothing to park.
     NotRunning,
+    /// A failed-start stop could not tell whether the brief was accepted: the
+    /// daemon's projection has not applied the worker's events through this
+    /// ordinal. Nothing was stopped and nothing is implied about the brief;
+    /// the caller decides again once the projection has caught up.
+    ReceiptBehind(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -153,10 +158,6 @@ pub enum BusyReason {
     WorkerBusy,
     /// The parent's message for the child is in the outbox and undelivered.
     UndeliveredMail,
-    /// A failed-start stop could not tell whether the brief was accepted: the
-    /// daemon's projection has not caught up with the worker's snapshot. The
-    /// startup drain observes the brief through the projection instead.
-    ProjectionBehind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +174,8 @@ pub enum ParkDecision {
     /// The startup brief was accepted and finished: leave the child running
     /// and let the startup drain's acceptance path observe it.
     BriefAccepted(u64),
+    /// The receipt cannot be read yet: the projection is behind this ordinal.
+    ReceiptBehind(u64),
 }
 
 impl ParkDecision {
@@ -181,6 +184,7 @@ impl ParkDecision {
             Self::Stop | Self::StopFailedWorker => Some(ParkOutcome::Parked),
             // The child keeps its work; callers see the same outcome as a busy worker.
             Self::Busy(_) | Self::BriefAccepted(_) => Some(ParkOutcome::Busy),
+            Self::ReceiptBehind(through) => Some(ParkOutcome::ReceiptBehind(through)),
             Self::NotRunning => Some(ParkOutcome::NotRunning),
             Self::TakeBarrier => None,
         }
@@ -212,9 +216,10 @@ pub enum BriefReceipt {
     Absent,
     /// The worker accepted the brief at this ordinal.
     Accepted(u64),
-    /// The live snapshot does not show the brief, and the projection is behind
-    /// the snapshot, so it cannot say either.
-    ProjectionBehind,
+    /// The live snapshot does not show the brief, and the projection has not
+    /// applied events through this ordinal (the snapshot's), so it cannot say
+    /// either.
+    ProjectionBehind(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,9 +263,9 @@ pub fn park_decision(input: &ParkInput) -> ParkDecision {
                 ..
             } if input.failure => ParkDecision::BriefAccepted(ordinal),
             BarrierOutcome::Reached {
-                brief: BriefReceipt::ProjectionBehind,
+                brief: BriefReceipt::ProjectionBehind(through),
                 ..
-            } if input.failure => ParkDecision::Busy(BusyReason::ProjectionBehind),
+            } if input.failure => ParkDecision::ReceiptBehind(through),
             BarrierOutcome::Reached { .. } => ParkDecision::Stop,
         },
         Some(_) => ParkDecision::NotRunning,
@@ -323,6 +328,10 @@ pub enum StartupSettlement {
     /// Nothing was running; publish only when the record proves the worker
     /// stopped.
     ConfirmStopped,
+    /// The receipt cannot be read until the projection has applied events
+    /// through this ordinal. Nothing was stopped: wait for that (or for the
+    /// record to leave `Running`), then decide again from the top.
+    RetryAfterProjection(u64),
 }
 
 pub fn startup_settlement(outcome: ParkOutcome) -> StartupSettlement {
@@ -330,6 +339,7 @@ pub fn startup_settlement(outcome: ParkOutcome) -> StartupSettlement {
         ParkOutcome::Parked => StartupSettlement::PublishFailure,
         ParkOutcome::Busy => StartupSettlement::LeaveRunning,
         ParkOutcome::NotRunning => StartupSettlement::ConfirmStopped,
+        ParkOutcome::ReceiptBehind(through) => StartupSettlement::RetryAfterProjection(through),
     }
 }
 

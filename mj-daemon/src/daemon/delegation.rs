@@ -1156,7 +1156,12 @@ async fn settle_child(
         return Ok(ChildCompletion::Draining);
     };
     match backend.park_subagent(&child_id).await? {
-        mj_controller::controller::ParkOutcome::Busy => Ok(ChildCompletion::RetryPark),
+        // Only a failed-start stop reads a brief's receipt, so a housekeeping
+        // park never reports `ReceiptBehind`; asking again is still the safe answer.
+        mj_controller::controller::ParkOutcome::Busy
+        | mj_controller::controller::ParkOutcome::ReceiptBehind(_) => {
+            Ok(ChildCompletion::RetryPark)
+        }
         mj_controller::controller::ParkOutcome::Parked
         | mj_controller::controller::ParkOutcome::NotRunning => Ok(ChildCompletion::Settled),
     }

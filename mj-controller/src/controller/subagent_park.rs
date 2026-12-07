@@ -291,7 +291,7 @@ impl Controller {
                             .context("read the startup brief's receipt")??
                             {
                                 crate::database::PromptReceipt::Behind => {
-                                    BriefReceipt::ProjectionBehind
+                                    BriefReceipt::ProjectionBehind(through)
                                 }
                                 crate::database::PromptReceipt::Absent => BriefReceipt::Absent,
                                 crate::database::PromptReceipt::Accepted(ordinal) => {

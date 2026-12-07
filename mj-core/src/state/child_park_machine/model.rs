@@ -60,6 +60,8 @@ enum Mutant {
     NoActorRecovery,
     /// The park control accepts a cancel its work then ignores.
     ParkCancellable,
+    /// A lagging projection reads as `Busy`: the failure is never published.
+    ProjectionBehindAsBusy,
     /// #1744 item 3, reading only the last finished turn: a later turn hides
     /// the brief.
     ReadsLastOutcomeOnly,
@@ -266,6 +268,9 @@ struct State {
     stop_outcome: Option<ParkOutcome>,
     /// A park released its admission before its record write (mutant only).
     late_write: bool,
+    /// A failed-start stop found the projection behind; it asks again once
+    /// the projection has caught up.
+    awaiting_projection: bool,
     /// Failed wakes of a mail delivery; the sender gives up after two.
     retries: u8,
     /// The coordinator parked the child's last finished turn. It judges
@@ -496,21 +501,24 @@ impl Child {
     /// the live snapshot's last finished turn, else the projection's history
     /// if it has caught up.
     fn brief_receipt(&self, s: &State, failure: bool) -> BriefReceipt {
-        if !failure
-            || self.mutant == Mutant::IgnoresBriefReceipt
-            || !matches!(s.brief, Brief::Accepted | Brief::Done)
-        {
-            BriefReceipt::Absent
-        } else if !s.later_turn {
+        if !failure || self.mutant == Mutant::IgnoresBriefReceipt {
+            return BriefReceipt::Absent;
+        }
+        let started = matches!(s.brief, Brief::Accepted | Brief::Done);
+        if started && !s.later_turn {
+            // The brief is the live snapshot's last finished turn.
             BriefReceipt::Accepted(1)
         } else if self.mutant == Mutant::ReadsLastOutcomeOnly
             || (s.lag && self.mutant == Mutant::TrustsLaggingProjection)
         {
             BriefReceipt::Absent
         } else if s.lag {
-            BriefReceipt::ProjectionBehind
-        } else {
+            // The projection cannot say, whether or not the brief was accepted.
+            BriefReceipt::ProjectionBehind(1)
+        } else if started {
             BriefReceipt::Accepted(1)
+        } else {
+            BriefReceipt::Absent
         }
     }
 
@@ -525,6 +533,7 @@ impl Child {
         n.rejecting = false;
         n.stop_outcome = None;
         n.late_write = false;
+        n.awaiting_projection = false;
         n.coord_settled = false;
         n.attempts = 0;
     }
@@ -581,6 +590,7 @@ impl Model for Child {
             rejecting: false,
             stop_outcome: None,
             late_write: false,
+            awaiting_projection: false,
             retries: 0,
             coord_settled: false,
             attempts: 0,
@@ -721,7 +731,12 @@ impl Model for Child {
                 a.push(Action::StartupReject { stale: true });
             }
         }
-        if s.rejecting && s.lc == Lc::None && s.close_wait.is_none() && s.stop_outcome.is_none() {
+        if s.rejecting
+            && s.lc == Lc::None
+            && s.close_wait.is_none()
+            && s.stop_outcome.is_none()
+            && !(s.awaiting_projection && s.lag && s.rec == Rec::Running)
+        {
             a.push(Action::FailStart);
         }
         if s.rejecting && s.stop_outcome.is_some() && s.lc == Lc::None {
@@ -1002,6 +1017,7 @@ impl Model for Child {
                 n.late_write = false;
             }
             Action::FailStart => {
+                n.awaiting_projection = false;
                 let record = Some((s.rec.st(), true));
                 let decision = startup_rejection(&StartupRejectionInput { record });
                 let decision = if self.mutant == Mutant::RejectionSkipsStop {
@@ -1037,6 +1053,17 @@ impl Model for Child {
                     (Mutant::FailureOnBusy, StartupSettlement::LeaveRunning) => {
                         StartupSettlement::PublishFailure
                     }
+                    (
+                        Mutant::ProjectionBehindAsBusy,
+                        StartupSettlement::RetryAfterProjection(_),
+                    ) => {
+                        // The lag reads as "the worker has work": the drain goes on
+                        // to observe a brief that was never accepted.
+                        if s.brief == Brief::Refused {
+                            n.ghost |= REJECTION_DROPPED;
+                        }
+                        StartupSettlement::LeaveRunning
+                    }
                     (_, settlement) => settlement,
                 };
                 n.rejecting = false;
@@ -1044,6 +1071,12 @@ impl Model for Child {
                 match settlement {
                     StartupSettlement::PublishFailure => n.group = Group::Failed,
                     StartupSettlement::LeaveRunning => n.group = Group::Accepted,
+                    StartupSettlement::RetryAfterProjection(_) => {
+                        // Nothing was stopped and nothing is implied about the
+                        // brief; the rejection stands and asks again.
+                        n.rejecting = true;
+                        n.awaiting_projection = true;
+                    }
                     StartupSettlement::ConfirmStopped => {
                         let stopped = startup_rejection(&StartupRejectionInput {
                             record: Some((s.rec.st(), true)),
@@ -1682,6 +1715,14 @@ fn properties() -> Vec<Property<Child>> {
             s.ghost & REJECTION_DROPPED == 0
         }),
         // Witnesses: the model reaches the interesting endings.
+        Property::sometimes(
+            "a_lagging_projection_defers_a_real_rejection",
+            |_, s: &State| {
+                s.group == Group::Failed
+                    && s.brief == Brief::Refused
+                    && s.used & PROJECTION_LAG != 0
+            },
+        ),
         Property::sometimes("a_child_gets_parked", |_, s: &State| {
             s.rec == Rec::Parked && s.native
         }),
@@ -1804,7 +1845,8 @@ fn rejected_startup_stops_the_worker_and_fails_the_group() {
         Child::new(
             Scenario::Starting,
             REJECT_LEGIT | REJECT_STALE | CRASH | WORKER_CRASH | CLOSE | MAIL | PROJECTION_LAG,
-        ),
+        )
+        .witnessing(&["a_lagging_projection_defers_a_real_rejection"]),
     );
 }
 
@@ -1931,6 +1973,10 @@ mutants! {
     barrier_trusts_a_lagging_projection_mutant
         : TrustsLaggingProjection, Starting, REJECT_STALE | MAIL | PROJECTION_LAG
         => "started_child_never_fails_start";
+    // A refused brief behind a lagging projection must still publish the failure.
+    lagging_projection_read_as_busy_drops_the_rejection_mutant
+        : ProjectionBehindAsBusy, Starting, REJECT_LEGIT | PROJECTION_LAG
+        => "rejection_never_dropped";
     // 64701b233
     teardown_leaves_the_boot_intent_mutant
         : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";

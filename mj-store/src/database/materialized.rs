@@ -697,6 +697,20 @@ pub fn load_prompt_receipt_through(
     load_prompt_receipt_through_from(&database_path(), session_id, command_id, through)
 }
 
+/// The event ordinal the projection has applied, for a caller that waits for
+/// it to reach a worker snapshot's ordinal. `None` when the session has no
+/// projection row.
+pub fn load_projection_applied_ordinal(session_id: &str) -> Result<Option<u64>> {
+    let connection = open_reader(&database_path())?;
+    Ok(connection
+        .query_row(
+            "SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 fn load_prompt_receipt_through_from(
     path: &Path,
     session_id: &str,
