@@ -1150,11 +1150,6 @@ impl Controller {
                 .context(messages.connect)
                 .context(WorkerRestartLeftNoWorker)
         })?;
-        if let Some(command_id) = discard_queued_prompts {
-            connection
-                .submit(command_id, mj_core::relay::RelayCommand::ClearQueuedPrompts)
-                .await?;
-        }
         let project_memory = match self.project_memory_sync_target(session_id) {
             Ok(target) => target,
             Err(error) => {
@@ -1169,6 +1164,11 @@ impl Controller {
         };
         connection.set_project_memory_target(project_memory);
         let readiness = async {
+            if let Some(command_id) = discard_queued_prompts {
+                connection
+                    .submit(command_id, mj_core::relay::RelayCommand::ClearQueuedPrompts)
+                    .await?;
+            }
             let checkpoint_only = connection.sync().await?.operational.checkpoint_only;
             if let Some(launch) = launch {
                 anyhow::ensure!(
