@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -1335,6 +1336,7 @@ func TestCatchUpPageStopsAtTheFrontierCapturedBeforeStreamGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer relay.Shutdown()
 	for _, message := range []string{"one", "two", "arrived concurrently"} {
 		if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
 			t.Fatal(err)
@@ -6123,6 +6125,7 @@ func TestCreateReadinessUsesOneStatusOnlyRelayAtTheNegotiatedProtocol(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer relay.Shutdown()
 	ready := relay.OperationalState()
 	native := "native"
 	acpReady := true
@@ -6193,4 +6196,1013 @@ assert not sys.stdin.readline()
 	if client.nextRequest != nextRequest+4 {
 		t.Fatalf("next request %d, want %d", client.nextRequest, nextRequest+4)
 	}
+}
+
+func TestPipelineReadsPreserveRejectionsAndReuseSequentialLegacyStream(t *testing.T) {
+	ctx := context.Background()
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	client.protocolVersion = 1
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			// Do not answer until both requests arrive: stop-and-wait deadlocks.
+			var requests []core.RelayRequestEnvelope
+			for range 2 {
+				request, err := readRequestFrame(reader)
+				if err != nil {
+					return err
+				}
+				requests = append(requests, request)
+			}
+			for index, request := range requests {
+				var body core.RelayResponseBody = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAttachmentPresent{Present: true}}
+				if index == 0 {
+					body = core.RelayError(core.RelayErrorCodeInternal, "one read failed", false, nil)
+				}
+				if err := writeResponseFrame(workerEnd, core.RelayResponseEnvelope{RequestID: request.RequestID, ProtocolVersion: 1, Body: body}); err != nil {
+					return err
+				}
+			}
+			request, err := readRequestFrame(reader)
+			if err != nil {
+				return err
+			}
+			return writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+				RequestID: request.RequestID, ProtocolVersion: 1,
+				Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAttachmentPresent{Present: false}},
+			})
+		}()
+	}()
+	replies, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestStatus{}, core.RelayRequestStatus{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejected *RelayRejected
+	if len(replies) != 2 || !errors.As(replies[0].Err, &rejected) {
+		t.Fatalf("%#v", replies)
+	}
+	if replies[1].Err != nil {
+		t.Fatal(replies[1].Err)
+	}
+	if present, ok := replies[1].Value.(core.RelayResponsePayloadAttachmentPresent); !ok || !present.Present {
+		t.Fatalf("%#v", replies[1].Value)
+	}
+	if client.abandoned != nil {
+		t.Fatalf("abandoned: %s", *client.abandoned)
+	}
+	if _, err := client.Call(ctx, core.RelayRequestStatus{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+func TestPipelineRefusesWritesBeforeWireAndAbandonsOnEof(t *testing.T) {
+	ctx := context.Background()
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	nextRequest := client.nextRequest
+	if _, err := client.CallMany(ctx, []core.RelayRequest{
+		core.RelayRequestStatus{},
+		core.RelayRequestAcknowledge{ThroughOrdinal: 1, ThroughDigest: strings.Repeat("a", 64)},
+	}); err == nil {
+		t.Fatal("a write was pipelined")
+	}
+	if client.nextRequest != nextRequest {
+		t.Fatal("a request was numbered")
+	}
+	if client.abandoned != nil {
+		t.Fatal("a refused pipeline abandoned the connection")
+	}
+	client.protocolVersion = 1
+	if _, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestCpuUsage{}}); err == nil {
+		t.Fatal("a request the protocol lacks was pipelined")
+	}
+	if client.nextRequest != nextRequest {
+		t.Fatal("a request was numbered")
+	}
+	if client.abandoned != nil {
+		t.Fatal("a refused pipeline abandoned the connection")
+	}
+	workerEnd.Close()
+	if _, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestStatus{}}); err == nil {
+		t.Fatal("a pipeline on a closed connection succeeded")
+	}
+	if client.abandoned == nil {
+		t.Fatal("the closed connection was not abandoned")
+	}
+	if _, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestStatus{}}); err == nil {
+		t.Fatal("an abandoned connection was used")
+	}
+	client.Close()
+}
+
+func TestPipelineAbandonsOnSharedDeadlineOrCrossedResponse(t *testing.T) {
+	for _, crossed := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			controller, workerEnd := net.Pipe()
+			client := duplexRelayClient(controller, SessionID)
+			client.requestTimeout = time.Second
+			stop := make(chan struct{})
+			peer := make(chan error, 1)
+			go func() {
+				defer workerEnd.Close()
+				peer <- func() error {
+					request, err := readRequestFrame(bufio.NewReader(workerEnd))
+					if err != nil {
+						return err
+					}
+					if crossed {
+						if err := writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+							RequestID: "wrong", ProtocolVersion: request.ProtocolVersion,
+							Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAttachmentPresent{Present: true}},
+						}); err != nil {
+							return err
+						}
+					}
+					<-stop
+					return nil
+				}()
+			}()
+			_, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestStatus{}, core.RelayRequestStatus{}})
+			want := "timed out"
+			if crossed {
+				want = "mismatch"
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("crossed %v: %v", crossed, err)
+			}
+			if client.abandoned == nil {
+				t.Fatal("the connection was not abandoned")
+			}
+			if _, err := client.Call(ctx, core.RelayRequestStatus{}); err == nil {
+				t.Fatal("an abandoned connection was used")
+			}
+			close(stop)
+			client.Close()
+			<-peer
+		})
+	}
+}
+
+func TestSubmitPipelinesDeduplicatedImageAndFilePresenceBeforeSubmit(t *testing.T) {
+	ctx := context.Background()
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	image, err := core.NewAttachmentRef([]byte("\x89PNG\r\n\x1a\nimage"), "image/png", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := core.NewFileAttachmentRef([]byte("file"), "a.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			var requests []core.RelayRequestEnvelope
+			for range 2 {
+				request, err := readRequestFrame(reader)
+				if err != nil {
+					return err
+				}
+				requests = append(requests, request)
+			}
+			if _, ok := requests[0].Request.(core.RelayRequestAttachmentPresent); !ok {
+				return fmt.Errorf("first request: %s", core.RelayRequestMethodName(requests[0].Request))
+			}
+			if _, ok := requests[1].Request.(core.RelayRequestFileAttachmentPresent); !ok {
+				return fmt.Errorf("second request: %s", core.RelayRequestMethodName(requests[1].Request))
+			}
+			for _, request := range requests {
+				if err := writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+					RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+					Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAttachmentPresent{Present: true}},
+				}); err != nil {
+					return err
+				}
+			}
+			request, err := readRequestFrame(reader)
+			if err != nil {
+				return err
+			}
+			if _, ok := request.Request.(core.RelayRequestSubmit); !ok {
+				return fmt.Errorf("third request: %s", core.RelayRequestMethodName(request.Request))
+			}
+			// The submission's application reply is irrelevant to presence ordering.
+			return nil
+		}()
+	}()
+	imageBlock, fileBlock := promptBlocksOf(&image, &file)
+	if _, err := client.Submit(ctx, "images", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{imageBlock, fileBlock, imageBlock, fileBlock}}); err == nil {
+		t.Fatal("the submission was accepted")
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// promptBlocksOf is the image and file reference blocks as the relay's prompt
+// command carries them: the stable ACP schema.
+func promptBlocksOf(image *core.AttachmentRef, file *core.FileAttachmentRef) (acpschema.ContentBlock, acpschema.ContentBlock) {
+	reference := image.ContentBlock()
+	imageBlock := acpschema.ContentBlock{
+		Kind:  acpschema.ContentBlockKindImage,
+		Image: &acpschema.ImageContent{Data: reference.Image.Data, MimeType: reference.Image.MimeType, URI: reference.Image.URI},
+	}
+	mimeType, size := file.MimeType, int64(file.Size)
+	fileBlock := acpschema.ContentBlock{
+		Kind:         acpschema.ContentBlockKindResourceLink,
+		ResourceLink: &acpschema.ResourceLink{Name: file.Filename, URI: file.URI(), MimeType: &mimeType, Size: &size},
+	}
+	return imageBlock, fileBlock
+}
+
+func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
+	root := t.TempDir()
+	durable, err := worker.DurableRelayOpen(root, SessionID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := durable.RecordObservation(core.RelayObservationClosed{}); err != nil {
+		t.Fatal(err)
+	}
+	// Dropped, so the real worker can open the journal.
+	durable.Shutdown()
+	var config core.WorkerLaunchConfig
+	launchJSON, err := core.SerdeJSON(map[string]any{
+		"session_id": SessionID, "harness": "codex", "harness_home": root,
+		"bridge_command": "/usr/bin/false", "bridge_args": []any{}, "environment": map[string]any{},
+		"cwd": root, "execution_policy": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(launchJSON, &config); err != nil {
+		t.Fatal(err)
+	}
+	daemonCtx, stopDaemon := context.WithCancel(context.Background())
+	daemon := make(chan error, 1)
+	go func() { daemon <- worker.RunDaemon(daemonCtx, root, config) }()
+	exited := false
+	defer func() {
+		stopDaemon()
+		if !exited {
+			<-daemon
+		}
+	}()
+	var stream net.Conn
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		connection, err := net.Dial("unix", filepath.Join(root, "control.sock"))
+		if err == nil {
+			stream = connection
+			break
+		}
+		select {
+		case result := <-daemon:
+			exited = true
+			t.Fatalf("real worker exited before accepting: %v", result)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the real worker never accepted")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	unused, _ := net.Pipe()
+	client := duplexRelayClient(unused, SessionID)
+	client.input = stream
+	client.output = bufio.NewReader(stream)
+	client.outputCloser = stream
+	ctx := context.Background()
+	replies, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestStatus{}, core.RelayRequestHistoryRequests{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replies) != 2 || replies[0].Err != nil || replies[1].Err != nil {
+		t.Fatalf("%#v", replies)
+	}
+	status, ok := replies[0].Value.(core.RelayResponsePayloadStatus)
+	if !ok || status.State.Execution != core.RelayExecutionStateClosed {
+		t.Fatalf("%#v", replies[0].Value)
+	}
+	history, ok := replies[1].Value.(core.RelayResponsePayloadHistoryRequests)
+	if !ok || len(history.Requests) != 0 {
+		t.Fatalf("%#v", replies[1].Value)
+	}
+	if _, err := client.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+func TestPipelineDrainsRepliesWhileFeedingMoreThanPipeCapacity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	reference, err := core.NewAttachmentRef([]byte("\x89PNG\r\n\x1a\nimage"), "image/png", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 1500
+	requests := make([]core.RelayRequest, count)
+	for index := range requests {
+		requests[index] = core.RelayRequestAttachmentPresent{Reference: reference}
+	}
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			requestBytes, responseBytes := 0, 0
+			for range count {
+				line, err := reader.ReadBytes('\n')
+				if err != nil {
+					return err
+				}
+				requestBytes += len(line)
+				var request core.RelayRequestEnvelope
+				if err := request.UnmarshalJSON(line); err != nil {
+					return err
+				}
+				response, err := core.SerdeJSON(core.RelayResponseEnvelope{
+					RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+					Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAttachmentPresent{Present: true}},
+				})
+				if err != nil {
+					return err
+				}
+				response = append(response, '\n')
+				responseBytes += len(response)
+				// Match the worker: reply fully before reading its next request.
+				if _, err := workerEnd.Write(response); err != nil {
+					return err
+				}
+			}
+			if requestBytes <= 64*1024 || responseBytes <= 64*1024 {
+				return fmt.Errorf("the traffic was %d and %d bytes", requestBytes, responseBytes)
+			}
+			return nil
+		}()
+	}()
+	replies, err := client.CallMany(ctx, requests)
+	if err != nil {
+		t.Fatalf("pipelined traffic must not deadlock bounded pipes: %v", err)
+	}
+	if len(replies) != count {
+		t.Fatalf("replies: %d", len(replies))
+	}
+	for _, reply := range replies {
+		if present, ok := reply.Value.(core.RelayResponsePayloadAttachmentPresent); reply.Err != nil || !ok || !present.Present {
+			t.Fatalf("%#v", reply)
+		}
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+func TestPipelineObservationKeepsItsDeadlineBeforeALongAttachSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		client.requestTimeout = time.Second
+		seen := make(chan struct{})
+		stop := make(chan struct{})
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				request, err := readRequestFrame(bufio.NewReader(workerEnd))
+				if err != nil {
+					return err
+				}
+				if _, ok := request.Request.(core.RelayRequestCpuUsage); !ok {
+					return fmt.Errorf("unexpected request: %s", core.RelayRequestMethodName(request.Request))
+				}
+				close(seen)
+				<-stop
+				return nil
+			}()
+		}()
+		started := time.Now()
+		result := make(chan error, 1)
+		go func() {
+			_, err := client.CallMany(context.Background(), []core.RelayRequest{
+				core.RelayRequestCpuUsage{},
+				core.RelayRequestAttach{AfterOrdinal: 0, AfterDigest: core.RelayEventGenesisDigest},
+			})
+			result <- err
+		}()
+		<-seen
+		err := <-result
+		if err == nil || !strings.Contains(err.Error(), "cpu_usage timed out after 1 seconds") {
+			t.Fatalf("%v", err)
+		}
+		if elapsed := time.Since(started); elapsed != time.Second {
+			t.Fatalf("elapsed %v", elapsed)
+		}
+		if client.abandoned == nil {
+			t.Fatal("the connection was not abandoned")
+		}
+		close(stop)
+		client.Close()
+		<-peer
+	})
+}
+
+func TestReadinessLongPollKeepsTheWorkerHoldInItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		client.requestTimeout = time.Second
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				request, err := readRequestFrame(bufio.NewReader(workerEnd))
+				if err != nil {
+					return err
+				}
+				if _, ok := request.Request.(core.RelayRequestWaitForChange); !ok {
+					return fmt.Errorf("unexpected request: %s", core.RelayRequestMethodName(request.Request))
+				}
+				time.Sleep(core.RelayChangeWaitBound)
+				return writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+					RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+					Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadChangeObserved{
+						LatestOrdinal: 0, StateDigest: "same",
+					}},
+				})
+			}()
+		}()
+		never := make(chan struct{})
+		changed, err := client.WaitReadinessChange(context.Background(), ReadinessPosition{Ordinal: 0, Digest: "same"}, never)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !changed {
+			t.Fatal("the wait reported no change")
+		}
+		if client.abandoned != nil {
+			t.Fatalf("abandoned: %s", *client.abandoned)
+		}
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+	})
+}
+
+func TestCanonicalSkillsForSecondaryProfileUsesLayeredSources(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	canonical := filepath.Join(root, "claude")
+	secondary := filepath.Join(root, "claude2")
+	for _, path := range []string{
+		filepath.Join(shared, "one/file"),
+		filepath.Join(canonical, "skills/two/file"),
+		filepath.Join(secondary, "skills/wrong/file"),
+	} {
+		mustWrite(t, path, "content")
+	}
+	target := SkillsSyncTarget(secondary)
+	target.Harness = core.HarnessKindClaude
+	target.SkillSources = core.SkillSourcesLayered(shared, canonical)
+	collected := CollectCanonicalSkills(&target)
+	archive, err := collected.forFormat(core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, entry := range archive.Entries() {
+		paths = append(paths, entry.Path)
+	}
+	requireEqual(t, []string{"skills/one/file", "skills/two/file"}, paths, "paths")
+}
+
+// Exercises connection ownership at the relay protocol boundary: a snapshot
+// exists only in the proxy that began it, and failed bulk work must not poison
+// the control stream.
+func TestBulkTransfersPreserveControlConnectionOwnership(t *testing.T) {
+	const child = "MJ_BULK_LANE_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker_client::tests", "TestBulkTransfersPreserveControlConnectionOwnership")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	ctx := context.Background()
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
+	captured := core.NewCapturedLog()
+	slog.SetDefault(slog.New(captured))
+	root := t.TempDir()
+	log := filepath.Join(root, "requests")
+	script := `
+import sys, json, os, base64
+session, log, protocol = sys.argv[1], sys.argv[2], int(sys.argv[3])
+snapshot = None
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    params = req["request"].get("params", {})
+    with open(log, "a") as f: f.write(str(os.getpid()) + " " + method + "\n")
+    if method == "hello":
+        payload = {"type":"hello", "data":{"negotiated":protocol,"relay_version":"bulk-test","session_id":session}}
+    elif method in ("skills_state", "install_skills"):
+        if method == "install_skills" and base64.b64decode(params["data"]) == b"fail":
+            sys.exit(1)
+        payload = {"type":"skills_state","data":{"present":True,"fingerprint":"test"}}
+    elif method in ("attachment_present", "file_attachment_present"):
+        payload = {"type":"attachment_present","data":{"present":False}}
+    elif method in ("install_attachment", "install_file_attachment"):
+        payload = {"type":"attachment_installed"}
+    elif method == "submit":
+        payload = {"type":"accepted","data":{"command_id":params["command_id"],"ordinal":1}}
+    elif method in ("read_attachment", "read_file_attachment"):
+        filename = params["reference"].get("filename", "")
+        if filename == "disconnect":
+            sys.exit(1)
+        if filename == "reject":
+            print(json.dumps({"request_id":req["request_id"],"protocol_version":protocol,"result":"error","error":{"code":"internal","message":"blob rejected permanently","retryable":False}}), flush=True)
+            continue
+        data = b"\x89PNG\r\n\x1a\nrecovered" if method == "read_attachment" else b"recovered-file"
+        if filename == "continued": data = b"continued"
+        payload = {"type":"attachment_data","data":{"data":base64.b64encode(data).decode()}}
+    elif method == "begin_live_baseline":
+        print(json.dumps({"request_id":req["request_id"],"protocol_version":protocol,"result":"ok","payload":{"type":"live_baseline_waiting","data":{"blockers":["held-turn"]}}}), flush=True)
+        snapshot = b" " * 70000 + b"invalid-json"
+        payload = {"type":"live_baseline_started","data":{"total_bytes":len(snapshot)}}
+    elif method == "read_live_baseline_page":
+        assert snapshot is not None
+        offset = params["offset"]
+        end = min(offset + 35000, len(snapshot))
+        payload = {"type":"live_baseline_page","data":{"page":{"offset":offset,"next_offset":end,"complete":end==len(snapshot),"chunk":base64.b64encode(snapshot[offset:end]).decode()}}}
+    else: raise AssertionError(method)
+    print(json.dumps({"request_id":req["request_id"],"protocol_version":protocol,"result":"ok","payload":payload}), flush=True)
+`
+	local := core.NewCommandSpec("python3", []string{
+		"-c", script, SessionID, log, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10),
+	})
+	target := core.SshTarget{Destination: "bulk-fixture", SSHArgs: []string{}}
+	control := local.WithSSHSession(&target, core.SshTrafficClassControl)
+
+	client, err := ConnectRelayClient(ctx, &control, SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.bulkSpec == nil {
+		t.Fatal("no bulk spec")
+	}
+	requireEqual(t, control.Args, client.bulkSpec.Args, "bulk arguments")
+	if client.bulkSpec.SSHSession == nil || client.bulkSpec.SSHSession.Class != core.SshTrafficClassBulk {
+		t.Fatalf("bulk session: %#v", client.bulkSpec.SSHSession)
+	}
+	if _, err := client.InstallSkills(ctx, slices.Repeat([]byte("x"), 70000)); err != nil {
+		t.Fatal(err)
+	}
+	bytes := []byte("\x89PNG\r\n\x1a\nimage")
+	reference, err := core.NewAttachmentRef(bytes, "image/png", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := core.AttachmentStoreController(SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Install(&reference, bytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.EnsureAttachment(ctx, &reference); err != nil {
+		t.Fatal(err)
+	}
+	file, err := core.NewFileAttachmentRef([]byte("file"), "test.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InstallFile(&file, []byte("file")); err != nil {
+		t.Fatal(err)
+	}
+	imageBlock, fileBlock := promptBlocksOf(&reference, &file)
+	if _, err := client.Submit(ctx, "batch", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{imageBlock, fileBlock, imageBlock, fileBlock}}); err != nil {
+		t.Fatal(err)
+	}
+
+	recoveredImage, err := core.NewAttachmentRef([]byte("\x89PNG\r\n\x1a\nrecovered"), "image/png", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveredFile, err := core.NewFileAttachmentRef([]byte("recovered-file"), "recovered.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CacheAttachments(ctx,
+		[]core.AttachmentRef{recoveredImage, reference, recoveredImage},
+		[]core.FileAttachmentRef{recoveredFile, file, recoveredFile}); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.Contains(&recoveredImage); err != nil || !held {
+		t.Fatalf("recovered image cached: %v, %v", held, err)
+	}
+	if held, err := store.ContainsFile(&recoveredFile); err != nil || !held {
+		t.Fatalf("recovered file cached: %v, %v", held, err)
+	}
+	// A second pass with everything cached must not open another proxy.
+	if err := client.CacheAttachments(ctx, []core.AttachmentRef{recoveredImage}, []core.FileAttachmentRef{recoveredFile}); err != nil {
+		t.Fatal(err)
+	}
+	progress, observed := NewWatch[*[]string](nil)
+	client.SetAdoptionWaitProgress(progress)
+	_, err = client.LiveSessionBaseline(ctx)
+	if err == nil {
+		t.Fatal("an undecodable baseline was accepted")
+	}
+	if blockers := observed.Borrow(); blockers == nil || !slices.Equal(*blockers, []string{"held-turn"}) {
+		t.Fatalf("blockers: %v", blockers)
+	}
+	if !strings.Contains(err.Error(), "decode live recovery baseline") {
+		t.Fatalf("%v", err)
+	}
+	_, err = client.InstallSkills(ctx, []byte("fail"))
+	if err == nil || RelayTransportDeadMarks(err) || RelayTransportDeadMarksFailedHandshake(err) {
+		t.Fatalf("%v", err)
+	}
+	if !strings.Contains(err.Error(), "bulk relay connection failed") {
+		t.Fatalf("%v", err)
+	}
+	rejected, err := core.NewFileAttachmentRef([]byte("reject"), "reject", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued, err := core.NewFileAttachmentRef([]byte("continued"), "continued", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CacheAttachments(ctx, nil, []core.FileAttachmentRef{rejected, continued}); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.ContainsFile(&rejected); err != nil || held {
+		t.Fatalf("rejected file cached: %v, %v", held, err)
+	}
+	if held, err := store.ContainsFile(&continued); err != nil || !held {
+		t.Fatalf("continued file cached: %v, %v", held, err)
+	}
+	if !slices.ContainsFunc(captured.At(slog.LevelWarn), func(line string) bool {
+		return strings.Contains(line, "could not cache file attachment during recovery")
+	}) {
+		t.Fatalf("%#v", captured.At(slog.LevelWarn))
+	}
+	disconnected, err := core.NewFileAttachmentRef([]byte("disconnect"), "disconnect", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	warningsBefore := len(captured.At(slog.LevelWarn))
+	skipped, err := core.NewFileAttachmentRef([]byte("skip-after-disconnect"), "skip-after-disconnect", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CacheAttachments(ctx, nil, []core.FileAttachmentRef{disconnected, skipped}); err != nil {
+		t.Fatal(err)
+	}
+	warnings := captured.At(slog.LevelWarn)
+	if len(warnings) != warningsBefore+1 {
+		t.Fatalf("%#v", warnings)
+	}
+	last := warnings[len(warnings)-1]
+	if !strings.Contains(last, "could not cache attachments during recovery") || !strings.Contains(last, "bulk relay connection failed") {
+		t.Fatalf("%s", last)
+	}
+	if client.abandoned != nil {
+		t.Fatalf("abandoned: %s", *client.abandoned)
+	}
+	if _, err := client.SkillsState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	broken := core.NewCommandSpec("sh", []string{"-c", "echo bulk-handshake-diagnostic >&2; exit 1"})
+	client.bulkSpec = &broken
+	_, err = client.InstallSkills(ctx, []byte("connect failure"))
+	if err == nil || RelayTransportDeadMarks(err) || RelayTransportDeadMarksFailedHandshake(err) {
+		t.Fatalf("%v", err)
+	}
+	if !strings.Contains(err.Error(), "bulk-handshake-diagnostic") {
+		t.Fatalf("%v", err)
+	}
+	warningsBefore = len(captured.At(slog.LevelWarn))
+	if err := client.CacheAttachments(ctx, nil, []core.FileAttachmentRef{disconnected}); err != nil {
+		t.Fatal(err)
+	}
+	warnings = captured.At(slog.LevelWarn)
+	if len(warnings) != warningsBefore+1 {
+		t.Fatalf("%#v", warnings)
+	}
+	last = warnings[len(warnings)-1]
+	if !strings.Contains(last, "could not cache attachments during recovery") || !strings.Contains(last, "bulk-handshake-diagnostic") {
+		t.Fatalf("%s", last)
+	}
+	if client.abandoned != nil {
+		t.Fatalf("abandoned: %s", *client.abandoned)
+	}
+	if _, err := client.SkillsState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Detach(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client, err = ConnectRelayClient(ctx, &local, SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.bulkSpec != nil {
+		t.Fatal("a local relay has a bulk spec")
+	}
+	if _, err := client.InstallSkills(ctx, []byte("local")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SkillsState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Detach(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	text, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type entry struct{ pid, method string }
+	var entries []entry
+	for _, line := range strings.Split(strings.TrimSuffix(string(text), "\n"), "\n") {
+		pid, method, ok := strings.Cut(line, " ")
+		if !ok {
+			t.Fatalf("log line %q", line)
+		}
+		entries = append(entries, entry{pid, method})
+	}
+	controlPid := entries[0].pid
+	filter := func(methods ...string) []entry {
+		var found []entry
+		for _, candidate := range entries {
+			if slices.Contains(methods, candidate.method) {
+				found = append(found, candidate)
+			}
+		}
+		return found
+	}
+	for _, candidate := range filter("attachment_present", "skills_state")[:3] {
+		if candidate.pid != controlPid {
+			t.Fatalf("%v ran off the control connection", candidate)
+		}
+	}
+	for _, candidate := range filter("install_attachment", "begin_live_baseline", "read_live_baseline_page") {
+		if candidate.pid == controlPid {
+			t.Fatalf("%v ran on the control connection", candidate)
+		}
+	}
+	uploads := filter("install_attachment", "install_file_attachment")
+	if len(uploads) != 3 {
+		t.Fatalf("uploads: %v", uploads)
+	}
+	if uploads[1].pid != uploads[2].pid {
+		t.Fatal("one Bulk connection for the prompt")
+	}
+	if got := len(filter("attachment_present")); got != 2 {
+		t.Fatalf("attachment_present: %d", got)
+	}
+	if got := len(filter("file_attachment_present")); got != 1 {
+		t.Fatalf("file_attachment_present: %d", got)
+	}
+	downloads := filter("read_attachment", "read_file_attachment")
+	if len(downloads) != 5 {
+		t.Fatalf("downloads: %v", downloads)
+	}
+	if downloads[0].pid != downloads[1].pid {
+		t.Fatal("one Bulk connection for recovery")
+	}
+	if downloads[0].pid == controlPid {
+		t.Fatal("recovery ran on the control connection")
+	}
+	snapshotPids := map[string]struct{}{}
+	for _, candidate := range filter("begin_live_baseline", "read_live_baseline_page") {
+		snapshotPids[candidate.pid] = struct{}{}
+	}
+	if len(snapshotPids) != 1 {
+		t.Fatalf("snapshot connections: %v", snapshotPids)
+	}
+	localEntries := entries[len(entries)-3:]
+	for _, candidate := range localEntries {
+		if candidate.pid != localEntries[0].pid {
+			t.Fatalf("local entries: %v", localEntries)
+		}
+	}
+}
+
+func TestRequestQuiescenceWaitsPastTheOrdinaryRpcTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		client.requestTimeout = 100 * time.Millisecond
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				request, err := readRequestFrame(bufio.NewReader(workerEnd))
+				if err != nil {
+					return err
+				}
+				if _, ok := request.Request.(core.RelayRequestRequestQuiesce); !ok {
+					return fmt.Errorf("unexpected request: %s", core.RelayRequestMethodName(request.Request))
+				}
+				time.Sleep(300 * time.Millisecond)
+				return writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+					RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+					Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadQuiesceAccepted{}},
+				})
+			}()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		reply, err := client.Call(ctx, core.RelayRequestRequestQuiesce{
+			Operation:        "operation",
+			Checkout:         "/checkout",
+			ChildSessions:    []string{},
+			BarrierCommandID: "barrier",
+			Expected:         core.RelayCursor{Ordinal: 0, Digest: core.RelayEventGenesisDigest},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := reply.(core.RelayResponsePayloadQuiesceAccepted); !ok {
+			t.Fatalf("%#v", reply)
+		}
+		if client.abandoned != nil {
+			t.Fatalf("abandoned: %s", *client.abandoned)
+		}
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+	})
+}
+
+// liveSyncProtocol104Peer is a worker from before protocol 105's report
+// directories (an old worker at protocol 104), failing the capture of its
+// "broken" repository when failed.
+func liveSyncProtocol104Peer(failed bool) sessiontypes.RelaySessionTarget {
+	script := `import json,sys
+failed = sys.argv[1] == 'failed'
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['request']['method']
+    if method == 'hello':
+        payload = {'type':'hello','data':{'negotiated':104,'relay_version':'old-worker','session_id':sys.argv[2]}}
+    elif method == 'prepare_sync':
+        assert 'report_directories' not in req['request']['params']
+        repos = req['request']['params']['repositories']
+        if failed:
+            assert [r['id'] for r in repos] == ['primary', 'broken']
+            git = [{'id':'primary','capture':{'type':'borrowed'}},{'id':'broken','capture':{'type':'failed','error':'capture exploded'}}]
+        else:
+            assert repos == []
+            git = [{'id':'','capture':{'type':'borrowed'}}]
+        files = [] if failed else [{'path':'git/metadata.json','sync_type':'whole_file','inode':None,'delta':{'type':'unchanged'}}]
+        payload = {'type':'sync_prepared','data':{'prepare_id':'fixture','files':files,'worker_fields_ordinal':1,'git':git}}
+    elif method == 'release_sync':
+        payload = {'type':'sync_released'}
+    else:
+        raise RuntimeError(method)
+    print(json.dumps({'request_id':req['request_id'],'protocol_version':104,'result':'ok','payload':payload}),flush=True)
+`
+	mode := "legacy"
+	if failed {
+		mode = "failed"
+	}
+	return sessiontypes.RelaySessionTarget{
+		SessionID: SessionID,
+		Spec:      core.NewCommandSpec("python3", []string{"-u", "-c", script, mode, SessionID}),
+	}
+}
+
+func TestLiveSyncProtocol104LegacyEmptyRepositoryCapture(t *testing.T) {
+	const child = "MJ_TEST_LIVE_SYNC_LEGACY_104"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestLiveSyncProtocol104LegacyEmptyRepositoryCapture", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "live-sync-legacy-104",
+		})
+		return
+	}
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	var slot core.ProjectMemorySyncSlot
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	peer := liveSyncProtocol104Peer(false)
+	if _, err := RunLiveSync(ctx, &peer, guard, "legacy", SyncInputs{
+		Repositories:      []core.SyncRepository{},
+		ReportDirectories: []string{"/reports/child"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.LoadPublishedGeneration(SessionID)
+	if err != nil || record == nil {
+		t.Fatalf("published generation: %v, %v", record, err)
+	}
+	var manifest checkpoint.Manifest
+	if err := json.Unmarshal([]byte(record.ManifestJSON), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.RepositoriesCovered) != 0 {
+		t.Fatalf("repositories covered: %v", manifest.RepositoriesCovered)
+	}
+	if len(manifest.GitOrdinals) != 0 {
+		t.Fatalf("git ordinals: %v", manifest.GitOrdinals)
+	}
+	for _, file := range manifest.Files {
+		if strings.HasPrefix(file.Path, "git/") {
+			t.Fatalf("a legacy capture published %s", file.Path)
+		}
+	}
+}
+
+func TestFinalLiveSyncFailedRepositoryDoesNotPublish(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_FAILED_CAPTURE"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestFinalLiveSyncFailedRepositoryDoesNotPublish", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "final-sync-failed-capture",
+		})
+		return
+	}
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	var slot core.ProjectMemorySyncSlot
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	initial := liveSyncProtocol104Peer(false)
+	if _, err := RunLiveSync(ctx, &initial, guard, "initial", SyncInputs{Repositories: []core.SyncRepository{}}); err != nil {
+		t.Fatal(err)
+	}
+	published, err := store.LoadPublishedGeneration(SessionID)
+	if err != nil || published == nil {
+		t.Fatalf("published generation: %v, %v", published, err)
+	}
+	before := published.Generation
+	var repositories []core.SyncRepository
+	for _, id := range []string{"primary", "broken"} {
+		repositories = append(repositories, core.SyncRepository{ID: id, Checkout: id, Primary: id == "primary"})
+	}
+	projection := core.NewUnbounded[ProjectionRequest]()
+	responder := make(chan struct{})
+	go func() {
+		defer close(responder)
+		if request, ok := projection.Recv(ctx); ok {
+			request.Reply.Send(nil)
+		}
+	}()
+	failing := liveSyncProtocol104Peer(true)
+	_, err = runFinalLiveSync(ctx, &failing, guard, "final", SyncInputs{Repositories: repositories}, false, projection)
+	if err == nil {
+		t.Fatal("a failed repository capture published")
+	}
+	if !strings.Contains(err.Error(), "broken") || !strings.Contains(err.Error(), "capture exploded") {
+		t.Fatalf("%v", err)
+	}
+	after, err := store.LoadPublishedGeneration(SessionID)
+	if err != nil || after == nil {
+		t.Fatalf("published generation: %v, %v", after, err)
+	}
+	if after.Generation != before {
+		t.Fatalf("generation %d, want %d", after.Generation, before)
+	}
+	projection.Close()
+	<-responder
 }

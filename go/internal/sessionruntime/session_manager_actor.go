@@ -461,9 +461,17 @@ type sessionActor struct {
 }
 
 func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *core.Unbounded[ReturnedConnection], retirement *WatchReceiver[bool], viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
+	actor := newSessionActor(ctx, target, commands, releases, retirement, viewTx, updates, workerRecovery)
+	defer commands.Close()
+	defer updates.Release()
+	actor.run()
+}
+
+// newSessionActor is the state of an actor that has not run yet.
+func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *core.Unbounded[ReturnedConnection], retirement *WatchReceiver[bool], viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) *sessionActor {
 	reviewerContext, reviewerCancel := context.WithCancel(ctx)
 	storageChanged, stopStorage := targetsStorageSubscribe()
-	actor := &sessionActor{
+	return &sessionActor{
 		ctx:                 ctx,
 		target:              target,
 		commands:            commands,
@@ -491,9 +499,6 @@ func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionT
 		projection:          core.NewUnbounded[ProjectionRequest](),
 		liveLastError:       &lastSyncError{},
 	}
-	defer commands.Close()
-	defer updates.Release()
-	actor.run()
 }
 
 func (a *sessionActor) run() {
@@ -650,7 +655,8 @@ func (a *sessionActor) beginPass() bool {
 			}()
 			// The receipt carries the exclusion on; every other end releases
 			// it here, as dropping the guard does.
-			if receipt == nil || !resultTx.Send(Result[*FinalSyncReceipt]{Value: receipt, Err: err}) {
+			sent := resultTx.Send(Result[*FinalSyncReceipt]{Value: receipt, Err: err})
+			if receipt == nil || !sent {
 				guard.Release()
 			}
 			return err
@@ -739,7 +745,10 @@ func (a *sessionActor) nextEvent() actorEvent {
 
 	var tickTimer <-chan time.Time
 	if !a.targetMissing() && (a.connection == nil || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
-		timer := time.NewTimer(time.Until(a.schedule.deadline))
+		// A deadline already past still takes a turn of the timer (tokio's
+		// wheel ticks in milliseconds), so a command that is ready now is
+		// chosen over the tick that is due now.
+		timer := time.NewTimer(max(time.Until(a.schedule.deadline), time.Millisecond))
 		defer timer.Stop()
 		tickTimer = timer.C
 	}

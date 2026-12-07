@@ -130,3 +130,8 @@ func PathPush(base, part string) string { return rustPathPush(base, part) }
 // PathStartsWith is Rust's Path::starts_with: whether base is a component
 // prefix of path.
 func PathStartsWith(path, base string) bool { return pathStartsWith(path, base) }
+
+// PathStripPrefix is Rust's Path::strip_prefix: the rest of path, as it is
+// spelled there, after the components of base; false when base is not a
+// component prefix of path.
+func PathStripPrefix(path, base string) (string, bool) { return pathStripPrefix(path, base) }

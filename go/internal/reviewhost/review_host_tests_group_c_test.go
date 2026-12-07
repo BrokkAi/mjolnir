@@ -250,7 +250,7 @@ func groupCRecordedTrees(t *testing.T, trees map[string][2]string, root string) 
 	}
 }
 
-// groupCRepo is a captured change of one repository with the file `a` changed
+// groupCRepoDelta is a captured change of one repository with the file `a` changed
 // the way open_commit_review's default delta has it.
 func groupCRepoDelta(root string) core.RepoDelta {
 	base, head, kind, baseline := "aaaaaaa123", "bbbbbbb456", "merge base with main", "base"
@@ -316,8 +316,7 @@ func openCommitReviewWithDelta(t *testing.T, manager *fakeManager, host TurnRevi
 		value, err := host.BeginPush(t.Context(), session, ReviewScopeWorkingDirectory{})
 		done <- pushOutcome{value, err}
 	}()
-	capture, reply := groupCNextCapture(manager)
-	_ = capture
+	_, reply := groupCNextCapture(manager)
 	changed := groupCRepoDelta("/workspace/app")
 	if delta != nil {
 		changed = *delta
@@ -948,9 +947,10 @@ func finishOverrideWorkerActionsWithFailure(t *testing.T, manager *fakeManager, 
 	default:
 		t.Fatalf("expected the override audit before any ref change, got %T for %s", request, sessionruntime.RemoteSessionRequestSessionID(request))
 	}
-	request, isReviewer := manager.next().(sessionruntime.RemoteSessionRequestReviewer)
+	recording := manager.next()
+	request, isReviewer := recording.(sessionruntime.RemoteSessionRequestReviewer)
 	if !isReviewer {
-		t.Fatal("expected reviewed-ref recording")
+		t.Fatalf("expected reviewed-ref recording, got %T for %s", recording, sessionruntime.RemoteSessionRequestSessionID(recording))
 	}
 	var trees map[string][2]string
 	switch action := request.Action.(type) {
