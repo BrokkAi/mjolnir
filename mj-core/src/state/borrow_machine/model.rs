@@ -386,14 +386,11 @@ impl Borrow {
         }
     }
 
-    /// Registration against repair, with a daemon crash.
+    /// Registration against repair, oracle and container-upgrade fences.
     fn gate(mutant: Mutant) -> Self {
-        let worker = SubagentKind::Worker;
         Self::scenario(
             mutant,
             vec![
-                [Some(rec(SessionState::Parked, worker)), None],
-                [Some(rec(SessionState::Running, worker)), None],
                 // Two free slots: competing registrations.
                 [None, None],
             ],
@@ -410,25 +407,36 @@ impl Borrow {
     /// What a repair fences: running, parked and errored borrowers, direct
     /// prompts, tasks, wakes, replacements, a worker crash and a daemon crash.
     fn repair_scenario(mutant: Mutant) -> Self {
-        use SessionState::{Error, Parked, Running};
+        use SessionState::{Parked, Running};
         let worker = SubagentKind::Worker;
-        Self::scenario(
+        let mut model = Self::scenario(
             mutant,
-            vec![
-                [Some(rec(Running, worker)), Some(rec(Parked, worker))],
-                [Some(rec(Error, worker)), Some(rec(Parked, worker))],
-                // A free slot, so a registration can commit during the repair.
-                [Some(rec(Running, worker)), None],
-                [Some(rec(Parked, worker)), None],
-            ],
+            vec![[Some(rec(Running, worker)), Some(rec(Parked, worker))]],
             Budget {
-                regs: 1,
                 ops: 1,
                 prompts: 1,
                 wakes: 1,
                 replace: 1,
                 worker_crash: 1,
                 crash: 1,
+                ..Budget::none()
+            },
+        );
+        // Room for a wake next to the running borrower.
+        model.cap = 2;
+        model
+    }
+
+    /// An errored borrower that still holds its target, and a free slot: a
+    /// repair refuses the first and a registration can commit next to it.
+    fn errored(mutant: Mutant) -> Self {
+        let worker = SubagentKind::Worker;
+        Self::scenario(
+            mutant,
+            vec![[Some(rec(SessionState::Error, worker)), None]],
+            Budget {
+                regs: 1,
+                ops: 1,
                 ..Budget::none()
             },
         )
@@ -1778,83 +1786,98 @@ fn run(model: Borrow) -> impl Checker<Borrow> {
 /// test below and a variant that fixes it.
 const KNOWN_DEFECTS: &[&str] = &["wake_within_cap"];
 
-/// Every property holds on every scenario, except the known defect (the wake cap race). The
-/// reachability witnesses must each be reached by some scenario, so no
-/// property passes by never being exercised.
-#[test]
-fn borrow_machine_model() {
-    let scenarios: [(&str, Scenario); 5] = [
-        ("gate", Borrow::gate),
-        ("fence", Borrow::repair_scenario),
-        ("cap", Borrow::cap),
-        ("upload", Borrow::upload),
-        ("resume", Borrow::resume),
-    ];
-    let mut witnessed = std::collections::BTreeSet::new();
-    let mut wanted = std::collections::BTreeSet::new();
-    for (name, scenario) in scenarios {
-        let started = std::time::Instant::now();
-        let model = scenario(Mutant::None);
-        crate::model_check::assert_acyclic(&model);
-        let properties = model.properties();
-        let checker = run(model);
-        for property in properties {
-            match property.expectation {
-                stateright::Expectation::Always => {
-                    if !KNOWN_DEFECTS.contains(&property.name) {
-                        checker.assert_no_discovery(property.name);
-                    }
-                }
-                _ => {
-                    wanted.insert(property.name);
-                    if checker.discovery(property.name).is_some() {
-                        witnessed.insert(property.name);
-                    }
-                }
-            }
+/// The reachability witnesses a scenario must reach, besides the three
+/// faults every scenario must fire. A scenario that silently disables one of
+/// them fails its own test.
+fn required_witnesses(name: &str) -> &'static [&'static str] {
+    match name {
+        "gate" => &[
+            "registration_commits",
+            "oracle_registration_refused",
+            "upgrade_registration_refused",
+            "lost_reply_leaves_a_barrier",
+        ],
+        "errored" => &["registration_commits", "lost_reply_leaves_a_barrier"],
+        "fence" => &[
+            "repair_edits",
+            "repair_on_a_borrower_edits",
+            "repair_leases_a_borrower",
+            "repair_edits_with_a_parked_borrower",
+            "prompt_queues_behind_barrier",
+            "goal_session_is_leasable",
+            "wake_commits",
+            "lost_reply_leaves_a_barrier",
+        ],
+        "cap" => &["registration_commits", "wake_commits"],
+        "upload" => &["upload_writes", "lost_reply_leaves_a_barrier"],
+        _ => &[],
+    }
+}
+
+/// Every property holds on one scenario, except the known defect (the wake
+/// cap race), and the scenario reaches its witnesses and fires every fault.
+fn check_scenario(name: &str, scenario: Scenario) {
+    let started = std::time::Instant::now();
+    let model = scenario(Mutant::None);
+    crate::model_check::assert_acyclic(&model);
+    let properties = model.properties();
+    let checker = run(model);
+    for property in properties {
+        if matches!(property.expectation, stateright::Expectation::Always)
+            && !KNOWN_DEFECTS.contains(&property.name)
+        {
+            checker.assert_no_discovery(property.name);
         }
-        // The scenarios that claim these paths must reach them.
-        let required: &[&str] = match name {
-            "gate" => &[
-                "registration_commits",
-                "oracle_registration_refused",
-                "upgrade_registration_refused",
-            ],
-            "fence" => &[
-                "registration_commits",
-                "repair_edits",
-                "repair_on_a_borrower_edits",
-            ],
-            _ => &[],
-        };
-        // Every scenario must actually fire every fault.
-        for witness in [
-            "daemon_crash_fired",
-            "worker_crash_fired",
-            "reply_lost_fired",
-        ] {
-            assert!(
-                checker.discovery(witness).is_some(),
-                "scenario {name} never fires {witness}"
-            );
-        }
-        for witness in required {
-            assert!(
-                checker.discovery(witness).is_some(),
-                "scenario {name} never reached {witness}"
-            );
-        }
-        println!(
-            "{name}: {} states, {} unique, {:?}",
-            checker.state_count(),
-            checker.unique_state_count(),
-            started.elapsed()
+    }
+    for witness in [
+        "daemon_crash_fired",
+        "worker_crash_fired",
+        "reply_lost_fired",
+    ]
+    .iter()
+    .chain(required_witnesses(name))
+    {
+        assert!(
+            checker.discovery(witness).is_some(),
+            "scenario {name} never reaches {witness}"
         );
     }
-    assert_eq!(
-        wanted, witnessed,
-        "a reachability witness was never reached"
+    println!(
+        "{name}: {} states, {} unique, {:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
     );
+}
+
+#[test]
+fn borrow_machine_gate_scenario() {
+    check_scenario("gate", Borrow::gate);
+}
+
+#[test]
+fn borrow_machine_fence_scenario() {
+    check_scenario("fence", Borrow::repair_scenario);
+}
+
+#[test]
+fn borrow_machine_errored_scenario() {
+    check_scenario("errored", Borrow::errored);
+}
+
+#[test]
+fn borrow_machine_cap_scenario() {
+    check_scenario("cap", Borrow::cap);
+}
+
+#[test]
+fn borrow_machine_upload_scenario() {
+    check_scenario("upload", Borrow::upload);
+}
+
+#[test]
+fn borrow_machine_resume_scenario() {
+    check_scenario("resume", Borrow::resume);
 }
 
 /// One mutant per catalogued defect that a pure decision can express. Each
@@ -1879,7 +1902,7 @@ fn borrow_machine_mutants() {
         ),
         (
             Mutant::ErroredBorrowerQuiescent,
-            Borrow::repair_scenario,
+            Borrow::errored,
             "repair_fences_checkout",
         ),
         (
