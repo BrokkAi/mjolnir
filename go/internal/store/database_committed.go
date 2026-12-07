@@ -156,6 +156,7 @@ var observedTables = [][3]string{
 	{"session_mounts", "session", "session_id"},
 	{"session_mount_access", "session", "session_id"},
 	{"session_checkpoints", "session", "session_id"},
+	{"session_mirrors", "session", "session_id"},
 	{"environment_bindings", "environment_owner", "session_id"},
 	{"environments", "environment", "owner_session_id"},
 	{"subagent_sessions", "relation", "child_session_id"},

@@ -1471,11 +1471,7 @@ func refuseAdoptionWith(connection *Connection, expected *core.SessionRecord, de
 		return core.SessionRecord{}, err
 	}
 	current.Target = nil
-	hasCheckpoint, err := hasCheckpointWith(tx, current.ID)
-	if err != nil {
-		return core.SessionRecord{}, err
-	}
-	if hasCheckpoint {
+	if current.HasRecoveryCopy() {
 		current.State = core.SessionStateError
 	} else {
 		current.State = core.SessionStateLost
