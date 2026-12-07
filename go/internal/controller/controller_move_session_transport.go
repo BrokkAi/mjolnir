@@ -235,7 +235,7 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 }
 
 // Nested in `pipe_capture_stdout` in Rust.
-const implPipeCaptureStdoutBUFSIZE int = 64 * 1024
+const pipeCaptureStdoutBufSize int = 64 * 1024
 
 func drainToVec(reader io.Reader) ([]byte, error) {
 	panic("unported: mj-controller/src/controller/move_session/transport.rs drain_to_vec")

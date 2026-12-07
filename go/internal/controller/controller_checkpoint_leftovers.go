@@ -71,8 +71,7 @@ func checkpointCommandRunning(root string, running []string) bool {
 // the last delay repeats. Hosts are retried on a doubling schedule so a VM
 // that is gone is probed at most every half hour, while a host with a brief
 // outage is back within a minute or two.
-// unported value: [60, 120, 240, 480, 900, 1800]
-var hostSweepBackoffSeconds []int64
+var hostSweepBackoffSeconds = []int64{60, 120, 240, 480, 900, 1800}
 
 type hostSweepBackoff struct {
 	failures int
@@ -90,8 +89,7 @@ func leftoversHostSweepBackoff() *Mutex[map[struct {
 }
 
 // Nested in `host_sweep_backoff` in Rust.
-// unported value: std::sync::OnceLock::new()
-var hostSweepBackoffLEDGER sessionruntime.OnceLock[Mutex[map[struct {
+var hostSweepBackoffLedger sessionruntime.OnceLock[Mutex[map[struct {
 	V0 string
 	V1 string
 }]hostSweepBackoff]]

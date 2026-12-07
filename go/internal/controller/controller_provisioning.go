@@ -68,8 +68,7 @@ func containerStartGate(locator *core.TargetsTargetLocator) *Semaphore {
 }
 
 // Nested in `container_start_gate` in Rust.
-// unported value: OnceLock::new()
-var containerStartGateGATES sessionruntime.OnceLock[Mutex[map[string]*Semaphore]]
+var containerStartGateGates sessionruntime.OnceLock[Mutex[map[string]*Semaphore]]
 
 // Take a start slot of the container's gate. A child that has to queue shows
 // the wait as its own stage, from the moment it begins waiting until it is

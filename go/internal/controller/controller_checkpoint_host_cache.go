@@ -53,7 +53,6 @@ func (hostCacheTargetSsh) isHostCacheTarget()   {}
 
 // Process-wide wakeup notifier so the daemon's 48-hour expiry timer re-checks
 // SQLite whenever a new `host_snapshot_cache` row is published.
-// unported value: OnceLock::new()
 var cacheWakeup sessionruntime.OnceLock[*Notify]
 
 func HostSnapshotCacheWakeup() *Notify {
