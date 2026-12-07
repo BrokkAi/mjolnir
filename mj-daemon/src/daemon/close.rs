@@ -106,8 +106,15 @@ async fn acquire_suspend_blocker_lease(
 }
 
 impl RuntimeState {
+    pub fn in_progress_close_kind(
+        &self,
+        session_id: &str,
+    ) -> Option<mj_core::state::move_machine::CloseKind> {
+        self.owner().in_progress_close_kind(session_id)
+    }
+
     pub fn close_is_requested(&self, session_id: &str) -> bool {
-        self.owner().in_progress_close_kind(session_id).is_some()
+        self.in_progress_close_kind(session_id).is_some()
     }
 
     /// Make the intent durable before an HTTP caller receives acceptance.

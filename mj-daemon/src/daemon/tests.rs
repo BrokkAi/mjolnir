@@ -1622,6 +1622,14 @@ impl TestRemoteManager {
     }
 }
 
+pub(crate) fn test_session_gate(state: &RuntimeState) -> Arc<RecoveryGate> {
+    state.session_gate.clone()
+}
+
+pub(crate) fn test_allows_live_submission(state: &RuntimeState, id: &str) -> bool {
+    state.owner().allows_live_submission(id)
+}
+
 pub(super) fn test_runtime_state_with_manager(manager: &TestRemoteManager) -> Arc<RuntimeState> {
     test_runtime_state_with_live_upgrade(manager).0
 }
