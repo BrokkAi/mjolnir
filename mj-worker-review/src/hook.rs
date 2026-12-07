@@ -76,7 +76,7 @@ documentation_only_push() {
       git for-each-ref --merged="$1" --format='%(objectname)' \
         ${doc_refs} > "$tmp.bases" || return 1
       # Fetch history describes the push destination only when their URLs agree.
-      if fetch_url=$(git remote get-url -- "$3" 2>/dev/null) && [ "$fetch_url" = "$4" ]; then
+      if fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) && [ "$fetch_url" = "$4" ]; then
         if [ "$5" = true ]; then
           doc_default=$(remote_default_branch "$3") || doc_default=
           if [ -n "$doc_default" ] && git merge-base --is-ancestor "$doc_default" "$1"; then
@@ -103,21 +103,25 @@ documentation_only_push() {
 }
 # The branch the remote's last fetch recorded as its default; never a local branch.
 remote_default_branch() {
-  for cm_candidate in "refs/remotes/$1/HEAD" "refs/remotes/$1/main" "refs/remotes/$1/master"; do
+  if valid_remote_head "$1"; then
+    git rev-parse --verify --quiet "$default_target^{commit}" 2>/dev/null && return 0
+  fi
+  for cm_candidate in "refs/remotes/$1/main" "refs/remotes/$1/master"; do
     git rev-parse --verify --quiet "$cm_candidate^{commit}" 2>/dev/null && return 0
   done
   return 1
 }
 # Treat conventional and configured default branch names as protected.
+valid_remote_head() {
+  default_target=$(git symbolic-ref -q "refs/remotes/$1/HEAD" 2>/dev/null) || return 1
+  case "$default_target" in "refs/remotes/$1/"*) ;; *) return 1 ;; esac
+  git rev-parse --verify --quiet "$default_target^{commit}" >/dev/null 2>&1
+}
 is_default_remote_ref() {
   case "$2" in refs/heads/*) ;; *) return 0 ;; esac
   case "$2" in refs/heads/main|refs/heads/master) return 0 ;; esac
-  if default_target=$(git symbolic-ref -q "refs/remotes/$1/HEAD" 2>/dev/null); then
-    [ "$default_target" = "refs/remotes/$1/${2#refs/heads/}" ]
-  else
-    remote_default_branch "$1" >/dev/null || return 0
-    return 1
-  fi
+  valid_remote_head "$1" || return 0
+  [ "$default_target" = "refs/remotes/$1/${2#refs/heads/}" ]
 }
 has_review_receipt() {
   git show-ref --verify --quiet "refs/mj/reviewed/$1" && return 0
@@ -142,7 +146,7 @@ has_commit_review_receipt() {
 }
 is_published_upstream() {
   [ -n "$2" ] && [ "$1" = "$2" ] && return 0
-  pu_fetch_url=$(git remote get-url -- "$3" 2>/dev/null) || return 1
+  pu_fetch_url=$(git remote get-url --all -- "$3" 2>/dev/null) || return 1
   [ "$pu_fetch_url" = "$4" ] || return 1
   if [ "$5" = true ]; then
     pu_default=$(remote_default_branch "$3") || return 1
@@ -218,7 +222,7 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     is_default=false
     if is_default_remote_ref "$1" "$remote_ref"; then is_default=true; fi
     push_url_id=
-    if [ "$is_default" = false ] && fetch_url=$(git remote get-url -- "$1" 2>/dev/null) && [ "$fetch_url" = "$2" ]; then
+    if [ "$is_default" = false ] && fetch_url=$(git remote get-url --all -- "$1" 2>/dev/null) && [ "$fetch_url" = "$2" ]; then
       push_url_id=$(printf '%s' "$2" | git hash-object --stdin 2>/dev/null) || exit 1
       case "$push_url_id" in ''|*[!0-9a-f]*) exit 1 ;; esac
     fi
@@ -231,6 +235,13 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
         echo "mj: $local_ref changes only plain documentation; review is not required." >&2
         continue
       fi
+      case "$remote_ref" in
+        refs/heads/main|refs/heads/master) ;;
+        refs/heads/*)
+          if ! valid_remote_head "$1"; then
+            echo "mj: refs/remotes/$1/HEAD is not set to a valid remote branch, so $remote_ref is protected; run git remote set-head $1 --auto or call request_review with base: \"default\"." >&2
+          fi ;;
+      esac
       stacked_refs=$(git for-each-ref --count=1 --format='%(refname)' "refs/mj/reviewed-stacked/*/$tree" "refs/mj/overridden-stacked/*/$tree") || exit 1
       if [ -n "$stacked_refs" ]; then
         echo "mj: $local_ref was reviewed only as a stacked branch against a non-default remote branch or different remote URL; call request_review with base: \"default\" before pushing to $remote_ref on $1." >&2
@@ -531,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_remote_head_fails_closed_only_without_a_known_default() {
+    fn missing_remote_head_fails_closed_even_with_known_branch_refs() {
         let temp = repository();
         let root = temp.path().join("checkout");
         install_pre_push_hook(&SystemGit, &root).unwrap();
@@ -570,11 +581,80 @@ mod tests {
             &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
         );
         git(&root, &["update-ref", "refs/remotes/origin/master", &base]);
-        assert_eq!(
-            push(&root, true, &["HEAD:refs/heads/another-feature"]).status,
-            0
+        let rejected = push(&root, true, &["HEAD:refs/heads/another-feature"]);
+        assert_ne!(rejected.status, 0);
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("git remote set-head origin --auto")
         );
         assert_ne!(push(&root, true, &["HEAD:refs/heads/master"]).status, 0);
+    }
+
+    #[test]
+    fn invalid_remote_head_protects_custom_defaults_and_multi_url_fetches() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["update-ref", "refs/remotes/origin/develop", &base]);
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        commit_file(&root, "feature.txt", b"feature\n");
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/mj/reviewed-stacked/{}/{tree}", remote_id(&root)),
+                &head,
+            ],
+        );
+        for target in [
+            None,
+            Some("refs/remotes/origin/missing"),
+            Some("refs/heads/main"),
+        ] {
+            if let Some(target) = target {
+                git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", target]);
+            } else {
+                git(
+                    &root,
+                    &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+                );
+            }
+            for branch in ["develop", "feature"] {
+                let rejected = push(&root, true, &[&format!("HEAD:refs/heads/{branch}")]);
+                assert_ne!(
+                    rejected.status,
+                    0,
+                    "target={target:?} branch={branch} stderr={}",
+                    String::from_utf8_lossy(&rejected.stderr)
+                );
+                assert!(
+                    String::from_utf8_lossy(&rejected.stderr)
+                        .contains("git remote set-head origin --auto")
+                );
+            }
+        }
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        );
+        for branch in ["develop", "main", "master"] {
+            assert_ne!(
+                push(&root, true, &[&format!("HEAD:refs/heads/{branch}")]).status,
+                0
+            );
+        }
+        assert_eq!(push(&root, true, &["HEAD:refs/heads/feature"]).status, 0);
+        let url = git(&root, &["remote", "get-url", "origin"]);
+        git(&root, &["remote", "set-url", "--add", "origin", &url]);
+        assert_ne!(
+            push(&root, true, &["HEAD:refs/heads/other-feature"]).status,
+            0
+        );
     }
 
     #[test]
@@ -596,8 +676,11 @@ mod tests {
             &root,
             &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
         );
-        git(&root, &["update-ref", "-d", "refs/remotes/origin/main"]);
-        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/trunk"]));
+        let rejected = push(&root, true, &["HEAD:refs/heads/trunk"]);
+        rejected_as_unreviewed(&rejected);
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("git remote set-head origin --auto")
+        );
     }
 
     #[test]
@@ -618,6 +701,8 @@ mod tests {
         let temp = repository();
         let root = temp.path().join("checkout");
         install_pre_push_hook(&SystemGit, &root).unwrap();
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["update-ref", "refs/remotes/origin/trunk", &base]);
         git(
             &root,
             &[

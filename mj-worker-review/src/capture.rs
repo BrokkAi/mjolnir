@@ -145,6 +145,11 @@ pub fn capture_pushable_commits_with_mode(
         PushBase::Root
     };
     let default = default_branch(runner, root)?;
+    let default = match default {
+        Some(default) if resolve_commit(runner, root, &default)?.is_some() => Some(default),
+        _ => None,
+    };
+    let origin_head = origin_head_default(runner, root)?;
     let head_ref = run(runner, root, &["symbolic-ref", "-q", "HEAD"])?;
     if head_ref.status != 0 && head_ref.status != 1 {
         return Err(anyhow::anyhow!(
@@ -165,12 +170,8 @@ pub fn capture_pushable_commits_with_mode(
     let on_default =
         branch.is_some_and(|name| name == "main" || name == "master" || Some(name) == default_name);
     let origin_id = origin_url_id(runner, root)?;
-    let allow_stacked = origin_id.is_some()
-        && mode == ReviewBaseMode::Auto
-        && !on_default
-        && default
-            .as_deref()
-            .is_some_and(|name| name.starts_with("refs/remotes/origin/"));
+    let allow_stacked =
+        origin_id.is_some() && mode == ReviewBaseMode::Auto && !on_default && origin_head.is_some();
     let default_mb = match &default {
         Some(default) => merge_base(runner, root, &head, default)?,
         None => None,
@@ -448,6 +449,31 @@ fn tree_entries(
     Ok(entries)
 }
 
+fn origin_head_default(runner: &dyn GitCommandRunner, root: &Path) -> Result<Option<String>> {
+    let output = run(
+        runner,
+        root,
+        &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+    )?;
+    match output.status {
+        0 => {
+            let target = String::from_utf8(output.stdout)?.trim().to_owned();
+            if target.starts_with("refs/remotes/origin/")
+                && resolve_commit(runner, root, &target)?.is_some()
+            {
+                Ok(Some(target))
+            } else {
+                Ok(None)
+            }
+        }
+        1 => Ok(None),
+        _ => anyhow::bail!(
+            "read origin's default branch: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    }
+}
+
 fn default_branch(runner: &dyn GitCommandRunner, root: &Path) -> Result<Option<String>> {
     let remote = run(
         runner,
@@ -595,12 +621,13 @@ fn stacked_boundary(
             root,
             &[
                 "for-each-ref",
-                "--format=%(refname)",
+                "--format=%(objectname)",
                 &format!("refs/mj/reviewed/{tree}"),
                 &format!("refs/mj/reviewed-stacked/{remote_id}/{tree}"),
             ],
         )?
-        .is_empty()
+        .lines()
+        .all(|recorded| recorded != commit)
         {
             unbaselined.push(commit.to_owned());
         }
@@ -1508,6 +1535,59 @@ pub(super) mod push_tests {
     }
 
     #[test]
+    fn invalid_remote_head_disables_stacked_capture_even_with_main_ref() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let start = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feat-a"]);
+        commit(&root, "prerequisite");
+        git(&root, &["push", "-q", "origin", "feat-a"]);
+        git(&root, &["checkout", "-qb", "feat-b", "origin/feat-a"]);
+        commit(&root, "child");
+        for target in [
+            None,
+            Some("refs/remotes/origin/missing"),
+            Some("refs/heads/main"),
+        ] {
+            if let Some(target) = target {
+                git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", target]);
+            } else {
+                git(
+                    &root,
+                    &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+                );
+            }
+            let result = capture(&root, &start);
+            assert_eq!(result.base.commit(), Some(start.as_str()));
+            assert!(result.stacked.is_none());
+        }
+    }
+
+    #[test]
+    fn overridden_revert_with_reviewed_tree_remains_unbaselined() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let start = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feature"]);
+        let reviewed = commit(&root, "reviewed");
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        record_reviewed_tree(&SystemGit, &root, &tree, &reviewed).unwrap();
+        commit(&root, "changed");
+        git(&root, &["revert", "--no-edit", "HEAD"]);
+        let overridden = git(&root, &["rev-parse", "HEAD"]);
+        mj_checkpoint::archive::record_overridden_tree(&SystemGit, &root, &tree, &overridden)
+            .unwrap();
+        git(
+            &root,
+            &["push", "-q", "origin", "HEAD:refs/heads/automerge/batch"],
+        );
+        commit(&root, "followup");
+        let result = capture(&root, &start);
+        assert_ne!(result.base.commit(), Some(overridden.as_str()));
+        assert_eq!(result.base.commit(), Some(reviewed.as_str()));
+    }
+
+    #[test]
     fn trunk_without_remote_head_disables_stacked_capture() {
         let temp = repository();
         let root = temp.path().join("checkout");
@@ -1603,16 +1683,65 @@ pub(super) mod push_tests {
         let new_origin = temp.path().join("another.git");
         git(
             temp.path(),
-            &["init", "--bare", "-q", new_origin.to_str().unwrap()],
+            &[
+                "init",
+                "--bare",
+                "-q",
+                "-b",
+                "main",
+                new_origin.to_str().unwrap(),
+            ],
+        );
+        git(
+            &root,
+            &[
+                "push",
+                "-q",
+                new_origin.to_str().unwrap(),
+                "refs/heads/main:refs/heads/main",
+                "refs/heads/feat-a:refs/heads/feat-a",
+            ],
         );
         git(
             &root,
             &["remote", "set-url", "origin", new_origin.to_str().unwrap()],
         );
+        git(&root, &["fetch", "-q", "--prune", "origin"]);
+        git(&root, &["remote", "set-head", "origin", "--auto"]);
         let result = capture(&root, &start);
         assert_eq!(result.base.commit(), Some(prerequisite.as_str()));
         assert!(result.stacked.is_some());
         assert!(set_review_base(&SystemGit, &root, &b1).is_err());
+        let third = temp.path().join("third.git");
+        git(
+            temp.path(),
+            &[
+                "init",
+                "--bare",
+                "-q",
+                "-b",
+                "main",
+                third.to_str().unwrap(),
+            ],
+        );
+        git(
+            &root,
+            &[
+                "push",
+                "-q",
+                third.to_str().unwrap(),
+                "refs/heads/main:refs/heads/main",
+            ],
+        );
+        git(
+            &root,
+            &["remote", "set-url", "origin", third.to_str().unwrap()],
+        );
+        git(&root, &["fetch", "-q", "--prune", "origin"]);
+        git(&root, &["remote", "set-head", "origin", "--auto"]);
+        let result = capture(&root, &start);
+        assert_eq!(result.base.commit(), Some(start.as_str()));
+        assert!(result.stacked.is_none());
     }
 
     #[test]
