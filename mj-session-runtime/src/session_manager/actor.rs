@@ -14,7 +14,7 @@ fn schedule_memory_sync(
     target: &RelaySessionTarget,
     connection: Option<&StandaloneSession>,
     slot: &Arc<mj_core::recovery_gate::ProjectMemorySyncSlot>,
-    task: &mut Option<tokio::task::JoinHandle<()>>,
+    task: &mut Option<mj_core::runtime::JoinHandle<()>>,
     active_cancel: &mut Option<tokio_util::sync::CancellationToken>,
     pending: &mut bool,
 ) {
@@ -69,7 +69,7 @@ fn schedule_memory_sync(
 pub(crate) fn schedule_live_sync<F, Fut>(
     worker: (&RelaySessionTarget, Option<u32>),
     slot: &Arc<mj_core::recovery_gate::ProjectMemorySyncSlot>,
-    task: &mut Option<tokio::task::JoinHandle<()>>,
+    task: &mut Option<mj_core::runtime::JoinHandle<()>>,
     active_cancel: &mut Option<tokio_util::sync::CancellationToken>,
     pending: &mut Option<&'static str>,
     last_error: &Arc<Mutex<Option<String>>>,
@@ -537,7 +537,7 @@ async fn run_session_actor_inner(
     let memory_slot = updates
         .session_gate
         .project_memory_sync_slot(&target.session_id);
-    let mut memory_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut memory_task: Option<mj_core::runtime::JoinHandle<()>> = None;
     // Dropping the actor requests cancellation; the task retains the slot
     // until all already-started blocking filesystem work has completed.
     let mut cancel_on_drop = None;

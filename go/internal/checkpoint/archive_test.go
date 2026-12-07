@@ -171,6 +171,10 @@ func initializeRepository(t testing.TB, path string) {
 	git(path, "init", "-q", "-b", "main")
 	git(path, "config", "user.name", "Hel Test")
 	git(path, "config", "user.email", "hel@example.test")
+	// Git runs auto maintenance detached after commits; its writes (for
+	// example objects/maintenance.lock) race tests that snapshot objects.
+	git(path, "config", "maintenance.auto", "false")
+	git(path, "config", "gc.auto", "0")
 }
 
 // cloneRepository clones origin as parent/name with a test identity and
@@ -4520,7 +4524,7 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 	mirror.Files = append(mirror.Files, whole)
 	source := input()
 	archive := archiveMust[*TransientArchive](t)(SynthesizeMirrorArchive(root, &mirror, source.CanonicalSession,
-		source.Session, source.Target, source.Bundle, []core.RepositoryMetadata{}, root))
+		source.Session, source.Target, source.Bundle, []core.RepositoryMetadata{}, nil, root))
 	verified := archiveMust[VerifiedArchive](t)(ReadArchiveVerified(archive.Path))
 	if got := len(verified.Payloads["native/log"]); got != 100*1024+1 {
 		t.Fatalf("the log kept %d bytes", got)

@@ -1351,9 +1351,12 @@ func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
 	git(checkout, "add", "new")
 	git(checkout, "commit", "-m", "new")
 	expected := gitLine(checkout, "rev-parse", "HEAD")
+	checkpointWriteFile(t, filepath.Join(checkout, "new"), []byte("tracked edit"))
 	checkpointMust(ExportCheckpoint(&spec))(t)
 	manifest := checkpointMust(ReadCheckpointManifest(spec.OutputPath))(t)
 	repository := manifest.Repositories[0].Metadata
+	destinationID := repository.ID
+	repository.ID = "host-checkout"
 	mirrorDir := filepath.Join(temp, "mirror")
 	checkpointMkdirAll(t, mirrorDir)
 	snapshot := checkpointMust(CaptureLiveWorkspaceSnapshot(SystemGit{}, checkout, filepath.Join(mirrorDir, "pack"), nil, nil))(t)
@@ -1396,20 +1399,28 @@ func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
 		add("git/pack", "pack", core.SyncTypeWholeFile)
 	}
 	add("native/sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl", "native", core.SyncTypeAppendLog)
+	hostCheckout := "host-checkout"
 	mirror := Manifest{
 		RepositoriesCovered: []string{},
-		PrimaryRepository:   nil,
+		PrimaryRepository:   &hostCheckout,
 		Files:               files,
 		WorkerFieldsOrdinal: 0,
 		Trigger:             "test",
 		Git:                 core.GitCaptureCaptured{},
 		GitOrdinal:          nil,
 		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
 		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
 		GitNotices:          []string{},
 	}
 	archive := checkpointMust(SynthesizeMirrorArchive(mirrorDir, &mirror, spec.CanonicalSession, spec.Session,
-		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository}, temp))(t)
+		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository},
+		&RepositoryIDMapping{Source: "host-checkout", Destination: destinationID}, temp))(t)
+	if got := archive.Manifest.Repositories[0].Metadata.ID; got != destinationID {
+		t.Fatalf("synthesized repository ID %q, want %q", got, destinationID)
+	}
+	checkpointNoError(t, os.RemoveAll(checkout))
 	workspace := filepath.Join(temp, "restored")
 	checkpointMkdirAll(t, workspace)
 	primary := filepath.Join(workspace, "app")
@@ -1428,6 +1439,9 @@ func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
 	}, SystemGit{}))
 	if got := gitLine(primary, "rev-parse", "HEAD"); got != expected {
 		t.Fatalf("restored HEAD %s, want %s", got, expected)
+	}
+	if got := checkpointReadFile(t, filepath.Join(primary, "new")); string(got) != "tracked edit" {
+		t.Fatalf("restored tracked edit %q", got)
 	}
 	rollout := checkpointReadFile(t, filepath.Join(home, "sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl"))
 	if string(rollout) != "native\n" {
@@ -1522,11 +1536,13 @@ func TestMultiRepoLiveMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testi
 		Git:                 core.GitCaptureCaptured{},
 		GitOrdinal:          nil,
 		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
 		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
 		GitNotices:          []string{},
 	}
 	archive := checkpointMust(SynthesizeMirrorArchive(mirrorDir, &mirror, spec.CanonicalSession, spec.Session,
-		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository, secondRepository}, temp))(t)
+		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository, secondRepository}, nil, temp))(t)
 	workspace := filepath.Join(temp, "restored")
 	checkpointMkdirAll(t, workspace)
 	primary := filepath.Join(workspace, "app")

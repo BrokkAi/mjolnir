@@ -749,7 +749,7 @@ mod tests {
         body: String,
     ) -> (
         VerdictClient,
-        tokio::task::JoinHandle<(String, serde_json::Value)>,
+        mj_core::runtime::JoinHandle<(String, serde_json::Value)>,
     ) {
         hosted_server_with_status("200 OK", body).await
     }
@@ -759,7 +759,7 @@ mod tests {
         body: String,
     ) -> (
         VerdictClient,
-        tokio::task::JoinHandle<(String, serde_json::Value)>,
+        mj_core::runtime::JoinHandle<(String, serde_json::Value)>,
     ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/", listener.local_addr().unwrap());

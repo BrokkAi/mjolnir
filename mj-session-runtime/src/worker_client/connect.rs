@@ -335,7 +335,7 @@ impl RelayClient {
     /// long as it lives. Either way the lines already read are returned, since
     /// the drain publishes them as it goes.
     pub async fn proxy_stderr_tail(
-        draining: Option<tokio::task::JoinHandle<()>>,
+        draining: Option<mj_core::runtime::JoinHandle<()>>,
         tail: &ProxyStderrTail,
     ) -> Vec<String> {
         if let Some(handle) = draining

@@ -10,6 +10,10 @@ Session: Agent-generated title
 Session: original task
 1: original task
 
+=== mailbox events do not name the session (session transcript) ===
+Session: session-1
+
+
 === shell-exit (session transcript) ===
 Session: session-1
 1: Shell · failed (exit 7) · 1234 ms

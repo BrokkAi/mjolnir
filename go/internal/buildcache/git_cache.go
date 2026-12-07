@@ -35,6 +35,7 @@ cache_lock_signal() {
 track_cache_locks() {
     held_cache_lock=
     gc_lock=
+    cutoff_lock=
     changing_cache_lock=0
     pending_cache_lock_signal=
     trap 'cache_lock_signal 129' HUP
@@ -53,12 +54,18 @@ try_cache_lock() {
     if command : 2>/dev/null > "$1"; then
         if [ "${2:-}" = gc ]; then
             gc_lock=$1
+        elif [ "${2:-}" = cutoff ]; then
+            cutoff_lock=$1
         else
             held_cache_lock=$1
         fi
         lock_status=0
     fi
     set +C
+    if [ "$lock_status" = 0 ]; then
+        owner_start=$(ps -o lstart= -p "$$" 2>/dev/null || :)
+        printf '%s\n%s\n' "$$" "$owner_start" > "$1" 2>/dev/null || :
+    fi
     finish_cache_lock_change
     return "$lock_status"
 }
@@ -66,14 +73,20 @@ release_cache_lock() {
     changing_cache_lock=1
     # The child must finish unlinking and reporting success even when the
     # same signal hits both the shell and its children.
-    (trap '' HUP INT TERM; exec rm -- "$held_cache_lock")
-    held_cache_lock=
+    if [ "${1:-}" = cutoff ]; then
+        (trap '' HUP INT TERM; exec rm -- "$cutoff_lock")
+        cutoff_lock=
+    else
+        (trap '' HUP INT TERM; exec rm -- "$held_cache_lock")
+        held_cache_lock=
+    fi
     finish_cache_lock_change
 }
 cleanup_cache_locks() {
     trap '' HUP INT TERM
     set --
     [ -z "$held_cache_lock" ] || set -- "$held_cache_lock"
+    [ -z "$cutoff_lock" ] || set -- "$@" "$cutoff_lock"
     [ -z "$gc_lock" ] || set -- "$@" "$gc_lock"
     if [ "$#" -gt 0 ]; then
         rm -f -- "$@"
@@ -160,19 +173,23 @@ type PendingCloneCacheGc struct {
 // Run finds the sessions that still have containers, then cleans the cache.
 //
 // Not being able to list the containers is reported and survived: the
-// cleanup then keeps only the session that prepared the cache, which is
-// what it did when it ran inside the launch.
+// cleanup then leaves every session snapshot untouched (live checkouts may
+// share objects from them via alternates) and only prunes mirrors and
+// cached cutoffs.
 func (g PendingCloneCacheGc) Run(executor core.CommandExecutor) error {
-	liveSessions, err := g.host.managedSessions(g.engine, executor)
+	// nil: no live-container inventory, so no session snapshot is pruned.
+	var liveSessions *[]string
+	sessions, err := g.host.managedSessions(g.engine, executor)
 	if err != nil {
-		slog.Warn("clone-cache orphan cleanup could not list live containers; keeping only the launching session",
+		slog.Warn("clone-cache orphan cleanup could not list live containers; skipping session snapshot pruning",
 			"session_id", g.sessionID, "error", alternate(err))
-		liveSessions = []string{g.sessionID}
+	} else {
+		if !slices.Contains(sessions, g.sessionID) {
+			sessions = append(sessions, g.sessionID)
+		}
+		liveSessions = &sessions
 	}
-	if !slices.Contains(liveSessions, g.sessionID) {
-		liveSessions = append(liveSessions, g.sessionID)
-	}
-	if err := collectGarbage(g.host, g.cacheRoot, liveSessions, executor); err != nil {
+	if err := collectGarbage(g.host, g.cacheRoot, g.engine, liveSessions, executor); err != nil {
 		return fmt.Errorf("clean the container host Git cache: %w", err)
 	}
 	return nil
@@ -281,7 +298,7 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 				}
 			}()
 			snapshot := pathJoin(sessionRoot, name)
-			err := prepareRepository(host, cacheRoot, repositoryCacheKey(entry.source), entry.source, snapshot,
+			err := prepareRepository(host, cacheRoot, engine, repositoryCacheKey(entry.source), entry.source, snapshot,
 				entry.cutoff, entry.exact, githubToken, executor)
 			if err != nil {
 				results[index].err = err
@@ -353,9 +370,7 @@ func snapshotName(source string, cutoff *core.HistoryCutoff, exact *string) stri
 			digest.Write([]byte{0})
 			digest.Write([]byte(commit))
 		}
-		return core.LowerHex(digest.Sum(nil)) + ".bundle"
-	}
-	if exact != nil {
+	} else if exact != nil {
 		digest.Write([]byte{0})
 		digest.Write([]byte(*exact))
 	}
@@ -429,17 +444,22 @@ source_id=$7
 host_only=$8
 exact_ref=$9
 watch_stdin=${10}
+cutoff_key=${11}
+engine=${12}
 # Any further arguments are a history cutoff: its head, then its base.
-shift 10
+shift 12
 if [ "$has_token" = 1 ]; then
     IFS= read -r GH_TOKEN || exit 1
     export GH_TOKEN
 fi
 umask 077
-mkdir -p "$cache_root/mirrors" "$cache_root/locks" "$(dirname "$snapshot")"
+mkdir -p "$cache_root/mirrors" "$cache_root/cutoffs" "$cache_root/locks" "$cache_root/session-engines" "$(dirname "$snapshot")"
 # The session root's own time is its preparation stamp: until the container
 # exists, it is what keeps the cache GC from treating the root as an orphan.
 touch -- "$(dirname "$snapshot")"
+if [ -n "$engine" ]; then
+    printf '%s\n' "$engine" > "$cache_root/session-engines/$(basename "$(dirname "$snapshot")")"
+fi
 entry="$cache_root/mirrors/$key"
 mirror="$entry/repo.git"
 # An overlapping refresh of the same requested URL satisfies this request too.
@@ -447,19 +467,18 @@ mirror="$entry/repo.git"
 # is authoritative; this optimistic read may race eviction or publication.
 observed_generation=$(cat "$entry/generation" 2>/dev/null || :)
 lock="$cache_root/locks/$key"
-preparation=$(mktemp -d "$cache_root/mirrors/$key.partial-$$-XXXXXX")
-partial="$preparation/mirror"
-snapshot_partial="$snapshot.partial-$$"
-# Full history must never enter a session's mounted subtree, even temporarily.
-pinned="$preparation/pinned.git"
-cutoff_repository="$snapshot.cutoff-$$"
+preparation=
+cutoff_partial=
+snapshot_partial=
 cleanup() {
     cleanup_cache_locks
     if [ -n "${watcher_pid:-}" ]; then
         kill "$watcher_pid" 2>/dev/null || :
         wait "$watcher_pid" 2>/dev/null || :
     fi
-    rm -rf -- "$preparation" "$snapshot_partial" "$cutoff_repository"
+    [ -z "$preparation" ] || rm -rf -- "$preparation"
+    [ -z "$cutoff_partial" ] || rm -rf -- "$cutoff_partial"
+    [ -z "$snapshot_partial" ] || rm -rf -- "$snapshot_partial"
 }
 track_cache_locks
 trap cleanup EXIT
@@ -474,15 +493,50 @@ if [ "$watch_stdin" = 1 ]; then
     watcher_pid=$!
     exec 3<&-
 fi
-attempt=0
-while ! try_cache_lock "$lock"; do
-    attempt=$((attempt + 1))
-    if [ "$attempt" -ge 1500 ]; then
-        echo "timed out waiting for clone-cache lock $key" >&2
-        exit 75
-    fi
-    sleep 0.2
-done
+# Wait without an arbitrary timeout while the recorded lock owner is still the
+# same live process on this host (matching both PID and process start time so a
+# reused PID cannot stall waiters forever); caller cancellation still stops the
+# wait via signal/watch_stdin. Only an orphaned, reused, or unrecorded lock
+# counts toward the 300s stale-lock bound.
+acquire_lock() {
+    stale_attempts=0
+    while ! try_cache_lock "$1" "${2:-}"; do
+        owner=
+        owner_start=
+        if [ -r "$1" ]; then
+            { IFS= read -r owner && IFS= read -r owner_start; } < "$1" 2>/dev/null || :
+        fi
+        case $owner in
+            ''|*[!0-9]*)
+                stale_attempts=$((stale_attempts + 1))
+                ;;
+            *)
+                current_start=
+                if [ -n "$owner_start" ] && kill -0 "$owner" 2>/dev/null; then
+                    current_start=$(ps -o lstart= -p "$owner" 2>/dev/null || :)
+                fi
+                if [ -n "$owner_start" ] && [ "$current_start" = "$owner_start" ]; then
+                    stale_attempts=0
+                else
+                    stale_attempts=$((stale_attempts + 1))
+                fi
+                ;;
+        esac
+        if [ "$stale_attempts" -ge 1500 ]; then
+            echo "timed out waiting for clone-cache lock $1" >&2
+            exit 75
+        fi
+        sleep 0.2
+    done
+}
+if [ -n "$cutoff_key" ]; then
+    for commit do
+        case $commit in ''|*[!0-9a-f]*) echo "invalid history cutoff commit" >&2; exit 2 ;; esac
+    done
+    acquire_lock "$cache_root/locks/cutoff-$cutoff_key" cutoff
+    cutoff_entry="$cache_root/cutoffs/$cutoff_key"
+    cutoff_repo="$cutoff_entry/repo.git"
+fi
 export GIT_TERMINAL_PROMPT=0
 if [ -n "$ssh_command" ]; then
     export GIT_SSH_COMMAND="$ssh_command"
@@ -494,8 +548,28 @@ git_remote() {
         git "$@"
     fi
 }
+snapshot_partial="$snapshot.partial-$$"
+if [ -z "$cutoff_key" ] || [ ! -d "$cutoff_repo" ]; then
+acquire_lock "$lock"
+if [ -n "$cutoff_key" ]; then
+    cutoff_partial=$(mktemp -d "$cache_root/cutoffs/$cutoff_key.partial-$$-XXXXXX")
+    staging="$cutoff_partial"
+else
+    preparation=$(mktemp -d "$cache_root/mirrors/$key.partial-$$-XXXXXX")
+    staging="$preparation"
+fi
+partial="$staging/mirror"
+pinned="$staging/pinned.git"
+refresh=1
+if [ -n "$cutoff_key" ] && [ -d "$mirror" ]; then
+    refresh=0
+    for commit do
+        git -C "$mirror" cat-file -e "$commit^{commit}" 2>/dev/null || refresh=1
+    done
+fi
+if [ "$refresh" = 1 ]; then
 generation=$(cat "$entry/generation" 2>/dev/null || :)
-next_generation="$source_id:${preparation##*/}"
+next_generation="$source_id:${staging##*/}"
 if [ ! -d "$mirror" ]; then
     rm -rf -- "$entry"
     mkdir "$partial"
@@ -522,14 +596,14 @@ elif [ "${generation%%:*}" != "$source_id" ] || [ "$generation" = "$observed_gen
     fi
     printf '%s\n' "$next_generation" > "$entry/generation"
 fi
+fi
 : > "$entry/last-used"
 # Own every object and ref before releasing the mirror to refresh or eviction.
 # Git hardlinks immutable objects; this private repository needs no shared lock
-# while packing a cutoff bundle or making the mounted snapshot readable.
+# while building a cutoff repository or making the mounted snapshot readable.
 git clone --mirror --local -- "$mirror" "$pinned"
 release_cache_lock
-rm -rf -- "$snapshot" "$snapshot_partial"
-if [ "$#" -eq 0 ]; then
+if [ -z "$cutoff_key" ]; then
     if [ -n "$exact_ref" ]; then
         commit=${exact_ref##*/}
         if ! git -C "$pinned" cat-file -e "$commit^{commit}" 2>/dev/null; then
@@ -537,36 +611,38 @@ if [ "$#" -eq 0 ]; then
         fi
         git -C "$pinned" update-ref "$exact_ref" "$commit"
     fi
+    rm -rf -- "$snapshot" "$snapshot_partial"
     mv -- "$pinned" "$snapshot_partial"
 else
-    # Copy only the cutoff commits and their history out of the private pin,
-    # which holds every later commit too. A fetch sends only what the wanted
-    # commits reach.
-    git init --quiet --bare -- "$cutoff_repository"
-    # The names HistoryCutoff::BUNDLE_HEAD_REF and BASE_REF give them, which
-    # the checkout fetches by.
+    git init --quiet --bare -- "$cutoff_partial/repo.git"
+    git -C "$cutoff_partial/repo.git" config gc.auto 0
     refspecs=
-    refs=
     name=head
     for commit do
-        case $commit in
-            ''|*[!0-9a-f]*) echo "invalid history cutoff commit" >&2; exit 2 ;;
-        esac
         if ! git -C "$pinned" cat-file -e "$commit^{commit}" 2>/dev/null; then
             git_remote -C "$pinned" fetch --quiet --no-tags -- "$source" "$commit"
         fi
         refspecs="$refspecs $commit:refs/mj/$name"
-        refs="$refs refs/mj/$name"
         name=base
     done
-    # Object IDs and these ref names contain no spaces, so splitting is safe.
+    # Object IDs and ref names contain no spaces.
     # shellcheck disable=SC2086
-    git -C "$cutoff_repository" fetch --quiet --no-tags \
+    git -C "$cutoff_partial/repo.git" fetch --quiet --no-tags \
         --upload-pack='git -c uploadpack.allowAnySHA1InWant=true upload-pack' \
         -- "$pinned" $refspecs
-    # shellcheck disable=SC2086
-    git -C "$cutoff_repository" bundle create "$snapshot_partial" $refs
-    rm -rf -- "$cutoff_repository" "$pinned"
+    git -C "$cutoff_partial/repo.git" update-ref --no-deref HEAD "$1"
+    rm -rf -- "$pinned"
+    : > "$cutoff_partial/last-used"
+    rm -rf -- "$cutoff_entry"
+    mv -- "$cutoff_partial" "$cutoff_entry"
+    cutoff_partial=
+fi
+fi
+if [ -n "$cutoff_key" ]; then
+    : > "$cutoff_entry/last-used"
+    rm -rf -- "$snapshot" "$snapshot_partial"
+    git clone --mirror --local -- "$cutoff_repo" "$snapshot_partial"
+    release_cache_lock cutoff
 fi
 mv -- "$snapshot_partial" "$snapshot"
 # A bind mount can expose the host owner as container root, while the worker
@@ -576,7 +652,7 @@ chmod -R a+rX "$snapshot"
 chmod a+rx "$(dirname "$snapshot")"
 `
 
-func prepareRepository(host CacheHost, cacheRoot, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor) error {
+func prepareRepository(host CacheHost, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor) error {
 	exactRef := ""
 	if exact != nil {
 		if !core.IsObjectID(*exact) {
@@ -616,6 +692,8 @@ func prepareRepository(host CacheHost, cacheRoot, key, source, snapshot string, 
 		flag(core.IsHostOnlyGitSource(source)),
 		exactRef,
 		flag(watchStdin),
+		cutoffKey(key, cutoff),
+		engine,
 	}
 	if cutoff != nil {
 		if err := cutoff.Validate(); err != nil {
@@ -645,9 +723,11 @@ const cacheGCScript = `
 set -eu
 root=$1
 limit_kib=$2
-shift 2
+engine=$3
+prune_sessions=$4
+shift 4
 umask 077
-mkdir -p "$root/mirrors" "$root/locks" "$root/sessions"
+mkdir -p "$root/mirrors" "$root/cutoffs" "$root/locks" "$root/sessions" "$root/session-engines"
 marker="$root/last-gc"
 if [ -f "$marker" ] && find "$marker" -mmin -1440 -print | grep -q .; then
     exit 0
@@ -658,14 +738,25 @@ candidates="$root/gc-candidates-$$"
 track_cache_locks
 trap 'cleanup_cache_locks; rm -f -- "$candidates"' EXIT
 try_cache_lock "$root/locks/gc" gc || exit 0
-# An interrupted eviction may leave an unpublished mirror behind.
-rm -rf -- "$root"/mirrors/.trash-*
-evict_cache_mirror() {
+# An interrupted eviction may leave an unpublished cache entry behind.
+rm -rf -- "$root"/mirrors/.trash-* "$root"/cutoffs/.trash-*
+# Reap abandoned cutoff staging directories only when their owning cutoff lock
+# is unheld, so an active build's staging directory is never removed mid-pack.
+for partial in "$root"/cutoffs/*.partial-*; do
+    [ -d "$partial" ] || continue
+    name=${partial##*/}
+    key=${name%%.partial-*}
+    if try_cache_lock "$root/locks/cutoff-$key"; then
+        rm -rf -- "$partial"
+        release_cache_lock
+    fi
+done
+evict_cache_entry() {
     trash=
     if [ -d "$1" ]; then
-        trash=$(mktemp -d "$root/mirrors/.trash-$$-XXXXXX")
-        # Rename within mirrors so a reader sees either the whole entry or no
-        # entry, even if deleting the unpublished directory is interrupted.
+        trash=$(mktemp -d "${1%/*}/.trash-$$-XXXXXX")
+        # Rename within the parent directory so a reader sees either the whole
+        # entry or no entry, even if deleting the unpublished directory is interrupted.
         mv -- "$1" "$trash/mirror"
     fi
     release_cache_lock
@@ -673,41 +764,52 @@ evict_cache_mirror() {
         rm -rf -- "$trash"
     fi
 }
-for snapshot in "$root"/sessions/*; do
-    [ -d "$snapshot" ] || continue
-    session=${snapshot##*/}
-    live=0
-    for active in "$@"; do
-        if [ "$session" = "$active" ]; then
-            live=1
-            break
+if [ "$prune_sessions" = 1 ]; then
+    for snapshot in "$root"/sessions/*; do
+        [ -d "$snapshot" ] || continue
+        session=${snapshot##*/}
+        owner_engine=$(cat "$root/session-engines/$session" 2>/dev/null || :)
+        [ "$owner_engine" = "$engine" ] || continue
+        live=0
+        for active in "$@"; do
+            if [ "$session" = "$active" ]; then
+                live=1
+                break
+            fi
+        done
+        # A session without a container may still be between preparation and
+        # container start, so only the root's own preparation stamp ages it. Its
+        # snapshots hardlink mirror objects and inherit their older times.
+        if [ "$live" -eq 0 ] && find "$snapshot" -maxdepth 0 -mmin +1440 -print | grep -q .; then
+            rm -rf -- "$snapshot"
+            rm -f -- "$root/session-engines/$session"
         fi
     done
-    # A session without a container may still be between preparation and
-    # container start, so only the root's own preparation stamp ages it. Its
-    # snapshots hardlink mirror objects and inherit their older times.
-    if [ "$live" -eq 0 ] && find "$snapshot" -maxdepth 0 -mmin +1440 -print | grep -q .; then
-        rm -rf -- "$snapshot"
-    fi
+fi
+for engine_file in "$root"/session-engines/*; do
+    [ -f "$engine_file" ] || continue
+    [ -d "$root/sessions/${engine_file##*/}" ] || rm -f -- "$engine_file"
 done
-for entry in "$root"/mirrors/*; do
+for entry in "$root"/mirrors/* "$root"/cutoffs/*; do
     [ -d "$entry" ] || continue
     key=${entry##*/}
     [ -f "$entry/last-used" ] || continue
-    if find "$entry/last-used" -mmin +43200 -print | grep -q . && try_cache_lock "$root/locks/$key"; then
-        evict_cache_mirror "$entry"
+    case $entry in "$root"/cutoffs/*) lock="$root/locks/cutoff-$key" ;; *) lock="$root/locks/$key" ;; esac
+    if find "$entry/last-used" -mmin +43200 -print | grep -q . && try_cache_lock "$lock"; then
+        evict_cache_entry "$entry"
     fi
 done
-size=$(du -sk "$root/mirrors" | awk '{print $1}')
+size=$(du -sk "$root/mirrors" "$root/cutoffs" | awk '{sum += $1} END {print sum}')
 if [ "$size" -gt "$limit_kib" ]; then
-    ls -1tr "$root"/mirrors/*/last-used > "$candidates" 2>/dev/null || true
+    ls -1tr "$root"/mirrors/*/last-used "$root"/cutoffs/*/last-used > "$candidates" 2>/dev/null || true
     while IFS= read -r used; do
         [ -n "$used" ] || continue
         entry=${used%/last-used}
         key=${entry##*/}
-        if try_cache_lock "$root/locks/$key"; then
-            evict_cache_mirror "$entry"
-            size=$(du -sk "$root/mirrors" | awk '{print $1}')
+        case $entry in "$root"/cutoffs/*) lock="$root/locks/cutoff-$key" ;; *) lock="$root/locks/$key" ;; esac
+        if try_cache_lock "$lock"; then
+            evict_cache_entry "$entry"
+            size=$(du -sk "$root/mirrors" "$root/cutoffs" | awk '{sum += $1} END {print sum}')
             [ "$size" -le "$limit_kib" ] && break
         fi
     done < "$candidates"
@@ -715,12 +817,36 @@ fi
 : > "$marker"
 `
 
-func collectGarbage(host CacheHost, cacheRoot string, liveSessions []string, executor core.CommandExecutor) error {
-	return collectGarbageWithLimit(host, cacheRoot, liveSessions, cacheMaxKib, executor)
+// cutoffKey names a cutoff cache entry: the digest of the mirror key and the
+// cutoff's commits, empty without a cutoff.
+func cutoffKey(key string, cutoff *core.HistoryCutoff) string {
+	if cutoff == nil {
+		return ""
+	}
+	digest := sha256.New()
+	digest.Write([]byte(key))
+	for _, commit := range cutoff.Commits() {
+		digest.Write([]byte{0})
+		digest.Write([]byte(commit))
+	}
+	return core.LowerHex(digest.Sum(nil))
 }
 
-func collectGarbageWithLimit(host CacheHost, cacheRoot string, liveSessions []string, limitKib uint64, executor core.CommandExecutor) error {
-	arguments := append([]string{cacheRoot, strconv.FormatUint(limitKib, 10)}, liveSessions...)
+// collectGarbage cleans the cache. liveSessions is nil when the live
+// containers could not be listed: the script then prunes no session snapshot.
+func collectGarbage(host CacheHost, cacheRoot, engine string, liveSessions *[]string, executor core.CommandExecutor) error {
+	return collectGarbageWithLimit(host, cacheRoot, engine, liveSessions, cacheMaxKib, executor)
+}
+
+func collectGarbageWithLimit(host CacheHost, cacheRoot, engine string, liveSessions *[]string, limitKib uint64, executor core.CommandExecutor) error {
+	pruneSessions := "0"
+	if liveSessions != nil {
+		pruneSessions = "1"
+	}
+	arguments := []string{cacheRoot, strconv.FormatUint(limitKib, 10), engine, pruneSessions}
+	if liveSessions != nil {
+		arguments = append(arguments, *liveSessions...)
+	}
 	command := host.gitShellCommand(cacheGCScript, arguments, "prune the container host Git cache")
 	output, err := executor.Execute(&command)
 	if err != nil {

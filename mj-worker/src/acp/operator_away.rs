@@ -985,14 +985,14 @@ mod tests {
         pending: &PendingElicitations,
         id: &str,
         text: &str,
-    ) -> tokio::task::JoinHandle<Option<PendingAnswer>> {
+    ) -> mj_core::runtime::JoinHandle<Option<PendingAnswer>> {
         ask_form(pending, question(id, text))
     }
 
     fn ask_form(
         pending: &PendingElicitations,
         question: ElicitationRequest,
-    ) -> tokio::task::JoinHandle<Option<PendingAnswer>> {
+    ) -> mj_core::runtime::JoinHandle<Option<PendingAnswer>> {
         let id = question.id.clone();
         let answer = pending.register(question, String::new(), AwayRequest::Question);
         let pending = pending.clone();

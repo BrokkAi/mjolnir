@@ -292,7 +292,7 @@ pub struct RuntimeState {
     /// Shared with the role-assignment sync task, which invalidates the
     /// owner's last persisted snapshot when a write fails.
     owner: Arc<Mutex<RuntimeStateOwner>>,
-    role_sync_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    role_sync_task: Mutex<Option<mj_core::runtime::JoinHandle<()>>>,
     /// Rebuilt by the delegation service when the API server starts; weak so
     /// the backend's ExportRuntime reference does not form an Arc cycle.
     pub(crate) report_backend:
@@ -624,7 +624,7 @@ struct StartupQueue {
     identity: Arc<()>,
     last_error: Option<String>,
     cancel: CancellationToken,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Option<mj_core::runtime::JoinHandle<()>>,
 }
 
 struct LifecycleProgress {
