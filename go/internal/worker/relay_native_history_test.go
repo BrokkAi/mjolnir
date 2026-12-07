@@ -113,6 +113,7 @@ func TestUpgradeKeepsAPrunedLegacyQuestionIDWithoutBlockingWorkerOpen(t *testing
 	frontier := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
 	acknowledgeRelay(relay, "old-acked-question", frontier)
+	rtNoErr(relay.flushForCleanShutdown())
 	nativeHistoryEditSnapshot(t, root, func(saved map[string]any) {
 		saved["format_version"] = 27
 		saved["recovery_floor_ordinal"] = frontier
@@ -217,6 +218,7 @@ func TestUpgradePreservesExistingUnusedProofDespiteStartupText(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	rtNoErr(relay.flushPendingTextChunk())
 	if err := relay.persistSnapshot(); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +344,7 @@ func TestUpgradeDoesNotReplaceNativeHistoryAfterAPromptOrAgentContent(t *testing
 				t.Fatal(err)
 			}
 		}
-		if err := relay.persistSnapshot(); err != nil {
+		if err := relay.flushForCleanShutdown(); err != nil {
 			t.Fatal(err)
 		}
 		nativeHistoryRemoveEvidence(t, root)

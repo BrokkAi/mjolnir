@@ -147,7 +147,7 @@ impl DashboardState {
     pub(crate) fn stopped_subagent_key(&mut self, key: KeyEvent) -> Option<DashboardAction> {
         let id = match self.focus {
             Focus::Sessions if self.sessions_filter.is_none() => self.selected_session_id()?,
-            Focus::Prompt => self.current_session_id()?,
+            Focus::Prompt | Focus::Transcript => self.current_session_id()?,
             _ => return None,
         }
         .to_owned();

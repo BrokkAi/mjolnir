@@ -208,7 +208,7 @@ impl KeyHint {
         }
         match focus {
             Focus::Prompt => false,
-            Focus::Notifications => !self.modifiers.is_empty(),
+            Focus::Notifications | Focus::Transcript => !self.modifiers.is_empty(),
             _ => true,
         }
     }
@@ -317,7 +317,10 @@ fn active_workspace_ready(dashboard: &DashboardState) -> Availability {
 /// conversation is in, so they apply where a conversation is what the
 /// keyboard is near: the composer itself, or the Sessions list beside it.
 fn conversation_pane_ready(dashboard: &DashboardState) -> Availability {
-    if matches!(dashboard.focus, Focus::Prompt | Focus::Sessions) {
+    if matches!(
+        dashboard.focus,
+        Focus::Prompt | Focus::Transcript | Focus::Sessions
+    ) {
         Availability::Ready
     } else {
         Availability::Hidden
@@ -1474,7 +1477,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::CycleFocus,
         label: "Next pane",
-        description: "Move the keyboard down the layout; Shift-Tab reverses it.",
+        description: "Move the keyboard to the next pane; Shift-Tab reverses it.",
         scope: Scope::Pane,
         pane_keys: &[KeyHint::plain(KeyCode::Tab, "Tab")],
         action: Some(KeyAction::NextPane),
@@ -1486,7 +1489,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::CycleFocusReverse,
         label: "Previous pane",
-        description: "Move the keyboard up the layout.",
+        description: "Move the keyboard to the previous pane.",
         scope: Scope::Pane,
         pane_keys: &[],
         action: Some(KeyAction::PreviousPane),
@@ -1937,7 +1940,7 @@ impl DashboardState {
         // session selected in Sessions, as it would from there.
         if spec(id).scope == Scope::Session
             && saved.is_none()
-            && self.focus == Focus::Prompt
+            && matches!(self.focus, Focus::Prompt | Focus::Transcript)
             && let Some(session) = self.current_session_id().map(str::to_owned)
         {
             self.command_session_override = Some(session);
@@ -2747,6 +2750,7 @@ mod tests {
             Focus::Targets,
             Focus::Quota,
             Focus::Notifications,
+            Focus::Transcript,
         ] {
             let mut seen = Vec::new();
             for entry in COMMANDS {

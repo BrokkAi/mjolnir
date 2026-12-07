@@ -74,13 +74,22 @@ options and integrated review settings; see [Configuration](/configuration/).
 
 ## Focus and scrolling
 
-`Tab` moves focus through **Workspaces → Sessions → Prompt → Targets → Profiles**.
-`Shift+Tab` moves in reverse. The transcript is not a tab stop, so focus changes
-never take the composer away merely to scroll conversation history. When
-Workspaces has focus, `↑` and `↓` select the previous or next workspace tab
-immediately; `Enter` opens its manager actions.
+`Tab` moves focus through **Workspaces → Sessions → Conversation → Notifications → Prompt → Targets → Profiles**.
+`Shift+Tab` moves in reverse. The conversation transcript follows the
+Sessions list, so `Tab` from a selected row moves into its output; it can be
+read and scrolled without the pointer, and the composer keeps its draft while
+the transcript has focus. When Workspaces has focus, `↑` and `↓` select
+the previous or next workspace tab immediately; `Enter` opens its manager
+actions.
 
-Use `Page Up` and `Page Down` to scroll the transcript from any focused pane. A mouse wheel scrolls the surface under the pointer. Clicking a row selects it, and double-clicking a session opens it. Dragging across transcript or pane text copies that surface's selection to the available system or terminal clipboard.
+With the transcript focused, `↑` / `↓` or `j` / `k` scroll one line,
+`Page Up` / `Page Down` scroll one page, `Ctrl+U` / `Ctrl+D` scroll half a
+page, `Home` / `End` or `g` / `G` jump to the oldest or newest output, and
+`Alt+Page Up` / `Alt+Page Down` jump between your messages. `Page Up` and
+`Page Down` also scroll the transcript while the composer has focus. A mouse
+wheel scrolls the surface under the pointer. Clicking a row selects it, and
+double-clicking a session opens it. Dragging across transcript or pane text
+copies that surface's selection to the available system or terminal clipboard.
 
 Over SSH, selection copying uses only the connecting terminal's clipboard through OSC 52. Your terminal must support and allow OSC 52 clipboard writes; any terminal multiplexer must also allow them through.
 
@@ -273,8 +282,8 @@ The commands below run from any dashboard pane and from the composer, once the p
 | `prefix+w` | Focus the workspace tab row |
 | `prefix+n` / `prefix+p` | Select the next or previous workspace |
 | `prefix+1`–`prefix+9` | Select a workspace by number |
-| `prefix+tab` | Focus the next support pane |
-| `prefix+shift+tab` | Focus the previous support pane |
+| `prefix+tab` | Focus the next pane |
+| `prefix+shift+tab` | Focus the previous pane |
 | `prefix+shift+z` | Cycle the focused support pane's size |
 | `prefix+b` | Toggle the dashboard pane preset |
 | `prefix+shift+r` | Refresh all target capacity and profile quota data |

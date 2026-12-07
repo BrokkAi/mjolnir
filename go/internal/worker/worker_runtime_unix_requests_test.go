@@ -20,6 +20,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// handleRequest is the test-only form of handleRequestWithGate: it asks the
+// published drain gate whether the request is an empty drain.
+func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation) (core.RelayResponseEnvelope, error) {
+	emptyDrain := isEmptyDrain(relay, &envelope)
+	return handleRequestWithGate(ctx, relay, envelope, harnessPreparation, emptyDrain)
+}
+
 // Hard-won: 1e7e59c0d: snapshot recovery could overwrite a foreground tool's edit.
 func TestBusyTurnSnapshotDoesNotFinishPendingIncoming(t *testing.T) {
 	temp := t.TempDir()

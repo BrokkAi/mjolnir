@@ -39,6 +39,7 @@ pub(crate) fn render_full_frame(
             pane_focused: false,
         },
         true,
+        false,
         transcript_selected,
     );
 }
@@ -46,7 +47,8 @@ pub(crate) fn render_full_frame(
 /// Draws the transcript and the composer into `regions`.
 ///
 /// `prompt_focused` says whether the composer owns the keyboard; only then
-/// does it draw a cursor and an accent border. `transcript_selected` says the
+/// does it draw a cursor and an accent border. `transcript_focused` gives the
+/// transcript's border the accent instead. `transcript_selected` says the
 /// selection engine still owns a selection on the transcript, so its row
 /// space has to stay frozen for this frame.
 pub(crate) fn render_in(
@@ -54,6 +56,7 @@ pub(crate) fn render_in(
     chat: &mut ChatState,
     regions: ChatRegions<'_>,
     prompt_focused: bool,
+    transcript_focused: bool,
     transcript_selected: bool,
 ) {
     chat.footer_command_areas.borrow_mut().clear();
@@ -123,7 +126,7 @@ pub(crate) fn render_in(
             transcript_selected,
             regions.title_controls,
             regions.title_lead,
-            regions.pane_focused,
+            regions.pane_focused || transcript_focused,
         );
         if question_height > 0
             && let Some(dialog) = chat.elicitation.as_ref()
@@ -155,7 +158,7 @@ pub(crate) fn render_in(
         transcript_selected,
         regions.title_controls,
         regions.title_lead,
-        regions.pane_focused,
+        regions.pane_focused || transcript_focused,
     );
     render_composer_band(frame, prompt_area, chat, prompt_focused, None);
     if let Some(footer) = regions.footer {
@@ -225,7 +228,7 @@ pub(crate) fn render_chat_footer(
         queued_keys.push_str(chat.turn_control_intent().escape_hint());
     }
     let composer_keys = if !prompt_focused {
-        format!("Tab pane{sep}PgUp/PgDn transcript")
+        format!("Tab pane{sep}↑/↓ scroll{sep}PgUp/PgDn page{sep}Home/End top/bottom")
     } else if chat.voice_active {
         format!("Listening… click the microphone to stop{sep}PgUp/PgDn transcript")
     } else if !chat.queued_prompts.is_empty() {

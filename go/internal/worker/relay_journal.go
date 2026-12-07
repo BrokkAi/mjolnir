@@ -785,11 +785,18 @@ func (r *DurableRelay) appendRelayEvent(commandID *string, observation core.Rela
 }
 
 func (r *DurableRelay) prepareJournalAppend(commandID *string, observation core.RelayObservation) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if r.journalAppendFailure != nil {
 		return fmt.Errorf("relay journal appends disabled after failed rollback: %s", *r.journalAppendFailure)
 	}
 	// If this event ends the hold, deferred writes must be recorded first.
-	return r.endCheckpointHoldFor(commandID, observation)
+	if err := r.endCheckpointHoldFor(commandID, observation); err != nil {
+		return err
+	}
+	// Releasing a hold can replay a final buffered text chunk.
+	return r.flushPendingTextChunk()
 }
 
 // appendRelayEventAfterCheckpointHold journals one event. Budget failures
@@ -810,18 +817,23 @@ func (r *DurableRelay) appendHookAck(commandID *string, observation core.RelayOb
 
 func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core.RelayObservation, hookAck bool) (uint64, error) {
 	if lease := r.activeHookLease; !hookAck && lease != nil {
-		var keys []string
+		keys := map[string]struct{}{}
 		switch observed := observation.(type) {
 		case core.RelayObservationMailboxEventsDelivered:
-			keys = observed.EventKeys
+			for _, key := range observed.EventKeys {
+				keys[key] = struct{}{}
+			}
 		case core.RelayObservationCommandQueued:
 			if wake, isWake := observed.Command.(core.RelayCommandMailboxWake); isWake {
 				for _, event := range wake.Events {
-					keys = append(keys, event.Key)
+					keys[event.Key] = struct{}{}
 				}
 			}
 		}
-		if slices.ContainsFunc(lease.Events, func(event core.MailboxEvent) bool { return slices.Contains(keys, event.Key) }) {
+		if slices.ContainsFunc(lease.Events, func(event core.MailboxEvent) bool {
+			_, conflicts := keys[event.Key]
+			return conflicts
+		}) {
 			return 0, errors.New("mailbox events are leased to a tool hook")
 		}
 		if delivered, isDelivery := observation.(core.RelayObservationMailboxEventsDelivered); lease.Steering != nil && isDelivery && delivered.Steering != nil {
@@ -1228,7 +1240,23 @@ func (r *DurableRelay) persistSnapshot() error {
 	}
 	r.timing.snapshotPersists++
 	r.unpersistedJournalBytes = 0
+	previous := r.durableAcknowledgedThrough
+	r.durableAcknowledgedThrough = r.snapshot.AcknowledgedThrough
+	if r.durableAcknowledgedThrough > previous {
+		r.acknowledgementGCPending = true
+	}
+	r.finishAcknowledgementGCAfterPersist()
 	return nil
+}
+
+// finishAcknowledgementGCAfterPersist runs the pending collection after a
+// snapshot write that already succeeded. A failure leaves the collection
+// pending and is logged: it must not fail the write that committed.
+func (r *DurableRelay) finishAcknowledgementGCAfterPersist() {
+	if err := r.finishAcknowledgementGC(); err != nil {
+		slog.Warn(fmt.Sprintf("deferred relay acknowledgement cleanup failed after snapshot persist; will retry: %v", err),
+			"session_id", r.snapshot.SessionID)
+	}
 }
 
 // commitSnapshot adopts a staged snapshot only once it is durable. Every
@@ -1254,11 +1282,19 @@ func (r *DurableRelay) commitSnapshot(nextSnapshot core.RelaySnapshot) error {
 	}
 	r.timing.snapshotPersists++
 	r.snapshot = nextSnapshot
+	previous := r.durableAcknowledgedThrough
+	r.durableAcknowledgedThrough = r.snapshot.AcknowledgedThrough
 	r.checkpointMailboxText = nil
 	r.unpersistedJournalBytes = 0
 	if cutChanged {
-		return r.spoilCheckpointCut()
+		if err := r.spoilCheckpointCut(); err != nil {
+			return err
+		}
 	}
+	if r.durableAcknowledgedThrough > previous {
+		r.acknowledgementGCPending = true
+	}
+	r.finishAcknowledgementGCAfterPersist()
 	return nil
 }
 
@@ -1470,8 +1506,21 @@ func (r *DurableRelay) hasRedundantJournalFiles() (bool, error) {
 	return false, nil
 }
 
+// finishAcknowledgementGC collects the journal below an acknowledgement that
+// became durable. A failure keeps the collection pending for the next write.
+func (r *DurableRelay) finishAcknowledgementGC() error {
+	if r.acknowledgementGCPending {
+		r.acknowledgementGCPending = false
+		if err := r.garbageCollectRelayHistory(); err != nil {
+			r.acknowledgementGCPending = true
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *DurableRelay) garbageCollectRelayHistory() error {
-	through := r.snapshot.RetainedThrough()
+	through := min(r.snapshot.RetainedThrough(), r.durableAcknowledgedThrough)
 	journalFloor := r.snapshot.LatestOrdinal
 	if len(r.journalSpans) > 0 {
 		journalFloor = r.journalSpans[0].afterOrdinal
