@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -375,9 +376,7 @@ func TestRelayTimingPersistenceCountersTrackMailboxChunksAndAcknowledgements(t *
 	submitRelay(relay, "timing-deliver-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("timing", false)})
 	_, count, lease := requestMailboxDrainForTest(t, relay, "drain")
 	rtEqual(t, count, 1)
-	if relay.timing.drainMailboxPersists <= before.drainMailboxPersists {
-		t.Fatalf("drain syncs %d, before %d", relay.timing.drainMailboxPersists, before.drainMailboxPersists)
-	}
+	rtEqual(t, relay.timing.drainMailboxPersists, before.drainMailboxPersists)
 	acknowledgeMailboxForTest(t, relay, "ack-mailbox", *lease)
 	if relay.timing.ackMailboxPersists <= before.ackMailboxPersists {
 		t.Fatalf("ack syncs %d, before %d", relay.timing.ackMailboxPersists, before.ackMailboxPersists)
@@ -1524,7 +1523,7 @@ func TestBoundarySteerLeaseTimeoutThenAckReplayDoesNotDeliverTwice(t *testing.T)
 	if firstLease == nil {
 		t.Fatal("first boundary hook leases the steer")
 	}
-	relay.snapshot.MailboxHookLease.ExpiresAtMs = 0
+	relay.activeHookLease.ExpiresAtMs = 0
 	if !rtMust(relay.ExpireMailboxHookLeaseAndPromote(1)) {
 		t.Fatal("the expired lease must be returned")
 	}
@@ -5440,6 +5439,7 @@ func TestClearDiscardsMailboxOnlyOnSuccessAndSurvivesJournalReplay(t *testing.T)
 		case "rejected":
 			rtMust(relay.RecordCommandRejected("clear-mailbox", core.OutcomeReasonAdmissionRejected, "reset failed"))
 		}
+		rtEqual(t, relay.activeHookLease == nil, outcome == "success")
 		if outcome != "interrupted" {
 			rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
 		}
@@ -6785,10 +6785,8 @@ func TestMailboxHookLeaseAcknowledgementIsTheDeliveryCommit(t *testing.T) {
 	}
 	rtEqual(t, count, 1)
 	rtEqual(t, text, rtString(core.RenderMailboxEvents([]core.MailboxEvent{event})))
-	if len(relay.snapshot.PendingMailboxEvents) != 0 {
-		t.Fatalf("%#v", relay.snapshot.PendingMailboxEvents)
-	}
-	if lease := relay.snapshot.MailboxHookLease; lease == nil || lease.LeaseID != *leaseID {
+	rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{event})
+	if lease := relay.activeHookLease; lease == nil || lease.LeaseID != *leaseID {
 		t.Fatalf("unexpected lease %#v", lease)
 	}
 	if _, ok := relay.snapshot.DeliveredMailboxEventKeys[event.Key]; ok {
@@ -6805,14 +6803,14 @@ func TestMailboxHookLeaseAcknowledgementIsTheDeliveryCommit(t *testing.T) {
 	committed := false
 	for _, record := range retainedEvents(relay) {
 		delivered, ok := record.Observation.(core.RelayObservationMailboxEventsDelivered)
-		if ok && delivered.Path == core.MailboxDeliveryPathToolHook && delivered.LeaseID != nil && *delivered.LeaseID == *leaseID &&
+		if ok && delivered.Path == core.MailboxDeliveryPathToolHook && delivered.LeaseID == nil &&
 			rtLooseEqual(reflect.ValueOf(delivered.EventKeys), reflect.ValueOf([]string{event.Key})) &&
 			rtLooseEqual(reflect.ValueOf(delivered.Events), reflect.ValueOf([]core.MailboxEvent{event})) {
 			committed = true
 		}
 	}
 	if !committed {
-		t.Fatal("the delivery is journaled with its lease")
+		t.Fatal("the delivery is journaled without a lease ID")
 	}
 }
 
@@ -6827,7 +6825,7 @@ func TestMailboxHookLeaseTimeoutReturnsEventsBeforeNewerPendingEvents(t *testing
 	}
 	submitRelay(relay, "newer-event-command", core.RelayCommandDeliverMailboxEvent{Event: newer})
 	submitRelay(relay, "timeout-prompt", prompt("continue"))
-	relay.snapshot.MailboxHookLease.ExpiresAtMs = 0
+	relay.activeHookLease.ExpiresAtMs = 0
 
 	claimed := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimed), 1)
@@ -6861,15 +6859,6 @@ func TestUnacknowledgedMailboxLeaseReturnsOnRestartAndReplayIsDeterministic(t *t
 	if replayed.snapshot.MailboxHookLease != nil {
 		t.Fatal("the lease returned on restart")
 	}
-	returned := false
-	for _, record := range retainedEvents(replayed) {
-		if lease, ok := record.Observation.(core.RelayObservationMailboxHookLeaseReturned); ok && lease.Reason == core.MailboxHookLeaseReturnReasonWorkerRestart {
-			returned = true
-		}
-	}
-	if !returned {
-		t.Fatal("the return is journaled")
-	}
 	replayDigest := replayed.LatestDigest()
 
 	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
@@ -6900,12 +6889,10 @@ func TestALiveMailboxLeaseIsNotClaimedByAPromptOrIdleWake(t *testing.T) {
 		t.Fatal("a leased event is not prompt context")
 	}
 	finishPrompt(relay, "prompt-during-lease")
-	if relay.snapshot.MailboxHookLease == nil {
+	if relay.activeHookLease == nil {
 		t.Fatal("the lease is still live")
 	}
-	if len(relay.snapshot.PendingMailboxEvents) != 0 {
-		t.Fatalf("%#v", relay.snapshot.PendingMailboxEvents)
-	}
+	rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{event})
 	for _, dispatch := range relay.snapshot.Dispatches {
 		if _, wake := dispatch.Command.(core.RelayCommandMailboxWake); wake {
 			t.Fatal("a leased event wakes nothing")
@@ -9206,4 +9193,150 @@ func TestSubmitPeerMailboxRejectsPendingContextClear(t *testing.T) {
 	}
 	rtEqual(t, refusal.Code, core.RelayErrorCodeInvalidState)
 	rtEqual(t, refusal.Retryable, false)
+}
+
+func TestClaudeAndCodexDrainMailboxPerformsZeroDiskWrites(t *testing.T) {
+	for _, hook := range []string{"PostToolBatch", "PostToolUse"} {
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+		for _, populated := range []bool{false, true} {
+			if populated {
+				submitRelay(relay, "zero-io-deliver", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("zero-io", false)})
+			}
+			path := filepath.Join(temp, core.RelayJournalDir, core.RelayActiveSegment)
+			journalBytes := func() int64 {
+				if info, err := os.Stat(path); err == nil {
+					return info.Size()
+				}
+				return 0
+			}
+			bytes := journalBytes()
+			before := relay.timing
+			response := relay.Handle(relayRequest("zero-io-drain", core.RelayRequestDrainMailbox{HookEvent: hook}))
+			if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+				t.Fatalf("%s: drain failed: %#v", hook, response.Body)
+			}
+			rtEqual(t, relay.timing.drainMailboxPersists, before.drainMailboxPersists)
+			rtEqual(t, relay.timing.journalAppends, before.journalAppends)
+			rtEqual(t, journalBytes(), bytes)
+		}
+	}
+}
+
+func TestMailboxLeaseRejectsConflictingJournalConsumers(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	event := mailboxFixtureEvent("conflicting-lease", false)
+	submitRelay(relay, "conflicting-event", core.RelayCommandDeliverMailboxEvent{Event: event})
+	_, _, leaseID := requestMailboxDrainForTest(t, relay, "conflicting-drain")
+	ordinal := relay.snapshot.LatestOrdinal
+	hookEvent := "PostToolBatch"
+	_, err := relay.appendRelayEvent(nil, core.RelayObservationMailboxEventsDelivered{
+		EventKeys:       []string{event.Key},
+		Path:            core.MailboxDeliveryPathToolHook,
+		PromptCommandID: nil,
+		HookEvent:       &hookEvent,
+		Events:          []core.MailboxEvent{event},
+		LeaseID:         nil,
+		Steering:        nil,
+	})
+	if err == nil {
+		t.Fatal("a delivery of leased events must be refused")
+	}
+	rtEqual(t, relay.snapshot.LatestOrdinal, ordinal)
+	leased := slices.Clone(relay.activeHookLease.Events)
+	_, err = relay.appendRelayEvent(nil, core.RelayObservationCommandQueued{
+		CommandID:     "conflicting-wake",
+		Command:       core.RelayCommandMailboxWake{Events: leased},
+		CreatedAtMs:   1,
+		InsertAtFront: false,
+	})
+	if err == nil {
+		t.Fatal("a wake over leased events must be refused")
+	}
+	rtEqual(t, relay.snapshot.LatestOrdinal, ordinal)
+	acknowledgeMailboxForTest(t, relay, "conflicting-ack", *leaseID)
+}
+
+func TestMailboxLegacyV35LeaseDeliveryReplays(t *testing.T) {
+	temp := t.TempDir()
+	event := mailboxFixtureEvent("legacy-lease", false)
+	{
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		submitRelay(relay, "legacy-lease-event", core.RelayCommandDeliverMailboxEvent{Event: event})
+		rtMust(relay.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{
+			Lease: core.MailboxHookLease{
+				LeaseID:     "legacy-lease-id",
+				Events:      []core.MailboxEvent{event},
+				HookEvent:   "PostToolBatch",
+				ExpiresAtMs: math.MaxInt64,
+				Steering:    nil,
+			},
+		}))
+		hookEvent := "PostToolBatch"
+		legacyLeaseID := "legacy-lease-id"
+		rtMust(relay.appendRelayEvent(nil, core.RelayObservationMailboxEventsDelivered{
+			EventKeys:       []string{event.Key},
+			Path:            core.MailboxDeliveryPathToolHook,
+			PromptCommandID: nil,
+			HookEvent:       &hookEvent,
+			Events:          []core.MailboxEvent{event},
+			LeaseID:         &legacyLeaseID,
+			Steering:        nil,
+		}))
+	}
+	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	rtEqual(t, len(replayed.snapshot.PendingMailboxEvents), 0)
+	if _, ok := replayed.snapshot.DeliveredMailboxEventKeys[event.Key]; !ok {
+		t.Fatal("the legacy delivery is not replayed")
+	}
+}
+
+func TestMailboxLiveLeaseTimeoutPromotesIdleWake(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+	submitRelay(relay, "lease-active", prompt("running"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	submitRelay(relay, "lease-wake-event", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("lease-wake", true)})
+	_, count, _ := requestMailboxDrainForTest(t, relay, "lease-wake-drain")
+	rtEqual(t, count, 1)
+	finishPrompt(relay, "lease-active")
+	if !rtMust(relay.ExpireMailboxHookLeaseAndPromote(math.MaxInt64)) {
+		t.Fatal("the live lease must expire")
+	}
+	woke := false
+	for _, dispatch := range relay.snapshot.Dispatches {
+		if _, wake := dispatch.Command.(core.RelayCommandMailboxWake); wake {
+			woke = true
+		}
+	}
+	if !woke {
+		t.Fatal("the expired lease must promote the idle wake")
+	}
+}
+
+func TestCheckpointHoldMailboxReadKeepsLiveLeaseOnceInFifoOrder(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	first := mailboxFixtureEvent("checkpoint-leased", false)
+	second := mailboxFixtureEvent("checkpoint-pending", false)
+	submitRelay(relay, "checkpoint-first", core.RelayCommandDeliverMailboxEvent{Event: first})
+	if _, _, leaseID := requestMailboxDrainForTest(t, relay, "checkpoint-drain"); leaseID == nil {
+		t.Fatal("the drain leases the event")
+	}
+	submitRelay(relay, "checkpoint-second", core.RelayCommandDeliverMailboxEvent{Event: second})
+	cut := readyCheckpoint(relay, "mailbox-cut")
+	response := relay.Handle(relayRequest("mailbox-read", core.RelayRequestReadCheckpointMailbox{
+		BarrierCommandID: "mailbox-cut",
+		Cut:              cut,
+	}))
+	ok, isOk := response.Body.(core.RelayResponseBodyOk)
+	read, isRead := ok.Payload.(core.RelayResponsePayloadCheckpointMailbox)
+	if !isOk || !isRead {
+		t.Fatalf("checkpoint mailbox read failed: %#v", response.Body)
+	}
+	rtEqual(t, read.Mailbox.PendingEvents, []core.MailboxEvent{first, second})
 }

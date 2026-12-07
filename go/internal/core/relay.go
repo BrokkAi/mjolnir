@@ -381,7 +381,8 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // Revision 34 is breaking: older workers cannot preserve quota-interrupted or
 // injected steer input.
 // Revision 35 is breaking: older workers discard local peer reporting state.
-const RelayStateVersion uint32 = 35
+// Revision 36 is breaking: older readers reject direct hook deliveries with steering.
+const RelayStateVersion uint32 = 36
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and
 // restore name it from here rather than repeating the literal.

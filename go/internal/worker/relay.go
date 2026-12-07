@@ -392,6 +392,9 @@ type KimiNativeAgentEntry struct {
 // Operation-owned command receipts survive separately until their consumers
 // finish.
 type DurableRelay struct {
+	// activeHookLease is the process-local lease a tool hook holds; it is
+	// never journaled, and the acknowledgement is the delivery commit.
+	activeHookLease *core.MailboxHookLease
 	// timing is process-local measurements; relay mutations are serialized
 	// by RelayCell.
 	timing relayTiming
