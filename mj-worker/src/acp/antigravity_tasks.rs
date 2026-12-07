@@ -322,7 +322,6 @@ fn summary_db_path(home: &Path) -> PathBuf {
 }
 
 /// Sample the committed row while Antigravity is waiting for its Stop hook.
-#[cfg(unix)]
 pub fn read_summary_row_digest(home: &Path, conversation_id: &str) -> Result<Option<[u8; 32]>> {
     validate_conversation_id(conversation_id)?;
     let path = summary_db_path(home);
@@ -356,7 +355,6 @@ fn read_summary_row(conn: &Connection, conversation_id: &str) -> Result<Option<S
     .context("query Antigravity conversation_summaries")
 }
 
-#[cfg(any(unix, test))]
 fn open_readonly(path: &Path) -> Result<Connection> {
     open_readonly_with_timeout(path, ANTIGRAVITY_SQLITE_BUSY_TIMEOUT)
 }

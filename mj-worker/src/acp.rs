@@ -21,9 +21,7 @@ mod session_config;
 pub(crate) mod verdict_client;
 use air_tasks::*;
 use drive::*;
-#[cfg(unix)]
 pub(crate) use launch::TOOL_CACHE_DIRECTORY_VARIABLES;
-#[cfg(unix)]
 pub(crate) use launch::read_claude_login_fingerprint;
 use launch::*;
 pub use launch::{
@@ -31,7 +29,6 @@ pub use launch::{
     UtilMcpSocket,
 };
 pub(crate) use launch::{launch_extra_mcp_servers, launch_subagent_policy};
-#[cfg(unix)]
 pub(crate) use launch::{launch_subagent_mcp_socket, launch_util_mcp_socket};
 pub use opencode_logins::ImportedLogins;
 use permissions::*;
@@ -40,12 +37,10 @@ use session_config::*;
 pub use verdict_client::VerdictSource;
 
 use crate::relay::NativeSessionHistory;
-#[cfg(unix)]
 use crate::worker_runtime::{HarnessReload, HarnessReloadTransition};
 use mj_core::acp::dialect::grok;
 pub use mj_core::acp::*;
 
-#[cfg(unix)]
 pub type RuntimeEvent = mj_core::acp::RuntimeEventWithReload<HarnessReload>;
 
 pub mod antigravity_tasks;
@@ -150,7 +145,6 @@ pub fn worker_exit_reason(error: &anyhow::Error) -> String {
 /// (project memory, shell results, a hand-off): an embedded resource named
 /// [`mj_core::relay::HIDDEN_PROMPT_CONTEXT_URI`]. [`prompt_for_harness`]
 /// decides the form the harness's bridge receives.
-#[cfg(any(unix, test))]
 pub(crate) fn hidden_context_block(text: String) -> ContentBlock {
     use agent_client_protocol::v1::schema::TextResourceContents;
 
@@ -360,7 +354,6 @@ pub enum CommandRequest {
         additional_directories: Vec<PathBuf>,
         supervisor_spec: Option<Box<(PathBuf, crate::worker_runtime::AcpSupervisorSpec)>>,
         leases: Option<Box<dyn std::fmt::Debug + Send + Sync>>,
-        #[cfg(unix)]
         on_restart: Option<Box<HarnessReloadTransition>>,
         resolved: oneshot::Sender<ReloadResolution>,
     },
@@ -534,7 +527,6 @@ pub(super) enum SessionRestart {
         additional_directories: Vec<PathBuf>,
         supervisor_spec: Option<Box<(PathBuf, crate::worker_runtime::AcpSupervisorSpec)>>,
         leases: Option<Box<dyn std::fmt::Debug + Send + Sync>>,
-        #[cfg(unix)]
         on_restart: Option<Box<HarnessReloadTransition>>,
         resume_session: Option<String>,
         resolved: oneshot::Sender<ReloadResolution>,
@@ -586,7 +578,6 @@ struct LaunchConfigReload {
     additional_directories: Vec<PathBuf>,
     supervisor_spec: Option<Box<(PathBuf, crate::worker_runtime::AcpSupervisorSpec)>>,
     leases: Option<Box<dyn std::fmt::Debug + Send + Sync>>,
-    #[cfg(unix)]
     on_restart: Option<Box<HarnessReloadTransition>>,
     resolved: oneshot::Sender<ReloadResolution>,
 }
@@ -632,7 +623,6 @@ async fn run_inner(
     // Within this worker, restore readiness can first see any replacement.
     let mut first_replaced_unused_native_session_id = None;
     let mut pending_reload_ack: Option<oneshot::Sender<ReloadResolution>> = None;
-    #[cfg(unix)]
     let mut pending_reload_transition: Option<Box<HarnessReloadTransition>> = None;
     let mut _active_reload_leases: Option<Box<dyn std::fmt::Debug + Send + Sync>> = None;
     let mut rollback = None;
@@ -659,7 +649,6 @@ async fn run_inner(
                 }
                 BridgeRestartNotice::Unexpected => ACP_BRIDGE_LOST_WARNING,
             };
-            #[cfg(unix)]
             let (reload, applied) = match pending_reload_transition.take() {
                 Some(transition) => {
                     let (reload, applied) = HarnessReload::new(*transition);
@@ -669,12 +658,8 @@ async fn run_inner(
             };
             let restarting = RuntimeEvent::HarnessRestarting {
                 message: message.to_owned(),
-                #[cfg(unix)]
                 reload,
-                #[cfg(not(unix))]
-                reload: None,
             };
-            #[cfg(unix)]
             let notification = if let Some(applied) = applied {
                 // The replacement can run native hooks as soon as it starts.
                 // Wait for the coordinator to retire the old state and install
@@ -709,8 +694,6 @@ async fn run_inner(
             } else {
                 emit_runtime_event(&events, restarting).await
             };
-            #[cfg(not(unix))]
-            let notification = emit_runtime_event(&events, restarting).await;
             if let Err(error) = notification {
                 if let Some(resolved) = pending_reload_ack.take() {
                     let _ = resolved.send(ReloadResolution::failed(
@@ -848,7 +831,6 @@ async fn run_inner(
             additional_directories,
             supervisor_spec,
             leases,
-            #[cfg(unix)]
             on_restart,
             resolved,
         }) = restart.reload_launch_config
@@ -887,7 +869,6 @@ async fn run_inner(
                     _active_reload_leases = leases;
                     reload_committed = false;
                     pending_reload_ack = Some(resolved);
-                    #[cfg(unix)]
                     {
                         pending_reload_transition = on_restart;
                     }
@@ -939,7 +920,6 @@ async fn run_bridge(
         let staged = spec.clone();
         mj_core::runtime::spawn_blocking(move || {
             stage_antigravity_grants(&staged)?;
-            #[cfg(unix)]
             crate::worker_runtime::harness_launch::finalize_session_bridge(&staged)?;
             Ok::<_, anyhow::Error>(())
         })
@@ -1095,7 +1075,12 @@ async fn run_bridge(
     // are gone and must never authorize destructive promotion.
     if !child_reaped {
         if restarting {
-            let exited = match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+            let exited = match tokio::time::timeout(
+                crate::worker_runtime::SUPERVISOR_SHUTDOWN_WAIT,
+                child.wait(),
+            )
+            .await
+            {
                 Ok(Ok(status)) => {
                     retirement = format!("exited:{status}");
                     if planned_reload && !status.success() {
@@ -1116,7 +1101,10 @@ async fn run_bridge(
                     false
                 }
                 Err(_) => {
-                    retirement = "killed_after_5s_timeout".to_owned();
+                    retirement = format!(
+                        "killed_after_{}s_timeout",
+                        crate::worker_runtime::SUPERVISOR_SHUTDOWN_WAIT.as_secs()
+                    );
                     if planned_reload {
                         retirement_error = Some(anyhow!(
                             "ACP supervisor timed out before confirming bridge retirement"
@@ -1142,29 +1130,33 @@ async fn run_bridge(
                 }
             }
         } else {
-            let cleanup =
-                match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
-                    Ok(Ok(status)) if status.success() => Ok(()),
-                    Ok(Ok(status)) => Err(anyhow!(
-                        "ACP bridge exited with {status} after the protocol runtime completed"
-                    )),
-                    Ok(Err(error)) => Err(error).context("wait for ACP bridge shutdown"),
-                    Err(_) => {
-                        let killed = child.kill().await.context("kill unresponsive ACP bridge");
-                        let waited = child
-                            .wait()
-                            .await
-                            .context("reap killed ACP bridge")
-                            .map(|_| ());
-                        match (killed, waited) {
-                            (Ok(()), Ok(())) => Ok(()),
-                            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-                            (Err(error), Err(wait_error)) => Err(error.context(format!(
-                                "also failed to reap killed ACP bridge: {wait_error:#}"
-                            ))),
-                        }
+            let cleanup = match tokio::time::timeout(
+                crate::worker_runtime::SUPERVISOR_SHUTDOWN_WAIT,
+                child.wait(),
+            )
+            .await
+            {
+                Ok(Ok(status)) if status.success() => Ok(()),
+                Ok(Ok(status)) => Err(anyhow!(
+                    "ACP bridge exited with {status} after the protocol runtime completed"
+                )),
+                Ok(Err(error)) => Err(error).context("wait for ACP bridge shutdown"),
+                Err(_) => {
+                    let killed = child.kill().await.context("kill unresponsive ACP bridge");
+                    let waited = child
+                        .wait()
+                        .await
+                        .context("reap killed ACP bridge")
+                        .map(|_| ());
+                    match (killed, waited) {
+                        (Ok(()), Ok(())) => Ok(()),
+                        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+                        (Err(error), Err(wait_error)) => Err(error.context(format!(
+                            "also failed to reap killed ACP bridge: {wait_error:#}"
+                        ))),
                     }
-                };
+                }
+            };
             if let Err(error) = cleanup {
                 merge_drive_error(&mut result, error);
             }
@@ -1247,7 +1239,6 @@ async fn run_bridge(
             additional_directories,
             supervisor_spec,
             leases,
-            #[cfg(unix)]
             on_restart,
             resume_session,
             resolved,
@@ -1265,7 +1256,6 @@ async fn run_bridge(
                 additional_directories,
                 supervisor_spec,
                 leases,
-                #[cfg(unix)]
                 on_restart,
                 resolved,
             }),
