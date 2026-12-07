@@ -1,4 +1,4 @@
-// Port of mj-setup/src/doctor/sshd.rs.
+// Port of mj-setup/src/doctor/sshd.rs (`checks` is sshdChecks and `check` is sshdCheck here).
 
 // Effective host SSH limits; inspection never changes the host.
 
@@ -12,7 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func checks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+func sshdChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
 		return []DoctorCheck{}
@@ -35,12 +35,12 @@ func checks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&connection)
-		found = append(found, check(id, &ssh, executor))
+		found = append(found, sshdCheck(id, &ssh, executor))
 	}
 	return found
 }
 
-func check(id string, ssh *core.SshTarget, executor core.CommandExecutor) DoctorCheck {
+func sshdCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) DoctorCheck {
 	command := strictSSHValidationCommand(
 		ssh,
 		[]string{
@@ -105,7 +105,7 @@ type effectiveSSHDLimits struct {
 // parseEffectiveSSHDLimits reads `maxsessions` and `maxstartups` from
 // `sshd -T` output; nil when either is missing or malformed.
 func parseEffectiveSSHDLimits(text string) *effectiveSSHDLimits {
-	lines := docLines(text)
+	lines := docRustLines(text)
 	// The first line carrying a key decides, even when its value is bad.
 	firstWithPrefix := func(key string) (string, bool) {
 		for _, line := range lines {

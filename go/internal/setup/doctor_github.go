@@ -121,7 +121,7 @@ func probeGithubSSH(host bareHost, executor core.CommandExecutor) githubSsh {
 		if isCommandTimedOut(err) {
 			kind = sshFailureUnreachable
 		}
-		return githubSshRefused{value: sshRefusal{kind: kind, reported: errAlternate(err)}}
+		return githubSshRefused{value: sshRefusal{kind: kind, reported: alternate(err)}}
 	}
 	stderr := core.LossyUTF8(output.Stderr)
 	stdout := core.LossyUTF8(output.Stdout)
@@ -130,7 +130,7 @@ func probeGithubSSH(host bareHost, executor core.CommandExecutor) githubSsh {
 		return githubSshAuthenticated{}
 	}
 	reported := "no output"
-	for _, line := range docLines(stderr) {
+	for _, line := range docRustLines(stderr) {
 		if line = strings.TrimSpace(line); line != "" {
 			reported = line
 			break
@@ -185,7 +185,7 @@ func probeHTTPSCredentials(host bareHost, executor core.CommandExecutor) httpsCr
 	case isCommandTimedOut(err):
 		return httpsCredentialsUnavailable{value: "`git credential fill` did not answer in time; a credential helper may be waiting for input"}
 	default:
-		return httpsCredentialsUnavailable{value: fmt.Sprintf("could not run `git credential fill`: %s", errAlternate(err))}
+		return httpsCredentialsUnavailable{value: fmt.Sprintf("could not run `git credential fill`: %s", alternate(err))}
 	}
 }
 
