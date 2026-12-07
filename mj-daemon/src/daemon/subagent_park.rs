@@ -150,7 +150,7 @@ impl RuntimeState {
         self: &Arc<Self>,
         child_session_id: String,
     ) -> Result<child_park_machine::ParkOutcome> {
-        self.stop_idle_subagent(child_session_id, None).await
+        self.stop_idle_subagent(child_session_id, None, None).await
     }
 
     /// Publish startup failure only after the child's worker has stopped.
@@ -176,7 +176,11 @@ impl RuntimeState {
             .unwrap_or((None, false));
         if !startup_worker_stopped(child_session_id).await? {
             let outcome = self
-                .stop_idle_subagent(child_session_id.to_owned(), Some(cause.to_owned()))
+                .stop_idle_subagent(
+                    child_session_id.to_owned(),
+                    Some(cause.to_owned()),
+                    Some(mj_controller::database::startup_step_id(group_id, "prompt")),
+                )
                 .await?;
             match child_park_machine::startup_settlement(outcome) {
                 StartupSettlement::PublishFailure => {}
@@ -220,6 +224,7 @@ impl RuntimeState {
         self: &Arc<Self>,
         child_session_id: String,
         failure: Option<String>,
+        brief_command: Option<String>,
     ) -> Result<child_park_machine::ParkOutcome> {
         let housekeeping = failure.is_none();
         let work = move |state: Arc<Self>, session_id: String, _cancelled, session_admission| async move {
@@ -276,6 +281,7 @@ impl RuntimeState {
                             &session_admission,
                             &session_id,
                             cause,
+                            brief_command.as_deref(),
                             &executor,
                             &state.session_manager,
                         )

@@ -171,11 +171,19 @@ impl Controller {
         admission: &crate::recovery_gate::SessionAdmission,
         session_id: &str,
         cause: &str,
+        brief_command: Option<&str>,
         executor: &(impl CommandExecutor + Sync),
         manager: &SessionManagerControl,
     ) -> Result<ParkOutcome> {
-        self.stop_idle_subagent_worker(admission, session_id, executor, manager, Some(cause), None)
-            .await
+        self.stop_idle_subagent_worker(
+            admission,
+            session_id,
+            executor,
+            manager,
+            Some((cause, brief_command)),
+            None,
+        )
+        .await
     }
 
     /// The stop behind a park and a failed start: the record becomes
@@ -186,9 +194,11 @@ impl Controller {
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
         manager: &SessionManagerControl,
-        failure: Option<&str>,
+        failure: Option<(&str, Option<&str>)>,
         quota_ordinal: Option<u64>,
     ) -> Result<ParkOutcome> {
+        let brief_command = failure.and_then(|(_, brief)| brief);
+        let failure = failure.map(|(cause, _)| cause);
         crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
             ensure!(
@@ -255,6 +265,16 @@ impl Controller {
             input.barrier = match &leased {
                 None => BarrierOutcome::Refused,
                 Some((_, snapshot)) => BarrierOutcome::Reached {
+                    // The idle barrier means the brief is neither active nor
+                    // queued, so a finished turn for its command is the receipt.
+                    brief_accepted: brief_command.and_then(|command| {
+                        snapshot
+                            .materialized
+                            .last_turn_outcome
+                            .as_ref()
+                            .filter(|outcome| outcome.command_id == command)
+                            .and_then(|outcome| outcome.accepted_ordinal)
+                    }),
                     quota_declined: quota_ordinal.is_some_and(|ordinal| {
                         !snapshot.operational.assessment.as_ref().is_some_and(|a| {
                             use mj_core::assessment::{Action, Status};
@@ -2438,6 +2458,7 @@ pub(in crate::controller) mod tests {
                 &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
                 LATCH_RELAY_SESSION,
                 cause,
+                None,
                 &executor,
                 &control,
             )
@@ -2542,6 +2563,7 @@ pub(in crate::controller) mod tests {
                 &crate::controller::test_support::session_admission(id),
                 id,
                 "later startup rejection",
+                None,
                 &target,
                 &channels.control,
             )

@@ -58,6 +58,8 @@ enum Mutant {
     /// 406d3add2 and 70bf11c36 residual: nothing restarts the worker of a
     /// child whose park stopped it but never recorded `Parked`.
     NoActorRecovery,
+    /// #1744 item 3 before its fix: the barrier ignores the brief's receipt.
+    IgnoresBriefReceipt,
     /// 1319afce6: the coordinator re-parks a turn it already settled.
     ReparksSettledTurn,
     /// The wake commit does not guard on the record still being `Parked`.
@@ -340,9 +342,6 @@ struct Child {
     mutant: Mutant,
     scenario: Scenario,
     faults: u16,
-    /// The proposed C1b fix: a failed-start stop resumes acceptance when the
-    /// worker's journal shows the brief accepted.
-    brief_check: bool,
     /// Property names to keep (a mutant or known-defect run).
     only: Option<&'static [&'static str]>,
     /// The witnesses (`sometimes` properties) this run must reach.
@@ -355,7 +354,6 @@ impl Child {
             mutant: Mutant::None,
             scenario,
             faults,
-            brief_check: false,
             only: None,
             witnesses: &[],
         }
@@ -1072,18 +1070,15 @@ impl Model for Child {
                     input.barrier = if Self::idle(s) {
                         BarrierOutcome::Reached {
                             quota_declined: false,
+                            // The worker's journal at the barrier.
+                            brief_accepted: (self.mutant != Mutant::IgnoresBriefReceipt
+                                && matches!(s.brief, Brief::Accepted | Brief::Done))
+                            .then_some(1),
                         }
                     } else {
                         BarrierOutcome::Refused
                     };
                     decision = park_decision(&input);
-                    if self.brief_check
-                        && failure
-                        && decision == ParkDecision::Stop
-                        && matches!(s.brief, Brief::Accepted | Brief::Done)
-                    {
-                        decision = ParkDecision::BriefAccepted(1);
-                    }
                 }
                 match decision {
                     ParkDecision::Stop => {
@@ -1504,7 +1499,6 @@ impl Model for Child {
 const KNOWN_DEFECTS: &[&str] = &[
     "committed_replacement_never_cancelled",
     "project_memory_synced_before_stop",
-    "started_child_never_fails_start",
     "accepted_cancel_is_honoured",
     "woken_child_is_parked_again",
 ];
@@ -1873,6 +1867,10 @@ mutants! {
     // `Parked` leaves a stopped worker under a running record.
     stopped_worker_under_a_running_record_is_never_recovered_mutant
         : NoActorRecovery, Finished, REPLY_LOST => "quiescent_record_matches_worker";
+    // #1744 item 3: a rejection decided on a lagging projection stops a child
+    // whose brief the worker accepted and completed.
+    barrier_ignores_the_startup_briefs_receipt_mutant
+        : IgnoresBriefReceipt, Starting, REJECT_STALE => "started_child_never_fails_start";
     // 64701b233
     teardown_leaves_the_boot_intent_mutant
         : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";
@@ -1920,29 +1918,6 @@ fn known_defect_project_memory_written_after_the_last_sync() {
         Child::new(Scenario::Finished, MEMORY).only(&["project_memory_synced_before_stop"]),
         "project_memory_synced_before_stop",
     );
-}
-
-// #1744 item 3: a startup rejection decided on a lagging projection stops a
-// child whose brief the worker had accepted and completed.
-#[test]
-fn known_defect_started_child_fails_its_start() {
-    finds(
-        "1744-3",
-        Child::new(Scenario::Starting, REJECT_STALE).only(&["started_child_never_fails_start"]),
-        "started_child_never_fails_start",
-    );
-}
-
-// The proposed C1b check under the idle barrier removes the counterexample.
-#[test]
-fn started_child_never_fails_start_once_the_barrier_checks_the_brief() {
-    let mut model = Child::new(Scenario::Starting, REJECT_STALE | CRASH | WORKER_CRASH).only(&[
-        "started_child_never_fails_start",
-        "failed_start_has_a_stopped_worker",
-    ]);
-    model.brief_check = true;
-    crate::model_check::assert_acyclic(&model);
-    model.checker().spawn_bfs().join().assert_properties();
 }
 
 // Suspected: a person's close that cancels a running Park is accepted and then
