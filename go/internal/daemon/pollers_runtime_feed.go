@@ -103,11 +103,6 @@ type RuntimeStateUpdate struct {
 	ContainerCapacities map[string]client.RuntimeContainerCapacity
 }
 
-// Rust: `From::from` for `RuntimeLaunchConfig`.
-func RuntimeLaunchConfigFromRuntimeMetadata(metadata *client.RuntimeMetadata) RuntimeLaunchConfig {
-	panic("unported: mj-daemon/src/pollers/runtime_feed.rs RuntimeLaunchConfig::from")
-}
-
 // What a session looked like the last time a view was published for it.
 //
 // The poller compares this before reading anything, so a session that has not

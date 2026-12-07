@@ -79,7 +79,7 @@ type WorkerUpgradeResult struct {
 
 type WorkerUpgradeCoordinator struct {
 	supervisor *core.JoinHandle[struct{}]
-	observer   WorkerUpgradeObserver
+	observer   *WorkerUpgradeObserver
 	results    core.ObservationReceiver[WorkerUpgradeResult]
 	gate       *core.RecoveryGate
 }
@@ -91,7 +91,7 @@ func (w *WorkerUpgradeCoordinator) Drop() {
 
 // Share lifecycle admission with all other work on the worker.
 // Rust: `WorkerUpgradeCoordinator::spawn`.
-func WorkerUpgradeCoordinatorSpawn(sessionManager sessionruntime.SessionManagerControl, recovery *core.RecoveryGate) WorkerUpgradeCoordinator {
+func WorkerUpgradeCoordinatorSpawn(sessionManager sessionruntime.SessionManagerControl, recovery *core.RecoveryGate) *WorkerUpgradeCoordinator {
 	panic("unported: mj-daemon/src/worker_upgrade.rs WorkerUpgradeCoordinator::spawn")
 }
 
@@ -101,7 +101,7 @@ func (w *WorkerUpgradeCoordinator) Shutdown(ctx context.Context) error {
 	panic("unported: mj-daemon/src/worker_upgrade.rs WorkerUpgradeCoordinator::shutdown")
 }
 
-func (w *WorkerUpgradeCoordinator) Observer() WorkerUpgradeObserver {
+func (w *WorkerUpgradeCoordinator) Observer() *WorkerUpgradeObserver {
 	panic("unported: mj-daemon/src/worker_upgrade.rs WorkerUpgradeCoordinator::observer")
 }
 
