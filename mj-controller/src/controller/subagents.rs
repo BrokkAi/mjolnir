@@ -767,6 +767,16 @@ pub fn stopped_subagent(
         .sessions
         .get(child_session_id)
         .map_or_else(|| relation.task_name.clone(), SessionRecord::message_name);
+    stopped_subagent_titled(child_session_id, title, liveness)
+}
+
+/// [`stopped_subagent`] for a child the caller's snapshot does not hold: the
+/// title comes from the child's durable record.
+pub fn stopped_subagent_titled(
+    child_session_id: &str,
+    title: String,
+    liveness: &mj_core::subagent::Liveness,
+) -> Result<mj_core::subagent::StoppedSubagent> {
     let report_dir = crate::database::load_subagent_report(child_session_id)?.report_dir;
     let launch = crate::database::load_subagent(child_session_id)?
         .context("sub-agent launch record is missing")?;

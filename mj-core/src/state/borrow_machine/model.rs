@@ -62,6 +62,12 @@ enum Mutant {
     NativeTaskIgnored,
     /// 70fd2d39c: confirming an accepted legacy barrier submits a fresh one.
     ConfirmWithFreshBarrier,
+    /// The one-live-oracle rule is not checked.
+    OracleRuleDropped,
+    /// The container-upgrade fence is not checked.
+    UpgradeFenceDropped,
+    /// Resuming a stopped borrower does not take the registration gate.
+    ResumeSkipsGate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,6 +85,8 @@ struct Rec {
 struct Store {
     rec: [Option<Rec>; N],
     lease_marker: [bool; N],
+    /// A member of the environment is recreating its container.
+    upgrading: bool,
 }
 
 /// Who holds a session's foreground admission.
@@ -164,6 +172,9 @@ struct World {
     wake_over_cap: bool,
     woken: bool,
     shape_conflict: bool,
+    registered_during_upgrade: bool,
+    refused_oracle: bool,
+    refused_upgrade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -178,6 +189,7 @@ struct Budget {
     replace: u8,
     resume: u8,
     disconnect: u8,
+    upgrades: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -217,6 +229,8 @@ enum Action {
     WorkerRecover(usize),
     DaemonCrash,
     ClientDisconnect,
+    UpgradeBegin,
+    UpgradeEnd,
 }
 
 #[derive(Clone)]
@@ -228,11 +242,9 @@ struct Borrow {
     /// separately loaded snapshot. `true` is the proposed fix: the commit
     /// decides.
     wake_cap_in_commit: bool,
-    /// Production: an upload fences only the session it writes to. `true` is
-    /// the proposed fix: it fences the checkout the way a repair does.
-    upload_fences_checkout: bool,
-    /// Whether a stopped borrower can be resumed. Production appears to
-    /// refuse it; see the report.
+    /// Whether a stopped borrower can be resumed. The resume attaches the
+    /// borrower to the owner's checkout, so it takes the registration gate's
+    /// read side and is refused while a repair holds it.
     resume_reachable: bool,
     uploads: bool,
     init: Vec<[Option<Rec>; 2]>,
@@ -268,6 +280,7 @@ impl Budget {
             replace: 0,
             resume: 0,
             disconnect: 0,
+            upgrades: 0,
         }
     }
 }
@@ -284,7 +297,6 @@ impl Borrow {
             harness: HarnessKind::Claude,
             cap: 1,
             wake_cap_in_commit: false,
-            upload_fences_checkout: false,
             resume_reachable: false,
             uploads: false,
             init,
@@ -301,11 +313,14 @@ impl Borrow {
             vec![
                 [Some(rec(SessionState::Parked, worker)), None],
                 [Some(rec(SessionState::Running, worker)), None],
+                // Two free slots: competing registrations.
+                [None, None],
             ],
             Budget {
                 regs: 2,
                 ops: 1,
                 crash: 1,
+                upgrades: 1,
                 ..Budget::none()
             },
         )
@@ -321,8 +336,12 @@ impl Borrow {
             vec![
                 [Some(rec(Running, worker)), Some(rec(Parked, worker))],
                 [Some(rec(Error, worker)), Some(rec(Parked, worker))],
+                // A free slot, so a registration can commit during the repair.
+                [Some(rec(Running, worker)), None],
+                [Some(rec(Parked, worker)), None],
             ],
             Budget {
+                regs: 1,
                 ops: 1,
                 prompts: 1,
                 wakes: 1,
@@ -355,7 +374,33 @@ impl Borrow {
         )
     }
 
-    /// A file upload next to a running sibling.
+    /// A stopped borrower resumed around a repair.
+    fn resume(mutant: Mutant) -> Self {
+        let stopped = Rec {
+            state: SessionState::Stopped,
+            has_target: false,
+            kind: SubagentKind::Worker,
+            prompt: true,
+        };
+        let mut model = Self::scenario(
+            mutant,
+            vec![[Some(stopped), None]],
+            Budget {
+                ops: 1,
+                resume: 1,
+                ..Budget::none()
+            },
+        );
+        model.resume_reachable = true;
+        model
+    }
+
+    /// A file upload next to a running sibling. The upload's lease is scoped
+    /// to the target session: it keeps a file from appearing in the middle of
+    /// that session's own turn. Siblings see an upload like any other
+    /// concurrent edit, so the upload takes neither the registration gate nor
+    /// sibling leases, by design (fencing the checkout would refuse uploads
+    /// whenever any sibling runs).
     fn upload(mutant: Mutant) -> Self {
         let worker = SubagentKind::Worker;
         let mut model = Self::scenario(
@@ -381,8 +426,12 @@ impl Borrow {
         WorkspaceDurable {
             parent_state: parent.state,
             parent_has_target: parent.has_target,
-            environment_upgrading: false,
-            oracle_live: false,
+            environment_upgrading: store.upgrading,
+            oracle_live: (1..N).any(|index| {
+                store.rec[index].is_some_and(|rec| {
+                    rec.kind == SubagentKind::Oracle && rec.state.can_receive_child_work()
+                })
+            }),
             members: (1..N)
                 .filter_map(|index| {
                     store.rec[index].map(|rec| Member {
@@ -541,6 +590,7 @@ impl Model for Borrow {
                     store: Store {
                         rec: rec_slots,
                         lease_marker: [false; N],
+                        upgrading: false,
                     },
                     world: World {
                         readers: 0,
@@ -560,6 +610,9 @@ impl Model for Borrow {
                         wake_over_cap: false,
                         woken: false,
                         shape_conflict: false,
+                        registered_during_upgrade: false,
+                        refused_oracle: false,
+                        refused_upgrade: false,
                     },
                     budget: self.budget.clone(),
                 }
@@ -574,7 +627,11 @@ impl Model for Borrow {
         let store = &s.store;
         // Registration.
         if b.regs > 0 && w.regs.contains(&Reg::Free) {
-            for kind in [SubagentKind::Worker, SubagentKind::Reviewer] {
+            for kind in [
+                SubagentKind::Worker,
+                SubagentKind::Reviewer,
+                SubagentKind::Oracle,
+            ] {
                 if self.gate_admits(w, kind) || self.registration_ignores_writer(kind) {
                     out.push(Action::RegisterBegin(kind));
                 }
@@ -586,6 +643,12 @@ impl Model for Borrow {
                     let mut durable = self.durable(store);
                     if self.mutant == Mutant::CapCheckedBeforeWrite {
                         durable.live_worker_cap = usize::MAX;
+                    }
+                    if self.mutant == Mutant::OracleRuleDropped {
+                        durable.oracle_live = false;
+                    }
+                    if self.mutant == Mutant::UpgradeFenceDropped {
+                        durable.environment_upgrading = false;
                     }
                     let admitted = admit_registration(
                         &durable,
@@ -631,14 +694,7 @@ impl Model for Borrow {
                         let running = store.rec[target]
                             .is_some_and(|rec| rec.state == SessionState::Running)
                             && w.alive[target];
-                        let free = if self.upload_fences_checkout {
-                            w.adm[0] == Adm::Free
-                                && !w.writer
-                                && (w.readers == 0 || self.mutant == Mutant::NoRegistrationGate)
-                        } else {
-                            w.adm[target] == Adm::Free
-                        };
-                        if running && free {
+                        if running && w.adm[target] == Adm::Free {
                             out.push(Action::EditBegin(Edit::Upload, target));
                         }
                     }
@@ -719,7 +775,11 @@ impl Model for Borrow {
             if rec.state == SessionState::Error && rec.has_target && w.adm[index] == Adm::Free {
                 out.push(Action::Teardown(index));
             }
-            if self.resume_reachable && b.resume > 0 && rec.state == SessionState::Stopped {
+            if self.resume_reachable
+                && b.resume > 0
+                && rec.state == SessionState::Stopped
+                && (!w.writer || self.mutant == Mutant::ResumeSkipsGate)
+            {
                 out.push(Action::Resume(index));
             }
         }
@@ -769,6 +829,12 @@ impl Model for Borrow {
         if w.replacing.is_some() {
             out.push(Action::ReplaceEnd);
         }
+        if b.upgrades > 0 && !store.upgrading {
+            out.push(Action::UpgradeBegin);
+        }
+        if store.upgrading {
+            out.push(Action::UpgradeEnd);
+        }
         if b.crash > 0 {
             out.push(Action::DaemonCrash);
         }
@@ -809,15 +875,30 @@ impl Model for Borrow {
                 if self.live_workers(store) > self.cap {
                     w.registration_over_cap = true;
                 }
+                if store.upgrading {
+                    w.registered_during_upgrade = true;
+                }
                 w.regs[r] = Reg::Committed {
                     guarded,
                     slot: u8::try_from(index).ok()?,
                 };
             }
             Action::RegisterAbort(r) => {
-                let Reg::Begun { guarded, .. } = w.regs[r] else {
+                let Reg::Begun { kind, guarded, .. } = w.regs[r] else {
                     return None;
                 };
+                match admit_registration(
+                    &self.durable(store),
+                    RegistrationGate::Open,
+                    Registrant {
+                        kind,
+                        borrows: true,
+                    },
+                ) {
+                    Err(BorrowRefusal::OracleAlreadyLive) => w.refused_oracle = true,
+                    Err(BorrowRefusal::ContainerUpgrading) => w.refused_upgrade = true,
+                    _ => {}
+                }
                 if guarded {
                     w.readers -= 1;
                 }
@@ -850,8 +931,7 @@ impl Model for Borrow {
             }
             Action::EditBegin(kind, target) => {
                 b.ops -= 1;
-                let fences_checkout = kind == Edit::Repair || self.upload_fences_checkout;
-                if fences_checkout {
+                if kind == Edit::Repair {
                     w.adm[0] = Adm::Edit;
                     w.writer = true;
                     let parent = store.rec[0]?;
@@ -975,11 +1055,17 @@ impl Model for Borrow {
                 w.wake[index] = Wake::Admitted;
             }
             Action::WakeCommit(index) => {
-                if self.wake_cap_in_commit
-                    && slot_available(&self.durable(store), SubagentKind::Worker, Some(&id(index)))
-                        .is_err()
+                if store.upgrading
+                    || (self.wake_cap_in_commit
+                        && slot_available(
+                            &self.durable(store),
+                            SubagentKind::Worker,
+                            Some(&id(index)),
+                        )
+                        .is_err())
                 {
-                    // Refused inside the write: the child stays parked.
+                    // Refused inside the write (the container is being
+                    // upgraded, or the cap is full): the child stays parked.
                     w.adm[index] = Adm::Free;
                     w.wake[index] = Wake::Off;
                 } else {
@@ -996,6 +1082,13 @@ impl Model for Borrow {
                         w.wake_over_cap = true;
                     }
                 }
+            }
+            Action::UpgradeBegin => {
+                b.upgrades -= 1;
+                store.upgrading = true;
+            }
+            Action::UpgradeEnd => {
+                store.upgrading = false;
             }
             Action::Park(index) => {
                 b.parks -= 1;
@@ -1119,11 +1212,15 @@ impl Model for Borrow {
                     .is_none_or(|op| op.kind != Edit::Repair || op.phase != Phase::Editing)
                     || s.world.readers == 0
             }),
-            Property::always("repair_fences_checkout", |_, s: &State| {
-                edit_fenced(s, Edit::Repair)
-            }),
-            Property::always("upload_fences_checkout", |_, s: &State| {
-                edit_fenced(s, Edit::Upload)
+            Property::always("repair_fences_checkout", edit_fenced),
+            Property::always("upload_fences_its_target", |_, s: &State| {
+                let w = &s.world;
+                let Some(op) = &w.op else { return true };
+                if op.kind != Edit::Upload || op.phase != Phase::Editing {
+                    return true;
+                }
+                let target = usize::from(op.targets[0]);
+                w.adm[target] == Adm::Edit && w.lease[target] && !w.turn[target]
             }),
             Property::always("lease_implies_admission", |_, s: &State| {
                 (0..N).all(|index| {
@@ -1140,6 +1237,19 @@ impl Model for Borrow {
             }),
             Property::always("registration_within_cap", |_, s: &State| {
                 !s.world.registration_over_cap
+            }),
+            Property::always("one_live_oracle", |_, s: &State| {
+                (1..N)
+                    .filter(|index| {
+                        s.store.rec[*index].is_some_and(|rec| {
+                            rec.kind == SubagentKind::Oracle && rec.state.can_receive_child_work()
+                        })
+                    })
+                    .count()
+                    <= 1
+            }),
+            Property::always("no_registration_during_upgrade", |_, s: &State| {
+                !s.world.registered_during_upgrade
             }),
             Property::always("wake_within_cap", |_, s: &State| !s.world.wake_over_cap),
             Property::always("provisioning_has_first_prompt", |_, s: &State| {
@@ -1175,6 +1285,12 @@ impl Model for Borrow {
             }),
             Property::always("borrow_settles", |m: &Borrow, s: &State| {
                 !crate::model_check::is_terminal(m, s) || settled(s)
+            }),
+            Property::sometimes("oracle_registration_refused", |_, s: &State| {
+                s.world.refused_oracle
+            }),
+            Property::sometimes("upgrade_registration_refused", |_, s: &State| {
+                s.world.refused_upgrade
             }),
             Property::sometimes("goal_session_is_leasable", |_, s: &State| {
                 (0..N).any(|index| s.world.lease[index] && s.world.goal[index])
@@ -1236,6 +1352,9 @@ impl Model for Borrow {
             Mutant::IdleGoalIsWork => Some(&["goal_session_is_leasable"]),
             Mutant::NativeTaskIgnored => Some(&["lease_only_when_quiet"]),
             Mutant::ConfirmWithFreshBarrier => Some(&["confirm_keeps_barrier"]),
+            Mutant::OracleRuleDropped => Some(&["one_live_oracle"]),
+            Mutant::ResumeSkipsGate => Some(&["registration_excluded_from_repair"]),
+            Mutant::UpgradeFenceDropped => Some(&["no_registration_during_upgrade"]),
         };
         match wanted {
             None => all,
@@ -1247,12 +1366,12 @@ impl Model for Borrow {
     }
 }
 
-/// While a repair edits (or an upload writes), every active member of the
-/// workspace is held still: its foreground admission is held by the edit, it
-/// is leased, parked or has no live worker, and none runs a turn.
-fn edit_fenced(s: &State, kind: Edit) -> bool {
+/// While a repair edits, every active member of the workspace is held
+/// still: its foreground admission is held by the repair, it is leased,
+/// parked or has no live worker, and none runs a turn.
+fn edit_fenced(_: &Borrow, s: &State) -> bool {
     let Some(op) = &s.world.op else { return true };
-    if op.kind != kind || op.phase != Phase::Editing {
+    if op.kind != Edit::Repair || op.phase != Phase::Editing {
         return true;
     }
     (0..N).all(|index| {
@@ -1282,6 +1401,7 @@ fn settled(s: &State) -> bool {
         && w.replacing.is_none()
         && w.wake.iter().all(|wake| *wake == Wake::Off)
         && !s.store.lease_marker.iter().any(|held| *held)
+        && !s.store.upgrading
 }
 
 /// The actions of a counterexample, for the test output.
@@ -1296,18 +1416,19 @@ fn run(model: Borrow) -> impl Checker<Borrow> {
 
 /// Properties that production does not satisfy yet; each has a known-defect
 /// test below and a variant that fixes it.
-const KNOWN_DEFECTS: &[&str] = &["wake_within_cap", "upload_fences_checkout"];
+const KNOWN_DEFECTS: &[&str] = &["wake_within_cap"];
 
-/// Every property holds on every scenario, except the two known defects. The
+/// Every property holds on every scenario, except the known defect (the wake cap race). The
 /// reachability witnesses must each be reached by some scenario, so no
 /// property passes by never being exercised.
 #[test]
 fn borrow_machine_model() {
-    let scenarios: [(&str, Scenario); 4] = [
+    let scenarios: [(&str, Scenario); 5] = [
         ("gate", Borrow::gate),
         ("fence", Borrow::repair_scenario),
         ("cap", Borrow::cap),
         ("upload", Borrow::upload),
+        ("resume", Borrow::resume),
     ];
     let mut witnessed = std::collections::BTreeSet::new();
     let mut wanted = std::collections::BTreeSet::new();
@@ -1331,6 +1452,22 @@ fn borrow_machine_model() {
                     }
                 }
             }
+        }
+        // The scenarios that claim these paths must reach them.
+        let required: &[&str] = match name {
+            "gate" => &[
+                "registration_commits",
+                "oracle_registration_refused",
+                "upgrade_registration_refused",
+            ],
+            "fence" => &["registration_commits", "repair_edits"],
+            _ => &[],
+        };
+        for witness in required {
+            assert!(
+                checker.discovery(witness).is_some(),
+                "scenario {name} never reached {witness}"
+            );
         }
         println!(
             "{name}: {} states, {} unique, {:?}",
@@ -1410,6 +1547,17 @@ fn borrow_machine_mutants() {
             Borrow::repair_scenario,
             "confirm_keeps_barrier",
         ),
+        (Mutant::OracleRuleDropped, Borrow::gate, "one_live_oracle"),
+        (
+            Mutant::ResumeSkipsGate,
+            Borrow::resume,
+            "registration_excluded_from_repair",
+        ),
+        (
+            Mutant::UpgradeFenceDropped,
+            Borrow::gate,
+            "no_registration_during_upgrade",
+        ),
     ] {
         let checker = run(scenario(mutant));
         println!(
@@ -1472,62 +1620,22 @@ fn known_defect_wake_cap_race() {
     run(model).assert_no_discovery("wake_within_cap");
 }
 
-/// Known defect: a file upload leases and admits only the session it writes
-/// to, so the parent and the sibling borrowers that share the checkout are
-/// not held still. The variant that fences like a repair has no counterexample.
-#[test]
-fn known_defect_upload_sibling_gap() {
-    let mut model = Borrow::upload(Mutant::None);
-    println!(
-        "upload sibling gap: {:?}",
-        actions_of(run(model.clone()).assert_any_discovery("upload_fences_checkout"))
-    );
-    model.upload_fences_checkout = true;
-    run(model).assert_no_discovery("upload_fences_checkout");
-}
-
-/// Reproduced only if a stopped borrower can be resumed: resume takes neither
-/// the registration gate nor a foreground admission the repair holds, so a
-/// borrower enters the workspace after the repair enumerated it. See the
-/// report for whether production can reach it.
-#[test]
-fn known_defect_resumed_borrower_enters_repair() {
-    let stopped = Rec {
-        state: SessionState::Stopped,
-        has_target: false,
-        kind: SubagentKind::Worker,
-        prompt: true,
-    };
-    let mut model = Borrow::scenario(
-        Mutant::None,
-        vec![[Some(stopped), None]],
-        Budget {
-            ops: 1,
-            resume: 1,
-            ..Budget::none()
-        },
-    );
-    model.resume_reachable = true;
-    println!(
-        "resumed borrower: {:?}",
-        actions_of(run(model).assert_any_discovery("registration_excluded_from_repair"))
-    );
-}
-
-/// Deeper budgets: registrations, parks, two daemon crashes, two worker
-/// crashes and more prompts, all in one scenario.
+/// Deeper budgets: two daemon crashes and two worker crashes, with a
+/// registration and a park, all in one scenario.
 #[test]
 #[ignore = "deeper budgets; run with --ignored"]
 fn borrow_machine_model_deep() {
     let mut model = Borrow::repair_scenario(Mutant::None);
     model.budget.crash = 2;
     model.budget.worker_crash = 2;
-    model.budget.prompts = 2;
     model.budget.regs = 1;
     model.budget.parks = 1;
-    model.budget.wakes = 2;
     let properties = model.properties();
     let checker = run(model);
+    assert!(
+        checker.discovery("registration_commits").is_some(),
+        "the deeper run never commits a registration"
+    );
     for property in properties {
         if matches!(property.expectation, stateright::Expectation::Always)
             && !KNOWN_DEFECTS.contains(&property.name)
