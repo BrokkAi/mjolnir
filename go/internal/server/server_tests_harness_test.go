@@ -125,6 +125,7 @@ func sampleSnapshot() (snapshot ViewerSnapshot) {
 }
 
 func builtSampleSnapshot() ViewerSnapshot {
+	github := "owner/hel"
 	snapshot := ViewerSnapshot{Revision: 1}
 	snapshot.Sessions.Rows = core.NewSnapshotMap[string, ViewerSession]()
 	snapshot.Sessions.Rows.Insert("session-1", ViewerSession{
@@ -146,7 +147,7 @@ func builtSampleSnapshot() ViewerSnapshot {
 	snapshot.Bundles = []ViewerBundle{{
 		ID:                "hel",
 		PrimaryRepository: "hel",
-		Repositories:      []ViewerRepository{{ID: "hel", Destination: "hel"}},
+		Repositories:      []ViewerRepository{{ID: "hel", Github: &github, Destination: "hel"}},
 	}}
 	return snapshot
 }
@@ -361,6 +362,14 @@ type viewerTestBackend struct {
 	SubagentBackendDefaults
 	settingsReview bool
 	guardianGPUs   []core.GuardianGpuDevice
+	// The API tests' `FakeBackend`: the login failures it reports, and
+	// whether it discovers the fixed profile choices.
+	loginErrors        map[string]string
+	fixedProfileConfig bool
+}
+
+func (b *viewerTestBackend) ProfileLoginErrors() (map[string]string, error) {
+	return b.loginErrors, nil
 }
 
 // The methods `ViewerBackend` answers "unused" for, and the ones the
@@ -426,6 +435,15 @@ func (b *viewerTestBackend) GuardianStats(context.Context) (core.GuardianStatsRe
 }
 
 func (b *viewerTestBackend) ProfileConfig(_ context.Context, _ string, model *string, _ bool) (core.ProfileConfig, error) {
+	if b.fixedProfileConfig {
+		kimi := "kimi-code/k3"
+		return core.ProfileConfig{
+			Model:      &kimi,
+			Models:     []core.SessionConfigChoice{{Value: "kimi-code/k3", Name: "K3"}},
+			Efforts:    []core.SessionConfigChoice{{Value: "high", Name: "High"}},
+			ObservedAt: 1,
+		}, nil
+	}
 	if !b.settingsReview {
 		return core.ProfileConfig{}, os.ErrInvalid
 	}
