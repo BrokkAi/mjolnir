@@ -159,6 +159,10 @@ func runLatchRelayDaemon(root string) {
 					return
 				}
 				peers.mu.Lock()
+				if peers.shuttingDown {
+					peers.mu.Unlock()
+					return
+				}
 				peers.seenAny = true
 				peers.mu.Unlock()
 				readyAt := time.Now().Add(time.Duration(peerConfig.StartupDelayMs) * time.Millisecond)
@@ -192,7 +196,7 @@ func runLatchRelayDaemon(root string) {
 	started := time.Now()
 	for {
 		peers.mu.Lock()
-		if (peers.seenAny && peers.active == 0) || (!peers.seenAny && time.Since(started) >= 10*time.Second) {
+		if peers.active == 0 && (peers.seenAny || time.Since(started) >= 10*time.Second) {
 			peers.shuttingDown = true
 			_ = os.Remove(sockPath)
 			peers.mu.Unlock()
