@@ -198,3 +198,24 @@ func (f *Feed[T]) Latest() T {
 func (f *Feed[T]) SourceIsClosed() bool {
 	return f.source.(*WatchSource[T]).IsClosed()
 }
+
+// CredentialSyncSource is the credential sync coordinator's results as a
+// feed source (Rust's `FeedSource for CredentialSyncCoordinator`; the other
+// foreign impls are ChannelSource, UnboundedSource, WatchSource and
+// SessionManagerSource above).
+type CredentialSyncSource struct {
+	coordinator *sessionruntime.CredentialSyncCoordinator
+}
+
+// NewCredentialSyncSource is the feed source over coordinator.
+func NewCredentialSyncSource(coordinator *sessionruntime.CredentialSyncCoordinator) *CredentialSyncSource {
+	return &CredentialSyncSource{coordinator: coordinator}
+}
+
+func (s *CredentialSyncSource) Wait(ctx context.Context) (core.CredentialSyncResult, bool) {
+	panic("unported: mj-daemon/src/pollers/feed.rs FeedSource::wait for CredentialSyncCoordinator")
+}
+
+func (s *CredentialSyncSource) PollNow() (core.CredentialSyncResult, bool) {
+	panic("unported: mj-daemon/src/pollers/feed.rs FeedSource::poll_now for CredentialSyncCoordinator")
+}
