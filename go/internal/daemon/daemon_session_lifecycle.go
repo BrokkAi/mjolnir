@@ -4,34 +4,187 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func (r *RuntimeState) joinLifecycle(sessionID string, kind lifecycleKind, key string) (startedLifecycle, bool, error) {
-	panic("unported: mj-daemon/src/daemon/session_lifecycle.rs RuntimeState::join_lifecycle")
+	joined, err := withOwner2(r, func(owner *runtimeStateOwner) (*startedLifecycle, error) {
+		if err := owner.ensureAvailable(); err != nil {
+			return nil, err
+		}
+		active, ok := owner.lifecycle[sessionID]
+		if !ok || !active.isJoinable() || active.checkRequest(sessionID, kind, &key, nil, false) != nil {
+			return nil, nil
+		}
+		var destroyAdmission *core.UpgradeWork
+		if kind == lifecycleKindForceDestroy {
+			slot := active.upgradeWork.Lock()
+			if *slot != nil {
+				destroyAdmission = (*slot).Clone()
+			}
+			active.upgradeWork.Unlock()
+		}
+		return &startedLifecycle{
+			receipt:          client.LifecycleReceipt{SessionID: sessionID, OperationID: active.operationID},
+			result:           active.result.Clone(),
+			acceptance:       active.acceptance.Clone(),
+			destroyAdmission: destroyAdmission,
+		}, nil
+	})
+	if err != nil || joined == nil {
+		return startedLifecycle{}, false, err
+	}
+	return *joined, true, nil
 }
 
 func (r *RuntimeState) startSessionLifecycle(ctx context.Context, request client.SessionLifecycleRequest) (client.LifecycleReceipt, error) {
-	panic("unported: mj-daemon/src/daemon/session_lifecycle.rs RuntimeState::start_session_lifecycle")
+	started, err := r.admitSessionLifecycle(ctx, request)
+	if err != nil {
+		return client.LifecycleReceipt{}, err
+	}
+	return started.accepted(ctx)
 }
 
 func (r *RuntimeState) admitSessionLifecycle(ctx context.Context, request client.SessionLifecycleRequest) (startedLifecycle, error) {
-	panic("unported: mj-daemon/src/daemon/session_lifecycle.rs RuntimeState::admit_session_lifecycle")
+	switch request := request.(type) {
+	case client.SessionLifecycleRequestSuspend:
+		return r.startSuspendSession(ctx, request.SessionID, core.SuspendConsent{
+			Interrupt:           request.Interrupt,
+			DiscardUntracked:    request.DiscardUntracked,
+			AbortOperations:     request.AbortOperations,
+			WithoutCheckpoint:   request.WithoutCheckpoint,
+			ConfirmNoCheckpoint: request.ConfirmNoCheckpoint,
+			HistoryOnly:         request.HistoryOnly,
+		})
+	case client.SessionLifecycleRequestRestart:
+		return r.startRestartSession(ctx, request.SessionID, request.AcknowledgeContainerRecreation, nil)
+	case client.SessionLifecycleRequestResume:
+		return r.startResumeSession(ctx, request.Request, NewLifecycleControl())
+	case client.SessionLifecycleRequestMove:
+		return r.startMoveSession(ctx, request.Request, NewLifecycleControl())
+	case client.SessionLifecycleRequestDestroyStopped:
+		return r.startDestroySession(ctx, request.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAwaitingReceipt)
+	case client.SessionLifecycleRequestForceDestroy:
+		return r.startDestroySession(ctx, request.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAwaitingReceipt)
+	}
+	return startedLifecycle{}, fmt.Errorf("unknown session lifecycle request %T", request)
 }
 
 func (r *RuntimeState) waitSessionLifecycle(ctx context.Context, receipt client.LifecycleReceipt) (client.LifecycleCompletion, error) {
-	panic("unported: mj-daemon/src/daemon/session_lifecycle.rs RuntimeState::wait_session_lifecycle")
+	type observed struct {
+		result lifecycleWatch
+		kind   lifecycleKind
+	}
+	found, err := withOwner2(r, func(owner *runtimeStateOwner) (*observed, error) {
+		if err := owner.ensureAvailable(); err != nil {
+			return nil, err
+		}
+		active, ok := owner.lifecycle[receipt.SessionID]
+		if !ok || active.operationID != receipt.OperationID {
+			return nil, nil
+		}
+		return &observed{result: active.result.Clone(), kind: active.kind}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if found == nil {
+		return client.LifecycleCompletionLifecycleObservationUnavailable{Receipt: receipt}, nil
+	}
+	defer found.result.Close()
+	result, err := runtimeStateWaitLifecycleResult(ctx, found.result)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		failure := lifecycleFailureOf(err)
+		return client.LifecycleCompletionLifecycleFailed{Detail: failure.publicMessage(found.kind.failurePrefix(), receipt.OperationID)}, nil
+	}
+	switch result := result.(type) {
+	case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:
+		return client.LifecycleCompletionDone{}, nil
+	case daemonLifecycleResultMove:
+		return client.LifecycleCompletionMoveOutcome{Outcome: result.value}, nil
+	}
+	return nil, errors.New("this operation is not a session lifecycle request")
 }
 
 func (s *startedLifecycle) wait(ctx context.Context) (client.LifecycleCompletion, error) {
-	panic("unported: mj-daemon/src/daemon/session_lifecycle.rs StartedLifecycle::wait")
+	result, err := runtimeStateWaitLifecycleResult(ctx, s.result)
+	if err != nil {
+		return nil, err
+	}
+	switch result := result.(type) {
+	case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:
+		return client.LifecycleCompletionDone{}, nil
+	case daemonLifecycleResultMove:
+		return client.LifecycleCompletionMoveOutcome{Outcome: result.value}, nil
+	}
+	return nil, errors.New("not a session lifecycle operation")
 }
 
 func (s *startedLifecycle) accepted(ctx context.Context) (client.LifecycleReceipt, error) {
-	panic("unported: mj-daemon/src/daemon/session_lifecycle.rs StartedLifecycle::accepted")
+	return s.confirmAcceptance(ctx)
 }
 
 func (s *startedLifecycle) confirmAcceptance(ctx context.Context) (client.LifecycleReceipt, error) {
-	panic("unported: mj-daemon/src/daemon/session_lifecycle.rs StartedLifecycle::confirm_acceptance")
+	for {
+		if acceptance := s.acceptance.BorrowAndUpdate(); acceptance != nil {
+			if acceptance.Err != nil {
+				return client.LifecycleReceipt{}, lifecycleResultError(acceptance.Err)
+			}
+			return s.receipt, nil
+		}
+		if result := s.result.BorrowAndUpdate(); result != nil {
+			// Preparation can publish acceptance and finish between the
+			// two reads. Its receipt remains valid even on fast failure.
+			if acceptance := s.acceptance.BorrowAndUpdate(); acceptance != nil {
+				if acceptance.Err != nil {
+					return client.LifecycleReceipt{}, lifecycleResultError(acceptance.Err)
+				}
+				return s.receipt, nil
+			}
+			if result.Err != nil {
+				return client.LifecycleReceipt{}, lifecycleResultError(result.Err)
+			}
+			return client.LifecycleReceipt{}, errors.New("lifecycle operation completed without confirming acceptance")
+		}
+		select {
+		case <-s.acceptance.ChangedReady():
+			if err := s.acceptance.Changed(ctx); err != nil {
+				if ctx.Err() != nil {
+					return client.LifecycleReceipt{}, ctx.Err()
+				}
+				// A callback that fails before acceptance publishes its
+				// failure through the existing supervised result watch.
+				waiter := s.result.Clone()
+				_, waitErr := runtimeStateWaitLifecycleResult(ctx, waiter)
+				waiter.Close()
+				if acceptance := s.acceptance.BorrowAndUpdate(); acceptance != nil {
+					if acceptance.Err != nil {
+						return client.LifecycleReceipt{}, lifecycleResultError(acceptance.Err)
+					}
+					return s.receipt, nil
+				}
+				if waitErr != nil {
+					return client.LifecycleReceipt{}, waitErr
+				}
+				return client.LifecycleReceipt{}, errors.New("lifecycle admission stopped without acceptance")
+			}
+		case <-s.result.ChangedReady():
+			if err := s.result.Changed(ctx); err != nil {
+				if ctx.Err() != nil {
+					return client.LifecycleReceipt{}, ctx.Err()
+				}
+				return client.LifecycleReceipt{}, fmt.Errorf("lifecycle admission lost its result: %w", err)
+			}
+		case <-ctx.Done():
+			return client.LifecycleReceipt{}, ctx.Err()
+		}
+	}
 }

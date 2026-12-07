@@ -51,33 +51,127 @@ func repositoriesRoutes() *Router {
 // Each handler is `Json<Request>` in, `Json<Reply>` out.
 
 func newSessionRemoteRepairs(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs new_session_remote_repairs")
+	request, err := ExtractJSON[client.NewSessionRemoteRepairsRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) ([]core.LocalRemoteRepair, error) {
+		return backend.NewSessionRemoteRepairs(ctx, request)
+	})
 }
 
 func repairRepositoryRemotes(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs repair_repository_remotes")
+	request, err := ExtractJSON[client.RepairRepositoryRemotesRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "repository remote repair", func(ctx context.Context) (*Response, error) {
+		if err := backend.RepairRepositoryRemotes(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
 }
 
 func sessionProjectSource(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs session_project_source")
+	request, err := ExtractJSON[client.SessionProjectSourceRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) (core.ProjectSourceIdentity, error) {
+		return backend.SessionProjectSource(ctx, request)
+	})
 }
 
 func scanRecovery(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs scan_recovery")
+	request, err := ExtractJSON[client.ScanRecoveryRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) (core.RecoveryScan, error) {
+		return backend.ScanRecovery(ctx, request)
+	})
 }
 
 func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs destroy_recovery")
+	request, err := ExtractJSON[client.DestroyRecoveryRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	admission, err := state.upgradeGate.EnterDestroyUnlessDraining(request.SessionID)
+	if err != nil {
+		return nil, ApiFailureHandoff()
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		admission.Release()
+		return nil, err
+	}
+	if _, err := runDetached(ctx, "destroy recovered environment", func(ctx context.Context) (unit, error) {
+		defer admission.Release()
+		return unit{}, backend.DestroyRecovery(ctx, request)
+	}); err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, nil), nil
 }
 
 func resumeRepositoryPreflight(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs resume_repository_preflight")
+	request, err := ExtractJSON[client.ResumeRepositoryPreflightRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) (core.ResumeRepositorySourcePreflight, error) {
+		return backend.ResumeRepositoryPreflight(ctx, request)
+	})
 }
 
 func replaceResumeRepositoryOrigin(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs replace_resume_repository_origin")
+	request, err := ExtractJSON[client.ReplaceResumeRepositoryOriginRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	preflight, err := backend.ReplaceResumeRepositoryOrigin(ctx, request, state.shutdown)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, preflight), nil
 }
 
 func archiveSpacePreview(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs archive_space_preview")
+	request, err := ExtractJSON[client.ArchiveSpacePreviewRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runTerminalRead(ctx, state, func(ctx context.Context) (core.ArchiveSpacePreview, error) {
+		return backend.ArchiveSpacePreview(ctx, request)
+	})
 }
