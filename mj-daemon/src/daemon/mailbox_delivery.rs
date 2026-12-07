@@ -622,21 +622,6 @@ async fn deliver_mailbox_event_with_machine(
         [DeliveryEffect::Proceed] => (record, Ok(())),
         _ => unreachable!("recipient observation has one effect"),
     };
-    let cause = record
-        .last_error
-        .clone()
-        .unwrap_or_else(|| "Child startup failed".to_owned());
-    let detail = if matches!(
-        event.body,
-        mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
-    ) {
-        format!(
-            "{cause}. {}",
-            mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE
-        )
-    } else {
-        cause
-    };
     let target_id = session_id.to_owned();
     let snapshot = mj_core::runtime::spawn_blocking(move || {
         mj_controller::database::actor_submission_check(&target_id, None)
@@ -662,12 +647,40 @@ async fn deliver_mailbox_event_with_machine(
             false,
         )
     };
+    let effective_state = snapshot.state.unwrap_or(record.state);
+    let detail = if matches!(
+        effective_state,
+        mj_core::state::SessionState::Error | mj_core::state::SessionState::StartupCleanup
+    ) {
+        let cause = record
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "Child startup failed".to_owned());
+        if matches!(
+            event.body,
+            mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
+        ) {
+            format!(
+                "{cause}. {}",
+                mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE
+            )
+        } else {
+            cause
+        }
+    } else {
+        "recipient closed before delivery was confirmed".to_owned()
+    };
     let readiness = delivery_machine::step(
         machine,
         DeliveryEvent::RecipientReady {
-            state: record.state,
+            state: effective_state,
             disposition,
-            unpark: unpark_parked,
+            refuse_closed: unpark_parked
+                || matches!(
+                    event.body,
+                    mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
+                        | mj_core::mailbox::MailboxEventBody::SessionMessage { .. }
+                ),
             failure: detail,
         },
     );

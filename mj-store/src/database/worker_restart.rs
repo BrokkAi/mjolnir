@@ -306,14 +306,27 @@ pub fn fail_subagent_unpark_with_rollback(
         }
     };
     submit_database_write("fail_subagent_unpark", move |connection| {
-        let tx = connection.transaction()?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let archive = state == SessionState::Error
+            && !super::session_mirrors::has_checkpoint_with(&tx, &session_id)?;
         ensure!(tx.execute(
-            "UPDATE sessions SET state=?5, last_error=?3, updated_at=?4
+            "UPDATE sessions SET state=?5, last_error=?3, updated_at=?4, archived=CASE WHEN ?6 THEN 1 ELSE archived END
              WHERE session_id=?1 AND state='running'
              AND EXISTS (SELECT 1 FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2)
              AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)",
-            params![session_id, operation_id, detail, chrono::Utc::now().to_rfc3339(), state.as_str()],
+            params![session_id, operation_id, detail, chrono::Utc::now().to_rfc3339(), state.as_str(), archive],
         )? == 1, "failed wake no longer owns the running child");
+        if archive {
+            super::mailbox::settle_recipient_mailbox_with(
+                &tx,
+                &session_id,
+                &format!(
+                    "{detail}. {}",
+                    mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE
+                ),
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail,
+            )?;
+        }
         if state == SessionState::Parked
             && let Some(record) = rollback.as_ref()
         {
@@ -331,6 +344,106 @@ mod tests {
     use super::*;
     use crate::recovery_gate::{BackgroundWork, RecoveryGate};
     use crate::worker_lifecycle::WorkerPermit;
+
+    #[test]
+    fn worker_restart_unavailable_directory_settles_only_unrecoverable_mail() {
+        const CHILD: &str = "MJ_TEST_UNPARK_UNAVAILABLE_MAIL";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+                module_path!(),
+                "worker_restart_unavailable_directory_settles_only_unrecoverable_mail",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(directory.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        let mut parent = session("parent", "project");
+        parent.state = SessionState::Running;
+        save_session(&parent).unwrap();
+        let gate = Arc::new(RecoveryGate::default());
+        for checkpoint in [false, true] {
+            let id = if checkpoint {
+                "recoverable"
+            } else {
+                "unrecoverable"
+            };
+            let mut child = session(id, "project");
+            child.state = SessionState::Parked;
+            child.checkpoint = None;
+            save_subagent_session(&child, &test_subagent(&parent.id, id)).unwrap();
+            if checkpoint {
+                super::super::session_mirrors::publish_generation(id, 1, 1, "fixture", "{}", false)
+                    .unwrap();
+            }
+            let attempt = gate
+                .try_start(id, BackgroundWork::WorkerReplacement)
+                .unwrap();
+            let permit = WorkerPermit::acquire(id, &attempt).unwrap();
+            let intent = WorkerRestartIntent {
+                operation_id: permit.operation_id().into(),
+                target: *child.target.clone().unwrap(),
+                desired_build: "fixture".into(),
+            };
+            permit.scope_blocking(|| {
+                begin_subagent_unpark(id, &intent, None, None).unwrap();
+                let event = |suffix: &str| mj_core::mailbox::MailboxEvent {
+                    key: format!("subagent-message-{id}-{suffix}"),
+                    source: "parent".into(),
+                    wake: true,
+                    created_at_ms: 1,
+                    body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                        text: "hello".into(),
+                    },
+                };
+                let unattempted = event("unattempted");
+                let attempted = event("attempted");
+                enqueue_mailbox_event(
+                    &unattempted.key,
+                    id,
+                    &serde_json::to_string(&unattempted).unwrap(),
+                    true,
+                    true,
+                )
+                .unwrap();
+                enqueue_peer_mailbox_event(
+                    &attempted.key,
+                    id,
+                    &serde_json::to_string(&attempted).unwrap(),
+                    true,
+                    true,
+                    "peer",
+                )
+                .unwrap();
+                fail_subagent_unpark(
+                    id,
+                    &intent.operation_id,
+                    SubagentUnparkFailure::WorkingDirectoryUnavailable("checkout disappeared"),
+                )
+                .unwrap();
+                let stored = load_session_record(id).unwrap().unwrap();
+                assert_eq!(stored.state, SessionState::Error);
+                assert_eq!(stored.archived, !checkpoint);
+                let (state, uncertain) =
+                    mailbox_delivery_state_and_uncertainty(id, &attempted.key).unwrap();
+                assert_eq!(state, MailboxDeliveryState::Pending);
+                assert_eq!(uncertain.is_some(), !checkpoint);
+                let (state, uncertain) =
+                    mailbox_delivery_state_and_uncertainty(id, &unattempted.key).unwrap();
+                assert!(uncertain.is_none());
+                if checkpoint {
+                    assert_eq!(state, MailboxDeliveryState::Pending);
+                } else {
+                    let MailboxDeliveryState::Failed(reason) = state else {
+                        panic!("expected failed unattempted mail: {state:?}")
+                    };
+                    assert!(reason.contains(mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE));
+                }
+            });
+        }
+    }
 
     #[test]
     fn worker_restart_and_session_restart_gate_only_same_environment_peers() {

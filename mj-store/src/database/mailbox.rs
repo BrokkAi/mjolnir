@@ -895,6 +895,28 @@ pub fn begin_mailbox_attempt(event_key: &str, command_id: &str, attempt_id: &str
     );
     submit_database_write("begin_mailbox_attempt", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let target: Option<String> = tx
+            .query_row(
+                "SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1",
+                [&event_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        if recipient_disposition_with(&tx, &target)?.0
+            == mj_core::state::move_machine::RecipientDisposition::ClosedForGood
+        {
+            settle_recipient_mailbox_with(
+                &tx,
+                &target,
+                "recipient closed before delivery was confirmed",
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail,
+            )?;
+            tx.commit()?;
+            return Ok(false);
+        }
         let started = begin_mailbox_attempt_with(&tx, &event_key, &command_id, &attempt_id)?;
         tx.commit()?;
         Ok(started)
@@ -1139,6 +1161,82 @@ mod tests {
     use mj_core::relay::{
         RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation, relay_event_digest,
     };
+
+    #[test]
+    fn mailbox_attempt_admission_serializes_with_permanent_close() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_MAILBOX_ATTEMPT_CLOSE_ORDER";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mailbox_attempt_admission_serializes_with_permanent_close",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        for attempt_first in [false, true] {
+            let id = if attempt_first {
+                "attempt-first"
+            } else {
+                "close-first"
+            };
+            let mut session = super::super::tests::session(id, "project");
+            session.state = SessionState::Running;
+            save_session(&session).unwrap();
+            let event = mj_core::mailbox::MailboxEvent {
+                key: format!("session-message-{id}"),
+                source: "session_message".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::SessionMessage {
+                    from: mj_core::mailbox::Sender::Session {
+                        id: "sender".into(),
+                        title: "sender".into(),
+                    },
+                    text: "hello".into(),
+                },
+            };
+            enqueue_mailbox_event(
+                &event.key,
+                id,
+                &serde_json::to_string(&event).unwrap(),
+                true,
+                false,
+            )
+            .unwrap();
+            if attempt_first {
+                assert!(begin_mailbox_attempt(&event.key, "command", "attempt").unwrap());
+            }
+            session.state = SessionState::Stopped;
+            save_closed_session_with_close_kind(&session, CloseKind::Close).unwrap();
+            if !attempt_first {
+                assert!(!begin_mailbox_attempt(&event.key, "command", "attempt").unwrap());
+            }
+            let (state, uncertain) =
+                mailbox_delivery_state_and_uncertainty(id, &event.key).unwrap();
+            if attempt_first {
+                assert_eq!(state, MailboxDeliveryState::Pending);
+                assert!(uncertain.is_some());
+            } else {
+                assert!(matches!(state, MailboxDeliveryState::Failed(_)));
+                assert!(uncertain.is_none());
+                let connection = open(&database_path()).unwrap();
+                let count: i64 = connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=?1",
+                        [&event.key],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 0);
+            }
+        }
+    }
 
     #[test]
     fn mailbox_peer_replay_and_close_intent_transactions() {

@@ -362,7 +362,7 @@ pub enum DeliveryEvent {
     RecipientReady {
         state: crate::state::SessionState,
         disposition: crate::state::move_machine::RecipientDisposition,
-        unpark: bool,
+        refuse_closed: bool,
         failure: String,
     },
     AttemptResult(AttemptResult),
@@ -428,11 +428,18 @@ pub fn step(state: &mut RecipientDelivery, event: DeliveryEvent) -> Vec<Delivery
     let key = row.key.clone();
     match event {
         DeliveryEvent::RecipientReady {
-            state: crate::state::SessionState::Error,
             disposition: crate::state::move_machine::RecipientDisposition::ClosedForGood,
-            unpark: true,
+            refuse_closed: true,
             failure,
+            ..
         } => vec![DeliveryEffect::Refuse(failure)],
+        DeliveryEvent::RecipientReady {
+            state,
+            disposition: crate::state::move_machine::RecipientDisposition::ClosedForGood,
+            ..
+        } => vec![DeliveryEffect::Hold(format!(
+            "the session is permanently closed (state {state:?})"
+        ))],
         DeliveryEvent::RecipientReady { state, .. } if !state.has_live_worker() => {
             vec![DeliveryEffect::Hold(format!(
                 "the session has no live worker (state {state:?})"
@@ -1452,6 +1459,33 @@ mod model {
     use std::hash::{Hash, Hasher};
 
     #[test]
+    fn closed_recipient_never_proceeds_even_with_stale_running_state() {
+        use crate::state::{SessionState, move_machine::RecipientDisposition};
+        for refuse_closed in [false, true] {
+            let mut machine = recover(
+                "child",
+                &[DeliveryRow {
+                    key: "message".into(),
+                }],
+            );
+            let effects = step(
+                &mut machine,
+                DeliveryEvent::RecipientReady {
+                    state: SessionState::Running,
+                    disposition: RecipientDisposition::ClosedForGood,
+                    refuse_closed,
+                    failure: "closed".into(),
+                },
+            );
+            assert!(if refuse_closed {
+                matches!(effects.as_slice(), [DeliveryEffect::Refuse(_)])
+            } else {
+                matches!(effects.as_slice(), [DeliveryEffect::Hold(_)])
+            });
+        }
+    }
+
+    #[test]
     fn error_readiness_uses_durable_recipient_disposition() {
         use crate::state::{SessionState, move_machine::recipient_disposition};
         for archived in [false, true] {
@@ -1473,7 +1507,7 @@ mod model {
                         true,
                         false,
                     ),
-                    unpark: true,
+                    refuse_closed: true,
                     failure: "startup failed".into(),
                 },
             );
@@ -2205,7 +2239,7 @@ mod model {
                             state: crate::state::SessionState::Stopped,
                             disposition:
                                 crate::state::move_machine::RecipientDisposition::Resumable,
-                            unpark: false,
+                            refuse_closed: false,
                             failure: String::new(),
                         },
                     );
@@ -2221,7 +2255,7 @@ mod model {
                             state: crate::state::SessionState::DestroyedWithDataLoss,
                             disposition:
                                 crate::state::move_machine::RecipientDisposition::ClosedForGood,
-                            unpark: false,
+                            refuse_closed: false,
                             failure: String::new(),
                         },
                     );
