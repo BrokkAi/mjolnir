@@ -43,7 +43,7 @@ func sessionMessageTerminalReason(state *core.SessionState) (string, bool) {
 }
 
 // Rust: `RuntimeState::new`.
-func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver WorkerUpgradeObserver, workspaces []core.WorkspaceRecord) RuntimeState {
+func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord) *RuntimeState {
 	panic("unported: mj-daemon/src/daemon/state.rs RuntimeState::new")
 }
 
@@ -52,7 +52,7 @@ func (r *RuntimeState) shutdownRoleSync(ctx context.Context) error {
 }
 
 // Rust: `RuntimeState::new_with_controller_loader`.
-func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver WorkerUpgradeObserver, workspaces []core.WorkspaceRecord, controllerLoader func() (controller.Controller, error)) RuntimeState {
+func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord, controllerLoader func() (controller.Controller, error)) *RuntimeState {
 	panic("unported: mj-daemon/src/daemon/state.rs RuntimeState::new_with_controller_loader")
 }
 

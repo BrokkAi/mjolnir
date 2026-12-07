@@ -86,7 +86,7 @@ func deliverSessionEventsWithMachine(ctx context.Context, state ExportRuntime, s
 }
 
 // Rust notes: param 6 pattern `(command_id, attempt_id)`
-func deliverMailboxEventWithMachine(ctx context.Context, state ExportRuntime, sessions *sessionruntime.SessionManagerControl, sessionID string, event core.MailboxEvent, unparkParked bool, machine *core.RecipientDelivery, arg6 struct {
+func deliverMailboxEventWithMachine(ctx context.Context, state ExportRuntime, sessions *sessionruntime.SessionManagerControl, sessionID string, event core.MailboxEvent, unparkParked bool, machine *core.RecipientDelivery, commandIDAttemptID struct {
 	V0 string
 	V1 string
 }) (store.MailboxEventDelivery, error) {

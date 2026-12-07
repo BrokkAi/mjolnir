@@ -21,12 +21,12 @@ type ViewerControl struct {
 }
 
 // Rust: `Default::default` for `ViewerControl`.
-func DefaultViewerControl() ViewerControl {
+func DefaultViewerControl() *ViewerControl {
 	panic("unported: mj-daemon/src/web_viewer.rs ViewerControl::default")
 }
 
 // Rust: `ViewerControl::new`.
-func NewViewerControl() ViewerControl {
+func NewViewerControl() *ViewerControl {
 	panic("unported: mj-daemon/src/web_viewer.rs ViewerControl::new")
 }
 
