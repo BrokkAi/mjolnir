@@ -1,0 +1,202 @@
+// Port of the quiescence tests and the MiniMax restart test of
+// mj-worker/src/acp/tests.rs.
+
+//go:build unix
+
+package worker
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+	"weak"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestQuiescenceTerminalCreateRefusesBeforeRegistrationAndFork(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(root, "spawned")
+	owner := acpTestsRelayCell(t, root, "terminal-fence")
+	weakOwner := weak.Make(owner)
+	runner := startScriptedRuntimeWithOwner(t, &weakOwner)
+	_ = runner.agent.call(t, "terminal/output", terminalParams("missing"))
+	owner.mutationGate.mu.Lock()
+	owner.mutationGate.quiesced = true
+	owner.mutationGate.mu.Unlock()
+	answer := runner.agent.call(t, "terminal/create", map[string]any{
+		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "touch " + core.PosixQuote(marker)},
+	})
+	if _, ok := answer["error"]; !ok {
+		t.Fatalf("a terminal create in a quiescing relay is refused: %v", answer)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the refused terminal ran")
+	}
+	active := RelayReadValue(owner, func(guard *DurableRelay) int { return len(guard.OperationalState().ActiveAgentTerminals) })
+	if active != 0 {
+		t.Fatalf("active terminals %d", active)
+	}
+	runner.stop(t)
+	runtime.KeepAlive(owner)
+}
+
+func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
+	gate := &terminalSpawnTestGate{reached: make(chan struct{}), release: make(chan struct{})}
+	terminalSpawnTestGateMu.Lock()
+	terminalSpawnGate = gate
+	terminalSpawnTestGateMu.Unlock()
+	t.Cleanup(func() {
+		terminalSpawnTestGateMu.Lock()
+		terminalSpawnGate = nil
+		terminalSpawnTestGateMu.Unlock()
+	})
+	root := t.TempDir()
+	owner := acpTestsRelayCell(t, root, "terminal-cut")
+	weakOwner := weak.Make(owner)
+	runner := startScriptedRuntimeWithOwner(t, &weakOwner)
+	_ = runner.agent.call(t, "terminal/output", terminalParams("missing"))
+	requestID := runner.agent.send("terminal/create", map[string]any{
+		"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "sleep 30"},
+	})
+	select {
+	case <-gate.reached:
+	case <-time.After(answerTimeout):
+		t.Fatal("the terminal spawn never reached its gate")
+	}
+	deadline := time.Now().Add(answerTimeout)
+	for {
+		started := false
+		runner.observed.mu.Lock()
+		for _, event := range runner.observed.events {
+			if _, ok := event.(core.RuntimeEventTerminalStarted); ok {
+				started = true
+			}
+		}
+		runner.observed.mu.Unlock()
+		if started {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal start was never announced")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cut := RelayWriteValue(owner, func(guard *DurableRelay) core.RelayCursor { return readyCheckpoint(guard, "barrier-1") })
+	_, receiver := newRuntimeEventChannel(1)
+	eventGate := receiver.gate
+	mutation := owner.mutationGate
+	request := core.RelayRequestRequestQuiesce{
+		Operation: "operation", Checkout: root, ChildSessions: []string{},
+		BarrierCommandID: "barrier-1", Expected: cut,
+	}
+	attempt := RelayWriteValue(owner, func(guard *DurableRelay) quiesceAttempt {
+		return tryAcceptQuiesce(guard, eventGate, mutation, request)
+	})
+	if !attempt.drainMore {
+		t.Fatalf("a terminal spawn in flight must be waited for: %#v", attempt)
+	}
+	close(gate.release)
+	answer := runner.agent.answer(t, requestID)
+	result, _ := answer["result"].(map[string]any)
+	terminal, ok := result["terminalId"].(string)
+	if !ok {
+		t.Fatalf("terminal did not start: %v", answer)
+	}
+	deadline = time.Now().Add(answerTimeout)
+	for {
+		mutation.mu.Lock()
+		inFlight := mutation.inFlight
+		mutation.mu.Unlock()
+		if inFlight == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal's mutation guard was never released")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	decision := RelayWriteValue(owner, func(guard *DurableRelay) quiesceAttempt {
+		return tryAcceptQuiesce(guard, eventGate, mutation, request)
+	})
+	if decision.drainMore || decision.accepted != nil || !quiesceInvalidState(decision.answer) {
+		t.Fatalf("a terminal started across the cut must spoil it: %#v", decision)
+	}
+	_ = runner.agent.call(t, "terminal/kill", terminalParams(terminal))
+	runner.stop(t)
+	runtime.KeepAlive(owner)
+}
+
+// Hard-won: #1751: a failed MiniMax prompt left its runtime turn active.
+func TestMcodeFailedPromptRequestsRestartAfterPublishingCompletion(t *testing.T) {
+	client, bridgeStream := acpTestsDuplex(64 * 1024)
+	fakeDone := make(chan struct{})
+	go func() {
+		defer close(fakeDone)
+		bridge := acpTestsBridge(bridgeStream)
+		for {
+			request, ok := bridge.next(t)
+			if !ok {
+				return
+			}
+			id, hasID := request["id"]
+			if !hasID {
+				continue
+			}
+			method, _ := request["method"].(string)
+			var response map[string]any
+			switch method {
+			case "initialize":
+				response = acpTestsResult(id, map[string]any{"protocolVersion": 1})
+			case "session/new":
+				response = acpTestsResult(id, map[string]any{"sessionId": "native"})
+			case "session/prompt":
+				response = map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
+					"code": -32603, "message": "Session already has an active Turn",
+					"data": map[string]any{"code": "local_session_busy", "retryable": true, "reason": "turn-wait-timeout"},
+				}}
+			default:
+				response = acpTestsResult(id, map[string]any{})
+			}
+			if !bridge.send(response) {
+				return
+			}
+		}
+	}()
+	requests := make(chan CommandRequest, 4)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	spec := silentBridgeSpec(core.StallPolicy{})
+	spec.Harness = core.HarnessKindMcode
+	shared := spec.OperatorAway
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
+	requests <- CommandRequestPrompt{RequestID: "prompt-0001", Prompt: []acpschema.ContentBlock{{
+		Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "work"},
+	}}}
+	acpTestsWaitForEventWithin(t, events, ioTimeout, func(event core.RuntimeEvent) bool {
+		finished, ok := event.(core.RuntimeEventPromptFinished)
+		return ok && finished.RequestID == "prompt-0001"
+	})
+	if !shared.takeRestartAfterPrompt("prompt-0001") {
+		t.Fatal("the restart was not requested before the completion was published")
+	}
+	restart, err := driver.wait(t, 5*time.Second, "the runtime must end the bridge for a restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume, ok := restart.(SessionRestartResume)
+	if !ok || resume.Value != "native" {
+		t.Fatalf("restart %#v", restart)
+	}
+	close(requests)
+	client.Close()
+	select {
+	case <-fakeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fake bridge never stopped")
+	}
+}
