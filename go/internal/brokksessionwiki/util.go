@@ -314,17 +314,19 @@ func decodedLinesWindowed(stream io.Reader, limit, headBytes, tailBytes uint64) 
 }
 
 // strLines is Rust's str::lines: split on `\n`, drop a `\r` before it, and no
-// empty last line after a trailing newline.
+// empty last line after a trailing newline. A final line without its `\n`
+// keeps a trailing `\r`: only a `\r\n` pair ends a line.
 func strLines(text string) []string {
 	if text == "" {
 		return nil
 	}
 	lines := strings.Split(text, "\n")
+	terminated := len(lines) - 1
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	for i, line := range lines {
-		lines[i] = strings.TrimSuffix(line, "\r")
+	for i := 0; i < min(terminated, len(lines)); i++ {
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
 	}
 	return lines
 }
