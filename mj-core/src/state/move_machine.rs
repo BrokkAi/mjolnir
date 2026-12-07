@@ -277,11 +277,14 @@ pub fn admit_join(
     same_request: bool,
     same_operation: bool,
     same_workspace: bool,
+    permanent_close_compatible: bool,
 ) -> JoinDecision {
     if !child_close && !same_request {
         JoinDecision::DifferentRequest
     } else if !same_operation {
         JoinDecision::DifferentOperation
+    } else if !permanent_close_compatible {
+        JoinDecision::DifferentRequest
     } else if !same_workspace {
         JoinDecision::DifferentWorkspace
     } else {
