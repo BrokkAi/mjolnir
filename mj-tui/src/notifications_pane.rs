@@ -4211,6 +4211,7 @@ pub(crate) mod tests {
         assert_eq!(dashboard.notification_entries().len(), 3);
         dashboard.focus = Focus::Sessions;
         dashboard.handle_key(key(KeyCode::Tab));
+        dashboard.handle_key(key(KeyCode::Tab));
         assert_eq!(dashboard.focus, Focus::Notifications);
         dashboard.set_pane_size(SupportPane::Targets, PaneSize::Maximized);
         dashboard.set_pane_size(SupportPane::Notifications, PaneSize::Maximized);
