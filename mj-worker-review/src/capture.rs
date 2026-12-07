@@ -145,10 +145,6 @@ pub fn capture_pushable_commits_with_mode(
         PushBase::Root
     };
     let default = default_branch(runner, root)?;
-    let default = match default {
-        Some(default) if resolve_commit(runner, root, &default)?.is_some() => Some(default),
-        _ => None,
-    };
     let origin_head = origin_head_default(runner, root)?;
     let head_ref = run(runner, root, &["symbolic-ref", "-q", "HEAD"])?;
     if head_ref.status != 0 && head_ref.status != 1 {
@@ -264,7 +260,7 @@ pub fn capture_pushable_commits_with_mode(
                     merge_target,
                     &head,
                 )?);
-            } else {
+            } else if boundary_merge.is_none() {
                 push_review_warning = Some(format!(
                     "Pushed without review: Git {} in {} is older than {}.{}.{} or its version could not be read, so Mjolnir could not separate this merge's new changes from reviewed work. Upgrade Git to review merged work.",
                     version
@@ -277,11 +273,22 @@ pub fn capture_pushable_commits_with_mode(
                     floor.2
                 ));
             }
-            base = PushBase::MergedReviewPoint {
-                commit: reviewed.to_owned(),
-                merge_base: merge_target.to_owned(),
-                default_branch: default_branch.clone(),
-            };
+            if boundary_merge.is_some() && !found.is_some_and(|found| found >= floor) {
+                base = PushBase::MergeBase {
+                    default_branch: default
+                        .clone()
+                        .expect("stacked boundary has a default branch"),
+                    commit: merge_target.to_owned(),
+                };
+                boundary_is_stacked = false;
+                boundary_merge = None;
+            } else {
+                base = PushBase::MergedReviewPoint {
+                    commit: reviewed.to_owned(),
+                    merge_base: merge_target.to_owned(),
+                    default_branch: default_branch.clone(),
+                };
+            }
         }
     }
     let merged_in = match &base {
@@ -475,18 +482,8 @@ fn origin_head_default(runner: &dyn GitCommandRunner, root: &Path) -> Result<Opt
 }
 
 fn default_branch(runner: &dyn GitCommandRunner, root: &Path) -> Result<Option<String>> {
-    let remote = run(
-        runner,
-        root,
-        &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
-    )?;
-    match remote.status {
-        0 => return Ok(Some(String::from_utf8(remote.stdout)?.trim().to_owned())),
-        1 => {}
-        _ => anyhow::bail!(
-            "read origin's default branch: {}",
-            String::from_utf8_lossy(&remote.stderr)
-        ),
+    if let Some(target) = origin_head_default(runner, root)? {
+        return Ok(Some(target));
     }
     for branch in [
         "refs/remotes/origin/main",
@@ -877,30 +874,45 @@ pub fn set_review_base(
             &format!("refs/mj/overridden/{tree}"),
         ],
     )?;
-    let stacked = if recorded.is_empty() {
-        origin_url_id(runner, root)?
-    } else {
-        None
-    };
+    let mut stacked = None;
     if recorded.is_empty() {
-        let remote_id = stacked
-            .as_deref()
-            .context("no matching origin URL for stacked baseline")?;
-        let refs = checked_git_text(
-            runner,
-            root,
-            &[
-                "for-each-ref",
-                "--format=%(refname)",
-                &format!("refs/mj/reviewed-stacked/{remote_id}/{tree}"),
-                &format!("refs/mj/overridden-stacked/{remote_id}/{tree}"),
-            ],
-        )?;
-        anyhow::ensure!(
-            !refs.is_empty(),
-            "commit {commit} was never reviewed or overridden in {}; call request_review first",
-            root.display()
-        );
+        let remote_id = origin_url_id(runner, root)?;
+        if let Some(id) = &remote_id {
+            let refs = checked_git_text(
+                runner,
+                root,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    &format!("refs/mj/reviewed-stacked/{id}/{tree}"),
+                    &format!("refs/mj/overridden-stacked/{id}/{tree}"),
+                ],
+            )?;
+            if !refs.is_empty() {
+                stacked = remote_id;
+            }
+        }
+        if stacked.is_none() {
+            let other_refs = checked_git_text(
+                runner,
+                root,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    &format!("refs/mj/reviewed-stacked/*/{tree}"),
+                    &format!("refs/mj/overridden-stacked/*/{tree}"),
+                ],
+            )?;
+            if !other_refs.is_empty() {
+                anyhow::bail!(
+                    "commit {commit} was only reviewed as a stacked baseline for a different remote URL; call request_review with base: \"default\" or restore the matching origin URL"
+                );
+            }
+            anyhow::bail!(
+                "commit {commit} was never reviewed or overridden in {}; call request_review first, then call set_baseline once the verdict is clean or you have overridden it",
+                root.display()
+            );
+        }
     }
     record_review_base_with_scope(runner, root, &tree, &commit, stacked.as_deref())?;
     Ok((commit, tree))
@@ -1564,6 +1576,29 @@ pub(super) mod push_tests {
     }
 
     #[test]
+    fn invalid_remote_head_uses_main_even_when_session_started_on_prerequisite() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let main = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feat-a"]);
+        let session_start = commit(&root, "prerequisite");
+        git(&root, &["push", "-q", "origin", "feat-a"]);
+        git(&root, &["checkout", "-qb", "feat-b", "origin/feat-a"]);
+        commit(&root, "child");
+        for target in ["refs/remotes/origin/missing", "refs/heads/feat-a"] {
+            git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", target]);
+            for mode in [ReviewBaseMode::Auto, ReviewBaseMode::Default] {
+                let result =
+                    capture_pushable_commits_with_mode(&SystemGit, &root, &session_start, mode)
+                        .unwrap();
+                assert_eq!(result.base.commit(), Some(main.as_str()));
+                assert!(result.stacked.is_none());
+                assert!(result.delta.patch.contains("+child"));
+            }
+        }
+    }
+
+    #[test]
     fn overridden_revert_with_reviewed_tree_remains_unbaselined() {
         let temp = repository();
         let root = temp.path().join("checkout");
@@ -1656,13 +1691,21 @@ pub(super) mod push_tests {
                     a1.as_str()
                 })
             );
-            assert_eq!(result.delta.merged_in, vec![m1]);
+            assert_eq!(result.delta.merged_in, vec![m1.clone()]);
             assert!(result.stacked.is_some());
             let files: Vec<_> = result.delta.files.iter().map(|f| f.path.as_str()).collect();
             assert!(!files.contains(&"a-only"));
             assert!(!files.contains(&"m-only"));
             assert_eq!(files.contains(&"b-only"), !reviewed_child);
             assert!(result.delta.patch.contains("+resolved"));
+            if !reviewed_child {
+                let old = capture_pushable_commits(&VersionGit("2.38.0"), &root, &start).unwrap();
+                assert_eq!(old.base.commit(), Some(m1.as_str()));
+                assert!(old.stacked.is_none());
+                assert!(old.delta.push_review_warning.is_none());
+                assert!(old.delta.patch.contains("+child"));
+                assert!(old.delta.patch.contains("+resolved"));
+            }
         }
     }
 
@@ -1711,7 +1754,13 @@ pub(super) mod push_tests {
         let result = capture(&root, &start);
         assert_eq!(result.base.commit(), Some(prerequisite.as_str()));
         assert!(result.stacked.is_some());
-        assert!(set_review_base(&SystemGit, &root, &b1).is_err());
+        let error = set_review_base(&SystemGit, &root, &b1)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("different remote URL") && error.contains("base: \"default\""),
+            "{error}"
+        );
         let third = temp.path().join("third.git");
         git(
             temp.path(),
@@ -1742,6 +1791,21 @@ pub(super) mod push_tests {
         let result = capture(&root, &start);
         assert_eq!(result.base.commit(), Some(start.as_str()));
         assert!(result.stacked.is_none());
+        git(&root, &["remote", "remove", "origin"]);
+        let mismatch = set_review_base(&SystemGit, &root, &b1)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            mismatch.contains("different remote URL") && mismatch.contains("base: \"default\""),
+            "{mismatch}"
+        );
+        let unreviewed = set_review_base(&SystemGit, &root, "HEAD")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            unreviewed.contains("call request_review first"),
+            "{unreviewed}"
+        );
     }
 
     #[test]
