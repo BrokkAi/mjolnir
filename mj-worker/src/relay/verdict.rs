@@ -18,6 +18,7 @@ pub(super) struct RepliedVerdictState {
     /// worker asks once more about a turn it has not asked about itself.
     asked_turn: Option<(String, u64)>,
     /// Typed ACP evidence belongs to this worker and is never journaled.
+    #[cfg(any(unix, test))]
     mcode_stale_turn: Option<String>,
 }
 
@@ -109,6 +110,7 @@ fn glide_attention(
 }
 
 impl DurableRelay {
+    #[cfg(any(unix, test))]
     pub(crate) fn record_mcode_stale_turn(&mut self, command_id: String) {
         self.replied_verdict.mcode_stale_turn = Some(command_id);
     }

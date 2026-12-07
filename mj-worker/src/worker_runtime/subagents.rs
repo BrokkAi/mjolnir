@@ -8,9 +8,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use tokio::io::AsyncBufReadExt;
 use tokio::io::{AsyncWriteExt, BufReader};
+#[cfg(all(test, unix))]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::{Instant, sleep_until};
@@ -20,7 +21,7 @@ use mj_core::subagent::{SubagentToolRequest, SubagentToolResult};
 
 mod feed;
 pub(super) use feed::SubagentFeed;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod handback_tests;
 mod replies;
 
@@ -245,7 +246,7 @@ pub(super) fn configure_claude_subagent_mcp_with_github(
     Ok(role.is_some() || github_subscribe)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn configure_claude_subagent_mcp(
     root: &Path,
     session_id: &str,
@@ -349,7 +350,7 @@ pub(super) fn configure_mcode_native_subagents(
 }
 
 /// Kimi binds stdio servers to a runtime through its private MCP profile.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn configure_kimi_subagent_mcp(
     root: &Path,
     session_id: &str,
@@ -864,7 +865,7 @@ pub(super) fn exclude_default_claude_instructions(
 /// Register the owned server in Codex's session-private profile. The ACP bridge
 /// cannot carry omit_tools_from. Do this on the worker before launching the
 /// harness so an upgraded worker also repairs an older staged profile.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn configure_codex_mcp(
     root: &Path,
     home: &Path,
@@ -1793,7 +1794,7 @@ impl SubagentEndpoint {
 
     /// Attach the shared daemon-presence state in a test that drives the
     /// socket directly. Production passes it through [`serve`].
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn attach_presence(
         &mut self,
         presence: Arc<super::daemon_presence::DaemonPresence>,
@@ -2289,7 +2290,7 @@ impl SubagentEndpoint {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn record_collection(&self) {
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
         state.collections.count += 1;
@@ -3747,7 +3748,7 @@ impl Drop for LiveWaiter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -7984,13 +7985,9 @@ pub(super) fn serve(
 ) -> Result<SubagentSocketGuard> {
     let path = root.join(SUBAGENT_SOCKET);
     let _ = std::fs::remove_file(&path);
-    let (listener, socket) = mj_core::local_sockets::bind_owned_unix_listener(&path)
+    let _entered = runtime.enter();
+    let (listener, socket) = mj_core::local_sockets::bind_owned_local_listener(&path)
         .with_context(|| format!("bind sub-agent socket {}", path.display()))?;
-    listener
-        .set_nonblocking(true)
-        .with_context(|| format!("set sub-agent socket {} nonblocking", path.display()))?;
-    let listener = UnixListener::from_std(listener)
-        .with_context(|| format!("register sub-agent socket {}", path.display()))?;
     let service = endpoint.clone();
     let task = runtime.spawn(async move {
         let mut tasks = tokio::task::JoinSet::new();
@@ -8001,9 +7998,9 @@ pub(super) fn serve(
                         tracing::error!(%error, "sub-agent socket task panicked");
                     }
                 }
-                accepted = listener.accept(), if tasks.len() < MAX_SOCKET_TASKS => {
-                    let stream = match accepted {
-                        Ok((stream, _)) => stream,
+                accepted = listener.accept_pending(), if tasks.len() < MAX_SOCKET_TASKS => {
+                    let pending = match accepted {
+                        Ok(pending) => pending,
                         Err(error) => {
                             tracing::warn!(%error, "sub-agent socket accept failed");
                             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -8012,6 +8009,7 @@ pub(super) fn serve(
                     };
                     let service = service.clone();
                     tasks.spawn(async move {
+                        let stream = match pending.finish().await { Ok(stream) => stream, Err(error) => { tracing::warn!(%error, "sub-agent socket authentication failed"); return; } };
                         if let Err(error) = serve_one(stream, service).await {
                             tracing::warn!(error = %format!("{error:#}"), "sub-agent MCP dispatch failed");
                         }
@@ -8038,8 +8036,11 @@ impl Drop for SubagentSocketGuard {
     }
 }
 
-async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()> {
-    let (read, mut write) = stream.into_split();
+async fn serve_one(
+    stream: impl Into<mj_core::local_sockets::LocalStream>,
+    endpoint: SubagentEndpoint,
+) -> Result<()> {
+    let (read, mut write) = stream.into().into_split();
     let mut reader = BufReader::new(read);
     let line = tokio::time::timeout(
         SOCKET_IO_DEADLINE,
@@ -8252,7 +8253,7 @@ async fn execute_request(
 }
 
 async fn write_reply(
-    write: &mut tokio::net::unix::OwnedWriteHalf,
+    write: &mut mj_core::local_sockets::LocalWriteHalf,
     reply: SocketReply,
 ) -> Result<()> {
     let mut body = serde_json::to_vec(&reply)?;
@@ -8268,7 +8269,7 @@ async fn write_reply(
     .context("sub-agent response write timed out")?
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod review_gate_tests {
     use super::*;
     use mj_core::subagent::SubagentMcpRole;
@@ -8722,7 +8723,7 @@ mod review_gate_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod local_report_tests {
     use super::*;
     use crate::relay::RelayCell;
@@ -9335,7 +9336,7 @@ mod local_report_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod local_handback_retry_tests {
     use super::*;
     use crate::relay::RelayCell;
@@ -9608,7 +9609,7 @@ mod local_handback_retry_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod local_handback_receipt_tests {
     use super::*;
     use crate::relay::RelayCell;
@@ -9745,7 +9746,7 @@ mod local_handback_receipt_tests {
 /// `peer.json`/`ownership.json` identities. The daemon side is driven through
 /// its own protocol entry points, not a mock, so the test proves the pieces
 /// agree rather than that a stub was called.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod colocated_lifecycle_tests {
     use super::*;
     use crate::relay::test_support::{prompt, submit_relay};

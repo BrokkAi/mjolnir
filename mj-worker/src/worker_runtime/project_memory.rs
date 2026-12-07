@@ -458,7 +458,7 @@ fn sweep_retired_memory_seeds(root: &Path) {
     }
     #[cfg(windows)]
     {
-        let entries = match std::fs::read_dir(&root) {
+        let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
             Err(error) => {
@@ -577,7 +577,7 @@ pub(super) fn recover_project_memory(memory: &ProjectMemoryLaunchConfig) -> Resu
     Record::load(memory)?.finish_incoming(memory)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use mj_core::project_memory::{

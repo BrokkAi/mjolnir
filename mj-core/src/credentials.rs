@@ -1769,9 +1769,15 @@ pub const GITHUB_AUTHENTICATION_ENVIRONMENT: [&str; 4] = [
 pub fn remove_github_authentication_environment(
     environment: &mut std::collections::BTreeMap<String, String>,
 ) {
-    for name in GITHUB_AUTHENTICATION_ENVIRONMENT {
-        environment.remove(name);
-    }
+    environment.retain(|key, _| {
+        !GITHUB_AUTHENTICATION_ENVIRONMENT.iter().any(|name| {
+            if cfg!(windows) {
+                key.eq_ignore_ascii_case(name)
+            } else {
+                key == name
+            }
+        })
+    });
 }
 
 #[cfg(test)]

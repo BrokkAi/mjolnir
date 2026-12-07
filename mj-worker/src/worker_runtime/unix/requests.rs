@@ -24,7 +24,7 @@ pub(super) fn is_empty_drain(relay: &RelayCell, envelope: &RelayRequestEnvelope)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn handle_request(
     relay: &Arc<RelayCell>,
     envelope: RelayRequestEnvelope,
@@ -1269,7 +1269,7 @@ pub(crate) fn apply_project_memory_request(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn apply_credential_request(
     endpoint: &CredentialEndpoint,
     request: &RelayRequest,
@@ -1448,7 +1448,7 @@ pub(crate) fn github_token_state_payload(
 }
 
 pub(crate) async fn write_response(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     response: &RelayResponseEnvelope,
 ) -> Result<()> {
     let encoded = encode_response(response)?;
@@ -1471,7 +1471,7 @@ fn encode_response(response: &RelayResponseEnvelope) -> Result<Vec<u8>> {
 /// boundary so every request route (including credentials and old
 /// protocol methods) gets the same session and operation context.
 pub(crate) async fn write_logged_response(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut mj_core::local_sockets::LocalWriteHalf,
     response: &RelayResponseEnvelope,
     session_id: &str,
     operation: &str,
@@ -1481,7 +1481,7 @@ pub(crate) async fn write_logged_response(
 }
 
 pub(crate) fn try_write_logged_response(
-    writer: &tokio::net::unix::OwnedWriteHalf,
+    writer: &mj_core::local_sockets::LocalWriteHalf,
     response: &RelayResponseEnvelope,
     session_id: &str,
     operation: &str,

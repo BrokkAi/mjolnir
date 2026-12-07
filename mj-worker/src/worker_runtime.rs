@@ -11,9 +11,13 @@ use mj_core::config::HarnessKind;
 mod project_memory;
 pub mod reload_commit;
 mod root_owner;
-pub use root_owner::WorkerRootOwner;
+pub use root_owner::{RootLockProbe, WorkerRootOwner};
 
 pub use mj_core::relay::{WORKER_EXIT_FILE, WORKER_PID_FILE, WORKER_STARTUP_FILE};
+
+pub(crate) fn supports_worker_integrations() -> bool {
+    cfg!(unix)
+}
 
 /// Record which startup step this worker is on, in `worker-startup.json` in
 /// the worker root.
@@ -246,7 +250,13 @@ impl From<&WorkerLaunchConfig> for AcpSupervisorSpec {
         excluded_environment.push(mj_core::jev::FASTINO_KEY_ENVIRONMENT.into());
         if config.no_github_credentials {
             for name in mj_core::credentials::GITHUB_AUTHENTICATION_ENVIRONMENT {
-                if !excluded_environment.iter().any(|excluded| excluded == name) {
+                if !excluded_environment.iter().any(|excluded| {
+                    if cfg!(windows) {
+                        excluded.eq_ignore_ascii_case(name)
+                    } else {
+                        excluded == name
+                    }
+                }) {
                     excluded_environment.push(name.into());
                 }
             }

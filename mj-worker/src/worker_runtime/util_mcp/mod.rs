@@ -318,10 +318,8 @@ fn start_service(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let (listener, socket) = mj_core::local_sockets::bind_owned_unix_listener(&path)?;
-    listener.set_nonblocking(true)?;
     let _entered = runtime.enter();
-    let listener = tokio::net::UnixListener::from_std(listener)?;
+    let (listener, socket) = mj_core::local_sockets::bind_owned_local_listener(&path)?;
     let service = Arc::new(Service {
         cwd,
         environment: Mutex::new(environment),
@@ -346,9 +344,10 @@ fn start_service(
         loop { tokio::select! {
             _=s.cancel.cancelled()=>break,
             result=clients.join_next(),if !clients.is_empty()=>{if let Some(Err(error))=result {tracing::error!(%error,"utility client task failed");}},
-            result=listener.accept()=>match result {
-                Ok((stream,_))=>{let s=s.clone();clients.spawn(async move {
+            result=listener.accept_pending()=>match result {
+                Ok(pending)=>{let s=s.clone();clients.spawn(async move {
                     let result=async {
+                        let stream = pending.finish().await?;
                         let (read,mut write)=stream.into_split();let mut line=String::new();
                         BufReader::new(read).read_line(&mut line).await?;
                         let req:UtilMcpRpcRequest=serde_json::from_str(&line)?;
@@ -370,7 +369,7 @@ fn start_service(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     async fn rpc(path: &Path, tool: &str, arguments: Value) -> Value {

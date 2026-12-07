@@ -1431,6 +1431,7 @@ impl DurableRelay {
 
 #[cfg(test)]
 impl DurableRelay {
+    #[cfg(unix)]
     pub(crate) fn test_note_task_settled(&mut self) {
         self.note_task_settled();
     }

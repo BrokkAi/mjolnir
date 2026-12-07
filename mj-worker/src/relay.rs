@@ -382,7 +382,6 @@ struct BufferedSessionChunk {
 }
 
 pub struct DurableRelay {
-    #[cfg(unix)]
     quiesced_operation: Option<String>,
     active_hook_lease: Option<mj_core::relay::MailboxHookLease>,
     // Process-local measurements; relay mutations are serialized by RelayCell.
@@ -602,14 +601,7 @@ impl DurableRelay {
     }
 
     pub(crate) fn is_quiesced(&self) -> bool {
-        #[cfg(unix)]
-        {
-            self.quiesced_operation.is_some()
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
+        self.quiesced_operation.is_some()
     }
 
     #[cfg(unix)]
@@ -1123,7 +1115,6 @@ impl DurableRelay {
             closed_agent_terminals: BTreeSet::new(),
             agent_terminal_tool_calls: BTreeMap::new(),
             held_writes: VecDeque::new(),
-            #[cfg(unix)]
             quiesced_operation: None,
             hold_ended_for: None,
             cut_spoiled_for: None,
@@ -3275,6 +3266,7 @@ pub(crate) mod test_support {
         relay.operational_state().checkpoint_ready.unwrap()
     }
 
+    #[cfg(unix)]
     pub(crate) fn consume_test_claude_stop(relay: &mut DurableRelay, session_id: &str) -> bool {
         let update = serde_json::from_value(serde_json::json!({
             "sessionUpdate": "agent_message_chunk",
@@ -3712,6 +3704,7 @@ impl DurableRelay {
         monitor.cancelled = true;
         true
     }
+    #[cfg(unix)]
     pub(crate) fn unregister_monitor(&mut self, task_id: &str) {
         self.active_monitors.remove(task_id);
     }

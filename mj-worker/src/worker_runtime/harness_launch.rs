@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use mj_core::config::{ExecutionPolicy, HarnessKind};
+#[cfg(unix)]
 use mj_core::harness_runtime::harness_uses_node_runtime;
 use mj_core::worker_launch::HarnessRuntimePolicy;
 use std::collections::BTreeMap;
@@ -9,18 +10,54 @@ use std::path::{Path, PathBuf};
 
 use super::{AcpSupervisorSpec, harness};
 
+fn env_key_matches(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+pub(super) fn remove_env_key(environment: &mut BTreeMap<String, String>, name: &str) {
+    environment.retain(|key, _| !env_key_matches(key, name));
+}
+
+pub(super) fn apply_env_overrides(
+    environment: &mut BTreeMap<String, String>,
+    overrides: &BTreeMap<String, String>,
+) {
+    for (name, value) in overrides {
+        let key = environment
+            .keys()
+            .find(|key| env_key_matches(key, name))
+            .cloned()
+            .unwrap_or_else(|| name.clone());
+        remove_env_key(environment, name);
+        environment.insert(key, value.clone());
+    }
+}
+
 pub(crate) fn supervisor_environment(
     spec: &AcpSupervisorSpec,
     inherited: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut environment = inherited.clone();
-    environment.extend(spec.environment.clone());
-    // Remove exclusions after the merge so a target's login environment
-    // cannot reintroduce a variable already stripped from the spec (#1160).
+    apply_env_overrides(&mut environment, &spec.environment);
     for name in &spec.excluded_environment {
-        environment.remove(name);
+        remove_env_key(&mut environment, name);
     }
     environment
+}
+
+#[cfg(unix)]
+async fn launch_environment(
+    overrides: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    mj_harness_install::login_environment::with_overrides(overrides).await
+}
+#[cfg(windows)]
+async fn launch_environment(_: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {
+    Ok(std::env::vars().collect())
 }
 
 /// Refresh the accepted model and the temporary-directory record for the
@@ -130,13 +167,14 @@ async fn prepare_harness_launch_inner(
     mut spec: AcpSupervisorSpec,
     link_cache: bool,
 ) -> Result<PreparedHarnessLaunch> {
-    spec.environment
-        .remove(mj_core::jev::FASTINO_KEY_ENVIRONMENT);
-    let mut environment =
-        mj_harness_install::login_environment::with_overrides(&spec.environment).await?;
-    if link_cache {
-        link_build_cache_configuration(&environment).await?;
+    if !cfg!(unix) && policy == HarnessRuntimePolicy::Managed {
+        anyhow::bail!(concat!(
+            "managed harness installation is not yet supported on Windows workers; ",
+            "install the harness on PATH and run with Ambient policy"
+        ));
     }
+    remove_env_key(&mut spec.environment, mj_core::jev::FASTINO_KEY_ENVIRONMENT);
+    let mut environment = launch_environment(&spec.environment).await?;
     super::exclude_from_harness_environment(
         harness,
         &spec.excluded_environment,
@@ -144,21 +182,60 @@ async fn prepare_harness_launch_inner(
         &mut spec.environment,
     );
     for name in &spec.excluded_environment {
-        environment.remove(name);
+        remove_env_key(&mut spec.environment, name);
     }
-    // Resolve relative PATH entries against the same directory the bridge uses.
-    if let Some(path) = environment.get("PATH") {
-        let path = std::env::join_paths(std::env::split_paths(path).map(|entry| {
-            if entry.is_absolute() {
-                entry
-            } else {
-                spec.cwd.join(entry)
-            }
-        }))?
+    apply_env_overrides(&mut environment, &spec.environment);
+    remove_env_key(&mut environment, mj_core::jev::FASTINO_KEY_ENVIRONMENT);
+    for name in &spec.excluded_environment {
+        remove_env_key(&mut environment, name);
+    }
+    if let Some((name, path)) = environment
+        .iter()
+        .find(|(name, _)| env_key_matches(name, "PATH"))
+        .map(|(name, path)| (name.clone(), path.clone()))
+    {
+        let cwd = std::path::absolute(&spec.cwd)?;
+        let path = std::env::join_paths(
+            std::env::split_paths(&path)
+                // Windows ignores empty PATH entries; they must not expose cwd.
+                .filter(|entry| !cfg!(windows) || !entry.as_os_str().is_empty())
+                .map(|entry| {
+                    if entry.is_absolute() {
+                        entry
+                    } else {
+                        cwd.join(entry)
+                    }
+                }),
+        )?
         .into_string()
         .map_err(|_| anyhow::anyhow!("runtime PATH is not UTF-8"))?;
-        environment.insert("PATH".into(), path.clone());
-        spec.environment.insert("PATH".into(), path);
+        remove_env_key(&mut environment, &name);
+        environment.insert(name.clone(), path.clone());
+        remove_env_key(&mut spec.environment, &name);
+        spec.environment.insert(name, path);
+    }
+    prepare_platform_launch(
+        harness,
+        policy,
+        execution_policy,
+        spec,
+        environment,
+        link_cache,
+    )
+    .await
+}
+
+#[cfg(unix)]
+async fn prepare_platform_launch(
+    harness: HarnessKind,
+    policy: HarnessRuntimePolicy,
+    execution_policy: ExecutionPolicy,
+    mut spec: AcpSupervisorSpec,
+    mut environment: BTreeMap<String, String>,
+    link_cache: bool,
+) -> Result<PreparedHarnessLaunch> {
+    if link_cache {
+        link_build_cache_configuration(&environment).await?;
     }
     // The image's harnesses bring their own Node.js; only a source that may
     // install prepares Mjolnir's.
@@ -252,9 +329,71 @@ async fn prepare_harness_launch_inner(
     })
 }
 
+#[cfg(windows)]
+async fn prepare_platform_launch(
+    _: HarnessKind,
+    _: HarnessRuntimePolicy,
+    _: ExecutionPolicy,
+    mut spec: AcpSupervisorSpec,
+    mut environment: BTreeMap<String, String>,
+    _: bool,
+) -> Result<PreparedHarnessLaunch> {
+    if super::supports_worker_integrations() {
+        super::tool_cache::prepare(&spec.cwd, &mut environment)?;
+    }
+    let requested = if spec.command.is_relative() && spec.command.components().count() > 1 {
+        spec.cwd.join(&spec.command)
+    } else {
+        spec.command.clone()
+    };
+    spec.command = find_command(&requested, &environment)?
+        .with_context(|| format!("harness command {} not found", requested.display()))?;
+    Ok(PreparedHarnessLaunch {
+        spec,
+        environment,
+        managed: None,
+        managed_node: None,
+    })
+}
+
+#[cfg(windows)]
+pub(super) async fn freeze_node_entrypoints(
+    setup: tempfile::TempDir,
+    _: &mut PreparedHarnessLaunch,
+) -> Result<tempfile::TempDir> {
+    Ok(setup)
+}
+#[cfg(windows)]
+pub(super) fn find_command(
+    command: &Path,
+    environment: &BTreeMap<String, String>,
+) -> Result<Option<PathBuf>> {
+    if command.components().count() > 1 || command.is_absolute() {
+        return Ok(
+            mj_harness_install::program_path::is_executable_file(command)
+                .then(|| command.to_owned()),
+        );
+    }
+    let path = environment
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| std::ffi::OsStr::new(value));
+    Ok(mj_harness_install::program_path::find_executable_on_path(
+        &command.to_string_lossy(),
+        path,
+    ))
+}
+#[cfg(windows)]
+pub(super) fn prepare_review_gate(
+    _: &mj_core::worker_launch::WorkerLaunchConfig,
+) -> Result<Vec<String>> {
+    anyhow::bail!("review gate is not yet supported on Windows workers")
+}
+
 /// Keep Mjolnir's JavaScript entrypoints independent of project-selected Node
 /// shims. Provider launch APIs accept an executable path, so those get a private
 /// launcher rather than depending on the bridge's PATH again.
+#[cfg(unix)]
 pub(super) async fn freeze_node_entrypoints(
     setup: tempfile::TempDir,
     launch: &mut PreparedHarnessLaunch,
@@ -329,6 +468,7 @@ pub(super) async fn freeze_node_entrypoints(
     Ok(setup)
 }
 
+#[cfg(unix)]
 async fn uses_env_node(path: &Path) -> Result<bool> {
     use tokio::io::AsyncReadExt;
     let file = match tokio::fs::File::open(path).await {
@@ -350,6 +490,7 @@ async fn uses_env_node(path: &Path) -> Result<bool> {
 
 /// Every Node-using harness needs the runtime even when its adapter is already
 /// installed. dsh-acp 0.8 always drives the JavaScript DSH runtime.
+#[cfg(unix)]
 pub(super) async fn needs_node_runtime(
     harness: HarnessKind,
     _environment: &BTreeMap<String, String>,
@@ -441,11 +582,13 @@ fn remove_stale_configuration_link(destination: &Path, source: &Path) {
     }
 }
 
+#[cfg(unix)]
 fn resolve_command(command: &Path, environment: &BTreeMap<String, String>) -> Result<PathBuf> {
     find_command(command, environment)?
         .context("runtime command is not executable on the selected PATH")
 }
 
+#[cfg(unix)]
 pub(super) use harness::find_command;
 
 #[cfg(all(test, unix))]
@@ -544,6 +687,51 @@ mod tests {
                 b"[target]\nmax_size = '300GiB'\n"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn harness_launch_resolves_empty_path_entry_in_bridge_cwd() {
+        use std::os::unix::fs::PermissionsExt;
+        let worker_cwd = std::env::current_dir().unwrap();
+        let other = tempfile::Builder::new()
+            .prefix("mj-bridge-")
+            .tempfile_in(&worker_cwd)
+            .unwrap();
+        let name = other
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        std::fs::set_permissions(other.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let expected = root.path().join(&name);
+        std::fs::write(&expected, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&expected, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = AcpSupervisorSpec {
+            command: name.into(),
+            args: vec![],
+            environment: BTreeMap::from([("PATH".into(), ":/nonexistent".into())]),
+            excluded_environment: vec![],
+            cwd: root.path().to_owned(),
+            harness_lease: None,
+            node_lease: None,
+        };
+        let prepared = prepare_harness_private_launch(
+            HarnessKind::Codex,
+            HarnessRuntimePolicy::Image,
+            ExecutionPolicy::ConfiguredApprovals,
+            spec,
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.spec.command, expected);
+        assert_eq!(
+            std::env::split_paths(&prepared.environment["PATH"])
+                .next()
+                .unwrap(),
+            root.path()
+        );
     }
 
     // A failed optional cache must not refuse the harness: the controller
@@ -646,4 +834,93 @@ pub(super) fn prepare_review_gate(
         ));
     }
     Ok(notices)
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ambient_path_override_is_case_insensitive_and_resolves_bridge() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("bin").join("fake-bridge.exe");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"test executable").unwrap();
+        let mut spec = AcpSupervisorSpec {
+            command: "fake-bridge".into(),
+            args: Vec::new(),
+            environment: BTreeMap::from([
+                ("pAtH".into(), ";bin;;".into()),
+                (
+                    mj_core::jev::FASTINO_KEY_ENVIRONMENT.to_ascii_lowercase(),
+                    "secret".into(),
+                ),
+                ("excluded_api_key".into(), "secret".into()),
+            ]),
+            excluded_environment: vec!["EXCLUDED_API_KEY".into()],
+            cwd: root.path().to_owned(),
+            harness_lease: None,
+            node_lease: None,
+        };
+        let prepared = prepare_harness_private_launch(
+            HarnessKind::Codex,
+            HarnessRuntimePolicy::Ambient,
+            ExecutionPolicy::ConfiguredApprovals,
+            spec.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            prepared.spec.command.canonicalize().unwrap(),
+            executable.canonicalize().unwrap()
+        );
+        assert_eq!(
+            prepared
+                .environment
+                .keys()
+                .filter(|name| name.eq_ignore_ascii_case("path"))
+                .count(),
+            1
+        );
+        for variables in [&prepared.environment, &prepared.spec.environment] {
+            let paths: Vec<_> = variables
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case("path"))
+                .collect();
+            assert_eq!(paths.len(), 1);
+            assert_eq!(
+                std::env::split_paths(paths[0].1).collect::<Vec<_>>(),
+                vec![root.path().join("bin")]
+            );
+            assert!(!variables.keys().any(|key| {
+                key.eq_ignore_ascii_case(mj_core::jev::FASTINO_KEY_ENVIRONMENT)
+                    || key.eq_ignore_ascii_case("EXCLUDED_API_KEY")
+            }));
+        }
+        let root_only = root.path().join("root-only.exe");
+        std::fs::write(&root_only, b"not on path").unwrap();
+        let mut missing = spec.clone();
+        missing.command = "root-only".into();
+        assert!(
+            prepare_harness_private_launch(
+                HarnessKind::Codex,
+                HarnessRuntimePolicy::Ambient,
+                ExecutionPolicy::ConfiguredApprovals,
+                missing,
+            )
+            .await
+            .is_err()
+        );
+        spec.command = "missing-bridge".into();
+        let error = prepare_harness_private_launch(
+            HarnessKind::Codex,
+            HarnessRuntimePolicy::Ambient,
+            ExecutionPolicy::ConfiguredApprovals,
+            spec,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(format!("{error:#}").contains("missing-bridge"));
+    }
 }

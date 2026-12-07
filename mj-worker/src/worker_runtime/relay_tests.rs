@@ -7249,7 +7249,8 @@ async fn closed_relay_stays_attachable_after_the_acp_runtime_stops() {
     let relay = Arc::new(RelayCell::new(durable));
 
     let socket = temp.path().join("closed-relay.sock");
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let (listener, _socket_guard) =
+        mj_core::local_sockets::bind_owned_local_listener(&socket).unwrap();
     let (wake_tx, wake_rx) = mpsc::channel(1);
     drop(wake_rx);
     let (fatal_tx, fatal_rx) = fatal_reports();
@@ -10441,6 +10442,11 @@ while True: time.sleep(1)
             .unwrap();
         if broken_output {
             assert!(format!("{:#}", result.unwrap_err()).contains("forward ACP supervisor output"));
+        } else if leader_exits {
+            assert!(
+                format!("{:#}", result.unwrap_err())
+                    .contains("timed out draining ACP supervisor output")
+            );
         } else {
             result.unwrap();
         }

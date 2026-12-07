@@ -19,9 +19,10 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v1::schema::SessionUpdate;
 use anyhow::{Context, Result, bail};
-use mj_core::local_sockets::{SocketGuard, bind_owned_unix_listener, connect_unix_stream};
+use mj_core::local_sockets::{LocalListener, LocalStream, SocketGuard, bind_owned_local_listener};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+#[cfg(all(test, unix))]
+use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +40,7 @@ use crate::relay::{
     unsupported_relay_method_response,
 };
 use mj_core::config::HarnessKind;
+#[cfg(unix)]
 use mj_core::subprocess::terminate_process_group;
 use mj_core::worker_protocol::{DecodedRelayRequest, decode_relay_request};
 
@@ -181,7 +183,7 @@ fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<Rela
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn try_accept_quiesce(
     relay: &mut DurableRelay,
     gate: &crate::runtime_event_channel::RuntimeEventGate,
@@ -405,7 +407,7 @@ impl SharedSubagents {
                     endpoint
                 }
             };
-            if serve_socket && state.guard.is_none() {
+            if serve_socket && super::supports_worker_integrations() && state.guard.is_none() {
                 state.guard = Some(super::subagents::serve(runtime, root, &endpoint)?);
             } else if !serve_socket {
                 drop(state.guard.take());
@@ -429,7 +431,7 @@ impl SharedSubagents {
         Ok(endpoint)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     #[allow(clippy::too_many_arguments)]
     fn ensure_serving(
         &self,
@@ -704,7 +706,9 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
     })?;
     let supervisor_path = root.join("acp-supervisor.json");
     supervisor_spec.write_spec(&supervisor_path)?;
-    publish_git_setup(&root, git_setup)?;
+    if super::supports_worker_integrations() {
+        publish_git_setup(&root, git_setup)?;
+    }
     let worker_executable = std::env::current_exe().context("locate Hel worker executable")?;
     let reviewer = Arc::new(ReviewCapture {
         session_id: config.session_id.clone(),
@@ -722,7 +726,9 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
     );
     let util_mcp_guard = Some(super::util_mcp::UtilMcpControllerGuard(controller.clone()));
     let subagent_socket_guard = Some(SharedSubagentsShutdownGuard(shared_subagents.clone()));
-    let subagents = if subagent_role.is_some() || config.github_subscribe {
+    let subagents = if super::supports_worker_integrations()
+        && (subagent_role.is_some() || config.github_subscribe)
+    {
         Some(shared_subagents.ensure_endpoint(
             &runtime,
             &root,
@@ -737,12 +743,16 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
         None
     };
 
-    let util_mcp_active = controller.reconcile(
-        config.harness,
-        session_environment.clone(),
-        config.github_subscribe,
-        subagents.clone(),
-    )?;
+    let util_mcp_active = if super::supports_worker_integrations() {
+        controller.reconcile(
+            config.harness,
+            session_environment.clone(),
+            config.github_subscribe,
+            subagents.clone(),
+        )?
+    } else {
+        false
+    };
 
     let (
         acp_activity,
@@ -1337,7 +1347,7 @@ impl SharedCredentials {
         *self.0.write().await = updated;
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) async fn snapshot(&self) -> std::result::Result<CredentialEndpoint, String> {
         self.read().await.clone()
     }
@@ -1404,6 +1414,16 @@ async fn restart_harness_in_place_response(
     shared_subagents: &SharedSubagents,
     preparation_tx: Option<&watch::Sender<PreparationSnapshot>>,
 ) -> RelayResponseEnvelope {
+    if cfg!(windows) {
+        return RelayResponseEnvelope {
+            request_id: envelope.request_id,
+            protocol_version: envelope.protocol_version,
+            body: compaction_error(
+                RelayErrorCode::InvalidState,
+                "in-place harness reload is not yet supported on Windows (#1794)",
+            ),
+        };
+    }
     // Retain the pre-staging handler contract while old reload callers migrate.
     let legacy_reload = (mj_core::relay::RELAY_IN_PLACE_MOVE_PROTOCOL
         ..mj_core::relay::RELAY_STAGED_IN_PLACE_RELOAD_PROTOCOL)
@@ -1477,6 +1497,7 @@ async fn restart_harness_in_place_response(
             ),
         };
     };
+    #[cfg(unix)]
     let candidates_dir = if staged {
         let validation = candidate_id
             .as_deref()
@@ -1716,6 +1737,7 @@ async fn restart_harness_in_place_response(
     // starts. Sweep it for every outcome after the commit, including a startup
     // failure or an unknown resolution; before a commit this is a no-op. The
     // deletion belongs to this worker's GC, never to the committed reload.
+    #[cfg(unix)]
     if let Some(candidates) = candidates_dir
         && let Some(candidate_id) = candidate_id
     {
@@ -1765,7 +1787,7 @@ pub(super) struct ProjectMemoryIoBlock {
     pub(super) panic_after_release: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod history_tests {
     use super::*;
     use mj_core::history::{HistoryQuery, HistoryResult};
@@ -2384,18 +2406,13 @@ fn remove_control_socket(path: &std::path::Path, phase: &str) -> Result<()> {
 fn publish_control_socket(
     root: &std::path::Path,
     socket: &std::path::Path,
-) -> Result<(UnixListener, SocketGuard)> {
+) -> Result<(LocalListener, SocketGuard)> {
     super::record_startup_step(root, "bind-socket");
     mj_core::local_sockets::log_socket_operation(socket, "before bind", None);
-    let bound = bind_owned_unix_listener(socket);
+    let bound = bind_owned_local_listener(socket);
     mj_core::local_sockets::log_socket_operation(socket, "bind", bound.as_ref().err());
     let (listener, guard) =
         bound.with_context(|| format!("bind worker socket {}", socket.display()))?;
-    listener
-        .set_nonblocking(true)
-        .with_context(|| format!("set worker socket {} nonblocking", socket.display()))?;
-    let listener = UnixListener::from_std(listener)
-        .with_context(|| format!("register worker socket {}", socket.display()))?;
     super::record_startup_step(root, "serving");
     Ok((listener, guard))
 }
@@ -2524,6 +2541,11 @@ pub async fn run_daemon_owned(
     mut config: WorkerLaunchConfig,
 ) -> Result<()> {
     let root = owner.root().to_owned();
+    if !super::supports_worker_integrations()
+        && let Some(memory) = &mut config.project_memory
+    {
+        memory.history_socket = None;
+    }
     config
         .target_environment
         .remove(mj_core::worker_launch::SESSION_NITRO_MBX_ENV);
@@ -2563,8 +2585,9 @@ pub async fn run_daemon_owned(
         },
         None,
     );
+    #[cfg(unix)]
     if exists {
-        let connected = connect_unix_stream(&socket);
+        let connected = mj_core::local_sockets::connect_unix_stream(&socket);
         mj_core::local_sockets::log_socket_operation(
             &socket,
             "startup: connect",
@@ -2862,8 +2885,16 @@ pub async fn run_daemon_owned(
     });
     let preparation_cancel = CancellationToken::new();
     let (dispatch_wake_tx, dispatch_wake_rx) = mpsc::channel(1);
+    #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("install worker shutdown signal handler")?;
+    #[cfg(unix)]
+    let terminate = async {
+        terminate.recv().await;
+    };
+    #[cfg(windows)]
+    let terminate = std::future::pending::<()>();
+    tokio::pin!(terminate);
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
     // The adoption regression loses only its controller before this worker
@@ -2955,7 +2986,7 @@ pub async fn run_daemon_owned(
         _ = &mut ctrl_c => {
             return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, Some((&preparation_cancel, &mut prep_task))).await;
         }
-        _ = terminate.recv() => {
+        _ = &mut terminate => {
             return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, Some((&preparation_cancel, &mut prep_task))).await;
         }
     };
@@ -3010,7 +3041,7 @@ pub async fn run_daemon_owned(
                 _ = &mut ctrl_c => {
                     return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, None).await;
                 }
-                _ = terminate.recv() => {
+                _ = &mut terminate => {
                     return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, None).await;
                 }
             }
@@ -3128,7 +3159,7 @@ pub async fn run_daemon_owned(
                 let _ = acp_task.await;
                 None
             }
-            _ = terminate.recv() => {
+            _ = &mut terminate => {
                 suspend_request = relay.quiesce_shutdown.close_and_wait().await;
                 acp_shutdown.cancel();
                 stop_failed_coordinator(&mut event_task).await;
@@ -3218,7 +3249,7 @@ pub async fn run_daemon_owned(
             relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
             Ok(())
         }
-        _ = terminate.recv() => {
+        _ = &mut terminate => {
             relay.quiesce_shutdown.close();
             client_task.abort();
             let _ = client_task.await;
@@ -3229,7 +3260,7 @@ pub async fn run_daemon_owned(
 }
 
 async fn accept_worker_clients(
-    listener: UnixListener,
+    listener: LocalListener,
     _socket_guard: SocketGuard,
     relay: Arc<RelayCell>,
     dispatch_wake: mpsc::Sender<()>,
@@ -3239,8 +3270,8 @@ async fn accept_worker_clients(
 ) -> Result<()> {
     let mut clients = tokio::task::JoinSet::new();
     loop {
-        let (stream, _) = tokio::select! {
-            accepted = listener.accept() => accepted.context("accept worker proxy")?,
+        let pending = tokio::select! {
+            accepted = listener.accept_pending() => accepted.context("accept worker proxy")?,
             completed = clients.join_next(), if !clients.is_empty() => {
                 if let Some(Err(error)) = completed {
                     tracing::warn!(%error, "worker proxy client task stopped");
@@ -3254,6 +3285,13 @@ async fn accept_worker_clients(
         let client_runtime = runtime.clone();
         let client_fatal = fatal.clone();
         clients.spawn(async move {
+            let stream = match pending.finish().await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    tracing::warn!(%error, "worker proxy authentication failed");
+                    return;
+                }
+            };
             if let Err(error) = serve_client_with_shared_credentials(
                 stream,
                 client_relay,
@@ -3552,6 +3590,7 @@ fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// Fast part of project tools. Whatever mise reports missing is installed by
 /// the returned [`super::project_tools::Install`] in the background; the agent
 /// has already been told, so the harness starts at once.
+#[cfg(unix)]
 async fn prepare_project_tools(
     root: &std::path::Path,
     roots: &[PathBuf],
@@ -3645,14 +3684,15 @@ fn initialize_launch_environment(
     config: &mut WorkerLaunchConfig,
     startup_directory: &std::path::Path,
 ) {
-    let mut environment = config.target_environment.clone();
-    environment.append(&mut config.environment);
+    let mut environment = BTreeMap::new();
+    super::harness_launch::apply_env_overrides(&mut environment, &config.target_environment);
+    super::harness_launch::apply_env_overrides(&mut environment, &config.environment);
     for directive in [
         mj_core::worker_launch::SESSION_NITRO_MBX_ENV,
         mj_core::worker_launch::SESSION_GIT_CONFIG_INCLUDE_PATH,
         mj_core::jev::FASTINO_KEY_ENVIRONMENT,
     ] {
-        environment.remove(directive);
+        super::harness_launch::remove_env_key(&mut environment, directive);
     }
     config.environment = environment;
     super::resolve_relative_harness_home(config, startup_directory);
@@ -3707,6 +3747,9 @@ async fn apply_profile_configuration(
     status: Option<&watch::Sender<PreparationSnapshot>>,
     cancel: &CancellationToken,
 ) -> Result<(bool, bool, Option<mj_core::mailbox::MailboxDeliveryMode>)> {
+    if !super::supports_worker_integrations() {
+        return Ok((false, false, None));
+    }
     let credentials = super::credential_endpoint(config);
     let ProfileCapabilities {
         managed_subagent,
@@ -4115,6 +4158,18 @@ async fn apply_profile_configuration(
     ))
 }
 
+#[cfg(windows)]
+async fn prepare_project_tools(
+    _: &std::path::Path,
+    _: &[PathBuf],
+    _: &mut WorkerLaunchConfig,
+    _: &BTreeMap<String, String>,
+    _: Option<&watch::Sender<PreparationSnapshot>>,
+    _: &Arc<RelayCell>,
+) -> Result<(bool, Option<super::project_tools::Install>)> {
+    Ok((false, None))
+}
+
 fn apply_profile_environment_delta(
     config: &WorkerLaunchConfig,
     before: &BTreeMap<String, String>,
@@ -4190,6 +4245,27 @@ async fn prepare_harness_private(
     cancel: &CancellationToken,
     record_launch_baseline: bool,
 ) -> Result<PreparedHarnessEnvironment> {
+    if !super::supports_worker_integrations() {
+        let launch = super::harness_launch::prepare_harness_private_launch(
+            config.harness,
+            config.harness_runtime,
+            config.execution_policy,
+            super::harness_launch::primary_supervisor_spec(config),
+        )
+        .await?;
+        return Ok(PreparedHarnessEnvironment {
+            launch,
+            git_setup: tempfile::Builder::new()
+                .prefix("worker-preparation-")
+                .tempdir_in(root)?,
+            profile_registration: false,
+            managed_subagent: false,
+            subagent_role: None,
+            boundary_mailbox_hook_available: false,
+            mailbox_delivery_mode: None,
+            project_tools_install: None,
+        });
+    }
     let project_tools_roots = super::project_tools::take_roots(&mut config.environment)?;
     let managed_subagent = config.is_managed_subagent();
     let credentials = super::credential_endpoint(config);
@@ -4592,6 +4668,7 @@ async fn shutdown_running_harness(mut running: RunningHarness) {
 ///
 /// The preparation owns the runtime lease for the whole call, so preparation
 /// and the supervisor that later uses the same runtime never overlap.
+#[cfg(unix)]
 pub async fn prepare_managed_harness(mut config: WorkerLaunchConfig) -> Result<()> {
     let mut environment = config.target_environment.clone();
     environment.remove(mj_core::worker_launch::SESSION_NITRO_MBX_ENV);
@@ -4611,8 +4688,15 @@ pub async fn prepare_managed_harness(mut config: WorkerLaunchConfig) -> Result<(
     Ok(())
 }
 
+#[cfg(windows)]
+pub async fn prepare_managed_harness(_: WorkerLaunchConfig) -> Result<()> {
+    bail!(
+        "managed harness installation is not yet supported on Windows workers; install the harness on PATH and run with Ambient policy"
+    )
+}
+
 pub(super) async fn serve_terminal_relay(
-    listener: UnixListener,
+    listener: LocalListener,
     relay: Arc<RelayCell>,
     dispatch_wake: mpsc::Sender<()>,
     credentials: std::result::Result<CredentialEndpoint, String>,
@@ -4621,9 +4705,9 @@ pub(super) async fn serve_terminal_relay(
     mut fatal_reports: mpsc::Receiver<anyhow::Error>,
 ) -> Result<()> {
     loop {
-        let stream = tokio::select! {
-            accepted = listener.accept() => {
-                accepted.context("accept closed relay proxy")?.0
+        let pending = tokio::select! {
+            accepted = listener.accept_pending() => {
+                accepted.context("accept closed relay proxy")?
             }
             report = fatal_reports.recv() => {
                 return Err(report
@@ -4637,6 +4721,13 @@ pub(super) async fn serve_terminal_relay(
         let client_fatal = fatal.clone();
         let client_runtime = runtime.clone();
         mj_core::runtime::spawn(async move {
+            let stream = match pending.finish().await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    tracing::warn!(%error, "closed relay authentication failed");
+                    return;
+                }
+            };
             // A sealed session has no ACP runtime left, so compaction
             // cannot be served here.
             if let Err(error) = serve_client_with_memory(
@@ -4678,7 +4769,7 @@ pub(super) struct ConnectionRuntime {
     pub(super) presence: Option<Arc<super::daemon_presence::DaemonPresence>>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) async fn serve_client(
     stream: UnixStream,
     relay: Arc<RelayCell>,
@@ -4702,7 +4793,7 @@ pub(super) async fn serve_client(
 }
 
 pub(super) async fn serve_client_with_memory(
-    stream: UnixStream,
+    stream: impl Into<LocalStream>,
     relay: Arc<RelayCell>,
     dispatch_wake: mpsc::Sender<()>,
     credentials: std::result::Result<CredentialEndpoint, String>,
@@ -4710,7 +4801,7 @@ pub(super) async fn serve_client_with_memory(
     fatal: mpsc::Sender<anyhow::Error>,
 ) -> Result<()> {
     serve_client_with_shared_credentials(
-        stream,
+        stream.into(),
         relay,
         dispatch_wake,
         SharedCredentials::new(credentials),
@@ -4849,7 +4940,7 @@ pub(super) async fn daemon_queue_resumed(
 }
 
 pub(super) async fn serve_client_with_shared_credentials(
-    stream: UnixStream,
+    stream: impl Into<LocalStream>,
     relay: Arc<RelayCell>,
     dispatch_wake: mpsc::Sender<()>,
     credentials: SharedCredentials,
@@ -4876,7 +4967,7 @@ pub(super) async fn serve_client_with_shared_credentials(
     let connection_id = presence_connection
         .as_ref()
         .map(super::daemon_presence::ConnectionPresence::connection_id);
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into().into_split();
     let mut reader = BufReader::new(reader);
     let mut checkpoint_barriers = BTreeSet::new();
     let mut subagent_feed = super::subagents::SubagentFeed::default();
@@ -5971,7 +6062,7 @@ pub(super) async fn serve_client_with_shared_credentials(
     outcome
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod preparation_tests {
     use super::*;
     use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
@@ -10785,5 +10876,34 @@ mod preparation_tests {
             },
             crate::relay::InPlaceHarnessRestartDecision::Proceed
         );
+    }
+}
+
+#[cfg(test)]
+mod initialize_launch_environment_tests {
+    use super::*;
+
+    #[test]
+    fn initialize_launch_environment_session_overrides_target() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config: WorkerLaunchConfig = serde_json::from_value(serde_json::json!({
+            "session_id": "test-session", "harness": "codex", "bridge_command": "bridge",
+            "bridge_args": [], "environment": {},
+            "cwd": root.path(), "execution_policy": "configured_approvals"
+        }))
+        .unwrap();
+        let target_key = if cfg!(windows) { "Path" } else { "PATH" };
+        config
+            .target_environment
+            .insert(target_key.into(), "target".into());
+        config.environment.insert("PATH".into(), "session".into());
+        initialize_launch_environment(&mut config, root.path());
+        let paths: Vec<_> = config
+            .environment
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+            .collect();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].1, "session");
     }
 }

@@ -1107,6 +1107,7 @@ impl DurableRelay {
         self.checkpoint_only || matches!(preparation, Some(HarnessPreparation::Failed { .. }))
     }
 
+    #[cfg(any(unix, test))]
     pub(super) fn suspend_busy_reason(
         &self,
         preparation: Option<&HarnessPreparation>,

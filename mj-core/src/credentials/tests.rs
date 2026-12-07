@@ -1355,3 +1355,17 @@ fn copied_login_with_a_non_directory_parent_is_absent() {
             .is_none()
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn github_credentials_are_removed_without_case_sensitivity() {
+    let mut environment = std::collections::BTreeMap::from([
+        ("gh_token".to_owned(), "secret".to_owned()),
+        ("Gh_Enterprise_Token".to_owned(), "secret".to_owned()),
+        ("github_enterprise_token".to_owned(), "secret".to_owned()),
+        ("keep".to_owned(), "value".to_owned()),
+    ]);
+    super::remove_github_authentication_environment(&mut environment);
+    assert_eq!(environment.len(), 1);
+    assert_eq!(environment["keep"], "value");
+}

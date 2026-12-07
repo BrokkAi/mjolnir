@@ -170,13 +170,9 @@ pub(crate) async fn forward_proxy_streams(
 
 pub async fn proxy(root: PathBuf) -> Result<()> {
     let socket = root.join("control.sock");
-    let stream = connect_unix_stream(&socket)
+    let stream = mj_core::local_sockets::connect_local_stream(&socket)
+        .await
         .with_context(|| format!("connect worker socket {}", socket.display()))?;
-    stream
-        .set_nonblocking(true)
-        .with_context(|| format!("set worker socket {} nonblocking", socket.display()))?;
-    let stream = UnixStream::from_std(stream)
-        .with_context(|| format!("register worker socket {}", socket.display()))?;
     let (socket_read, socket_write) = stream.into_split();
     let outcome = forward_proxy_streams(
         tokio::io::stdin(),
@@ -218,6 +214,7 @@ pub async fn proxy(root: PathBuf) -> Result<()> {
 /// Own the ACP bridge's process group.  The daemon communicates only with
 /// this supervisor; if the daemon is killed, stdin reaches EOF and the
 /// complete bridge process tree is terminated and reaped.
+#[cfg(unix)]
 pub async fn run_acp_supervisor(spec: AcpSupervisorSpec) -> Result<()> {
     use std::os::fd::{FromRawFd, OwnedFd};
 
@@ -235,6 +232,116 @@ pub async fn run_acp_supervisor(spec: AcpSupervisorSpec) -> Result<()> {
     run_acp_supervisor_with_streams(spec, stdin, stdout).await
 }
 
+#[cfg(windows)]
+pub async fn run_acp_supervisor(spec: AcpSupervisorSpec) -> Result<()> {
+    run_acp_supervisor_with_streams(spec, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+struct SupervisedBridgeTree {
+    #[cfg(unix)]
+    pid: i32,
+    #[cfg(unix)]
+    _group: mj_core::subprocess::ProcessGroupGuard,
+    #[cfg(unix)]
+    _harness_lease: Option<mj_core::file_lock::FileLock>,
+    #[cfg(unix)]
+    _node_lease: Option<mj_core::file_lock::FileLock>,
+    #[cfg(windows)]
+    job: mj_core::subprocess::OwnedJob,
+}
+
+impl SupervisedBridgeTree {
+    async fn spawn(spec: &AcpSupervisorSpec) -> Result<(tokio::process::Child, Self)> {
+        #[cfg(unix)]
+        let harness_lease = spec
+            .harness_lease
+            .as_deref()
+            .map(super::super::harness::acquire_supervisor_lease)
+            .transpose()?;
+        #[cfg(unix)]
+        let node_lease = spec
+            .node_lease
+            .as_deref()
+            .map(super::super::harness::acquire_supervisor_lease)
+            .transpose()?;
+        #[cfg(unix)]
+        let inherited = mj_harness_install::login_environment::resolve()
+            .await?
+            .clone();
+        #[cfg(windows)]
+        let inherited = std::env::vars().collect();
+        let mut environment =
+            super::super::harness_launch::supervisor_environment(spec, &inherited);
+        for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
+            super::super::harness_launch::remove_env_key(&mut environment, name);
+        }
+        let mut command = tokio::process::Command::new(&spec.command);
+        command
+            .args(&spec.args)
+            .env_clear()
+            .envs(&environment)
+            .current_dir(&spec.cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        let (child, tree) = {
+            command.process_group(0);
+            let child =
+                mj_core::subprocess::spawn_async_child(&mut command).with_context(|| {
+                    format!("launch supervised ACP bridge {}", spec.command.display())
+                })?;
+            let group = mj_core::subprocess::ProcessGroupGuard::new(child.id());
+            let pid = child
+                .id()
+                .context("supervised ACP bridge has no process ID")? as i32;
+            (
+                child,
+                Self {
+                    pid,
+                    _group: group,
+                    _harness_lease: harness_lease,
+                    _node_lease: node_lease,
+                },
+            )
+        };
+        #[cfg(windows)]
+        let (child, tree) = {
+            let (child, job) = mj_core::subprocess::spawn_async_child_in_job(&mut command)
+                .with_context(|| {
+                    format!("launch supervised ACP bridge {}", spec.command.display())
+                })?;
+            (child, Self { job })
+        };
+        Ok((child, tree))
+    }
+    fn request_graceful_stop(&self) {
+        #[cfg(unix)]
+        terminate_process_group(self.pid, libc::SIGTERM);
+    }
+    fn force_terminate(&self) {
+        #[cfg(unix)]
+        terminate_process_group(self.pid, libc::SIGKILL);
+    }
+    async fn finish_cleanup(self) -> Result<()> {
+        #[cfg(unix)]
+        {
+            self.force_terminate();
+            wait_for_bridge_group_exit(self.pid).await
+        }
+        #[cfg(windows)]
+        {
+            mj_core::runtime::spawn_blocking(move || {
+                self.job
+                    .terminate_and_wait(1, std::time::Duration::from_secs(3))
+            })
+            .await
+            .context("join ACP job cleanup")?
+        }
+    }
+}
+
 pub(crate) async fn run_acp_supervisor_with_streams<R, W>(
     spec: AcpSupervisorSpec,
     mut parent_stdin: R,
@@ -245,125 +352,122 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     use tokio::io::AsyncWriteExt;
-
-    let _harness_lease = spec
-        .harness_lease
-        .as_deref()
-        .map(crate::worker_runtime::harness::acquire_supervisor_lease)
-        .transpose()?;
-    let _node_lease = spec
-        .node_lease
-        .as_deref()
-        .map(crate::worker_runtime::harness::acquire_supervisor_lease)
-        .transpose()?;
-    let inherited = mj_harness_install::login_environment::resolve().await?;
-    let environment =
-        crate::worker_runtime::harness_launch::supervisor_environment(&spec, inherited);
-    let mut command = tokio::process::Command::new(&spec.command);
-    command
-        .args(&spec.args)
-        .env_clear()
-        .envs(&environment)
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .current_dir(&spec.cwd)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
-        .kill_on_drop(true);
-    command.process_group(0);
-    let mut child = mj_core::subprocess::spawn_async_child(&mut command)
-        .with_context(|| format!("launch supervised ACP bridge {}", spec.command.display()))?;
-    let _group = mj_core::subprocess::ProcessGroupGuard::new(child.id());
-    let pid = child
-        .id()
-        .context("supervised ACP bridge has no process ID")? as i32;
-    let mut child_stdin = child.stdin.take().context("ACP bridge stdin unavailable")?;
-    let mut child_stdout = child
+    let (mut child, tree) = SupervisedBridgeTree::spawn(&spec).await?;
+    let mut input = child.stdin.take().context("ACP bridge stdin unavailable")?;
+    let mut output = child
         .stdout
         .take()
         .context("ACP bridge stdout unavailable")?;
-    enum SupervisorCompletion {
+    enum Completion {
         InputEnded,
         OutputEnded,
         ChildExited(std::process::ExitStatus),
     }
-
-    let completion = {
-        let input = tokio::io::copy(&mut parent_stdin, &mut child_stdin);
-        let output = tokio::io::copy(&mut child_stdout, &mut parent_stdout);
-        let exited = child.wait();
-        tokio::pin!(input, output, exited);
-        tokio::select! {
-            result = &mut input => {
-                result.context("forward ACP supervisor input").map(|_| SupervisorCompletion::InputEnded)
-            }
-            result = &mut output => {
-                result.context("forward ACP supervisor output").map(|_| SupervisorCompletion::OutputEnded)
-            }
-            result = &mut exited => {
-                result.context("wait for supervised ACP bridge").map(SupervisorCompletion::ChildExited)
-            }
-        }
-    };
-    // A broken parent pipe must still terminate the owned harness group.
-    let (completion, forwarding_error) = match completion {
-        Ok(completion) => (completion, None),
-        Err(error) => (SupervisorCompletion::InputEnded, Some(error)),
-    };
-    if !matches!(&completion, SupervisorCompletion::ChildExited(_)) {
-        match tokio::time::timeout(std::time::Duration::from_secs(1), child_stdin.shutdown()).await
-        {
+    let (bridge_ended, status, mut forwarding_error, mut drain_timeout_error, deadline) = {
+        // Preserve the copy future, including any bytes already buffered inside it.
+        let output_copy = tokio::io::copy(&mut output, &mut parent_stdout);
+        tokio::pin!(output_copy);
+        let (completion, mut error) = tokio::select! {
+            result = tokio::io::copy(&mut parent_stdin, &mut input) => (
+                Completion::InputEnded,
+                result.err().map(|e| anyhow::Error::new(e).context("forward ACP supervisor input")),
+            ),
+            result = &mut output_copy => (
+                Completion::OutputEnded,
+                result.err().map(|e| anyhow::Error::new(e).context("forward ACP supervisor output")),
+            ),
+            result = child.wait() => match result {
+                Ok(status) => (Completion::ChildExited(status), None),
+                Err(e) => (
+                    Completion::InputEnded,
+                    Some(anyhow::Error::new(e).context("wait for supervised ACP bridge")),
+                ),
+            },
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(1), input.shutdown()).await {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::debug!(
-                    operation = "acp_supervisor_shutdown",
-                    %error,
-                    "could not close ACP bridge stdin before termination"
-                );
+            Ok(Err(e)) => tracing::debug!(%e, "could not close ACP bridge stdin"),
+            Err(_) => tracing::warn!("timed out closing ACP bridge stdin before termination"),
+        }
+        drop(input);
+        tree.request_graceful_stop();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut drain_timeout_error = None;
+        let (bridge_ended, status) = match completion {
+            Completion::ChildExited(status) => {
+                match tokio::time::timeout_at(deadline, &mut output_copy).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => {
+                        error.get_or_insert_with(|| {
+                            anyhow::Error::new(e).context("forward ACP supervisor output")
+                        });
+                    }
+                    Err(_) => {
+                        drain_timeout_error = Some(anyhow::anyhow!(
+                            "timed out draining ACP supervisor output after bridge exit"
+                        ));
+                    }
+                }
+                (true, Some(status))
             }
-            Err(_) => {
-                tracing::warn!(
-                    operation = "acp_supervisor_shutdown",
-                    "timed out closing ACP bridge stdin before termination"
-                );
+            Completion::InputEnded => {
+                let drained = tokio::time::timeout_at(deadline, async {
+                    tokio::try_join!(
+                        async { child.wait().await.context("wait for supervised ACP bridge") },
+                        async {
+                            (&mut output_copy)
+                                .await
+                                .context("forward ACP supervisor output")
+                        }
+                    )
+                })
+                .await;
+                match drained {
+                    Ok(Ok((status, _))) => (false, Some(status)),
+                    Ok(Err(e)) => {
+                        error.get_or_insert(e);
+                        (false, None)
+                    }
+                    Err(_) => (false, None),
+                }
             }
+            Completion::OutputEnded => {
+                match tokio::time::timeout_at(deadline, child.wait()).await {
+                    Ok(Ok(status)) => (true, Some(status)),
+                    Ok(Err(e)) => {
+                        error.get_or_insert_with(|| {
+                            anyhow::Error::new(e).context("wait for supervised ACP bridge")
+                        });
+                        (true, None)
+                    }
+                    Err(_) => (true, None),
+                }
+            }
+        };
+        (bridge_ended, status, error, drain_timeout_error, deadline)
+    };
+    match tokio::time::timeout_at(deadline, parent_stdout.flush()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            forwarding_error.get_or_insert_with(|| {
+                anyhow::Error::new(e).context("flush ACP supervisor output")
+            });
+        }
+        Err(_) if bridge_ended => {
+            drain_timeout_error
+                .get_or_insert_with(|| anyhow::anyhow!("timed out flushing ACP supervisor output"));
+        }
+        Err(_) => {}
+    }
+    if status.is_none() {
+        tree.force_terminate();
+        #[cfg(unix)]
+        if let Err(e) = child.wait().await {
+            forwarding_error
+                .get_or_insert_with(|| anyhow::Error::new(e).context("reap supervised ACP bridge"));
         }
     }
-    drop(child_stdin);
-    terminate_process_group(pid, libc::SIGTERM);
-    let (bridge_ended, status) = match completion {
-        SupervisorCompletion::ChildExited(status) => (true, Some(status)),
-        SupervisorCompletion::InputEnded => {
-            match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
-                Ok(status) => {
-                    let status = status.context("wait for supervised ACP bridge")?;
-                    (false, Some(status))
-                }
-                Err(_) => {
-                    terminate_process_group(pid, libc::SIGKILL);
-                    child.wait().await.context("reap supervised ACP bridge")?;
-                    (false, None)
-                }
-            }
-        }
-        SupervisorCompletion::OutputEnded => {
-            match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
-                Ok(status) => {
-                    let status = status.context("wait for supervised ACP bridge")?;
-                    (true, Some(status))
-                }
-                Err(_) => {
-                    terminate_process_group(pid, libc::SIGKILL);
-                    child.wait().await.context("reap supervised ACP bridge")?;
-                    (true, None)
-                }
-            }
-        }
-    };
-    // The leader can exit on TERM while a descendant ignores it.
-    terminate_process_group(pid, libc::SIGKILL);
-    wait_for_bridge_group_exit(pid).await?;
+    tree.finish_cleanup().await?;
     if let Some(error) = forwarding_error {
         return Err(error);
     }
@@ -373,11 +477,15 @@ where
     {
         bail!("supervised ACP bridge exited with {status}");
     }
+    if let Some(error) = drain_timeout_error {
+        return Err(error);
+    }
     Ok(())
 }
 
 // SIGKILL delivery is asynchronous. Only a vanished group acknowledges that
 // the retired bridge can no longer write into its staged home.
+#[cfg(unix)]
 async fn wait_for_bridge_group_exit(pid: i32) -> Result<()> {
     // Leave room inside ACP's existing five-second supervisor wait. The leader
     // already had its two-second TERM grace; this wait covers remaining KILLs.
@@ -422,6 +530,7 @@ async fn wait_for_bridge_group_exit(pid: i32) -> Result<()> {
 ///
 /// Only the real daemon entry point may call this: it detaches the caller
 /// from its controlling terminal.
+#[cfg(unix)]
 pub fn lead_process_group() {
     // SAFETY: setsid takes no arguments and changes only this process's
     // own session and process-group membership.
@@ -429,3 +538,6 @@ pub fn lead_process_group() {
         libc::setsid();
     }
 }
+
+#[cfg(windows)]
+pub fn lead_process_group() {}
