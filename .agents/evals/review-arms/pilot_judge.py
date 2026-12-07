@@ -145,7 +145,7 @@ def run_artifact(runs, job, manifest_sha256=None):
         raise ValueError(f"{job['job']}: published artifact uses a different manifest")
     entry = {**job, "artifact": str(path), "text_sha256": done[digest_field],
              "session_id": done["session_id"]}
-    if kind == "writer" and job["arm"] in {"R", "R-loc"}:
+    if kind == "writer" and job["arm"] in {"R", "R-loc", "R-real"}:
         log = directory / f"queries-{entry['session_id']}.jsonl"
         if not log.is_file():
             return None

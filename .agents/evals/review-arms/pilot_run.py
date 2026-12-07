@@ -8,9 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import threading
+import tempfile
 import tomllib
 
 import brief_driver
@@ -89,6 +91,10 @@ def load_manifest(raw):
                     suffix = "writer" if slot is None else f"reviewer-{slot}"
                     job = f"{key}/{arm}/r{rep}/{suffix}"
                     expected[job] = dict(job=job, diff=key, arm=arm, replicate=rep, kind=kind, slot=slot)
+    # One run serves one tool endpoint: the RQL mock or Bifrost, never both.
+    arms = {arm for diff in manifest["diffs"] for arm in diff["replicates"]}
+    if REAL_ARM in arms and arms & set(TOOL_ARMS):
+        raise ValueError("a pilot manifest cannot mix R-real with the RQL mock arms")
     for job in manifest["jobs"]:
         key = job["job"]
         identity = expected.pop(key, None)
@@ -393,29 +399,30 @@ def expected_tools(arm):
 
 def real_assignment(args, diff):
     from rql_real import seal
+    from rql_real.protocol import mcp_preflight
     mirror = (args.mjolnir_clone if diff["repo"] == "mjolnir" else args.bifrost_clone).resolve()
     root = args.run_root / "sealed" / diff["repo"] / diff["id"]
     cache = args.run_root / "cache" / diff["repo"]
     root.parent.mkdir(parents=True, exist_ok=True)
     with root.with_name(root.name + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        prefix = root.name + ".sealing-"
+        for stale in root.parent.glob(prefix + "*"):
+            if stale.is_symlink() or not stale.is_dir():
+                raise ValueError(f"unexpected sealing path: {stale}")
+            shutil.rmtree(stale)
         if root.exists():
             tree = seal.validate(mirror, root, diff["intro"], diff["fix"])
         else:
-            tree = seal.seal(mirror, root, diff["intro"], diff["fix"], args.bifrost_binary, cache)
-        requests = [
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": {"name": "review-arms", "version": "1"}}},
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        ]
+            with tempfile.TemporaryDirectory(prefix=prefix, dir=root.parent) as temp:
+                staged = Path(temp) / "tree"
+                tree = seal.seal(mirror, staged, diff["intro"], diff["fix"], args.bifrost_binary, cache)
+                staged.rename(root)
         env = dict(os.environ, BIFROST_CACHE_DIR=str(cache), BIFROST_CACHE_GC="0",
                    BIFROST_OPEN_PACKS_OFFLINE="1", BIFROST_SEMANTIC_PACK_DOWNLOAD="off")
-        observed = subprocess.run([str(args.bifrost_binary), "--root", str(root), "--mcp", "extended|symbol|diff"],
-                                  input="".join(json.dumps(row) + "\n" for row in requests),
-                                  text=True, capture_output=True, check=True, env=env)
-        catalog = next(row for row in map(json.loads, observed.stdout.splitlines()) if row.get("id") == 2)
+        replies = mcp_preflight([str(args.bifrost_binary), "--root", str(root), "--mcp", "extended|symbol|diff"],
+                                env=env)
+        catalog = {"result": replies[2]}
         if bifrost_catalog_digest(catalog) != bifrost_catalog_hash(args.bifrost_catalog):
             raise ValueError("Bifrost live catalog differs from frozen catalog")
     return {"root": str(root), "cache": str(cache), "binary": str(args.bifrost_binary),

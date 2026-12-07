@@ -1,6 +1,10 @@
 """Newline-delimited MCP framing shared by the local and SSH endpoints."""
 
 import json
+import os
+import selectors
+import subprocess
+import time
 import sys
 
 
@@ -69,3 +73,84 @@ def reply(request_id, result=None, *, error=None):
         raise
     if callback:
         callback(True)
+
+
+def mcp_preflight(command, *, env=None, readiness=False, startup_seconds=60, readiness_seconds=600,
+                  readiness_id="__review_arms_preflight__"):
+    """Read the MCP handshake and optional readiness response before closing stdin."""
+    messages = [
+        {"id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "rql-preflight", "version": "1"},
+        }},
+        {"method": "notifications/initialized"},
+        {"id": 3, "method": "ping"},
+        {"id": 2, "method": "tools/list"},
+    ]
+    request = "".join(json.dumps({"jsonrpc": "2.0", **message}) + "\n" for message in messages)
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    replies = {}
+    buffer = b""
+    deadline = time.monotonic() + startup_seconds
+    try:
+        process.stdin.write(request.encode())
+        process.stdin.flush()
+        while not {1, 2, 3} <= replies.keys():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise ValueError("MCP preflight timed out")
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                raise ValueError("MCP process exited during preflight")
+            buffer += chunk
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                response = json.loads(line)
+                if "id" in response:
+                    replies[response["id"]] = response["result"]
+        if readiness:
+            probe = {"jsonrpc": "2.0", "id": readiness_id, "method": "tools/call",
+                     "params": {"name": "query_code", "arguments": {"match": {"kind": "function"}, "limit": 1}}}
+            process.stdin.write((json.dumps(probe) + "\n").encode())
+            process.stdin.flush()
+            deadline = time.monotonic() + readiness_seconds
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise ValueError("Bifrost readiness probe timed out before writer admission")
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    raise ValueError("Bifrost connection closed during readiness probe")
+                buffer += chunk
+                found = False
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    response = json.loads(line)
+                    if response.get("id") != readiness_id:
+                        continue
+                    result = response.get("result", {})
+                    reasons = result.get("_meta", {}).get("io.bifrost/incomplete", {}).get("completion", {}).get("reasons", [])
+                    if "workspace_not_ready" in reasons:
+                        time.sleep(min(1, max(0, deadline - time.monotonic())))
+                        process.stdin.write((json.dumps(probe) + "\n").encode())
+                        process.stdin.flush()
+                    elif response.get("error") or result.get("isError"):
+                        raise ValueError("Bifrost readiness probe failed: " + json.dumps(response))
+                    else:
+                        found = True
+                if found:
+                    break
+    finally:
+        process.stdin.close()
+        try:
+            process.wait(timeout=startup_seconds)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+        selector.close()
+    if process.returncode:
+        raise ValueError(f"MCP process exited {process.returncode}")
+    return replies

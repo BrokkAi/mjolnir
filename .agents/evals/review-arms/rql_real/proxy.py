@@ -88,7 +88,6 @@ def main():
     outbound = {client_out: deque(), child_in: deque()}
     sizes = {client_out: 0, child_in: 0}
     queued = {}
-    queued_size = 0
     pending = {}
     ready = False
     probe_active = False
@@ -135,7 +134,7 @@ def main():
         probe_active, probe_due = True, None
 
     def client_message(message):
-        nonlocal probe_started, queued_size
+        nonlocal probe_started
         method, identifier = message.get('method'), message.get('id')
         if identifier == PROBE_ID:
             raise ValueError('reserved request id')
@@ -148,7 +147,6 @@ def main():
             request_id = message.get('params', {}).get('requestId')
             item = queued.pop(request_id, None)
             if item:
-                queued_size -= item[2]
                 record = item[1]
                 log(rpc_id=request_id, tool=record['tool'], arguments=record['arguments'], status='cancelled', delivered=False)
             else:
@@ -176,9 +174,7 @@ def main():
             if ready:
                 forward(message, record)
             else:
-                size = len(encoded(message).encode()) + 1
-                queued[identifier] = (message, record, size)
-                queued_size += size
+                queued[identifier] = (message, record)
                 if not probe_active and probe_due is None:
                     send_probe()
             return
@@ -186,7 +182,7 @@ def main():
         forward(message, record)
 
     def child_message(message, line):
-        nonlocal ready, probe_active, probe_due, queued_size
+        nonlocal ready, probe_active, probe_due
         identifier = message.get('id')
         if identifier == PROBE_ID:
             probe_active = False
@@ -198,10 +194,9 @@ def main():
             else:
                 ready = True
                 log(event='ready', wall_ms=round((time.monotonic()-probe_started)*1000))
-                for call, record, _ in queued.values():
+                for call, record in queued.values():
                     forward(call, record)
                 queued.clear()
-                queued_size = 0
             return
         request = pending.pop(identifier, None) if 'id' in message else None
         if request and request['method'] == 'tools/list' and 'result' in message:
@@ -246,7 +241,9 @@ def main():
                 break
             if probe_due is not None and time.monotonic() >= probe_due:
                 send_probe()
-            paused_client = sizes[child_in] + queued_size >= HIGH_WATER
+            # During readiness, queued calls are bounded only by this writer's
+            # own pipelining; keep reading so cancellation can reach the queue.
+            paused_client = sizes[child_in] >= HIGH_WATER
             update(client_in, 0 if paused_client else selectors.EVENT_READ)
             update(child_out, 0 if sizes[client_out] >= HIGH_WATER else selectors.EVENT_READ)
             update(child_in, selectors.EVENT_WRITE if outbound[child_in] else 0)

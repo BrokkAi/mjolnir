@@ -377,3 +377,76 @@ for line in sys.stdin:
                     os.kill(int(pidfile.read_text()), 0)
             process.stdout.close()
             process.stderr.close()
+
+    def test_cancellation_is_read_after_large_readiness_queue(self):
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake, seen, probe = root / 'fake', root / 'cancelled-forwarded', root / 'probe'
+            fake.write_text(f'''#!/usr/bin/env python3
+import json, pathlib, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('id') == '__review_arms_readiness__':
+        pathlib.Path({str(probe)!r}).write_text('seen')
+    elif m.get('method') == 'notifications/go':
+        print(json.dumps({{'jsonrpc':'2.0','id':'__review_arms_readiness__','result':{{'structuredContent':{{'results':[]}}}}}}), flush=True)
+    elif m.get('method') == 'tools/call' and m.get('id') == 999:
+        pathlib.Path({str(seen)!r}).write_text('forwarded')
+    elif m.get('method') == 'ping':
+        print(json.dumps({{'jsonrpc':'2.0','id':m['id'],'result':{{}}}}), flush=True)
+''')
+            fake.chmod(0o755)
+            log = root / 'log'
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(log), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                calls = [{'jsonrpc':'2.0', 'id':i, 'method':'tools/call',
+                          'params':{'name':'query_code', 'arguments':{'where':['x' * 1100]}}}
+                         for i in range(1100)]
+                process.stdin.write((json.dumps(calls[0]) + '\n').encode())
+                process.stdin.flush()
+                deadline = time.monotonic() + 10
+                while not probe.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertTrue(probe.exists())
+                data = ''.join(json.dumps(call) + '\n' for call in calls[1:]).encode()
+                self.assertGreater(len(data), 1024 * 1024)
+                cancel = {'jsonrpc':'2.0', 'method':'notifications/cancelled', 'params':{'requestId':999}}
+                data += (json.dumps(cancel) + '\n').encode()
+                os.set_blocking(process.stdin.fileno(), False)
+                deadline = time.monotonic() + 10
+                sent = 0
+                while sent < len(data) and time.monotonic() < deadline:
+                    try:
+                        sent += os.write(process.stdin.fileno(), data[sent:])
+                    except BlockingIOError:
+                        time.sleep(.01)
+                self.assertEqual(sent, len(data), 'proxy stopped reading during readiness')
+                os.set_blocking(process.stdin.fileno(), True)
+                deadline = time.monotonic() + 10
+                while (not log.exists() or '"status":"cancelled"' not in log.read_text()) and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertIn('"status":"cancelled"', log.read_text())
+                self.assertTrue(probe.exists())
+                process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/go"}\n')
+                process.stdin.flush()
+                deadline = time.monotonic() + 20
+                while '"rpc_id":1099' not in log.read_text() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertIn('"rpc_id":1099', log.read_text())
+                process.stdin.write(b'{"jsonrpc":"2.0","id":"after","method":"ping"}\n')
+                process.stdin.flush()
+                selector = selectors.DefaultSelector()
+                selector.register(process.stdout, selectors.EVENT_READ)
+                self.assertTrue(selector.select(20), 'queued calls did not drain')
+                self.assertEqual(json.loads(process.stdout.readline())['id'], 'after')
+                self.assertFalse(seen.exists())
+            finally:
+                process.stdin.close()
+                process.wait(timeout=10)
+                process.stdout.close()
+                process.stderr.close()

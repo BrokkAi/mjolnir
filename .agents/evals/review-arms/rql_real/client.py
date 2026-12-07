@@ -5,12 +5,10 @@ import json
 import os
 from pathlib import Path
 import re
-import selectors
-import time
 import subprocess
 import sys
 
-from protocol import serve
+from protocol import mcp_preflight, serve
 
 TOOLS = frozenset("query_code query_code_diagnostics flow_query analyze_diff blast_radius search_symbols get_symbol_locations get_symbol_sources get_summaries scan_usages_by_location get_declarations_by_location get_definitions_by_location get_type_by_location usage_graph get_symbol_ancestors list_function_sources".split())
 
@@ -50,81 +48,8 @@ def connect_args(session, key):
 
 
 def preflight(command, expected_tools):
-    messages = [
-        {"id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": {"name": "rql-preflight", "version": "1"},
-        }},
-        {"method": "notifications/initialized"},
-        {"id": 3, "method": "ping"},
-        {"id": 2, "method": "tools/list"},
-    ]
-    request = "".join(json.dumps({"jsonrpc": "2.0", **message}) + "\n" for message in messages)
-    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
-    replies = {}
-    buffer = b""
-    deadline = time.monotonic() + STARTUP_SECONDS
-    try:
-        process.stdin.write(request.encode())
-        process.stdin.flush()
-        while not {1, 2, 3} <= replies.keys():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
-                raise ValueError("MCP preflight timed out")
-            chunk = os.read(process.stdout.fileno(), 65536)
-            if not chunk:
-                raise ValueError("MCP process exited during preflight")
-            buffer += chunk
-            while b"\n" in buffer:
-                line, buffer = buffer.split(b"\n", 1)
-                response = json.loads(line)
-                if "id" in response:
-                    replies[response["id"]] = response["result"]
-        if expected_tools:
-            probe = {"jsonrpc": "2.0", "id": READINESS_ID, "method": "tools/call",
-                     "params": {"name": "query_code", "arguments": {"match": {"kind": "function"}, "limit": 1}}}
-            process.stdin.write((json.dumps(probe) + "\n").encode())
-            process.stdin.flush()
-            deadline = time.monotonic() + READINESS_SECONDS
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
-                    raise ValueError("Bifrost readiness probe timed out before writer admission")
-                chunk = os.read(process.stdout.fileno(), 65536)
-                if not chunk:
-                    raise ValueError("Bifrost connection closed during readiness probe")
-                buffer += chunk
-                found = False
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    response = json.loads(line)
-                    if response.get("id") != READINESS_ID:
-                        continue
-                    result = response.get("result", {})
-                    reasons = result.get("_meta", {}).get("io.bifrost/incomplete", {}).get("completion", {}).get("reasons", [])
-                    if "workspace_not_ready" in reasons:
-                        time.sleep(min(1, max(0, deadline - time.monotonic())))
-                        process.stdin.write((json.dumps(probe) + "\n").encode())
-                        process.stdin.flush()
-                    elif response.get("error") or result.get("isError"):
-                        raise ValueError("Bifrost readiness probe failed: " + json.dumps(response))
-                    else:
-                        found = True
-                if found:
-                    break
-    finally:
-        process.stdin.close()
-        try:
-            process.wait(timeout=STARTUP_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-        process.stdout.close()
-        selector.close()
-    if process.returncode:
-        raise ValueError(f"MCP process exited {process.returncode}")
+    replies = mcp_preflight(command, readiness=bool(expected_tools), startup_seconds=STARTUP_SECONDS,
+                            readiness_seconds=READINESS_SECONDS, readiness_id=READINESS_ID)
     tools = [tool["name"] for tool in replies[2]["tools"]]
     if (set(tools) != set(expected_tools) or replies[3] != {}
             or (not expected_tools and replies[1]["serverInfo"]["name"] != "rql_mock")):

@@ -1628,26 +1628,60 @@ if not (attempt / "recover").exists():
         source.write_text("pub fn later() {}\n")
         git("commit", "-qam", "fix")
         fix = git("rev-parse", "HEAD")
-        requests = [
-            {"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"test", "version":"1"}}},
-            {"jsonrpc":"2.0", "method":"notifications/initialized"},
-            {"jsonrpc":"2.0", "id":2, "method":"tools/list"},
-        ]
+        from rql_real.protocol import mcp_preflight
         env = dict(os.environ, BIFROST_OPEN_PACKS_OFFLINE="1", BIFROST_SEMANTIC_PACK_DOWNLOAD="off",
                    BIFROST_CACHE_DIR=str(self.root / "catalog-cache"))
-        output = subprocess.run([str(binary), "--root", str(repo), "--mcp", "extended|symbol|diff"],
-                                input="".join(json.dumps(item) + "\n" for item in requests),
-                                text=True, capture_output=True, check=True, env=env)
+        replies = mcp_preflight([str(binary), "--root", str(repo), "--mcp", "extended|symbol|diff"], env=env)
         catalog = self.root / "catalog.json"
-        catalog.write_text(next(line for line in output.stdout.splitlines() if json.loads(line).get("id") == 2))
+        catalog.write_text(json.dumps({"result": replies[2]}))
         args = SimpleNamespace(mjolnir_clone=repo, bifrost_clone=repo, run_root=self.root / "run",
                                bifrost_binary=binary, bifrost_catalog=catalog, bifrost_version="test")
         diff = {"repo":"mjolnir", "id":"test", "intro":intro, "fix":fix}
+        from rql_real import seal
+        final = args.run_root / "sealed/mjolnir/test"
+        def interrupted(mirror, target, intro, fix, binary, cache):
+            target.mkdir()
+            (target / "partial").write_text("interrupted")
+            raise RuntimeError("prewarm failed")
+        with unittest.mock.patch.object(seal, "seal", side_effect=interrupted):
+            with self.assertRaisesRegex(RuntimeError, "prewarm failed"):
+                pilot.real_assignment(args, diff)
+        self.assertFalse(final.exists())
+        stale = final.parent / "test.sealing-stale"
+        stale.mkdir()
+        (stale / "partial").write_text("abandoned")
         identity = pilot.real_assignment(args, diff)
+        self.assertFalse(stale.exists())
         self.assertEqual(identity["sealed_tree_sha"], git("rev-parse", intro + "^{tree}"))
         self.assertNotEqual(subprocess.run(["git", "-C", identity["root"], "cat-file", "-e", fix],
                                            capture_output=True).returncode, 0)
         self.assertEqual(pilot.real_assignment(args, diff), identity)
+
+    def test_catalog_handshake_keeps_stdin_open_until_large_reply(self):
+        from rql_real.protocol import mcp_preflight
+        fake = self.root / "delayed-catalog"
+        fake.write_text("""#!/usr/bin/env python3
+import json, select, sys, time
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('method') == 'notifications/initialized':
+        continue
+    if m.get('method') == 'tools/list':
+        time.sleep(.1)
+        poller = select.poll()
+        poller.register(sys.stdin, select.POLLHUP)
+        if any(event & select.POLLHUP for _, event in poller.poll(0)):
+            sys.exit(42)
+        result = {'tools': [{'name': 'query_code', 'description': 'x' * 131072}]}
+    elif m.get('method') == 'initialize':
+        result = {'serverInfo': {'name': 'fake'}}
+    else:
+        result = {}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': result}), flush=True)
+""")
+        fake.chmod(0o755)
+        replies = mcp_preflight([str(fake)])
+        self.assertEqual(len(replies[2]['tools'][0]['description']), 131072)
 
     def test_real_preflight_waits_for_proxy_readiness_and_times_out(self):
         real = Path(pilot.__file__).parent / "rql_real"
@@ -1661,7 +1695,7 @@ if not (attempt / "recover").exists():
         client.READINESS_SECONDS = .5
         fake = self.root / "fake-bifrost"
         fake.write_text("""#!/usr/bin/env python3
-import json, os, sys
+import json, os, select, sys
 count = 0
 for line in sys.stdin:
     m = json.loads(line)
@@ -1671,7 +1705,12 @@ for line in sys.stdin:
     elif method == 'ping':
         result = {}
     elif method == 'tools/list':
-        result = {'tools': [{'name': name} for name in json.loads(os.environ['TEST_TOOLS'])]}
+        poller = select.poll()
+        poller.register(sys.stdin, select.POLLHUP)
+        if any(event & select.POLLHUP for _, event in poller.poll(0)):
+            sys.exit(42)
+        result = {'tools': [{'name': name, 'description': 'x' * 5000}
+                            for name in json.loads(os.environ['TEST_TOOLS'])]}
     elif method == 'tools/call':
         count += 1
         if os.environ['TEST_MODE'] == 'never':
