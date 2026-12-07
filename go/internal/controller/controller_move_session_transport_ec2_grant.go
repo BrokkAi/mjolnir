@@ -234,8 +234,7 @@ func sqliteCoordination() *Ec2GrantCoordination {
 }
 
 // Nested in `sqlite_coordination` in Rust.
-// unported value: OnceLock::new()
-var sqliteCoordinationBYDATADIR sessionruntime.OnceLock[Mutex[map[string]*Ec2GrantCoordination]]
+var sqliteCoordinationByDataDir sessionruntime.OnceLock[Mutex[map[string]*Ec2GrantCoordination]]
 
 // SQLite-backed [`Ec2GrantStore`] persisted in the daemon's `ec2_move_grants` table.
 //

@@ -32,8 +32,8 @@ type AdoptionOutcome struct {
 }
 
 type AdoptionInstall struct {
-	session core.ForegroundAdmission
-	handoff core.UpgradeWork
+	session *core.ForegroundAdmission
+	handoff *core.UpgradeWork
 }
 
 // Find managed resources which are not represented by the controller's
@@ -74,7 +74,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 
 func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared struct {
 	V0 *core.CommandSpec
-	V1 sessionruntime.RelayClient
+	V1 *sessionruntime.RelayClient
 }, expected core.SessionRecord, guard AdoptionInstall, executor core.CommandExecutor, control *AdoptionControl, publicationAdmission *AdoptionInstall) error {
 	panic("unported: mj-controller/src/controller/recovery_scan.rs Controller::finish_adoption_attachment")
 }

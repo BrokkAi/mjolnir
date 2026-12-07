@@ -115,8 +115,7 @@ func sourceFetchLock(target core.ManagedWorktreeTarget, repository string) *Mute
 }
 
 // Nested in `source_fetch_lock` in Rust.
-// unported value: OnceLock::new()
-var sourceFetchLockLOCKS sessionruntime.OnceLock[Mutex[map[string]*Mutex[struct{}]]]
+var sourceFetchLockLocks sessionruntime.OnceLock[Mutex[map[string]*Mutex[struct{}]]]
 
 // A Git command that contacts the remote, which must fail rather than wait
 // for credentials no one is present to give. Over SSH the far side has no
@@ -418,7 +417,7 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 }
 
 // Nested in `inspect_raw_project_over_ssh` in Rust.
-const inspectRawProjectOverSSHPURPOSE = "inspect raw project Git state"
+const inspectRawProjectOverSSHPurpose = "inspect raw project Git state"
 
 // Nested in `inspect_raw_project_over_ssh` in Rust.
 func inspectRawProjectOverSSHAnswer(probes map[string]core.CommandOutput, name string, purpose string) (core.CommandOutput, error) {
@@ -441,7 +440,7 @@ func ensureManagedWorktreeExcluded(executor core.CommandExecutor, target core.Ma
 }
 
 // Nested in `ensure_managed_worktree_excluded` in Rust.
-const ensureManagedWorktreeExcludedSCRIPT = `set -eu
+const ensureManagedWorktreeExcludedScript = `set -eu
 exclude=$1
 entry=$2
 mkdir -p "$(dirname "$exclude")"
@@ -664,7 +663,7 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 }
 
 // Nested in `remove_managed_worktree_checkout` in Rust.
-const removeManagedWorktreeCheckoutREMOVECLONE = `
+const removeManagedWorktreeCheckoutRemoveClone = `
 owner=$(id -u) || exit
 find -P "$1" -type d -user "$owner" ! -perm -0200 -exec chmod -- u+w {} + &&
     exec rm -rf -- "$1"
@@ -684,7 +683,7 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 }
 
 // Nested in `remove_missing_linked_worktree_admin` in Rust.
-const removeMissingLinkedWorktreeAdminSCRIPT = `set -eu
+const removeMissingLinkedWorktreeAdminScript = `set -eu
 src="$1"
 target="$2"
 common=$(git -C "$src" rev-parse --git-common-dir)

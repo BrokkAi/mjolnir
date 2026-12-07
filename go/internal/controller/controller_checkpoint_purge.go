@@ -133,7 +133,6 @@ type state struct {
 	wake *sync.Cond
 }
 
-// unported value: Mutex::new(None)
 var pause Mutex[*state]
 
 // Block the next purge commit until [`PurgeCommitPause::release`].
