@@ -1153,10 +1153,14 @@ async fn settle_child(
             )
             .await?,
     );
-    if settle_child_step(&image).contains(&ChildEffect::ParkAfterParentTurn) {
-        return Ok(ChildCompletion::ParkAfterParentTurn {
-            parent: relation.parent_session_id,
-        });
+    match settle_child_step(&image).as_slice() {
+        [ChildEffect::ParkAfterParentTurn] => {
+            return Ok(ChildCompletion::ParkAfterParentTurn {
+                parent: relation.parent_session_id,
+            });
+        }
+        [ChildEffect::Park] => {}
+        effects => anyhow::bail!("unexpected child park decision: {effects:?}"),
     }
     let Ok(_work) = mj_controller::upgrade::activity_unless_draining("delegation child park")
     else {
