@@ -701,7 +701,8 @@ func relayDBStageReplacement(root, sessionID, stagingPath string, source relayDB
 			return core.RelaySnapshot{}, err
 		}
 	}
-	file, err := os.Open(stagingPath)
+	// Opened for writing: on Windows, FlushFileBuffers needs write access.
+	file, err := os.OpenFile(stagingPath, os.O_WRONLY, 0)
 	if err != nil {
 		return core.RelaySnapshot{}, err
 	}
