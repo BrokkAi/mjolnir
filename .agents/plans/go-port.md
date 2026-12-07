@@ -244,6 +244,10 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
   Rationale: the owner's choice, after the replay settled at two to three times Rust's commit rate.
   Date/Author: 2026-12-07, agent with the owner.
 
+- Decision (2026-12-07, owner): stop replaying commit by commit. From replayed-through 491096012 the Go build is brought to Rust master 1087a9799 by porting the net diff of the ported files in one piece ("just do one big diff.. do it all"), split across parallel agents by package (core first, then the packages that use it), with no reviews; then the unported crates are built the same way, and one big comparison of the Go build against Rust follows at the end. Commits name the Rust range they cover instead of one Rust commit each.
+  Rationale: the owner's choice, to finish as soon as possible.
+  Date/Author: 2026-12-07, agent with the owner.
+
 ## Outcomes & Retrospective
 
 As of 2026-11-24: about 590k of 925k Rust lines are translated and their ported tests pass, but no Go part has yet been shown to work in a real system, and the first attempt to do so failed. Spent so far: about 28M agent tokens in the workflows that completed and reported totals (mj-core 8.4M, layer 1 4.8M, layer 2 7.8M, audit 6.8M), plus the layers 1 to 5 run, the sync and several fix agents, which were stopped before reporting and are not measured; the true total is well above that. Lessons are encoded in "How to work": validate against the real system from the first slice, go top-down from what users run, gate every merge, keep one Rust baseline, report by working scenarios.
