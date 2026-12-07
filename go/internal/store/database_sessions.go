@@ -1773,6 +1773,22 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool) error {
 				readyMove = nil
 			}
 		}
+		if sessionCopy.State == core.SessionStateStopped {
+			var generation int64
+			err := tx.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID).Scan(&generation)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return unitResult{}, err
+			}
+			if err == nil {
+				sealed, err := SealPublishedGeneration(tx, sessionCopy.ID, generation)
+				if err != nil {
+					return unitResult{}, err
+				}
+				if !sealed {
+					return unitResult{}, errors.New("suspend generation is no longer published")
+				}
+			}
+		}
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return unitResult{}, err
 		}
