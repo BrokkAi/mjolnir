@@ -41,7 +41,7 @@ fn isolated_login_command(
 
 fn default_home_for(root: &Path, kind: HarnessKind) -> std::path::PathBuf {
     if kind.nested_home() {
-        root.join("xdg-config").join(kind.id())
+        root.join("xdg-config").join(kind.product_leaf())
     } else {
         root.join(kind.default_home_leaf())
     }
@@ -50,7 +50,7 @@ fn default_home_for(root: &Path, kind: HarnessKind) -> std::path::PathBuf {
 fn profile_home_for(root: &Path, kind: HarnessKind) -> std::path::PathBuf {
     let base = root.join("profiles").join(kind.id());
     if kind.nested_home() {
-        base.join(kind.id())
+        base.join(kind.product_leaf())
     } else {
         base
     }

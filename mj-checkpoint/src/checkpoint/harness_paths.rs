@@ -93,6 +93,7 @@ pub(super) fn harness_storage_cwd(harness: HarnessKind, launch_cwd: &Path) -> Pa
         | HarnessKind::Codex
         | HarnessKind::Kimi
         | HarnessKind::Muse
+        | HarnessKind::MuseNative
         | HarnessKind::OpenCode
         | HarnessKind::Dsh
         | HarnessKind::Antigravity

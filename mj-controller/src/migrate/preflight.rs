@@ -190,7 +190,7 @@ pub fn inspect_preflight(
                 home.display()
             ));
         }
-        if matches!(profile.kind, HarnessKind::Muse | HarnessKind::OpenCode)
+        if (profile.kind.is_muse() || profile.kind == HarnessKind::OpenCode)
             && let Some(data) = profile.kind.nested_data_dir(&home)
             && !data.starts_with(&home)
         {

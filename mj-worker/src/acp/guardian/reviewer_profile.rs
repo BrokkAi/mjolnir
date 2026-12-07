@@ -39,7 +39,7 @@ pub(super) fn stage(
     let source = harness.home_from_environment(source);
     let profile = tempfile::Builder::new().prefix("mj-guardian-").tempdir()?;
     let home = if harness.nested_home() {
-        profile.path().join(harness.id())
+        profile.path().join(harness.product_leaf())
     } else {
         profile.path().to_owned()
     };
@@ -102,7 +102,7 @@ pub(super) fn stage(
                 copy_file(&source, &home, "agent_id")?;
             }
         }
-        HarnessKind::Muse => {
+        HarnessKind::Muse | HarnessKind::MuseNative => {
             stage_json(&source, &home, "settings.json", &["hooks", "permissions"])?;
             copy_file(&source, &home, "trust.json")?;
             let catalog = Path::new(".data/muse/model-catalog");

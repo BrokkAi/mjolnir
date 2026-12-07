@@ -10,7 +10,7 @@ pub const BRIEF_WRITER_INSTRUCTIONS: &str = include_str!("../assets/instructions
 pub fn delivered_by_staging(harness: HarnessKind) -> bool {
     matches!(
         harness,
-        HarnessKind::Kimi | HarnessKind::OpenCode | HarnessKind::Grok
+        HarnessKind::Kimi | HarnessKind::OpenCode | HarnessKind::Grok | HarnessKind::MuseNative
     )
 }
 

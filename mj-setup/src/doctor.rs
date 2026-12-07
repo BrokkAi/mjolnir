@@ -709,9 +709,12 @@ fn harness_discovery_check(
     executor: &impl CommandExecutor,
 ) -> DoctorCheck {
     let home = mj_core::path_input::user_home();
-    let overrides = HarnessKind::ALL.into_iter().filter_map(|kind| {
-        std::env::var_os(kind.home_env()).map(|path| (kind, kind.home_from_environment(path)))
-    });
+    let overrides = HarnessKind::ALL
+        .into_iter()
+        .filter(|kind| kind.discovered_by_setup())
+        .filter_map(|kind| {
+            std::env::var_os(kind.home_env()).map(|path| (kind, kind.home_from_environment(path)))
+        });
     let discovered = discover_harness_homes_with_executor(home.as_deref(), overrides, executor);
     harness_discovery_check_from(
         &discovered,

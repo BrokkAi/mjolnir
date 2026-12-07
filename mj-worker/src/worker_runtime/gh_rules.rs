@@ -70,6 +70,7 @@ pub(super) fn configure_native_rules(
                 HarnessKind::Kimi | HarnessKind::Grok => configure_toml_gh_rules(home, harness),
                 HarnessKind::Claude
                 | HarnessKind::Muse
+                | HarnessKind::MuseNative
                 | HarnessKind::OpenCode
                 | HarnessKind::Dsh
                 | HarnessKind::Antigravity

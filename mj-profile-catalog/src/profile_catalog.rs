@@ -715,7 +715,7 @@ impl ProfileCatalog {
                 // bump, so a retained entry hides models and efforts people
                 // expect. Every warm pass re-probes a Muse profile instead of
                 // keeping its entries; reads below never serve them either.
-                let live = profile.kind == HarnessKind::Muse;
+                let live = profile.kind.is_muse();
                 if let Some(definition) = inner.definitions.get_mut(&identity) {
                     if (!live || !refresh_live) && !definition.cancellation.is_cancelled() {
                         // Keep successful entries and the in-flight attempt.
@@ -1518,7 +1518,7 @@ impl ProfileCatalog {
         model: Option<String>,
     ) -> Result<ProfileConfig> {
         let profile = config.named_profile(id)?;
-        let live = profile.kind == HarnessKind::Muse;
+        let live = profile.kind.is_muse();
         // A live read has its own fresh-probe admission in fetch_live. Re-
         // ensuring an adopted definition would retire that owner and discard
         // the default entry that model-specific reads depend on.
@@ -1713,7 +1713,7 @@ impl ProfileCatalog {
     ) -> Option<Vec<mj_core::acp::SessionConfigChoice>> {
         let inner = self.lock();
         let profile = inner.live.as_ref()?.named_profile(id).ok()?;
-        if profile.kind == HarnessKind::Muse {
+        if profile.kind.is_muse() {
             return None;
         }
         let identity = profile.capabilities_key(id);

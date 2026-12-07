@@ -453,7 +453,7 @@ fn known_terminal_fallback(
 ) -> Option<TerminalCommand> {
     let args: &[&str] = match (kind, method) {
         (HarnessKind::OpenCode, "opencode-login") => &["auth", "login", "--standalone"],
-        (HarnessKind::Muse, "muse-login") => &["login"],
+        (HarnessKind::Muse | HarnessKind::MuseNative, "muse-login") => &["login"],
         // Grok's ACP bridge names an agent method, but its usable sign-in is
         // the CLI's own login. Running it is safer than leaving `authenticate`
         // to open a browser the target cannot show.

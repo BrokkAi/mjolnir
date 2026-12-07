@@ -35,7 +35,7 @@ impl UtilMcpCapabilities {
                     vec![Monitor, Cron, ScheduleWakeup]
                 }
                 HarnessKind::Kimi => vec![Monitor, ScheduleWakeup],
-                HarnessKind::Muse => vec![ScheduleWakeup],
+                HarnessKind::Muse | HarnessKind::MuseNative => vec![ScheduleWakeup],
             },
         };
         if github_subscribe {
