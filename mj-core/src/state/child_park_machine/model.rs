@@ -62,6 +62,9 @@ enum Mutant {
     ParkCancellable,
     /// The coordinator never asks again after a refused park.
     ParkNeverRetries,
+    /// A busy rejection marks the startup step accepted although the worker
+    /// refused the brief.
+    BusyAcceptsTheBrief,
     /// #1744 item 3, reading only the last finished turn: a later turn hides
     /// the brief.
     ReadsLastOutcomeOnly,
@@ -217,7 +220,6 @@ const CLOSE: u16 = 1 << 8;
 const REJECT_STALE: u16 = 1 << 9;
 const WAKE_FAIL: u16 = 1 << 10;
 const PROBE_FAIL: u16 = 1 << 11;
-const REJECT_LEGIT: u16 = 1 << 12;
 const REPLY_LOST: u16 = 1 << 13;
 
 // Ghost facts: set when an action does something a property forbids.
@@ -237,6 +239,7 @@ const ERROR_BEFORE_STOP: u32 = 1 << 12;
 const WAKE_STOPPED_LIVE: u32 = 1 << 13;
 const REJECTION_DROPPED: u32 = 1 << 14;
 const WOKE: u32 = 1 << 15;
+const BUSY_LEFT_RUNNING: u32 = 1 << 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct State {
@@ -525,7 +528,6 @@ impl Child {
         n.close_wait = None;
         n.draining = false;
         // The startup drain of the next daemon observes the refusal again.
-        n.used &= !REJECT_LEGIT;
         n.rejecting = false;
         n.stop_outcome = None;
         n.late_write = false;
@@ -729,7 +731,9 @@ impl Model for Child {
             if startup_worker_is_terminal(Some(s.rec.st())) {
                 // A rejection settles again when its stop left the record terminal.
                 a.push(Action::StartupReject { stale: false });
-            } else if s.brief == Brief::Refused && self.fault(s, REJECT_LEGIT) {
+            } else if s.brief == Brief::Refused && s.rec == Rec::Running && Self::idle(s) {
+                // The drain reads the worker's refusal again; the stop is
+                // retried once the worker is idle.
                 a.push(Action::StartupReject { stale: false });
             } else if matches!(s.brief, Brief::Accepted | Brief::Done)
                 && self.fault(s, REJECT_STALE)
@@ -1000,9 +1004,6 @@ impl Model for Child {
             Action::StartupReject { stale } => {
                 if stale {
                     n.used |= REJECT_STALE;
-                } else if s.brief == Brief::Refused && !startup_worker_is_terminal(Some(s.rec.st()))
-                {
-                    n.used |= REJECT_LEGIT;
                 }
                 n.rejecting = true;
             }
@@ -1056,7 +1057,17 @@ impl Model for Child {
                 n.stop_outcome = None;
                 match settlement {
                     StartupSettlement::PublishFailure => n.group = Group::Failed,
-                    StartupSettlement::LeaveRunning => n.group = Group::Accepted,
+                    // The drain keeps observing the brief. An acceptance receipt
+                    // settles the step (`ObserveAccepted`); a refusal or a
+                    // terminal record enters the rejection again.
+                    StartupSettlement::LeaveRunning => {
+                        if s.brief == Brief::Refused {
+                            n.ghost |= BUSY_LEFT_RUNNING;
+                            if self.mutant == Mutant::BusyAcceptsTheBrief {
+                                n.group = Group::Accepted;
+                            }
+                        }
+                    }
                     StartupSettlement::ConfirmStopped => {
                         let stopped = startup_rejection(&StartupRejectionInput {
                             record: Some((s.rec.st(), true)),
@@ -1658,8 +1669,13 @@ fn properties() -> Vec<Property<Child>> {
             !(s.group == Group::Failed && s.worker == Worker::Alive)
         }),
         Property::always("startup_settled", |m, s: &State| {
+            // Every rejection ends published, or with an accepted brief.
             !crate::model_check::is_terminal(m, s)
-                || !(s.brief == Brief::Refused && s.group == Group::Pending)
+                || match s.brief {
+                    Brief::Refused => s.group == Group::Failed,
+                    Brief::Accepted | Brief::Done => s.group != Group::Pending,
+                    Brief::NotYet => true,
+                }
         }),
         // Liveness.
         Property::always("intent_settled", |m, s: &State| {
@@ -1700,6 +1716,10 @@ fn properties() -> Vec<Property<Child>> {
         Property::sometimes(
             "a_failed_probe_is_retried_and_retires_the_intent",
             |_, s: &State| s.legacy_intent && s.intent.is_none() && s.used & PROBE_FAIL != 0,
+        ),
+        Property::sometimes(
+            "a_busy_rejection_is_published_once_the_worker_is_idle",
+            |_, s: &State| s.group == Group::Failed && s.ghost & BUSY_LEFT_RUNNING != 0,
         ),
         Property::sometimes("a_child_gets_parked", |_, s: &State| {
             s.rec == Rec::Parked && s.native
@@ -1826,8 +1846,9 @@ fn rejected_startup_stops_the_worker_and_fails_the_group() {
         "starting/rejection",
         Child::new(
             Scenario::Starting,
-            REJECT_LEGIT | REJECT_STALE | CRASH | WORKER_CRASH | CLOSE | MAIL,
-        ),
+            REJECT_STALE | CRASH | WORKER_CRASH | CLOSE | MAIL,
+        )
+        .witnessing(&["a_busy_rejection_is_published_once_the_worker_is_idle"]),
     );
 }
 
@@ -1870,7 +1891,7 @@ fn deeper_starting_child() {
         "deeper/starting",
         Child::new(
             Scenario::Starting,
-            CRASH | WORKER_CRASH | DRAIN | CLOSE | REJECT_LEGIT | REJECT_STALE | MAIL | SEND,
+            CRASH | WORKER_CRASH | DRAIN | CLOSE | REJECT_STALE | MAIL | SEND,
         ),
     );
 }
@@ -1898,7 +1919,7 @@ mutants! {
         : ParkPreemptsOwner, Finished, REPLACE => "one_owner_of_the_worker";
     // 594ffba6f
     deferred_admission_guards_the_failed_start_stop_mutant
-        : DeferFailureStop, Starting, REJECT_LEGIT => "rejection_never_dropped";
+        : DeferFailureStop, Starting, 0 => "rejection_never_dropped";
     // a69665ce7
     park_admitted_while_handoff_drains_mutant
         : ParkIgnoresDrain, Finished, DRAIN => "park_defers_while_draining";
@@ -1929,10 +1950,10 @@ mutants! {
     failure_published_when_the_stop_found_the_worker_busy_mutant
         : FailureOnBusy, Starting, REJECT_STALE => "failed_start_has_a_stopped_worker";
     error_recorded_before_the_stop_is_confirmed_mutant
-        : ErrorBeforeStop, Starting, REJECT_LEGIT => "failure_recorded_after_stop";
+        : ErrorBeforeStop, Starting, 0 => "failure_recorded_after_stop";
     // ba6c34276
     refused_first_prompt_leaves_a_live_idle_child_mutant
-        : RejectionSkipsStop, Starting, REJECT_LEGIT => "failed_start_has_a_stopped_worker";
+        : RejectionSkipsStop, Starting, 0 => "failed_start_has_a_stopped_worker";
     // The wake commit's `WHERE state='parked'` guard.
     wake_commit_overwrites_a_closing_record_mutant
         : UnparkIgnoresClose, Parked, SEND | CLOSE => "closing_is_never_woken";
@@ -1950,6 +1971,10 @@ mutants! {
     // #1744 item 3 with a second turn: the brief is no longer the last outcome.
     barrier_reads_only_the_last_finished_turn_mutant
         : ReadsLastOutcomeOnly, Starting, REJECT_STALE | MAIL => "started_child_never_fails_start";
+    // A busy rejection of a refused brief must resolve: published once the
+    // worker is idle, never marked accepted.
+    busy_rejection_marks_a_refused_brief_accepted_mutant
+        : BusyAcceptsTheBrief, Starting, MAIL => "startup_settled";
     // RetryPark: a refused park is asked again once its reason is gone.
     coordinator_never_retries_a_refused_park_mutant
         : ParkNeverRetries, Finished, MAIL => "finished_child_is_parked";
