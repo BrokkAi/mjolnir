@@ -3,6 +3,7 @@
 use mj_core::targets::SshTrafficClass;
 use std::path::{Path, PathBuf};
 
+use crate::database::{LiveSubagent, SlotsFullRefusal, live_subagent_state};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use super::{Controller, now};
@@ -576,10 +577,10 @@ impl Controller {
             owns_environment,
             Some(maximum),
         )
-        .map_err(|error| match error.downcast_ref::<BorrowRefusal>() {
-            Some(BorrowRefusal::SlotsFull { live, maximum }) => {
-                anyhow!(slot_refusal(&live_subagents(&self.state, live), *maximum))
-            }
+        // The registration write counted the live children itself; its
+        // refusal names exactly those, not what this older view remembers.
+        .map_err(|error| match error.downcast_ref::<SlotsFullRefusal>() {
+            Some(refusal) => anyhow!(slot_refusal(&refusal.live, refusal.maximum)),
             _ => error,
         })?;
         if let Some(registration) = registration {
@@ -693,39 +694,6 @@ fn initial_startup_deliveries(
         })
     })
     .collect()
-}
-
-/// One child that holds processes on its parent's target, as a cap refusal
-/// names it.
-struct LiveSubagent {
-    child_session_id: String,
-    title: String,
-    state: &'static str,
-}
-
-/// The word a cap refusal uses for a live child's state. An idle child is
-/// told apart from a working one, because only an idle child can be closed
-/// without losing work.
-fn live_subagent_state(session: &SessionRecord) -> &'static str {
-    match session.state {
-        SessionState::Provisioning => "starting",
-        SessionState::Checkpointing => "checkpointing",
-        SessionState::Closing | SessionState::Destroying | SessionState::StartupCleanup => {
-            "stopping"
-        }
-        SessionState::Disconnected => "disconnected",
-        _ => match crate::database::load_materialized_session_summary(&session.id) {
-            Ok(Some(summary))
-                if matches!(
-                    summary.execution,
-                    mj_core::state::MaterializedExecutionState::Idle
-                ) =>
-            {
-                "idle"
-            }
-            _ => "running",
-        },
-    }
 }
 
 /// The refusal a parent model reads when it asks for one child too many: how
@@ -1734,6 +1702,18 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.to_string().contains("the maximum is 2"), "{error:#}");
+        // The refusal names what the write counted, including the child that
+        // won, not what the stale controller remembered.
+        assert!(
+            error.to_string().contains("already has 2 live sub-agents"),
+            "{error:#}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains(mj_core::state::short_id(&owner.child_session_id)),
+            "{error:#}"
+        );
         let stored = crate::database::load_state().unwrap();
         let owner_record = &stored.sessions[&owner.child_session_id];
         assert_eq!(stored.owns_environment(&owner.child_session_id), Some(true));
