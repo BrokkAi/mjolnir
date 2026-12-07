@@ -247,7 +247,8 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 				t.Fatalf("%s lacks a label", kind)
 			}
 		}
-		if strings.Count(text, "COPY --from") != 9 || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
+		// Node, then one layer per harness.
+		if strings.Count(text, "COPY --from") != 1+len(core.HarnessKindAll) || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
 			t.Fatal(text)
 		}
 		for _, check := range []struct {
