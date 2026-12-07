@@ -761,7 +761,7 @@ pub(super) fn settle_recipient_mailbox_with(
         "recipient closed before delivery was confirmed".to_owned()
     };
     let rows = {
-        let mut query = connection.prepare("SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND a.uncertain_reason IS NULL AND (?4=0 OR a.attempt_id IS NOT NULL) AND (?2=0 OR (o.unpark=1 AND o.event_key LIKE 'subagent-message-%')) AND (?3=0 OR CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message'),0) ELSE 0 END)")?;
+        let mut query = connection.prepare("SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND a.uncertain_reason IS NULL AND (?4=0 OR a.attempt_id IS NOT NULL) AND (?2=0 OR a.attempt_id IS NOT NULL OR (o.unpark=1 AND o.event_key LIKE 'subagent-message-%')) AND (?3=0 OR a.attempt_id IS NOT NULL OR CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message'),0) ELSE 0 END)")?;
         let rows = query.query_map(
             params![
                 session_id,
@@ -1469,6 +1469,51 @@ mod tests {
                 .1
                 .is_some()
         );
+    }
+
+    #[test]
+    fn mailbox_settlement_handles_attempted_non_messages_in_fail_and_prune_modes() {
+        use mj_core::mailbox::delivery_machine::UnattemptedDisposition;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        let mut session = super::super::tests::session("settlement", "project");
+        session.state = SessionState::Running;
+        save_session_to(&path, &session).unwrap();
+        let connection = open(&path).unwrap();
+        for (mode, state, kind, archived) in [
+            (UnattemptedDisposition::Fail, "error", None, true),
+            (
+                UnattemptedDisposition::Prune,
+                "stopped",
+                Some("close"),
+                false,
+            ),
+        ] {
+            connection.execute("UPDATE sessions SET state='running',close_kind=NULL,archived=0 WHERE session_id=?1", [&session.id]).unwrap();
+            let attempted = format!("attempted-{mode:?}");
+            let pending = format!("pending-{mode:?}");
+            enqueue(&connection, &session.id, &attempted);
+            enqueue(&connection, &session.id, &pending);
+            assert!(
+                begin_mailbox_attempt_with(&connection, &attempted, "command", "attempt").unwrap()
+            );
+            let original = read_outbox_row(&connection, &pending).unwrap().unwrap();
+            connection
+                .execute(
+                    "UPDATE sessions SET state=?2,close_kind=?3,archived=?4 WHERE session_id=?1",
+                    params![session.id, state, kind, archived],
+                )
+                .unwrap();
+            settle_recipient_mailbox_with(&connection, &session.id, "closed", mode).unwrap();
+            let attempted_row = read_outbox_row(&connection, &attempted).unwrap().unwrap();
+            assert!(attempted_row.uncertain_reason.is_some(), "{mode:?}");
+            assert!(attempted_row.failure.is_none(), "{mode:?}");
+            assert_eq!(
+                read_outbox_row(&connection, &pending).unwrap().unwrap(),
+                original,
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
