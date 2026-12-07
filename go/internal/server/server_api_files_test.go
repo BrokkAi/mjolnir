@@ -1,0 +1,733 @@
+// Port of the tests of mj-server/src/server/api/tests.rs that exercise the
+// file, export and elicitation handlers of api/files.rs, and of the
+// import acknowledgement of api/terminal_operations.rs.
+//
+// A Rust `app.oneshot(request)` is a handler call on the test goroutine; a
+// request whose body never ends, or that must be bounded by a timeout, runs on
+// a goroutine of its own (serveWithin).
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+)
+
+// jsonAPIHeaders is the API bearer and a JSON content type.
+var jsonAPIHeaders = map[string]string{"Authorization": "Bearer test-api-token", "Content-Type": "application/json"}
+
+// fetchedFixture is `FetchedPath::from_reader(kind, path, bytes, tempfile())`.
+func fetchedFixture(t *testing.T, kind checkpoint.FetchedKind, path string, payload []byte) *checkpoint.FetchedPath {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "payload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetched, err := checkpoint.FetchedPathFromReader(kind, path, bytes.NewReader(payload), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fetched
+}
+
+// serveWithin runs one request on a goroutine and fails the test when it does
+// not finish in time (`tokio::time::timeout`). A panic of the handler is
+// raised on the test goroutine.
+func serveWithin(t *testing.T, handler http.Handler, httpRequest *http.Request, limit time.Duration, what string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		handler.ServeHTTP(recorder, httpRequest)
+	}()
+	select {
+	case recovered := <-done:
+		if recovered != nil {
+			panic(recovered)
+		}
+	case <-time.After(limit):
+		t.Fatal(what)
+	}
+	return recorder
+}
+
+// putRequest is a PUT with the API bearer and a body of unknown length unless
+// the test sets Content-Length.
+func putRequest(target string, body io.Reader) *http.Request {
+	httpRequest := httptest.NewRequest(http.MethodPut, target, body)
+	httpRequest.Header.Set("Authorization", "Bearer test-api-token")
+	return httpRequest
+}
+
+func idleLiveSession(snapshot *ViewerSnapshot) {
+	session := firstSession(snapshot)
+	session.IsIdle = true
+	session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
+}
+
+func TestImportAcknowledgementKeepsAdmissionWithItsResponseBytes(t *testing.T) {
+	gate := core.NewGate()
+	admission, err := gate.EnterUnlessDraining("import registration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := importAcknowledgement(admission)
+	if response.Status != http.StatusOK {
+		t.Fatalf("status = %d", response.Status)
+	}
+	if gate.TryClose() {
+		t.Fatal("the response holds the admission before its bytes are written")
+	}
+
+	bytesRead, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(bytesRead) != "{}" {
+		t.Fatalf("body = %q", bytesRead)
+	}
+	if gate.TryClose() {
+		t.Fatal("reading the bytes does not release the admission: the writer has not finished with them")
+	}
+
+	// Closing the body is the writer finishing with the bytes.
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !gate.TryClose() {
+		t.Fatal("the admission is released with the body")
+	}
+}
+
+// xorshift is the noise generator of the large-file test: incompressible input
+// keeps the gzip encoder from reading the whole artifact before emitting its
+// first frame.
+func noisePayload(length int) []byte {
+	noise := uint64(0x2545_f491_4f6c_dd1d)
+	payload := make([]byte, length)
+	for i := range payload {
+		noise ^= noise << 13
+		noise ^= noise >> 7
+		noise ^= noise << 17
+		payload[i] = byte(noise)
+	}
+	return payload
+}
+
+// Hard-won: #1544: normal EOF on shutdown could publish a truncated gzip download.
+func TestTheFileRouteServesFilesAndZippedDirectoriesWithThePathTheyResolvedTo(t *testing.T) {
+	fetch := func(kind checkpoint.FetchedKind, path string, payload []byte) (http.Handler, *FakeBackend) {
+		backend := &FakeBackend{file: fetchedFixture(t, kind, path, payload)}
+		app, _ := apiApp(t, backend, nil)
+		return app, backend
+	}
+	get := func(app http.Handler, path string) *httptest.ResponseRecorder {
+		return getWith(app, "/api/v1/sessions/session-1/files?path="+core.FormURLEncode(path), apiBearer)
+	}
+
+	app, backend := fetch(checkpoint.FetchedKindFile, "/workspace/app/README.md", []byte("file bytes"))
+	response := get(app, "README.md")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d", response.Code)
+	}
+	if got := response.Header().Get("Content-Type"); got != "application/octet-stream" {
+		t.Fatalf("content type = %q", got)
+	}
+	if got := response.Header().Get("Content-Length"); got != "10" {
+		t.Fatalf("content length = %q", got)
+	}
+	resolved, ok := DecodeFetchedPath([]byte(response.Header().Get(FetchedPathHeader)))
+	if !ok || resolved != "/workspace/app/README.md" {
+		t.Fatalf("resolved path = %q, %v", resolved, ok)
+	}
+	if got := response.Body.String(); got != "file bytes" {
+		t.Fatalf("body = %q", got)
+	}
+
+	// Incompressible input keeps the gzip encoder from reading the whole
+	// artifact before emitting its first frame.
+	payload := noisePayload(256 * 1024)
+	largeApp, _ := fetch(checkpoint.FetchedKindFile, "/tmp/large.bin", payload)
+	response = get(largeApp, "/tmp/large.bin")
+	if got := response.Header().Get("Content-Length"); got != strconv.Itoa(len(payload)) {
+		t.Fatalf("content length = %q", got)
+	}
+	if !bytes.Equal(response.Body.Bytes(), payload) {
+		t.Fatal("the large body differs")
+	}
+
+	// A slow download must release the server on shutdown, not retain its
+	// remaining payload or keep daemon replacement waiting for a consumer.
+	streamingBackend := &FakeBackend{file: fetchedFixture(t, checkpoint.FetchedKindFile, "/tmp/large.bin", payload)}
+	streamApp, _ := apiApp(t, streamingBackend, nil)
+	stream := openStream(t, streamApp, "/api/v1/sessions/session-1/files?path=/tmp/large.bin", map[string]string{
+		"Authorization":   "Bearer test-api-token",
+		"Accept-Encoding": "gzip",
+	})
+	if got := stream.header.Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("content encoding = %q", got)
+	}
+	if got := stream.header.Get("Content-Length"); got != "" {
+		t.Fatalf("a compressed body has no content length, got %q", got)
+	}
+	if first := stream.next(t); len(first) >= len(payload) {
+		t.Fatalf("the first frame is %d bytes of %d", len(first), len(payload))
+	}
+	streamingBackend.cancelShutdown()
+	stream.rest(t)
+	if !stream.aborted.Load() {
+		t.Fatal("shutdown must fail a gzip body, not finish a partial download normally")
+	}
+
+	// Manual restart has no upgrade gate closure. An interrupted preparation
+	// still tells a CLI GET that it is safe to reconnect and repeat the read.
+	pendingBackend := &FakeBackend{filePending: true}
+	pendingApp, _ := apiApp(t, pendingBackend, nil)
+	pendingBackend.cancelShutdown()
+	response = get(pendingApp, "/tmp/large.bin")
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", response.Code)
+	}
+	if got := jsonBody(t, response)["code"]; got != DaemonHandoffCode {
+		t.Fatalf("code = %v", got)
+	}
+	probe := getWith(pendingApp, "/api/v1/sessions", nil)
+	if probe.Code != http.StatusServiceUnavailable {
+		t.Fatalf("probe status = %d, want 503", probe.Code)
+	}
+	if got := probe.Header().Get(UpgradeHeader); got != "pending" {
+		t.Fatalf("fresh unauthenticated probes must not identify a shutting-down daemon as healthy: %s = %q", UpgradeHeader, got)
+	}
+
+	// A `..` names a sibling repository in a multi-repo bundle, and an
+	// absolute path names a report directory or scratch outside the agent's
+	// directory. Only the daemon and the target know what each may reach, so
+	// both are passed on rather than refused here (#1079, #1327).
+	for _, path := range []string{"../lib/README.md", "/workspace/.mj-agents/c1/report.md"} {
+		if got := get(app, path).Code; got != http.StatusOK {
+			t.Fatalf("%s: status = %d", path, got)
+		}
+	}
+	if got := get(app, "").Code; got != http.StatusBadRequest {
+		t.Fatalf("an empty path: status = %d, want 400", got)
+	}
+	wantPaths := []fakeFilePath{
+		{Path: "README.md", Mode: checkpoint.FetchModeContent},
+		{Path: "../lib/README.md", Mode: checkpoint.FetchModeContent},
+		{Path: "/workspace/.mj-agents/c1/report.md", Mode: checkpoint.FetchModeContent},
+	}
+	if got := backend.filePaths.All(); !reflect.DeepEqual(got, wantPaths) {
+		t.Fatalf("an empty path is not sent to the backend: %+v", got)
+	}
+
+	// `list=true` asks the target for a listing, which answers JSON.
+	app, backend = fetch(checkpoint.FetchedKindListing, "/tmp/probes", []byte("{}"))
+	response = getWith(app, "/api/v1/sessions/session-1/files?path=/tmp/probes&list=true", apiBearer)
+	if got := response.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("content type = %q", got)
+	}
+	if got, want := backend.filePaths.All(), []fakeFilePath{{Path: "/tmp/probes", Mode: checkpoint.FetchModeListing}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("paths = %+v", got)
+	}
+
+	// A directory arrives as a zip archive. The resolved path is not header
+	// text as it stands, so it travels encoded and decodes to what it was.
+	const directory = "/tmp/rust veto/é&x=1%2F"
+	app, _ = fetch(checkpoint.FetchedKindDirectory, directory, []byte("PK zip"))
+	response = get(app, "/tmp/rust veto")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d", response.Code)
+	}
+	if got := response.Header().Get("Content-Type"); got != "application/zip" {
+		t.Fatalf("content type = %q", got)
+	}
+	resolved, ok = DecodeFetchedPath([]byte(response.Header().Get(FetchedPathHeader)))
+	if !ok || resolved != directory {
+		t.Fatalf("resolved path = %q, %v", resolved, ok)
+	}
+}
+
+func TestDiffRoutePreservesRepeatedPathsAndExportServesPatchBytesWithANotice(t *testing.T) {
+	notice := "relative to saved HEAD\r\nx-injected: 1 é"
+	diff := `{"diff":"+new\n","base":"aaaa","head":"bbbb","tracked_files":[{"path":"tracked","insertions":1,"deletions":0,"binary":false}],"untracked_files":["new.txt"],"untracked_total":1}`
+	backend := &FakeBackend{
+		diff: &diff,
+		patch: &ExportPatch{
+			Bytes:  []byte("diff --git a/f b/f\n+caf\xe9 \xff\n"),
+			Notice: &notice,
+		},
+	}
+	app, _ := apiApp(t, backend, nil)
+	response := getWith(app, "/api/v1/sessions/session-1/diff?base=HEAD%5E&json=true&path=-literal&path=src%2Ffile+%26+notes&path=", apiBearer)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	body := jsonBody(t, response)
+	tracked, _ := body["tracked_files"].([]any)
+	if len(tracked) != 1 || tracked[0].(map[string]any)["path"] != "tracked" {
+		t.Fatalf("tracked files = %v", body["tracked_files"])
+	}
+	if untracked, _ := body["untracked_files"].([]any); len(untracked) != 1 || untracked[0] != "new.txt" {
+		t.Fatalf("untracked files = %v", body["untracked_files"])
+	}
+	if body["untracked_total"] != float64(1) {
+		t.Fatalf("untracked total = %v", body["untracked_total"])
+	}
+
+	response = postJSON(app, "/api/v1/sessions/session-1/export", apiBearer, `{"kind":"patch"}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d", response.Code)
+	}
+	if got := response.Header().Get("Content-Type"); got != "text/x-diff" {
+		t.Fatalf("content type = %q", got)
+	}
+	if got := response.Header().Get(ExportNoticeHeader); got != "relative to saved HEAD??x-injected: 1 ?" {
+		t.Fatalf("notice = %q", got)
+	}
+	if got := response.Header().Get("x-injected"); got != "" {
+		t.Fatalf("the notice split the response: x-injected = %q", got)
+	}
+	if got, want := response.Body.Bytes(), []byte("diff --git a/f b/f\n+caf\xe9 \xff\n"); !bytes.Equal(got, want) {
+		t.Fatalf("patch bytes = %q", got)
+	}
+	if got := backend.patchRequests.All(); !reflect.DeepEqual(got, []string{"session-1"}) {
+		t.Fatalf("patch requests = %v", got)
+	}
+	base := "HEAD^"
+	want := []DiffOptions{{Base: &base, JSON: true, Paths: []string{"-literal", "src/file & notes", ""}}}
+	if got := backend.diffOptions.All(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("diff options = %+v", got)
+	}
+}
+
+// shutdownInterruptsAnExport drives one export whose backend work never ends
+// until the shutdown cancels it.
+func shutdownInterruptsAnExport(t *testing.T, kind string, configure func(backend *FakeBackend, dropped *atomic.Bool), requested func(backend *FakeBackend) bool) {
+	t.Helper()
+	dropped := &atomic.Bool{}
+	backend := &FakeBackend{}
+	configure(backend, dropped)
+	app, _ := apiApp(t, backend, nil)
+	exported := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/export", jsonAPIHeaders, `{"kind":"`+kind+`"}`)
+	waitFor(t, "the export to reach the backend", func() bool { return requested(backend) })
+	if dropped.Load() {
+		t.Fatal("the export's work ended before the shutdown")
+	}
+	backend.cancelShutdown()
+	response := awaitResponse(t, exported)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", response.Code)
+	}
+	if got := jsonBody(t, response)["code"]; got != DaemonHandoffCode {
+		t.Fatalf("code = %v", got)
+	}
+	if !dropped.Load() {
+		t.Fatal("the export's work must be dropped, not left running")
+	}
+}
+
+func TestShutdownInterruptsAPatchExportAndDropsItsWork(t *testing.T) {
+	shutdownInterruptsAnExport(t, "patch",
+		func(backend *FakeBackend, dropped *atomic.Bool) { backend.patchPending = dropped },
+		func(backend *FakeBackend) bool { return backend.patchRequests.Len() > 0 })
+}
+
+func TestShutdownInterruptsABundleExportAndDropsItsWork(t *testing.T) {
+	shutdownInterruptsAnExport(t, "bundle",
+		func(backend *FakeBackend, dropped *atomic.Bool) { backend.bundlePending = dropped },
+		func(backend *FakeBackend) bool { return backend.bundleRequests.Len() > 0 })
+}
+
+func TestAnEmptyBundleIsRefusedRatherThanServedAsAnEmptyFile(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := postJSON(app, "/api/v1/sessions/session-1/export", apiBearer, `{"kind":"bundle"}`)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", response.Code)
+	}
+	if got := jsonBody(t, response)["error"]; got != "no commits beyond the session base" {
+		t.Fatalf("error = %v", got)
+	}
+
+	app, _ = apiApp(t, &FakeBackend{bundleFails: true}, nil)
+	response = postJSON(app, "/api/v1/sessions/session-1/export", apiBearer, `{"kind":"bundle"}`)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", response.Code)
+	}
+	if got := jsonBody(t, response)["error"]; got != "checkpoint storage failed" {
+		t.Fatalf("error = %v", got)
+	}
+}
+
+func TestBundleExportDistinguishesDeferralFromFailure(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		app, _ := apiApp(t, &FakeBackend{bundleFails: fails}, nil)
+		response := postJSON(app, "/api/v1/sessions/session-1/export", apiBearer, `{"kind":"bundle"}`)
+		want := http.StatusConflict
+		if fails {
+			want = http.StatusInternalServerError
+		}
+		if response.Code != want {
+			t.Fatalf("fails=%v: status = %d, want %d", fails, response.Code, want)
+		}
+	}
+}
+
+func TestMissingTargetAccessReturnsActionableConflictForBranchAndBundleExports(t *testing.T) {
+	for _, body := range []string{`{"kind":"bundle"}`, `{"kind":"branch","branch":"saved-work"}`} {
+		app, _ := apiApp(t, &FakeBackend{targetAccessMissing: true}, nil)
+		response := postJSON(app, "/api/v1/sessions/session-1/export", apiBearer, body)
+		if response.Code != http.StatusConflict {
+			t.Fatalf("%s: status = %d, want 409: %s", body, response.Code, response.Body.String())
+		}
+		message, _ := jsonBody(t, response)["error"].(string)
+		if !strings.Contains(message, "session-1") || !strings.Contains(message, "podman") || !strings.Contains(message, "Restore") {
+			t.Fatalf("%s: %s", body, message)
+		}
+	}
+}
+
+func TestFileUploadAcceptsLargeBinaryBodiesAndRejectsUnsafePathsAndLimits(t *testing.T) {
+	backend := &FakeBackend{}
+	app, server := apiApp(t, backend, idleLiveSession)
+	payload := make([]byte, 3*1024*1024)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	response := serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=input/data.bin&overwrite=true", bytes.NewReader(payload)), within, "the upload did not finish")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	if got := jsonBody(t, response)["bytes"]; got != float64(len(payload)) {
+		t.Fatalf("bytes = %v", got)
+	}
+	writes := backend.fileWrites.All()
+	if len(writes) == 0 || writes[0].Path != "input/data.bin" || !bytes.Equal(writes[0].Bytes, payload) || !writes[0].Overwrite {
+		t.Fatalf("the first write is not the upload: %d writes", len(writes))
+	}
+	// As with reads, how far `..` may climb depends on the session's layout, so
+	// only an absolute or empty path is refused here (#1079).
+	for _, path := range []string{"/absolute", ""} {
+		response := serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path="+path, strings.NewReader("bad")), within, "the refusal did not finish")
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("path %q: status = %d, want 400", path, response.Code)
+		}
+	}
+	// Invalid Content-Length header is rejected with 400.
+	badLength := putRequest("/api/v1/sessions/session-1/files?path=badlen", strings.NewReader("bad"))
+	badLength.Header.Set("Content-Length", "not-a-number")
+	if response := serveWithin(t, app, badLength, within, "the refusal did not finish"); response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
+	}
+	// Payloads over 16 MiB are streamed without a 413 cap (#1613).
+	over16MiB := int(checkpoint.MaxSessionFileBytes) + 1
+	large := putRequest("/api/v1/sessions/session-1/files?path=large", bytes.NewReader(make([]byte, over16MiB)))
+	large.Header.Set("Content-Length", strconv.Itoa(over16MiB))
+	response = serveWithin(t, app, large, within, "the large upload did not finish")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	if got := jsonBody(t, response)["bytes"]; got != float64(over16MiB) {
+		t.Fatalf("bytes = %v", got)
+	}
+	server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) { firstSession(snapshot).IsIdle = false })
+	response = serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=busy", strings.NewReader("bad")), within, "the refusal did not finish")
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", response.Code)
+	}
+	if got := backend.fileWrites.Len(); got != 2 {
+		t.Fatalf("%d writes, want 2", got)
+	}
+}
+
+// currentVMRSSKiB is the process's resident set from /proc, or false where
+// there is none.
+func currentVMRSSKiB() (uint64, bool) {
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		if rest, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+			fields := strings.Fields(rest)
+			if len(fields) == 0 {
+				return 0, false
+			}
+			value, err := strconv.ParseUint(fields[0], 10, 64)
+			return value, err == nil
+		}
+	}
+	return 0, false
+}
+
+// patternBody is an upload body generated on the fly: total bytes in chunks
+// of chunk bytes, every chunk filled with fill(index), each also fed to hash.
+type patternBody struct {
+	chunk, total int
+	fill         func(index int) byte
+	hash         io.Writer
+	index        int
+	sent         int
+	pending      []byte
+}
+
+func (b *patternBody) Read(p []byte) (int, error) {
+	if len(b.pending) == 0 {
+		if b.sent >= b.total {
+			return 0, io.EOF
+		}
+		b.pending = bytes.Repeat([]byte{b.fill(b.index)}, b.chunk)
+		if b.hash != nil {
+			b.hash.Write(b.pending)
+		}
+		b.index++
+		b.sent += b.chunk
+	}
+	count := copy(p, b.pending)
+	b.pending = b.pending[count:]
+	return count, nil
+}
+
+// failingBody yields one chunk and then a failure, as a client that
+// disconnects mid-stream.
+type failingBody struct {
+	first []byte
+	err   error
+}
+
+func (b *failingBody) Read(p []byte) (int, error) {
+	if len(b.first) > 0 {
+		count := copy(p, b.first)
+		b.first = b.first[count:]
+		return count, nil
+	}
+	return 0, b.err
+}
+
+// Hard-won: #1613: PUT /api/v1/sessions/{id}/files must stream files > 16 MiB end-to-end with bounded memory and reject mid-stream errors without publishing.
+func TestStreamingFileUploadHandles200MibBoundedRssAndTruncationSafety(t *testing.T) {
+	// VmRSS measures the whole process, including any other tests running in it.
+	if runtime.GOOS == "linux" && !inIsolatedStore(t, "TestStreamingFileUploadHandles200MibBoundedRssAndTruncationSafety") {
+		return
+	}
+	workspace := t.TempDir()
+	backend := &FakeBackend{fileWriteRoot: &workspace}
+	app, _ := apiApp(t, backend, func(snapshot *ViewerSnapshot) { firstSession(snapshot).IsIdle = true })
+
+	// 1. Stream 200 MiB on the fly (never allocating 200 MiB in RAM) and verify
+	//    exact byte count, SHA-256, and bounded process RSS.
+	const totalBytes = 200 * 1024 * 1024
+	const chunkSize = 64 * 1024
+	expectedHash := sha256.New()
+	body := &patternBody{chunk: chunkSize, total: totalBytes, fill: func(index int) byte { return byte((index * 31) % 251) }, hash: expectedHash}
+	rssBefore, haveRSS := currentVMRSSKiB()
+
+	upload := putRequest("/api/v1/sessions/session-1/files?path=big/200mib.bin", body)
+	upload.Header.Set("Content-Length", strconv.Itoa(totalBytes))
+	response := serveWithin(t, app, upload, 2*time.Minute, "the 200 MiB upload did not finish")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	if got := jsonBody(t, response)["bytes"]; got != float64(totalBytes) {
+		t.Fatalf("bytes = %v", got)
+	}
+	if after, ok := currentVMRSSKiB(); haveRSS && ok {
+		var deltaMiB uint64
+		if after > rssBefore {
+			deltaMiB = (after - rssBefore) / 1024
+		}
+		t.Logf("200 MiB streaming upload VmRSS: before=%d KiB, after=%d KiB, delta=%d MiB", rssBefore, after, deltaMiB)
+		if deltaMiB >= 64 {
+			t.Fatalf("200 MiB streaming upload grew VmRSS by %d MiB (before=%d KiB, after=%d KiB)", deltaMiB, rssBefore, after)
+		}
+	}
+
+	destination := filepath.Join(workspace, "big/200mib.bin")
+	info, err := os.Stat(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != totalBytes {
+		t.Fatalf("size = %d", info.Size())
+	}
+	file, err := os.Open(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualHash := sha256.New()
+	if _, err := io.Copy(actualHash, file); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	if !bytes.Equal(actualHash.Sum(nil), expectedHash.Sum(nil)) {
+		t.Fatal("the stored file differs from the upload")
+	}
+
+	// 2. Chunked upload (no Content-Length) > 64 KiB (pipe buffer boundary).
+	chunked := &patternBody{chunk: 64 * 1024, total: 4 * 64 * 1024, fill: func(index int) byte { return byte(index + 1) }}
+	response = serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=chunked.bin", chunked), within, "the chunked upload did not finish")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	if got := jsonBody(t, response)["bytes"]; got != float64(256*1024) {
+		t.Fatalf("bytes = %v", got)
+	}
+	if info, err := os.Stat(filepath.Join(workspace, "chunked.bin")); err != nil || info.Size() != 256*1024 {
+		t.Fatalf("chunked.bin: %v, %v", info, err)
+	}
+
+	// 3. Mid-stream body error (both with Content-Length and chunked) must NOT
+	//    publish a partial file or leave a `.tmp` file behind.
+	for _, failing := range []struct {
+		name    string
+		withLen bool
+	}{{"err-len.bin", true}, {"err-chunked.bin", false}} {
+		broken := &failingBody{first: bytes.Repeat([]byte{0xaa}, 64*1024), err: errors.New("simulated mid-stream disconnect")}
+		httpRequest := putRequest("/api/v1/sessions/session-1/files?path="+failing.name, broken)
+		if failing.withLen {
+			httpRequest.Header.Set("Content-Length", strconv.Itoa(128*1024))
+		}
+		response := serveWithin(t, app, httpRequest, within, "the broken upload did not finish")
+		if response.Code >= 200 && response.Code < 300 {
+			t.Fatalf("%s: status = %d", failing.name, response.Code)
+		}
+		if _, err := os.Stat(filepath.Join(workspace, failing.name)); err == nil {
+			t.Fatalf("%s was published", failing.name)
+		}
+	}
+	entries, err := os.ReadDir(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leftover temp file: %s", entry.Name())
+		}
+	}
+
+	// 4. Overwrite=false vs overwrite=true and symlink refusal on the streaming path.
+	response = serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=chunked.bin", strings.NewReader("nope")), within, "the refusal did not finish")
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", response.Code)
+	}
+	response = serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=chunked.bin&overwrite=true", strings.NewReader("replaced")), within, "the overwrite did not finish")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	if content, err := os.ReadFile(filepath.Join(workspace, "chunked.bin")); err != nil || string(content) != "replaced" {
+		t.Fatalf("chunked.bin = %q, %v", content, err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(filepath.Join(workspace, "chunked.bin"), filepath.Join(workspace, "link.bin")); err != nil {
+			t.Fatal(err)
+		}
+		response = serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=link.bin&overwrite=true", strings.NewReader("escape")), within, "the symlink refusal did not finish")
+		if response.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409", response.Code)
+		}
+		if content, err := os.ReadFile(filepath.Join(workspace, "chunked.bin")); err != nil || string(content) != "replaced" {
+			t.Fatalf("chunked.bin = %q, %v", content, err)
+		}
+	}
+}
+
+func TestPausedStreamingUploadUnblocksOnEarlyRejectAndAbort(t *testing.T) {
+	// 1. Paused body + early rejection (existing destination without overwrite)
+	//    must answer 409 immediately instead of waiting for more body bytes.
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "exists.bin"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backend := &FakeBackend{fileWriteRoot: &workspace}
+	app, _ := apiApp(t, backend, func(snapshot *ViewerSnapshot) { firstSession(snapshot).IsIdle = true })
+	// The body never produces anything, as `stream::pending()`.
+	paused, pausedWriter := io.Pipe()
+	t.Cleanup(func() { pausedWriter.Close() })
+	response := serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=exists.bin", paused), 5*time.Second,
+		"early reject must not wait for paused upload body")
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409: %s", response.Code, response.Body.String())
+	}
+	if content, err := os.ReadFile(filepath.Join(workspace, "exists.bin")); err != nil || string(content) != "keep" {
+		t.Fatalf("exists.bin = %q, %v", content, err)
+	}
+
+	// 2. Client sends one chunk then pauses while the backend's workspace
+	//    barrier fails and aborts the upload body; the blocked reader must
+	//    wake immediately instead of wedging the transfer.
+	backend = &FakeBackend{abortUploadAfterReadStarts: true}
+	app, _ = apiApp(t, backend, func(snapshot *ViewerSnapshot) { firstSession(snapshot).IsIdle = true })
+	stalled, stalledWriter := io.Pipe()
+	t.Cleanup(func() { stalledWriter.Close() })
+	go func() {
+		// One chunk, then nothing: the pipe is held open until cleanup.
+		_, _ = stalledWriter.Write([]byte("partial"))
+	}()
+	response = serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=stalled.bin", stalled), 5*time.Second,
+		"aborted upload must unblock paused reader and finish promptly")
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestStructuredInputsAreListedValidatedAndForwarded(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		firstSession(snapshot).PendingElicitations = []core.ElicitationRequest{inputRequest(t)}
+	})
+	response := getWith(app, "/api/v1/sessions/session-1/elicitations", apiBearer)
+	var listed []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil || len(listed) == 0 {
+		t.Fatalf("body = %s: %v", response.Body.String(), err)
+	}
+	if listed[0]["id"] != "question-1" {
+		t.Fatalf("id = %v", listed[0]["id"])
+	}
+	response = postJSON(app, "/api/v1/sessions/session-1/elicitations/question-1", apiBearer, `{"action":"accept","content":{}}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
+	}
+	if action, ok, _ := server.actions.TryRecv(); ok {
+		t.Fatalf("a refused answer reached the controller: %+v", action.Action)
+	}
+	forwarded := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/elicitations/question-1", jsonAPIHeaders,
+		`{"action":"accept","content":{"name":"example"}}`)
+	action, ok := server.actions.Recv(contextWithin(t))
+	if !ok {
+		t.Fatal("the answer never reached the controller")
+	}
+	respond, isRespond := action.Action.(ControllerActionRespondElicitation)
+	if !isRespond || respond.ElicitationID != "question-1" {
+		t.Fatalf("action = %#v", action.Action)
+	}
+	action.Reply.Send(ActionOutcomeAccepted{})
+	if response := awaitResponse(t, forwarded); response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", response.Code)
+	}
+}
+
+// contextWithin is a context that ends when the test's wait time does.
+func contextWithin(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	t.Cleanup(cancel)
+	return ctx
+}

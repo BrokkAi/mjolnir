@@ -88,6 +88,12 @@ func (s *ShutdownState) signalledChan() <-chan struct{} { return s.notify }
 // or refused.
 var errRuntimeShuttingDown = errors.New("runtime is shutting down")
 
+// IsRuntimeShuttingDown reports whether err is the error of a BlockOn or a
+// spawned off-worker task that shutdown cancelled or refused.
+func IsRuntimeShuttingDown(err error) bool {
+	return errors.Is(err, errRuntimeShuttingDown)
+}
+
 // BlockOnWith runs future to completion from blocking work, treating runtime
 // shutdown as a cancellation: future's context is cancelled when shutdown is
 // signalled, and the call then fails with "runtime is shutting down".
