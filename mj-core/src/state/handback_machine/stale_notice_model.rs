@@ -49,7 +49,7 @@ struct StaleNotice {
     stale_write: bool,
 }
 impl StaleNotice {
-    fn required_faults() -> u16 {
+    fn required_faults() -> u64 {
         Action::all()
             .iter()
             .flat_map(Action::required_faults)

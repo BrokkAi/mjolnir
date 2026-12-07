@@ -414,6 +414,8 @@ pub fn finish_disposition(
 }
 
 #[cfg(test)]
+mod bounded_journal;
+#[cfg(test)]
 mod fault_budget;
 #[cfg(test)]
 mod model;

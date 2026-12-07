@@ -1,34 +1,8 @@
 //! Bounded composition of worker handback, peer receipt and daemon outbox.
+use super::bounded_journal::Journal;
 use super::*;
 use crate::mailbox::delivery_machine::{OutboxRow, RowDecision, RowEvent, apply_row};
 use stateright::{Checker, Model, Property};
-// This scenario has only keys 1 and 2. A fixed-size map keeps its journal
-// windows bounded and avoids allocating on every explored transition.
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-struct Journal([Option<u8>; 3]);
-impl Journal {
-    fn get(&self, key: &u8) -> Option<&u8> {
-        self.0[usize::from(*key)].as_ref()
-    }
-    fn contains_key(&self, key: &u8) -> bool {
-        self.get(key).is_some()
-    }
-    fn insert(&mut self, key: u8, value: u8) {
-        self.0[usize::from(key)] = Some(value);
-    }
-    fn remove(&mut self, key: &u8) {
-        self.0[usize::from(*key)] = None;
-    }
-    fn clear(&mut self) {
-        self.0 = [None; 3];
-    }
-    fn is_empty(&self) -> bool {
-        self.0.iter().all(Option::is_none)
-    }
-    fn values(&self) -> impl Iterator<Item = &u8> {
-        self.0.iter().flatten()
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct State {
@@ -395,7 +369,7 @@ impl HandbackModel {
     fn allows_local_handback(&self) -> bool {
         matches!(self.scenario, Scenario::CrossRoute | Scenario::Full)
     }
-    fn required_faults(&self) -> u16 {
+    fn required_faults(&self) -> u64 {
         Action::all()
             .iter()
             .flat_map(Action::required_faults)
@@ -1861,7 +1835,7 @@ mod parent_gone {
         wrong_fact: bool,
     }
     impl ParentGone {
-        fn required_faults() -> u16 {
+        fn required_faults() -> u64 {
             CloseAction::all()
                 .iter()
                 .flat_map(CloseAction::required_faults)

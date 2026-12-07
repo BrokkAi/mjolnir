@@ -1,28 +1,33 @@
 //! The daemon and child worker lose volatile state independently.
+use super::bounded_journal::Journal;
+use super::fault_budget::{Fault, FaultBudget};
 use super::*;
 use crate::mailbox::delivery_machine::{OutboxRow, RowDecision, RowEvent, apply_row};
 use crate::subagent::SubagentFinishIdentity;
 use stateright::{Checker, Model, Property};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct State {
+    faults: FaultBudget,
     // Durable child journal, daemon store, and parent journal. The two maps
     // retain one identity, the bounded window for this single-turn scenario.
-    handbacks: BTreeMap<u8, u8>,
+    handbacks: Journal,
     noticed: bool,
     marker: bool,
     notice_reply_pending: bool,
     settlement_reply_pending: bool,
-    notice_reply_lost: bool,
-    settlement_reply_lost: bool,
     row: bool,
     outbox_pending: bool,
     outbox_reply: Option<u8>,
-    outbox_reply_lost: bool,
+    attempt_written: bool,
+    attempt_reply: bool,
+    attempt_ready: bool,
+    receipt_write: Option<u8>,
+    receipt_reply: bool,
+    outbox_wait_sweep: bool,
     peer_accepted: Option<u8>,
     outbox_accepted: Option<u8>,
-    receipts: BTreeMap<u8, u8>,
+    receipts: Journal,
     receipt_without_peer_reply: bool,
     row_accepted_ordinal: Option<u8>,
     parent_finished_through: u8,
@@ -33,7 +38,6 @@ struct State {
     daemon_up: bool,
     daemon_observed: bool,
     query_reply: bool,
-    query_reply_lost: bool,
     worker_up: bool,
     open_turn: bool,
     retained_start: bool,
@@ -43,48 +47,78 @@ struct State {
     pending_local_finish: bool,
     peer_inflight: bool,
     peer_reply: Option<u8>,
-    peer_reply_lost: bool,
     parked: bool,
     // Each crash may happen at most once, and witnesses name its window.
-    daemon_crashed: bool,
-    worker_crashed: bool,
     daemon_notice_window: bool,
     worker_receipt_window: bool,
     worker_pending_window: bool,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Action {
-    Notice,
-    NoticeReply,
-    LoseNoticeReply,
-    SettlementReply,
-    LoseSettlementReply,
-    QueryWorker,
-    QueryReply,
-    LoseQueryReply,
-    DaemonCrash,
-    RestartDaemon,
-    PeerSend,
-    ParentAccept,
-    PeerReply,
-    LosePeerReply,
-    RecordReceipt,
-    WorkerCrash,
-    RestartWorker,
-    FinishOpenTurn,
-    Settle,
-    Deliver,
-    DeliveryReply,
-    LoseDeliveryReply,
-    ParentEnd,
-    Park,
+macro_rules! crash_actions {
+    ($($action:ident => [$($fault:ident),*]),* $(,)?) => {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum Action { $($action),* }
+        impl Action {
+            fn all() -> &'static [Self] { &[$(Self::$action),*] }
+            fn required_faults(&self) -> &'static [Fault] { match self { $(Self::$action => &[$(Fault::$fault),*]),* } }
+        }
+    };
+}
+crash_actions! {
+    Notice => [Notice],
+    NoticeReply => [],
+    LoseNoticeReply => [],
+    SettlementReply => [],
+    LoseSettlementReply => [],
+    QueryWorker => [Query],
+    QueryReply => [],
+    LoseQueryReply => [],
+    DaemonCrash => [DaemonCrash],
+    RestartDaemon => [],
+    PeerSend => [],
+    ParentAccept => [Peer],
+    PeerReply => [],
+    LosePeerReply => [],
+    RecordReceipt => [],
+    WorkerCrash => [WorkerCrash],
+    RestartWorker => [],
+    FinishOpenTurn => [],
+    Settle => [Settlement],
+    BeginAttempt => [Attempt],
+    AttemptReply => [],
+    LoseAttemptReply => [],
+    Deliver => [Outbox],
+    DeliveryReply => [],
+    CommitReceipt => [Receipt],
+    ReceiptReply => [],
+    LoseReceiptReply => [],
+    OutboxSweep => [],
+    LoseDeliveryReply => [],
+    ParentEnd => [],
+    Park => [],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CrashCase {
+    CompletedPlain,
+    CompletedCorrection,
+    OpenRetained,
+    OpenEvicted,
 }
 struct CrashModel {
+    case: CrashCase,
     ignore_row_gate: bool,
     receipt_from_outbox: bool,
     forget_recovery: bool,
     keep_volatile: bool,
     ignore_tracker: bool,
+}
+impl CrashModel {
+    fn required_faults(&self) -> u64 {
+        Action::all()
+            .iter()
+            .flat_map(Action::required_faults)
+            .fold(0, |mask, fault| mask | fault.bit())
+    }
 }
 fn identity() -> SubagentFinishIdentity {
     SubagentFinishIdentity::Turn {
@@ -97,28 +131,36 @@ impl Model for CrashModel {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        [
-            (false, false, true),
-            (true, false, true),
-            (true, true, true),
-            (true, true, false),
-        ]
+        [match self.case {
+            CrashCase::CompletedPlain => (false, false, true),
+            CrashCase::CompletedCorrection => (true, false, true),
+            CrashCase::OpenRetained => (true, true, true),
+            CrashCase::OpenEvicted => (true, true, false),
+        }]
         .into_iter()
         .map(|(unanswered, open_turn, retained_start)| State {
-            handbacks: [(1, 1)].into_iter().collect(),
+            faults: FaultBudget::new(self.required_faults(), self.required_faults()),
+            handbacks: {
+                let mut journal = Journal::default();
+                journal.insert(1, 1);
+                journal
+            },
             noticed: false,
             marker: false,
             notice_reply_pending: false,
             settlement_reply_pending: false,
-            notice_reply_lost: false,
-            settlement_reply_lost: false,
             row: false,
             outbox_pending: false,
             outbox_reply: None,
-            outbox_reply_lost: false,
+            attempt_written: false,
+            attempt_reply: false,
+            attempt_ready: false,
+            receipt_write: None,
+            receipt_reply: false,
+            outbox_wait_sweep: false,
             peer_accepted: None,
             outbox_accepted: None,
-            receipts: BTreeMap::new(),
+            receipts: Journal::default(),
             receipt_without_peer_reply: false,
             row_accepted_ordinal: None,
             parent_finished_through: 0,
@@ -128,7 +170,6 @@ impl Model for CrashModel {
             daemon_up: true,
             daemon_observed: false,
             query_reply: false,
-            query_reply_lost: false,
             worker_up: true,
             open_turn,
             retained_start,
@@ -138,10 +179,7 @@ impl Model for CrashModel {
             pending_local_finish: !open_turn,
             peer_inflight: false,
             peer_reply: None,
-            peer_reply_lost: false,
             parked: false,
-            daemon_crashed: false,
-            worker_crashed: false,
             daemon_notice_window: false,
             worker_receipt_window: false,
             worker_pending_window: false,
@@ -154,13 +192,13 @@ impl Model for CrashModel {
         }
         if s.daemon_up && s.notice_reply_pending {
             out.push(Action::NoticeReply);
-            if !s.notice_reply_lost {
+            if s.faults.available(Fault::Notice) {
                 out.push(Action::LoseNoticeReply);
             }
         }
         if s.daemon_up && s.settlement_reply_pending {
             out.push(Action::SettlementReply);
-            if !s.settlement_reply_lost {
+            if s.faults.available(Fault::Settlement) {
                 out.push(Action::LoseSettlementReply);
             }
         }
@@ -169,11 +207,11 @@ impl Model for CrashModel {
         }
         if s.daemon_up && s.query_reply {
             out.push(Action::QueryReply);
-            if !s.query_reply_lost {
+            if s.faults.available(Fault::Query) {
                 out.push(Action::LoseQueryReply);
             }
         }
-        if s.daemon_up && !s.daemon_crashed && !s.parked {
+        if s.daemon_up && s.faults.available(Fault::DaemonCrash) && !s.parked {
             out.push(Action::DaemonCrash);
         }
         if !s.daemon_up {
@@ -187,7 +225,7 @@ impl Model for CrashModel {
         }
         if s.peer_inflight && s.peer_accepted.is_some() && s.peer_reply.is_none() {
             out.push(Action::PeerReply);
-            if !s.peer_reply_lost {
+            if s.faults.available(Fault::Peer) {
                 out.push(Action::LosePeerReply);
             }
         }
@@ -197,7 +235,7 @@ impl Model for CrashModel {
         {
             out.push(Action::RecordReceipt);
         }
-        if s.worker_up && !s.worker_crashed && !s.parked {
+        if s.worker_up && s.faults.available(Fault::WorkerCrash) && !s.parked {
             out.push(Action::WorkerCrash);
         }
         if !s.worker_up {
@@ -209,19 +247,48 @@ impl Model for CrashModel {
         if s.daemon_up && s.daemon_observed && !s.open_turn {
             out.push(Action::Settle);
         }
-        if s.daemon_up && s.outbox_pending && s.outbox_reply.is_none() {
+        if s.daemon_up
+            && s.outbox_pending
+            && s.outbox_reply.is_none()
+            && !s.attempt_reply
+            && !s.attempt_ready
+            && s.receipt_write.is_none()
+            && !s.outbox_wait_sweep
+        {
+            out.push(Action::BeginAttempt);
+        }
+        if s.daemon_up && s.attempt_reply {
+            out.push(Action::AttemptReply);
+            if s.faults.available(Fault::Attempt) {
+                out.push(Action::LoseAttemptReply);
+            }
+        }
+        if s.daemon_up && s.attempt_ready {
             out.push(Action::Deliver);
         }
         if s.daemon_up && s.outbox_reply.is_some() {
             out.push(Action::DeliveryReply);
-            if !s.outbox_reply_lost {
+            if s.faults.available(Fault::Outbox) {
                 out.push(Action::LoseDeliveryReply);
             }
+        }
+        if s.daemon_up && s.receipt_write.is_some() {
+            out.push(Action::CommitReceipt);
+        }
+        if s.daemon_up && s.receipt_reply {
+            out.push(Action::ReceiptReply);
+            if s.faults.available(Fault::Receipt) {
+                out.push(Action::LoseReceiptReply);
+            }
+        }
+        if s.daemon_up && s.outbox_wait_sweep {
+            out.push(Action::OutboxSweep);
         }
         let newest = s
             .row_accepted_ordinal
             .unwrap_or(0)
-            .max(s.peer_accepted.unwrap_or(0));
+            .max(s.peer_accepted.unwrap_or(0))
+            .max(s.outbox_accepted.unwrap_or(0));
         if newest > s.parent_finished_through {
             out.push(Action::ParentEnd);
         }
@@ -247,13 +314,13 @@ impl Model for CrashModel {
             Action::NoticeReply => n.notice_reply_pending = false,
             Action::LoseNoticeReply => {
                 n.notice_reply_pending = false;
-                n.notice_reply_lost = true;
+                n.faults.fire(Fault::Notice);
                 n.daemon_observed = false;
             }
             Action::SettlementReply => n.settlement_reply_pending = false,
             Action::LoseSettlementReply => {
                 n.settlement_reply_pending = false;
-                n.settlement_reply_lost = true;
+                n.faults.fire(Fault::Settlement);
                 n.daemon_observed = false;
             }
             Action::QueryWorker => n.query_reply = true,
@@ -270,16 +337,21 @@ impl Model for CrashModel {
             }
             Action::LoseQueryReply => {
                 n.query_reply = false;
-                n.query_reply_lost = true;
+                n.faults.fire(Fault::Query);
             }
             Action::DaemonCrash => {
                 n.daemon_up = false;
                 n.daemon_observed = false;
                 n.outbox_reply = None;
+                n.attempt_reply = false;
+                n.attempt_ready = false;
+                n.receipt_write = None;
+                n.receipt_reply = false;
+                n.outbox_wait_sweep = false;
                 n.query_reply = false;
                 n.notice_reply_pending = false;
                 n.settlement_reply_pending = false;
-                n.daemon_crashed = true;
+                n.faults.fire(Fault::DaemonCrash);
                 n.daemon_notice_window = s.noticed && !s.marker;
             }
             Action::RestartDaemon => {
@@ -305,7 +377,7 @@ impl Model for CrashModel {
                     return None;
                 }
                 n.peer_inflight = false;
-                n.peer_reply_lost = true;
+                n.faults.fire(Fault::Peer);
             }
             Action::RecordReceipt => {
                 let ordinal = s.peer_reply.or_else(|| {
@@ -331,7 +403,7 @@ impl Model for CrashModel {
                 if !self.keep_volatile {
                     n.peer_reply = None;
                 }
-                n.worker_crashed = true;
+                n.faults.fire(Fault::WorkerCrash);
                 n.worker_receipt_window =
                     s.peer_inflight && s.peer_accepted.is_some() && !s.receipts.contains_key(&1);
                 n.worker_pending_window = s.pending_local_finish;
@@ -341,9 +413,9 @@ impl Model for CrashModel {
             }
             Action::FinishOpenTurn => {
                 n.open_turn = false;
-                n.restarted_open_turn = s.worker_crashed;
-                n.evicted_open_turn = s.worker_crashed && !s.retained_start;
-                let retained = !s.worker_crashed || s.retained_start;
+                n.restarted_open_turn = s.faults.fired(Fault::WorkerCrash);
+                n.evicted_open_turn = s.faults.fired(Fault::WorkerCrash) && !s.retained_start;
+                let retained = s.faults.available(Fault::WorkerCrash) || s.retained_start;
                 let supplied = retained || self.ignore_tracker;
                 let start = tracked_local_turn_start(supplied.then_some(1), Some(1), supplied);
                 let facts = LocalTurnFacts {
@@ -420,31 +492,89 @@ impl Model for CrashModel {
                     SettlementPlan::Skip(_) => return None,
                 }
             }
+            Action::BeginAttempt => {
+                let command = if s.correction { "correction" } else { "plain" };
+                let row = OutboxRow {
+                    accepted: false,
+                    failure: None,
+                    accepted_command_id: None,
+                    accepted_ordinal: None,
+                    attempt_id: s.attempt_written.then(|| "attempt".into()),
+                    attempt_command_id: s.attempt_written.then(|| command.into()),
+                    uncertain_reason: None,
+                };
+                if !matches!(
+                    apply_row(
+                        &row,
+                        RowEvent::BeginAttempt {
+                            attempt_id: "attempt".into(),
+                            command_id: command.into()
+                        }
+                    ),
+                    RowDecision::BeginAttempt { .. }
+                ) {
+                    return None;
+                }
+                n.attempt_written = true;
+                n.attempt_reply = true;
+            }
+            Action::AttemptReply => {
+                n.attempt_reply = false;
+                n.attempt_ready = true;
+            }
+            Action::LoseAttemptReply => {
+                use crate::mailbox::delivery_machine::{
+                    self as delivery, DeliveryEffect, DeliveryEvent, DeliveryRow,
+                };
+                let key = if s.correction { "correction" } else { "plain" };
+                let mut machine = delivery::recover("parent", &[DeliveryRow { key: key.into() }]);
+                delivery::step(
+                    &mut machine,
+                    DeliveryEvent::Sweep {
+                        attempt_id: "attempt".into(),
+                    },
+                );
+                if !delivery::step(&mut machine, DeliveryEvent::AttemptRecordFailed)
+                    .iter()
+                    .any(|effect| matches!(effect, DeliveryEffect::Wait { .. }))
+                {
+                    return None;
+                }
+                n.attempt_reply = false;
+                n.outbox_wait_sweep = true;
+                n.faults.fire(Fault::Attempt);
+            }
             Action::Deliver => {
                 let ordinal = if s.correction {
                     2
                 } else {
                     s.peer_accepted.unwrap_or(2)
                 };
+                n.attempt_ready = false;
                 n.outbox_accepted = Some(ordinal);
                 n.outbox_reply = Some(ordinal);
             }
             Action::DeliveryReply => {
-                let ordinal = s.outbox_reply?;
+                n.receipt_write = s.outbox_reply;
+                n.outbox_reply = None;
+            }
+            Action::CommitReceipt => {
+                let ordinal = s.receipt_write?;
+                let command = if s.correction { "correction" } else { "plain" };
                 let row = OutboxRow {
                     accepted: false,
                     failure: None,
                     accepted_command_id: None,
                     accepted_ordinal: None,
-                    attempt_id: Some("attempt".into()),
-                    attempt_command_id: Some("plain".into()),
+                    attempt_id: s.attempt_written.then(|| "attempt".into()),
+                    attempt_command_id: s.attempt_written.then(|| command.into()),
                     uncertain_reason: None,
                 };
                 if !matches!(
                     apply_row(
                         &row,
                         RowEvent::Accepted {
-                            command_id: "plain".into(),
+                            command_id: command.into(),
                             ordinal: ordinal.into(),
                             attempt_id: "attempt".into()
                         }
@@ -454,18 +584,49 @@ impl Model for CrashModel {
                     return None;
                 }
                 n.outbox_pending = false;
-                n.outbox_reply = None;
+                n.receipt_write = None;
                 n.row_accepted_ordinal = Some(ordinal);
+                n.receipt_reply = true;
+            }
+            Action::ReceiptReply => n.receipt_reply = false,
+            Action::LoseReceiptReply => {
+                n.receipt_reply = false;
+                n.faults.fire(Fault::Receipt);
+                n.daemon_observed = false;
             }
             Action::LoseDeliveryReply => {
+                use crate::mailbox::delivery_machine::{
+                    self as delivery, AttemptResult, DeliveryEffect, DeliveryEvent, DeliveryRow,
+                };
+                let key = if s.correction { "correction" } else { "plain" };
+                let mut machine = delivery::recover("parent", &[DeliveryRow { key: key.into() }]);
+                delivery::step(
+                    &mut machine,
+                    DeliveryEvent::Sweep {
+                        attempt_id: "attempt".into(),
+                    },
+                );
+                delivery::step(&mut machine, DeliveryEvent::AttemptRecorded);
+                if !delivery::step(
+                    &mut machine,
+                    DeliveryEvent::AttemptResult(AttemptResult::Retry),
+                )
+                .iter()
+                .any(|effect| matches!(effect, DeliveryEffect::Wait { .. }))
+                {
+                    return None;
+                }
                 n.outbox_reply = None;
-                n.outbox_reply_lost = true;
+                n.outbox_wait_sweep = true;
+                n.faults.fire(Fault::Outbox);
             }
+            Action::OutboxSweep => n.outbox_wait_sweep = false,
             Action::ParentEnd => {
                 n.parent_finished_through = s
                     .row_accepted_ordinal
                     .unwrap_or(0)
-                    .max(s.peer_accepted.unwrap_or(0));
+                    .max(s.peer_accepted.unwrap_or(0))
+                    .max(s.outbox_accepted.unwrap_or(0));
             }
             Action::Park => {
                 let parent_wait = s
@@ -495,7 +656,7 @@ impl Model for CrashModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![
+        let mut properties = vec![
             Property::always("evicted_open_turn_defers", |_, s: &State| {
                 !s.untracked_local_report
             }),
@@ -528,27 +689,6 @@ impl Model for CrashModel {
                     && (s.worker_up
                         || (!s.pending_local_finish && !s.peer_inflight && s.peer_reply.is_none()))
             }),
-            Property::sometimes("retained_open_turn_restarts", |_, s: &State| {
-                s.restarted_open_turn && !s.evicted_open_turn
-            }),
-            Property::sometimes("evicted_open_turn_restarts", |_, s: &State| {
-                s.restarted_open_turn && s.evicted_open_turn
-            }),
-            Property::sometimes("query_reply_loss_reachable", |_, s: &State| {
-                s.query_reply_lost
-            }),
-            Property::sometimes("notice_commit_reply_loss_reachable", |_, s: &State| {
-                s.notice_reply_lost
-            }),
-            Property::sometimes("settlement_commit_reply_loss_reachable", |_, s: &State| {
-                s.settlement_reply_lost
-            }),
-            Property::sometimes("outbox_reply_loss_reachable", |_, s: &State| {
-                s.outbox_reply_lost
-            }),
-            Property::sometimes("peer_reply_loss_reachable", |_, s: &State| {
-                s.peer_reply_lost
-            }),
             Property::sometimes("worker_pending_finish_crash_reachable", |_, s: &State| {
                 s.worker_pending_window
             }),
@@ -565,13 +705,77 @@ impl Model for CrashModel {
                     && s.worker_up
                     && s.parked
             }),
-        ]
+        ];
+        if self.case == CrashCase::OpenRetained {
+            properties.push(Property::sometimes(
+                "retained_open_turn_restarts",
+                |_, s: &State| s.restarted_open_turn && !s.evicted_open_turn,
+            ));
+        }
+        if self.case == CrashCase::OpenEvicted {
+            properties.push(Property::sometimes(
+                "evicted_open_turn_restarts",
+                |_, s: &State| s.restarted_open_turn && s.evicted_open_turn,
+            ));
+        }
+        for action in Action::all() {
+            for fault in action.required_faults() {
+                properties.push(match fault {
+                    Fault::DaemonCrash => {
+                        Property::sometimes("daemon_crash_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::DaemonCrash)
+                        })
+                    }
+                    Fault::WorkerCrash => {
+                        Property::sometimes("worker_crash_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::WorkerCrash)
+                        })
+                    }
+                    Fault::Query => {
+                        Property::sometimes("query_reply_loss_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::Query)
+                        })
+                    }
+                    Fault::Peer => {
+                        Property::sometimes("peer_reply_loss_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::Peer)
+                        })
+                    }
+                    Fault::Notice => {
+                        Property::sometimes("notice_reply_loss_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::Notice)
+                        })
+                    }
+                    Fault::Settlement => {
+                        Property::sometimes("settlement_reply_loss_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::Settlement)
+                        })
+                    }
+                    Fault::Attempt => {
+                        Property::sometimes("attempt_reply_loss_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::Attempt)
+                        })
+                    }
+                    Fault::Receipt => Property::sometimes(
+                        "receipt_commit_reply_loss_reachable",
+                        |_, s: &State| s.faults.fired(Fault::Receipt),
+                    ),
+                    Fault::Outbox => {
+                        Property::sometimes("outbox_reply_loss_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::Outbox)
+                        })
+                    }
+                    _ => unreachable!("fault is not used in crash scenario"),
+                });
+            }
+        }
+        properties
     }
 }
-#[test]
-fn daemon_and_worker_crashes_recover_from_durable_state() {
+fn check_crash_case(case: CrashCase) {
     let started = std::time::Instant::now();
     let model = CrashModel {
+        case,
         ignore_row_gate: false,
         receipt_from_outbox: false,
         forget_recovery: false,
@@ -579,7 +783,7 @@ fn daemon_and_worker_crashes_recover_from_durable_state() {
         ignore_tracker: false,
     };
     crate::model_check::assert_acyclic(&model);
-    let checker = model.checker().spawn_bfs().join();
+    let checker = model.checker().threads(2).spawn_bfs().join();
     println!(
         "model_metrics states={} unique={} elapsed={:?}",
         checker.state_count(),
@@ -588,10 +792,27 @@ fn daemon_and_worker_crashes_recover_from_durable_state() {
     );
     checker.assert_properties();
 }
+#[test]
+fn completed_plain_crash_recovery() {
+    check_crash_case(CrashCase::CompletedPlain);
+}
+#[test]
+fn completed_correction_crash_recovery() {
+    check_crash_case(CrashCase::CompletedCorrection);
+}
+#[test]
+fn retained_open_turn_crash_recovery() {
+    check_crash_case(CrashCase::OpenRetained);
+}
+#[test]
+fn evicted_open_turn_crash_recovery() {
+    check_crash_case(CrashCase::OpenEvicted);
+}
 
 #[test]
 fn park_ignores_authorizing_row_turn_mutant() {
     let checker = CrashModel {
+        case: CrashCase::CompletedCorrection,
         ignore_row_gate: true,
         receipt_from_outbox: false,
         forget_recovery: false,
@@ -615,6 +836,7 @@ fn park_ignores_authorizing_row_turn_mutant() {
 #[test]
 fn outbox_acceptance_is_used_as_peer_receipt_mutant() {
     let checker = CrashModel {
+        case: CrashCase::CompletedPlain,
         ignore_row_gate: false,
         receipt_from_outbox: true,
         forget_recovery: false,
@@ -638,6 +860,7 @@ fn outbox_acceptance_is_used_as_peer_receipt_mutant() {
 #[test]
 fn recovery_discards_rediscovered_work_mutant() {
     let model = CrashModel {
+        case: CrashCase::CompletedPlain,
         ignore_row_gate: false,
         receipt_from_outbox: false,
         forget_recovery: true,
@@ -653,6 +876,7 @@ fn recovery_discards_rediscovered_work_mutant() {
 #[test]
 fn worker_crash_keeps_volatile_state_mutant() {
     let checker = CrashModel {
+        case: CrashCase::CompletedPlain,
         ignore_row_gate: false,
         receipt_from_outbox: false,
         forget_recovery: false,
@@ -675,6 +899,7 @@ fn worker_crash_keeps_volatile_state_mutant() {
 #[test]
 fn outbox_receipt_without_parent_peer_acceptance_mutant() {
     let checker = CrashModel {
+        case: CrashCase::CompletedPlain,
         ignore_row_gate: false,
         receipt_from_outbox: true,
         forget_recovery: false,
@@ -698,6 +923,7 @@ fn outbox_receipt_without_parent_peer_acceptance_mutant() {
 #[test]
 fn evicted_start_is_fabricated_mutant() {
     let checker = CrashModel {
+        case: CrashCase::OpenEvicted,
         ignore_row_gate: false,
         receipt_from_outbox: false,
         forget_recovery: false,

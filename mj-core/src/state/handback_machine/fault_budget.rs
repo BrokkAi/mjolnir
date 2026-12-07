@@ -20,17 +20,23 @@ pub(super) enum Fault {
     FollowUp,
 }
 impl Fault {
-    pub(super) fn bit(self) -> u16 {
+    pub(super) fn bit(self) -> u64 {
         1 << self as u8
     }
 }
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) struct FaultBudget {
-    allowed: u16,
-    fired: u16,
+    allowed: u64,
+    fired: u64,
 }
 impl FaultBudget {
-    pub(super) fn new(required: u16, offered: u16) -> Self {
+    pub(super) fn new(required: u64, offered: u64) -> Self {
+        let processes = Fault::DaemonCrash.bit() | Fault::WorkerCrash.bit();
+        assert_eq!(
+            required & processes,
+            processes,
+            "every process scenario requires daemon and worker crashes"
+        );
         assert_eq!(
             required & offered,
             required,
@@ -62,5 +68,13 @@ impl FaultBudget {
 #[test]
 #[should_panic(expected = "an applicable fault has zero budget")]
 fn zero_fault_budget_is_rejected() {
-    FaultBudget::new(Fault::Peer.bit(), 0);
+    let processes = Fault::DaemonCrash.bit() | Fault::WorkerCrash.bit();
+    FaultBudget::new(processes | Fault::Peer.bit(), processes);
+}
+
+#[test]
+#[should_panic(expected = "every process scenario requires daemon and worker crashes")]
+fn missing_process_crash_is_rejected() {
+    let required = Fault::WorkerCrash.bit();
+    FaultBudget::new(required, required);
 }
