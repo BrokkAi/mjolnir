@@ -555,7 +555,12 @@ type MoveOutcome struct {
 	TargetTemplateID string  `json:"target_template_id"`
 	Outcome          string  `json:"outcome"`
 	Error            *string `json:"error"`
-	Recovery         *string `json:"recovery"`
+	// PublicError is the public sentence for a failed Move, captured when the
+	// Move finished so a later queued turn clearing the session's last_error
+	// cannot erase the notice. In-process only (serde-skipped): older clients
+	// reject unknown fields, so this must not join the wire shape.
+	PublicError *string `json:"-"`
+	Recovery    *string `json:"recovery"`
 }
 
 func (o *MoveOutcome) UnmarshalJSON(data []byte) error {
