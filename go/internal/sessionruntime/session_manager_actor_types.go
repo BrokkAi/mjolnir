@@ -395,7 +395,10 @@ func (l *ActorLifecycle) ReturnLease(leaseID uint64) bool {
 	if l.ActiveLease == nil || l.ActiveLease.ID != leaseID {
 		return false
 	}
+	// The lease's admission ends with the lease (Rust drops the tuple).
+	admission := l.ActiveLease.Admission
 	l.ActiveLease = nil
+	admission.Release()
 	return true
 }
 
