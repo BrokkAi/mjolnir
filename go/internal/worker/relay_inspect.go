@@ -152,6 +152,17 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 	if err := json.Unmarshal(state, &snapshot); err != nil {
 		return nil, fmt.Errorf("parse relay snapshot: %w", err)
 	}
+	// The receipt and summary modes need only what the snapshot has not
+	// absorbed, so they read no sealed segment that ends before it and keep
+	// no event before its frontier. Exporting the events needs them all.
+	var tailOnly bool
+	switch mode {
+	case "receipt-check", "summary":
+		tailOnly = true
+	case "export-events":
+	default:
+		return nil, fmt.Errorf("unknown inspect mode %s", mode)
+	}
 	var events []core.RelayEvent
 	journal := filepath.Join(root, core.RelayJournalDir)
 	entries, err := os.ReadDir(journal)
@@ -159,11 +170,24 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 	case err == nil:
 		for _, entry := range entries {
 			path := filepath.Join(journal, entry.Name())
-			if entry.Name() != core.RelayActiveSegment && filepath.Ext(path) != ".gz" {
+			isActive := entry.Name() == core.RelayActiveSegment
+			isSealed := filepath.Ext(path) == ".gz"
+			if isSealed && tailOnly {
+				span, err := sealedRelayJournalMetadata(path)
+				if err != nil {
+					return nil, err
+				}
+				if span.fileLastOrdinal < snapshot.LatestOrdinal {
+					continue
+				}
+			}
+			if !isActive && !isSealed {
 				continue
 			}
 			if _, err := visitRelayJournalFile(path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
-				events = append(events, event)
+				if !tailOnly || event.Ordinal >= snapshot.LatestOrdinal {
+					events = append(events, event)
+				}
 				return false, nil
 			}); err != nil {
 				return nil, err
