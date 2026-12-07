@@ -55,6 +55,9 @@ enum Mutant {
     ErrorBeforeStop,
     /// ba6c34276: a refused first prompt leaves its worker running.
     RejectionSkipsStop,
+    /// 406d3add2 and 70bf11c36 residual: nothing restarts the worker of a
+    /// child whose park stopped it but never recorded `Parked`.
+    NoActorRecovery,
     /// 1319afce6: the coordinator re-parks a turn it already settled.
     ReparksSettledTurn,
     /// The wake commit does not guard on the record still being `Parked`.
@@ -196,6 +199,7 @@ const REJECT_STALE: u16 = 1 << 9;
 const WAKE_FAIL: u16 = 1 << 10;
 const PROBE_FAIL: u16 = 1 << 11;
 const REJECT_LEGIT: u16 = 1 << 12;
+const REPLY_LOST: u16 = 1 << 13;
 
 // Ghost facts: set when an action does something a property forbids.
 const PREEMPTED_OWNER: u32 = 1 << 0;
@@ -296,6 +300,7 @@ enum Action {
     ParkWriteNative,
     ParkWriteParked,
     ParkRelease,
+    ParkFails,
     InputDeliver,
     MailDeliver,
     UnparkRequest,
@@ -702,6 +707,12 @@ impl Model for Child {
             if self.mutant == Mutant::ParkedWriteAfterRelease && step == PStep::NativeWritten {
                 a.push(Action::ParkRelease);
             }
+            // The stop's reply is lost, or the stop fails: the park gives up.
+            if self.fault(s, REPLY_LOST)
+                && matches!(step, PStep::Barrier | PStep::Stopped | PStep::NativeWritten)
+            {
+                a.push(Action::ParkFails);
+            }
         }
 
         // Input and mail.
@@ -785,6 +796,7 @@ impl Model for Child {
             && s.rec == Rec::Running
             && s.worker == Worker::Dead
             && !s.close_req
+            && self.mutant != Mutant::NoActorRecovery
         {
             a.push(Action::ActorRecover);
         }
@@ -1156,6 +1168,15 @@ impl Model for Child {
                     step: PStep::ParkedWritten,
                     cancelled,
                 };
+            }
+            Action::ParkFails => {
+                n.used |= REPLY_LOST;
+                let Lc::Park { failure, .. } = s.lc else {
+                    return None;
+                };
+                n.lc = Lc::None;
+                n.attempts += 1;
+                n.stop_outcome = failure.then_some(ParkOutcome::Busy);
             }
             Action::ParkRelease => {
                 let Lc::Park { failure, step, .. } = s.lc else {
@@ -1671,7 +1692,7 @@ fn finished_child_survives_daemon_crash_and_handoff() {
         "finished/crash+drain",
         Child::new(
             Scenario::Finished,
-            CRASH | WORKER_CRASH | DRAIN | SEND | MAIL,
+            CRASH | WORKER_CRASH | DRAIN | SEND | MAIL | REPLY_LOST,
         )
         .witnessing(&["a_child_gets_parked", "a_parked_child_is_woken"]),
     );
@@ -1846,6 +1867,10 @@ mutants! {
     // The wake commit's `WHERE state='parked'` guard.
     wake_commit_overwrites_a_closing_record_mutant
         : UnparkIgnoresClose, Parked, SEND | CLOSE => "closing_is_never_woken";
+    // 406d3add2, 70bf11c36: a park that stopped the worker but never recorded
+    // `Parked` leaves a stopped worker under a running record.
+    stopped_worker_under_a_running_record_is_never_recovered_mutant
+        : NoActorRecovery, Finished, REPLY_LOST => "quiescent_record_matches_worker";
     // 64701b233
     teardown_leaves_the_boot_intent_mutant
         : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";
