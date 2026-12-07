@@ -582,6 +582,9 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 	// iterations so a checkpoint whose wake already drained its prefix claims
 	// as soon as blocking work finishes, even under a live event flood.
 	var checkpointWatermark uint64
+	// A dispatch wake consumed during work capture, kept so the wake arm
+	// still runs and advances checkpointWatermark.
+	var wakePending bool
 	if err := dispatchPendingAsync(&checkpointWatermark, events, relay, commands, inFlight, configuration.isReady(), userShells); err != nil {
 		return err
 	}
@@ -589,7 +592,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		if capture == nil {
 			return nil
 		}
-		return &DispatchCapture{observer: capture, wakes: dispatchWakes}
+		return &DispatchCapture{observer: capture, wakes: dispatchWakes, wakePending: &wakePending}
 	}
 	dispatch := func() error {
 		return dispatchPendingAsync(&checkpointWatermark, events, relay, commands, inFlight, configuration.isReady(), userShells)
@@ -874,6 +877,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			return false, core.WorkerHarnessStartupFailure{Message: cause}
 		}
 		onWake := func() (bool, error) {
+			wakePending = false
 			// A wake only says durable work may now be available. Runtime
 			// events already in the channel always belong before any newly
 			// admitted checkpoint cut. Sample the relay ordinal before taking
@@ -1089,6 +1093,9 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			default:
 			}
 		}
+		if action == nil && wakePending {
+			action = onWake
+		}
 		if action == nil {
 			select {
 			case <-dispatchWakes.receive():
@@ -1267,6 +1274,10 @@ func recoverAuthentication(relay *RelayCell) error {
 type DispatchCapture struct {
 	observer *WorkObserver
 	wakes    *dispatchWakeChannel
+	// wakePending is set when the capture consumed a dispatch wake, so the
+	// coordinator's wake arm still runs afterwards, advances its checkpoint
+	// watermark and claims a BeginCheckpoint accepted during the capture.
+	wakePending *bool
 }
 
 // captureWhileOpen observes a sub-agent's work for the prompt that is
@@ -1318,6 +1329,7 @@ func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *Rela
 		case <-ctx.Done():
 			return core.WorkFactsUnavailable("the worker stopped while the turn's observation was being taken")
 		case <-capture.wakes.receive():
+			*capture.wakePending = true
 			if endsForCommand() {
 				return core.WorkFactsUnavailable(commandAccepted)
 			}
