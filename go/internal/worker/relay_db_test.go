@@ -1104,3 +1104,75 @@ func relayDBOpenOrMigrateForTest(root, sessionID string) (*relayDB, core.RelaySn
 	dbNoErr(err)
 	return db, snapshot
 }
+
+func TestLegacyImportRejectsSnapshotDigestMismatchAtRetainedFrontier(t *testing.T) {
+	root := t.TempDir()
+	snap := core.NewRelaySnapshot("test")
+	snap.LatestOrdinal = 5
+	snap.LatestDigest = strings.Repeat("a", 64)
+	snap.AcknowledgedThrough = 5
+	snap.AcknowledgedDigest = strings.Repeat("b", 64)
+	snap.RecoveryFloorOrdinal = 5
+	snap.RecoveryFloorDigest = strings.Repeat("b", 64)
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(snap)), 0o666))
+	_, _, err := relayDBOpenOrMigrate(root, "test")
+	if err == nil {
+		t.Fatal("conflicting snapshot and retained digests must fail")
+	}
+	if !strings.Contains(err.Error(), "conflicts with retained frontier") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Legacy state must stay untouched on rejection.
+	if relayPathExists(filepath.Join(root, core.RelayDBFile)) {
+		t.Fatal("a rejected import left a database")
+	}
+}
+
+func TestLegacyImportRecoversRetainedPendingQuestionDespiteDamagedOlderHistory(t *testing.T) {
+	root := t.TempDir()
+	snap := core.NewRelaySnapshot("test")
+	request := core.ElicitationRequest{ID: "q-retained", Message: "Proceed?", Fields: []core.ElicitationField{}}
+	observations := []core.RelayObservation{
+		core.RelayObservationWarning{Message: "old"},
+		core.RelayObservationWarning{Message: "ack-point"},
+		core.RelayObservationElicitationRequested{Request: request},
+	}
+	var events []core.RelayEvent
+	for index, observation := range observations {
+		ordinal := uint64(index + 1)
+		event := core.RelayEvent{
+			Ordinal:        ordinal,
+			Format:         core.RelayEventFormatV1,
+			PreviousDigest: snap.LatestDigest,
+			RecordedAtMs:   int64(ordinal),
+			Observation:    observation,
+		}
+		event.Digest = dbMust(core.RelayEventDigest(&event))
+		dbNoErr(core.ApplyRelayEvent(&snap, &event))
+		events = append(events, event)
+	}
+	// Simulate a pre-pending-elicitations legacy snapshot where
+	// `assessment_questions` records both an older missing ID and a retained
+	// ID, while `pending_elicitations` is empty and the older segment between
+	// recovery_floor (0) and ack (2) is damaged.
+	snap.RecoveryFloorOrdinal = 0
+	snap.RecoveryFloorDigest = core.NewRelaySnapshot("test").LatestDigest
+	snap.AcknowledgedThrough = 2
+	snap.AcknowledgedDigest = events[1].Digest
+	snap.AssessmentQuestions = append(snap.AssessmentQuestions, "q-old", "q-retained")
+	clear(snap.PendingElicitations)
+	journal := filepath.Join(root, core.RelayJournalDir)
+	dbNoErr(os.MkdirAll(journal, 0o777))
+	dbNoErr(os.WriteFile(filepath.Join(journal, "segment-1-2.jsonl.gz"), []byte("damaged gzip bytes"), 0o666))
+	dbNoErr(os.WriteFile(filepath.Join(journal, core.RelayActiveSegment), append(dbMust(core.SerdeJSON(events[2])), '\n'), 0o666))
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(snap)), 0o666))
+	db, imported := dbOpen(root)
+	defer dbClose(db)
+	retained, ok := imported.PendingElicitations["q-retained"]
+	if !ok || retained == nil || !core.ValueEqual(*retained, request) {
+		t.Fatalf("retained pending question body must be recovered even when older segment is damaged: %+v, %v", retained, ok)
+	}
+	if old, ok := imported.PendingElicitations["q-old"]; !ok || old != nil {
+		t.Fatalf("genuinely unrecoverable older ID stays marked unavailable: %+v, %v", old, ok)
+	}
+}

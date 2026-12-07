@@ -312,13 +312,30 @@ func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnap
 	}
 	retainedThrough := snapshot.RetainedThrough()
 	retainedDigest := snapshot.RetainedDigest()
+	for _, frontier := range []struct {
+		name    string
+		ordinal uint64
+		digest  string
+	}{
+		{"snapshot", snapshot.LatestOrdinal, snapshot.LatestDigest},
+		{"acknowledgement", snapshot.AcknowledgedThrough, snapshot.AcknowledgedDigest},
+		{"recovery floor", snapshot.RecoveryFloorOrdinal, snapshot.RecoveryFloorDigest},
+	} {
+		if frontier.ordinal == retainedThrough && frontier.digest != retainedDigest {
+			return core.RelaySnapshot{}, fmt.Errorf("relay %s digest conflicts with retained frontier", frontier.name)
+		}
+	}
 	last := retainedThrough
 	for _, file := range files {
 		last = max(last, file.last)
 	}
+	recoveredQuestions := map[string]core.ElicitationRequest{}
 	ordinal, _, err := relayDBWalkJournalRange(files, retainedThrough, retainedDigest, last, func(event core.RelayEvent) error {
 		if event.Ordinal == originalOrdinal && event.Digest != snapshot.LatestDigest {
 			return errors.New("snapshot frontier digest conflicts")
+		}
+		if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok {
+			recoveredQuestions[requested.Request.ID] = requested.Request
 		}
 		if event.Ordinal > originalOrdinal {
 			if _, isUpdate := event.Observation.(core.RelayObservationSessionUpdate); core.ObservationChangesState(event.Observation) || isUpdate {
@@ -349,19 +366,30 @@ func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnap
 	needsNativeScan := snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil && !snapshot.NativeSessionUsed &&
 		!(snapshot.NativeSessionOpenedOrdinal != nil && *snapshot.NativeSessionOpenedOrdinal > snapshot.RecoveryFloorOrdinal)
 	missingQuestions := missingLegacyElicitations(&snapshot)
-	switch {
-	case needsNativeScan || len(missingQuestions) != 0:
+	for id := range recoveredQuestions {
+		if _, missing := missingQuestions[id]; !missing {
+			delete(recoveredQuestions, id)
+		}
+	}
+	stillMissingQuestions := false
+	for id := range missingQuestions {
+		if _, recovered := recoveredQuestions[id]; !recovered {
+			stillMissingQuestions = true
+		}
+	}
+	if needsNativeScan || stillMissingQuestions {
 		startOrdinal := min(snapshot.AcknowledgedThrough, snapshot.RecoveryFloorOrdinal)
 		startDigest := snapshot.RecoveryFloorDigest
 		if startOrdinal == snapshot.AcknowledgedThrough {
 			startDigest = snapshot.AcknowledgedDigest
 		}
 		var evidence NativeHistoryEvidence
-		recoveredQuestions := map[string]core.ElicitationRequest{}
 		_, _, scanErr := relayDBWalkJournalRange(files, startOrdinal, startDigest, snapshot.LatestOrdinal, func(event core.RelayEvent) error {
-			if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok && len(missingQuestions) != 0 {
+			if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok && stillMissingQuestions {
 				if _, wanted := missingQuestions[requested.Request.ID]; wanted {
-					recoveredQuestions[requested.Request.ID] = requested.Request
+					if _, known := recoveredQuestions[requested.Request.ID]; !known {
+						recoveredQuestions[requested.Request.ID] = requested.Request
+					}
 				}
 			}
 			if needsNativeScan {
@@ -374,13 +402,18 @@ func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnap
 		}
 		if len(missingQuestions) != 0 {
 			if scanErr != nil {
-				slog.Warn(fmt.Sprintf("could not read legacy pending question history; preserving unavailable IDs: %v", scanErr),
+				slog.Warn(fmt.Sprintf("could not read legacy pending question history; preserving recovered and unavailable IDs: %v", scanErr),
 					"session_id", snapshot.SessionID)
 			}
 			applyRecoveredPendingElicitations(&snapshot, missingQuestions, recoveredQuestions)
 		}
-	case snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil:
-		applyRecoveredNativeHistoryEvidence(&snapshot, NativeHistoryEvidence{}, nil)
+	} else {
+		if len(missingQuestions) != 0 {
+			applyRecoveredPendingElicitations(&snapshot, missingQuestions, recoveredQuestions)
+		}
+		if snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil {
+			applyRecoveredNativeHistoryEvidence(&snapshot, NativeHistoryEvidence{}, nil)
+		}
 	}
 	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
 		return core.RelaySnapshot{}, err
