@@ -655,7 +655,8 @@ func (a *sessionActor) beginPass() bool {
 			}()
 			// The receipt carries the exclusion on; every other end releases
 			// it here, as dropping the guard does.
-			if receipt == nil || !resultTx.Send(Result[*FinalSyncReceipt]{Value: receipt, Err: err}) {
+			sent := resultTx.Send(Result[*FinalSyncReceipt]{Value: receipt, Err: err})
+			if receipt == nil || !sent {
 				guard.Release()
 			}
 			return err
