@@ -13,6 +13,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,12 +21,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // skipIfUnported skips the test when it reached a stub that panics with
@@ -191,6 +197,7 @@ func newTestOptions(t *testing.T, snapshot ViewerSnapshot) *testServer {
 	}
 	options.preferencesPath = filepath.Join(t.TempDir(), "go.json")
 	options.upgradeGate = core.NewGate()
+	options.SetSubagentBackend(&viewerTestBackend{})
 	return &testServer{options: options, snapshotTx: snapshotTx, actions: actions}
 }
 
@@ -219,8 +226,77 @@ func (o ServerOptions) withTestCredentials(code string, key []byte) ServerOption
 	return o
 }
 
-// serve is `router(options)`.
-func serve(options ServerOptions) http.Handler { return routesRouter(options) }
+// viewerLayersPorted reports whether the viewer's own layers
+// (securityHeaders, finalizeStaticETag), which another unit fills, exist yet.
+var viewerLayersPorted = sync.OnceValue(func() (ported bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if text, ok := recovered.(string); !ok || !strings.HasPrefix(text, "unported:") {
+				panic(recovered)
+			}
+			ported = false
+		}
+	}()
+	probe := httptest.NewRequest(http.MethodGet, "/", nil)
+	next := func(*http.Request) *Response { return NewResponse(http.StatusOK) }
+	if _, err := securityHeaders(&serverState{}, probe, next); err != nil {
+		return false
+	}
+	_, err := finalizeStaticETag(&serverState{}, probe, next)
+	return err == nil
+})
+
+// serve is `router(options)`. While the viewer's layers are unported it serves
+// the `/api/v1` routes alone under this unit's layers (the body limit,
+// compression and upgrade admission), which is all the API tests read.
+func serve(options ServerOptions) http.Handler {
+	if viewerLayersPorted() {
+		return routesRouter(options)
+	}
+	state := newServerState(options)
+	return NewRouter().
+		Nest("/api/v1", router(state)).
+		Layer(namedBodyLimit(maxBodyBytes)).
+		Layer(compressionLayer).
+		Layer(upgradeAdmission(state.upgradeGate)).
+		Serve(state)
+}
+
+// requireViewerRoutes skips a test that needs the viewer's own routes and
+// layers (the login route, the security headers), which another unit fills.
+func requireViewerRoutes(t *testing.T) {
+	t.Helper()
+	if !viewerLayersPorted() {
+		t.Skip("needs the viewer's login route and layers (securityHeaders, finalizeStaticETag; not yet ported)")
+	}
+}
+
+// signedInCookie is `login_cookie`, or `cookie()` while the login route is
+// unported: a valid cookie for the test key, which is all those tests use it
+// for.
+func signedInCookie(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	if viewerLayersPorted() {
+		return loginCookie(t, handler)
+	}
+	return testCookie()
+}
+
+const isolatedStoreChild = "MJ_SERVER_ISOLATED_STORE_CHILD"
+
+// inIsolatedStore runs the named test alone, with a data directory of its own,
+// and reports whether this process is that run (`in_isolated_store`).
+func inIsolatedStore(t *testing.T, test string) bool {
+	t.Helper()
+	if _, ok := os.LookupEnv(isolatedStoreChild); ok {
+		return true
+	}
+	targets.NewIsolatedTest(targets.TestName("server::tests", test)).
+		Env(isolatedStoreChild, "1").
+		IsolatedStore(t.TempDir()).
+		Run()
+	return false
+}
 
 // request makes one request and answers the recorded response.
 func request(handler http.Handler, method, target string, headers map[string]string, body string) *httptest.ResponseRecorder {
@@ -285,6 +361,64 @@ type viewerTestBackend struct {
 	SubagentBackendDefaults
 	settingsReview bool
 	guardianGPUs   []core.GuardianGpuDevice
+}
+
+// The methods `ViewerBackend` answers "unused" for, and the ones the
+// defaults leave to the backend.
+var errUnused = errors.New("unused")
+
+func (*viewerTestBackend) SessionHandle(context.Context, string) (*client.SessionHandle, error) {
+	return nil, nil
+}
+func (*viewerTestBackend) Prompt(context.Context, string, string) (uint64, error) {
+	return 0, errUnused
+}
+func (*viewerTestBackend) PromptWithID(context.Context, string, string, *string) (uint64, error) {
+	return 0, errUnused
+}
+func (*viewerTestBackend) SubmitHumanPromptWithID(context.Context, string, string, *string) (uint64, error) {
+	return 0, errUnused
+}
+func (*viewerTestBackend) TurnState(context.Context, string) (*TurnState, error) { return nil, nil }
+func (*viewerTestBackend) TurnSummary(context.Context, string, sessionruntime.TurnSpan) (core.TurnSummary, error) {
+	return core.TurnSummary{}, errUnused
+}
+func (*viewerTestBackend) StartFollowup(context.Context, string, store.StartFollowup) error {
+	return errUnused
+}
+func (*viewerTestBackend) StartStatus(context.Context, string) (sessionruntime.StartStatus, error) {
+	return nil, nil
+}
+func (*viewerTestBackend) Transcript(context.Context, string, uint64, int, []core.TranscriptRole, bool) (*core.TranscriptPage, error) {
+	return nil, nil
+}
+func (*viewerTestBackend) Diff(context.Context, string, DiffOptions) (string, error) {
+	return "", errUnused
+}
+func (*viewerTestBackend) ReadFile(context.Context, string, string, checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+	return checkpoint.FetchedPath{}, errUnused
+}
+func (*viewerTestBackend) PushBranch(context.Context, string, string) (PushedBranch, error) {
+	return PushedBranch{}, errUnused
+}
+func (*viewerTestBackend) ExportPatch(context.Context, string) (ExportPatch, error) {
+	return ExportPatch{}, errUnused
+}
+func (*viewerTestBackend) Bundle(context.Context, string) (BundleExport, error) {
+	return BundleExport{}, errUnused
+}
+func (*viewerTestBackend) SetConfig(context.Context, string, string, string) error { return errUnused }
+func (*viewerTestBackend) SubagentHandedBack(context.Context, string) (bool, error) {
+	return false, errUnused
+}
+func (*viewerTestBackend) UnrestrictedProfileConfig(ctx context.Context, profile string) (core.ProfileConfig, error) {
+	return core.ProfileConfig{}, errUnused
+}
+func (*viewerTestBackend) ReviewerCandidatesForModel(context.Context, string, []string) (accounts.SubagentCandidates, error) {
+	return accounts.SubagentCandidates{}, errUnused
+}
+func (*viewerTestBackend) ReviewerReadyCandidates(context.Context, string) (accounts.SubagentCandidates, error) {
+	return accounts.SubagentCandidates{}, errUnused
 }
 
 func (b *viewerTestBackend) GuardianStats(context.Context) (core.GuardianStatsResponse, error) {

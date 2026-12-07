@@ -277,6 +277,9 @@ func (c SessionManagerControl) FindSession(ctx context.Context, sessionID string
 	if err := c.Commands.Send(ctx, ManagerCommandSession{SessionID: sessionID, Reply: reply}); err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
+	// Awaiting a oneshot consumes its receiver in Rust, so giving up closes the
+	// reply for the manager, which then sees its caller gone.
+	defer response.Drop()
 	handle, err := response.Recv(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)

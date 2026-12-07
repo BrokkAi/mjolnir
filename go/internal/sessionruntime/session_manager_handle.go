@@ -372,6 +372,9 @@ func (h *ManagedSessionHandle) Reviewer(ctx context.Context, action client.Revie
 	if err := h.Commands.Send(ctx, ActorCommandReviewer{QueuedAt: time.Now(), Role: nil, Action: action, Reply: reply}); err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
+	// A caller that stops waiting drops the receiver, which is what tells the
+	// actor (and a remote manager's owner) the reply is no longer wanted.
+	defer result.Drop()
 	outcome, err := result.Recv(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)

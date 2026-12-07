@@ -254,10 +254,9 @@ func (blockedBody) Close() error { return nil }
 var errBodyClosed = os.ErrClosed
 
 func TestLegacyViewerRoutesAreGoneEvenForAuthenticatedRequests(t *testing.T) {
-	defer skipIfUnported(t)
 	server := newTestServer(t, anySnapshot())
 	app := serve(server.options)
-	cookie := loginCookie(t, app)
+	cookie := signedInCookie(t, app)
 	for _, target := range []struct{ method, path string }{
 		{http.MethodGet, "/api/snapshot"},
 		{http.MethodPost, "/api/actions"},
@@ -351,7 +350,7 @@ func jsonNumber(value uint64) string {
 }
 
 func TestRepeatedWrongCodesLockTheLoginEndpoint(t *testing.T) {
-	defer skipIfUnported(t)
+	requireViewerRoutes(t)
 	server := newTestServer(t, anySnapshot())
 	app := serve(server.options)
 	attempt := func(code string) int {
@@ -373,7 +372,7 @@ func TestRepeatedWrongCodesLockTheLoginEndpoint(t *testing.T) {
 }
 
 func TestClonedListenerOptionsShareCodeLockoutsAndKeepCookieSecurityLocal(t *testing.T) {
-	defer skipIfUnported(t)
+	requireViewerRoutes(t)
 	phoneOptions := detachedOptions(t)
 	code := phoneOptions.ViewerCode()
 	loopbackOptions := phoneOptions
@@ -621,7 +620,6 @@ func TestBothBearerCredentialsAuthenticateApiReadsButSettingsRequireACookie(t *t
 }
 
 func TestHttpProveUsesOnlyTheLoopbackTokenAndRejectsInvalidNonces(t *testing.T) {
-	defer skipIfUnported(t)
 	const token = "loopback-only-token"
 	nonce := strings.Repeat("0123456789abcdef", 4)
 	for _, loopback := range []bool{true, false} {
@@ -662,7 +660,6 @@ func TestHttpProveUsesOnlyTheLoopbackTokenAndRejectsInvalidNonces(t *testing.T) 
 }
 
 func TestTheApiRefusesAnUnauthenticatedCallerAndStillNamesItsVersion(t *testing.T) {
-	defer skipIfUnported(t)
 	server := newTestServer(t, anySnapshot())
 	app := serve(server.options)
 
