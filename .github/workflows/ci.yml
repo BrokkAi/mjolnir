@@ -202,19 +202,25 @@ jobs:
         # after the build, so two runners each build the crate and run a part
         # of them. `select` names the part: see "Run tests".
         - name: controller, controller modules
+          lane: tests-controller
           tests: -p brokk-mj-controller
           select: first
         - name: controller, other modules
+          lane: tests-controller
           tests: -p brokk-mj-controller
           select: rest
         - name: server
+          lane: tests-server
           tests: -p brokk-mj-server
         - name: daemon
+          lane: tests-daemon
           tests: -p brokk-mj-daemon
         - name: worker-cli
+          lane: tests-worker-cli
           tests: -p brokk-mj-worker-runtime -p brokk-mj-worker -p brokk-mjolnir --features brokk-mjolnir/test-hooks
         # Cover the remaining library crates together.
         - name: libraries
+          lane: tests-libraries
           tests: >-
             --workspace --exclude brokk-mj-controller --exclude brokk-mj-server --exclude brokk-mj-daemon
             --exclude brokk-mj-worker-runtime --exclude brokk-mj-worker
@@ -230,15 +236,14 @@ jobs:
       with:
         targets: x86_64-unknown-linux-gnu
 
-    # Workspace features are unified, and worker-cli's third-party dependency
-    # graph is a superset of controller, server, and daemon (missing only 5
-    # small dev-only crates in libraries). One shared cache owned by worker-cli
-    # keeps ~3.3GB out of the 10GB repo cache quota and avoids parallel writers
-    # racing to save partial dependency sets.
+    # Each test selection resolves slightly different transitive dependency
+    # features (e.g. rustix/reqwest) per Cargo invocation, so each shard keeps
+    # its own dependency cache for zero third-party recompiles. Only the first
+    # controller shard writes tests-controller so the two shards do not race.
     - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: linux-x64-tests
-        read-only: ${{ matrix.name != 'worker-cli' }}
+        lane: ${{ matrix.lane }}
+        read-only: ${{ matrix.name == 'controller, other modules' }}
 
     # A separate step, so the log shows how the wait divides between building
     # and running.
@@ -330,7 +335,7 @@ jobs:
       env:
         CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
       with:
-        lane: linux-x64-tests
+        lane: tests-worker-cli
         read-only: 'true'
 
     - uses: ./.github/actions/cache-rust-dependencies
