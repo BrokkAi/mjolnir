@@ -1780,6 +1780,9 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool) error {
 				return unitResult{}, err
 			}
 			if err == nil {
+				if generation == pendingSuspendGeneration {
+					return unitResult{}, errors.New("final suspend sync did not publish")
+				}
 				sealed, err := SealPublishedGeneration(tx, sessionCopy.ID, generation)
 				if err != nil {
 					return unitResult{}, err

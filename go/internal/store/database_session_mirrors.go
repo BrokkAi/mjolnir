@@ -101,9 +101,47 @@ func SealPublishedGeneration(tx Queryer, sessionID string, generation int64) (bo
 	return changed != 0, err
 }
 
+// pendingSuspendGeneration: live sync starts generation numbering at 1; zero
+// denotes an unpublished intent.
+const pendingSuspendGeneration int64 = 0
+
+// SuspendGeneration is the final generation a suspend recorded: still
+// pending (the intent, unpublished) or the published generation's number.
+type SuspendGeneration struct {
+	Pending   bool
+	Published int64
+}
+
+// BeginMirrorSuspend starts the final sync in the same transaction as the
+// durable Closing state.
+func BeginMirrorSuspend(session *core.SessionRecord) error {
+	if session.State != core.SessionStateClosing {
+		return errors.New("mirror suspend must be closing")
+	}
+	sessionCopy := *session
+	_, err := submitDatabaseWrite("begin mirror suspend", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		if _, err := tx.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionCopy.ID, pendingSuspendGeneration); err != nil {
+			return unitResult{}, err
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
 // RecordSuspendGeneration persists the final publication identity, only while
 // the session is closing.
 func RecordSuspendGeneration(sessionID string, generation int64) error {
+	if generation <= pendingSuspendGeneration {
+		return errors.New("invalid suspend generation")
+	}
 	_, err := submitDatabaseWrite("record suspend generation", func(connection *Connection) (unitResult, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -124,7 +162,7 @@ func RecordSuspendGeneration(sessionID string, generation int64) error {
 
 // LoadSuspendGeneration is the generation recorded as the session's final
 // publication, if any.
-func LoadSuspendGeneration(sessionID string) (*int64, error) {
+func LoadSuspendGeneration(sessionID string) (*SuspendGeneration, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
@@ -138,7 +176,10 @@ func LoadSuspendGeneration(sessionID string) (*int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &generation, nil
+	if generation == pendingSuspendGeneration {
+		return &SuspendGeneration{Pending: true}, nil
+	}
+	return &SuspendGeneration{Published: generation}, nil
 }
 
 // LoadPublishedGeneration is the session's published mirror, if it has one.
