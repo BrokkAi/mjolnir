@@ -38,7 +38,11 @@ type TerminalStream interface {
 //	/login-terminal => POST open_login_terminal
 //	/login-terminal/{terminal_id}/input => POST send_login_input
 func streamsRoutes() *Router {
-	panic("unported: mj-server/src/server/api/terminal_operations/streams.rs routes")
+	return NewRouter().
+		Route(http.MethodPost, "/runtime/changes", runtimeChanges).
+		Route(http.MethodPost, "/recovery/adopt", adoptRecovery).
+		Route(http.MethodPost, "/login-terminal", openLoginTerminal).
+		Route(http.MethodPost, "/login-terminal/{terminal_id}/input", sendLoginInput)
 }
 
 // TerminalStreams are the operations that stream: runtime changes, recovery

@@ -45,7 +45,33 @@ import (
 //	/sessions/{session_id}/workspace => PUT set_session_workspace
 //	/sessions/{session_id}/container-settings => PUT set_session_container_settings
 func dashboardRoutes() *Router {
-	panic("unported: mj-server/src/server/api/dashboard.rs dashboard_routes")
+	return NewRouter().
+		Route(http.MethodPost, "/dashboard/startup", dashboardStartup).
+		Route(http.MethodGet, "/profiles/providers", profileProviders).
+		Route(http.MethodPost, "/profiles/select", selectProviderProfile).
+		Route(http.MethodPost, "/workspaces/layouts", workspaceLayouts).
+		Route(http.MethodGet, "/sessions/stored-metadata", storedSessionMetadata).
+		Route(http.MethodGet, "/sessions/{session_id}/stored-projection-tail", storedProjectionTail).
+		Route(http.MethodGet, "/sessions/{session_id}/stored-items/{stable_id}", storedTranscriptItem).
+		Route(http.MethodGet, "/sessions/{session_id}/stored-agent-message", storedAgentMessageThrough).
+		Route(http.MethodGet, "/sessions/{session_id}/stored-summary", storedSessionSummary).
+		Route(http.MethodPost, "/sessions/{session_id}/tail", sessionTail).
+		Route(http.MethodGet, "/sessions/resume-candidates", resumeCandidates).
+		Route(http.MethodGet, "/sessions/{session_id}/record", sessionRecordWithVerdict).
+		Route(http.MethodGet, "/workspaces/{workspace_id}/go-startup", goStartupSession).
+		Route(http.MethodGet, "/sessions/text-search", sessionTextSearch).
+		Route(http.MethodPost, "/sessions/{session_id}/notifications/dismiss", dismissNotification).
+		Route(http.MethodPost, "/operator/activity", recordOperatorActivity).
+		Route(http.MethodPut, "/operator/away", setOperatorAway).
+		Route(http.MethodPost, "/terminal-clients/{client_id}/attach", attach).
+		Route(http.MethodPost, "/terminal-clients/{client_id}/detach", detach).
+		Route(http.MethodPut, "/ui/sidebar-size", saveSidebarSize).
+		Route(http.MethodPut, "/workspaces/{workspace_id}/pane-sizes", saveWorkspacePaneSizes).
+		Route(http.MethodPut, "/workspaces/{workspace_id}/layout", saveWorkspaceLayout).
+		Route(http.MethodPut, "/sessions/{session_id}/title", setSessionTitle).
+		Route(http.MethodPut, "/sessions/{session_id}/notifications-ignored", setSessionNotificationsIgnored).
+		Route(http.MethodPut, "/sessions/{session_id}/workspace", setSessionWorkspace).
+		Route(http.MethodPut, "/sessions/{session_id}/container-settings", setSessionContainerSettings)
 }
 
 // dashboardBackend is the installed backend's DashboardBackend, or a 503
