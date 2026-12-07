@@ -1402,6 +1402,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 	settledReplyWithID(t, relay, settledID("m1"), "Should I deploy?")
 	settledAnswerElicitation(t, relay)
 	settledReplyWithID(t, relay, settledID("m1"), "Deployed. Want me to also tag it?")
+	rtNoErr(relay.flushPendingTextChunk())
 	if replies := settledVisibleReplies(relay); !slices.Equal(replies, []string{"Deploy it.", "Deployed. Want me to als"}) {
 		t.Fatalf("the answer set aside only the question: %q", replies)
 	}
@@ -1414,6 +1415,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 		t.Fatalf("visible replies after the dismissal = %q", replies)
 	}
 	settledReplyWithID(t, relay, settledID("m1"), "Later news.")
+	rtNoErr(relay.flushForCleanShutdown())
 	relay = settledReopen(t, dir)
 	if replies := settledVisibleReplies(relay); !slices.Equal(replies, []string{"Deploy it.", "Later news."}) {
 		t.Fatalf("visible replies after replay = %q", replies)
@@ -1431,6 +1433,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 	settledAnswerElicitation(t, relay)
 	settledReplyWithID(t, relay, settledID("c"), block("C"))
 	settledReplyWithID(t, relay, settledID("d"), block("D"))
+	rtNoErr(relay.flushPendingTextChunk())
 	// 20,000 bytes exceed the 16 KiB budget: A was evicted, B stays stored.
 	stored := func(relay *DurableRelay) string {
 		var letters strings.Builder
@@ -1457,6 +1460,7 @@ func TestAnAnsweredElicitationSetsAsideEarlierRepliesAcrossReplay(t *testing.T) 
 		t.Fatalf("visible replies %q", got)
 	}
 	settledReplyWithID(t, relay, settledID("e"), block("E"))
+	rtNoErr(relay.flushPendingTextChunk())
 	// E's arrival evicts B, the last set-aside entry; the fence reaches 0.
 	if got := stored(relay); got != "CDE" {
 		t.Fatalf("stored replies %q", got)

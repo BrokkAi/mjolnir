@@ -3335,6 +3335,7 @@ func TestMailboxDeliveryFactsCoverAcceptanceWakePromptAndHook(t *testing.T) {
 
 func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
 	session := core.MaterializedSessionEmpty("orphan")
+	projectionSeedOlderOpenToolInCompletedTurn(t, &session, "historical")
 	projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 100})
 	projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{ToolCallID: "orphan-tool", Title: "work"}))
 	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("unfinished"))
@@ -3358,6 +3359,9 @@ func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
 	}
 	if status, ok := tool.Call.RawStatus(); !ok || status != "failed" {
 		t.Fatalf("raw status = %q, %v", status, ok)
+	}
+	if got := projectionToolStatus(t, &session, "historical"); got != acp.ToolCallStatusPending {
+		t.Fatalf("historical = %v", got)
 	}
 	canonical, err := CanonicalSessionFromMaterialized(&session)
 	if err != nil {

@@ -22,7 +22,7 @@ func waitForSuspend(ctx context.Context, _ *SuspendSignal) (core.SuspendRequest,
 	return core.SuspendRequest{}, ctx.Err()
 }
 
-func finishSuspend(context.Context, string, string, core.SuspendRequest) error {
+func finishSuspend(context.Context, string, string, core.SuspendRequest, *string) error {
 	panic("unreachable: an unsupported suspend signal is always pending")
 }
 

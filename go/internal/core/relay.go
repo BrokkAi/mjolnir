@@ -396,6 +396,37 @@ const RelayJournalDir = "relay-journal"
 // cannot derive on its own.
 const RestoredRelaySeedFile = "relay-seed.json"
 
+// The SQLite relay and its possible transaction sidecars.
+const (
+	RelayDBFile        = "relay.db"
+	RelayDBWALFile     = "relay.db-wal"
+	RelayDBSHMFile     = "relay.db-shm"
+	RelayDBJournalFile = "relay.db-journal"
+)
+
+// RelayRootDurableArtifacts are the durable relay files, excluding the seed,
+// which may be replaced on restore.
+var RelayRootDurableArtifacts = []string{
+	RelayStateFile,
+	RelayJournalDir,
+	RelayDBFile,
+	RelayDBWALFile,
+	RelayDBSHMFile,
+	RelayDBJournalFile,
+}
+
+// RelayRootArtifacts are all relay-owned root artifacts, including the
+// restore seed.
+var RelayRootArtifacts = []string{
+	RelayStateFile,
+	RelayJournalDir,
+	RestoredRelaySeedFile,
+	RelayDBFile,
+	RelayDBWALFile,
+	RelayDBSHMFile,
+	RelayDBJournalFile,
+}
+
 // WorkerPIDFile is the file in which a running worker daemon records its own
 // PID, inside its worker root. Session teardown reads it to stop that daemon
 // before the root it writes to is removed.

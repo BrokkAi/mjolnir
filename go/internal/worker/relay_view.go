@@ -25,19 +25,35 @@ type drainGateSnapshot struct {
 	reserveCodexParent     bool
 	hasPendingAny          bool
 	hasPendingNonParent    bool
-	hasPostToolUseSteer    bool
 	hasPostToolBatchSteer  bool
 }
 
 // drainGateSnapshot is the drain gate's view of the relay as it stands.
 func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
+	if drainGateAudit && r.ClosePending() && !r.SealedByClose() {
+		panic("an accepted Close must have sealed the relay")
+	}
+	hasPendingAny, hasPendingNonParent, hasWakingUnleased := false, false, false
+	for _, event := range r.unleasedPendingMailboxEvents() {
+		hasPendingAny = true
+		if !event.IsParentMessage() {
+			hasPendingNonParent = true
+		}
+		if event.Wake {
+			hasWakingUnleased = true
+		}
+		if hasPendingNonParent && hasWakingUnleased {
+			break
+		}
+	}
 	gate := drainGateSnapshot{
-		harnessTurns: r.harnessTurns,
-		checkpointCutOrClosing: r.hasLiveCheckpointCut() || r.ClosePending() ||
-			r.snapshot.Execution == core.RelayExecutionStateClosing ||
-			r.snapshot.Execution == core.RelayExecutionStateClosed,
-		hasActiveLease:     r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil,
-		reserveCodexParent: r.codexParentSteering(),
+		harnessTurns:           r.harnessTurns,
+		checkpointCutOrClosing: r.hasLiveCheckpointCut() || r.SealedByClose(),
+		hasActiveLease:         r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil,
+		acpStealsWakePending:   hasWakingUnleased && r.acpCanSteerMailboxWake(),
+		reserveCodexParent:     r.codexParentSteering(),
+		hasPendingAny:          hasPendingAny,
+		hasPendingNonParent:    hasPendingNonParent,
 	}
 	if r.snapshot.NativeSessionID != nil {
 		gate.nativeSessionID, gate.hasNativeSessionID = *r.snapshot.NativeSessionID, true
@@ -45,19 +61,6 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 	if r.mailboxDeliveryMode != nil {
 		gate.mailboxDeliveryMode, gate.hasMailboxDeliveryMode = *r.mailboxDeliveryMode, true
 	}
-	unleased := r.unleasedPendingMailboxEvents()
-	gate.hasPendingAny = len(unleased) > 0
-	wakePending := false
-	for _, event := range unleased {
-		if event.Wake {
-			wakePending = true
-		}
-		if !event.IsParentMessage() {
-			gate.hasPendingNonParent = true
-		}
-	}
-	gate.acpStealsWakePending = r.acpCanSteerMailboxWake() && wakePending
-	_, _, gate.hasPostToolUseSteer = r.pendingHookSteering("PostToolUse")
 	_, _, gate.hasPostToolBatchSteer = r.pendingHookSteering("PostToolBatch")
 	return gate
 }
@@ -83,9 +86,9 @@ func drainNeedsLock(gate *drainGateSnapshot, hookEvent string, conversationID *s
 	}
 	if hookEvent == "PostToolUse" {
 		if gate.reserveCodexParent {
-			return gate.hasPendingNonParent || gate.hasPostToolUseSteer
+			return gate.hasPendingNonParent
 		}
-		return gate.hasPendingAny || gate.hasPostToolUseSteer
+		return gate.hasPendingAny
 	}
 	return gate.hasPendingAny || gate.hasPostToolBatchSteer
 }

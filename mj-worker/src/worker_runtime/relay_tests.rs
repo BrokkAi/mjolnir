@@ -14405,6 +14405,8 @@ async fn submit_peer_mailbox_socket_acceptance_wakes_dispatch() {
     server_task.await.unwrap().unwrap();
 }
 
+// Hard-won: 538c97179: reading quiescence through the relay writer stalled an
+// empty hook drain behind a sync write.
 #[tokio::test(flavor = "current_thread")]
 async fn injected_sync_stall_does_not_block_empty_claude_or_codex_hook() {
     use crate::relay::HarnessTurnPolicy;

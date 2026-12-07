@@ -1700,9 +1700,23 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		result, joinErr := clientTask.Join(context.Background())
 		return acceptStopped(result, joinErr)
 	}
+	// flushRelay journals what the relay holds in memory before a clean
+	// exit or a suspend: buffered streamed text and the acknowledgement.
+	flushRelay := func() error {
+		guard := relay.Lock()
+		defer guard.Unlock()
+		return guard.flushForCleanShutdown()
+	}
 	finishSuspended := func(request core.SuspendRequest) error {
 		abortClients()
 		<-clientTask.Done()
+		// A failed flush does not stop the suspend: the receipt carries it,
+		// so the controller learns the relay state may not be durable.
+		var flushError *string
+		if err := flushRelay(); err != nil {
+			message := "flush relay state before suspend: " + err.Error()
+			flushError = &message
+		}
 		// The receipt tells the controller the checkout is quiet, so the
 		// preparation writers (already stopped on every path here) are
 		// joined before it is written. This order is a deliberate
@@ -1712,7 +1726,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		// the receipt claims it is quiet. Joining first makes that claim
 		// true.
 		<-relay.preparationWriter.close()
-		return finishSuspend(context.Background(), root, suspendSessionID, request)
+		return finishSuspend(context.Background(), root, suspendSessionID, request, flushError)
 	}
 
 	preparationSetup := harnessPreparationSetup{
@@ -1761,7 +1775,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	case <-stopping:
 		stopPreparation(ctx, preparationCancel, prepTask)
 		abortClients()
-		return nil
+		<-clientTask.Done()
+		return flushRelay()
 	}
 
 	var running *runningHarness
@@ -1800,7 +1815,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return clientStopped()
 		case <-stopping:
 			abortClients()
-			return nil
+			<-clientTask.Done()
+			return flushRelay()
 		}
 	default:
 		abortClients()
@@ -1902,6 +1918,14 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		// coordinator's typed startup failure ends the worker and reaches
 		// the exit record.
 		abortClients()
+		<-clientTask.Done()
+		flush := flushRelay()
+		if acpResult == nil {
+			return flush
+		}
+		if flush != nil {
+			slog.Warn("clean-shutdown relay flush failed after ACP error", "error", flush)
+		}
 		return acpResult
 	}
 	if acpResult != nil {
@@ -1917,7 +1941,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		return clientStopped()
 	case <-stopping:
 		abortClients()
-		return nil
+		<-clientTask.Done()
+		return flushRelay()
 	}
 }
 
@@ -4297,6 +4322,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			_, isDrain := envelope.Request.(core.RelayRequestDrainMailbox)
 			drainAntigravity := isDrain && relay.drainGateIsAntigravity()
+			drainHadActiveLease := isDrain && relay.publishedDrainGate().hasActiveLease
 			emptyDrain := isEmptyDrain(relay, &envelope)
 			change := checkpointChange(envelope.Request)
 			operation := core.RelayRequestMethodName(envelope.Request)
@@ -4384,6 +4410,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if err := func() error {
 					guard := relay.Lock()
 					defer guard.Unlock()
+					// Started is published under this lock, so the check
+					// that decides who owns the lifecycle work is repeated
+					// under it.
+					currentPreparation = preparation.Borrow()
+					if !currentPreparation.isPending() {
+						return nil
+					}
 					if err := guard.DispatchPreparationLifecycle(); err != nil {
 						return err
 					}
@@ -4419,13 +4452,16 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					delete(checkpointBarriers, change.Value)
 				}
 			}
-			drainLeased := false
+			// A drain changes the lease when it takes one, or returns an
+			// expired one.
+			drainChangedLease := false
 			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
 				if drained, isDrained := ok.Payload.(core.RelayResponsePayloadMailboxDrained); isDrained {
-					drainLeased = drained.LeaseID != nil
+					drainChangedLease = drained.LeaseID != nil
 				}
 			}
-			if (wakesDispatch && accepted) || hookActivityChanged || drainLeased || drainAntigravity {
+			drainChangedLease = drainChangedLease || (drainHadActiveLease && !relay.publishedDrainGate().hasActiveLease)
+			if (wakesDispatch && accepted) || hookActivityChanged || drainChangedLease || drainAntigravity {
 				if err := wakeDispatch(relay, dispatchWake); err != nil {
 					return err
 				}

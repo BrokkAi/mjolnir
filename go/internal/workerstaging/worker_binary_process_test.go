@@ -5,9 +5,37 @@ package workerstaging
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestWorkerBinaryProbeFindsEachDurableRelayArtifact(t *testing.T) {
+	root := t.TempDir()
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	for _, name := range core.RelayRootDurableArtifacts {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte("state"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		command := WorkerRecoveryCommand(locator, root)
+		output, err := exec.Command(command.Program, command.Args...).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := strings.TrimSpace(string(output)); got != "recoverable" {
+			t.Fatalf("%s: probe printed %q, want recoverable", name, got)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // R8-2 (cli/048): a resume whose worker exited stored the whole probe as the
 // session's error, 96 lines long. The error keeps one line: the reason the

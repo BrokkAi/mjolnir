@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -97,6 +98,24 @@ func TestMinimaxQuotaRealResponseWindowsAndErrors(t *testing.T) {
 	}
 	if _, err := parseMinimaxWindows([]byte(`{"base_resp":{"status_code":0}}`)); err == nil {
 		t.Fatal("a body without model_remains is a quota error")
+	}
+	// Go: serde's derived Deserialize refuses a member given twice, where a
+	// map decode keeps the last one: the first body would read as code 0.
+	for body, field := range map[string]string{
+		`{"base_resp":{"status_code":1004,"status_code":0},"model_remains":[]}`:                  "status_code",
+		`{"base_resp":{"status_code":0},"base_resp":{"status_code":0},"model_remains":[]}`:       "base_resp",
+		`{"base_resp":{"status_code":0},"model_remains":[{"end_time":1,"end_time":2}]}`:          "end_time",
+		`{"base_resp":{"status_code":0},"model_remains":[],"model_remains":[]}`:                  "model_remains",
+		`{"base_resp":{"status_code":0},"model_remains":[{"model_name":"a","model_name":null}]}`: "model_name",
+	} {
+		_, err := parseMinimaxWindows([]byte(body))
+		if err == nil || !strings.Contains(err.Error(), "duplicate field `"+field+"`") {
+			t.Fatalf("%s: err = %v, want duplicate field `%s`", body, err, field)
+		}
+	}
+	// A repeated member serde ignores is not an error.
+	if windows, err := parseMinimaxWindows([]byte(`{"base_resp":{"status_code":0,"extra":1,"extra":2},"model_remains":[]}`)); err != nil || len(windows) != 0 {
+		t.Fatalf("a repeated unknown member is ignored: %+v, %v", windows, err)
 	}
 }
 

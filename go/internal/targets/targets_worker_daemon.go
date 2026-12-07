@@ -383,11 +383,12 @@ func ClearRelayStatePlan(locator *core.TargetsTargetLocator, sessionID string) (
 	}
 	stagedHome := core.PosixQuote(sessionWorkerRoot + "/profile")
 	script := StopWorkerDaemonScript(sessionWorkerRoot).MapScript(func(stop string) string {
-		return fmt.Sprintf("%s\nrm -rf -- %s %s\nif [ -L %s ]; then rm -f -- %s; fi\n",
-			stop,
-			core.PosixQuote(sessionWorkerRoot+"/"+core.RelayStateFile),
-			core.PosixQuote(sessionWorkerRoot+"/"+core.RelayJournalDir),
-			stagedHome, stagedHome)
+		artifacts := make([]string, len(core.RelayRootArtifacts))
+		for i, name := range core.RelayRootArtifacts {
+			artifacts[i] = core.PosixQuote(sessionWorkerRoot + "/" + name)
+		}
+		return fmt.Sprintf("%s\nrm -rf -- %s\nif [ -L %s ]; then rm -f -- %s; fi\n",
+			stop, strings.Join(artifacts, " "), stagedHome, stagedHome)
 	})
 	var command ControlCommand
 	switch locator.Kind {
@@ -463,15 +464,20 @@ func workerResetPlan(locator *core.TargetsTargetLocator, sessionID string, previ
 	// path carries no trailing slash, so `rm` removes the link itself.
 	script := StopWorkerDaemonScript(sessionWorkerRoot).MapScript(func(stop string) string {
 		var script strings.Builder
-		fmt.Fprintf(&script, "%s\nrm -rf -- %s %s\n",
-			stop,
-			core.PosixQuote(sessionWorkerRoot+"/"+core.RelayStateFile),
-			core.PosixQuote(sessionWorkerRoot+"/"+core.RelayJournalDir))
+		artifacts := core.RelayRootArtifacts
+		if previousProfileRoot != nil {
+			artifacts = core.RelayRootDurableArtifacts
+		}
+		quotedArtifacts := make([]string, len(artifacts))
+		for i, name := range artifacts {
+			quotedArtifacts[i] = core.PosixQuote(sessionWorkerRoot + "/" + name)
+		}
+		fmt.Fprintf(&script, "%s\nrm -rf -- %s\n", stop, strings.Join(quotedArtifacts, " "))
 		metadata := []string{"launch.json", "ownership.json"}
 		if previousProfileRoot != nil {
 			metadata = append([]string{"hel"}, metadata...)
 		} else {
-			metadata = append(metadata, core.NativeSessionIdentityFile, core.RestoredRelaySeedFile)
+			metadata = append(metadata, core.NativeSessionIdentityFile)
 		}
 		quoted := make([]string, len(metadata))
 		for i, name := range metadata {

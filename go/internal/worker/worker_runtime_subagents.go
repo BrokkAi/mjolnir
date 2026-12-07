@@ -317,10 +317,23 @@ func configureDshNativeSubagents(root string, sessionID string, home string, sup
 // manage background shell commands. A home that is not the
 // session's private staged profile may be the person's own and is left alone.
 //
-// Rust edits the document with yaml-rust2 and dumps it with its emitter; Go
-// edits the parsed document with go-yaml and dumps it with that emitter. The
-// two write the same document in different layout (indentation, quoting and
-// the document marker), which mcode reads alike.
+// Known differences from Rust, which edits the document with yaml-rust2 and
+// dumps it with its emitter, where Go edits the parsed document with go-yaml
+// and dumps it with that emitter. Only mcode reads this file (nothing in
+// Mjolnir compares or fingerprints it), and the parsed values are the same on
+// every valid input:
+//   - Layout: Go keeps comments, writes no `---` marker and ends with a
+//     newline; Rust drops comments, writes `---` and has no trailing newline.
+//     Indentation and quoting differ too.
+//   - Key order: Rust's `Hash::insert` and `entry().or_insert` (hashlink 0.12.2,
+//     under yaml-rust2 0.13.0) move an existing key to the end of its mapping,
+//     so Rust reorders `agents`, `default`, `features`, `delegation` and
+//     `mavis`; Go leaves each existing key where it is.
+//   - Aliases: go-yaml's Node keeps an alias, so `agents: *a` (or an aliased
+//     `default` or `features`) fails here with "must contain mappings", where
+//     yaml-rust2 resolves the alias and edits the copy. Go is stricter.
+//   - Duplicate keys: Go accepts a repeated mapping key; yaml-rust2 refuses it
+//     ("duplicated key in mapping"). Go is more lenient.
 func configureMcodeNativeSubagents(root string, sessionID string, home string, suppressNative bool) error {
 	if !privateStagedHome(root, sessionID, home) {
 		return nil
@@ -385,7 +398,9 @@ func configureMcodeNativeSubagents(root string, sessionID string, home string, s
 }
 
 // mcodeConfigEntry is the value of key in a YAML mapping, added as an empty
-// mapping when the key is absent (Rust's `entry(key).or_insert(Hash::new())`).
+// mapping at the end when the key is absent. Unlike Rust's
+// `entry(key).or_insert(Hash::new())`, an existing key stays where it is
+// instead of moving to the end (see configureMcodeNativeSubagents).
 func mcodeConfigEntry(mapping *yaml.Node, key string) *yaml.Node {
 	for index := 0; index+1 < len(mapping.Content); index += 2 {
 		if k := mapping.Content[index]; k.Kind == yaml.ScalarNode && k.Tag == "!!str" && k.Value == key {
@@ -399,7 +414,8 @@ func mcodeConfigEntry(mapping *yaml.Node, key string) *yaml.Node {
 }
 
 // mcodeConfigSetBool sets key in a YAML mapping to a boolean: in place when
-// the key exists, at the end otherwise (Rust's `Hash::insert`).
+// the key exists, at the end otherwise. Rust's `Hash::insert` moves an
+// existing key to the end too (see configureMcodeNativeSubagents).
 func mcodeConfigSetBool(mapping *yaml.Node, key string, value bool) {
 	text := strconv.FormatBool(value)
 	for index := 0; index+1 < len(mapping.Content); index += 2 {

@@ -1164,6 +1164,27 @@ func TestRestoreSeedsTheRelayFrontierAndCanDiscardQueuedPrompts(t *testing.T) {
 	}
 }
 
+func TestRestoreTreatsDatabaseArtifactsAsExistingRelayState(t *testing.T) {
+	root := t.TempDir()
+	if missing, err := parentRelayMissing(root); err != nil || !missing {
+		t.Fatalf("an empty root has no relay: %v, %v", missing, err)
+	}
+	for _, artifact := range core.RelayRootDurableArtifacts {
+		path := filepath.Join(root, artifact)
+		checkpointWriteFile(t, path, []byte("state"))
+		if missing, err := parentRelayMissing(root); err != nil || missing {
+			t.Fatalf("%s: missing = %v, %v", artifact, missing, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkpointWriteFile(t, filepath.Join(root, core.RestoredRelaySeedFile), []byte("seed"))
+	if missing, err := parentRelayMissing(root); err != nil || !missing {
+		t.Fatalf("a seed is not relay state: %v, %v", missing, err)
+	}
+}
+
 // Hard-won: 337bc5e review: an interrupted missing-only write became permanent truncated history.
 func TestFailedRecoveryWriteNeverPublishesAPartialFileAndRetryKeepsConcurrentWork(t *testing.T) {
 	directory := t.TempDir()

@@ -1381,6 +1381,7 @@ mod tests {
         super::super::schema::drop_environment_schema(&connection);
         super::super::schema::restore_github_v166_schema(&connection);
         super::super::schema::restore_pre153_transcript_layout(&connection);
+        super::super::schema::restore_pre185_materialized_sessions(&connection);
         connection.execute_batch("DELETE FROM schema_migrations WHERE version>=122;
             UPDATE schema_compatibility SET minimum_compatible_version=121;
             PRAGMA user_version=121;

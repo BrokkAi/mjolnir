@@ -15,14 +15,16 @@ impl ActiveChat {
     /// owns the rest of the frame.
     ///
     /// `prompt_focused` says whether the composer owns the keyboard; only then
-    /// does it draw a cursor and an accent border. `transcript_selected` says
-    /// the selection engine still owns a selection on the transcript, so its
-    /// row space has to stay frozen for this frame.
+    /// does it draw a cursor and an accent border. `transcript_focused` says
+    /// the transcript owns it, which gives its border the accent instead.
+    /// `transcript_selected` says the selection engine still owns a selection
+    /// on the transcript, so its row space has to stay frozen for this frame.
     pub fn draw_in(
         &mut self,
         frame: &mut Frame,
         regions: ChatRegions<'_>,
         prompt_focused: bool,
+        transcript_focused: bool,
         transcript_selected: bool,
     ) {
         self.select_elicitation_surface(super::super::ElicitationSurface::Conversation);
@@ -31,6 +33,7 @@ impl ActiveChat {
             &mut self.state,
             regions,
             prompt_focused,
+            transcript_focused,
             transcript_selected,
         );
         self.dispatch_tool_details();

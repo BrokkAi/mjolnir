@@ -379,11 +379,18 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		pushSystemWithID(mutation, event,
 			fmt.Sprintf("%s%d", core.SessionRestartItemPrefix, event.Ordinal), core.SessionRestartText)
 		if current.ActiveTurn == nil {
-			var start *uint64
-			if _, idle := current.Execution.(core.MaterializedExecutionStateIdle); idle {
-				zero := uint64(0)
-				start = &zero
-			} else if start = index.runningTurnStart(current); start == nil {
+			// Settlement starts at the running turn, or the open autonomous
+			// turn and its adopted start, and otherwise at the markerless
+			// boundary. An idle session has no running turn, so an older
+			// completed turn's pending tool stays pending.
+			start := index.runningTurnStart(current)
+			if start == nil {
+				if open := index.openAutonomousTurnBefore(current, event.Ordinal); open != nil {
+					adopted := index.adoptedAutonomousStart(current, *open)
+					start = &adopted
+				}
+			}
+			if start == nil {
 				adopted := index.adoptedAutonomousStart(current, event.Ordinal)
 				start = &adopted
 			}

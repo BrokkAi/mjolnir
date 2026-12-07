@@ -5252,6 +5252,28 @@ pub(super) fn restore_pre145_review_columns(connection: &Connection) {
         .unwrap();
 }
 
+/// Rewinds the `materialized_sessions` column added at revision 185, so a
+/// historical fixture has the shape pre-185 builds wrote. Does nothing to a
+/// store that already has that shape.
+#[cfg(test)]
+pub(super) fn restore_pre185_materialized_sessions(connection: &Connection) {
+    if !legacy_schema::table_has_column(
+        connection,
+        "materialized_sessions",
+        "last_command_result_json",
+    )
+    .unwrap()
+    {
+        return;
+    }
+    connection
+        .execute_batch(
+            "DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE;
+             ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json;",
+        )
+        .unwrap();
+}
+
 /// Rewinds the preference table in a current-schema database so an ad-hoc
 /// historical fixture has the singleton shape that existed before revision 101.
 #[cfg(test)]
@@ -8144,19 +8166,8 @@ mod reader_tests {
             return;
         }
         let connection = Connection::open(path).unwrap();
-        if version < COMMAND_RESULTS_REVISION
-            && legacy_schema::table_has_column(
-                &connection,
-                "materialized_sessions",
-                "last_command_result_json",
-            )
-            .unwrap()
-        {
-            connection
-                .execute_batch(
-                    "DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json;",
-                )
-                .unwrap();
+        if version < COMMAND_RESULTS_REVISION {
+            restore_pre185_materialized_sessions(&connection);
         }
         if version < 168 {
             connection.execute_batch("DROP TABLE IF EXISTS mailbox_delivery_state; DROP TABLE IF EXISTS subagent_turn_handbacks;").unwrap();

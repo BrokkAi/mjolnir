@@ -8,6 +8,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+func init() {
+	// Rust's debug builds assert the drain gate's inputs; so do the tests.
+	drainGateAudit = true
+}
+
 func drainGateEmpty() drainGateSnapshot {
 	return drainGateSnapshot{
 		harnessTurns:           HarnessTurnPolicyCodexAdapter,
@@ -50,9 +55,8 @@ func TestDrainGateDecidesHookEligibility(t *testing.T) {
 	check(&gate, "PostToolUse", nil, true)
 	gate.hasPendingAny = false
 	gate.hasPendingNonParent = false
-	gate.hasPostToolUseSteer = true
-	check(&gate, "PostToolUse", nil, true)
 	gate.hasPostToolBatchSteer = true
+	check(&gate, "PostToolUse", nil, false)
 	check(&gate, "PostToolBatch", nil, true)
 }
 
@@ -64,6 +68,15 @@ func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 	if relay.publishedDrainGate() != before {
 		t.Fatal("releasing an unchanged relay must keep the published gate")
 	}
+	{
+		guard := relay.Lock()
+		_, err := guard.RecordObservation(core.RelayObservationSessionUpdate{Update: journalTestTextChunk("buffered")})
+		rtNoErr(err)
+		guard.Unlock()
+	}
+	if relay.publishedDrainGate() != before {
+		t.Fatal("buffered text must keep the published gate")
+	}
 	guard := relay.Lock()
 	guard.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
 	guard.Unlock()
@@ -72,5 +85,34 @@ func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 	}
 	if !drainNeedsLock(relay.publishedDrainGate(), "PostToolBatch", nil) {
 		t.Fatal("an Antigravity relay's drain needs the lock")
+	}
+}
+
+func TestSpoilingALiveCheckpointCutPublishesTheDrainGate(t *testing.T) {
+	temp := t.TempDir()
+	inner := rtMust(DurableRelayOpen(temp, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test"))
+	inner.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	payload, refusal, err := inner.submitCommand("mailbox-deliver-1", core.RelayCommandDeliverMailboxEvent{
+		Event: core.MailboxEvent{
+			Key:         "k1",
+			Source:      "peer",
+			Wake:        false,
+			CreatedAtMs: 1,
+			Body:        core.MailboxEventBodyPlainText{Text: "hello"},
+		},
+	})
+	if err != nil || refusal != nil || payload == nil {
+		t.Fatalf("submit: %#v, %v, %v", payload, refusal, err)
+	}
+	readyCheckpoint(inner, "barrier-1")
+	relay := NewRelayCell(inner)
+	if drainNeedsLock(relay.publishedDrainGate(), "PostToolUse", nil) {
+		t.Fatal("ready checkpoint cut suppresses tool-boundary drain")
+	}
+	guard := relay.Lock()
+	rtNoErr(guard.spoilCheckpointCut())
+	guard.Unlock()
+	if !drainNeedsLock(relay.publishedDrainGate(), "PostToolUse", nil) {
+		t.Fatal("spoiling the ready cut must refresh the published drain gate immediately")
 	}
 }

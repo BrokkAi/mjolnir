@@ -241,6 +241,9 @@ func (r *DurableRelay) preparePendingAssessment() error {
 		if e := a.Evidence; e != nil &&
 			((a.Glide == nil && e.BackgroundCommands != facts.BackgroundCommands) ||
 				e.QueuedCommands != facts.QueuedCommands) {
+			if err := r.flushPendingTextChunk(); err != nil {
+				return err
+			}
 			a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 			if err := r.storeAssessment(a); err != nil {
 				return err
@@ -269,6 +272,9 @@ func (r *DurableRelay) preparePendingAssessment() error {
 	a := *current
 	if r.verdictHarness == nil {
 		return nil
+	}
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
 	}
 	facts := r.ActivityFacts()
 	evidence := r.turnContext.Evidence(*r.verdictHarness, core.TurnPhaseReplied, &facts, core.EpochMillis())
@@ -311,6 +317,9 @@ func verdictGlideAnswers(glide *core.Probabilities) (any, error) {
 // completed actions keep their authority while the background judgment
 // refreshes.
 func (r *DurableRelay) requestBackgroundRefresh(a core.TurnAssessment) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if a.Action != nil && (*a.Action == core.AssessmentActionWait || *a.Action == core.AssessmentActionUncertain) {
 		a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	} else {
@@ -408,6 +417,9 @@ func (r *DurableRelay) reclassifyAssessmentWithGeneratedAuthorization() error {
 		return nil
 	}
 	a := *current
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	a.Failures = 0
 	a.RetryAtMs = nil
@@ -482,6 +494,9 @@ func (r *DurableRelay) automaticActionSuppressed() bool {
 }
 
 func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabilities) (string, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return "", err
+	}
 	current := r.snapshot.Assessment
 	if current == nil || current.Revision != ordinal || !current.Current() {
 		return "stale_turn", nil
@@ -614,6 +629,9 @@ func (r *DurableRelay) repliedVerdictIsCurrent(generation uint64) bool {
 // state reads. Jev's verdict on the turn is its assessment record, or the
 // stop reason a classifier handoff ended it with.
 func (r *DurableRelay) applyRepliedDecision(generation uint64, decision core.Decision, sinceMs int64) (string, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return "", err
+	}
 	facts := r.ActivityFacts()
 	if generation != r.turnContext.Generation() {
 		return "stale_generation", nil
@@ -653,6 +671,9 @@ type PreparedHandbackCheck struct {
 // Reminders and provider retries do not replace it, so all their handbacks
 // consume the original assignment.
 func (r *DurableRelay) prepareHandbackCheck(report string) (*PreparedHandbackCheck, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return nil, err
+	}
 	if core.DisabledByEnvironment() {
 		return nil, nil
 	}

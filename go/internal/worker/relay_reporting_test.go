@@ -412,6 +412,7 @@ func TestAnAutonomousSettleWhoseStartWasEvictedIsNotReported(t *testing.T) {
 	start := turn.FirstOrdinal
 	for range core.RelayHotEventCapacity + 1 {
 		reportingRecordChunk(relay, "answer ")
+		rtNoErr(relay.flushPendingTextChunk())
 	}
 	if len(relay.hotEvents) == 0 || relay.hotEvents[0].Ordinal <= start {
 		t.Fatal("the turn's start must be outside the retained hot events")
