@@ -25,6 +25,7 @@ struct State {
     not_news: bool,
     peer_attempted: bool,
     peer_accepted: bool,
+    peer_received: bool,
     ack_lost: bool,
     receipt_write_succeeded: bool,
     parent_keys: BTreeMap<u8, u8>,
@@ -64,6 +65,7 @@ enum Action {
     NotNews,
     PeerBegin,
     PeerAccept,
+    PeerReply,
     PeerLostAck,
     PeerLostBeforeAccept,
     PeerRefusal,
@@ -201,6 +203,7 @@ impl Model for HandbackModel {
                     not_news: false,
                     peer_attempted: false,
                     peer_accepted: false,
+                    peer_received: false,
                     ack_lost: false,
                     receipt_write_succeeded: false,
                     parent_keys: BTreeMap::new(),
@@ -262,10 +265,14 @@ impl Model for HandbackModel {
             out.push(Action::PeerBegin);
         }
         if s.peer_inflight {
-            out.push(Action::PeerAccept);
-            out.push(Action::PeerLostAck);
-            out.push(Action::PeerLostBeforeAccept);
-            out.push(Action::PeerRefusal);
+            if s.peer_received {
+                out.push(Action::PeerReply);
+                out.push(Action::PeerLostAck);
+            } else {
+                out.push(Action::PeerAccept);
+                out.push(Action::PeerLostBeforeAccept);
+                out.push(Action::PeerRefusal);
+            }
         }
         if s.ended && !s.reminder_running && !s.not_news {
             out.push(Action::Notice);
@@ -415,8 +422,8 @@ impl Model for HandbackModel {
                 let (_, effects) = peer_finish_step(&PeerFinishState::Submitted, outcome);
                 assert!(effects.is_empty());
             }
-            Action::PeerAccept | Action::PeerLostAck => {
-                n.peer_inflight = false;
+            Action::PeerAccept => {
+                n.peer_received = true;
                 n.peer_accepted = self.mutant != Mutant::ReceiptWithoutAcceptance;
                 n.peer_report = s.handbacks.get(&1).copied();
                 if let std::collections::btree_map::Entry::Vacant(entry) = n.parent_keys.entry(1) {
@@ -426,21 +433,24 @@ impl Model for HandbackModel {
                     n.parent_turn_ended = false;
                     n.deliveries += 1;
                 }
-                if a == Action::PeerLostAck {
-                    let (state, effects) =
-                        peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::LostAck);
-                    assert_eq!(state, PeerFinishState::Deferred(PeerDeferral::Unknown));
-                    assert!(effects.is_empty());
-                    n.ack_lost = true;
-                } else {
-                    let (_, effects) =
-                        peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::Accepted(1));
-                    n.receipt_write_succeeded = true;
-                    if effects.contains(&PeerEffect::RecordReceipt(1))
-                        && self.mutant != Mutant::DropReceipt
-                    {
-                        n.receipts.insert(1, 1);
-                    }
+            }
+            Action::PeerLostAck => {
+                n.peer_inflight = false;
+                let (state, effects) =
+                    peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::LostAck);
+                assert_eq!(state, PeerFinishState::Deferred(PeerDeferral::Unknown));
+                assert!(effects.is_empty());
+                n.ack_lost = true;
+            }
+            Action::PeerReply => {
+                n.peer_inflight = false;
+                let (_, effects) =
+                    peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::Accepted(1));
+                n.receipt_write_succeeded = true;
+                if effects.contains(&PeerEffect::RecordReceipt(1))
+                    && self.mutant != Mutant::DropReceipt
+                {
+                    n.receipts.insert(1, 1);
                 }
             }
             Action::Reconcile => {
