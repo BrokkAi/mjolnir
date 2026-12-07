@@ -9340,3 +9340,104 @@ func TestCheckpointHoldMailboxReadKeepsLiveLeaseOnceInFifoOrder(t *testing.T) {
 	}
 	rtEqual(t, read.Mailbox.PendingEvents, []core.MailboxEvent{first, second})
 }
+
+func TestMailboxDrainStaysEmptyWhileCheckpointCutIsReadyOrClosing(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	event := mailboxFixtureEvent("checkpoint-cut-drain", false)
+	submitRelay(relay, "checkpoint-cut-mail", core.RelayCommandDeliverMailboxEvent{Event: event})
+	cut := readyCheckpoint(relay, "drain-cut")
+
+	_, count, leaseID := requestMailboxDrainForTest(t, relay, "drain-during-cut")
+	rtEqual(t, count, 0)
+	if leaseID != nil {
+		t.Fatalf("a drain at the cut leased %q", *leaseID)
+	}
+	if relay.activeHookLease != nil {
+		t.Fatal("a drain at the cut must not take a lease")
+	}
+
+	mailboxRead := relay.Handle(relayRequest("mailbox-read-after-drain", core.RelayRequestReadCheckpointMailbox{
+		BarrierCommandID: "drain-cut",
+		Cut:              cut,
+	}))
+	ok, isOk := mailboxRead.Body.(core.RelayResponseBodyOk)
+	read, isRead := ok.Payload.(core.RelayResponsePayloadCheckpointMailbox)
+	if !isOk || !isRead {
+		t.Fatalf("checkpoint mailbox read failed: %#v", mailboxRead.Body)
+	}
+	rtEqual(t, read.Mailbox.PendingEvents, []core.MailboxEvent{event})
+
+	submitRelay(relay, "close-at-cut", core.RelayCommandClose{BarrierCommandID: "drain-cut", Expected: cut})
+	_, closingCount, closingLease := requestMailboxDrainForTest(t, relay, "drain-during-close")
+	rtEqual(t, closingCount, 0)
+	if closingLease != nil {
+		t.Fatalf("a drain during close leased %q", *closingLease)
+	}
+	if relay.activeHookLease != nil {
+		t.Fatal("a drain during close must not take a lease")
+	}
+
+	// Releasing a barrier restores normal hook draining without losing events.
+	tempRelease := t.TempDir()
+	releaseRelay := rtMust(DurableRelayOpen(tempRelease, session, "test"))
+	submitRelay(releaseRelay, "release-cut-mail", core.RelayCommandDeliverMailboxEvent{Event: event})
+	readyCheckpoint(releaseRelay, "release-cut")
+	_, beforeRelease, _ := requestMailboxDrainForTest(t, releaseRelay, "drain-before-release")
+	rtEqual(t, beforeRelease, 0)
+	submitRelay(releaseRelay, "release-cut-cmd", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "release-cut"})
+	_, afterCount, afterLease := requestMailboxDrainForTest(t, releaseRelay, "drain-after-release")
+	rtEqual(t, afterCount, 1)
+	if afterLease == nil {
+		t.Fatal("a drain after the release must lease the event")
+	}
+}
+
+func TestAckMailboxReleasesActiveLeaseOnlyAfterJournalCommit(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	first := mailboxFixtureEvent("ack-commit-first", false)
+	submitRelay(relay, "ack-commit-mail-1", core.RelayCommandDeliverMailboxEvent{Event: first})
+	_, count, leaseID := requestMailboxDrainForTest(t, relay, "ack-commit-drain-1")
+	rtEqual(t, count, 1)
+	if leaseID == nil {
+		t.Fatal("lease created")
+	}
+
+	// Pre-commit journal write failure preserves the lease so retry works.
+	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: false}
+	preCommitFail := relay.Handle(relayRequest("ack-pre-commit-fail", core.RelayRequestAckMailbox{LeaseID: *leaseID}))
+	if _, isError := preCommitFail.Body.(core.RelayResponseBodyError); !isError {
+		t.Fatalf("a failed journal write must be an error: %#v", preCommitFail.Body)
+	}
+	if relay.activeHookLease == nil {
+		t.Fatal("a pre-commit failure must preserve the lease")
+	}
+	rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{first})
+
+	// Post-commit snapshot failure already published delivery, so the lease must clear.
+	statePath := filepath.Join(temp, core.RelayStateFile)
+	rtNoErr(os.Remove(statePath))
+	rtNoErr(os.Mkdir(statePath, 0o755))
+	postCommitFail := relay.Handle(relayRequest("ack-post-commit-fail", core.RelayRequestAckMailbox{LeaseID: *leaseID}))
+	if _, isError := postCommitFail.Body.(core.RelayResponseBodyError); !isError {
+		t.Fatalf("a failed snapshot write must be an error: %#v", postCommitFail.Body)
+	}
+	rtEqual(t, len(relay.snapshot.PendingMailboxEvents), 0)
+	if _, delivered := relay.snapshot.DeliveredMailboxEventKeys[first.Key]; !delivered {
+		t.Fatal("the committed acknowledgement must publish the delivery")
+	}
+	if relay.activeHookLease != nil {
+		t.Fatal("a post-commit failure must clear the lease")
+	}
+
+	// Restoring writability lets subsequent mail drain immediately without waiting for lease timeout.
+	rtNoErr(os.Remove(statePath))
+	second := mailboxFixtureEvent("ack-commit-second", false)
+	submitRelay(relay, "ack-commit-mail-2", core.RelayCommandDeliverMailboxEvent{Event: second})
+	_, nextCount, nextLease := requestMailboxDrainForTest(t, relay, "ack-commit-drain-2")
+	rtEqual(t, nextCount, 1)
+	if nextLease == nil {
+		t.Fatal("subsequent mail must lease immediately")
+	}
+}

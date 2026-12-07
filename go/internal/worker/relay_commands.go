@@ -3234,6 +3234,10 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		(r.mailboxDeliveryMode == nil || *r.mailboxDeliveryMode != core.MailboxDeliveryModeToolBoundary) {
 		return empty, nil
 	}
+	if r.snapshot.CheckpointReadyThrough != nil || r.ClosePending() ||
+		r.snapshot.Execution == core.RelayExecutionStateClosing || r.snapshot.Execution == core.RelayExecutionStateClosed {
+		return empty, nil
+	}
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
 		return nil, err
 	}
@@ -3330,7 +3334,6 @@ func (r *DurableRelay) ackMailbox(leaseID string) (core.RelayResponsePayload, er
 	}); err != nil {
 		return nil, err
 	}
-	r.activeHookLease = nil
 	return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: true}, nil
 }
 

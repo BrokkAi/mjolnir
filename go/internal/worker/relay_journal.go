@@ -934,6 +934,9 @@ func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core
 		// which RelayEventDigest already validated.
 		return 0, err
 	}
+	if hookAck {
+		r.activeHookLease = nil
+	}
 	// The running turn's report span and last message follow the applied
 	// event, so a completion transition can decide reportability in this
 	// same lock.
