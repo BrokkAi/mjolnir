@@ -9391,6 +9391,32 @@ func TestMailboxDrainStaysEmptyWhileCheckpointCutIsReadyOrClosing(t *testing.T) 
 	if afterLease == nil {
 		t.Fatal("a drain after the release must lease the event")
 	}
+
+	// Once a ready cut has been invalidated (for example by an Antigravity
+	// PreInvocation opening an autonomous turn, or by spoiling the cut), a
+	// remaining checkpoint_ready_through must not suppress mailbox delivery.
+	tempAgy := t.TempDir()
+	agyRelay := rtMust(DurableRelayOpen(tempAgy, session, "test"))
+	agyRelay.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
+	rtMust(agyRelay.RecordObservation(core.RelayObservationSessionOpened{
+		NativeSessionID:               "agy-cut-conv",
+		Resumed:                       false,
+		NativeContinuityLost:          false,
+		ReplacedUnusedNativeSessionID: nil,
+	}))
+	submitRelay(agyRelay, "agy-cut-mail", core.RelayCommandDeliverMailboxEvent{Event: event})
+	readyCheckpoint(agyRelay, "agy-cut-barrier")
+	if agyRelay.snapshot.CheckpointReadyThrough == nil {
+		t.Fatal("the checkpoint is ready")
+	}
+	conversation := "agy-cut-conv"
+	agyDrain := rtMust(agyRelay.DrainMailbox("PostToolBatch", &conversation))
+	if drained, ok := agyDrain.(core.RelayResponsePayloadMailboxDrained); !ok || drained.LeaseID == nil || drained.Count != 1 {
+		t.Fatalf("Antigravity PreInvocation that opens a turn must drain pending mail once the cut moves: %#v", agyDrain)
+	}
+	if agyRelay.snapshot.CheckpointReadyThrough == nil {
+		t.Fatal("the drain must leave the ready cursor alone")
+	}
 }
 
 func TestAckMailboxReleasesActiveLeaseOnlyAfterJournalCommit(t *testing.T) {

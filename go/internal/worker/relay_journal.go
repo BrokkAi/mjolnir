@@ -810,18 +810,23 @@ func (r *DurableRelay) appendHookAck(commandID *string, observation core.RelayOb
 
 func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core.RelayObservation, hookAck bool) (uint64, error) {
 	if lease := r.activeHookLease; !hookAck && lease != nil {
-		var keys []string
+		keys := map[string]struct{}{}
 		switch observed := observation.(type) {
 		case core.RelayObservationMailboxEventsDelivered:
-			keys = observed.EventKeys
+			for _, key := range observed.EventKeys {
+				keys[key] = struct{}{}
+			}
 		case core.RelayObservationCommandQueued:
 			if wake, isWake := observed.Command.(core.RelayCommandMailboxWake); isWake {
 				for _, event := range wake.Events {
-					keys = append(keys, event.Key)
+					keys[event.Key] = struct{}{}
 				}
 			}
 		}
-		if slices.ContainsFunc(lease.Events, func(event core.MailboxEvent) bool { return slices.Contains(keys, event.Key) }) {
+		if slices.ContainsFunc(lease.Events, func(event core.MailboxEvent) bool {
+			_, conflicts := keys[event.Key]
+			return conflicts
+		}) {
 			return 0, errors.New("mailbox events are leased to a tool hook")
 		}
 		if delivered, isDelivery := observation.(core.RelayObservationMailboxEventsDelivered); lease.Steering != nil && isDelivery && delivered.Steering != nil {

@@ -111,6 +111,16 @@ func (r *DurableRelay) closeCutRefusal(barrierCommandID string, expected *core.R
 	return "", false
 }
 
+// hasLiveCheckpointCut is whether a ready checkpoint cut is still live and
+// unspoiled at the current journal frontier.
+func (r *DurableRelay) hasLiveCheckpointCut() bool {
+	s := &r.snapshot
+	return s.CheckpointBarrier != nil &&
+		s.CheckpointReadyThrough != nil && *s.CheckpointReadyThrough == s.LatestOrdinal &&
+		s.CheckpointReadyDigest != nil && *s.CheckpointReadyDigest == s.LatestDigest &&
+		!relayOptionalStringEqual(r.cutSpoiledFor, s.CheckpointBarrier)
+}
+
 // atCheckpointCut is whether expected is still the ready cut of the barrier
 // barrierCommandID, with nothing journaled after it.
 func (r *DurableRelay) atCheckpointCut(barrierCommandID string, expected *core.RelayCursor) bool {

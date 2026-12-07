@@ -3097,23 +3097,18 @@ func (r *DurableRelay) hookLease() *core.MailboxHookLease {
 
 // unleasedPendingMailboxEvents are the pending events no hook lease holds.
 func (r *DurableRelay) unleasedPendingMailboxEvents() []core.MailboxEvent {
-	leases := make([]*core.MailboxHookLease, 0, 2)
-	if r.activeHookLease != nil {
-		leases = append(leases, r.activeHookLease)
-	}
-	if r.snapshot.MailboxHookLease != nil {
-		leases = append(leases, r.snapshot.MailboxHookLease)
+	leasedKeys := map[string]struct{}{}
+	for _, lease := range []*core.MailboxHookLease{r.activeHookLease, r.snapshot.MailboxHookLease} {
+		if lease == nil {
+			continue
+		}
+		for _, leased := range lease.Events {
+			leasedKeys[leased.Key] = struct{}{}
+		}
 	}
 	var events []core.MailboxEvent
 	for _, event := range r.snapshot.PendingMailboxEvents {
-		leased := false
-		for _, lease := range leases {
-			if slices.ContainsFunc(lease.Events, func(held core.MailboxEvent) bool { return held.Key == event.Key }) {
-				leased = true
-				break
-			}
-		}
-		if !leased {
+		if _, leased := leasedKeys[event.Key]; !leased {
 			events = append(events, event)
 		}
 	}
@@ -3234,7 +3229,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		(r.mailboxDeliveryMode == nil || *r.mailboxDeliveryMode != core.MailboxDeliveryModeToolBoundary) {
 		return empty, nil
 	}
-	if r.snapshot.CheckpointReadyThrough != nil || r.ClosePending() ||
+	if r.hasLiveCheckpointCut() || r.ClosePending() ||
 		r.snapshot.Execution == core.RelayExecutionStateClosing || r.snapshot.Execution == core.RelayExecutionStateClosed {
 		return empty, nil
 	}
