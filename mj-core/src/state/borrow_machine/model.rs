@@ -265,6 +265,9 @@ struct World {
     dropped: [bool; N],
     turn: [bool; N],
     queued: [bool; N],
+    /// The worker's journal holds an in-flight prompt for the session: its
+    /// durable relay state, which survives a worker crash.
+    inflight: [bool; N],
     alive: [bool; N],
     task: [bool; N],
     goal: [bool; N],
@@ -276,8 +279,11 @@ struct World {
     replacing: Option<Rep>,
     fired_daemon_crash: bool,
     fired_worker_crash: bool,
-    fired_reply_lost: bool,
-    fired_refusal_lost: bool,
+    /// Which request kinds had a reply lost, and with which outcome: see
+    /// [`lost_bit`].
+    lost_replies: u16,
+    /// A turn the crash interrupted ran again after the restart.
+    resumed_after_crash: bool,
     registration_over_cap: bool,
     wake_over_cap: bool,
     woken: bool,
@@ -377,6 +383,8 @@ struct Borrow {
     /// read side and is refused while a repair holds it.
     resume_reachable: bool,
     uploads: bool,
+    /// The kinds of child a registration may ask for.
+    kinds: Vec<SubagentKind>,
     init: Vec<[Option<Rec>; 2]>,
     /// Which borrower slot starts with an idle durable goal.
     goal_slot: Option<usize>,
@@ -397,11 +405,14 @@ fn id(index: usize) -> String {
 }
 
 impl Budget {
-    /// Nothing may happen; a scenario switches on what it needs.
-    fn none() -> Self {
+    /// The environment faults every scenario allows, and no other action. A
+    /// scenario switches on the actions it needs and may raise a fault, but
+    /// never lower one: `init_states` refuses a model that does.
+    fn faults() -> Self {
         Self {
-            crash: 0,
-            worker_crash: 0,
+            crash: 1,
+            worker_crash: 1,
+            lost: 1,
             regs: 0,
             wakes: 0,
             parks: 0,
@@ -411,7 +422,6 @@ impl Budget {
             resume: 0,
             disconnect: 0,
             upgrades: 0,
-            lost: 0,
             conn_drop: 0,
         }
     }
@@ -423,12 +433,12 @@ type Slots = [Option<Rec>; 2];
 type Scenario = fn(Mutant) -> Borrow;
 
 impl Borrow {
-    fn scenario(mutant: Mutant, init: Vec<Slots>, mut budget: Budget) -> Self {
-        // Every scenario allows each environment fault at least once, and
-        // `borrow_machine_model` requires every scenario to reach each one.
-        budget.crash = budget.crash.max(1);
-        budget.worker_crash = budget.worker_crash.max(1);
-        budget.lost = budget.lost.max(1);
+    fn scenario(mutant: Mutant, init: Vec<Slots>, actions: impl FnOnce(&mut Budget)) -> Self {
+        // Every scenario starts with each environment fault once; `actions`
+        // adds what the scenario does. `init_states` refuses a model with a
+        // fault at zero, so no scenario or test can turn one off.
+        let mut budget = Budget::faults();
+        actions(&mut budget);
         Self {
             mutant,
             harness: HarnessKind::Claude,
@@ -436,28 +446,39 @@ impl Borrow {
             wake_cap_in_commit: false,
             resume_reachable: false,
             uploads: false,
+            kinds: vec![SubagentKind::Worker],
             init,
             goal_slot: Some(0),
             budget,
         }
     }
 
-    /// Registration against repair, oracle and container-upgrade fences.
+    /// Registration of workers and reviewers against repair.
     fn gate(mutant: Mutant) -> Self {
-        Self::scenario(
+        let mut model = Self::scenario(
             mutant,
             vec![
                 // Two free slots: competing registrations.
                 [None, None],
             ],
-            Budget {
-                regs: 2,
-                ops: 1,
-                crash: 1,
-                upgrades: 1,
-                ..Budget::none()
+            |b| {
+                b.regs = 2;
+                b.ops = 1;
             },
-        )
+        );
+        model.kinds = vec![SubagentKind::Worker, SubagentKind::Reviewer];
+        model
+    }
+
+    /// The registration fences that need no repair: one live oracle and the
+    /// container-upgrade fence.
+    fn registration(mutant: Mutant) -> Self {
+        let mut model = Self::scenario(mutant, vec![[None, None]], |b| {
+            b.regs = 2;
+            b.upgrades = 1;
+        });
+        model.kinds = vec![SubagentKind::Worker, SubagentKind::Oracle];
+        model
     }
 
     /// What a repair fences: running, parked and errored borrowers, direct
@@ -468,14 +489,11 @@ impl Borrow {
         let mut model = Self::scenario(
             mutant,
             vec![[Some(rec(Running, worker)), Some(rec(Parked, worker))]],
-            Budget {
-                ops: 1,
-                prompts: 1,
-                wakes: 1,
-                replace: 1,
-                worker_crash: 1,
-                crash: 1,
-                ..Budget::none()
+            |b| {
+                b.ops = 1;
+                b.prompts = 1;
+                b.wakes = 1;
+                b.replace = 1;
             },
         );
         // Room for a wake next to the running borrower.
@@ -490,10 +508,9 @@ impl Borrow {
         Self::scenario(
             mutant,
             vec![[Some(rec(SessionState::Error, worker)), None]],
-            Budget {
-                regs: 1,
-                ops: 1,
-                ..Budget::none()
+            |b| {
+                b.regs = 1;
+                b.ops = 1;
             },
         )
     }
@@ -510,11 +527,10 @@ impl Borrow {
                 ],
                 [None, None],
             ],
-            Budget {
-                regs: 2,
-                wakes: 2,
-                parks: 1,
-                ..Budget::none()
+            |b| {
+                b.regs = 2;
+                b.wakes = 2;
+                b.parks = 1;
             },
         )
     }
@@ -527,15 +543,10 @@ impl Borrow {
             kind: SubagentKind::Worker,
             prompt: true,
         };
-        let mut model = Self::scenario(
-            mutant,
-            vec![[Some(stopped), None]],
-            Budget {
-                ops: 1,
-                resume: 1,
-                ..Budget::none()
-            },
-        );
+        let mut model = Self::scenario(mutant, vec![[Some(stopped), None]], |b| {
+            b.ops = 1;
+            b.resume = 1;
+        });
         model.resume_reachable = true;
         model
     }
@@ -554,15 +565,16 @@ impl Borrow {
                 Some(rec(SessionState::Running, worker)),
                 Some(rec(SessionState::Parked, worker)),
             ]],
-            Budget {
-                ops: 1,
-                prompts: 1,
-                wakes: 1,
-                regs: 1,
-                ..Budget::none()
+            |b| {
+                b.ops = 1;
+                b.prompts = 1;
+                b.wakes = 1;
+                b.regs = 1;
             },
         );
         model.uploads = true;
+        // Room for a wake next to the running borrower.
+        model.cap = 2;
         model
     }
 
@@ -809,6 +821,10 @@ impl Model for Borrow {
     type Action = Action;
 
     fn init_states(&self) -> Vec<State> {
+        assert!(
+            self.budget.crash > 0 && self.budget.worker_crash > 0 && self.budget.lost > 0,
+            "a scenario may not disable a fault: daemon crash, worker crash or lost reply"
+        );
         self.init
             .iter()
             .map(|slots| {
@@ -845,6 +861,7 @@ impl Model for Borrow {
                         dropped: [false; N],
                         turn: [false; N],
                         queued: [false; N],
+                        inflight: [false; N],
                         alive,
                         task: [false; N],
                         goal,
@@ -855,8 +872,8 @@ impl Model for Borrow {
                         replacing: None,
                         fired_daemon_crash: false,
                         fired_worker_crash: false,
-                        fired_reply_lost: false,
-                        fired_refusal_lost: false,
+                        lost_replies: 0,
+                        resumed_after_crash: false,
                         registration_over_cap: false,
                         wake_over_cap: false,
                         woken: false,
@@ -878,11 +895,7 @@ impl Model for Borrow {
         let store = &s.store;
         // Registration.
         if b.regs > 0 && w.regs.contains(&Reg::Free) {
-            for kind in [
-                SubagentKind::Worker,
-                SubagentKind::Reviewer,
-                SubagentKind::Oracle,
-            ] {
+            for kind in self.kinds.iter().copied() {
                 if self.gate_admits(w, kind) || self.registration_ignores_writer(kind) {
                     out.push(Action::RegisterBegin(kind));
                 }
@@ -1555,6 +1568,9 @@ impl Model for Borrow {
                 b.worker_crash -= 1;
                 w.fired_worker_crash = true;
                 w.alive[session] = false;
+                // The turn dies with the process; the journal keeps the prompt
+                // that was in flight.
+                w.inflight[session] = w.turn[session];
                 w.turn[session] = false;
                 w.task[session] = false;
                 // A barrier is in the worker's memory: the crash takes it.
@@ -1564,10 +1580,15 @@ impl Model for Borrow {
             }
             Action::WorkerRecover(session) => {
                 w.alive[session] = true;
-                if w.queued[session] {
-                    w.queued[session] = false;
-                    w.turn[session] = true;
+                // The relay's own recovery decides what the journal leaves to
+                // run; nothing holds a barrier after a crash, so it starts.
+                let runs = restart_recovery(w.inflight[session], w.queued[session]);
+                if runs && w.inflight[session] {
+                    w.resumed_after_crash = true;
                 }
+                w.inflight[session] = false;
+                w.queued[session] = false;
+                w.turn[session] = runs;
             }
             Action::Deliver(request) => {
                 let at = w.flights.iter().position(|f| f.request == request)?;
@@ -1578,10 +1599,7 @@ impl Model for Borrow {
                 let at = w.flights.iter().position(|f| f.request == request)?;
                 let flight = w.flights.remove(at);
                 b.lost -= 1;
-                w.fired_reply_lost = true;
-                if flight.outcome == Outcome::Refused {
-                    w.fired_refusal_lost = true;
-                }
+                w.lost_replies |= lost_bit(flight.request, flight.outcome);
                 self.complete(w, store, flight, false);
             }
             Action::DaemonCrash => {
@@ -1757,16 +1775,48 @@ impl Model for Borrow {
                         && !w.lease[usize::from(op.targets[0])]
                 })
             }),
+            Property::sometimes("reply_lost_grant", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::Grant(0), Outcome::Done) != 0
+            }),
+            Property::sometimes("reply_lost_release", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::Release, Outcome::Done) != 0
+            }),
+            Property::sometimes("reply_lost_replace_grant", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::ReplaceGrant, Outcome::Done) != 0
+            }),
+            Property::sometimes("reply_lost_replace_release", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::ReplaceRelease, Outcome::Done) != 0
+            }),
+            Property::sometimes("reply_lost_register", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::Register(0), Outcome::Done) != 0
+            }),
+            Property::sometimes("reply_lost_wake", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::Wake(0), Outcome::Done) != 0
+            }),
+            Property::sometimes("reply_lost_resume", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::Resume(0), Outcome::Done) != 0
+            }),
+            Property::sometimes("refusal_lost_grant", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::Grant(0), Outcome::Refused) != 0
+            }),
+            Property::sometimes("refusal_lost_replace_grant", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::ReplaceGrant, Outcome::Refused) != 0
+            }),
+            Property::sometimes("refusal_lost_register", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::Register(0), Outcome::Refused) != 0
+            }),
+            Property::sometimes("refusal_lost_wake", |_, s: &State| {
+                s.world.lost_replies & lost_bit(Request::Wake(0), Outcome::Refused) != 0
+            }),
             Property::sometimes("daemon_crash_fired", |_, s: &State| {
                 s.world.fired_daemon_crash
             }),
             Property::sometimes("worker_crash_fired", |_, s: &State| {
                 s.world.fired_worker_crash
             }),
-            Property::sometimes("refusal_reply_lost", |_, s: &State| {
-                s.world.fired_refusal_lost
+            Property::sometimes("interrupted_turn_resumes", |_, s: &State| {
+                s.world.resumed_after_crash
             }),
-            Property::sometimes("reply_lost_fired", |_, s: &State| s.world.fired_reply_lost),
             Property::sometimes("lost_reply_leaves_a_barrier", |_, s: &State| {
                 let w = &s.world;
                 (0..N).any(|index| {
@@ -1910,6 +1960,184 @@ fn settled(s: &State) -> bool {
         && !s.store.upgrading
 }
 
+/// One bit per request kind and outcome, set when a reply of that kind is
+/// lost on the way to its caller.
+const fn lost_bit(request: Request, outcome: Outcome) -> u16 {
+    let kind = match request {
+        Request::Grant(_) => 0,
+        Request::Release => 1,
+        Request::ReplaceGrant => 2,
+        Request::ReplaceRelease => 3,
+        Request::Register(_) => 4,
+        Request::Wake(_) => 5,
+        Request::Resume(_) => 6,
+    };
+    1 << (kind
+        + if matches!(outcome, Outcome::Refused) {
+            7
+        } else {
+            0
+        })
+}
+
+impl Borrow {
+    /// The fault witnesses this scenario must reach, derived from what it
+    /// can do: both crashes, a lost reply for each kind of request it can
+    /// send, and a lost refusal for each kind that can be refused. Adding a
+    /// request to a scenario's budget adds its witness.
+    fn fault_witnesses(&self) -> Vec<&'static str> {
+        let b = &self.budget;
+        let any = |state: SessionState| {
+            self.init
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|rec| rec.state == state)
+        };
+        let mut witnesses = vec!["daemon_crash_fired", "worker_crash_fired"];
+        if b.ops > 0 {
+            witnesses.extend(["reply_lost_grant", "reply_lost_release"]);
+            if b.prompts > 0 {
+                witnesses.push("refusal_lost_grant");
+            }
+        }
+        if b.replace > 0 {
+            witnesses.extend(["reply_lost_replace_grant", "reply_lost_replace_release"]);
+            if b.prompts > 0 {
+                witnesses.push("refusal_lost_replace_grant");
+            }
+        }
+        if b.regs > 0 {
+            let free_slot = self
+                .init
+                .iter()
+                .any(|slots| slots.iter().any(Option::is_none));
+            let full = self
+                .init
+                .iter()
+                .any(|slots| slots.iter().all(Option::is_some));
+            if free_slot {
+                witnesses.push("reply_lost_register");
+            }
+            // A full workspace, a second oracle, or an upgrade refuses.
+            if full || b.regs >= 2 && self.kinds.contains(&SubagentKind::Oracle) || b.upgrades > 0 {
+                witnesses.push("refusal_lost_register");
+            }
+        }
+        // A wake needs a parked child and room under the cap.
+        let wakeable = self.init.iter().any(|slots| {
+            slots
+                .iter()
+                .flatten()
+                .any(|rec| rec.state == SessionState::Parked)
+                && slots
+                    .iter()
+                    .flatten()
+                    .filter(|rec| rec.state.has_live_worker())
+                    .count()
+                    < self.cap
+        });
+        if b.wakes > 0 && wakeable {
+            witnesses.push("reply_lost_wake");
+            if b.upgrades > 0 {
+                witnesses.push("refusal_lost_wake");
+            }
+        }
+        if self.resume_reachable && b.resume > 0 && any(SessionState::Stopped) {
+            witnesses.push("reply_lost_resume");
+        }
+        witnesses
+    }
+}
+
+/// What the worker's journal leaves to run after a restart, decided by the
+/// relay's own recovery: `dispatch_machine::recover` picks the in-flight
+/// prompt, `step` interrupts it with reason `WorkerRestarted` (which queues a
+/// restart continuation at the front of the queue), the observation is applied
+/// to the snapshot, and `apply_session_restarted` settles the rest. Returns
+/// whether a command is left queued, which the worker starts as soon as no
+/// barrier holds it back.
+fn restart_recovery(in_flight: bool, queued: bool) -> bool {
+    use crate::relay::dispatch_machine::{
+        DispatchEffect, DispatchEvent, InterruptDecision, recover, step,
+    };
+    use crate::relay::{
+        HandledRelayCommand, QueuedRelayPrompt, RelayDispatchRecord, RelayDispatchState,
+        RelaySnapshot,
+    };
+    use agent_client_protocol::v1::schema::ContentBlock;
+    use std::borrow::Cow;
+
+    let mut snapshot = RelaySnapshot::new("model".into());
+    let mut add = |id: &str, state: RelayDispatchState, ordinal: u64| {
+        snapshot.dispatches.insert(
+            id.into(),
+            RelayDispatchRecord {
+                command: RelayCommand::Prompt {
+                    prompt: vec![ContentBlock::from("work")],
+                },
+                state,
+            },
+        );
+        snapshot.handled_commands.insert(
+            id.into(),
+            HandledRelayCommand {
+                accepted_ordinal: ordinal,
+                terminal_identity: None,
+                terminal_ordinal: None,
+                outcome: None,
+                failure: None,
+            },
+        );
+    };
+    if in_flight {
+        add("turn", RelayDispatchState::InFlight, 1);
+    }
+    if queued {
+        add("queued", RelayDispatchState::Queued, 2);
+        snapshot.queued_prompts.push(QueuedRelayPrompt {
+            command_id: "queued".into(),
+            created_at_ms: 0,
+        });
+    }
+    snapshot.latest_ordinal = 2;
+    let (mut machine, mut effects) = recover(Cow::Owned(snapshot.clone()));
+    let Some(DispatchEffect::RecoveryCommands(ids)) = effects.pop() else {
+        panic!("recovery lists the in-flight commands");
+    };
+    for id in ids {
+        step(
+            &mut machine,
+            DispatchEvent::RecoverCommand {
+                command_id: id.clone(),
+            },
+        );
+        let Some(DispatchEffect::Interrupted(Ok(InterruptDecision::Record(observation)))) = step(
+            &mut machine,
+            DispatchEvent::Interrupt {
+                command_id: id,
+                reason: crate::event_outcome::OutcomeReason::WorkerRestarted,
+                message: "worker restarted".into(),
+            },
+        )
+        .pop() else {
+            panic!("recovery interrupts the command");
+        };
+        let ordinal = snapshot.latest_ordinal + 1;
+        snapshot
+            .apply_stateful_observation(
+                observation.stateful().expect("a stateful observation"),
+                ordinal,
+                0,
+                "digest",
+            )
+            .expect("the interruption applies");
+        snapshot.advance_frontier(ordinal, "digest".into());
+    }
+    snapshot.apply_session_restarted();
+    !snapshot.queued_prompts.is_empty()
+}
+
 /// The actions of a counterexample, for the test output.
 fn actions_of(path: stateright::Path<State, Action>) -> Vec<Action> {
     path.into_actions()
@@ -1929,15 +2157,15 @@ const KNOWN_DEFECTS: &[&str] = &["wake_within_cap"];
 /// them fails its own test.
 fn required_witnesses(name: &str) -> &'static [&'static str] {
     match name {
-        "gate" => &[
-            "refusal_reply_lost",
+        "gate" => &["registration_commits", "lost_reply_leaves_a_barrier"],
+        "registration" => &[
             "registration_commits",
             "oracle_registration_refused",
             "upgrade_registration_refused",
-            "lost_reply_leaves_a_barrier",
         ],
         "errored" => &["registration_commits", "lost_reply_leaves_a_barrier"],
         "fence" => &[
+            "interrupted_turn_resumes",
             "repair_edits",
             "repair_on_a_borrower_edits",
             "repair_leases_a_borrower",
@@ -1964,6 +2192,7 @@ fn check_scenario(name: &str, scenario: Scenario) {
     let model = scenario(Mutant::None);
     crate::model_check::assert_acyclic(&model);
     let properties = model.properties();
+    let faults = model.fault_witnesses();
     let checker = run(model);
     for property in properties {
         if matches!(property.expectation, stateright::Expectation::Always)
@@ -1972,14 +2201,7 @@ fn check_scenario(name: &str, scenario: Scenario) {
             checker.assert_no_discovery(property.name);
         }
     }
-    for witness in [
-        "daemon_crash_fired",
-        "worker_crash_fired",
-        "reply_lost_fired",
-    ]
-    .iter()
-    .chain(required_witnesses(name))
-    {
+    for witness in faults.iter().chain(required_witnesses(name)) {
         assert!(
             checker.discovery(witness).is_some(),
             "scenario {name} never reaches {witness}"
@@ -1991,6 +2213,29 @@ fn check_scenario(name: &str, scenario: Scenario) {
         checker.unique_state_count(),
         started.elapsed()
     );
+}
+
+/// The model relies on the relay's recovery leaving an interrupted turn as a
+/// queued continuation. If that changes, the model must change with it.
+#[test]
+fn a_restart_leaves_an_interrupted_turn_queued() {
+    assert!(restart_recovery(true, false));
+    assert!(restart_recovery(false, true));
+    assert!(!restart_recovery(false, false));
+}
+
+/// No scenario or test can turn a fault off: the model refuses to start.
+#[test]
+#[should_panic(expected = "may not disable a fault")]
+fn a_model_with_a_fault_off_is_refused() {
+    let mut model = Borrow::gate(Mutant::None);
+    model.budget.lost = 0;
+    let _ = model.init_states();
+}
+
+#[test]
+fn borrow_machine_registration_scenario() {
+    check_scenario("registration", Borrow::registration);
 }
 
 #[test]
@@ -2113,7 +2358,11 @@ fn borrow_machine_mutants() {
             Borrow::repair_scenario,
             "confirm_keeps_barrier",
         ),
-        (Mutant::OracleRuleDropped, Borrow::gate, "one_live_oracle"),
+        (
+            Mutant::OracleRuleDropped,
+            Borrow::registration,
+            "one_live_oracle",
+        ),
         (
             Mutant::ResumeReleasesGuardEarly,
             Borrow::resume,
@@ -2126,7 +2375,7 @@ fn borrow_machine_mutants() {
         ),
         (
             Mutant::UpgradeFenceDropped,
-            Borrow::gate,
+            Borrow::registration,
             "no_registration_during_upgrade",
         ),
     ] {
@@ -2198,13 +2447,11 @@ fn known_defect_wake_cap_race() {
 #[test]
 fn known_defect_connection_drop_unfences_a_repair() {
     let mut model = Borrow::repair_scenario(Mutant::None);
-    // Only what the counterexample needs, so it reads short.
-    model.budget = Budget {
-        ops: 1,
-        prompts: 1,
-        conn_drop: 1,
-        ..Budget::none()
-    };
+    // Narrow the other actions, not the faults, so the counterexample reads
+    // short: every fault stays on.
+    model.budget.conn_drop = 1;
+    model.budget.wakes = 0;
+    model.budget.replace = 0;
     println!(
         "connection drop during repair: {:?}",
         actions_of(run(model).assert_any_discovery("repair_fences_checkout"))
@@ -2217,12 +2464,9 @@ fn known_defect_connection_drop_unfences_a_repair() {
 #[test]
 fn known_defect_connection_drop_opens_a_window_in_an_upload() {
     let mut model = Borrow::upload(Mutant::None);
-    model.budget = Budget {
-        ops: 1,
-        prompts: 1,
-        conn_drop: 1,
-        ..Budget::none()
-    };
+    model.budget.conn_drop = 1;
+    model.budget.wakes = 0;
+    model.budget.regs = 0;
     println!(
         "connection drop during upload: {:?}",
         actions_of(run(model).assert_any_discovery("upload_fences_its_target"))
@@ -2245,15 +2489,12 @@ fn borrow_machine_model_deep() {
     model.budget.replace = 0;
     model.budget.ops = 2;
     let properties = model.properties();
+    let faults = model.fault_witnesses();
     let checker = run(model);
-    for witness in [
-        "registration_commits",
-        "upload_writes",
-        "repair_edits",
-        "daemon_crash_fired",
-        "worker_crash_fired",
-        "reply_lost_fired",
-    ] {
+    for witness in faults
+        .iter()
+        .chain(&["registration_commits", "upload_writes", "repair_edits"])
+    {
         assert!(
             checker.discovery(witness).is_some(),
             "the deeper run never reaches {witness}"
