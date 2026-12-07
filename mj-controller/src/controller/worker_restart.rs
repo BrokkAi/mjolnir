@@ -143,6 +143,29 @@ fn mark_if_transport_died(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// A worker that accepted the relay connection and then died while the
+/// harness started leaves only a closed pipe on the error. Ask the target why
+/// it exited, so the worker's own startup refusal leads the error chain. An
+/// error that already names the cause is left alone.
+fn enrich_readiness_error(
+    executor: &impl CommandExecutor,
+    locator: &targets::TargetLocator,
+    worker_root: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    if executor.cancellation_requested()
+        || error
+            .downcast_ref::<super::readiness::HarnessPreparationFailure>()
+            .is_some()
+        || error
+            .downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>()
+            .is_some()
+    {
+        return error;
+    }
+    worker_probe_diagnosis(executor, locator, worker_root, error)
+}
+
 /// Apply the same boot observation decision as reconnect recovery.
 fn worker_restart_observation(
     session_id: &str,
@@ -541,7 +564,11 @@ impl Controller {
                     }
                 };
                 connection.set_project_memory_target(project_memory);
-                let opened = wait_for_native_session(&mut connection, executor, harness).await?;
+                let opened = wait_for_native_session(&mut connection, executor, harness)
+                    .await
+                    .map_err(|error| {
+                        enrich_readiness_error(executor, &backend, &worker_root, error)
+                    })?;
                 ensure_worker_restart_ready(session_id, &connection, &installed)?;
                 crate::worker_lifecycle::adopt_replacement_native_session(
                     session_id,
@@ -820,7 +847,14 @@ impl Controller {
             connection.set_project_memory_target(project_memory);
             let opened = wait_for_native_session(&mut connection, executor, harness)
                 .await
-                .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
+                .map_err(|error| {
+                    enrich_readiness_error(
+                        executor,
+                        &backend,
+                        &worker_root,
+                        error.context(WorkerRestartLeftNoWorker),
+                    )
+                })?;
             ensure_worker_restart_ready(session_id, &connection, &installed)
                 .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
             crate::worker_lifecycle::adopt_replacement_native_session(session_id, &opened)?;
@@ -1116,11 +1150,6 @@ impl Controller {
                 .context(messages.connect)
                 .context(WorkerRestartLeftNoWorker)
         })?;
-        if let Some(command_id) = discard_queued_prompts {
-            connection
-                .submit(command_id, mj_core::relay::RelayCommand::ClearQueuedPrompts)
-                .await?;
-        }
         let project_memory = match self.project_memory_sync_target(session_id) {
             Ok(target) => target,
             Err(error) => {
@@ -1135,6 +1164,11 @@ impl Controller {
         };
         connection.set_project_memory_target(project_memory);
         let readiness = async {
+            if let Some(command_id) = discard_queued_prompts {
+                connection
+                    .submit(command_id, mj_core::relay::RelayCommand::ClearQueuedPrompts)
+                    .await?;
+            }
             let checkpoint_only = connection.sync().await?.operational.checkpoint_only;
             if let Some(launch) = launch {
                 anyhow::ensure!(
@@ -1152,7 +1186,8 @@ impl Controller {
             Ok(())
         }
         .await
-        .map_err(mark_if_transport_died);
+        .map_err(mark_if_transport_died)
+        .map_err(|error| enrich_readiness_error(executor, backend, worker_root, error));
         if let Err(error) = readiness {
             if let (Some(failure), Some(observed_updated_at)) = (
                 error.downcast_ref::<super::readiness::HarnessPreparationFailure>(),

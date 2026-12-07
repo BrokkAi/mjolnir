@@ -1,0 +1,369 @@
+// Port of mj-session-runtime/src/session_manager/tests.rs: the idle suspend
+// and final live sync tests, which run an actor against the latch stand-in
+// relay (see session_manager_relay_test.go for the helpers).
+
+package sessionruntime
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// smLatchTarget is a relay target served by the latch stand-in relay of this
+// test binary, under the given worker launch script prefix.
+func smLatchTarget(t *testing.T, root string, prefix string, maxProtocol *uint32) sessiontypes.RelaySessionTarget {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := prefix + fmt.Sprintf("\"$0\" -test.run '^TestLatchRelayChildServesStdio$' -test.v | grep --line-buffered '^{'")
+	spec := core.NewCommandSpec("sh", []string{"-c", script, executable})
+	spec.Env[core.LatchRelayRoot] = root
+	if maxProtocol != nil {
+		spec.Env[core.LatchRelayMaxProtocol] = strconv.FormatUint(uint64(*maxProtocol), 10)
+	}
+	return sessiontypes.RelaySessionTarget{SessionID: core.LatchRelaySession, Spec: spec}
+}
+
+func smRegisterLatchSession(t *testing.T) {
+	t.Helper()
+	record := store.CheckpointTestSession(core.LatchRelaySession)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// smEnterSuspend takes the foreground admission a suspend holds.
+func smEnterSuspend(t *testing.T) *core.ForegroundAdmission {
+	t.Helper()
+	var cancelled atomic.Bool
+	admission, err := core.NewRecoveryGate().EnterForeground(context.Background(), core.LatchRelaySession, "suspend",
+		core.LifecycleOriginPerson, &cancelled, core.ProcessExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admission
+}
+
+func TestIdleSuspendPreservesActiveReviewer(t *testing.T) {
+	const child = "MJ_TEST_IDLE_SUSPEND_REVIEWER"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestIdleSuspendPreservesActiveReviewer")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	root := t.TempDir()
+	prefix := `if [ -e "$MJ_TEST_LATCH_RELAY_ROOT/block" ]; then touch "$MJ_TEST_LATCH_RELAY_ROOT/reviewer-started"; while [ ! -e "$MJ_TEST_LATCH_RELAY_ROOT/release" ]; do sleep 0.01; done; fi; `
+	actor := smStartActor(t, smLatchTarget(t, root, prefix, nil))
+	ctx := context.Background()
+	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "block"), []byte("block"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	type reviewed struct {
+		outcome client.ReviewerOutcome
+		err     error
+	}
+	reviewer := make(chan reviewed, 1)
+	reviewerHandle := handle.Clone()
+	go func() {
+		outcome, err := reviewerHandle.Reviewer(ctx, client.ReviewerActionCaptureDelta{})
+		reviewer <- reviewed{outcome: outcome, err: err}
+	}()
+	smEventually(t, 10*time.Second, "the reviewer started", func() bool {
+		_, err := os.Stat(filepath.Join(root, "reviewer-started"))
+		return err == nil
+	})
+	admission := smEnterSuspend(t)
+	_, err := handle.LeaseConnectionForIdleSuspend(ctx, admission, "barrier")
+	if err == nil || !strings.Contains(err.Error(), "review in progress") {
+		t.Fatalf("lease for idle suspend: %v, want a review in progress refusal", err)
+	}
+	select {
+	case <-reviewer:
+		t.Fatal("suspend must not cancel the reviewer")
+	default:
+	}
+	if err := os.WriteFile(filepath.Join(root, "release"), []byte("release"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-reviewer:
+		if result.err != nil && strings.Contains(result.err.Error(), "cancelled for session lifecycle") {
+			t.Fatalf("suspend cancelled the reviewer: %v", result.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the reviewer never finished")
+	}
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admission.Release()
+	actor.retirement.SendReplace(true)
+	<-actor.done
+}
+
+func TestIdleSuspendOldWorkerRefusesAndKeepsConnectionUsable(t *testing.T) {
+	const child = "MJ_TEST_IDLE_SUSPEND_OLD_WORKER"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestIdleSuspendOldWorkerRefusesAndKeepsConnectionUsable")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	root := t.TempDir()
+	old := core.RelayAtomicSuspendProtocol - 1
+	actor := smStartActor(t, smLatchTarget(t, root, "", &old))
+	ctx := context.Background()
+	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
+	admission := smEnterSuspend(t)
+	_, err := handle.LeaseConnectionForIdleSuspend(ctx, admission, "barrier")
+	if err == nil || !strings.Contains(err.Error(), "worker predates atomic suspend") {
+		t.Fatalf("lease for idle suspend: %v, want a refusal naming the old worker", err)
+	}
+	lease, err := handle.LeaseConnection(ctx, admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	admission.Release()
+	actor.retirement.SendReplace(true)
+	<-actor.done
+}
+
+func TestIdleSuspendRefusesBufferedTurnBeforeBarrierReady(t *testing.T) {
+	const child = "MJ_TEST_IDLE_SUSPEND_BUFFERED_TURN"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestIdleSuspendRefusesBufferedTurnBeforeBarrierReady")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	root := t.TempDir()
+	current := core.RelayProtocolVersion
+	if err := os.WriteFile(filepath.Join(root, "idle-suspend-buffered-turn"), []byte("race"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	actor := smStartActor(t, smLatchTarget(t, root, "", &current))
+	ctx := context.Background()
+	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
+	admission := smEnterSuspend(t)
+	_, err := handle.LeaseConnectionForIdleSuspend(ctx, admission, "barrier-command")
+	if err == nil {
+		t.Fatal("a buffered turn was suspended")
+	}
+	message := err.Error()
+	if !strings.Contains(message, "turn is running or starting") || !strings.Contains(message, "--interrupt") {
+		t.Fatalf("message = %q", message)
+	}
+	lease, err := handle.LeaseConnection(ctx, admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := lease.ConnectionMut().Snapshot()
+	if snapshot.Operational.Get().Execution != core.RelayExecutionStateRunning {
+		t.Fatalf("execution = %v, want Running", snapshot.Operational.Get().Execution)
+	}
+	if snapshot.Operational.Get().CheckpointBarrier != nil {
+		t.Fatal("the refused suspend left a checkpoint barrier")
+	}
+	_, busy, err := lease.ConnectionMut().ReserveSuspendIdle(ctx, "next-barrier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, running := busy.(core.SuspendBusyReasonRunningOrStartingTurn); !running {
+		t.Fatalf("busy = %#v, want RunningOrStartingTurn", busy)
+	}
+	lease.Release()
+	admission.Release()
+	actor.retirement.SendReplace(true)
+	<-actor.done
+}
+
+// smFinalSync asks the actor for a final live sync and returns its answer.
+func smFinalSync(t *testing.T, commands MpscSender[ActorCommand]) *OneshotReceiver[Result[FinalSyncReceipt]] {
+	t.Helper()
+	reply, response := NewOneshot[Result[FinalSyncReceipt]]()
+	err := commands.Send(context.Background(), ActorCommandFinalLiveSync{Trigger: "test", HistoryOnly: false, Repositories: nil, Reply: reply})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
+func smWaitConnected(t *testing.T, actor *smActorChannels) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := actor.view.WaitFor(ctx, func(view client.ManagedSessionView) bool { return view.Connected }); err != nil {
+		t.Fatalf("old worker connection: %v", err)
+	}
+}
+
+func TestFinalLiveSyncOldWorkerFailsWaiter(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_OLD_WORKER"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncOldWorkerFailsWaiter")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	root := t.TempDir()
+	old := core.RelayLiveSyncProtocol - 1
+	actor := smStartActor(t, smLatchTarget(t, root, "", &old))
+	smWaitConnected(t, actor)
+	response := smFinalSync(t, actor.commands)
+	answer := smMustRecv(t, response, 10*time.Second, "the final waiter must finish")
+	if answer.Err == nil || !strings.Contains(answer.Err.Error(), "protocol too old") {
+		t.Fatalf("error = %v, want a protocol too old failure", answer.Err)
+	}
+	actor.retirement.SendReplace(true)
+	<-actor.done
+}
+
+func TestFinalLiveSyncManagedWorker105FailsWaiter(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_MANAGED_105"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncManagedWorker105FailsWaiter")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	root := t.TempDir()
+	old := core.RelayManagedWorktreeSyncProtocol - 1
+	target := smLatchTarget(t, root, "", &old)
+	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
+	releases := core.NewUnbounded[ReturnedConnection]()
+	retirementTx, retirementRx := NewWatch(false)
+	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	var provider SyncRepositoryProvider = func(string, *[]core.SyncRepository) (SyncInputs, error) {
+		return SyncInputsFromRepositories([]core.SyncRepository{{ID: "repo", Checkout: "/repo", Primary: true, Managed: true}}), nil
+	}
+	if !updates.SyncRepositories.Set(provider) {
+		t.Fatal("install provider")
+	}
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer close(done)
+		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
+	}()
+	waiting, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if _, err := viewRx.WaitFor(waiting, func(view client.ManagedSessionView) bool { return view.Connected }); err != nil {
+		t.Fatalf("old worker connection: %v", err)
+	}
+	response := smFinalSync(t, commandsTx)
+	answer := smMustRecv(t, response, 10*time.Second, "the final waiter must finish")
+	want := "worker does not support managed linked-worktree capture for final sync"
+	if answer.Err == nil || !strings.Contains(answer.Err.Error(), want) {
+		t.Fatalf("error = %v, want %q", answer.Err, want)
+	}
+	retirementTx.SendReplace(true)
+	<-done
+}
+
+func TestFinalLiveSyncWaiterFailsWhenActorDrops(t *testing.T) {
+	// A worker that never says hello keeps the actor in its first sync, so
+	// the final sync waits in the actor's queue.
+	hung := smTarget("sh")
+	commands, receiver := NewMpsc[ActorCommand](1)
+	releases := core.NewUnbounded[ReturnedConnection]()
+	_, retirement := NewWatch(false)
+	viewTx, _ := NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recovery := NewWatch(hung.WorkerRecovery)
+	ctx, drop := context.WithCancel(context.Background())
+	defer drop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunSessionActor(ctx, hung, receiver, releases, retirement, viewTx, updates, recovery)
+	}()
+	response := smFinalSync(t, commands)
+	if _, pending, _ := response.TryRecv(); !pending {
+		t.Fatal("the waiter was answered before the actor dropped")
+	}
+	// Dropping the actor drops what it still holds: the waiter's reply closes.
+	drop()
+	<-done
+	waiting, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if answer, err := response.Recv(waiting); err == nil && answer.Err == nil {
+		t.Fatal("a dropped actor completed the final sync")
+	}
+}
+
+func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_MISSING_WORKSPACE"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	directory := t.TempDir()
+	target := sessiontypes.RelaySessionTarget{
+		SessionID: core.LeasedRelaySession,
+		Spec:      core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
+		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
+			SourceTarget: smRecoverySourceTarget(),
+			Workspace: &sessiontypes.WorkerWorkspace{
+				Target:    core.ManagedWorktreeTargetLocal{},
+				Directory: filepath.Join(directory, "missing"),
+			},
+			LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"})),
+			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
+				Description: "unused",
+				Commands:    []core.CommandSpec{},
+			}),
+		},
+	}
+	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
+	releases := core.NewUnbounded[ReturnedConnection]()
+	retirementTx, retirementRx := NewWatch(false)
+	viewTx, _ := NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	response := smFinalSync(t, commandsTx)
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer close(done)
+		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
+	}()
+	answer := smMustRecv(t, response, 15*time.Second, "the pending final waiter must finish")
+	if answer.Err == nil || !strings.Contains(answer.Err.Error(), "the session's target is missing") {
+		t.Fatalf("error = %v, want a missing target failure", answer.Err)
+	}
+	retirementTx.SendReplace(true)
+	<-done
+}

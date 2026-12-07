@@ -655,7 +655,8 @@ func (a *sessionActor) beginPass() bool {
 			}()
 			// The receipt carries the exclusion on; every other end releases
 			// it here, as dropping the guard does.
-			if receipt == nil || !resultTx.Send(Result[*FinalSyncReceipt]{Value: receipt, Err: err}) {
+			sent := resultTx.Send(Result[*FinalSyncReceipt]{Value: receipt, Err: err})
+			if receipt == nil || !sent {
 				guard.Release()
 			}
 			return err
@@ -696,6 +697,12 @@ func (a *sessionActor) beginPass() bool {
 
 // nextEvent waits for the loop's next event.
 func (a *sessionActor) nextEvent() actorEvent {
+	// An aborted actor takes no further event. Rust drops the aborted task at
+	// its next await, so nothing it has queued runs afterwards; a select
+	// below would pick at random between the abort and a ready command.
+	if a.ctx.Err() != nil {
+		return evAborted{}
+	}
 	for len(a.late) > 0 {
 		event := a.late[0]
 		a.late = a.late[1:]

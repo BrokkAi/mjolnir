@@ -3,6 +3,8 @@
 package controller
 
 import (
+	"fmt"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -21,5 +23,16 @@ import (
 // cursor was captured means the agent may have been writing to the workspace
 // while it was staged. That archive is abandoned rather than installed.
 func validateCheckpointBarrierSnapshot(snapshot *core.ManagedSessionSnapshot, commandID string, expected *core.RelayCursor) error {
-	panic("unported: mj-controller/src/controller/checkpoint/validate.rs validate_checkpoint_barrier_snapshot")
+	operational := snapshot.Operational.Get()
+	if operational.CheckpointBarrier == nil || *operational.CheckpointBarrier != commandID {
+		return fmt.Errorf("checkpoint barrier %s is no longer active", commandID)
+	}
+	if operational.CheckpointReady == nil || *operational.CheckpointReady != *expected {
+		return fmt.Errorf("checkpoint barrier %s has a different ready cursor", commandID)
+	}
+	if operational.LastHarnessTurnStartedOrdinal != nil && *operational.LastHarnessTurnStartedOrdinal > expected.Ordinal {
+		deferred := checkpointDeferredHarnessTurnDuringCapture()
+		return &deferred
+	}
+	return nil
 }

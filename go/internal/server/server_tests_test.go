@@ -256,7 +256,7 @@ var errBodyClosed = os.ErrClosed
 func TestLegacyViewerRoutesAreGoneEvenForAuthenticatedRequests(t *testing.T) {
 	server := newTestServer(t, anySnapshot())
 	app := serve(server.options)
-	cookie := signedInCookie(t, app)
+	cookie := loginCookie(t, app)
 	for _, target := range []struct{ method, path string }{
 		{http.MethodGet, "/api/snapshot"},
 		{http.MethodPost, "/api/actions"},
@@ -350,7 +350,6 @@ func jsonNumber(value uint64) string {
 }
 
 func TestRepeatedWrongCodesLockTheLoginEndpoint(t *testing.T) {
-	requireViewerRoutes(t)
 	server := newTestServer(t, anySnapshot())
 	app := serve(server.options)
 	attempt := func(code string) int {
@@ -372,7 +371,6 @@ func TestRepeatedWrongCodesLockTheLoginEndpoint(t *testing.T) {
 }
 
 func TestClonedListenerOptionsShareCodeLockoutsAndKeepCookieSecurityLocal(t *testing.T) {
-	requireViewerRoutes(t)
 	phoneOptions := detachedOptions(t)
 	code := phoneOptions.ViewerCode()
 	loopbackOptions := phoneOptions

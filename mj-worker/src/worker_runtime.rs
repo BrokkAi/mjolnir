@@ -7,11 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use mj_core::config::HarnessKind;
 
-#[cfg(unix)]
 mod project_memory;
 pub mod reload_commit;
 mod root_owner;
-pub use root_owner::{RootLockProbe, WorkerRootOwner};
+pub use root_owner::{ExitRecordGate, RootLockProbe, WorkerRootOwner};
 
 pub use mj_core::relay::{WORKER_EXIT_FILE, WORKER_PID_FILE, WORKER_STARTUP_FILE};
 
@@ -117,7 +116,6 @@ pub fn record_startup_failure(root: &Path, step: &str, error: &str) {
 
 // The launch descriptions and MCP shapes both sides of the relay share live in
 // the foundation. The runtime and its submodules keep naming them here.
-#[cfg(unix)]
 use mj_core::worker_launch::ProjectMemoryLaunchConfig;
 use mj_core::worker_launch::WorkerLaunchConfig;
 
@@ -180,7 +178,6 @@ pub(crate) fn github_cli_login_shell_command(command: &str) -> String {
     )
 }
 
-#[cfg(unix)]
 fn restore_mbx_launcher(
     root: &std::path::Path,
     home: Option<&std::path::Path>,
@@ -291,7 +288,6 @@ impl AcpSupervisorSpec {
 /// about to write into a bridge spec, and say once, at info, which of them the
 /// target had set. `environment` is the merged session environment, login
 /// environment included; `overrides` is what the spec carries.
-#[cfg(unix)]
 pub(crate) fn exclude_from_harness_environment(
     harness: mj_core::config::HarnessKind,
     excluded: &[String],
@@ -320,7 +316,6 @@ pub(crate) fn exclude_from_harness_environment(
 /// This is worker behaviour, so it lives here rather than with the foundation
 /// type it edits. It is a free function because Rust only allows an inherent
 /// method on [`WorkerLaunchConfig`] in the crate that defines it.
-#[cfg(unix)]
 pub(crate) fn enforce_execution_policy(config: &mut WorkerLaunchConfig) -> Result<()> {
     config
         .harness
@@ -329,7 +324,6 @@ pub(crate) fn enforce_execution_policy(config: &mut WorkerLaunchConfig) -> Resul
 }
 
 /// Environment variable codex-acp reads as its startup configuration.
-#[cfg(unix)]
 const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 
 /// Pin the selectors a harness can only take before it opens a session into
@@ -363,7 +357,6 @@ const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 /// `model` is [`crate::acp::LaunchSpec::startup_model`]: the accepted model,
 /// or for a new session the one it was created for, so a new thread also
 /// starts on its own model rather than the profile default (issue 1217).
-#[cfg(unix)]
 pub(crate) fn pin_accepted_bridge_selectors(
     harness: HarnessKind,
     environment: &mut std::collections::BTreeMap<String, String>,
@@ -401,26 +394,38 @@ mod discovery;
 pub(crate) use mj_harness_install::harness_install as harness;
 #[cfg(unix)]
 pub use mj_harness_install::harness_install::ManagedHarness;
+#[cfg(windows)]
+mod harness {
+    #[derive(Debug)]
+    pub struct ManagedHarness {
+        pub cache_root: Option<std::path::PathBuf>,
+    }
+    #[derive(Debug)]
+    pub struct ManagedNodeRuntime;
+    pub fn spawn_gc_on(
+        _: &tokio::runtime::Handle,
+        _: std::path::PathBuf,
+        _: mj_core::config::HarnessKind,
+    ) -> mj_core::runtime::JoinHandle<()> {
+        mj_core::runtime::spawn(async {})
+    }
+}
 
-#[cfg(unix)]
 mod gh_rules;
-#[cfg(unix)]
 pub(crate) mod harness_launch;
-#[cfg(unix)]
 mod json_gh_rules;
 #[cfg(unix)]
 pub(crate) use json_gh_rules::opencode_reviewer_environment;
-#[cfg(unix)]
 mod git_sandbox;
 #[cfg(unix)]
 mod project_tools;
-#[cfg(unix)]
+#[cfg(windows)]
+#[path = "worker_runtime/project_tools_windows.rs"]
+mod project_tools;
 mod shell_environment;
-#[cfg(unix)]
 mod tool_cache;
 #[cfg(unix)]
 pub use discovery::discover_profile_config;
-#[cfg(unix)]
 pub use harness_launch::{PreparedHarnessLaunch, prepare_harness_launch};
 #[cfg(not(unix))]
 pub async fn discover_profile_config(
@@ -429,26 +434,20 @@ pub async fn discover_profile_config(
     anyhow::bail!("profile discovery requires a Unix worker host")
 }
 
-#[cfg(unix)]
 pub(crate) mod daemon_presence;
 pub(crate) mod guardian_endpoint;
-#[cfg(unix)]
 mod history;
-#[cfg(unix)]
 pub(crate) mod peer_client;
 #[cfg(unix)]
 pub(crate) mod review_capture;
-#[cfg(unix)]
+#[cfg(windows)]
+#[path = "worker_runtime/review_capture_windows.rs"]
+pub(crate) mod review_capture;
 pub(crate) mod subagents;
-#[cfg(unix)]
 mod unix;
 #[cfg(all(test, unix))]
 pub(crate) use unix::SharedCredentials;
-#[cfg(unix)]
 pub use unix::{HarnessReload, HarnessReloadTransition};
-
-#[cfg(not(unix))]
-pub fn lead_process_group() {}
 
 /// Where this relay's harness keeps its home, resolved solely from the launch
 /// config. Credential and skills requests carry no path, so a caller cannot
@@ -462,7 +461,6 @@ pub struct CredentialEndpoint {
     pub marker: PathBuf,
 }
 
-#[cfg(unix)]
 fn credential_endpoint(
     config: &WorkerLaunchConfig,
 ) -> std::result::Result<CredentialEndpoint, String> {
@@ -492,7 +490,6 @@ fn credential_endpoint(
     })
 }
 
-#[cfg(unix)]
 fn resolve_relative_harness_home(config: &mut WorkerLaunchConfig, base: &Path) {
     if config.harness.nested_home()
         && let Some(value) = config.environment.get_mut("XDG_DATA_HOME")
@@ -551,7 +548,6 @@ fn resolve_relative_harness_home(config: &mut WorkerLaunchConfig, base: &Path) {
     }
 }
 
-#[cfg(unix)]
 fn reviewer_workspace_directories(config: &WorkerLaunchConfig) -> Vec<PathBuf> {
     let memory_root = config
         .project_memory
@@ -569,7 +565,6 @@ fn reviewer_workspace_directories(config: &WorkerLaunchConfig) -> Vec<PathBuf> {
 /// the launch's workspace roots, a borrowed child's preserved owner roots
 /// (`writable_directories`, absent for Muse, which takes a single root), and
 /// the project-memory replica.
-#[cfg(unix)]
 fn acp_additional_directories(config: &WorkerLaunchConfig) -> Vec<PathBuf> {
     let mut directories = config.additional_directories.clone();
     if config.harness != HarnessKind::Muse {
@@ -591,7 +586,6 @@ fn acp_additional_directories(config: &WorkerLaunchConfig) -> Vec<PathBuf> {
 /// [`acp_additional_directories`] plus the tool-cache directories the session
 /// environment names. The ACP launch and the harness's own sandbox profile
 /// both start from this one list, so they cannot disagree.
-#[cfg(unix)]
 fn acp_session_directories(
     config: &WorkerLaunchConfig,
     environment: &std::collections::BTreeMap<String, String>,
@@ -601,7 +595,6 @@ fn acp_session_directories(
     directories
 }
 
-#[cfg(unix)]
 fn resolve_relative_worker_root(root: PathBuf, base: &Path) -> PathBuf {
     if root.is_relative() {
         base.join(root)
@@ -610,51 +603,18 @@ fn resolve_relative_worker_root(root: PathBuf, base: &Path) -> PathBuf {
     }
 }
 
-#[cfg(unix)]
 pub use unix::{
     SESSION_SETUP_GUIDANCE, attach_session_git_environment, configure_github_cli,
     lead_process_group, prepare_managed_harness, proxy, run_acp_supervisor, run_daemon,
     run_daemon_owned, seed_container_github_token,
 };
 
-#[cfg(unix)]
-pub(crate) use unix::PreparationGate;
+pub(crate) use unix::{PreparationGate, SUPERVISOR_SHUTDOWN_WAIT};
 
 #[cfg(all(test, unix))]
 pub(crate) use unix::{KimiTaskMonitor, record_runtime_event, run_relay_coordinator_with_verdict};
 #[cfg(all(test, unix))]
 pub(crate) use unix::{QuiesceAttempt, try_accept_quiesce};
-
-#[cfg(not(unix))]
-pub async fn run_daemon(
-    _root: std::path::PathBuf,
-    _config: WorkerLaunchConfig,
-) -> anyhow::Result<()> {
-    anyhow::bail!("target workers require Unix")
-}
-
-#[cfg(not(unix))]
-pub async fn run_daemon_owned(
-    _owner: &WorkerRootOwner,
-    _config: WorkerLaunchConfig,
-) -> anyhow::Result<()> {
-    anyhow::bail!("target workers require Unix")
-}
-
-#[cfg(not(unix))]
-pub async fn proxy(_root: std::path::PathBuf) -> anyhow::Result<()> {
-    anyhow::bail!("target workers require Unix")
-}
-
-#[cfg(not(unix))]
-pub async fn prepare_managed_harness(_config: WorkerLaunchConfig) -> anyhow::Result<()> {
-    anyhow::bail!("managed target harnesses require Unix")
-}
-
-#[cfg(not(unix))]
-pub async fn run_acp_supervisor(_spec: AcpSupervisorSpec) -> anyhow::Result<()> {
-    anyhow::bail!("ACP supervision requires Unix")
-}
 
 #[cfg(test)]
 mod startup_record_tests {
@@ -705,5 +665,4 @@ mod startup_record_tests {
 #[cfg(all(test, unix))]
 pub(crate) mod relay_tests;
 
-#[cfg(unix)]
 pub(crate) mod util_mcp;

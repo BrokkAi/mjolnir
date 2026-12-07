@@ -224,7 +224,6 @@ impl DurableRelay {
         self.handback_tool = handback_tool;
     }
 
-    #[cfg(unix)]
     pub(crate) fn review_open(&self) -> bool {
         self.snapshot.review_open
     }
@@ -242,7 +241,6 @@ impl DurableRelay {
     /// Take the reportability decision computed by the latest completion
     /// transition. The caller holds the relay lock, so no dispatch can start a
     /// new turn between the computation and this take.
-    #[cfg(any(unix, test))]
     pub(crate) fn take_reportable_local_finish(&mut self) -> Option<ReportableLocalFinish> {
         self.pending_local_finish.take()
     }
@@ -400,7 +398,6 @@ impl DurableRelay {
 }
 
 /// What a local handback recording attempt found under the relay lock.
-#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalHandbackRecord {
     /// The report was journaled for this carried turn.
@@ -413,7 +410,6 @@ pub(crate) enum LocalHandbackRecord {
 
 impl RelayCell {
     /// Whether the worker's relay currently considers a review open.
-    #[cfg(unix)]
     pub(crate) async fn review_open(&self) -> bool {
         self.try_read(|relay| relay.review_open())
             .await
@@ -428,7 +424,6 @@ impl RelayCell {
     /// used by `enqueue_marked_at_origin_with`. Checking review-open here,
     /// atomically with the journal submit, closes the window in which a review
     /// could open between the check and the record.
-    #[cfg(unix)]
     pub(crate) async fn record_local_handback(
         &self,
         command_id: &str,
@@ -466,7 +461,6 @@ impl RelayCell {
 
     /// Durably record that this worker delivered a completed turn's report
     /// straight to its parent.
-    #[cfg(unix)]
     pub(crate) async fn record_local_finish(
         &self,
         command_id: &str,

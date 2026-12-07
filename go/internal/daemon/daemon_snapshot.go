@@ -4,11 +4,32 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+// sleepUnlessDone waits for d and reports true, or reports false as soon as
+// ctx ends. The daemon's retry loops back off with it, so shutdown ends them.
+func sleepUnlessDone(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
 
 // Derived worker facts, rebuilt on attachment. Records and configuration are
 // read afresh when retrying work after gate contention or a policy deadline.
@@ -24,74 +45,525 @@ func (r *RuntimeState) removedHostObservations() []struct {
 	V0 string
 	V1 string
 } {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::removed_host_observations")
+	return withOwner(r, func(owner *runtimeStateOwner) []struct {
+		V0 string
+		V1 string
+	} {
+		ctrl := owner.controller()
+		var observed []struct {
+			V0 string
+			V1 string
+		}
+		for session := range ctrl.State.Sessions.Values() {
+			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected {
+				continue
+			}
+			if active, ok := owner.lifecycle[session.ID]; ok &&
+				(active.isRunning() || (active.kind == lifecycleKindUpgradeContainer && active.restartIntent != nil)) {
+				continue
+			}
+			if !controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &ctrl.Config) {
+				continue
+			}
+			observed = append(observed, struct {
+				V0 string
+				V1 string
+			}{session.ID, session.UpdatedAt})
+		}
+		return observed
+	})
 }
 
 func (r *RuntimeState) observeBackgroundPolicy(session *core.SessionRecord, config *core.SharedSnapshot[core.Config], policy *backgroundPolicyState) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::observe_background_policy")
+	if policy.quiet {
+		r.workerUpgradeObserver.Observe(WorkerUpgradeObservation{
+			Session:     *session,
+			Config:      *config,
+			WorkerBuild: policy.workerBuild,
+			Quiet:       true,
+		})
+	}
 }
 
 // Quiet workers need no new view to retry a skipped or delayed operation.
 // This only queues observations; coordinators perform the actual I/O.
 func (r *RuntimeState) refreshBackgroundPolicies() {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::refresh_background_policies")
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		records := owner.controller().State.Sessions
+		// The owner's shared snapshot: no copy of the configuration per refresh.
+		config := owner.configSnapshot
+		for sessionID, policy := range owner.backgroundPolicies {
+			session := records.GetShared(sessionID)
+			if session == nil || !session.State.HasLiveWorker() {
+				delete(owner.backgroundPolicies, sessionID)
+				continue
+			}
+			r.observeBackgroundPolicy(session, &config, &policy)
+		}
+		return struct{}{}
+	})
 }
 
 func (r *RuntimeState) ReloadController(ctx context.Context) error {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::reload_controller")
+	// Serialize installs so an earlier phone publication cannot overwrite
+	// a later completed lifecycle with the controller snapshot it loaded.
+	ack, err := func() (*sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]], error) {
+		inactivity := r.configMutation.Lock()
+		defer r.configMutation.Unlock()
+		if r.committed != nil {
+			config, err := core.ConfigLoad()
+			if err != nil {
+				return nil, err
+			}
+			r.configureInactivity(inactivity, config.Advanced.AutoAfkMinutes)
+			return withOwner(r, func(owner *runtimeStateOwner) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+				if ack := owner.installConfig(config); ack != nil {
+					return ack
+				}
+				return owner.roleSyncBarrier()
+			}), nil
+		}
+		loaded, err := r.controllerLoader()
+		if err != nil {
+			return nil, err
+		}
+		r.configureInactivity(inactivity, loaded.Config.Advanced.AutoAfkMinutes)
+		return withOwner(r, func(owner *runtimeStateOwner) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+			if ack := owner.installController(loaded); ack != nil {
+				return ack
+			}
+			return owner.roleSyncBarrier()
+		}), nil
+	}()
+	if err != nil {
+		return err
+	}
+	if ack != nil {
+		result, recvErr := ack.Recv(ctx)
+		switch {
+		case recvErr != nil:
+			slog.Warn("role assignment sync acknowledgement lost")
+		case result.Err != nil:
+			slog.Warn("role assignment sync failed", "error", result.Err)
+		}
+	}
+	r.publishRevision()
+	return nil
 }
 
 // Definitive missing-target evidence belongs to the daemon, including
 // when no terminal is attached. Generic connection failures stay transient.
 func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.ManagedSessionView) (string, string, bool) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::missing_target_record")
+	if view.Error == nil || view.Error.Kind != client.ViewErrorKindTargetMissing {
+		return "", "", false
+	}
+	detail := view.Error.Detail()
+	if view.Connected {
+		return "", "", false
+	}
+	type record struct{ detail, updatedAt string }
+	found := withOwner(r, func(owner *runtimeStateOwner) *record {
+		if active, ok := owner.lifecycle[sessionID]; ok &&
+			(active.isRunning() || (active.kind == lifecycleKindUpgradeContainer && active.restartIntent != nil)) {
+			return nil
+		}
+		session := owner.controller().State.Sessions.GetShared(sessionID)
+		if session == nil || (session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected) {
+			return nil
+		}
+		return &record{detail: detail, updatedAt: session.UpdatedAt}
+	})
+	if found == nil {
+		return "", "", false
+	}
+	return found.detail, found.updatedAt, true
 }
 
 func (r *RuntimeState) persistMissingTarget(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::persist_missing_target")
+	r.persistMissingTargetInner(ctx, sessionID, detail, observedUpdatedAt, false)
 }
 
 func (r *RuntimeState) persistRemovedHost(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::persist_removed_host")
+	r.persistMissingTargetInner(ctx, sessionID, detail, observedUpdatedAt, true)
 }
 
 func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID string, detail string, observedUpdatedAt string, checkRemoved bool) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::persist_missing_target_inner")
+	var admission *core.ForegroundAdmission
+	if checkRemoved {
+		held, refusal := r.sessionGateField.TryEnterForeground(sessionID, "removed host observation", core.LifecycleOriginAutomatic)
+		if refusal != nil {
+			return
+		}
+		admission = held
+		defer admission.Release()
+		attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
+		if err != nil {
+			slog.Warn("could not inspect worker attachment", "session_id", sessionID, "error", err)
+			return
+		}
+		if attached {
+			return
+		}
+	}
+	type missingTargetWrite struct {
+		state   core.SessionState
+		changed bool
+	}
+	failureReported := false
+	var changed missingTargetWrite
+	var committedAt string
+	for {
+		// This timestamp is the optimistic revision of this exact write.
+		updatedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+		result, err := blocking(ctx, func() (missingTargetWrite, error) {
+			if checkRemoved {
+				config, guard, err := core.ConfigLoadLocked()
+				if err != nil {
+					return missingTargetWrite{}, err
+				}
+				defer func() {
+					if closeErr := guard.Close(); closeErr != nil {
+						slog.Warn("could not release the configuration lock", "session_id", sessionID, "error", closeErr)
+					}
+				}()
+				session, err := store.ReadDurableSessionRecord(sessionID)
+				if err != nil {
+					return missingTargetWrite{}, err
+				}
+				if session == nil {
+					return missingTargetWrite{}, nil
+				}
+				if _, lost := controller.RemovedPlacementLoss(session, &config); !lost {
+					return missingTargetWrite{}, nil
+				}
+			}
+			state, written, err := store.MarkSessionTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
+			if err != nil {
+				return missingTargetWrite{}, err
+			}
+			return missingTargetWrite{state: state, changed: written}, nil
+		})
+		if err == nil {
+			changed, committedAt = result, updatedAt
+			break
+		}
+		if checkRemoved {
+			slog.Warn("removed-host observation deferred until configuration refresh", "session_id", sessionID, "error", err)
+			return
+		}
+		r.reportMissingTargetRetry(sessionID, err, &failureReported)
+		if !sleepUnlessDone(ctx, 10*time.Second) {
+			return
+		}
+	}
+	admission.Release()
+	// Keep the committed outcome through reload retries. Rewriting would
+	// now return None and lose the one-time notice or Lost cleanup.
+	for {
+		err := r.ReloadController(ctx)
+		if err == nil {
+			break
+		}
+		r.reportMissingTargetRetry(sessionID, err, &failureReported)
+		if !sleepUnlessDone(ctx, 10*time.Second) {
+			return
+		}
+	}
+	stillCurrent := withOwner(r, func(owner *runtimeStateOwner) bool {
+		session := owner.controller().State.Sessions.GetShared(sessionID)
+		return session != nil && changed.changed && session.State == changed.state && session.UpdatedAt == committedAt
+	})
+	if stillCurrent {
+		// Only physical missing-target evidence permits automatic discard.
+		// A removed configuration entry leaves the worker's fate unknown.
+		if changed.state == core.SessionStateLost && !checkRemoved {
+			r.discardLostSession(ctx, sessionID)
+		} else {
+			r.pushNotice(sessionID, detail)
+		}
+	}
 }
 
 func (r *RuntimeState) reportMissingTargetRetry(sessionID string, errorArg error, reported *bool) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::report_missing_target_retry")
+	slog.Warn("could not persist missing worker target; retrying", "session_id", sessionID, "error", errorArg)
+	if !*reported {
+		r.pushNotice(sessionID, fmt.Sprintf("Could not record missing session target: %s; retrying", strings.Join(core.ErrorChain(errorArg), ": ")))
+		*reported = true
+	}
 }
 
 // Capture durable/lifecycle ownership for reported harness failures.
 // Current workers decide expiry; only old protocols use the actor clock.
 func (r *RuntimeState) harnessFailureRecord(id string) (string, bool) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::harness_failure_record")
+	return withOwner2(r, func(owner *runtimeStateOwner) (string, bool) {
+		if active, ok := owner.lifecycle[id]; ok && active.isRunning() {
+			return "", false
+		}
+		if _, closing := owner.closeRequested[id]; closing {
+			return "", false
+		}
+		record := owner.controller().State.Sessions.GetShared(id)
+		if record == nil || record.State != core.SessionStateRunning {
+			return "", false
+		}
+		return record.UpdatedAt, true
+	})
 }
 
 // Fail one session whose harness never became usable, so it stops looking
 // like a session a driver can wait for.
 func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string, failure sessionruntime.HarnessStartupFailure) (bool, error) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::fail_unready_session")
+	activity, err := core.UpgradeActivityUnlessDraining("harness failure record")
+	if err != nil {
+		return false, err
+	}
+	defer activity.Release()
+	if recorded, ok := r.harnessFailureRecord(sessionID); !ok || recorded != failure.ObservedUpdatedAt {
+		return false, nil
+	}
+	cause := failure.CauseText()
+	observedUpdatedAt := failure.ObservedUpdatedAt
+	slog.Warn(cause, "session_id", sessionID)
+	applied, err := blocking(ctx, func() (*string, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		failed, err := loaded.FailUnreadySession(sessionID, cause, observedUpdatedAt)
+		if err != nil {
+			return nil, err
+		}
+		if !failed {
+			return nil, nil
+		}
+		return loaded.State.Sessions.Index(sessionID).LastError, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if applied == nil {
+		return false, nil
+	}
+	if err := r.ReloadController(ctx); err != nil {
+		slog.Warn("could not reload state after failing an unready session", "session_id", sessionID, "error", strings.Join(core.ErrorChain(err), ": "))
+	}
+	r.pushNotice(sessionID, *applied)
+	r.publishRevision()
+	return true, nil
 }
 
 func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, view client.ManagedSessionView) error {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::publish_session")
+	connected := view.Connected
+	hasSnapshot := view.Snapshot != nil
+	slog.Debug("daemon received a session view", "session_id", sessionID, "connected", connected, "has_snapshot", hasSnapshot)
+	type publication struct {
+		recoveredFailure   *string
+		legacyWorkerNotice *string
+		published          bool
+	}
+	result := withOwner(r, func(owner *runtimeStateOwner) publication {
+		ctrl := owner.controller()
+		session := ctrl.State.Sessions.GetShared(sessionID)
+		if session == nil || !owner.runsRelayActor(sessionID) {
+			return publication{}
+		}
+		// All prompt sources and harness-initiated turns reach this
+		// projection publication. Compare start positions with the last
+		// observed frontier, not activity: a running turn predating the
+		// failure cannot retire it, nor can its completion. The window
+		// retains starts even when a whole turn coalesces into one update.
+		// The first attachment establishes a baseline; replay is not a
+		// newly observed turn start.
+		var recoveredFailure *string
+		if snapshot := view.Snapshot; snapshot != nil {
+			previous := owner.sessions.GetShared(sessionID)
+			if previous != nil && previous.Operational != nil && snapshot.Window.LatestTurnStartPosition != nil {
+				if recorded, ok := session.PublicError(); ok && *snapshot.Window.LatestTurnStartPosition > previous.ProjectionOrdinal {
+					recoveredFailure = &recorded
+				}
+			}
+		}
+		var legacyWorkerNotice *string
+		if snapshot := view.Snapshot; view.Connected && snapshot != nil && session.State.HasLiveWorker() {
+			operational := snapshot.Operational.Get()
+			quiet := operational.Quiet()
+			if !quiet.IsYes() {
+				slog.Debug("session is not quiet; upgrade, checkpoint and move wait", "session_id", sessionID, "reason", quiet.Reason())
+			}
+			facts := operational.Facts()
+			legacy := func(known *bool) bool {
+				return core.LegacyAntigravityWorker(session.HarnessKind, known)
+			}
+			legacyBefore := false
+			if previousView := owner.sessions.GetShared(sessionID); previousView != nil && previousView.Operational != nil {
+				legacyBefore = legacy(previousView.Operational.Get().BackgroundWorkKnown)
+			}
+			if !operational.HarnessPreparationFailed() && legacy(facts.BackgroundWorkKnown) && !legacyBefore {
+				var recovery string
+				if ctrl.State.IsSubagentSession(sessionID) {
+					recovery = "Once its work is done, its parent can close it and spawn a new sub-agent on the current build."
+				} else {
+					recovery = fmt.Sprintf("Once its work is done, use Suspend and then Resume in the session actions, or run `mj suspend --session %s` followed by `mj resume --session %s`.", sessionID, sessionID)
+				}
+				notice := fmt.Sprintf("This legacy Antigravity worker cannot track native background tasks. Automatic upgrades leave it running on this build. %s", recovery)
+				legacyWorkerNotice = &notice
+			}
+			replacement := core.WorkerReplacementAutomaticUpgrade
+			upgradeQuiet := operational.SafeToReplaceFor(session.HarnessKind, replacement)
+			// A busy session is not replaced, and that needs no comment.
+			// An idle one that is still not replaceable would otherwise
+			// be skipped without a trace (B-5).
+			var idleReplacementBlockers []string
+			if core.CanSubmit(&facts) && !upgradeQuiet {
+				idleReplacementBlockers = core.ReplacementBlockers(&facts, session.HarnessKind, replacement)
+			}
+			if len(idleReplacementBlockers) > 0 {
+				previous, known := owner.backgroundPolicies[sessionID]
+				if !known || !slices.Equal(previous.idleReplacementBlockers, idleReplacementBlockers) {
+					slog.Info("an idle worker is not replaced",
+						"session_id", sessionID,
+						"harness", session.HarnessKind,
+						"worker_build", snapshot.WorkerBuild,
+						"reasons", idleReplacementBlockers)
+				}
+			}
+			policy := backgroundPolicyState{
+				idleReplacementBlockers: idleReplacementBlockers,
+				quiet:                   upgradeQuiet,
+				workerBuild:             snapshot.WorkerBuild,
+			}
+			config := owner.configSnapshot
+			r.observeBackgroundPolicy(session, &config, &policy)
+			owner.backgroundPolicies[sessionID] = policy
+		} else {
+			delete(owner.backgroundPolicies, sessionID)
+		}
+		owner.publishView(sessionID, view)
+		profileID := owner.controller().State.Sessions.Index(sessionID).LastProfile
+		var workerPublication *core.WorkerPublication
+		if published := owner.sessions.GetShared(sessionID); published != nil && published.Connected && published.Operational != nil {
+			state := published.Operational.Get()
+			observed := core.NewWorkerPublication(state.HeldLoginFingerprint, state.AuthenticationRetryIntent, published.ProjectionOrdinal)
+			workerPublication = &observed
+		}
+		// The runtime owner serializes view publication and retirement.
+		// The registry serializes this observation with delivery starts.
+		rejected := r.rejectedLogins.Lock()
+		rejected.ObserveWorker(profileID, sessionID, workerPublication)
+		r.rejectedLogins.Unlock()
+		return publication{recoveredFailure: recoveredFailure, legacyWorkerNotice: legacyWorkerNotice, published: true}
+	})
+	if !result.published {
+		return nil
+	}
+	if result.legacyWorkerNotice != nil {
+		r.pushPublicNotice(sessionID, *result.legacyWorkerNotice)
+	}
+	if recordedError := result.recoveredFailure; recordedError != nil {
+		upgradeTask, err := core.UpgradeActivity("lifecycle failure clear")
+		if err != nil {
+			slog.Warn("could not admit lifecycle failure clear", "session_id", sessionID, "error", err)
+		} else {
+			goLogged("lifecycle failure clear", func() {
+				defer upgradeTask.Release()
+				r.ClearRecordedLifecycleFailure(ctx, sessionID, *recordedError)
+			})
+		}
+	}
+	if err := reachTestHook(ctx, "relay_projection_before_revision_publication"); err != nil {
+		return err
+	}
+	r.publishRevision()
+	return nil
 }
 
 // Persist before publishing; the mutex orders concurrent operator toggles.
 func (r *RuntimeState) SetOperatorAway(ctx context.Context, away bool) error {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::set_operator_away")
+	ids, err := func() ([]string, error) {
+		inactivity := r.configMutation.Lock()
+		defer r.configMutation.Unlock()
+		ids, err := r.persistOperatorAway(ctx, away)
+		if err != nil {
+			return nil, err
+		}
+		inactivity.reset()
+		r.inactivityChanged.NotifyOne()
+		return ids, nil
+	}()
+	if err != nil {
+		return err
+	}
+	r.deliverOperatorAway(ctx, ids)
+	return nil
 }
 
 func (r *RuntimeState) persistOperatorAway(ctx context.Context, away bool) ([]string, error) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::persist_operator_away")
+	autoAfkWindow := WithConfigOf(r, func(config *core.Config) time.Duration {
+		return time.Duration(config.Advanced.AutoAfkMinutes) * 60 * time.Second
+	})
+	changed, err := store.SetOperatorAway(away, autoAfkWindow)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return nil, nil
+	}
+	// The committed owner is refreshed on access; bootstrap tests have no
+	// committed feed and install the freshly loaded controller instead.
+	if r.committed == nil {
+		loaded, err := r.controllerLoader()
+		if err != nil {
+			return nil, err
+		}
+		withOwner(r, func(owner *runtimeStateOwner) struct{} {
+			owner.installController(loaded)
+			return struct{}{}
+		})
+	}
+	r.publishRevision()
+	return withOwner(r, func(owner *runtimeStateOwner) []string {
+		var ids []string
+		for id, view := range owner.sessions.All() {
+			if !view.Connected || view.Operational == nil {
+				continue
+			}
+			if version := view.Operational.Get().RelayProtocolVersion; version != nil && *version >= core.RelayOperatorAwayProtocol {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}), nil
 }
 
 func (r *RuntimeState) deliverOperatorAway(ctx context.Context, ids []string) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs RuntimeState::deliver_operator_away")
+	var deliveries sync.WaitGroup
+	for _, id := range ids {
+		deliveries.Add(1)
+		goLogged("operator away delivery", func() {
+			defer deliveries.Done()
+			delivered := func() error {
+				timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				handle, err := r.sessionManager.FindSession(timeout, id)
+				if err != nil {
+					return err
+				}
+				if handle != nil {
+					return handle.SyncNow(timeout)
+				}
+				return nil
+			}()
+			if delivered != nil {
+				slog.Warn("could not synchronize operator away setting; reconnect will retry", "session_id", id, "result", delivered)
+			}
+		})
+	}
+	deliveries.Wait()
 }
 
 func syncRoleAssignments(config *core.Config) {
-	panic("unported: mj-daemon/src/daemon/snapshot.rs sync_role_assignments")
+	snapshot := core.RoleAssignmentSnapshotFromConfig(config)
+	if _, err := store.SyncRoleAssignmentSnapshot(&snapshot, core.EpochMillis()); err != nil {
+		slog.Warn("could not persist role assignments", "error", err)
+	}
 }

@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -41,8 +42,11 @@ type controllerRelayLeaseManaged struct {
 	lease  *sessionruntime.ManagedSessionLease
 }
 
+// A standalone connection has exactly one owner, and callers mutate it through
+// `controllerRelayLeaseConnectionMut`, so the lease holds it by pointer (Rust
+// moves the `StandaloneSession` into the variant).
 type controllerRelayLeaseStandalone struct {
-	value sessionruntime.StandaloneSession
+	value *sessionruntime.StandaloneSession
 }
 
 func (controllerRelayLeaseManaged) isControllerRelayLease()    {}
@@ -50,30 +54,101 @@ func (controllerRelayLeaseStandalone) isControllerRelayLease() {}
 
 // Close the old cut before trusting stop records read after it.
 func closeCheckpointBarrier(ctx context.Context, connection *sessionruntime.StandaloneSession, expectedBarrier *string) (core.ManagedSessionSnapshot, bool, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs close_checkpoint_barrier")
+	snapshot, err := connection.Sync(ctx)
+	if err != nil {
+		return core.ManagedSessionSnapshot{}, false, err
+	}
+	barrier := snapshot.Operational.Get().CheckpointBarrier
+	if barrier != nil && (expectedBarrier == nil || *barrier == *expectedBarrier) {
+		commandID, err := core.NewCommandID("abandon-cut")
+		if err != nil {
+			return core.ManagedSessionSnapshot{}, false, err
+		}
+		if _, err := connection.Submit(ctx, commandID, core.RelayCommandReleaseCheckpoint{BarrierCommandID: *barrier}); err != nil {
+			return core.ManagedSessionSnapshot{}, false, err
+		}
+		snapshot, err = connection.Sync(ctx)
+		if err != nil {
+			return core.ManagedSessionSnapshot{}, false, err
+		}
+		current := snapshot.Operational.Get().CheckpointBarrier
+		var closed bool
+		if expectedBarrier != nil {
+			closed = current == nil || *current != *expectedBarrier
+		} else {
+			closed = current == nil
+		}
+		return snapshot, closed, nil
+	}
+	return snapshot, true, nil
 }
 
 // The exclusively held connection. Only a latch phase, or an operation
 // that deliberately holds its lease to the end, may use this.
 // Rust: `ControllerRelayLease::connection_mut`.
 func controllerRelayLeaseConnectionMut(self *controllerRelayLease) *sessionruntime.StandaloneSession {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs ControllerRelayLease::connection_mut")
+	switch lease := (*self).(type) {
+	case controllerRelayLeaseManaged:
+		if lease.lease == nil {
+			panic("checkpoint latch has already returned its connection")
+		}
+		return lease.lease.ConnectionMut()
+	case controllerRelayLeaseStandalone:
+		return lease.value
+	}
+	panic("unknown controller relay lease")
 }
 
 // Rust: `ControllerRelayLease::submit`.
 func controllerRelayLeaseSubmit(ctx context.Context, self *controllerRelayLease, commandID string, command core.RelayCommand) (uint64, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs ControllerRelayLease::submit")
+	switch lease := (*self).(type) {
+	case controllerRelayLeaseManaged:
+		if lease.lease != nil {
+			return lease.lease.ConnectionMut().Submit(ctx, commandID, command)
+		}
+		return lease.handle.Submit(ctx, commandID, command)
+	case controllerRelayLeaseStandalone:
+		return lease.value.Submit(ctx, commandID, command)
+	}
+	panic("unknown controller relay lease")
 }
 
 // Rust: `ControllerRelayLease::sync_snapshot`.
 func controllerRelayLeaseSyncSnapshot(ctx context.Context, self *controllerRelayLease) (core.ManagedSessionSnapshot, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs ControllerRelayLease::sync_snapshot")
+	switch lease := (*self).(type) {
+	case controllerRelayLeaseManaged:
+		if lease.lease != nil {
+			return lease.lease.ConnectionMut().Sync(ctx)
+		}
+		if err := lease.handle.SyncNow(ctx); err != nil {
+			return core.ManagedSessionSnapshot{}, err
+		}
+		snapshot := lease.handle.CurrentView().Snapshot
+		if snapshot == nil {
+			return core.ManagedSessionSnapshot{}, errors.New("managed session has no snapshot")
+		}
+		return *snapshot, nil
+	case controllerRelayLeaseStandalone:
+		return lease.value.Sync(ctx)
+	}
+	panic("unknown controller relay lease")
 }
 
 // Swap the proxy after the worker process behind it was restarted.
 // Rust: `ControllerRelayLease::replace_connection`.
 func controllerRelayLeaseReplaceConnection(self *controllerRelayLease, connection sessionruntime.StandaloneSession) {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs ControllerRelayLease::replace_connection")
+	switch lease := (*self).(type) {
+	case controllerRelayLeaseManaged:
+		if lease.lease != nil {
+			lease.lease.ReplaceConnection(&connection)
+			return
+		}
+		*self = controllerRelayLeaseStandalone{value: &connection}
+	case controllerRelayLeaseStandalone:
+		// Rust drops the connection it replaces, which retires it.
+		lease.value.Close()
+		*self = controllerRelayLeaseStandalone{value: &connection}
+	}
 }
 
 // Return the connection to its session actor now that the projection is
@@ -81,7 +156,12 @@ func controllerRelayLeaseReplaceConnection(self *controllerRelayLease, connectio
 // opened stays open. Idempotent.
 // Rust: `ControllerRelayLease::end_latch`.
 func controllerRelayLeaseEndLatch(self *controllerRelayLease) {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs ControllerRelayLease::end_latch")
+	if lease, ok := (*self).(controllerRelayLeaseManaged); ok && lease.lease != nil {
+		// Rust's `lease.take()`: the lease value stops owning the connection
+		// before it is handed back, so a second call finds nothing to release.
+		*self = controllerRelayLeaseManaged{handle: lease.handle}
+		lease.lease.Release()
+	}
 }
 
 // Abandon a checkpoint barrier this controller can no longer complete.
@@ -93,18 +173,63 @@ func controllerRelayLeaseEndLatch(self *controllerRelayLease) {
 // and drop it: the worker cancels the barrier and resumes dispatch.
 // Rust: `ControllerRelayLease::cancel_abandoned_barrier`.
 func controllerRelayLeaseCancelAbandonedBarrier(ctx context.Context, self *controllerRelayLease, admission *core.SessionAdmission) error {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs ControllerRelayLease::cancel_abandoned_barrier")
+	lease, ok := (*self).(controllerRelayLeaseManaged)
+	if !ok {
+		// A standalone connection is dropped with this value, which the
+		// worker sees as the same disconnect.
+		return nil
+	}
+	if lease.lease != nil {
+		*self = controllerRelayLeaseManaged{handle: lease.handle}
+		lease.lease.Close()
+		return nil
+	}
+	handle := lease.handle
+	reclaimed, err := handle.LeaseConnection(ctx, admission)
+	if err != nil {
+		return err
+	}
+	reclaimed.Close()
+	return nil
 }
 
 // Confirm that a timed-out cut can no longer admit a stop request.
 // Rust: `ControllerRelayLease::confirm_barrier_closed`.
 func controllerRelayLeaseConfirmBarrierClosed(ctx context.Context, self *controllerRelayLease, admission *core.SessionAdmission, barrierCommandID string) (bool, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs ControllerRelayLease::confirm_barrier_closed")
+	if _, ok := (*self).(controllerRelayLeaseManaged); !ok {
+		return false, nil
+	}
+	if err := controllerRelayLeaseCancelAbandonedBarrier(ctx, self, admission); err != nil {
+		return false, err
+	}
+	managed := (*self).(controllerRelayLeaseManaged)
+	handle := managed.handle
+	fresh, err := handle.LeaseConnection(ctx, admission)
+	if err != nil {
+		return false, err
+	}
+	_, closed, err := closeCheckpointBarrier(ctx, fresh.ConnectionMut(), &barrierCommandID)
+	if err != nil {
+		// The lease that is not kept is dropped: its connection goes, and any
+		// barrier it opened with it.
+		fresh.Close()
+		return false, err
+	}
+	*self = controllerRelayLeaseManaged{handle: managed.handle, lease: fresh}
+	return closed, nil
 }
 
 // Rust: `ControllerRelayLease::release`.
 func controllerRelayLeaseRelease(self controllerRelayLease) {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs ControllerRelayLease::release")
+	switch lease := self.(type) {
+	case controllerRelayLeaseManaged:
+		if lease.lease != nil {
+			lease.lease.Release()
+		}
+	case controllerRelayLeaseStandalone:
+		// Rust drops a standalone connection here, which retires it.
+		lease.value.Close()
+	}
 }
 
 // Whether a checkpoint keeps its exclusive connection after latching.
@@ -119,7 +244,10 @@ const (
 )
 
 func (l latchExclusivity) closePurpose() (core.MovePurpose, bool) {
-	panic("unported: mj-controller/src/controller/checkpoint/lease.rs LatchExclusivity::close_purpose")
+	if l == latchExclusivityQuota {
+		return core.MovePurposeQuotaRetry, true
+	}
+	return 0, false
 }
 
 // Whether a latched checkpoint must export a fresh archive.

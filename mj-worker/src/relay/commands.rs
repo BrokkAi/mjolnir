@@ -1038,7 +1038,6 @@ impl DurableRelay {
         Ok(InPlaceHarnessRestartDecision::Proceed)
     }
 
-    #[cfg(unix)]
     pub(crate) fn cancel_in_place_harness_restart(&mut self, operation_id: &str) {
         if self.in_place_harness_restart_in_flight.as_deref() == Some(operation_id) {
             self.in_place_harness_restart_in_flight = None;
@@ -1075,7 +1074,6 @@ impl DurableRelay {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub(crate) fn reconcile_committed_reload(&mut self, operation_id: &str) -> Result<()> {
         if let Some(hold) = self.snapshot.in_place_move_hold.as_mut()
             && hold.operation_id == operation_id
@@ -1088,7 +1086,6 @@ impl DurableRelay {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub(crate) fn finish_committed_reload(&mut self) -> Result<()> {
         if let Some((operation, store)) = self.committed_reload_operation() {
             self.set_reload_phase(
@@ -1100,7 +1097,6 @@ impl DurableRelay {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub(crate) fn committed_reload_operation(&self) -> Option<(String, String)> {
         let hold = self.snapshot.in_place_move_hold.as_ref()?;
         matches!(
@@ -1115,7 +1111,6 @@ impl DurableRelay {
         })
     }
 
-    #[cfg(unix)]
     pub(crate) fn failed_after_commit_reload_message(&self) -> Option<String> {
         match &self.snapshot.in_place_move_hold.as_ref()?.reload_phase {
             Some(mj_core::relay::InPlaceReloadPhase::FailedAfterCommit { message }) => {

@@ -6232,6 +6232,91 @@ async fn resolve_session_target_send_message_fetch_respects_visibility() {
     );
 }
 
+#[tokio::test]
+async fn session_message_managed_move_queues_until_source_closes() {
+    const NAME: &str = "session_message_managed_move_queues_until_source_closes";
+    if !isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    const SENDER: &str = "0305d10cd40fb1342e5ad6171d6ae993";
+    const MOVING: &str = "0bf0983d553751026807d97d54857ede";
+    const CLOSING: &str = "11112222333344445555666677778888";
+    mj_controller::database::save_session(&parent_record(SENDER, "sender")).unwrap();
+    store_parent_and_child(MOVING);
+    store_parent_and_child(CLOSING);
+    let mut moving = mj_controller::database::load_session_record(MOVING)
+        .unwrap()
+        .unwrap();
+    moving.state = SessionState::Closing;
+    mj_controller::database::save_session(&moving).unwrap();
+    let mut closing = mj_controller::database::load_session_record(CLOSING)
+        .unwrap()
+        .unwrap();
+    closing.state = SessionState::Closing;
+    mj_controller::database::save_session(&closing).unwrap();
+    let mut move_op =
+        mj_controller::controller::move_session::test_fixtures::source_recovery_operation(&moving);
+    move_op.phase = mj_core::state::MovePhase::Capturing;
+    mj_controller::database::save_move_operation(&move_op).unwrap();
+    let runtime = crate::daemon::tests::test_runtime_state_loading_the_store();
+    assert!(!crate::daemon::tests::test_allows_live_submission(
+        &runtime, MOVING
+    ));
+    let (submitted, _) = mpsc::unbounded_channel();
+    let backend = Arc::new(ApiBackend::new(
+        SessionControl::new(FakeControl(FakeSession {
+            session_id: MOVING.into(),
+            accepted_ordinal: 1,
+            submitted,
+            view: None,
+        })),
+        running_states(),
+        runtime.clone(),
+    ));
+    let send = |request_id: &str, target: &str| mj_core::subagent::SubagentToolRequest {
+        originating_command_id: None,
+        request_id: request_id.into(),
+        created_at_ms: mj_core::clock::epoch_millis(),
+        action: mj_core::subagent::SubagentToolAction::SendMessage {
+            child_session_id: target.into(),
+            message: "peer message".into(),
+        },
+    };
+    let delivered = backend
+        .execute_subagent_tool(SENDER.into(), send("move-peer", MOVING))
+        .await;
+    assert!(!delivered.is_error, "{}", delivered.message);
+    let body: serde_json::Value = serde_json::from_str(&delivered.message).unwrap();
+    assert_eq!(body["note"], super::subagent_input::QUEUED_UNTIL_MOVE_NOTE);
+    assert_eq!(body["via"], "mailbox");
+    let pending = mj_controller::database::pending_mailbox_events(10).unwrap();
+    assert!(
+        pending
+            .iter()
+            .any(|row| row.event_key == "session-message-move-peer"
+                && row.target_session_id == MOVING)
+    );
+    let gate = crate::daemon::tests::test_session_gate(&runtime);
+    let hold = gate.acquire_close_kind(MOVING, mj_core::state::move_machine::CloseKind::Close);
+    let refused = backend
+        .execute_subagent_tool(SENDER.into(), send("permanent", MOVING))
+        .await;
+    assert!(
+        refused.is_error && refused.message.contains("child session is closing"),
+        "{}",
+        refused.message
+    );
+    drop(hold);
+    let refused = backend
+        .execute_subagent_tool(SENDER.into(), send("closing", CLOSING))
+        .await;
+    assert!(refused.is_error, "{}", refused.message);
+    assert!(refused.message.contains("Closing"), "{}", refused.message);
+    assert!(!mj_controller::database::mailbox_event_exists("session-message-permanent").unwrap());
+    assert!(!mj_controller::database::mailbox_event_exists("session-message-closing").unwrap());
+}
+
 // Hard-won: #1341: send_message refused a moving session as Closing and dropped the message.
 #[tokio::test]
 async fn send_message_queues_in_mailbox_while_target_is_moving_instead_of_refusing_closing() {
@@ -11221,7 +11306,7 @@ async fn handback_remains_authoritative_when_closing_turn_hits_quota() {
             &mut children,
             vec![ChildObservation {
                 record: Some(record.clone()),
-                parking: false,
+                life: None,
                 active: false,
                 view: Some(view),
             }],

@@ -30,19 +30,6 @@ var sampleSecrets = []string{
 // apiBearer is `bearer`: the API token the test server holds.
 var apiBearer = map[string]string{"Authorization": "Bearer test-api-token"}
 
-// apiApp is `api_app`: the server with the given backend and snapshot, and its
-// router.
-func apiApp(t *testing.T, backend *viewerTestBackend, adjust func(*ViewerSnapshot)) (http.Handler, *testServer) {
-	t.Helper()
-	snapshot := sampleSnapshot()
-	if adjust != nil {
-		adjust(&snapshot)
-	}
-	server := newTestServer(t, snapshot)
-	server.options.SetSubagentBackend(backend)
-	return serve(server.options), server
-}
-
 // startRequest is `start_request`.
 func startRequest(app http.Handler, body string) *httptest.ResponseRecorder {
 	headers := map[string]string{"Content-Type": "application/json"}
@@ -53,7 +40,7 @@ func startRequest(app http.Handler, body string) *httptest.ResponseRecorder {
 }
 
 func TestOptionsListWhatACallerMayLaunchWithoutLeakingConfiguration(t *testing.T) {
-	app, _ := apiApp(t, &viewerTestBackend{}, nil)
+	app, _ := apiApp(t, &FakeBackend{}, nil)
 
 	response := getWith(app, "/api/v1/options", apiBearer)
 	if response.Code != http.StatusOK {
@@ -118,8 +105,7 @@ func TestOptionsListWhatACallerMayLaunchWithoutLeakingConfiguration(t *testing.T
 
 // Hard-won: ba563efa: options said Docker was ready while doctor and the dashboard found no engine.
 func TestOptionsPublishTheDaemonVerdictsWithoutClassifyingHostCapacity(t *testing.T) {
-	defer skipIfUnported(t)
-	app, _ := apiApp(t, &viewerTestBackend{}, func(snapshot *ViewerSnapshot) {
+	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		snapshot.Profiles[0].Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Codex is not installed here."}
 		podman := &snapshot.Targets[0]
 		podman.Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Start Podman and try again."}
@@ -217,10 +203,9 @@ func TestOptionsPublishTheDaemonVerdictsWithoutClassifyingHostCapacity(t *testin
 // admitted.
 // Hard-won: a95e5e66: launch admission accepted targets that could not supply a worker.
 func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
-	defer skipIfUnported(t)
 	snapshot := sampleSnapshot()
 	server := newTestServer(t, snapshot)
-	server.options.SetSubagentBackend(&viewerTestBackend{})
+	server.options.SetSubagentBackend(&FakeBackend{})
 	server.options.SetWorkerSourceCheck(func(target string, _ *string) *string {
 		if target != "podman" {
 			return nil
@@ -260,7 +245,7 @@ func TestOptionsReportTheSavedDefaultAndPublishOnlyItsTwoIdentifiers(t *testing.
 
 	snapshot := sampleSnapshot()
 	server := newTestServer(t, snapshot)
-	server.options.SetSubagentBackend(&viewerTestBackend{})
+	server.options.SetSubagentBackend(&FakeBackend{})
 	server.options.SetPreferencesPath(path)
 	app := serve(server.options)
 	response := getWith(app, "/api/v1/options", apiBearer)
@@ -283,7 +268,7 @@ func TestOptionsReportTheSavedDefaultAndPublishOnlyItsTwoIdentifiers(t *testing.
 // A disabled profile is not in the served list, but `with_disabled` still
 // discovers it: the read answers what the harness advertises.
 func TestProfileConfigWithDisabledDiscoversProfilesTheSnapshotOmits(t *testing.T) {
-	app, _ := apiApp(t, &viewerTestBackend{fixedProfileConfig: true}, nil)
+	app, _ := apiApp(t, &FakeBackend{}, nil)
 	const path = "/api/v1/profiles/retired/config"
 	refused := getWith(app, path, apiBearer)
 	if refused.Code != http.StatusBadRequest {
@@ -299,9 +284,8 @@ func TestProfileConfigWithDisabledDiscoversProfilesTheSnapshotOmits(t *testing.T
 }
 
 func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *testing.T) {
-	defer skipIfUnported(t)
 	failure := client.RefusedLoginMessage("claude")
-	app, _ := apiApp(t, &viewerTestBackend{loginErrors: map[string]string{"claude": failure}}, func(snapshot *ViewerSnapshot) {
+	app, _ := apiApp(t, &FakeBackend{loginErrors: map[string]string{"claude": failure}}, func(snapshot *ViewerSnapshot) {
 		ids := slices.Collect(snapshot.Sessions.Rows.Keys())
 		for _, id := range ids {
 			snapshot.Sessions.Rows.GetMut(id).ProfileID = "claude"

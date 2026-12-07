@@ -19,7 +19,6 @@ pub use mj_core::relay::*;
 mod background;
 #[cfg(test)]
 pub(crate) use background::AirTaskFixture;
-#[cfg(unix)]
 pub(crate) use background::ReserveIdleAntigravityCheck;
 mod checkpoint_hold;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,12 +38,9 @@ mod journal;
 mod native_history;
 mod replay;
 mod reporting;
-#[cfg(unix)]
 pub(crate) use reporting::LocalHandbackRecord;
 mod requests;
-#[cfg(unix)]
 pub(crate) use requests::RequestMutationGuard;
-#[cfg(unix)]
 pub(crate) use requests::{QuiescedRequest, project_memory_transfer_mutates, quiesced_request};
 #[cfg(unix)]
 mod reviewer_admission;
@@ -190,7 +186,6 @@ pub(crate) struct PendingLiveBaseline {
 }
 
 struct PendingNativeResume {
-    #[cfg(any(unix, test))]
     resume_id: u64,
     goal: Option<mj_core::goal::GoalSnapshot>,
 }
@@ -287,9 +282,7 @@ fn local_turn_belongs_to(turn: &LocalTurnReport, command_id: &str) -> bool {
 
 /// Serialized owner of the durable relay.
 pub struct RelayCell {
-    #[cfg(unix)]
     pub(crate) mutation_gate: Arc<crate::runtime_event_channel::QuiesceMutationGate>,
-    #[cfg(unix)]
     pub(crate) quiesce_shutdown: Arc<crate::runtime_event_channel::QuiesceShutdown>,
     tx: Option<tokio::sync::mpsc::UnboundedSender<writer::WriterCommand>>,
     writer_thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -299,13 +292,9 @@ pub struct RelayCell {
     session_id: String,
     released: tokio::sync::watch::Sender<u64>,
     drain_gate: tokio::sync::watch::Sender<Arc<view::DrainGateSnapshot>>,
-    #[cfg(unix)]
     pub(crate) git_ref_changes: tokio::sync::watch::Sender<u64>,
-    #[cfg(unix)]
     pub(crate) live_sync: std::sync::Arc<tokio::sync::Mutex<()>>,
-    #[cfg(unix)]
     pub(crate) preparation_writer: std::sync::Arc<crate::worker_runtime::PreparationGate>,
-    #[cfg(unix)]
     pub(crate) guardian: std::sync::Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>,
 }
 
@@ -317,9 +306,7 @@ impl RelayCell {
         let released = tokio::sync::watch::Sender::new(0);
         let (tx, thread) = writer::spawn(relay, released.clone(), drain_gate.clone());
         Self {
-            #[cfg(unix)]
             mutation_gate: Default::default(),
-            #[cfg(unix)]
             quiesce_shutdown: Default::default(),
             root,
             session_id,
@@ -327,13 +314,9 @@ impl RelayCell {
             tx: Some(tx),
             writer_thread: std::sync::Mutex::new(Some(thread)),
             released,
-            #[cfg(unix)]
             git_ref_changes: tokio::sync::watch::Sender::new(0),
-            #[cfg(unix)]
             live_sync: Default::default(),
-            #[cfg(unix)]
             preparation_writer: Default::default(),
-            #[cfg(unix)]
             guardian: Default::default(),
         }
     }
@@ -596,7 +579,6 @@ pub(crate) struct RelayTiming {
 }
 
 impl DurableRelay {
-    #[cfg(unix)]
     pub(crate) fn quiesced_operation(&self) -> Option<&str> {
         self.quiesced_operation.as_deref()
     }
@@ -605,7 +587,6 @@ impl DurableRelay {
         self.quiesced_operation.is_some()
     }
 
-    #[cfg(unix)]
     pub(crate) fn set_quiesced_operation(&mut self, operation: Option<String>) {
         self.quiesced_operation = operation;
     }
@@ -631,7 +612,6 @@ impl DurableRelay {
         receiver
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn resume_after_adoption_wait(&mut self) -> Result<()> {
         if self.is_quiesced() {
             return Ok(());
@@ -672,7 +652,6 @@ impl DurableRelay {
         }
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn native_goal_resume_sent(
         &mut self,
         resume_id: u64,
@@ -710,7 +689,6 @@ impl DurableRelay {
             || self.configuration_dispatch_in_progress()
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn native_goal_resume_rejected(&mut self, resume_id: u64) {
         self.pending_native_resumes
             .retain(|pending| pending.resume_id != resume_id);
@@ -1578,7 +1556,6 @@ impl DurableRelay {
         self.mailbox_delivery_mode = Some(mode);
     }
 
-    #[cfg(unix)]
     pub(crate) fn update_mailbox_delivery_mode(
         &mut self,
         mode: Option<mj_core::mailbox::MailboxDeliveryMode>,
@@ -1756,7 +1733,6 @@ impl DurableRelay {
         self.harness_turns = policy;
     }
 
-    #[cfg(unix)]
     pub(crate) fn uses_claude_harness_turns(&self) -> bool {
         self.harness_turns == HarnessTurnPolicy::ClaudeAdapter
     }
@@ -2896,7 +2872,6 @@ impl DurableRelay {
     /// The monitor reads this identity to attribute a prompt's usage and
     /// failure to the turn the relay actually assigned to the prompt, rather
     /// than guessing from timestamps when a scan contains a successor.
-    #[cfg(any(unix, test))]
     pub(crate) fn kimi_prompt_native_turn(&self) -> Option<crate::acp::KimiNativeTurn> {
         self.kimi_native_turn
             .as_ref()
@@ -3267,7 +3242,6 @@ pub(crate) mod test_support {
         relay.operational_state().checkpoint_ready.unwrap()
     }
 
-    #[cfg(unix)]
     pub(crate) fn consume_test_claude_stop(relay: &mut DurableRelay, session_id: &str) -> bool {
         let update = serde_json::from_value(serde_json::json!({
             "sessionUpdate": "agent_message_chunk",
@@ -3705,7 +3679,6 @@ impl DurableRelay {
         monitor.cancelled = true;
         true
     }
-    #[cfg(unix)]
     pub(crate) fn unregister_monitor(&mut self, task_id: &str) {
         self.active_monitors.remove(task_id);
     }

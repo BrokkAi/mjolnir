@@ -296,6 +296,10 @@ pub fn undeliverable_dsh_instructions(
 /// The native DSH state directory beneath dsh-acp's data directory.
 pub const DSH_HOME_DIRECTORY: &str = "dsh-home";
 
+/// The profile-home-relative path of DSH's SDK composition patch, the file
+/// Mjolnir stages into sessions and discovery reads.
+pub const DSH_SDK_PROFILE_PATCH_PATH: &str = "dsh-home/profiles/sdk/cordis.patch.yml";
+
 /// The home-level patch layer DSH applies over every profile's composition.
 pub const DSH_HOME_PATCH_FILE: &str = "cordis.patch.yml";
 

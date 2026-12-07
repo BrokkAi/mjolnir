@@ -6,8 +6,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -15,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
@@ -69,6 +76,23 @@ type LifecycleControl struct {
 	// shutdown after a person's cancel interrupts the cancel's cleanup
 	// without reopening the commit.
 	shutdown context.Context
+	// shutdownCancel is the cancel function of `shutdown`; Rust's
+	// CancellationToken is both at once.
+	shutdownCancel context.CancelFunc
+}
+
+// NewLifecycleControl is `LifecycleControl::default()`: open, not cancelled,
+// with its own shutdown token. A zero LifecycleControl is not usable; copies
+// of one made here share its state, as Rust's Clone does.
+func NewLifecycleControl() LifecycleControl {
+	shutdown, cancel := context.WithCancel(context.Background())
+	return LifecycleControl{
+		state:            new(atomic.Uint32),
+		Cancelled:        new(atomic.Bool),
+		cancelCauseField: controller.NewMutex[*string](nil),
+		shutdown:         shutdown,
+		shutdownCancel:   cancel,
+	}
 }
 
 const lifecycleOpen uint8 = 0
@@ -81,64 +105,89 @@ const lifecycleCommitted uint8 = 2
 const lifecycleCancelledForShutdown uint8 = 3
 
 func (l *LifecycleControl) RequestCancel(cause string) bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::request_cancel")
+	return l.cancelAs(lifecycleCancelled, cause)
 }
 
 func (l *LifecycleControl) cancelForShutdown() bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::cancel_for_shutdown")
+	return l.cancelAs(lifecycleCancelledForShutdown, "server shutdown")
 }
 
 // The state is written before the flag the executor reads, so an
 // operation that sees its cancel also sees which cancel it was.
 func (l *LifecycleControl) cancelAs(cancelled uint8, cause string) bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::cancel_as")
+	causeSlot := l.cancelCauseField.Lock()
+	defer l.cancelCauseField.Unlock()
+	accepted := l.state.CompareAndSwap(uint32(lifecycleOpen), uint32(cancelled))
+	if accepted {
+		recorded := cause
+		*causeSlot = &recorded
+		// Shutdown is published before the flag the executor reads, so an
+		// operation that sees `cancelled` for a shutdown cancel also sees
+		// `stopped_for_shutdown()` and never takes it for a person's cancel.
+		if cancelled == lifecycleCancelledForShutdown {
+			l.shutdownCancel()
+		}
+		l.Cancelled.Store(true)
+	}
+	return accepted
 }
 
 // Completes once shutdown has stopped the operation.
 func (l *LifecycleControl) shutdownStopped(ctx context.Context) {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::shutdown_stopped")
+	select {
+	case <-l.shutdown.Done():
+	case <-ctx.Done():
+	}
 }
 
 // The operation's executor. Its commands stop for a person's cancel or
 // for shutdown; its shutdown-only view stops for shutdown alone.
 func (l *LifecycleControl) executor() core.CancellableProcessExecutor {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::executor")
+	return core.NewCancellableProcessExecutor(l.Cancelled).WithShutdownCancellation(l.shutdown)
 }
 
 // Commit the operation, unless a cancel was accepted first. Only the
 // first commit is granted.
 func (l *LifecycleControl) GrantCommit() bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::grant_commit")
+	return l.state.CompareAndSwap(uint32(lifecycleOpen), uint32(lifecycleCommitted))
 }
 
 func (l *LifecycleControl) isCancellable() bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::is_cancellable")
+	return l.state.Load() == uint32(lifecycleOpen)
 }
 
 func (l *LifecycleControl) isCommitted() bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::is_committed")
+	return l.state.Load() == uint32(lifecycleCommitted)
 }
 
 func (l *LifecycleControl) cancelAccepted() bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::cancel_accepted")
+	state := l.state.Load()
+	return state == uint32(lifecycleCancelled) || state == uint32(lifecycleCancelledForShutdown)
 }
 
 func (l *LifecycleControl) cancelCause() (string, bool) {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::cancel_cause")
+	cause := l.cancelCauseField.Lock()
+	defer l.cancelCauseField.Unlock()
+	if *cause == nil {
+		return "", false
+	}
+	return **cause, true
 }
 
 // Stop the operation's commands because the daemon is exiting, whether
 // or not it committed. This is not a cancel: the operation fails where it
 // is, and the next daemon finishes it from its durable record.
 func (l *LifecycleControl) interrupt() {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::interrupt")
+	// Shutdown first: see `cancel_as`.
+	l.shutdownCancel()
+	l.Cancelled.Store(true)
 }
 
 // Stop the cleanup of an operation a person already cancelled, because
 // the daemon is exiting. The commit decision stays as the cancel left it;
 // the person's cancel already set the flag the executor reads.
 func (l *LifecycleControl) interruptCancelledCleanup() {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::interrupt_cancelled_cleanup")
+	l.shutdownCancel()
 }
 
 // Whether daemon shutdown is what stopped the operation's commands, so a
@@ -146,7 +195,7 @@ func (l *LifecycleControl) interruptCancelledCleanup() {
 // (#1321). A committed operation's commands are stopped only by
 // [`Self::interrupt`].
 func (l *LifecycleControl) StoppedForShutdown() bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleControl::stopped_for_shutdown")
+	return l.shutdown.Err() != nil
 }
 
 // A client's presence, renewed by its heartbeat. The daemon never inspects a
@@ -221,14 +270,14 @@ type RuntimeState struct {
 	// the backend's ExportRuntime reference does not form an Arc cycle.
 	reportBackend         controller.Mutex[*ApiBackend]
 	rejectedLogins        *controller.Mutex[core.RejectedLogins]
-	credentialTargets     *sessionruntime.WatchSender[[]core.CredentialSyncTarget]
+	credentialTargets     *core.Watch[[]core.CredentialSyncTarget]
 	feed                  controller.Mutex[runtimeHistory]
 	browser               controller.Mutex[browserState]
 	availabilityField     controller.Mutex[availability]
 	availabilityRequested *controller.Notify
 	recentLaunch          *sessionruntime.WatchSender[*core.RecentLaunch]
 	recentLaunchUpdate    controller.Mutex[struct{}]
-	committed             *sessionruntime.WatchReceiver[sessionruntime.Result[*store.CommittedState]]
+	committed             *core.Watch[store.CommittedPublication]
 	// Automatic recovery attempts for fenced in-place Moves, keyed by
 	// session. See `maybe_recover_fenced_in_place_move`.
 	fencedMoveRecovery controller.Mutex[map[string]fencedMoveRecoveryState]
@@ -244,7 +293,7 @@ type RuntimeState struct {
 	startupPrompts controller.Mutex[map[string]startupQueue]
 	startupEnqueue controller.Mutex[struct{}]
 	// Orders worker admission against Move source sealing, independently per session.
-	startupDeliveryGates controller.Mutex[map[string]*controller.Mutex[struct{}]]
+	startupDeliveryGates controller.Mutex[map[string]weak.Pointer[controller.Mutex[struct{}]]]
 	// Per-target cancel admission: deduplicates concurrent and stale-projection
 	// interrupts targeting the same observed worker turn without letting
 	// delayed snapshots overwrite newer turns.
@@ -258,7 +307,7 @@ type RuntimeState struct {
 	// Per-workspace-owner gate serializing borrower sub-agent registration
 	// against checkout-mutating blocker remediation. Weak references reclaim
 	// entries automatically once no caller holds the gate.
-	borrowerRegistrationGates controller.Mutex[map[string]*controller.RwLock[struct{}]]
+	borrowerRegistrationGates controller.Mutex[map[string]weak.Pointer[controller.RwLock[struct{}]]]
 	workerUpgradeObserver     *WorkerUpgradeObserver
 	// Recent background notices, newest last, with the id of the next one.
 	// Bounded: a surface that never attaches must not make this grow.
@@ -288,10 +337,10 @@ type RuntimeState struct {
 	wiki sessionwiki.WikiIndexer
 	// Power-ranking table. Loaded from disk or the compiled baseline without
 	// waiting on the network; a background task refreshes it.
-	powerRanking accounts.PowerRankingStore
+	powerRanking *accounts.PowerRankingStore
 	// Trailing-60m quota velocity, durable placement reservations, and local
 	// category burn observations.
-	quotaTelemetry       accounts.QuotaTelemetryStore
+	quotaTelemetry       *accounts.QuotaTelemetryStore
 	preferredProfileLock controller.Mutex[struct{}]
 	// Wakes the quota telemetry task when role-assignment config changes, so
 	// refresh-time protection is recomputed without waiting for the poll.
@@ -310,31 +359,45 @@ type runtimeRevisions struct {
 
 // Rust: `RuntimeRevisions::new`.
 func newRuntimeRevisions(initial uint64) runtimeRevisions {
-	panic("unported: mj-daemon/src/daemon.rs RuntimeRevisions::new")
+	published, initialReceiver := sessionruntime.NewWatch(initial)
+	// Rust drops the first receiver; subscribers come from `subscribe`.
+	initialReceiver.Close()
+	allocated := new(atomic.Uint64)
+	allocated.Store(initial)
+	return runtimeRevisions{allocated: allocated, published: published}
 }
 
 func (r *runtimeRevisions) allocate() uint64 {
-	panic("unported: mj-daemon/src/daemon.rs RuntimeRevisions::allocate")
+	return r.allocated.Add(1)
 }
 
 func (r *runtimeRevisions) publish() uint64 {
-	panic("unported: mj-daemon/src/daemon.rs RuntimeRevisions::publish")
+	revision := r.allocate()
+	r.publishAllocated(revision)
+	return revision
 }
 
 func (r *runtimeRevisions) publishAllocated(revision uint64) {
-	panic("unported: mj-daemon/src/daemon.rs RuntimeRevisions::publish_allocated")
+	r.published.SendIfModified(func(visible *uint64) bool {
+		if revision > *visible {
+			*visible = revision
+			return true
+		}
+		return false
+	})
 }
 
 func (r *runtimeRevisions) notifier() func() {
-	panic("unported: mj-daemon/src/daemon.rs RuntimeRevisions::notifier")
+	revisions := *r
+	return func() { revisions.publish() }
 }
 
 func (r *runtimeRevisions) subscribe() *sessionruntime.WatchReceiver[uint64] {
-	panic("unported: mj-daemon/src/daemon.rs RuntimeRevisions::subscribe")
+	return r.published.Subscribe()
 }
 
 func (r *runtimeRevisions) current() uint64 {
-	panic("unported: mj-daemon/src/daemon.rs RuntimeRevisions::current")
+	return r.allocated.Load()
 }
 
 type lifecycleKind int
@@ -367,13 +430,30 @@ const (
 )
 
 func (l lifecycleKind) failurePrefix() string {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleKind::failure_prefix")
+	switch l {
+	case lifecycleKindRestart:
+		return core.RestartFailurePrefix
+	case lifecycleKindSuspend:
+		return core.CloseFailurePrefix
+	case lifecycleKindMove:
+		return core.MoveFailurePrefix
+	case lifecycleKindUpgradeContainer:
+		return core.ContainerUpgradeFailurePrefix
+	case lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
+		return core.DestructionFailurePrefix
+	default:
+		return l.label() + " failed"
+	}
 }
 
 // Whether this operation is a destroy's teardown of the session, which a
 // second destroy of the same session waits for instead of cancelling.
 func (l lifecycleKind) isTeardown() bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleKind::is_teardown")
+	switch l {
+	case lifecycleKindForceDestroy, lifecycleKindDestroyStopped, lifecycleKindArchiveStopped, lifecycleKindStopSubagent:
+		return true
+	}
+	return false
 }
 
 // Whether only the operation that started this one may cancel it, never a
@@ -382,13 +462,47 @@ func (l lifecycleKind) isTeardown() bool {
 // parent's sub-agent tools: a person ends either by closing the child,
 // whose close cancels or waits for them.
 func (l lifecycleKind) cancelledOnlyByItsOwner() bool {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleKind::cancelled_only_by_its_owner")
+	switch l {
+	case lifecycleKindStopSubagent, lifecycleKindPark, lifecycleKindUnpark:
+		return true
+	}
+	return false
 }
 
 // What a refusal calls this operation, so a person told that a session is
 // busy learns which operation is holding it (#1010).
 func (l lifecycleKind) label() string {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleKind::label")
+	switch l {
+	case lifecycleKindCreate:
+		return "create"
+	case lifecycleKindSuspend:
+		return "suspend"
+	case lifecycleKindResume:
+		return "resume"
+	case lifecycleKindRestart:
+		return "restart"
+	case lifecycleKindUpgradeContainer:
+		return "container upgrade"
+	case lifecycleKindMove:
+		return "move"
+	case lifecycleKindDestroyStopped:
+		return "destroy"
+	case lifecycleKindArchiveStopped:
+		return "archive"
+	case lifecycleKindForceDestroy:
+		return "force destroy"
+	case lifecycleKindStopSubagent:
+		return "stop"
+	case lifecycleKindPark:
+		return "park"
+	case lifecycleKindUnpark:
+		return "restart"
+	case lifecycleKindCleanup:
+		return "cleanup"
+	case lifecycleKindStartupCleanup:
+		return "failed startup cleanup"
+	}
+	panic("unreachable lifecycle kind")
 }
 
 // Whether a lifecycle has exclusive ownership of the worker target, so the
@@ -402,7 +516,24 @@ func (l lifecycleKind) label() string {
 // and boot intent, the actor can observe startup; the session owner defers
 // readiness settlement while the wake lifecycle is mutating its worker.
 func lifecycleOwnsWorkerTarget(kind lifecycleKind, state *core.SessionState) bool {
-	panic("unported: mj-daemon/src/daemon.rs lifecycle_owns_worker_target")
+	switch kind {
+	case lifecycleKindSuspend:
+		return state != nil && *state == core.SessionStateDestroying
+	case lifecycleKindPark:
+		return false
+	case lifecycleKindUnpark:
+		return state != nil && *state == core.SessionStateParked
+	case lifecycleKindMove, lifecycleKindRestart, lifecycleKindUpgradeContainer:
+		if state == nil {
+			return true
+		}
+		switch *state {
+		case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing, core.SessionStateClosing:
+			return false
+		}
+		return true
+	}
+	return true
 }
 
 // Whether an operation admitted on a record in this durable state starts
@@ -413,7 +544,14 @@ func lifecycleOwnsWorkerTarget(kind lifecycleKind, state *core.SessionState) boo
 // before this daemon started: its checkpoint is sealed, or a child's final
 // conversation is durable, and stopping cleanup now only strands the target.
 func lifecycleStartsCommitted(kind lifecycleKind, state *core.SessionState) bool {
-	panic("unported: mj-daemon/src/daemon.rs lifecycle_starts_committed")
+	if kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup {
+		return true
+	}
+	switch kind {
+	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
+		return state != nil && *state == core.SessionStateDestroying
+	}
+	return false
 }
 
 // How a stop request has to be carried out, given the durable record.
@@ -438,19 +576,39 @@ const (
 // its worker socket is gone, so a fresh checkpoint attempt only fails on
 // connect. Recovery finishes it from the checkpoint the first close verified.
 func daemonCloseRoute(session *core.SessionRecord, ownsEnvironment bool) closeRoute {
-	panic("unported: mj-daemon/src/daemon.rs close_route")
+	switch {
+	case !ownsEnvironment:
+		return closeRouteBorrower
+	case IsInterruptedClose(session):
+		return closeRouteRecoverInterrupted
+	case session.State == core.SessionStateStopped:
+		if session.Target != nil {
+			return closeRouteDeferredCleanup
+		}
+		return closeRouteDone
+	case controller.HasNothingToCheckpoint(session):
+		return closeRouteSettleWithoutCheckpoint
+	default:
+		return closeRouteGraceful
+	}
 }
 
 // The durable state of one record as the locked controller holds it.
 func durableSessionState(controllerArg *controller.Controller, sessionID string) (core.SessionState, bool) {
-	panic("unported: mj-daemon/src/daemon.rs durable_session_state")
+	session, ok := controllerArg.State.Sessions.Get(sessionID)
+	if !ok {
+		return "", false
+	}
+	return session.State, true
 }
 
 // One supervised drain per session. Pending payloads stay in SQLite.
 type startupQueue struct {
-	identity  struct{}
+	identity  *arcIdentity
 	lastError *string
-	cancel    context.Context
+	// cancel ends the drain; cancelCtx is the context the drain runs under.
+	cancelCtx context.Context
+	cancel    context.CancelFunc
 	task      *core.JoinHandle[struct{}]
 }
 
@@ -468,7 +626,12 @@ type activeStream struct {
 
 // Rust: `LifecycleProgress::new`.
 func newLifecycleProgress() lifecycleProgress {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleProgress::new")
+	return lifecycleProgress{
+		lastStageChange:      time.Now(),
+		nextStream:           0,
+		streams:              map[uint64]activeStream{},
+		stallProgressChanged: nil,
+	}
 }
 
 type activeLifecycle struct {
@@ -491,15 +654,12 @@ type activeLifecycle struct {
 	// The workspace a resume is claiming before its durable record changes.
 	// Workspace deletion consults this so it cannot race the claim.
 	resumeWorkspaceID *string
-	resumeDestination *struct {
-		V0 string
-		V1 string
-	}
-	notice     *string
-	requestKey *string
-	moveGuard  *sessionruntime.MoveMutationGuard
-	result     lifecycleWatch
-	acceptance lifecycleAcceptance
+	resumeDestination *[2]string
+	notice            *string
+	requestKey        *string
+	moveGuard         *sessionruntime.MoveMutationGuard
+	result            lifecycleWatch
+	acceptance        lifecycleAcceptance
 }
 
 type lifecyclePhase interface{ isLifecyclePhase() }
@@ -532,40 +692,95 @@ func (lifecyclePhaseCancellingMoveDestination) isLifecyclePhase() {}
 func (lifecyclePhaseCompleted) isLifecyclePhase()                 {}
 
 func (a *activeLifecycle) isRunning() bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::is_running")
+	_, completed := a.phase.(lifecyclePhaseCompleted)
+	return !completed
 }
 
 func (a *activeLifecycle) isJoinable() bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::is_joinable")
+	return a.isRunning() && !a.control.cancelAccepted()
 }
 
 func (a *activeLifecycle) checkRequest(sessionID string, kind lifecycleKind, key *string, workspace *string, childClose bool) error {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::check_request")
+	sameRequest := (a.requestKey == nil) == (key == nil) && (key == nil || *a.requestKey == *key)
+	sameWorkspace := workspace == nil || (a.resumeWorkspaceID != nil && *a.resumeWorkspaceID == *workspace)
+	switch core.AdmitJoin(childClose, sameRequest, a.kind == kind, sameWorkspace) {
+	case core.JoinDecisionDifferentRequest:
+		return fmt.Errorf("another lifecycle request with different selections is already running for session %s", sessionID)
+	case core.JoinDecisionDifferentOperation:
+		return fmt.Errorf("another lifecycle operation is already running for session %s", sessionID)
+	case core.JoinDecisionDifferentWorkspace:
+		return fmt.Errorf("session %s is already resuming into another workspace", sessionID)
+	case core.JoinDecisionJoin:
+	}
+	return nil
 }
 
 // The stages this operation is in, oldest stage first.
 func (a *activeLifecycle) stageLabels() []string {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::stage_labels")
+	// A BTreeMap iterates by key, which is how Rust lists the stages.
+	stages := make([]core.ProvisionStage, 0, len(a.activeStages))
+	for stage := range a.activeStages {
+		stages = append(stages, stage)
+	}
+	slices.SortFunc(stages, func(left, right core.ProvisionStage) int { return left.Compare(right) })
+	labels := make([]string, 0, len(stages))
+	for _, stage := range stages {
+		labels = append(labels, stage.Label())
+	}
+	return labels
 }
 
 func (a *activeLifecycle) pendingUpgradeFailed() bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::pending_upgrade_failed")
+	if a.kind != lifecycleKindUpgradeContainer || a.restartIntent == nil || a.control.isCommitted() {
+		return false
+	}
+	completed, ok := a.phase.(lifecyclePhaseCompleted)
+	return ok && completed.value.Err != nil
 }
 
 func (a *activeLifecycle) isVisible() bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::is_visible")
+	if a.isRunning() || a.pendingUpgradeFailed() {
+		return true
+	}
+	completed, ok := a.phase.(lifecyclePhaseCompleted)
+	if !ok || completed.value.Err != nil {
+		return false
+	}
+	_, deferred := completed.value.Value.(daemonLifecycleResultDeferredCleanup)
+	return deferred
 }
 
 func (a *activeLifecycle) requestCancel(sessionID string, cause string) bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::request_cancel")
+	accepted := a.cancelWith(func(control *LifecycleControl) bool { return control.RequestCancel(cause) })
+	if accepted {
+		slog.Info("lifecycle cancellation accepted", "session_id", sessionID, "kind", a.kind.label(), "reference", a.operationID, "cause", cause)
+	}
+	return accepted
 }
 
 func (a *activeLifecycle) cancelWith(cancel func(*LifecycleControl) bool) bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::cancel_with")
+	_, executing := a.phase.(lifecyclePhaseExecuting)
+	_, movingDestination := a.phase.(lifecyclePhaseMovingDestination)
+	decision := core.AdmitCancellation(a.pendingUpgradeFailed(), executing, movingDestination)
+	if decision == core.CancelDecisionRefuse {
+		return false
+	}
+	accepted := cancel(&a.control)
+	if accepted {
+		switch decision {
+		case core.CancelDecisionCancelDestination:
+			a.phase = lifecyclePhaseCancellingMoveDestination{}
+		default:
+			a.phase = lifecyclePhaseCancelling{}
+		}
+	}
+	return accepted
 }
 
 func (a *activeLifecycle) isCancellable() bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::is_cancellable")
+	_, executing := a.phase.(lifecyclePhaseExecuting)
+	_, movingDestination := a.phase.(lifecyclePhaseMovingDestination)
+	return (a.pendingUpgradeFailed() || executing || movingDestination) && a.control.isCancellable()
 }
 
 // Whether a person may cancel this operation now. The dashboard offers a
@@ -576,18 +791,19 @@ func (a *activeLifecycle) isCancellable() bool {
 // unpark move their record to `StartupCleanup` in code that does not hold
 // the control, and that cleanup ignores cancellation anyway.
 func (a *activeLifecycle) cancellableByPerson(durable *core.SessionState) bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::cancellable_by_person")
+	return a.personMayCancelKind(durable) && a.isCancellable()
 }
 
 func (a *activeLifecycle) personMayCancelKind(durable *core.SessionState) bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::person_may_cancel_kind")
+	return !a.kind.cancelledOnlyByItsOwner() && (durable == nil || *durable != core.SessionStateStartupCleanup)
 }
 
 // Whether a person's cancel of this restart ends it by releasing its
 // durable intent. A shutdown that interrupted the rollback leaves the
 // intent, and the image pin it holds, to the next daemon.
 func (a *activeLifecycle) cancelledRestartReleasesIntent() bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::cancelled_restart_releases_intent")
+	_, cancellingRestart := a.phase.(lifecyclePhaseCancellingRestart)
+	return cancellingRestart && !a.control.StoppedForShutdown()
 }
 
 // Stop this operation for daemon shutdown. An operation that can still be
@@ -598,7 +814,29 @@ func (a *activeLifecycle) cancelledRestartReleasesIntent() bool {
 // is stopped without rolling back (see `stopped_for_shutdown`): its
 // create intent makes the next daemon finish it.
 func (a *activeLifecycle) interruptForShutdown() bool {
-	panic("unported: mj-daemon/src/daemon.rs ActiveLifecycle::interrupt_for_shutdown")
+	if _, retiring := a.phase.(lifecyclePhaseRetiringContainer); a.kind == lifecycleKindUpgradeContainer && retiring {
+		a.control.interrupt()
+		return true
+	}
+	if a.cancelWith(func(control *LifecycleControl) bool { return control.cancelForShutdown() }) {
+		return true
+	}
+	// A person's cancel already won, so the operation is rolling back,
+	// whichever phase the canceller left it in (a phone action cancels
+	// the control without changing the phase). Shutdown still stops that
+	// cleanup's commands; the commit decision stays lost. A create's
+	// rollback runs to completion regardless.
+	if a.kind != lifecycleKindCreate && a.control.cancelAccepted() && a.isRunning() {
+		a.control.interruptCancelledCleanup()
+		return true
+	}
+	_, executing := a.phase.(lifecyclePhaseExecuting)
+	_, movingDestination := a.phase.(lifecyclePhaseMovingDestination)
+	interruptible := a.kind != lifecycleKindCreate && a.control.isCommitted() && (executing || movingDestination)
+	if interruptible {
+		a.control.interrupt()
+	}
+	return interruptible
 }
 
 type daemonLifecycleResult interface{ isDaemonLifecycleResult() }
@@ -651,31 +889,129 @@ type startedLifecycle struct {
 
 // Rust: `LifecycleFailure::of`.
 func lifecycleFailureOf(errorArg error) lifecycleFailure {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleFailure::of")
+	// Protocol errors can contain caller-provided IDs and other data. Only
+	// the worker's fixed turn-control admission sentences are public.
+	var relayRefusal *core.Refusal
+	var rejected *sessionruntime.RelayRejected
+	var submitRefusal sessionruntime.SubmitRefusalCode
+	var message *string
+	if errors.As(errorArg, &rejected) {
+		text := rejected.Err.Message
+		message = &text
+	} else if errors.As(errorArg, &submitRefusal) {
+		text := lifecycleRootCause(errorArg)
+		message = &text
+	}
+	if message != nil && core.IsPublicRefusal(*message) {
+		refusal := core.RefusalPrecondition(*message)
+		relayRefusal = &refusal
+	}
+	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": ")}
+	if refusal, ok := core.RefusalOf(errorArg); ok {
+		failure.refusal = &refusal
+	} else {
+		failure.refusal = relayRefusal
+	}
+	var reason sessiontypes.LifecycleFailureReason
+	if errors.As(errorArg, &reason) {
+		failure.reason = &reason
+	}
+	return failure
 }
 
 // A failure with no reason written for a caller, such as a task that died
 // before the operation could say anything about itself.
 // Rust: `LifecycleFailure::internal`.
 func lifecycleFailureInternal(detail string) lifecycleFailure {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleFailure::internal")
+	return lifecycleFailure{detail: detail}
 }
 
 // Rebuild the error a waiter sees, with the refusal still attached.
 func (l *lifecycleFailure) intoError() error {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleFailure::into_error")
+	var rebuilt error
+	if l.refusal != nil {
+		rebuilt = &errorContext{message: l.detail, cause: *l.refusal}
+	} else {
+		rebuilt = errors.New(l.detail)
+	}
+	if l.reason != nil {
+		return &errorContext{message: l.reason.String(), cause: rebuilt, value: *l.reason}
+	}
+	return rebuilt
 }
 
 func (l *lifecycleFailure) publicMessage(prefix string, reference string) string {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleFailure::public_message")
+	return server.LifecycleFailureMessage(prefix, l.refusal, l.reason, reference)
+}
+
+// Error makes the failure the error a lifecycle result carries: `Err` of a
+// [`lifecycleResult`] holds a `*lifecycleFailure`. The text is the detail,
+// which is what Rust's Display shows.
+func (l *lifecycleFailure) Error() string { return l.detail }
+
+// lifecycleFailureOfResult is the failure a result's error carries.
+func lifecycleFailureOfResult(result lifecycleResult) (*lifecycleFailure, bool) {
+	var failure *lifecycleFailure
+	if result.Err != nil && errors.As(result.Err, &failure) {
+		return failure, true
+	}
+	return nil, false
+}
+
+// errorContext is anyhow's `error.context(value)`: the error reads as
+// the context followed by the error it wraps (anyhow's `{:#}`), and the
+// wrapped error stays on the chain. `value`, when set, is the context value
+// itself, so errors.As finds it as `downcast_ref` does.
+type errorContext struct {
+	message string
+	cause   error
+	value   error
+}
+
+func (e *errorContext) Error() string { return e.message + ": " + e.cause.Error() }
+
+func (e *errorContext) Unwrap() error { return e.cause }
+
+func (e *errorContext) As(target any) bool {
+	return e.value != nil && errors.As(e.value, target)
+}
+
+// lifecycleRootCause is anyhow's `root_cause().to_string()`: the innermost
+// message of the chain.
+func lifecycleRootCause(err error) string {
+	chain := core.ErrorChain(err)
+	return chain[len(chain)-1]
 }
 
 // Rust: `Display::fmt`.
 func (l *lifecycleFailure) String() string {
-	panic("unported: mj-daemon/src/daemon.rs LifecycleFailure::fmt")
+	return l.detail
 }
 
 // Rust: `From::from` for `RuntimeLifecycleKind`.
 func fromRuntimeLifecycleKindFrom(kind lifecycleKind) client.RuntimeLifecycleKind {
-	panic("unported: mj-daemon/src/daemon.rs RuntimeLifecycleKind::from")
+	switch kind {
+	case lifecycleKindCreate:
+		return client.RuntimeLifecycleKindCreate
+	case lifecycleKindSuspend:
+		return client.RuntimeLifecycleKindSuspend
+	case lifecycleKindResume:
+		return client.RuntimeLifecycleKindResume
+	case lifecycleKindRestart, lifecycleKindUpgradeContainer:
+		return client.RuntimeLifecycleKindResume
+	case lifecycleKindMove:
+		return client.RuntimeLifecycleKindMove
+	case lifecycleKindDestroyStopped, lifecycleKindArchiveStopped:
+		return client.RuntimeLifecycleKindDestroyStopped
+	case lifecycleKindForceDestroy:
+		return client.RuntimeLifecycleKindForceDestroy
+	// A park is shown as the sub-agent stop it is, and an unpark as
+	// the resume it is; neither needs a wire kind of its own.
+	case lifecycleKindStopSubagent, lifecycleKindPark:
+		return client.RuntimeLifecycleKindStopSubagent
+	case lifecycleKindUnpark:
+		return client.RuntimeLifecycleKindResume
+	default:
+		return client.RuntimeLifecycleKindCleanup
+	}
 }
