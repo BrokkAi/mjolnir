@@ -222,6 +222,10 @@ type CredentialWakes struct {
 	profileUpdates *WatchSender[uint64]
 	mu             sync.Mutex
 	profiles       map[string]*profileOwnership
+	// probes counts the ownership probes running: the daemon waits for none,
+	// but a test sees that a duplicate was not started and that a superseded
+	// probe has finished.
+	probes atomic.Int32
 }
 
 type profileOwnership struct {
@@ -383,6 +387,7 @@ func (w *CredentialWakes) cachedOrSpawnProfileProbeWith(id string, backend core.
 	if !spawn {
 		return cached, hasCached
 	}
+	w.probes.Add(1)
 	go w.finishProfileProbe(id, backend, epoch, probe)
 	return cached, hasCached
 }
@@ -390,6 +395,7 @@ func (w *CredentialWakes) cachedOrSpawnProfileProbeWith(id string, backend core.
 // finishProfileProbe runs one probe off the caller and records its verdict
 // unless the entry moved on while it ran.
 func (w *CredentialWakes) finishProfileProbe(id string, backend core.TargetsTargetLocator, epoch uint64, probe func() (workerlaunch.StagedProfileOwnership, bool)) {
+	defer w.probes.Add(-1)
 	type verdict struct {
 		ownership workerlaunch.StagedProfileOwnership
 		known     bool

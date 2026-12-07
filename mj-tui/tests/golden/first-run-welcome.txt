@@ -1,20 +1,20 @@
 === no agent found (100x24) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                 │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-╰───────  ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮  ───────╯
-╭ Worksp  │No coding agent found yet. Mjolnir can install one and sign you in.           │     ⋯───╮
-│ defaul  │                                                                              │         │
-╰───────  │Already have an account? Choose Continue and add it in Settings (ctrl+b s).   │         │
-╭ Sessio  │                                                                              │  ───────╯
-│ Create  │  Set up a managed agent     Continue                                         │  ───────╮
-│No sess  ╰──────────────────────────────────────────────────────────────────────────────╯         │
-│Create                                                                                     ind    │
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                     ✦  M J O L N I R                     │
+│ Create   Open   Filter: _____________││                                                          │
+│No sess                                                                                           │
+│Create                                                                                            │
+│         ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
+│         │No coding agent found yet. Mjolnir can install one and sign you in.           │         │
+│         │                                                                              │         │
+│         │Already have an account? Choose Continue and add it in Settings (ctrl+b s).   │         │
+│         │                                                                              │  ───────╯
+│         │  Set up a managed agent     Continue                                         │  ───────╮
+│         ╰──────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                           ind    │
 ╰───────                                                                                    ───────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                 │
@@ -24,22 +24,22 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then g sessions · a read · b panes · : / ? palette
 === agents found (100x24) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                 │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-╰───────  ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮  ───────╯
-╭ Worksp  │Agents: Codex, Claude Code.                                                   │     ⋯───╮
-│ defaul  │                                                                              │         │
-╰───────  │Press ctrl+b c to create a session.                                           │         │
-╭ Sessio  │                                                                              │  ───────╯
-│ Create  │  Continue                                                                    │  ───────╮
-│No sess  ╰──────────────────────────────────────────────────────────────────────────────╯         │
-│Create                                                                                     ind    │
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                     ✦  M J O L N I R                     │
+│ Create   Open   Filter: _____________││                                                          │
+│No sess                                                                                           │
+│Create                                                                                            │
+│         ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
+│         │Agents: Codex, Claude Code.                                                   │         │
+│         │                                                                              │         │
+│         │Press ctrl+b c to create a session.                                           │         │
+│         │                                                                              │  ───────╯
+│         │  Continue                                                                    │  ───────╮
+│         ╰──────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                           ind    │
 ╰───────                                                                                    ───────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                 │

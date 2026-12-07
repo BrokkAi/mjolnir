@@ -1,6 +1,6 @@
 === session menu (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ Default  Other  Third              ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ Default  Other  Third              ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -8,8 +8,8 @@
 │› · ACP pretty                                                                                                        │
 │  Idle  podman  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
 │  │ No message  │                                                                   Copy session ID  │                │
-│  │             │  codex-1                                                                           │  ──────────────╯
-│                │  Sub-agents Native                                                                 │  ───── ◇   ⋯───╮
+│  │             │  codex-1                                                                           │                │
+│                │  Sub-agents Native                                                                 │                │
 │                │  CPU        no CPU data yet                                                        │                │
 │                │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
@@ -41,8 +41,8 @@
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 menu popup action: None
 === session menu workspace list (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ Default  Other  Third                    ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ Default  Other  Third                    ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -50,8 +50,8 @@ menu popup action: None
 │› · ACP pretty na                                                                                                                         │
 │  Idle  podman  c  ╭ × ACP pretty name ───────────────────────────────────────────────────────────────────────────────╮                   │
 │  │ No messages y  │                                                                                 Copy session ID  │                   │
-│  │                │  codex-1                                                                                         │  ─────────────────╯
-│                   │  Sub-agents Native                                                                               │  ──────── ◇   ⋯───╮
+│  │                │  codex-1                                                                                         │                   │
+│                   │  Sub-agents Native                                                                               │                   │
 │                   │  CPU        no CPU data yet                                                                      │                   │
 │                   │                                                                                                  │                   │
 │                   │  Content  ─────────────────────────────────────────────────────────────────────────────────────  │                   │
@@ -83,26 +83,26 @@ menu popup action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 menu popup action: None
 === session menu workspace list (80x40) ===
-╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                             │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│          ╭ × ACP pretty name ────────────────────────────────────╮           │
-│          │                                      Copy session ID  │           │
-╰────────  │  codex-1                                              │  ─────────╯
-╭ Workspa  │  Sub-agents Native                                    │   ◇   ⋯───╮
-│ Default  │  CPU        no CPU data yet                           │           │
-╰────────  │                                                       │           │
-╭ Session  │  Content  ──────────────────────────────────────────  │           │
-│ Create   │  Changed files — The session's target is …  ctrl+b d  │           │
-│hel ────  │  Dismiss notification — No dismissible notificati…    │           │
-│› · ACP   │  Ignore                                               │           │
-│  Idle    │                                                       │  conversat│
-│  │ No m  │  Organize  ─────────────────────────────────────────  │           │
-│  │       │  Rename…                              ctrl+b shift+t  │           │
+─ Notifications (0) ────────────────────────────────────────────────────────────
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
+│ Default  Other  Third              ≡ ││                                      │
+╰──────────────────────────────────────╯│                                      │
+╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
+│ Create                                                                       │
+│hel ────                                                                      │
+│› · ACP   ╭ × ACP pretty name ────────────────────────────────────╮           │
+│  Idle    │                                      Copy session ID  │           │
+│  │ No m  │  codex-1                                              │           │
+│  │       │  Sub-agents Native                                    │           │
+│          │  CPU        no CPU data yet                           │           │
+│          │                                                       │           │
+│          │  Content  ──────────────────────────────────────────  │  conversat│
+│          │  Changed files — The session's target is …  ctrl+b d  │           │
+│          │  Dismiss notification — No dismissible notificati…    │           │
+│          │  Ignore                                               │           │
+│          │                                                       │           │
+│          │  Organize  ─────────────────────────────────────────  │           │
+│          │  Rename…                              ctrl+b shift+t  │           │
 │          │  Pin…                                                 │           │
 │          │› Change Workspace ▾                                   │           │
 │          │  ╭ workspace · ↑/↓ select · Enter choose ╮            │           │
@@ -126,26 +126,26 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 selected palette command: Some(ChangeWorkspace)
 palette popup action: None
 === palette workspace list (100x40) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                 │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ Default  Other  Third              ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
-│ Create   O                                                                                       │
-│hel ───────                                                                                       │
-│› · ACP pre  ╭ × ✦ Commands ───────────────────────────────────────────── 1 command ╮             │
-│  Idle  pod  │change workspace                                                      │  on.        │
-│  │ No mess  │  ACP pretty name  ─────────────────────────────────────────────────  │             │
-│  │          │› Change workspace ▾                                                  │             │
+│ Create   Open   Filter: _____________││                                                          │
+│hel ──────────────────────────────────││                                                          │
+│› · ACP pretty name               ◇ ⋯ ││                                                          │
+│  Idle  podman  codex-1               ││                                                          │
+│  │ No messages yet                   ││                                                          │
+│  │                                   ││                                                          │
+│                                      ││                     ✦  M J O L N I R                     │
+│                                      ││                                                          │
+│                                      ││        Select a session to open its conversation.        │
+│                                                                                                  │
+│                                                                                                  │
+│             ╭ × ✦ Commands ───────────────────────────────────────────── 1 command ╮             │
+│             │change workspace                                                      │             │
+│             │  ACP pretty name  ─────────────────────────────────────────────────  │             │
+│             │› Change workspace ▾                                                  │             │
 │             │Move the selected session, and its sub-agents, to another workspace, a│             │
 │             │  │Default (current)                      │                           │             │
 │             ╰ ↑│Other                                  │ Esc closes ───────────────╯             │
@@ -168,8 +168,8 @@ palette popup action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 select Other action: ChangeWorkspace { session_id: "session-1", workspace_id: "other", workspace_name: "Other" }
 === dashboard after selecting Other (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ Default  Other  Third              ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ Default  Other  Third              ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -177,15 +177,15 @@ select Other action: ChangeWorkspace { session_id: "session-1", workspace_id: "o
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -209,8 +209,8 @@ select Other action: ChangeWorkspace { session_id: "session-1", workspace_id: "o
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === nine workspaces in a six-row list (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ Workspace default  Workspace w2    ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ Workspace default  Workspace w2    ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 │ Workspace w3  Workspace w4           ││                                                                              │
 │ Workspace w5  Workspace w6           ││                                                                              │
 │ Workspace w7  Workspace w8           ││                                                                              │
@@ -218,8 +218,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────                                                                                                        │
 ╭ Sessions ────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
 │ Create   Open  │                                                                   Copy session ID  │                │
-│hel ──────────  │  codex-1                                                                           │  ──────────────╯
-│› · ACP pretty  │  Sub-agents Native                                                                 │  ───── ◇   ⋯───╮
+│hel ──────────  │  codex-1                                                                           │                │
+│› · ACP pretty  │  Sub-agents Native                                                                 │                │
 │  Idle  podman  │  CPU        no CPU data yet                                                        │                │
 │  │ No message  │                                                                                    │                │
 │  │             │  Content  ───────────────────────────────────────────────────────────────────────  │                │
@@ -251,8 +251,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 first Escape action: None
 === menu after closing workspace list (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ Default  Other  Third              ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ Default  Other  Third              ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -260,8 +260,8 @@ first Escape action: None
 │› · ACP pretty                                                                                                        │
 │  Idle  podman  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
 │  │ No message  │                                                                   Copy session ID  │                │
-│  │             │  codex-1                                                                           │  ──────────────╯
-│                │  Sub-agents Native                                                                 │  ───── ◇   ⋯───╮
+│  │             │  codex-1                                                                           │                │
+│                │  Sub-agents Native                                                                 │                │
 │                │  CPU        no CPU data yet                                                        │                │
 │                │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
@@ -293,8 +293,8 @@ first Escape action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 second Escape action: None
 === dashboard after closing menu (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ Default  Other  Third              ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ Default  Other  Third              ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -302,15 +302,15 @@ second Escape action: None
 │› · ACP pretty name               ◇ ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
