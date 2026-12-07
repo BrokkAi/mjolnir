@@ -384,10 +384,12 @@ where
                 ),
             },
         };
-        match tokio::time::timeout(std::time::Duration::from_secs(1), input.shutdown()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => tracing::debug!(%e, "could not close ACP bridge stdin"),
-            Err(_) => tracing::warn!("timed out closing ACP bridge stdin before termination"),
+        if !matches!(completion, Completion::ChildExited(_)) {
+            match tokio::time::timeout(std::time::Duration::from_secs(1), input.shutdown()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::debug!(%e, "could not close ACP bridge stdin"),
+                Err(_) => tracing::warn!("timed out closing ACP bridge stdin before termination"),
+            }
         }
         drop(input);
         tree.request_graceful_stop();
@@ -410,54 +412,38 @@ where
                 }
                 (true, Some(status))
             }
-            Completion::InputEnded => {
-                let drained = tokio::time::timeout_at(deadline, async {
-                    tokio::try_join!(
-                        async { child.wait().await.context("wait for supervised ACP bridge") },
-                        async {
-                            (&mut output_copy)
-                                .await
-                                .context("forward ACP supervisor output")
-                        }
-                    )
-                })
-                .await;
-                match drained {
-                    Ok(Ok((status, _))) => (false, Some(status)),
-                    Ok(Err(e)) => {
-                        error.get_or_insert(e);
-                        (false, None)
-                    }
-                    Err(_) => (false, None),
-                }
-            }
-            Completion::OutputEnded => {
+            Completion::InputEnded | Completion::OutputEnded => {
+                // On InputEnded (e.g. planned reload), the caller may already have closed stdout;
+                // stop forwarding late output and only wait for the bridge tree to retire.
+                let bridge_ended = matches!(completion, Completion::OutputEnded);
                 match tokio::time::timeout_at(deadline, child.wait()).await {
-                    Ok(Ok(status)) => (true, Some(status)),
+                    Ok(Ok(status)) => (bridge_ended, Some(status)),
                     Ok(Err(e)) => {
                         error.get_or_insert_with(|| {
                             anyhow::Error::new(e).context("wait for supervised ACP bridge")
                         });
-                        (true, None)
+                        (bridge_ended, None)
                     }
-                    Err(_) => (true, None),
+                    Err(_) => (bridge_ended, None),
                 }
             }
         };
         (bridge_ended, status, error, drain_timeout_error, deadline)
     };
-    match tokio::time::timeout_at(deadline, parent_stdout.flush()).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            forwarding_error.get_or_insert_with(|| {
-                anyhow::Error::new(e).context("flush ACP supervisor output")
-            });
+    if bridge_ended && forwarding_error.is_none() {
+        match tokio::time::timeout_at(deadline, parent_stdout.flush()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                forwarding_error.get_or_insert_with(|| {
+                    anyhow::Error::new(e).context("flush ACP supervisor output")
+                });
+            }
+            Err(_) => {
+                drain_timeout_error.get_or_insert_with(|| {
+                    anyhow::anyhow!("timed out flushing ACP supervisor output")
+                });
+            }
         }
-        Err(_) if bridge_ended => {
-            drain_timeout_error
-                .get_or_insert_with(|| anyhow::anyhow!("timed out flushing ACP supervisor output"));
-        }
-        Err(_) => {}
     }
     if status.is_none() {
         tree.force_terminate();
