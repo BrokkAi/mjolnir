@@ -113,7 +113,10 @@ type SessionUsageDialog struct {
 	rowKeys          []UsageRow
 	selectedRow      int
 	combo            chat.ComboBoxState[UsageControl]
-	form             chat.Dialog[UsageControl]
+	// popupOptions are the choices the open dropdown was opened with, so a
+	// refreshed report cannot reinterpret its cursor.
+	popupOptions []string
+	form         chat.Dialog[UsageControl]
 }
 
 // filterOptions is the choices of a usage filter's dropdown, "All" first.
@@ -269,6 +272,19 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		}
 		dialog.profiles = slices.Sorted(maps.Keys(profiles))
 		dialog.profileProviders = maps.Clone(report.ProfileProviders)
+		providerRemoved := false
+		if selected := dialog.query.Provider; selected != nil {
+			providerRemoved = !slices.Contains(slices.Collect(maps.Values(dialog.profileProviders)), *selected)
+		}
+		if providerRemoved {
+			dialog.query.Provider = nil
+		}
+		profileMoved := dialog.query.Profile != nil &&
+			!dialog.query.IncludesProfile(dialog.query.Profile, dialog.profileProviders)
+		if profileMoved {
+			dialog.query.Profile = nil
+		}
+		reload := providerRemoved || profileMoved
 		if selected := dialog.query.HourStartsMs; selected != nil {
 			before := len(*selected)
 			*selected = slices.DeleteFunc(*selected, func(hour int64) bool { return !inGraph(hour) })
@@ -281,12 +297,13 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 			if dialog.query.HourStartsMs != nil {
 				remaining = len(*dialog.query.HourStartsMs)
 			}
-			if remaining != before || dialog.query.HourStartsMs == nil {
-				d.usageRequestGeneration++
-				dialog.generation = d.usageRequestGeneration
-				dialog.report = nil
-				return
-			}
+			reload = reload || remaining != before || dialog.query.HourStartsMs == nil
+		}
+		if reload {
+			d.usageRequestGeneration++
+			dialog.generation = d.usageRequestGeneration
+			dialog.report = nil
+			return
 		}
 	}
 	dialog.report = result
@@ -511,7 +528,12 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 			d.CancelModal()
 			return DashboardActionNone{}
 		case UsageControlProvider, UsageControlProfile:
-			dialog.combo.Open(action.ID, usageFilterIndex(dialog.filterOptions(action.ID), dialog.filterValue(action.ID)))
+			options := dialog.filterOptions(action.ID)
+			index := usageFilterIndex(options, dialog.filterValue(action.ID))
+			// Reports can refresh while this popup is open. Keep its row
+			// indices tied to the choices the user opened it with.
+			dialog.popupOptions = slices.Clone(options)
+			dialog.combo.Open(action.ID, index)
 		case UsageControlHours:
 			hadSelection := dialog.query.HourStartsMs != nil
 			hadLegacyHour := dialog.query.HourStartMs != nil
@@ -545,11 +567,11 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		}
 	case chat.InteractionComboBoxCommit[UsageControl]:
 		if action.ID == UsageControlProvider || action.ID == UsageControlProfile {
-			options := dialog.filterOptions(action.ID)
-			if action.Index >= 0 && action.Index < len(options) {
+			if action.Index >= 0 && action.Index < len(dialog.popupOptions) &&
+				(action.Index == 0 || slices.Contains(dialog.filterOptions(action.ID)[1:], dialog.popupOptions[action.Index])) {
 				var value *string
 				if action.Index != 0 {
-					choice := options[action.Index]
+					choice := dialog.popupOptions[action.Index]
 					value = &choice
 				}
 				switch action.ID {
@@ -666,6 +688,9 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 			dialog.query.IncludeSuspended = !dialog.query.IncludeSuspended
 			reload = true
 		}
+	}
+	if _, open := dialog.combo.OpenID(); !open {
+		dialog.popupOptions = dialog.popupOptions[:0]
 	}
 	if reload {
 		d.usageRequestGeneration++
@@ -1614,10 +1639,13 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		{UsageControlProvider, "Provider", inner.Min.X, providerWidth},
 		{UsageControlProfile, "Profile", inner.Min.X + providerWidth, inner.Dx() - providerWidth},
 	} {
+		expanded := dialog.combo.IsOpen(filter.control)
 		options := dialog.filterOptions(filter.control)
+		if expanded {
+			options = dialog.popupOptions
+		}
 		value := dialog.filterValue(filter.control)
 		selected := dialog.combo.Selection(filter.control, usageFilterIndex(options, value))
-		expanded := dialog.combo.IsOpen(filter.control)
 		form.Declare(filter.control, chat.ControlKindComboBox{
 			Len:      len(options),
 			Selected: selected,

@@ -1353,6 +1353,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	usageReportCopy := func(report core.SessionUsageReport) core.SessionUsageReport {
 		report.ProfileUsage = slices.Clone(report.ProfileUsage)
 		report.QuotaUsage = slices.Clone(report.QuotaUsage)
+		report.ProfileProviders = maps.Clone(report.ProfileProviders)
 		return report
 	}
 	// Dollars per hour; the 20th bar also ran a model with no known rate,
@@ -1499,6 +1500,10 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	usage.HandleKey(key(tea.KeyEnter))
 	appendDialogRender(&output, "Usage provider dropdown", 120, 36, drawn(usage, 120, 36))
 	usage.HandleKey(key(tea.KeyEnd))
+	refreshed := usageReportCopy(report)
+	refreshed.ProfileProviders["deepseek"] = "DeepSeek"
+	usage.ApplySessionUsageResult(first, refreshed, nil)
+	drawn(usage, 120, 36)
 	usage.HandleKey(key(tea.KeyEnter))
 	providerRequest, query, _ := usage.SessionUsageRequest()
 	if query.Provider == nil || *query.Provider != "OpenAI" {
@@ -1818,12 +1823,25 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	drawn(usage, 120, 36)
 	usage.HandleKey(key(tea.KeyUp))
 	usage.HandleKey(key(tea.KeyEnter))
-	_, query, _ = usage.SessionUsageRequest()
+	anthropicRequest, query, _ := usage.SessionUsageRequest()
 	if query.Provider == nil || *query.Provider != "Anthropic" {
 		t.Fatalf("provider %v", query.Provider)
 	}
 	if query.Profile != nil {
 		t.Fatalf("profile %v", query.Profile)
+	}
+	refreshed = usageReportCopy(report)
+	maps.DeleteFunc(refreshed.ProfileProviders, func(_, name string) bool { return name == "Anthropic" })
+	usage.ApplySessionUsageResult(anthropicRequest, refreshed, nil)
+	fallbackRequest, query, _ := usage.SessionUsageRequest()
+	if fallbackRequest == anthropicRequest {
+		t.Fatal("dropping the chosen provider asks again under a new request")
+	}
+	if query.Provider != nil {
+		t.Fatalf("provider %v", query.Provider)
+	}
+	if mode, ok := usage.mode.(ModeSessionUsageReport); !ok || mode.report != nil {
+		t.Fatal("the report of a provider that is gone was applied")
 	}
 	drawn(usage, 120, 36)
 	usage.HandleKey(key(tea.KeyEscape))
