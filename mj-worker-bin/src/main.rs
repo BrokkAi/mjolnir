@@ -715,7 +715,30 @@ fn main() -> Result<()> {
         install_worker_last_words(root);
         record_startup_step(root, "start");
     }
-    let result = run_worker(cli, exit_root.as_deref(), root_owner.as_ref());
+    // The exit record is written before the runtime drops: dropping it closes
+    // every control.sock client, and a controller that sees that close then
+    // reads this file, so it has to be on disk already.
+    let runtime = build_worker_runtime(&cli, exit_root.as_deref(), root_owner.as_ref());
+    let (result, runtime) = match runtime {
+        Ok(runtime) => (
+            runtime.block_on(run_command(cli.command, root_owner.as_ref())),
+            Some(runtime),
+        ),
+        Err(error) => (Err(error), None),
+    };
+    if let Err(error) = &result
+        && error.downcast_ref::<ExportRefused>().is_none()
+    {
+        // Logged first so the exit record's recent log carries it.
+        tracing::error!(
+            error = format!("{error:#}"),
+            "Mjolnir worker exited with an error"
+        );
+    }
+    if let Some(root) = &exit_root {
+        record_worker_exit(root, &result);
+    }
+    drop(runtime);
     if let Err(error) = &result
         && let Some(refusal) = error.downcast_ref::<ExportRefused>()
     {
@@ -730,12 +753,17 @@ fn main() -> Result<()> {
         mj_core::diagnostic_stderr!("{refusal}");
         std::process::exit(EXPORT_REFUSED_EXIT_CODE);
     }
-    if let Err(error) = &result {
-        tracing::error!(
-            error = format!("{error:#}"),
-            "Mjolnir worker exited with an error"
-        );
-        if let Some(root) = &exit_root {
+    result
+}
+
+/// Write the worker's exit record for `result`. An `ExportRefused` is a
+/// precondition the caller can fix and has its own exit path, so it leaves no
+/// record.
+fn record_worker_exit(root: &Path, result: &Result<()>) {
+    match result {
+        Ok(()) => write_worker_exit_record(root, "worker stopped"),
+        Err(error) if error.downcast_ref::<ExportRefused>().is_some() => {}
+        Err(error) => {
             let refusal = mj_core::refusal::Refusal::of(error);
             let startup_failure =
                 error.downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>();
@@ -747,12 +775,6 @@ fn main() -> Result<()> {
             );
         }
     }
-    if result.is_ok()
-        && let Some(root) = &exit_root
-    {
-        write_worker_exit_record(root, "worker stopped");
-    }
-    result
 }
 
 /// Tokio worker threads for every `hel worker` process. Tokio's default is one
@@ -763,7 +785,11 @@ fn main() -> Result<()> {
 /// are enough whatever the host size.
 const WORKER_RUNTIME_THREADS: usize = 4;
 
-fn run_worker(cli: Cli, exit_root: Option<&Path>, owner: Option<&WorkerRootOwner>) -> Result<()> {
+fn build_worker_runtime(
+    cli: &Cli,
+    exit_root: Option<&Path>,
+    owner: Option<&WorkerRootOwner>,
+) -> Result<tokio::runtime::Runtime> {
     if let Some(root) = exit_root {
         record_startup_step(root, mj_core::relay::WORKER_STARTUP_STEP_LOGIN_ENVIRONMENT);
     }
@@ -777,11 +803,11 @@ fn run_worker(cli: Cli, exit_root: Option<&Path>, owner: Option<&WorkerRootOwner
                 })
             })?;
     }
-    bootstrap_login_environment(&cli, owner).context("initialize worker environment")?;
+    bootstrap_login_environment(cli, owner).context("initialize worker environment")?;
     if let Some(root) = exit_root {
         record_startup_step(root, "runtime");
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    tokio::runtime::Builder::new_multi_thread()
         .worker_threads(WORKER_RUNTIME_THREADS)
         // Tokio's 2 MiB default overflows in debug reload preparation through
         // harness installation and run_bounded_observed; 8 MiB matches the
@@ -789,8 +815,7 @@ fn run_worker(cli: Cli, exit_root: Option<&Path>, owner: Option<&WorkerRootOwner
         .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()
-        .context("build Tokio runtime")?;
-    runtime.block_on(run_command(cli.command, owner))
+        .context("build Tokio runtime")
 }
 
 async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Result<()> {

@@ -824,6 +824,15 @@ fn handle_pre_relay_request(
         };
         writeln!(log, "{name}").unwrap();
     }
+    // A worker that dies while its harness starts: it has accepted the
+    // connection and answered readiness, and then goes away.
+    if matches!(
+        request.request,
+        mj_core::relay::RelayRequest::WaitForChange { .. }
+    ) && root.join("exit-while-waiting-for-native").exists()
+    {
+        std::process::exit(1);
+    }
     let payload = match &request.request {
         mj_core::relay::RelayRequest::Hello { supported, .. } => {
             let negotiated = max_protocol

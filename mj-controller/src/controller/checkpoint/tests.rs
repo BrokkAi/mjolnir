@@ -992,6 +992,222 @@ async fn live_resume_discards_queue_before_native_readiness() {
 }
 
 #[cfg(unix)]
+const WORKER_EXIT_CHILD: &str = "MJ_WORKER_EXIT_DURING_STARTUP_CHILD";
+
+/// Re-run the calling test in an isolated store; true in that child.
+#[cfg(unix)]
+fn in_isolated_worker_exit_child(name: &str) -> bool {
+    if std::env::var_os(WORKER_EXIT_CHILD).is_some() {
+        return true;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    IsolatedTest::new(crate::controller::test_support::test_name(
+        module_path!(),
+        name,
+    ))
+    .env(WORKER_EXIT_CHILD, "1")
+    .isolated_store(directory.path())
+    .run();
+    false
+}
+
+/// Observe a restarted worker that accepts the relay connection, answers
+/// readiness once, and then exits while its harness starts, leaving `refusal`
+/// as the harness startup failure in `worker-exit.json`.
+#[cfg(unix)]
+async fn observe_worker_that_exits_during_harness_startup(
+    refusal: &str,
+) -> (Controller, anyhow::Error) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join(LATCH_RELAY_SESSION);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("resume-discard-before-ready"), b"").unwrap();
+    std::fs::write(root.join("exit-while-waiting-for-native"), b"").unwrap();
+    std::fs::write(
+        root.join(mj_core::relay::WORKER_EXIT_FILE),
+        serde_json::json!({
+            "reason": refusal,
+            "harness_startup_failure": {"message": refusal},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut session = checkpoint_test_session(LATCH_RELAY_SESSION);
+    session.target = Some(Box::new(TargetLocator::LocalBare {
+        worker_root: root.clone(),
+    }));
+    crate::database::save_session(&session).unwrap();
+    let controller = Controller {
+        config: Default::default(),
+        state: mj_core::state::State {
+            environment_owners: [(LATCH_RELAY_SESSION.into(), LATCH_RELAY_SESSION.into())]
+                .into_iter()
+                .collect(),
+            sessions: [(LATCH_RELAY_SESSION.into(), session)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+    };
+    let target = latch_relay_target(&root, None, ReleaseSupport::Supported, false);
+    let backend = targets::TargetLocator::LocalBare {
+        worker_root: root.to_string_lossy().into_owned(),
+    };
+    let owner = crate::controller::test_support::worker_test_permit(
+        LATCH_RELAY_SESSION,
+        "test worker exit during harness startup",
+    )
+    .unwrap()
+    .unwrap();
+    let result = owner
+        .scope(tokio::time::timeout(
+            Duration::from_secs(20),
+            controller.observe_started_worker(
+                LATCH_RELAY_SESSION,
+                &targets::ProcessExecutor,
+                super::super::worker_restart::InstalledWorkerRestart {
+                    backend: &backend,
+                    worker_root: &root.to_string_lossy(),
+                    reconnect: &target.spec,
+                    launch: None,
+                    prepared: true,
+                    discard_queued_prompts: None,
+                    staged_aws_profile: None,
+                    swap_admission: None,
+                    messages: &super::super::worker_restart::RESTART_FOR_CHECKPOINT,
+                },
+            ),
+        ))
+        .await;
+    let error = match result.expect("the dead worker must end the readiness wait") {
+        Ok(_) => panic!("a worker that exited during startup was observed ready"),
+        Err(error) => error,
+    };
+    (controller, error)
+}
+
+#[cfg(unix)]
+const NO_NATIVE_HISTORY: &str = "Claude Code has no native history for session 0123456789abcdef0123456789abcdef; the existing conversation cannot be resumed. The session, checkout, and Mjolnir transcript were kept; read the transcript, export any work, and start a fresh session instead of retrying Resume.";
+
+// Hard-won: #1786: a worker that exited during harness startup surfaced as a bare broken pipe.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restarted_worker_that_dies_during_harness_startup_reports_why() {
+    if !in_isolated_worker_exit_child(
+        "a_restarted_worker_that_dies_during_harness_startup_reports_why",
+    ) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let (_, error) = observe_worker_that_exits_during_harness_startup(NO_NATIVE_HISTORY).await;
+    // The transport died after the worker had answered, so it left no worker,
+    // and the worker's own refusal leads the chain.
+    assert!(
+        super::super::worker_restart::WorkerRestartLeftNoWorker::marks(&error),
+        "{error:#}"
+    );
+    let failure = error
+        .downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>()
+        .unwrap_or_else(|| panic!("{error:#}"));
+    assert!(
+        failure.message.contains("has no native history"),
+        "{failure}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("the worker exited: Claude Code has no native history"),
+        "{error:#}"
+    );
+}
+
+// Hard-won: #1786: Resume repair reported a broken pipe, and told the person to retry, instead of the worker's refusal.
+#[cfg(unix)]
+#[tokio::test]
+async fn repair_names_the_missing_native_history_a_dying_worker_recorded() {
+    if !in_isolated_worker_exit_child(
+        "repair_names_the_missing_native_history_a_dying_worker_recorded",
+    ) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let (mut controller, error) =
+        observe_worker_that_exits_during_harness_startup(NO_NATIVE_HISTORY).await;
+    let error = controller
+        .settle_repair_failure(LATCH_RELAY_SESSION, error)
+        .unwrap();
+    assert!(
+        super::super::resume::is_missing_native_history_error(&error),
+        "{error:#}"
+    );
+    let stored = crate::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, SessionState::Error);
+    for text in [format!("{error:#}"), stored.last_error.unwrap()] {
+        assert!(text.contains("Claude Code has no native history"), "{text}");
+        assert!(text.contains("start a fresh session"), "{text}");
+        assert!(!text.contains("Broken pipe"), "{text}");
+        assert!(!text.contains("Retry Resume when the target"), "{text}");
+    }
+}
+
+// Hard-won: #1786: Resume repair reported a broken pipe, and told the person to retry, instead of the worker's refusal.
+#[cfg(unix)]
+#[tokio::test]
+async fn repair_names_a_harness_startup_refusal_without_promising_a_retry() {
+    if !in_isolated_worker_exit_child(
+        "repair_names_a_harness_startup_refusal_without_promising_a_retry",
+    ) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let refusal = "select required ACP execution mode auto: auto mode unavailable for this model";
+    let (mut controller, error) = observe_worker_that_exits_during_harness_startup(refusal).await;
+    let error = controller
+        .settle_repair_failure(LATCH_RELAY_SESSION, error)
+        .unwrap();
+    assert!(
+        error.is::<mj_core::relay::WorkerHarnessStartupFailure>(),
+        "{error:#}"
+    );
+    let stored = crate::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, SessionState::Error);
+    for text in [format!("{error:#}"), stored.last_error.unwrap()] {
+        assert!(text.contains(refusal), "{text}");
+        assert!(text.contains("The environment was kept"), "{text}");
+        assert!(!text.contains("Broken pipe"), "{text}");
+        assert!(!text.contains("Retry Resume when the target"), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repair_keeps_a_disk_full_harness_startup_exit_retryable() {
+    if !in_isolated_worker_exit_child("repair_keeps_a_disk_full_harness_startup_exit_retryable") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let refusal = "write the harness home: No space left on device (os error 28)";
+    let (mut controller, error) = observe_worker_that_exits_during_harness_startup(refusal).await;
+    let error = controller
+        .settle_repair_failure(LATCH_RELAY_SESSION, error)
+        .unwrap();
+    let stored = crate::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    let last_error = stored.last_error.unwrap();
+    assert!(last_error.contains(refusal), "{last_error}");
+    assert!(
+        last_error.ends_with("Retry Resume when the target is reachable."),
+        "{last_error}"
+    );
+    assert!(format!("{error:#}").contains(refusal), "{error:#}");
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_ready_unchanged_worker_settles_an_abandoned_boot_on_the_next_sync() {
     const CHILD: &str = "MJ_QUIET_RESTART_READY_CHILD";

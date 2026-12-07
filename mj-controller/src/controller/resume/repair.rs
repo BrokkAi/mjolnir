@@ -649,6 +649,29 @@ pub(in crate::controller) fn is_missing_native_history_error(error: &anyhow::Err
     })
 }
 
+/// The harness startup refusal a worker recorded in `worker-exit.json`, when
+/// repeating the start would only repeat the refusal. A harness that failed to
+/// open for lack of space is not one: it restarts once space returns. Judged
+/// by the failure's own first line, because the rest of the exit reason can
+/// carry bridge stderr from an earlier, unrelated full disk.
+fn harness_startup_refusal(
+    error: &anyhow::Error,
+) -> Option<(&mj_core::relay::WorkerHarnessStartupFailure, String)> {
+    let failure = error.downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>()?;
+    let line = failure
+        .message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    (!mj_core::targets::storage::reports_no_space(line)).then(|| (failure, line.to_owned()))
+}
+
+/// The worker's own sentence for a refused harness start, without the relay
+/// transport error (for example a broken pipe) that surfaced it.
+pub(in crate::controller) fn harness_startup_refusal_line(error: &anyhow::Error) -> Option<String> {
+    harness_startup_refusal(error).map(|(_, line)| line)
+}
+
 fn harness_display_name(controller: &Controller, record: &SessionRecord) -> String {
     controller
         .config
@@ -1095,40 +1118,75 @@ impl Controller {
             Ok(if notice { relay.sync().await?.materialized } else { snapshot.materialized })
         }
         .await;
-        if let Err(error) = &result {
-            // A harness that failed after its reload committed is a settled
-            // destination failure, not an unreachable target: keep its exact
-            // failure instead of the generic retry wrapper.
-            let settled_reload_failure = crate::database::load_move_operation(session_id)
-                .ok()
-                .flatten()
-                .is_some_and(|operation| {
-                    operation.in_place
-                        && operation.phase == mj_core::state::MovePhase::Failed
-                        && !operation.in_place_state.is_fenced()
-                });
-            let record = self
-                .state
-                .sessions
-                .get_mut(session_id)
-                .context("repair session disappeared")?;
-            record.state = SessionState::Error;
-            record.updated_at = now();
-            record.last_error = Some(if is_missing_native_history_error(error) {
-                // Resume cannot repair a conversation the harness no longer
-                // has. Keep the whole operator instruction, not the generic
-                // retry wrapper that promises a retry would work.
-                super::super::worker_binary::failure_line(error)
-            } else if settled_reload_failure {
-                format!("{error:#}")
-            } else {
+        match result {
+            Err(error) => Err(self.settle_repair_failure(session_id, error)?),
+            ok => ok,
+        }
+    }
+
+    /// Record why Resume repair failed on the session and return the error
+    /// its caller should see.
+    pub(in crate::controller) fn settle_repair_failure(
+        &mut self,
+        session_id: &str,
+        error: anyhow::Error,
+    ) -> Result<anyhow::Error> {
+        // A harness that failed after its reload committed is a settled
+        // destination failure, not an unreachable target: keep its exact
+        // failure instead of the generic retry wrapper.
+        let settled_reload_failure = crate::database::load_move_operation(session_id)
+            .ok()
+            .flatten()
+            .is_some_and(|operation| {
+                operation.in_place
+                    && operation.phase == mj_core::state::MovePhase::Failed
+                    && !operation.in_place_state.is_fenced()
+            });
+        let record = self
+            .state
+            .sessions
+            .get_mut(session_id)
+            .context("repair session disappeared")?;
+        record.state = SessionState::Error;
+        record.updated_at = now();
+        let refusal = harness_startup_refusal(&error).map(|(failure, line)| (failure.kind, line));
+        let (last_error, error) = if is_missing_native_history_error(&error) {
+            // Resume cannot repair a conversation the harness no longer has.
+            // Keep the whole operator instruction, not the generic retry
+            // wrapper that promises a retry would work. A worker that refused
+            // at startup says it in its own words; the broken pipe that
+            // surfaced it is not part of that instruction.
+            match refusal {
+                Some((_, refusal)) => (
+                    refusal.clone(),
+                    anyhow::Error::new(MissingNativeHistoryError::new(refusal)),
+                ),
+                None => (super::super::worker_binary::failure_line(&error), error),
+            }
+        } else if settled_reload_failure {
+            (format!("{error:#}"), error)
+        } else if let Some((kind, refusal)) = refusal {
+            // The worker refused to start this harness; retrying Resume would
+            // be refused the same way, so do not promise otherwise.
+            let message = format!(
+                "Resume repair failed: {}. The environment was kept.",
+                refusal.trim_end_matches('.')
+            );
+            (
+                message.clone(),
+                anyhow::Error::new(mj_core::relay::WorkerHarnessStartupFailure { message, kind }),
+            )
+        } else {
+            (
                 format!(
                     "Resume repair failed: {error:#}. The environment was kept. Retry Resume when the target is reachable."
-                )
-            });
-            crate::database::save_lifecycle_session(record)?;
-        }
-        result
+                ),
+                error,
+            )
+        };
+        record.last_error = Some(last_error);
+        crate::database::save_lifecycle_session(record)?;
+        Ok(error)
     }
 }
 
