@@ -631,7 +631,22 @@ pub fn finish_environment_runtime_removal(environment_id: &str) -> Result<()> {
             "UPDATE environments SET phase='active',placement_json=?2 WHERE environment_id=?1",
             params![id, serde_json::to_string(&environment.placement)?],
         )?;
+        let archived_recipients = {
+            let mut query = transaction.prepare("SELECT session_id FROM sessions WHERE session_id IN (SELECT session_id FROM environment_bindings WHERE environment_id=?1) AND session_id<>?2 AND state IN ('running','disconnected') AND archived=1")?;
+            let rows = query.query_map(params![id, environment.owner_session_id], |row| {
+                row.get::<_, String>(0)
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
         transaction.execute("UPDATE sessions SET state='error',last_error='The shared environment was stopped for recovery.' WHERE session_id IN (SELECT session_id FROM environment_bindings WHERE environment_id=?1) AND session_id<>?2 AND state IN ('running','disconnected')",params![id,environment.owner_session_id])?;
+        for session_id in archived_recipients {
+            super::mailbox::settle_recipient_mailbox_with(
+                &transaction,
+                &session_id,
+                "recipient closed before delivery was confirmed",
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+            )?;
+        }
         transaction.commit()?;
         Ok(())
     })

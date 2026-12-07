@@ -362,7 +362,18 @@ pub fn set_subagent_resume_with_parent(
 ) -> Result<()> {
     let child_session_id = child_session_id.to_owned();
     submit_database_write("set_subagent_resume_with_parent", move |connection| {
-        set_subagent_resume_with_parent_with(connection, &child_session_id, resume_with_parent)
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        set_subagent_resume_with_parent_with(&tx, &child_session_id, resume_with_parent)?;
+        if !resume_with_parent {
+            super::mailbox::settle_recipient_mailbox_with(
+                &tx,
+                &child_session_id,
+                "recipient closed before delivery was confirmed",
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     })
 }
 
@@ -1211,6 +1222,12 @@ fn save_resumed_session_in_environment_to(
         "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
         [&session.id],
     )?;
+    super::mailbox::settle_recipient_mailbox_with(
+        &tx,
+        &session.id,
+        "recipient closed before delivery was confirmed",
+        mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+    )?;
     if let Some(requests) = requests {
         super::state_io::update_container_requests(
             &tx,
@@ -1298,6 +1315,12 @@ pub fn save_lifecycle_session_with_close_kind(
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             update_lifecycle_fields(&tx, &session)?;
             combine_close_kind(&tx, &session.id, close_kind)?;
+            super::mailbox::settle_recipient_mailbox_with(
+                &tx,
+                &session.id,
+                "recipient closed before delivery was confirmed",
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+            )?;
             tx.commit()?;
             Ok(())
         },
@@ -1321,6 +1344,12 @@ pub fn save_checkpoint_rollback(session: &SessionRecord) -> Result<()> {
         tx.execute(
             "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
             [&session.id],
+        )?;
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &session.id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
         )?;
         tx.execute(
             "DELETE FROM session_suspend_generations WHERE session_id=?1",
@@ -1547,6 +1576,12 @@ fn refuse_adoption_with(
             current.updated_at
         ],
     )?;
+    super::mailbox::settle_recipient_mailbox_with(
+        &tx,
+        &current.id,
+        "recipient closed before delivery was confirmed",
+        mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+    )?;
     super::events::record_session_fault_transition(&tx, &current, previous_error)?;
     super::session_create::settle_create_intent(&tx, &current)?;
     super::state_io::replace_targets(&tx, &current)?;
@@ -1635,6 +1670,12 @@ pub fn fail_unready_session(
         record.updated_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         record.last_error = Some(cause);
         update_lifecycle_fields(&tx, &record)?;
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &record.id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
         tx.commit()?;
         Ok(Some(record))
     })
@@ -1776,6 +1817,12 @@ pub fn save_suspension_intent_with_origins(
         if let Some(resume_with_parent) = resume_with_parent {
             set_subagent_resume_with_parent_with(&tx, &session.id, resume_with_parent)?;
         }
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &session.id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
         tx.execute(
             "UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1",
             params![session.id, consent_json],
@@ -1829,6 +1876,12 @@ pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
         )? {
             set_subagent_resume_with_parent_with(&tx, &session_id, false)?;
         }
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &session_id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
         tx.commit()?;
         Ok(())
     })
@@ -1902,6 +1955,12 @@ pub fn rollback_suspension_acceptance(previous: &SessionRecord, parent: bool) ->
                 [&previous.id],
             )? == 1, "unknown sub-agent session {}", previous.id);
         }
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &previous.id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
         tx.commit()?;
         Ok(())
     })
@@ -1956,6 +2015,12 @@ pub fn save_failed_close(
                 [&session.id],
             )?;
         }
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &session.id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
         tx.commit()?;
         Ok(session)
     })
@@ -2110,13 +2175,13 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
         update_lifecycle_fields(&tx, &session)?;
         if session.state == SessionState::Stopped {
             settle_close_kind(&tx, &session.id)?;
-            super::mailbox::settle_recipient_mailbox_with(
-                &tx,
-                &session.id,
-                "recipient closed before delivery was confirmed",
-                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
-            )?;
         }
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &session.id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
         if let Some(operation) = ready_move {
             super::session_move::resolve_cancelled_move_for_close_with(
                 &tx,
@@ -2544,6 +2609,14 @@ pub(super) fn mark_session_target_missing_if_current_with_error_to(
         ],
     )?;
     ensure!(changed <= 1, "updated {changed} sessions for {session_id}");
+    if changed == 1 {
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            session_id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
+    }
     let state = if changed == 1 {
         let stored: String = tx.query_row(
             "SELECT state FROM sessions WHERE session_id = ?1",
@@ -2571,14 +2644,24 @@ pub(super) fn mark_session_target_missing_if_current_with_error_to(
 }
 
 pub(super) fn set_session_archived_to(path: &Path, session_id: &str, archived: bool) -> Result<()> {
-    let connection = open(path)?;
-    let changed = connection.execute(
+    let mut connection = open(path)?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let changed = tx.execute(
         "UPDATE sessions SET archived = ?2 WHERE session_id = ?1",
         params![session_id, archived],
     )?;
     if changed != 1 {
         bail!("unknown session {session_id}");
     }
+    if archived {
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            session_id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -3129,7 +3212,16 @@ pub(super) fn save_session_with_container_size_to(
         session.viewed_through_event_ordinal = viewed;
         session.archived = archived;
     }
+    let existing = session_exists(&tx, &session.id)?;
     insert_session(&tx, &session, &super::state_io::sessions_root_for(path))?;
+    if existing {
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &session.id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
+    }
     if let Some((host, size)) = container_size {
         write_host_container_size(&tx, host, size)?;
     }
@@ -3145,7 +3237,13 @@ pub(super) fn save_lifecycle_session_to(path: &Path, session: &SessionRecord) ->
     update_lifecycle_fields(&tx, session)?;
     if matches!(
         session.state,
-        SessionState::Lost | SessionState::DestroyedWithDataLoss
+        SessionState::Lost
+            | SessionState::DestroyedWithDataLoss
+            | SessionState::Error
+            | SessionState::StartupCleanup
+            | SessionState::Stopped
+            | SessionState::Closing
+            | SessionState::Destroying
     ) {
         super::mailbox::settle_recipient_mailbox_with(
             &tx,
@@ -3222,6 +3320,12 @@ pub(super) fn save_checkpointed_session_to(path: &Path, session: &SessionRecord)
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     update_lifecycle_fields(&tx, session)?;
+    super::mailbox::settle_recipient_mailbox_with(
+        &tx,
+        &session.id,
+        "recipient closed before delivery was confirmed",
+        mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+    )?;
     tx.execute(
         "UPDATE sessions SET native_session_id = ?2 WHERE session_id = ?1",
         params![session.id, session.native_session_id],

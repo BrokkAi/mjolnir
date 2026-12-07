@@ -499,7 +499,9 @@ fn enqueue_mailbox_event_with_attempt(
         )));
     }
     if let Some(request_id) = peer_request_id {
-        if read_outbox_row(connection, event_key)?.is_some_and(|row| row.attempt_id.is_none()) {
+        if read_outbox_row(connection, event_key)?
+            .is_some_and(|row| !row.accepted && row.failure.is_none() && row.attempt_id.is_none())
+        {
             begin_mailbox_attempt_with(
                 connection,
                 event_key,
@@ -1115,6 +1117,185 @@ mod tests {
     use mj_core::relay::{
         RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation, relay_event_digest,
     };
+
+    #[test]
+    fn mailbox_peer_replay_and_close_intent_transactions() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_PEER_CLOSE_INTENTS";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mailbox_peer_replay_and_close_intent_transactions",
+            ))
+            .env(CHILD, "1")
+            .env("MJ_INSTANCE", "peer-close-intents")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        let mut parent = super::super::tests::session("parent", "project");
+        parent.state = SessionState::Running;
+        save_session(&parent).unwrap();
+        let create = |id: &str| {
+            let mut session = super::super::tests::session(id, "project");
+            session.state = SessionState::Running;
+            let relation = super::super::tests::test_subagent("parent", id);
+            save_subagent_session(&session, &relation).unwrap();
+            let event = mj_core::mailbox::MailboxEvent {
+                key: format!("subagent-message-{id}"),
+                source: "parent".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                    text: "hello".into(),
+                },
+            };
+            let json = serde_json::to_string(&event).unwrap();
+            assert_eq!(
+                enqueue_peer_mailbox_event(&event.key, id, &json, true, true, id).unwrap(),
+                Enqueued::Inserted
+            );
+            (session, event, json)
+        };
+        let (session, event, json) = create("receipt");
+        let command = mj_core::mailbox::mailbox_command_id(&event.key);
+        mark_mailbox_event_accepted_for_attempt(&event.key, &command, 42, "receipt").unwrap();
+        assert_eq!(
+            enqueue_peer_mailbox_event(&event.key, &session.id, &json, true, true, "receipt")
+                .unwrap(),
+            Enqueued::AlreadyQueued
+        );
+        let connection = open(&database_path()).unwrap();
+        let count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=?1",
+                [&event.key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(
+            mailbox_delivery_state(&session.id, &event.key).unwrap(),
+            MailboxDeliveryState::Accepted(42)
+        );
+        for mode in ["intent", "permanent", "lifecycle", "promote"] {
+            let (mut session, event, _) = create(mode);
+            session.state = SessionState::Closing;
+            match mode {
+                "intent" => save_suspension_intent_with_origins(
+                    &session,
+                    None,
+                    None,
+                    Default::default(),
+                    false,
+                    Some(false),
+                    CloseKind::Close,
+                )
+                .unwrap(),
+                "permanent" => {
+                    save_lifecycle_session(&session).unwrap();
+                    record_permanent_child_close_intent(&session.id).unwrap();
+                }
+                "lifecycle" => {
+                    save_lifecycle_session_with_close_kind(&session, CloseKind::Close).unwrap()
+                }
+                "promote" => {
+                    save_lifecycle_session(&session).unwrap();
+                    promote_durable_close_kind(&session.id).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let (state, uncertainty) =
+                mailbox_delivery_state_and_uncertainty(&session.id, &event.key).unwrap();
+            assert_eq!(state, MailboxDeliveryState::Pending, "{mode}");
+            assert!(uncertainty.is_some(), "{mode}");
+        }
+        let (mut failed, event, _) = create("archive-error");
+        failed.state = SessionState::Error;
+        save_lifecycle_session(&failed).unwrap();
+        set_session_archived(&failed.id, true).unwrap();
+        let (state, uncertainty) =
+            mailbox_delivery_state_and_uncertainty(&failed.id, &event.key).unwrap();
+        assert_eq!(state, MailboxDeliveryState::Pending);
+        assert!(uncertainty.is_some());
+
+        let (mut suspended, event, _) = create("archive-suspended");
+        suspended.state = SessionState::Stopped;
+        save_suspension_intent_with_origins(
+            &suspended,
+            None,
+            None,
+            Default::default(),
+            false,
+            Some(true),
+            CloseKind::Suspend,
+        )
+        .unwrap();
+        set_session_archived(&suspended.id, true).unwrap();
+        let (state, uncertainty) =
+            mailbox_delivery_state_and_uncertainty(&suspended.id, &event.key).unwrap();
+        assert_eq!(state, MailboxDeliveryState::Pending);
+        assert!(uncertainty.is_none());
+
+        let (missing, event, _) = create("target-missing");
+        connection
+            .execute(
+                "DELETE FROM session_checkpoints WHERE session_id=?1",
+                [&missing.id],
+            )
+            .unwrap();
+        assert_eq!(
+            mark_session_target_missing(&missing.id, "target lost", "2026-01-01T00:00:00Z")
+                .unwrap(),
+            Some(SessionState::Lost)
+        );
+        assert!(
+            mailbox_delivery_state_and_uncertainty(&missing.id, &event.key)
+                .unwrap()
+                .1
+                .is_some()
+        );
+
+        let (unready, event, _) = create("archived-unready");
+        set_session_archived(&unready.id, true).unwrap();
+        assert!(
+            fail_unready_session(
+                &unready.id,
+                "worker failed",
+                SessionState::Running,
+                &unready.updated_at
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            mailbox_delivery_state_and_uncertainty(&unready.id, &event.key)
+                .unwrap()
+                .1
+                .is_some()
+        );
+
+        let (mut legacy, event, _) = create("legacy-child");
+        legacy.state = SessionState::Stopped;
+        set_subagent_resume_with_parent(&legacy.id, true).unwrap();
+        save_lifecycle_session(&legacy).unwrap();
+        assert!(
+            mailbox_delivery_state_and_uncertainty(&legacy.id, &event.key)
+                .unwrap()
+                .1
+                .is_none()
+        );
+        set_subagent_resume_with_parent(&legacy.id, false).unwrap();
+        assert!(
+            mailbox_delivery_state_and_uncertainty(&legacy.id, &event.key)
+                .unwrap()
+                .1
+                .is_some()
+        );
+    }
 
     // Hard-won: #1765: uncertain accepted mail must prevent suspend.
     #[test]
