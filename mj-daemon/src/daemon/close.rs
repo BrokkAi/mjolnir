@@ -554,7 +554,10 @@ impl RuntimeState {
                         controller.state.sessions.get(&session_id).context("unknown session")?;
                         let owns_environment = controller.state.owns_environment(&session_id).context("session has no environment binding")?;
                         let is_subagent = controller.state.subagents.contains_key(&session_id);
-                        if invocation == SuspendInvocation::Parent && !controller.state.can_suspend_owned_child(&session_id) {
+                        if invocation == SuspendInvocation::Parent
+                            && !state.lifecycle_is_permanent_close(&session_id, &control)
+                            && !controller.state.can_suspend_owned_child(&session_id)
+                        {
                             accepted.send_replace(Some(Ok(())));
                             return Ok(DaemonLifecycleResult::Done);
                         }
@@ -818,7 +821,15 @@ impl RuntimeState {
                     }
                     result
                 };
-            if invocation == SuspendInvocation::PermanentClose {
+            let permanent_close = invocation == SuspendInvocation::PermanentClose
+                || (invocation == SuspendInvocation::Standalone
+                    && self
+                        .owner()
+                        .controller()
+                        .state
+                        .subagents
+                        .contains_key(&session_id));
+            if permanent_close {
                 self.admit_permanent_close_lifecycle(
                     session_id,
                     LifecycleKind::Suspend,

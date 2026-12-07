@@ -1309,7 +1309,26 @@ impl RuntimeState {
                         }
                         let id = operation_session_id.clone();
                         match blocking(move || {
-                            mj_controller::database::promote_durable_close_kind_if_closing(&id)
+                            if mj_controller::database::promote_durable_close_kind_if_closing(&id)?
+                            {
+                                return Ok(true);
+                            }
+                            if let Some(record) =
+                                mj_controller::database::read_durable_session_record(&id)?
+                                    .filter(|record| {
+                                        !matches!(
+                                            record.state,
+                                            SessionState::DestroyedWithDataLoss
+                                                | SessionState::Lost
+                                        )
+                                    })
+                            {
+                                anyhow::bail!(
+                                    "joined suspend did not close session {id} (state {:?}); retry close",
+                                    record.state
+                                );
+                            }
+                            Ok(false)
                         })
                         .await
                         {
@@ -1325,7 +1344,9 @@ impl RuntimeState {
                                 result = Err(LifecycleFailure::of(&error));
                             }
                         }
-                        if let Some(active) = state.owner().lifecycle.get_mut(&operation_session_id)
+                        if result.is_ok()
+                            && let Some(active) =
+                                state.owner().lifecycle.get_mut(&operation_session_id)
                         {
                             active.permanent_close = PermanentClose::Persisted;
                         }
