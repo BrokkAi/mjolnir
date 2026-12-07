@@ -262,7 +262,9 @@ fn fault_property(fault: Fault) -> Property<HandbackModel> {
         | Fault::MarkerReconcile
         | Fault::MarkerFailedQuery
         | Fault::MarkerOriginalQuery
-        | Fault::MarkerRecoveryQuery => {
+        | Fault::MarkerRecoveryQuery
+        | Fault::CoexistA
+        | Fault::CoexistB => {
             unreachable!("this scenario does not use that request")
         }
     }
