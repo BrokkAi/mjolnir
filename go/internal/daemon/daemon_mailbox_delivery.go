@@ -6,6 +6,13 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -22,6 +29,16 @@ const deliveryTimeout time.Duration = 15 * time.Second
 
 const workerSweep time.Duration = 5 * time.Second
 
+// What delivery asks of the daemon besides the session manager: a session's
+// durable record, and a parked child started again. Rust passes the whole
+// `ExportRuntime`; the two methods are all the delivery reads, so a test
+// fake is two methods, and the daemon's runtime satisfies it before the
+// rest of that trait is complete.
+type mailboxRecipients interface {
+	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	UnparkSubagent(ctx context.Context, sessionID string) error
+}
+
 // The event each session's delivery last stopped at, and why. This only
 // keeps a held event from being logged on every sweep; a new daemon logs
 // each waiting event once more.
@@ -31,72 +48,629 @@ type waitingNotice struct {
 }
 
 func waitingNotices() *controller.Mutex[map[string]waitingNotice] {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs waiting_notices")
+	return waitingNoticesNotices()
 }
 
 // Nested in `waiting_notices` in Rust.
-var waitingNoticesNotices sessionruntime.OnceLock[controller.Mutex[map[string]waitingNotice]]
+var waitingNoticesNotices = sync.OnceValue(func() *controller.Mutex[map[string]waitingNotice] {
+	return controller.NewMutex(map[string]waitingNotice{})
+})
 
 func waitedMs(createdAtMs uint64) int64 {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs waited_ms")
+	created := int64(math.MaxInt64)
+	if createdAtMs <= math.MaxInt64 {
+		created = int64(createdAtMs)
+	}
+	return core.SaturatingSubInt64(core.EpochMillis(), created)
 }
 
 // Log when a session's delivery starts waiting on an event or the reason
 // changes. The outbox retries every few seconds, so repeating an unchanged
 // reason would bury the log.
 func noteWaiting(sessionID string, eventKey string, createdAtMs uint64, reason string, errorArg *string) {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs note_waiting")
+	notice := waitingNotice{eventKey: eventKey, reason: reason}
+	notices := waitingNotices().Lock()
+	if current, ok := (*notices)[sessionID]; ok && current == notice {
+		waitingNotices().Unlock()
+		return
+	}
+	(*notices)[sessionID] = notice
+	waitingNotices().Unlock()
+	waited := waitedMs(createdAtMs)
+	if errorArg != nil {
+		slog.Info("mailbox event is waiting for delivery",
+			"session_id", sessionID,
+			"event_key", eventKey,
+			"reason", reason,
+			"error", *errorArg,
+			"waited_ms", waited,
+		)
+		return
+	}
+	slog.Info("mailbox event is waiting for delivery",
+		"session_id", sessionID,
+		"event_key", eventKey,
+		"reason", reason,
+		"waited_ms", waited,
+	)
 }
 
 // Forget a session's waiting notice once its event leaves the outbox, and
 // say how long an event that had been logged as waiting was held.
 func noteSettled(sessionID string, eventKey string, createdAtMs uint64, outcome string) {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs note_settled")
+	notices := waitingNotices().Lock()
+	if current, ok := (*notices)[sessionID]; !ok || current.eventKey != eventKey {
+		waitingNotices().Unlock()
+		return
+	}
+	delete(*notices, sessionID)
+	waitingNotices().Unlock()
+	slog.Info("mailbox event stopped waiting",
+		"session_id", sessionID,
+		"event_key", eventKey,
+		"outcome", outcome,
+		"waited_ms", waitedMs(createdAtMs),
+	)
 }
 
 // Drop notices for sessions with nothing left pending, such as after a
 // `/clear` discarded their events or the session was destroyed.
 func retainWaitingNotices(pendingSessions []string) {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs retain_waiting_notices")
+	notices := waitingNotices().Lock()
+	defer waitingNotices().Unlock()
+	for sessionID := range *notices {
+		if !slices.Contains(pendingSessions, sessionID) {
+			delete(*notices, sessionID)
+		}
+	}
+}
+
+// sweepInterval is tokio's `Interval` with `MissedTickBehavior::Delay`: the
+// first tick is due at once, and a tick that fires late (more than 5 ms after
+// its deadline) schedules the next one a full period after it fired, so
+// missed sweeps coalesce instead of replaying.
+type sweepInterval struct {
+	period   time.Duration
+	deadline time.Time
+}
+
+func newSweepInterval(period time.Duration) *sweepInterval {
+	return &sweepInterval{period: period, deadline: time.Now()}
+}
+
+// fired records that the tick due at the deadline completed.
+func (s *sweepInterval) fired() {
+	now := time.Now()
+	if now.After(s.deadline.Add(5 * time.Millisecond)) {
+		s.deadline = now.Add(s.period)
+	} else {
+		s.deadline = s.deadline.Add(s.period)
+	}
 }
 
 // Retry durable events when they are enqueued and periodically after workers
 // attach. This service holds no upgrade admission: every accepted command has
 // a stable id and stays pending until the worker acknowledges it.
 func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context) error {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs run")
+	sweep := newSweepInterval(workerSweep)
+	retries := map[string]core.RecipientDelivery{}
+	for {
+		maintenance, ok := nextWake(ctx, store.OutboxNotify(), sweep, stop)
+		if !ok {
+			return nil
+		}
+		if stop.Err() != nil {
+			return nil
+		}
+		if maintenance {
+			if err := reconcileDurableState(ctx, state, stop); err != nil {
+				slog.Warn("mailbox reconciliation failed; the next sweep will retry", "error", errorChainText(err))
+			}
+		}
+		if err := processPending(ctx, state, sessions, stop, retries, maintenance); err != nil {
+			slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", errorChainText(err))
+		}
+	}
 }
 
 // Session publications wake delivery immediately. Historical repair belongs
 // only to the periodic sweep; streaming output must not accelerate it.
-func nextWake(ctx context.Context, notify *controller.Notify, sweep *time.Ticker, stop context.Context) (bool, bool) {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs next_wake")
+//
+// It answers whether the wake is the maintenance sweep, and false for the
+// second result when the owner is to stop.
+func nextWake(ctx context.Context, notify <-chan struct{}, sweep *sweepInterval, stop context.Context) (bool, bool) {
+	timer := time.NewTimer(max(time.Until(sweep.deadline), 0))
+	defer timer.Stop()
+	select {
+	case <-stop.Done():
+		return false, false
+	case <-ctx.Done():
+		return false, false
+	case <-notify:
+		return false, true
+	case <-timer.C:
+		sweep.fired()
+		return true, true
+	}
+}
+
+// mailboxBlocking runs work on a blocking task. The first error is the work's
+// own; the second is a task that panicked or was abandoned, which Rust reports
+// with the task's context before it unwraps the work's result.
+func mailboxBlocking[T any](ctx context.Context, work func() (T, error)) (T, error, error) {
+	type outcome struct {
+		value T
+		err   error
+	}
+	result, joinErr := core.SpawnBlocking(func() outcome {
+		value, err := work()
+		return outcome{value: value, err: err}
+	}).Join(ctx)
+	return result.value, result.err, joinErr
 }
 
 func reconcileDurableState(ctx context.Context, state *RuntimeState, stop context.Context) error {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs reconcile_durable_state")
+	if _, workErr, taskErr := mailboxBlocking(ctx, store.ReconcilePendingSubagentQuestions); taskErr != nil {
+		return fmt.Errorf("child question reconciliation task failed: %w", taskErr)
+	} else if workErr != nil {
+		return workErr
+	}
+	prunedStoppedChildren, workErr, taskErr := mailboxBlocking(ctx, store.PrunePendingMessagesForStoppedChildren)
+	if taskErr != nil {
+		return fmt.Errorf("stopped child message cleanup task failed: %w", taskErr)
+	}
+	if workErr != nil {
+		return workErr
+	}
+	if prunedStoppedChildren > 0 {
+		slog.Info("removed pending mailbox messages for stopped children", "count", prunedStoppedChildren)
+	}
+	prunedStaleQuestions, workErr, taskErr := mailboxBlocking(ctx, store.PruneStaleSubagentQuestions)
+	if taskErr != nil {
+		return fmt.Errorf("stale child question cleanup task failed: %w", taskErr)
+	}
+	if workErr != nil {
+		return workErr
+	}
+	if prunedStaleQuestions > 0 {
+		slog.Info("removed pending questions whose child can no longer receive an answer", "count", prunedStaleQuestions)
+	}
+	// Lifecycle recovery can settle a finish after startup reconciliation.
+	// Rebuild missing events from durable state on the same bounded sweep
+	// that retries their delivery, including after a missed completion update.
+	for _, parent := range state.subagentReportParentIDs() {
+		if stop.Err() != nil {
+			return nil
+		}
+		if err := state.reconcileParentReports(ctx, parent); err != nil {
+			var connecting *delegationQueueConnecting
+			if errors.As(err, &connecting) {
+				slog.Debug("parent report reconciliation deferred while delegation queue connects", "parent_session_id", parent)
+			} else {
+				slog.Warn("parent report reconciliation failed; the next mailbox sweep will retry",
+					"parent_session_id", parent, "error", errorChainText(err))
+			}
+		}
+	}
+	return nil
 }
 
 func processPending(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context, retries map[string]core.RecipientDelivery, sweep bool) error {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs process_pending")
+	entries, workErr, taskErr := mailboxBlocking(ctx, func() ([]store.MailboxOutboxEntry, error) {
+		return store.PendingMailboxEvents(pendingBatchPerSession)
+	})
+	if taskErr != nil {
+		return fmt.Errorf("mailbox outbox read task failed: %w", taskErr)
+	}
+	if workErr != nil {
+		return workErr
+	}
+	bySession := map[string][]store.MailboxOutboxEntry{}
+	for _, entry := range entries {
+		bySession[entry.TargetSessionID] = append(bySession[entry.TargetSessionID], entry)
+	}
+	// A BTreeMap visits its sessions in order.
+	sessionIDs := make([]string, 0, len(bySession))
+	for sessionID := range bySession {
+		sessionIDs = append(sessionIDs, sessionID)
+	}
+	slices.Sort(sessionIDs)
+	retainWaitingNotices(sessionIDs)
+	for sessionID := range retries {
+		if _, pending := bySession[sessionID]; !pending {
+			delete(retries, sessionID)
+		}
+	}
+
+	type sessionDelivery struct {
+		sessionID string
+		machine   core.RecipientDelivery
+		pending   *string
+	}
+	active := sessionruntime.NewJoinSet[sessionDelivery]()
+	next := 0
+	for {
+		for active.Len() < sessionConcurrency && next < len(sessionIDs) {
+			sessionID := sessionIDs[next]
+			events := bySession[sessionID]
+			next++
+			rows := make([]core.DeliveryRow, 0, len(events))
+			for _, event := range events {
+				rows = append(rows, core.DeliveryRow{Key: event.EventKey})
+			}
+			machine, retained := retries[sessionID]
+			delete(retries, sessionID)
+			if !retained {
+				machine = core.DeliveryRecover(sessionID, rows)
+			}
+			core.DeliveryStep(&machine, core.DeliveryEventRefresh{Rows: rows})
+			if paced := core.DeliveryStep(&machine, core.DeliveryEventPace{Sweep: sweep}); len(paced) == 1 {
+				if _, deferred := paced[0].(core.DeliveryEffectDeferred); deferred {
+					retries[sessionID] = machine
+					continue
+				}
+			}
+			active.Spawn(ctx, func(taskCtx context.Context) sessionDelivery {
+				pending, hasPending := deliverSessionEventsWithMachine(taskCtx, state, sessions, stop, sessionID, events, &machine)
+				delivery := sessionDelivery{sessionID: sessionID, machine: machine}
+				if hasPending {
+					delivery.pending = &pending
+				}
+				return delivery
+			})
+		}
+		if active.IsEmpty() {
+			return nil
+		}
+		result, ok := active.JoinNext(stop)
+		if !ok {
+			if stop.Err() == nil {
+				continue
+			}
+			active.AbortAll()
+			for {
+				aborted, joined := active.JoinNext(context.Background())
+				if !joined {
+					return nil
+				}
+				if aborted.Err != nil && !errors.Is(aborted.Err, sessionruntime.ErrAborted) {
+					slog.Warn("mailbox delivery task failed during shutdown", "error", aborted.Err)
+				}
+			}
+		}
+		if result.Err != nil {
+			slog.Warn("mailbox delivery task panicked", "error", result.Err)
+			continue
+		}
+		if result.Value.pending != nil {
+			retries[result.Value.sessionID] = result.Value.machine
+		}
+	}
 }
 
-func deliverSessionEventsWithMachine(ctx context.Context, state ExportRuntime, sessions sessionruntime.SessionManagerControl, stop context.Context, sessionID string, events []store.MailboxOutboxEntry, machine *core.RecipientDelivery) (string, bool) {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs deliver_session_events_with_machine")
+// lastEffect is `Vec::pop` of the effects a delivery step answered.
+func lastEffect(effects []core.DeliveryEffect) core.DeliveryEffect {
+	if len(effects) == 0 {
+		return nil
+	}
+	return effects[len(effects)-1]
+}
+
+func deliverSessionEventsWithMachine(ctx context.Context, state mailboxRecipients, sessions sessionruntime.SessionManagerControl, stop context.Context, sessionID string, events []store.MailboxOutboxEntry, machine *core.RecipientDelivery) (string, bool) {
+	for _, entry := range events {
+		if stop.Err() != nil {
+			return "", false
+		}
+		attemptID, err := core.NewCommandID("mailbox-attempt")
+		if err != nil {
+			slog.Warn("could not create mailbox attempt identifier", "session_id", sessionID, "event_key", entry.EventKey, "error", err)
+			return entry.EventKey, true
+		}
+		prepared, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventSweep{AttemptID: attemptID})).(core.DeliveryEffectPersistRow)
+		if !ok {
+			panic("delivery machine must prepare the next row")
+		}
+		begin, ok := prepared.Event.(core.RowEventBeginAttempt)
+		if !ok {
+			panic("delivery machine must prepare the next row")
+		}
+		commandID := begin.CommandID
+		if prepared.Key != entry.EventKey {
+			panic(fmt.Sprintf("the machine selected %s, not %s", prepared.Key, entry.EventKey))
+		}
+		var event core.MailboxEvent
+		if err := json.Unmarshal([]byte(entry.EventJSON), &event); err != nil {
+			slog.Error("mailbox outbox row contains an invalid event", "session_id", sessionID, "event_key", entry.EventKey, "error", err)
+			core.DeliveryStep(machine, core.DeliveryEventAttemptSkipped{})
+			continue
+		}
+		createdAtMs := event.CreatedAtMs
+		delivery, deliveryErr := deliverMailboxEventWithMachine(ctx, state, &sessions, sessionID, event, entry.Unpark, machine,
+			struct {
+				V0 string
+				V1 string
+			}{commandID, attemptID})
+		if deliveryErr != nil {
+			text := errorChainText(deliveryErr)
+			slog.Debug("mailbox delivery is pending and will retry with the same command id",
+				"session_id", sessionID, "event_key", entry.EventKey, "command_id", commandID, "error", text)
+			noteWaiting(sessionID, entry.EventKey, createdAtMs,
+				"the delivery attempt did not finish; it will retry with the same command id", &text)
+			wait, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultRetry{}})).(core.DeliveryEffectWait)
+			if !ok {
+				panic("retry must wait")
+			}
+			return wait.Key, true
+		}
+		switch outcome := delivery.(type) {
+		case store.MailboxEventDeliveryAccepted:
+			persist, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultAccepted{Ordinal: outcome.Value}})).(core.DeliveryEffectPersistRow)
+			if !ok {
+				panic("accepted row requires a receipt")
+			}
+			accepted, ok := persist.Event.(core.RowEventAccepted)
+			if !ok {
+				panic("accepted row effect")
+			}
+			_, workErr, taskErr := mailboxBlocking(ctx, func() (struct{}, error) {
+				return struct{}{}, store.MarkMailboxEventAcceptedForAttempt(persist.Key, accepted.CommandID, accepted.Ordinal, accepted.AttemptID)
+			})
+			switch {
+			case taskErr != nil:
+				slog.Warn("mailbox acknowledgement task failed; it will retry with the same command id",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", taskErr)
+				core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+				return entry.EventKey, true
+			case workErr != nil:
+				slog.Warn("mailbox command was accepted but its outbox acknowledgement was not recorded; it will retry with the same command id",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", workErr)
+				core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+				return entry.EventKey, true
+			}
+			core.DeliveryStep(machine, core.DeliveryEventRowCommitted{})
+			noteSettled(sessionID, entry.EventKey, createdAtMs, "accepted")
+		case store.MailboxEventDeliveryPending:
+			noteWaiting(sessionID, entry.EventKey, createdAtMs, outcome.Value, nil)
+			wait, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultRetry{}})).(core.DeliveryEffectWait)
+			if !ok {
+				panic("retry must wait")
+			}
+			return wait.Key, true
+		case store.MailboxEventDeliveryDiscarded:
+			core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultDiscarded{}})
+			slog.Debug("mailbox event was discarded by /clear", "session_id", sessionID, "event_key", entry.EventKey)
+			noteSettled(sessionID, entry.EventKey, createdAtMs, "discarded")
+		case store.MailboxEventDeliveryFailed:
+			persist, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultFailed{Reason: outcome.Value}})).(core.DeliveryEffectPersistRow)
+			if !ok {
+				panic("failure must be persisted")
+			}
+			failed, ok := persist.Event.(core.RowEventFailed)
+			if !ok {
+				panic("failure effect")
+			}
+			_, workErr, taskErr := mailboxBlocking(ctx, func() (struct{}, error) {
+				if failed.AttemptID != nil {
+					return struct{}{}, store.MarkMailboxEventFailedForAttempt(persist.Key, failed.Reason, *failed.AttemptID)
+				}
+				return struct{}{}, store.MarkMailboxEventFailed(persist.Key, failed.Reason)
+			})
+			switch {
+			case taskErr != nil:
+				slog.Warn("mailbox failure persistence task failed; event remains pending",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", taskErr)
+				core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+				return entry.EventKey, true
+			case workErr != nil:
+				slog.Warn("failed to persist mailbox delivery failure; event remains pending",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", workErr)
+				core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+				return entry.EventKey, true
+			}
+			core.DeliveryStep(machine, core.DeliveryEventRowCommitted{})
+			slog.Warn("mailbox delivery disposition was recorded",
+				"session_id", sessionID, "event_key", entry.EventKey, "reason", outcome.Value)
+			noteSettled(sessionID, entry.EventKey, createdAtMs, "settled")
+		default:
+			panic(fmt.Sprintf("unknown mailbox event delivery %T", delivery))
+		}
+	}
+	return "", false
 }
 
 // Rust notes: param 6 pattern `(command_id, attempt_id)`
-func deliverMailboxEventWithMachine(ctx context.Context, state ExportRuntime, sessions *sessionruntime.SessionManagerControl, sessionID string, event core.MailboxEvent, unparkParked bool, machine *core.RecipientDelivery, commandIDAttemptID struct {
+func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients, sessions *sessionruntime.SessionManagerControl, sessionID string, event core.MailboxEvent, unparkParked bool, machine *core.RecipientDelivery, commandIDAttemptID struct {
 	V0 string
 	V1 string
 }) (store.MailboxEventDelivery, error) {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs deliver_mailbox_event_with_machine")
+	commandID, attemptID := commandIDAttemptID.V0, commandIDAttemptID.V1
+	record, known := state.SessionRecord(sessionID)
+	if !known {
+		return mailboxDeliveryPending("the daemon has no record of the session"), nil
+	}
+	moving := false
+	switch event.Body.(type) {
+	case core.MailboxEventBodySessionMessage, core.MailboxEventBodyParentMessage:
+		active, workErr, taskErr := mailboxBlocking(ctx, func() (bool, error) {
+			operation, err := store.LoadMoveOperation(sessionID)
+			if err != nil {
+				return false, err
+			}
+			return operation != nil && operation.IsActive(), nil
+		})
+		if taskErr != nil {
+			return nil, fmt.Errorf("move status check task failed: %w", taskErr)
+		}
+		if workErr != nil {
+			return nil, workErr
+		}
+		moving = active
+	}
+	observation := core.DeliveryEventRecipientObserved{
+		Moving: moving,
+		Parked: record.State == core.SessionStateParked,
+		Unpark: unparkParked,
+	}
+	var wake error
+	observed := core.DeliveryStep(machine, observation)
+	if len(observed) != 1 {
+		panic("recipient observation has one effect")
+	}
+	switch observed[0].(type) {
+	case core.DeliveryEffectHoldMoving:
+		return mailboxDeliveryPending("the session is moving"), nil
+	case core.DeliveryEffectHoldParked:
+		return mailboxDeliveryPending("the session is parked"), nil
+	case core.DeliveryEffectUnpark:
+		wake = state.UnparkSubagent(ctx, sessionID)
+		refreshed, found := state.SessionRecord(sessionID)
+		if !found {
+			return mailboxDeliveryPending("the daemon has no record of the session"), nil
+		}
+		record = refreshed
+	case core.DeliveryEffectProceed:
+	default:
+		panic("recipient observation has one effect")
+	}
+	cause := "Child startup failed"
+	if record.LastError != nil {
+		cause = *record.LastError
+	}
+	detail := cause
+	if _, parentMessage := event.Body.(core.MailboxEventBodyParentMessage); parentMessage {
+		detail = fmt.Sprintf("%s. %s", cause, core.FailedChildCloseGuidance)
+	}
+	readiness := core.DeliveryStep(machine, core.DeliveryEventRecipientReady{
+		State:   record.State,
+		Unpark:  unparkParked,
+		Failure: detail,
+	})
+	if len(readiness) == 1 {
+		if refuse, ok := readiness[0].(core.DeliveryEffectRefuse); ok {
+			return store.MailboxEventDeliveryFailed{Value: refuse.Reason}, nil
+		}
+	}
+	if wake != nil {
+		return nil, wake
+	}
+	if len(readiness) != 1 {
+		panic("recipient readiness has one effect")
+	}
+	switch effect := readiness[0].(type) {
+	case core.DeliveryEffectHold:
+		return store.MailboxEventDeliveryPending{Value: effect.Reason}, nil
+	case core.DeliveryEffectProceed:
+	default:
+		panic("recipient readiness has one effect")
+	}
+
+	handle, err := sessions.FindSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if handle == nil {
+		return mailboxDeliveryPending("the session manager does not hold the session"), nil
+	}
+	view := handle.View.Borrow()
+	protocol := store.PublishedWorkerRelayProtocol(&view)
+	var protocolError *string
+	switch event.Body.(type) {
+	case core.MailboxEventBodyParentMessage:
+		if text, found := store.TrustedParentMessageProtocolError(protocol); found {
+			protocolError = &text
+		}
+	case core.MailboxEventBodySessionMessage:
+		if text, found := store.SessionMessageProtocolError(protocol); found {
+			protocolError = &text
+		}
+	}
+	quotaCommand, quota := core.QuotaPromptID(sessionID, event.Key)
+	workerObserved := core.DeliveryStep(machine, core.DeliveryEventWorkerObserved{
+		Connected:     view.Connected,
+		Protocol:      protocol,
+		ProtocolError: protocolError,
+		Quota:         quota,
+	})
+	if len(workerObserved) != 1 {
+		panic("worker observation has one effect")
+	}
+	switch effect := workerObserved[0].(type) {
+	case core.DeliveryEffectRefuse:
+		return store.MailboxEventDeliveryFailed{Value: effect.Reason}, nil
+	case core.DeliveryEffectHold:
+		return store.MailboxEventDeliveryPending{Value: effect.Reason}, nil
+	case core.DeliveryEffectProceed:
+	default:
+		panic("worker observation has one effect")
+	}
+	key := event.Key
+	started, workErr, taskErr := mailboxBlocking(ctx, func() (bool, error) {
+		return store.BeginMailboxAttempt(key, commandID, attemptID)
+	})
+	if taskErr != nil {
+		return nil, fmt.Errorf("mailbox attempt task failed: %w", taskErr)
+	}
+	if workErr != nil {
+		return nil, workErr
+	}
+	if !started {
+		return store.MailboxEventDeliveryDiscarded{}, nil
+	}
+	recorded := core.DeliveryStep(machine, core.DeliveryEventAttemptRecorded{})
+	if len(recorded) != 1 {
+		panic("recorded attempt must submit")
+	}
+	if _, submit := recorded[0].(core.DeliveryEffectSubmit); !submit {
+		panic("recorded attempt must submit")
+	}
+	timeout, stopTimeout := context.WithTimeout(ctx, deliveryTimeout)
+	defer stopTimeout()
+	if quota {
+		ordinal, err := handle.Submit(timeout, quotaCommand, core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+		if err != nil {
+			if timedOut(timeout, ctx, err) {
+				return nil, fmt.Errorf("quota continuation acknowledgement timed out: %w", errors.New("deadline has elapsed"))
+			}
+			var refusal sessionruntime.SubmitRefusalCode
+			if errors.As(err, &refusal) && refusal.Code == core.RelayErrorCodeInvalidRequest {
+				return store.MailboxEventDeliveryFailed{Value: "The child's quota stop was superseded by newer work."}, nil
+			}
+			return nil, err
+		}
+		return store.MailboxEventDeliveryAccepted{Value: ordinal}, nil
+	}
+	if protocol == nil {
+		panic("worker protocol was checked")
+	}
+	prepareReviewOrReport(&event, *protocol)
+	result, err := handle.DeliverMailboxEvent(timeout, event)
+	if err != nil && timedOut(timeout, ctx, err) {
+		return nil, errors.New("mailbox command acknowledgement timed out")
+	}
+	return result, err
+}
+
+// timedOut reports whether err is the delivery timeout expiring, not the
+// caller giving up.
+func timedOut(timeout, caller context.Context, err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) && timeout.Err() != nil && caller.Err() == nil
 }
 
 func mailboxDeliveryPending(reason string) store.MailboxEventDelivery {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs pending")
+	return store.MailboxEventDeliveryPending{Value: reason}
 }
 
 func prepareReviewOrReport(event *core.MailboxEvent, protocol uint32) {
-	panic("unported: mj-daemon/src/daemon/mailbox_delivery.rs prepare_review_or_report")
+	var render bool
+	if _, verdict := event.Body.(core.MailboxEventBodyReviewVerdict); verdict {
+		// Active workers can predate this daemon without a protocol change.
+		// Render here so their final result includes this daemon's closeout;
+		// keep the structured durable row and its retry identity unchanged.
+		render = true
+	} else {
+		render = protocol < event.Body.MinimumRelayProtocol()
+	}
+	if render {
+		event.Body = core.MailboxEventBodyPlainText{Text: core.RenderMailboxEvent(event)}
+	}
 }
