@@ -569,7 +569,7 @@ func (p *museProjection) record(value any, retained bool) {
 	if p.provenanceOnly && !(metadata || committed || alternate) {
 		return
 	}
-	if !museFirstID(p.records, jsGetOpt(value, "id")) {
+	if !museFirstID(p.records, museGetOpt(value, "id")) {
 		return
 	}
 	var ts *time.Time
@@ -634,7 +634,7 @@ func (p *museProjection) record(value any, retained bool) {
 		switch jsStrOr(jsIndex(event, "kind")) {
 		case "assistant_message_committed":
 			if text, ok := jsStr(jsIndex(event, "text")); ok && strings.TrimSpace(text) != "" {
-				if museFirstID(p.assistants, jsGetOpt(event, "message_id")) {
+				if museFirstID(p.assistants, museGetOpt(event, "message_id")) {
 					p.message(RoleAssistant, text, ts)
 				}
 			}
@@ -652,9 +652,9 @@ func (p *museProjection) record(value any, retained bool) {
 	}
 }
 
-// jsGetOpt is Value::get as an optional value: absent members are nil,
+// museGetOpt is Value::get as an optional value: absent members are nil,
 // present ones (even null) are boxed.
-func jsGetOpt(v any, key string) *any {
+func museGetOpt(v any, key string) *any {
 	member, ok := jsGet(v, key)
 	if !ok {
 		return nil
@@ -671,9 +671,9 @@ func (p *museProjection) call(call any, ts *time.Time) {
 	if !ok || name == "" {
 		return
 	}
-	id := jsGetOpt(call, "call_id")
+	id := museGetOpt(call, "call_id")
 	if id == nil {
-		id = jsGetOpt(call, "id")
+		id = museGetOpt(call, "id")
 	}
 	if !museFirstID(p.calls, id) {
 		return
@@ -705,9 +705,9 @@ func (p *museProjection) result(result any, ts *time.Time) {
 	if !ok {
 		return
 	}
-	id := jsGetOpt(result, "tool_call_id")
+	id := museGetOpt(result, "tool_call_id")
 	if id == nil {
-		id = jsGetOpt(result, "call_id")
+		id = museGetOpt(result, "call_id")
 	}
 	if !museFirstID(p.results, id) {
 		return
