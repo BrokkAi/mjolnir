@@ -13,6 +13,8 @@ struct State {
     daemon_up: bool,
     worker_up: bool,
     observed: bool,
+    observed_alive: bool,
+    query_alive: bool,
     query_reply: bool,
     query_lost: bool,
     accepted: bool,
@@ -30,6 +32,7 @@ enum Action {
     WorkerCrash,
     RestartWorker,
     Query,
+    Recheck,
     QueryReply,
     LoseQueryReply,
     SendFollowUp,
@@ -51,6 +54,8 @@ impl Model for HoldModel {
             daemon_up: true,
             worker_up: true,
             observed: false,
+            observed_alive: false,
+            query_alive: false,
             query_reply: false,
             query_lost: false,
             accepted: false,
@@ -81,6 +86,15 @@ impl Model for HoldModel {
         }
         if s.daemon_up && s.worker_up && !s.observed && !s.query_reply {
             out.push(Action::Query);
+        }
+        if s.daemon_up
+            && s.worker_up
+            && s.observed
+            && !s.sent
+            && !s.followup_reply
+            && s.alive != s.observed_alive
+        {
+            out.push(Action::Recheck);
         }
         if s.daemon_up && s.query_reply {
             out.push(Action::QueryReply);
@@ -119,7 +133,11 @@ impl Model for HoldModel {
                 n.worker_up = false;
             }
             Action::RestartWorker => n.worker_up = true,
-            Action::Query => n.query_reply = true,
+            Action::Query => {
+                n.query_reply = true;
+                n.query_alive = s.alive;
+            }
+            Action::Recheck => n.observed = false,
             Action::QueryReply => {
                 n.query_reply = false;
                 let image = ChildFinishImage {
@@ -130,6 +148,7 @@ impl Model for HoldModel {
                     return None;
                 }
                 n.observed = true;
+                n.observed_alive = s.query_alive;
                 if s.accepted {
                     let id = crate::subagent::hold_follow_up_command_id(
                         crate::subagent::HoldFollowUpKind::ProcessesExited,
@@ -207,7 +226,7 @@ impl HoldModel {
         };
         let liveness = Liveness::Known(Some(WorkLiveness {
             completed_ordinal: 2,
-            alive: u32::from(s.alive),
+            alive: u32::from(s.observed_alive),
             checked_at_ms: now as u64,
         }));
         let state = report_state(
