@@ -1162,22 +1162,34 @@ func SaveResumedSession(session *core.SessionRecord, containerSize *HostContaine
 // AcceptResumedSession commits explicit dialog choices together with the
 // first provisioning publication.
 func AcceptResumedSession(session *core.SessionRecord, containerSize *HostContainerSizeChoice, requests *SessionResumeOptions) error {
+	return AcceptResumedSessionWithMove(session, containerSize, requests, nil)
+}
+
+// AcceptResumedSessionWithMove is AcceptResumedSession for a Move, which also
+// carries the destination's selection: its resource allocation reset, its
+// sub-agent policy and its Oracle choices.
+func AcceptResumedSessionWithMove(session *core.SessionRecord, containerSize *HostContainerSizeChoice, requests *SessionResumeOptions, selection *core.MoveSelection) error {
 	sessionCopy := *session
 	requestsCopy := *requests
+	var selectionCopy *core.MoveSelection
+	if selection != nil {
+		cloned := *selection
+		selectionCopy = &cloned
+	}
 	_, err := submitDatabaseWrite("accept resumed session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, containerSize, nil, &requestsCopy, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, containerSize, nil, &requestsCopy, nil, selectionCopy)
 	})
 	return err
 }
 
 func saveResumedSessionTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice) error {
-	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil)
+	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil)
 }
 
 func RestoreResumedSession(session *core.SessionRecord, environmentID string) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("restore resumed environment", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil)
 	})
 	return err
 }
@@ -1189,7 +1201,7 @@ func SettleSupersededMoveSource(session *core.SessionRecord, environmentID *stri
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("settle superseded Move source", func(*Connection) (unitResult, error) {
 		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, environmentID, nil,
-			&closedMove{operationID: operationID, suspended: suspended})
+			&closedMove{operationID: operationID, suspended: suspended}, nil)
 	})
 	return err
 }
@@ -1201,7 +1213,7 @@ type closedMove struct {
 	suspended   bool
 }
 
-func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove) error {
+func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, selection *core.MoveSelection) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -1245,6 +1257,37 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		}
 		if err := updateContainerRequests(tx, session.ID, allocation, requests.AdditionalMounts); err != nil {
 			return err
+		}
+	}
+	if selection != nil {
+		if selection.ClearResourceAllocation {
+			var cleared core.SessionResourceAllocation
+			if err := updateContainerRequests(tx, session.ID, &cleared, nil); err != nil {
+				return err
+			}
+		}
+		if selection.Subagents != nil {
+			encoded, err := databaseMarshalJSON(selection.Subagents)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE sessions SET subagents=?2 WHERE session_id=?1", session.ID, string(encoded)); err != nil {
+				return err
+			}
+		}
+		if selection.Oracle != nil {
+			if _, err := tx.Exec("UPDATE sessions SET oracle=?2 WHERE session_id=?1", session.ID, *selection.Oracle); err != nil {
+				return err
+			}
+		}
+		if selection.OracleChoice != nil {
+			encoded, err := databaseMarshalJSON(selection.OracleChoice)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE sessions SET oracle_choice=?2 WHERE session_id=?1", session.ID, string(encoded)); err != nil {
+				return err
+			}
 		}
 	}
 	checkout, err := optionalJSONColumn(session.Checkout)
