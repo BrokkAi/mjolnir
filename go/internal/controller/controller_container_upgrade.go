@@ -532,7 +532,7 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if restoreRepositories {
 		return errors.New("retained workspace disappeared while replacing its container; recovery copy and any remaining storage were kept")
 	}
-	environment := classifyResumeEnvironment(c, sessionID, executor)
+	environment := classifyResumeEnvironment(ctx, c, sessionID, executor)
 	switch environment := environment.(type) {
 	case resumeEnvironmentCheckoutMissing:
 		selection, err := selectRestoreSource(&record, &c.Config, restoreScopeGitOnly, nil)
