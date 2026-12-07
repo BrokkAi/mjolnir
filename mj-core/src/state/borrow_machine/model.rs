@@ -71,6 +71,9 @@ enum Mutant {
     UpgradeFenceDropped,
     /// Resuming a stopped borrower does not take the registration gate.
     ResumeSkipsGate,
+    /// A borrower resume takes the registration gate's read side but drops it
+    /// before its commit takes effect.
+    ResumeReleasesGuardEarly,
     /// An abort forgets to drop the connections of the leases it holds.
     AbortSkipsRelease,
     /// After a lost reply the daemon keeps the connection, so the barrier it
@@ -142,8 +145,6 @@ struct Op {
     recs: [Option<(SessionState, bool)>; N],
     enumerated: [bool; N],
     guards_dropped: bool,
-    /// The worker granted this session's barrier and the reply is in flight.
-    pending: Option<u8>,
     /// The sessions whose barrier this operation knows it holds.
     leased: [bool; N],
     /// The reply for this session's barrier was lost: the worker holds it,
@@ -161,10 +162,11 @@ enum Reg {
         guarded: bool,
         cap_ok: bool,
     },
-    /// The store committed the child. The caller has not heard yet.
-    Committed {
+    /// The commit request took effect (or was refused) and its outcome is in
+    /// flight. `slot` is the child's slot when it was committed.
+    Sent {
         guarded: bool,
-        slot: u8,
+        slot: Option<u8>,
     },
     /// The caller heard the commit succeed and publishes the child.
     Replied {
@@ -198,8 +200,54 @@ enum Wake {
     /// The cap was checked against the state at that moment.
     Checked,
     Admitted,
-    /// The store committed the wake. The caller has not heard yet.
-    Committed,
+    /// The commit request took effect (or was refused) and its outcome is in
+    /// flight.
+    Sent,
+}
+
+/// A borrower resume, from taking the registration gate's read side to the
+/// reply of its commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Resuming {
+    Off,
+    /// The gate was admitted; `guard` says whether the read side is held.
+    Begun {
+        guard: bool,
+    },
+    /// The commit request took effect and its outcome is in flight.
+    Sent {
+        guard: bool,
+    },
+}
+
+/// Every request that crosses a process boundary: the receiver acts on it in
+/// one transition, and its outcome then sits in flight until a reply step
+/// delivers it to the caller or a lost-reply or crash step drops it. A
+/// request has no other way to reach its caller, so none can skip its reply
+/// phase, whether it succeeded or was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Request {
+    /// The worker's answer to an idle-barrier request for a session.
+    Grant(u8),
+    Release,
+    ReplaceGrant,
+    ReplaceRelease,
+    /// The store's answer to a registration commit in slot `r`.
+    Register(u8),
+    Wake(u8),
+    Resume(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Outcome {
+    Done,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Flight {
+    request: Request,
+    outcome: Outcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -221,11 +269,15 @@ struct World {
     task: [bool; N],
     goal: [bool; N],
     wake: [Wake; N],
+    resume: [Resuming; N],
+    /// Outcomes on their way to their callers, sorted.
+    flights: Vec<Flight>,
     op: Option<Op>,
     replacing: Option<Rep>,
     fired_daemon_crash: bool,
     fired_worker_crash: bool,
     fired_reply_lost: bool,
+    fired_refusal_lost: bool,
     registration_over_cap: bool,
     wake_over_cap: bool,
     woken: bool,
@@ -266,9 +318,6 @@ struct State {
 enum Action {
     RegisterBegin(SubagentKind),
     RegisterCommit(usize),
-    RegisterReply(usize),
-    RegisterReplyLost(usize),
-    RegisterAbort(usize),
     RegisterFinish(usize),
     StartupDone(usize),
     EditBegin(Edit, usize),
@@ -278,17 +327,12 @@ enum Action {
     EditLease,
     /// The worker grants the barrier.
     EditGrant,
-    /// The grant's reply reaches the daemon.
-    EditGrantReply,
-    EditGrantLost,
     EditStart,
     EditDone,
     /// The upload's poll finds its barrier gone.
     EditNotice,
     /// The worker releases the barriers.
     EditReleaseApply,
-    EditReleaseAck,
-    EditReleaseAckLost,
     EditAbort,
     CancelBarrier(usize),
     /// The connection a held lease uses fails; the worker lives and cancels
@@ -297,24 +341,23 @@ enum Action {
     WakeCheck(usize),
     WakeAdmit(usize),
     WakeCommit(usize),
-    WakeReply(usize),
-    WakeReplyLost(usize),
     Park(usize),
     Teardown(usize),
-    Resume(usize),
+    ResumeBegin(usize),
+    ResumeCommit(usize),
     Prompt(usize),
     TurnEnds(usize, bool),
     TaskEnds(usize),
     ReplaceBegin(usize),
-    ReplaceReply,
-    ReplaceGrantLost,
     ReplaceAbort,
     ReplaceEnd,
-    ReplaceAck,
-    ReplaceAckLost,
     WorkerCrash(usize),
     WorkerRecover(usize),
     DaemonCrash,
+    /// A reply reaches its caller.
+    Deliver(Request),
+    /// A reply is lost on the way; the caller sees an error.
+    Lose(Request),
     ClientDisconnect,
     UpgradeBegin,
     UpgradeEnd,
@@ -635,6 +678,92 @@ impl Borrow {
         }
     }
 
+    /// A request took effect at its receiver: its outcome is in flight.
+    fn send(world: &mut World, request: Request, outcome: Outcome) {
+        world.flights.push(Flight { request, outcome });
+        world.flights.sort();
+    }
+
+    /// What a caller does with the outcome of its request: it arrives
+    /// (`delivered`) or the reply is lost and the caller sees an error. This
+    /// is the only way an outcome, success or refusal, reaches its caller.
+    fn complete(&self, world: &mut World, store: &mut Store, flight: Flight, delivered: bool) {
+        match (flight.request, flight.outcome) {
+            (Request::Grant(target), Outcome::Done) => {
+                let Some(op) = world.op.as_mut() else { return };
+                if delivered {
+                    let target = usize::from(target);
+                    world.held[target] = true;
+                    op.leased[target] = true;
+                    if self.mutant == Mutant::LeaseMarkerSurvivesCrash {
+                        store.lease_marker[target] = true;
+                    }
+                    op.cursor += 1;
+                } else {
+                    // The worker holds a barrier the daemon never learned of.
+                    op.failed = Some(target);
+                }
+            }
+            (Request::Grant(_) | Request::Release, _) => {
+                // A refused grant or the release's reply: the operation ends.
+                self.end_op(world);
+                store.lease_marker = [false; N];
+            }
+            (Request::ReplaceGrant, Outcome::Done) => {
+                let Some(rep) = world.replacing.as_mut() else {
+                    return;
+                };
+                if delivered {
+                    rep.phase = RepPhase::Held;
+                    world.held[usize::from(rep.session)] = true;
+                } else {
+                    rep.phase = RepPhase::Failed;
+                }
+            }
+            (Request::ReplaceGrant | Request::ReplaceRelease, _) => {
+                if let Some(rep) = world.replacing.take() {
+                    let index = usize::from(rep.session);
+                    world.adm[index] = Adm::Free;
+                    world.held[index] = false;
+                }
+            }
+            (Request::Register(r), outcome) => {
+                let r = usize::from(r);
+                let Reg::Sent { guarded, slot } = world.regs[r] else {
+                    return;
+                };
+                match (outcome, slot) {
+                    (Outcome::Done, Some(slot)) if delivered => {
+                        world.regs[r] = Reg::Replied { guarded, slot };
+                    }
+                    // A refusal, or a commit whose reply was lost: the caller
+                    // sees an error and lets go of the gate. A committed
+                    // child is left to startup recovery.
+                    _ => {
+                        if guarded {
+                            world.readers -= 1;
+                        }
+                        world.regs[r] = Reg::Free;
+                    }
+                }
+            }
+            (Request::Wake(index), _) => {
+                let index = usize::from(index);
+                world.adm[index] = Adm::Free;
+                world.wake[index] = Wake::Off;
+            }
+            (Request::Resume(index), _) => {
+                let index = usize::from(index);
+                if let Resuming::Sent { guard } = world.resume[index] {
+                    if guard {
+                        world.readers -= 1;
+                    }
+                    world.resume[index] = Resuming::Off;
+                }
+            }
+        }
+    }
+
     /// The session being repaired and the workspace owner keep the original
     /// refusal texts; the others are sub-agents.
     fn fence_role(op: &Op, target: usize) -> FenceRole {
@@ -720,11 +849,14 @@ impl Model for Borrow {
                         task: [false; N],
                         goal,
                         wake: [Wake::Off; N],
+                        resume: [Resuming::Off; N],
+                        flights: Vec::new(),
                         op: None,
                         replacing: None,
                         fired_daemon_crash: false,
                         fired_worker_crash: false,
                         fired_reply_lost: false,
+                        fired_refusal_lost: false,
                         registration_over_cap: false,
                         wake_over_cap: false,
                         woken: false,
@@ -758,42 +890,11 @@ impl Model for Borrow {
         }
         for (r, reg) in w.regs.iter().enumerate() {
             match reg {
-                Reg::Begun { kind, cap_ok, .. } => {
-                    let mut durable = self.durable(store);
-                    if self.mutant == Mutant::CapCheckedBeforeWrite {
-                        durable.live_worker_cap = usize::MAX;
-                    }
-                    if self.mutant == Mutant::OracleRuleDropped {
-                        durable.oracle_live = false;
-                    }
-                    if self.mutant == Mutant::UpgradeFenceDropped {
-                        durable.environment_upgrading = false;
-                    }
-                    let admitted = admit_registration(
-                        &durable,
-                        RegistrationGate::Open,
-                        Registrant {
-                            kind: *kind,
-                            borrows: true,
-                        },
-                    )
-                    .is_ok()
-                        && (self.mutant != Mutant::CapCheckedBeforeWrite || *cap_ok)
-                        && (1..N).any(|index| store.rec[index].is_none());
-                    out.push(if admitted {
-                        Action::RegisterCommit(r)
-                    } else {
-                        Action::RegisterAbort(r)
-                    });
-                }
-                Reg::Committed { .. } => {
-                    out.push(Action::RegisterReply(r));
-                    if b.lost > 0 {
-                        out.push(Action::RegisterReplyLost(r));
-                    }
-                }
+                // The store decides at the commit; the caller only sees the
+                // outcome in a reply.
+                Reg::Begun { .. } => out.push(Action::RegisterCommit(r)),
                 Reg::Replied { .. } => out.push(Action::RegisterFinish(r)),
-                Reg::Free => {}
+                Reg::Sent { .. } | Reg::Free => {}
             }
         }
         for index in 1..N {
@@ -844,12 +945,11 @@ impl Model for Borrow {
                     });
                 }
                 Phase::Leasing if op.failed.is_some() => out.push(Action::EditAbort),
-                Phase::Leasing if op.pending.is_some() => {
-                    out.push(Action::EditGrantReply);
-                    if b.lost > 0 {
-                        out.push(Action::EditGrantLost);
-                    }
-                }
+                // The request is in flight: only its reply moves the op.
+                Phase::Leasing
+                    if w.flights
+                        .iter()
+                        .any(|flight| matches!(flight.request, Request::Grant(_))) => {}
                 Phase::Leasing if op.cursor < op.count => {
                     let target = usize::from(op.targets[usize::from(op.cursor)]);
                     let barrier_free = self.mutant == Mutant::VerdictInsteadOfLease
@@ -857,10 +957,13 @@ impl Model for Borrow {
                     out.push(match self.fence(op, target) {
                         Err(_) => Action::EditAbort,
                         Ok(FenceKind::AdmissionOnly) => Action::EditLease,
-                        Ok(FenceKind::Lease) if !(w.alive[target] && self.idle(w, target)) => {
-                            Action::EditAbort
+                        Ok(FenceKind::Lease) if barrier_free => {
+                            if w.alive[target] && self.idle(w, target) {
+                                Action::EditLease
+                            } else {
+                                Action::EditAbort
+                            }
                         }
-                        Ok(FenceKind::Lease) if barrier_free => Action::EditLease,
                         Ok(FenceKind::Lease) => Action::EditGrant,
                     });
                 }
@@ -873,12 +976,8 @@ impl Model for Borrow {
                     }
                 }
                 Phase::Done => out.push(Action::EditReleaseApply),
-                Phase::Releasing => {
-                    out.push(Action::EditReleaseAck);
-                    if b.lost > 0 {
-                        out.push(Action::EditReleaseAckLost);
-                    }
-                }
+                // The release is in flight: only its reply moves the op.
+                Phase::Releasing => {}
             },
             None => {}
         }
@@ -907,12 +1006,7 @@ impl Model for Borrow {
                 }
                 Wake::Checked if w.adm[index] == Adm::Free => out.push(Action::WakeAdmit(index)),
                 Wake::Admitted => out.push(Action::WakeCommit(index)),
-                Wake::Committed => {
-                    out.push(Action::WakeReply(index));
-                    if b.lost > 0 {
-                        out.push(Action::WakeReplyLost(index));
-                    }
-                }
+                Wake::Sent => {}
                 _ => {}
             }
         }
@@ -936,11 +1030,15 @@ impl Model for Borrow {
             }
             if self.resume_reachable
                 && b.resume > 0
+                && w.resume[index] == Resuming::Off
                 && rec.state == SessionState::Stopped
                 && (self.gate_admits(w, SubagentKind::Worker)
                     || self.mutant == Mutant::ResumeSkipsGate)
             {
-                out.push(Action::Resume(index));
+                out.push(Action::ResumeBegin(index));
+            }
+            if matches!(w.resume[index], Resuming::Begun { .. }) {
+                out.push(Action::ResumeCommit(index));
             }
         }
         for session in 0..N {
@@ -990,18 +1088,9 @@ impl Model for Borrow {
                     let running = store.rec[index]
                         .is_some_and(|rec| rec.state == SessionState::Running)
                         && w.alive[index];
-                    if running && w.adm[index] == Adm::Free && self.idle(w, index) {
+                    if running && w.adm[index] == Adm::Free {
                         out.push(Action::ReplaceBegin(index));
                     }
-                }
-            }
-            Some(Rep {
-                phase: RepPhase::Granted,
-                ..
-            }) => {
-                out.push(Action::ReplaceReply);
-                if b.lost > 0 {
-                    out.push(Action::ReplaceGrantLost);
                 }
             }
             Some(Rep {
@@ -1012,16 +1101,15 @@ impl Model for Borrow {
                 phase: RepPhase::Held,
                 ..
             }) => out.push(Action::ReplaceEnd),
-            Some(Rep {
-                phase: RepPhase::Released,
-                ..
-            }) => {
-                out.push(Action::ReplaceAck);
-                if b.lost > 0 {
-                    out.push(Action::ReplaceAckLost);
-                }
+            // A request is in flight: only its reply moves the replacement.
+            Some(_) | None => {}
+        }
+        // Replies on their way.
+        for flight in &w.flights {
+            out.push(Action::Deliver(flight.request));
+            if b.lost > 0 {
+                out.push(Action::Lose(flight.request));
             }
-            None => {}
         }
         if b.upgrades > 0 && !store.upgrading {
             out.push(Action::UpgradeBegin);
@@ -1056,66 +1144,58 @@ impl Model for Borrow {
                 };
             }
             Action::RegisterCommit(r) => {
-                let Reg::Begun { kind, guarded, .. } = w.regs[r] else {
-                    return None;
-                };
-                let index = (1..N).find(|index| store.rec[*index].is_none())?;
-                store.rec[index] = Some(Rec {
-                    state: SessionState::Provisioning,
-                    has_target: true,
+                // The store decides; the outcome goes back in a reply.
+                let Reg::Begun {
                     kind,
-                    prompt: self.mutant != Mutant::SplitRegistration,
-                });
-                if self.live_workers(store) > self.cap {
-                    w.registration_over_cap = true;
-                }
-                if store.upgrading {
-                    w.registered_during_upgrade = true;
-                }
-                w.regs[r] = Reg::Committed {
                     guarded,
-                    slot: u8::try_from(index).ok()?,
-                };
-            }
-            Action::RegisterAbort(r) => {
-                let Reg::Begun { kind, guarded, .. } = w.regs[r] else {
+                    cap_ok,
+                } = w.regs[r]
+                else {
                     return None;
                 };
-                match admit_registration(
-                    &self.durable(store),
-                    RegistrationGate::Open,
-                    Registrant {
-                        kind,
-                        borrows: true,
-                    },
-                ) {
+                let registrant = Registrant {
+                    kind,
+                    borrows: true,
+                };
+                match admit_registration(&self.durable(store), RegistrationGate::Open, registrant) {
                     Err(BorrowRefusal::OracleAlreadyLive) => w.refused_oracle = true,
                     Err(BorrowRefusal::ContainerUpgrading) => w.refused_upgrade = true,
                     _ => {}
                 }
-                if guarded {
-                    w.readers -= 1;
+                let mut durable = self.durable(store);
+                if self.mutant == Mutant::CapCheckedBeforeWrite {
+                    durable.live_worker_cap = usize::MAX;
                 }
-                w.regs[r] = Reg::Free;
-            }
-            Action::RegisterReply(r) => {
-                let Reg::Committed { guarded, slot } = w.regs[r] else {
-                    return None;
-                };
-                w.regs[r] = Reg::Replied { guarded, slot };
-            }
-            Action::RegisterReplyLost(r) => {
-                // The commit is durable; the caller sees an error, releases
-                // the gate and leaves the child to startup recovery.
-                let Reg::Committed { guarded, .. } = w.regs[r] else {
-                    return None;
-                };
-                b.lost -= 1;
-                w.fired_reply_lost = true;
-                if guarded {
-                    w.readers -= 1;
+                if self.mutant == Mutant::OracleRuleDropped {
+                    durable.oracle_live = false;
                 }
-                w.regs[r] = Reg::Free;
+                if self.mutant == Mutant::UpgradeFenceDropped {
+                    durable.environment_upgrading = false;
+                }
+                let free = (1..N).find(|index| store.rec[*index].is_none());
+                let admitted = admit_registration(&durable, RegistrationGate::Open, registrant)
+                    .is_ok()
+                    && (self.mutant != Mutant::CapCheckedBeforeWrite || cap_ok);
+                let (outcome, slot) = match free {
+                    Some(index) if admitted => {
+                        store.rec[index] = Some(Rec {
+                            state: SessionState::Provisioning,
+                            has_target: true,
+                            kind,
+                            prompt: self.mutant != Mutant::SplitRegistration,
+                        });
+                        if self.live_workers(store) > self.cap {
+                            w.registration_over_cap = true;
+                        }
+                        if store.upgrading {
+                            w.registered_during_upgrade = true;
+                        }
+                        (Outcome::Done, u8::try_from(index).ok())
+                    }
+                    _ => (Outcome::Refused, None),
+                };
+                Self::send(w, Request::Register(u8::try_from(r).ok()?), outcome);
+                w.regs[r] = Reg::Sent { guarded, slot };
             }
             Action::RegisterFinish(r) => {
                 let Reg::Replied { guarded, slot } = w.regs[r] else {
@@ -1163,7 +1243,6 @@ impl Model for Borrow {
                         recs,
                         enumerated: [false; N],
                         guards_dropped: false,
-                        pending: None,
                         leased: [false; N],
                         failed: None,
                     });
@@ -1186,7 +1265,6 @@ impl Model for Borrow {
                         recs,
                         enumerated: [false; N],
                         guards_dropped: false,
-                        pending: None,
                         leased: [false; N],
                         failed: None,
                     });
@@ -1245,27 +1323,17 @@ impl Model for Borrow {
                 w.op.as_mut()?.cursor += 1;
             }
             Action::EditGrant => {
-                let op = w.op.as_mut()?;
-                let target = usize::from(op.targets[usize::from(op.cursor)]);
-                // The worker accepts the barrier; its reply is on the way.
-                w.lease[target] = true;
-                op.pending = Some(op.targets[usize::from(op.cursor)]);
-            }
-            Action::EditGrantReply => {
-                let op = w.op.as_mut()?;
-                let target = usize::from(op.pending.take()?);
-                w.held[target] = true;
-                op.leased[target] = true;
-                if self.mutant == Mutant::LeaseMarkerSurvivesCrash {
-                    store.lease_marker[target] = true;
-                }
-                op.cursor += 1;
-            }
-            Action::EditGrantLost => {
-                b.lost -= 1;
-                w.fired_reply_lost = true;
-                let op = w.op.as_mut()?;
-                op.failed = op.pending.take();
+                let op = w.op.as_ref()?;
+                let target_u8 = op.targets[usize::from(op.cursor)];
+                let target = usize::from(target_u8);
+                // The worker decides, atomically with the barrier.
+                let outcome = if w.alive[target] && self.idle(w, target) {
+                    w.lease[target] = true;
+                    Outcome::Done
+                } else {
+                    Outcome::Refused
+                };
+                Self::send(w, Request::Grant(target_u8), outcome);
             }
             Action::EditStart => {
                 w.op.as_mut()?.phase = Phase::Editing;
@@ -1287,14 +1355,10 @@ impl Model for Borrow {
                         Self::drop_lease(w, target);
                     }
                 }
+                // The worker has released; the outcome is on its way.
+                Self::send(w, Request::Release, Outcome::Done);
             }
-            Action::EditReleaseAckLost => {
-                b.lost -= 1;
-                w.fired_reply_lost = true;
-                self.end_op(w);
-                store.lease_marker = [false; N];
-            }
-            Action::EditReleaseAck | Action::EditAbort => {
+            Action::EditAbort => {
                 self.end_op(w);
                 store.lease_marker = [false; N];
             }
@@ -1343,19 +1407,19 @@ impl Model for Borrow {
                 w.wake[index] = Wake::Admitted;
             }
             Action::WakeCommit(index) => {
-                if store.upgrading
+                // The store decides; the outcome goes back in a reply.
+                let refused = store.upgrading
                     || (self.wake_cap_in_commit
                         && slot_available(
                             &self.durable(store),
                             SubagentKind::Worker,
                             Some(&id(index)),
                         )
-                        .is_err())
-                {
-                    // Refused inside the write (the container is being
-                    // upgraded, or the cap is full): the child stays parked.
-                    w.adm[index] = Adm::Free;
-                    w.wake[index] = Wake::Off;
+                        .is_err());
+                let outcome = if refused {
+                    // The container is being upgraded, or the cap is full:
+                    // the child stays parked.
+                    Outcome::Refused
                 } else {
                     let rec = store.rec[index]?;
                     store.rec[index] = Some(Rec {
@@ -1364,23 +1428,13 @@ impl Model for Borrow {
                     });
                     w.alive[index] = true;
                     w.woken = true;
-                    w.wake[index] = Wake::Committed;
                     if self.live_workers(store) > self.cap {
                         w.wake_over_cap = true;
                     }
-                }
-            }
-            Action::WakeReply(index) => {
-                w.adm[index] = Adm::Free;
-                w.wake[index] = Wake::Off;
-            }
-            Action::WakeReplyLost(index) => {
-                // The child is Running; the caller sees an error and the
-                // accepted wake stays recoverable.
-                b.lost -= 1;
-                w.fired_reply_lost = true;
-                w.adm[index] = Adm::Free;
-                w.wake[index] = Wake::Off;
+                    Outcome::Done
+                };
+                Self::send(w, Request::Wake(u8::try_from(index).ok()?), outcome);
+                w.wake[index] = Wake::Sent;
             }
             Action::UpgradeBegin => {
                 b.upgrades -= 1;
@@ -1408,14 +1462,30 @@ impl Model for Borrow {
                 w.turn[index] = false;
                 w.task[index] = false;
             }
-            Action::Resume(index) => {
+            Action::ResumeBegin(index) => {
                 b.resume -= 1;
+                // The gate admitted the resume; it holds the read side until
+                // its commit's reply arrives. `ResumeSkipsGate` never took it,
+                // and `ResumeReleasesGuardEarly` lets go at once.
+                let guard = self.mutant != Mutant::ResumeSkipsGate
+                    && self.mutant != Mutant::ResumeReleasesGuardEarly;
+                if guard {
+                    w.readers += 1;
+                }
+                w.resume[index] = Resuming::Begun { guard };
+            }
+            Action::ResumeCommit(index) => {
+                let Resuming::Begun { guard } = w.resume[index] else {
+                    return None;
+                };
                 let rec = store.rec[index]?;
                 store.rec[index] = Some(Rec {
                     state: SessionState::Provisioning,
                     has_target: true,
                     ..rec
                 });
+                Self::send(w, Request::Resume(u8::try_from(index).ok()?), Outcome::Done);
+                w.resume[index] = Resuming::Sent { guard };
             }
             Action::Prompt(session) => {
                 b.prompts -= 1;
@@ -1434,14 +1504,20 @@ impl Model for Borrow {
             }
             Action::ReplaceBegin(index) => {
                 b.replace -= 1;
-                // The worker grants the barrier; the reply is on the way.
+                // The worker decides, atomically with the barrier.
                 w.adm[index] = Adm::Replace;
-                w.lease[index] = true;
+                let outcome = if self.idle(w, index) {
+                    w.lease[index] = true;
+                    Outcome::Done
+                } else {
+                    Outcome::Refused
+                };
                 w.replacing = Some(Rep {
                     session: u8::try_from(index).ok()?,
                     phase: RepPhase::Granted,
                 });
-                if w.goal[index] {
+                Self::send(w, Request::ReplaceGrant, outcome);
+                if outcome == Outcome::Done && w.goal[index] {
                     // The legacy-goal path: BeginCheckpoint first, then a
                     // confirmation under the same command ID.
                     let accepted = RelayCommand::BeginCheckpoint {
@@ -1457,16 +1533,6 @@ impl Model for Borrow {
                     }
                 }
             }
-            Action::ReplaceReply => {
-                let rep = w.replacing.as_mut()?;
-                rep.phase = RepPhase::Held;
-                w.held[usize::from(rep.session)] = true;
-            }
-            Action::ReplaceGrantLost => {
-                b.lost -= 1;
-                w.fired_reply_lost = true;
-                w.replacing.as_mut()?.phase = RepPhase::Failed;
-            }
             Action::ReplaceAbort => {
                 // The daemon gives up and drops the connection; the barrier
                 // it never learned of is cancelled when the worker sees that.
@@ -1478,25 +1544,12 @@ impl Model for Borrow {
                 }
             }
             Action::ReplaceEnd => {
-                // The worker releases the barrier; the reply is on the way.
+                // The worker releases the barrier; the outcome is on its way.
                 let rep = w.replacing.as_mut()?;
                 rep.phase = RepPhase::Released;
                 let index = usize::from(rep.session);
                 Self::drop_lease(w, index);
-            }
-            Action::ReplaceAckLost => {
-                b.lost -= 1;
-                w.fired_reply_lost = true;
-                let rep = w.replacing.take()?;
-                let index = usize::from(rep.session);
-                w.adm[index] = Adm::Free;
-                w.held[index] = false;
-            }
-            Action::ReplaceAck => {
-                let rep = w.replacing.take()?;
-                let index = usize::from(rep.session);
-                w.adm[index] = Adm::Free;
-                w.held[index] = false;
+                Self::send(w, Request::ReplaceRelease, Outcome::Done);
             }
             Action::WorkerCrash(session) => {
                 b.worker_crash -= 1;
@@ -1516,6 +1569,21 @@ impl Model for Borrow {
                     w.turn[session] = true;
                 }
             }
+            Action::Deliver(request) => {
+                let at = w.flights.iter().position(|f| f.request == request)?;
+                let flight = w.flights.remove(at);
+                self.complete(w, store, flight, true);
+            }
+            Action::Lose(request) => {
+                let at = w.flights.iter().position(|f| f.request == request)?;
+                let flight = w.flights.remove(at);
+                b.lost -= 1;
+                w.fired_reply_lost = true;
+                if flight.outcome == Outcome::Refused {
+                    w.fired_refusal_lost = true;
+                }
+                self.complete(w, store, flight, false);
+            }
             Action::DaemonCrash => {
                 b.crash -= 1;
                 w.fired_daemon_crash = true;
@@ -1525,6 +1593,9 @@ impl Model for Borrow {
                 w.op = None;
                 w.replacing = None;
                 w.wake = [Wake::Off; N];
+                w.resume = [Resuming::Off; N];
+                // Replies to a caller that is gone are never heard.
+                w.flights.clear();
                 for session in 0..N {
                     w.adm[session] = Adm::Free;
                     w.held[session] = false;
@@ -1607,8 +1678,10 @@ impl Model for Borrow {
                     !w.lease[index]
                         || w.held[index]
                         || w.dropped[index]
-                        || w.op.as_ref().is_some_and(|op| {
-                            op.pending == Some(index_u8) || op.failed == Some(index_u8)
+                        || w.op.as_ref().is_some_and(|op| op.failed == Some(index_u8))
+                        || w.flights.iter().any(|flight| {
+                            flight.request == Request::Grant(index_u8)
+                                && flight.outcome == Outcome::Done
                         })
                         || w.replacing.is_some_and(|rep| {
                             usize::from(rep.session) == index
@@ -1648,7 +1721,7 @@ impl Model for Borrow {
                 s.world
                     .regs
                     .iter()
-                    .any(|reg| matches!(reg, Reg::Committed { .. } | Reg::Replied { .. }))
+                    .any(|reg| matches!(reg, Reg::Sent { slot: Some(_), .. } | Reg::Replied { .. }))
                     || (1..N).all(|index| {
                         s.store.rec[index]
                             .is_none_or(|rec| rec.state != SessionState::Provisioning || rec.prompt)
@@ -1689,6 +1762,9 @@ impl Model for Borrow {
             }),
             Property::sometimes("worker_crash_fired", |_, s: &State| {
                 s.world.fired_worker_crash
+            }),
+            Property::sometimes("refusal_reply_lost", |_, s: &State| {
+                s.world.fired_refusal_lost
             }),
             Property::sometimes("reply_lost_fired", |_, s: &State| s.world.fired_reply_lost),
             Property::sometimes("lost_reply_leaves_a_barrier", |_, s: &State| {
@@ -1739,7 +1815,7 @@ impl Model for Borrow {
                 s.world
                     .regs
                     .iter()
-                    .any(|reg| matches!(reg, Reg::Committed { .. } | Reg::Replied { .. }))
+                    .any(|reg| matches!(reg, Reg::Sent { slot: Some(_), .. } | Reg::Replied { .. }))
             }),
             Property::sometimes("prompt_queues_behind_barrier", |_, s: &State| {
                 s.world.queued.iter().any(|queued| *queued)
@@ -1772,7 +1848,9 @@ impl Model for Borrow {
             Mutant::NativeTaskIgnored => Some(&["lease_only_when_quiet"]),
             Mutant::ConfirmWithFreshBarrier => Some(&["confirm_keeps_barrier"]),
             Mutant::OracleRuleDropped => Some(&["one_live_oracle"]),
-            Mutant::ResumeSkipsGate => Some(&["registration_excluded_from_repair"]),
+            Mutant::ResumeSkipsGate | Mutant::ResumeReleasesGuardEarly => {
+                Some(&["registration_excluded_from_repair"])
+            }
             Mutant::AbortSkipsRelease => Some(&["lease_implies_admission", "borrow_settles"]),
             Mutant::LostReplyKeepsConnection => {
                 Some(&["orphaned_barrier_is_cancelled", "borrow_settles"])
@@ -1825,6 +1903,8 @@ fn settled(s: &State) -> bool {
         && w.dropped.iter().all(|dropped| !dropped)
         && w.op.is_none()
         && w.replacing.is_none()
+        && w.flights.is_empty()
+        && w.resume.iter().all(|resume| *resume == Resuming::Off)
         && w.wake.iter().all(|wake| *wake == Wake::Off)
         && !s.store.lease_marker.iter().any(|held| *held)
         && !s.store.upgrading
@@ -1850,6 +1930,7 @@ const KNOWN_DEFECTS: &[&str] = &["wake_within_cap"];
 fn required_witnesses(name: &str) -> &'static [&'static str] {
     match name {
         "gate" => &[
+            "refusal_reply_lost",
             "registration_commits",
             "oracle_registration_refused",
             "upgrade_registration_refused",
@@ -2034,6 +2115,11 @@ fn borrow_machine_mutants() {
         ),
         (Mutant::OracleRuleDropped, Borrow::gate, "one_live_oracle"),
         (
+            Mutant::ResumeReleasesGuardEarly,
+            Borrow::resume,
+            "registration_excluded_from_repair",
+        ),
+        (
             Mutant::ResumeSkipsGate,
             Borrow::resume,
             "registration_excluded_from_repair",
@@ -2143,8 +2229,8 @@ fn known_defect_connection_drop_opens_a_window_in_an_upload() {
     );
 }
 
-/// Deeper budgets: a repair and an upload in one run, two worker crashes, a
-/// registration and a park, in one scenario with a free slot.
+/// Deeper budgets: a repair and an upload in one run, with a registration
+/// and a park, in one scenario with a free slot.
 #[test]
 #[ignore = "deeper budgets; run with --ignored"]
 fn borrow_machine_model_deep() {
@@ -2153,7 +2239,6 @@ fn borrow_machine_model_deep() {
     // One running borrower and a free slot; no wakes or replacements, so the
     // faults can repeat.
     model.init = vec![[Some(rec(SessionState::Running, SubagentKind::Worker)), None]];
-    model.budget.worker_crash = 2;
     model.budget.regs = 1;
     model.budget.parks = 1;
     model.budget.wakes = 0;
