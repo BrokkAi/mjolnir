@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 struct State {
     daemon_handback: Option<u8>,
     daemon_request_id: Option<u8>,
+    handback_store_reply_pending: bool,
+    handback_store_reply_lost: bool,
+    daemon_handback_reply_pending: bool,
+    daemon_handback_reply_lost: bool,
     local_request_id: Option<u8>,
     review_open: bool,
     queued: bool,
@@ -83,6 +87,10 @@ enum Action {
     CloseReview,
     Notice,
     DaemonHandback,
+    HandbackStoreReply,
+    LoseHandbackStoreReply,
+    DaemonHandbackReply,
+    LoseDaemonHandbackReply,
     LocalHandback,
     End,
     ReminderReply,
@@ -208,6 +216,10 @@ impl Model for HandbackModel {
             .map(|(unanswered, allow_not_news)| State {
                 daemon_handback: None,
                 daemon_request_id: None,
+                handback_store_reply_pending: false,
+                handback_store_reply_lost: false,
+                daemon_handback_reply_pending: false,
+                daemon_handback_reply_lost: false,
                 local_request_id: None,
                 review_open: false,
                 queued: false,
@@ -301,11 +313,23 @@ impl Model for HandbackModel {
         if !s.ended && !s.review_open && !s.queued {
             // Most scenarios use one route. The cross-route defect scenario
             // includes the additional daemon handback actor.
-            if self.both_routes && s.daemon_handback.is_none() {
+            if self.both_routes && s.daemon_up && s.worker_up && s.daemon_handback.is_none() {
                 out.push(Action::DaemonHandback);
             }
             if s.handbacks.is_empty() {
                 out.push(Action::LocalHandback);
+            }
+        }
+        if s.daemon_up && s.worker_up && s.handback_store_reply_pending {
+            out.push(Action::HandbackStoreReply);
+            if !s.handback_store_reply_lost {
+                out.push(Action::LoseHandbackStoreReply);
+            }
+        }
+        if s.worker_up && s.daemon_handback_reply_pending {
+            out.push(Action::DaemonHandbackReply);
+            if !s.daemon_handback_reply_lost {
+                out.push(Action::LoseDaemonHandbackReply);
             }
         }
         if !s.ended {
@@ -432,6 +456,8 @@ impl Model for HandbackModel {
                 n.reminder_store_reply_pending = false;
                 n.notice_reply_pending = false;
                 n.settlement_reply_pending = false;
+                n.handback_store_reply_pending = false;
+                n.daemon_handback_reply_pending = false;
                 n.reminder_judged = false;
             }
             Action::RestartDaemon => n.daemon_up = true,
@@ -439,6 +465,8 @@ impl Model for HandbackModel {
                 n.worker_up = false;
                 n.worker_crashed = true;
                 n.peer_inflight = false;
+                n.handback_store_reply_pending = false;
+                n.daemon_handback_reply_pending = false;
                 if s.ended {
                     n.peer_attempted = true;
                 }
@@ -509,6 +537,20 @@ impl Model for HandbackModel {
             Action::DaemonHandback => {
                 n.daemon_handback = Some(1);
                 n.daemon_request_id = Some(1);
+                n.handback_store_reply_pending = true;
+            }
+            Action::HandbackStoreReply => {
+                n.handback_store_reply_pending = false;
+                n.daemon_handback_reply_pending = true;
+            }
+            Action::LoseHandbackStoreReply => {
+                n.handback_store_reply_pending = false;
+                n.handback_store_reply_lost = true;
+            }
+            Action::DaemonHandbackReply => n.daemon_handback_reply_pending = false,
+            Action::LoseDaemonHandbackReply => {
+                n.daemon_handback_reply_pending = false;
+                n.daemon_handback_reply_lost = true;
             }
             Action::LocalHandback => {
                 // Request 2 is a new ID, so request 1's daemon binding does not
@@ -944,6 +986,16 @@ impl Model for HandbackModel {
                         && (!s.unanswered || s.parent_told_unanswered))
             }),
         ];
+        if self.both_routes {
+            props.push(Property::sometimes(
+                "handback_store_reply_loss_reachable",
+                |_, s: &State| s.handback_store_reply_lost,
+            ));
+            props.push(Property::sometimes(
+                "daemon_handback_reply_loss_reachable",
+                |_, s: &State| s.daemon_handback_reply_lost,
+            ));
+        }
         if self.parent_closes {
             props.push(Property::sometimes("not_news_reachable", |_, s: &State| {
                 s.not_news
@@ -1040,6 +1092,21 @@ fn known_defect_daemon_then_local_retry_can_use_two_reports() {
         started.elapsed()
     );
     println!("{:?}", checker.assert_any_discovery("one_handback_text"));
+    checker.assert_any_discovery("handback_store_reply_loss_reachable");
+    checker.assert_any_discovery("daemon_handback_reply_loss_reachable");
+    for fault in [
+        "daemon_crash_reachable",
+        "worker_crash_reachable",
+        "query_reply_loss_reachable",
+        "peer_reply_loss_reachable",
+        "reminder_reply_loss_reachable",
+        "reminder_store_reply_loss_reachable",
+        "notice_reply_loss_reachable",
+        "settlement_reply_loss_reachable",
+        "outbox_reply_loss_reachable",
+    ] {
+        checker.assert_any_discovery(fault);
+    }
 }
 
 // Known defect: #1809: a lost peer acknowledgement can outlive both dedup windows.
