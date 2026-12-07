@@ -1,0 +1,910 @@
+// Port of the start-session tests of mj-server/src/server/api/tests.rs.
+//
+// A start request that waits for the controller's answer runs on a goroutine of
+// its own (startSessionAwaitingAction), as the Rust tests spawn the future. A
+// panic in such a request, a stub another unit has not filled yet, surfaces on
+// the test goroutine, where `defer skipIfUnported(t)` sees it.
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// acceptedSession is `ActionOutcome::Accepted { session_id: Some(id), notice: None }`.
+func acceptedSession(id string) ActionOutcome { return ActionOutcomeAccepted{ID: &id} }
+
+// startSessionAwaitingAction starts a start request on a goroutine of its own
+// and waits for the action it forwards to the controller. A request that
+// answers first fails the test with its answer, as the `select!` of the Rust
+// tests does.
+func startSessionAwaitingAction(t *testing.T, app http.Handler, server *testServer, body string) (*pending[*httptest.ResponseRecorder], ControllerRequest) {
+	t.Helper()
+	response := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, body) })
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	forwarded := make(chan ControllerRequest, 1)
+	go func() {
+		if action, ok := server.actions.Recv(ctx); ok {
+			forwarded <- action
+		}
+	}()
+	select {
+	case action := <-forwarded:
+		return response, action
+	case <-response.done:
+		// Await panics when the handler did: a stub another unit fills.
+		answered := response.Await(t)
+		t.Fatalf("start returned before its action: %d %s", answered.Code, answered.Body.String())
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for the start action")
+	}
+	panic("unreachable")
+}
+
+// requireNewAction is `let ControllerAction::New { .. } = &request.action else { panic! }`.
+func requireNewAction(t *testing.T, request ControllerRequest) ControllerActionNew {
+	t.Helper()
+	action, ok := request.Action.(ControllerActionNew)
+	if !ok {
+		t.Fatalf("expected a New action, got %#v", request.Action)
+	}
+	return action
+}
+
+// startFollowupString is `followup.field.as_deref() == Some(want)`.
+func startFollowupString(got *string, want string) bool { return got != nil && *got == want }
+
+// startErrorMessage is `json_body(response).await["error"].as_str().unwrap()`.
+func startErrorMessage(t *testing.T, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	message, ok := jsonBody(t, response)["error"].(string)
+	if !ok {
+		t.Fatalf("no error message in %s", response.Body.String())
+	}
+	return message
+}
+
+// startBodyText is `json_body(response).await.to_string()`: the response as
+// serde_json prints a value.
+func startBodyText(t *testing.T, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	return mustMarshal(t, mustParse(t, response.Body.String()))
+}
+
+func TestBareSessionStartWithPrimaryForwardsModelAndEffortToFollowup(t *testing.T) {
+	defer skipIfUnported(t)
+	preferencesPath := filepath.Join(t.TempDir(), "go.json")
+	xhigh := "xhigh"
+	backend := &FakeBackend{
+		subagentConfiguration: &core.SubagentConfig{
+			Primary: []core.SubagentChoice{{Model: "gpt-6.1-sol", Effort: &xhigh}},
+		},
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered:     []accounts.SubagentCandidate{candidateOfferingWithEfforts("codex-1", 80, "gpt-6.1-sol", []string{"high", "xhigh"})},
+			Unavailable: [][2]string{},
+		},
+	}
+	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
+		snapshot.PrimaryConfigured = true
+	}, preferencesPath)
+	response, request := startSessionAwaitingAction(t, app, server, `{"bundle_id":"hel","target_id":"podman"}`)
+	if action := requireNewAction(t, request); action.ProfileID != "codex-1" {
+		t.Fatalf("profile = %q, want codex-1", action.ProfileID)
+	}
+	request.Reply.Send(acceptedSession("sess-primary-1"))
+	if got := response.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+	followups := backend.followups.All()
+	if len(followups) != 1 {
+		t.Fatalf("%d followups, want 1", len(followups))
+	}
+	if !startFollowupString(followups[0].Followup.Model, "gpt-6.1-sol") {
+		t.Fatalf("model = %v", followups[0].Followup.Model)
+	}
+	if !startFollowupString(followups[0].Followup.Effort, "xhigh") {
+		t.Fatalf("effort = %v", followups[0].Followup.Effort)
+	}
+}
+
+func TestModelFirstSessionStartSelectsTheProfileThatOffersTheModel(t *testing.T) {
+	defer skipIfUnported(t)
+	preferencesPath := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, preferencesPath, "codex-1", "podman")
+	backend := &FakeBackend{
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				candidateOfferingWithEfforts("codex-1", 80, "gpt-6.6", []string{}),
+				candidateOfferingForHarness("grok-main", 80, "grok-4.6", core.HarnessKindGrok),
+			},
+			Unavailable: [][2]string{},
+		},
+	}
+	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
+		snapshot.Profiles = append(snapshot.Profiles, ViewerProfile{ID: "grok-main", HarnessKind: "grok"})
+	}, preferencesPath)
+	response, request := startSessionAwaitingAction(t, app, server, `{"bundle_id":"hel","model":"grok-4.6","effort":"high"}`)
+
+	if action := requireNewAction(t, request); action.ProfileID != "grok-main" {
+		t.Fatalf("profile = %q, want grok-main", action.ProfileID)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+	if got := response.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+	followups := backend.followups.All()
+	if len(followups) != 1 {
+		t.Fatalf("%d followups, want 1", len(followups))
+	}
+	if followups[0].SessionID != "session-2" {
+		t.Fatalf("session = %q", followups[0].SessionID)
+	}
+	if !startFollowupString(followups[0].Followup.Model, "grok-4.6") {
+		t.Fatalf("model = %v", followups[0].Followup.Model)
+	}
+	if !startFollowupString(followups[0].Followup.Effort, "high") {
+		t.Fatalf("effort = %v", followups[0].Followup.Effort)
+	}
+}
+
+// Hard-won: 0bb46ff94: the create API checked the enabled-only snapshot, so `mj new --profile <disabled>` was refused.
+func TestSessionStartAcceptsANamedDisabledProfileButNotADisabledSavedDefault(t *testing.T) {
+	defer skipIfUnported(t)
+	preferencesPath := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, preferencesPath, "gemini", "podman")
+	app, server := apiAppWithPreferences(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		snapshot.DisabledProfileIDs = map[string]struct{}{"gemini": {}}
+	}, preferencesPath)
+
+	response := startRequest(app, `{"bundle_id":"hel"}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	if body := startBodyText(t, response); !strings.Contains(body, `the saved default names an unknown profile \"gemini\"`) {
+		t.Fatalf("%s", body)
+	}
+
+	started, request := startSessionAwaitingAction(t, app, server, `{"profile_id":"gemini","target_id":"podman","bundle_id":"hel"}`)
+	if action := requireNewAction(t, request); action.ProfileID != "gemini" {
+		t.Fatalf("profile = %q, want gemini", action.ProfileID)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+	if got := started.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+}
+
+func TestModelFirstSessionStartReportsIncompatibleProfilesInTheApiError(t *testing.T) {
+	preferencesPath := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, preferencesPath, "codex-1", "podman")
+	backend := &FakeBackend{
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered:     []accounts.SubagentCandidate{candidateOfferingWithEfforts("codex-1", 80, "gpt-6.6", []string{})},
+			Unavailable: [][2]string{{"claude-2", "authentication expired"}},
+		},
+	}
+	app, server := apiAppWithPreferences(t, backend, nil, preferencesPath)
+
+	response := startRequest(app, `{"bundle_id":"hel","model":"grok-4.6"}`)
+	pretty, err := core.SerdeJSONPretty(jsonBody(t, response))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := fmt.Sprintf("HTTP %d\n%s\n", response.Code, pretty)
+	core.AssertGolden(t, "testdata", "start-model-incompatible-profile", rendered)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
+	}
+	if !noAction(server.actions) {
+		t.Fatal("an incompatible model is refused before session creation")
+	}
+}
+
+func TestStartWithoutLaterHistoryNeedsAtAndReachesTheController(t *testing.T) {
+	defer skipIfUnported(t)
+	app, server := apiApp(t, &FakeBackend{}, nil)
+
+	response := startRequest(app, startBody(`,"no_later_history":true`))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(startBodyText(t, response), "requires `at`") {
+		t.Fatalf("the refusal names the missing field: %s", response.Body.String())
+	}
+	if !noAction(server.actions) {
+		t.Fatal("a refused start reached the controller")
+	}
+
+	at := "0123456789abcdef0123456789abcdef01234567"
+	base := "89abcdef0123456789abcdef0123456789abcdef"
+	_, request := startSessionAwaitingAction(t, app, server, startBody(
+		fmt.Sprintf(`,"at":"%s","base":"%s","no_later_history":true`, at, base)))
+	action := requireNewAction(t, request)
+	if action.At == nil || *action.At != at {
+		t.Fatalf("at = %v, want %s", action.At, at)
+	}
+	if action.Base == nil || *action.Base != base {
+		t.Fatalf("base = %v, want %s", action.Base, base)
+	}
+	if !action.NoLaterHistory {
+		t.Fatal("no_later_history was not forwarded")
+	}
+}
+
+// Hard-won: d91504f8: API-created container sessions had no CPU or memory limits.
+func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.T) {
+	defer skipIfUnported(t)
+	backend := &FakeBackend{}
+	app, server := apiApp(t, backend, nil)
+
+	oldName := startRequest(app, startBody(`,"no_mailbox":true`))
+	if oldName.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", oldName.Code, oldName.Body.String())
+	}
+	if !noAction(server.actions) {
+		t.Fatal("a refused start reached the controller")
+	}
+
+	response, request := startSessionAwaitingAction(t, app, server, startBody(
+		`,"prompt":"add a README line","no_github_events":true,"no_github_credentials":true,"remember_container_size":true`))
+	// A container session is never created without a limit. The Rust test's
+	// empty mounts and dirty acknowledgements are nil here: the handler leaves
+	// both unset.
+	allocation := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{
+		Cpus:        core.BaselineContainerCpus,
+		MemoryBytes: core.BaselineContainerMemoryBytes,
+	})
+	want := ControllerActionNew{
+		Oracle:                nil,
+		OracleChoice:          nil,
+		RememberLaunchChoices: false,
+		RememberContainerSize: true,
+		Review:                nil,
+		NoProjectMemory:       false,
+		NoGithubEvents:        true,
+		NoGithubCredentials:   true,
+		NotificationsIgnored:  false,
+		At:                    nil,
+		Branch:                nil,
+		Base:                  nil,
+		NoLaterHistory:        false,
+		Subagents:             nil,
+		CreateManagedWorktree: nil,
+		WorkspaceID:           fakeWorkspaceRecord("existing").ID,
+		ProfileID:             "codex-1",
+		BundleID:              "hel",
+		TargetID:              "podman",
+		ResourceAllocation:    &allocation,
+		Title:                 nil,
+		ProjectDirectory:      nil,
+		AdditionalMounts:      nil,
+		DirtyAck:              nil,
+	}
+	if !reflect.DeepEqual(request.Action, ControllerAction(want)) {
+		t.Fatalf("action = %#v\nwant     %#v", request.Action, want)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+
+	answered := response.Await(t)
+	if answered.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", answered.Code, answered.Body.String())
+	}
+	if got := jsonBody(t, answered)["session_id"]; got != "session-2" {
+		t.Fatalf("session_id = %v", got)
+	}
+	followups := backend.followups.All()
+	if len(followups) != 1 {
+		t.Fatalf("%d followups, want 1", len(followups))
+	}
+	if followups[0].SessionID != "session-2" {
+		t.Fatalf("session = %q", followups[0].SessionID)
+	}
+	if !startFollowupString(followups[0].Followup.Prompt, "add a README line") {
+		t.Fatalf("the first prompt is the backend's to submit once the harness is ready: %v", followups[0].Followup.Prompt)
+	}
+}
+
+// Hard-won: e47f4581: session creation ignored configured profiles outside the sub-agent pool.
+func TestStartWithoutAProfileSelectsFromAllConfiguredProfilesByQuota(t *testing.T) {
+	defer skipIfUnported(t)
+	preferences := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, preferences, "codex-1", "podman")
+	eligibleCandidates := accounts.SubagentCandidates{
+		Offered: []accounts.SubagentCandidate{
+			candidateOffering("codex-1", 0, "luna"),
+			candidateOfferingWithEfforts("quota-wrong-effort", 99, "luna", []string{"low"}),
+			candidateOffering("quota-winner", 0, "luna"),
+		},
+		Unavailable: [][2]string{},
+	}
+	sessionCandidates := accounts.SubagentCandidates{
+		Offered:     append(slices.Clone(eligibleCandidates.Offered), candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude)),
+		Unavailable: [][2]string{},
+	}
+	backend := &FakeBackend{
+		sessionModelCandidates:  &sessionCandidates,
+		subagentModelCandidates: &eligibleCandidates,
+	}
+	const expected = "claude4"
+	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
+		snapshot.Profiles = append(snapshot.Profiles,
+			ViewerProfile{ID: "quota-winner", HarnessKind: "codex"},
+			ViewerProfile{ID: "claude4", HarnessKind: "claude"})
+	}, preferences)
+
+	response, request := startSessionAwaitingAction(t, app, server, `{"bundle_id":"hel","model":"luna","effort":"high","prompt":"go"}`)
+	if action := requireNewAction(t, request); action.ProfileID != expected {
+		t.Fatalf("profile = %q, want %s", action.ProfileID, expected)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+	if got := response.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+	followups := backend.followups.All()
+	if len(followups) == 0 {
+		t.Fatal("no followup")
+	}
+	if !startFollowupString(followups[0].Followup.Model, "luna") ||
+		!startFollowupString(followups[0].Followup.Effort, "high") ||
+		!startFollowupString(followups[0].Followup.Prompt, "go") {
+		t.Fatalf("followup = %+v", followups[0].Followup)
+	}
+}
+
+// Hard-won: 4b84c75cf: weighted draws made the valid Codex winner nondeterministic.
+func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
+	backend := &FakeBackend{
+		subagentConfiguration: &core.SubagentConfig{
+			Straightforward: []core.SubagentChoice{{Model: "luna"}},
+			Subtle:          []core.SubagentChoice{{Model: "luna"}},
+		},
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				candidateOffering("codex-1", 5, "luna"),
+				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
+			},
+			Unavailable: [][2]string{},
+		},
+		subagentModelCandidates: &accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				// Keep the cross-profile assertion independent of the weighted random draw.
+				candidateOffering("codex-1", 0, "luna"),
+				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
+			},
+			Unavailable: [][2]string{},
+		},
+	}
+
+	selection, err := ResolveSubagentPolicySelection(context.Background(), backend, "codex-1",
+		&core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: false},
+		core.SubagentTaskTypeStraightforward)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Rust selection releases its reservation when it is dropped.
+	defer selection.Reservation.CommitSession(nil)
+
+	if selection.ProfileID != "claude4" {
+		t.Fatalf("profile = %q, want claude4", selection.ProfileID)
+	}
+}
+
+func TestStartWithoutAProfileLoadBalancesWithAndWithoutExplicitEffort(t *testing.T) {
+	defer skipIfUnported(t)
+	preferences := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, preferences, "codex-1", "podman")
+	backend := &FakeBackend{
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				candidateOfferingForHarness("kimi-1", 80, "luna", core.HarnessKindKimi),
+				candidateOffering("codex-1", 80, "luna"),
+			},
+			Unavailable: [][2]string{},
+		},
+	}
+	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
+		snapshot.Profiles = append(snapshot.Profiles, ViewerProfile{ID: "kimi-1", HarnessKind: "kimi"})
+	}, preferences)
+
+	high := "high"
+	for _, target := range []string{"podman", "raw"} {
+		for _, effort := range []*string{nil, &high} {
+			selected := map[string]struct{}{}
+			// Exercise both session-selection paths through the public API. With
+			// equal weights, missing either account in 64 draws has probability 2^-63.
+			for range 64 {
+				body := map[string]any{"bundle_id": "hel", "target_id": target, "model": "luna"}
+				if target == "raw" {
+					body["project_directory"] = "/work/project"
+				}
+				if effort != nil {
+					body["effort"] = *effort
+				}
+				encoded, err := core.SerdeJSON(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				response, request := startSessionAwaitingAction(t, app, server, string(encoded))
+				action := requireNewAction(t, request)
+				if !slices.Contains([]string{"codex-1", "kimi-1"}, action.ProfileID) {
+					t.Fatalf("profile = %q", action.ProfileID)
+				}
+				selected[action.ProfileID] = struct{}{}
+				request.Reply.Send(acceptedSession("session-2"))
+				if got := response.Await(t).Code; got != http.StatusCreated {
+					t.Fatalf("status = %d, want 201", got)
+				}
+			}
+			if len(selected) != 2 {
+				t.Fatalf("model-first launches must spread across accounts, even with a saved default: %v", selected)
+			}
+		}
+	}
+}
+
+// Hard-won: #1534: model-first starts forwarded the request alias instead of the selected harness value.
+func TestModelFirstSonnetAliasUsesTheSelectedProfilesLaunchValue(t *testing.T) {
+	defer skipIfUnported(t)
+	recordedBytes, err := os.ReadFile(filepath.Join("testdata", "start", "claude-antigravity-models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded map[string][]core.SessionConfigChoice
+	if err := json.Unmarshal(recordedBytes, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	var rendered strings.Builder
+	high := "high"
+	for _, left := range [][2]uint8{{0, 100}, {100, 0}} {
+		claudeLeft, geminiLeft := left[0], left[1]
+		for _, effort := range []*string{nil, &high} {
+			claude := candidateOfferingForHarness("claude", claudeLeft, "sonnet", core.HarnessKindClaude)
+			claude.Choices.Models = recorded["claude"]
+			gemini := candidateOfferingForHarness("gemini", geminiLeft, "claude-sonnet-5-5", core.HarnessKindAntigravity)
+			gemini.Choices.Models = recorded["antigravity"]
+			if gemini.Quota.Kind == accounts.CandidateQuotaSubscription {
+				scope := "claude,gpt"
+				gemini.Quota.Windows[0].ModelScope = &scope
+			}
+			backend := &FakeBackend{
+				sessionModelCandidates: &accounts.SubagentCandidates{
+					Offered:     []accounts.SubagentCandidate{claude, gemini},
+					Unavailable: [][2]string{},
+				},
+			}
+			app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+				for _, profile := range [][2]string{{"claude", "claude"}, {"gemini", "antigravity"}} {
+					snapshot.Profiles = append(snapshot.Profiles, ViewerProfile{ID: profile[0], HarnessKind: profile[1]})
+				}
+			})
+			body := map[string]any{"bundle_id": "hel", "target_id": "podman", "model": "sonnet"}
+			if effort != nil {
+				body["effort"] = *effort
+			}
+			encoded, err := core.SerdeJSON(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, request := startSessionAwaitingAction(t, app, server, string(encoded))
+			profile := requireNewAction(t, request).ProfileID
+			request.Reply.Send(acceptedSession("session-2"))
+			answered := response.Await(t)
+			if answered.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want 201", answered.Code)
+			}
+			pretty, err := core.SerdeJSONPretty(jsonBody(t, answered))
+			if err != nil {
+				t.Fatal(err)
+			}
+			followups := backend.followups.All()
+			if len(followups) == 0 {
+				t.Fatal("no followup")
+			}
+			followup := followups[0].Followup
+			if followup.Model == nil {
+				t.Fatal("the followup names no model")
+			}
+			effortText, followupEffort := "default", "default"
+			if effort != nil {
+				effortText = *effort
+			}
+			if followup.Effort != nil {
+				followupEffort = *followup.Effort
+			}
+			fmt.Fprintf(&rendered, "quota Claude=%d%% Gemini-Claude=%d%%, effort=%s\nHTTP %d\n%s\nprofile=%s, model=%s, effort=%s\n\n",
+				claudeLeft, geminiLeft, effortText, answered.Code, pretty, profile, *followup.Model, followupEffort)
+		}
+	}
+	core.AssertGolden(t, "testdata", "start-sonnet-model-identity", rendered.String())
+}
+
+func TestStartWithoutASavedDefaultSelectsAModelWithAnExplicitTarget(t *testing.T) {
+	defer skipIfUnported(t)
+	backend := &FakeBackend{
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				candidateOffering("zeta", 80, "luna"),
+				candidateOffering("alpha", 80, "luna"),
+			},
+			Unavailable: [][2]string{},
+		},
+	}
+	app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+		for _, id := range []string{"alpha", "zeta"} {
+			snapshot.Profiles = append(snapshot.Profiles, ViewerProfile{ID: id, HarnessKind: "codex"})
+		}
+	})
+
+	response, request := startSessionAwaitingAction(t, app, server, `{"bundle_id":"hel","target_id":"podman","model":"luna"}`)
+	action := requireNewAction(t, request)
+	if !slices.Contains([]string{"alpha", "zeta"}, action.ProfileID) {
+		t.Fatalf("profile = %q", action.ProfileID)
+	}
+	if action.TargetID != "podman" {
+		t.Fatalf("target = %q, want podman", action.TargetID)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+	if got := response.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+}
+
+func TestStartWithoutASavedTargetRequiresAnExplicitTarget(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	response := startRequest(app, `{"bundle_id":"hel","model":"luna"}`)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	message := startErrorMessage(t, response)
+	if !strings.Contains(message, "target_id") {
+		t.Fatalf("%s", message)
+	}
+	if !strings.Contains(message, "no saved default") {
+		t.Fatalf("%s", message)
+	}
+	if !noAction(server.actions) {
+		t.Fatal("a refused start reached the controller")
+	}
+}
+
+// Hard-won: e47f4581: unavailable-model errors described session candidates as sub-agent eligible.
+func TestStartWithoutAProfileReportsConfiguredProfilesForAnUnavailableModel(t *testing.T) {
+	preferences := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, preferences, "codex-1", "podman")
+	backend := &FakeBackend{
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered:     []accounts.SubagentCandidate{candidateOffering("codex-1", 5, "luna")},
+			Unavailable: [][2]string{{"broken-login", "login was rejected"}},
+		},
+	}
+	app, server := apiAppWithPreferences(t, backend, nil, preferences)
+
+	response := startRequest(app, `{"bundle_id":"hel","model":"missing"}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	body := startErrorMessage(t, response)
+	if !strings.Contains(body, `no configured profile offers model "missing"`) {
+		t.Fatalf("%s", body)
+	}
+	if strings.Contains(body, "eligible") {
+		t.Fatalf("%s", body)
+	}
+	if strings.Contains(body, "sub-agent") {
+		t.Fatalf("%s", body)
+	}
+	if !strings.Contains(body, "broken-login (login was rejected)") {
+		t.Fatalf("%s", body)
+	}
+	if !noAction(server.actions) {
+		t.Fatal("nothing was launched")
+	}
+}
+
+// Hard-won: e47f4581: model-first effort refusals called configured profiles “eligible”.
+func TestStartWithoutAProfileRefusesAnEffortTheSelectedModelDoesNotOffer(t *testing.T) {
+	preferences := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, preferences, "codex-1", "podman")
+	backend := &FakeBackend{
+		sessionModelCandidates: &accounts.SubagentCandidates{
+			Offered:     []accounts.SubagentCandidate{candidateOffering("codex-1", 80, "luna")},
+			Unavailable: [][2]string{},
+		},
+	}
+	app, server := apiAppWithPreferences(t, backend, nil, preferences)
+
+	response := startRequest(app, `{"bundle_id":"hel","model":"luna","effort":"ultra"}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	body := startErrorMessage(t, response)
+	if !strings.Contains(body, `no configured profile offers model "luna" with effort "ultra"`) {
+		t.Fatalf("%s", body)
+	}
+	if strings.Contains(body, "eligible") {
+		t.Fatalf("%s", body)
+	}
+	if !strings.Contains(body, "codex-1 offers efforts: high") {
+		t.Fatalf("%s", body)
+	}
+	if !noAction(server.actions) {
+		t.Fatal("nothing was launched")
+	}
+}
+
+// The unavailable-model refusal reaches the client with its code, so each
+// client can add the remedy that fits it.
+// Hard-won: 9fe54d8e: API refusals directed browser callers to CLI-only flags.
+func TestStartAnswersAnUnavailableSubagentModelWithACode(t *testing.T) {
+	defer skipIfUnported(t)
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	body := startBody(`,"subagents":{"mode":"single_model","model":"fake-model"}`)
+	response, request := startSessionAwaitingAction(t, app, server, body)
+	request.Reply.Send(ActionOutcomeRefused{Refusal: core.RefusalUnusable(
+		`Selected subagent model "fake-model" is unavailable.`,
+	).WithCode(core.ChoiceUnavailableCode)})
+	answered := response.Await(t)
+	if answered.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", answered.Code, answered.Body.String())
+	}
+	failure := jsonBody(t, answered)
+	if failure["code"] != core.ChoiceUnavailableCode {
+		t.Fatalf("code = %v, want %s", failure["code"], core.ChoiceUnavailableCode)
+	}
+	if message, _ := failure["error"].(string); !strings.Contains(message, "fake-model") {
+		t.Fatalf("error = %v", failure["error"])
+	}
+}
+
+// Hard-won: d91504f8: API-created container sessions had no CPU or memory limits.
+func TestStartSizesAContainerSessionFromTheHostDefaultAndOverrides(t *testing.T) {
+	defer skipIfUnported(t)
+	host := core.HostContainerSize{Cpus: 16, MemoryBytes: 64 << 30}
+	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		for i := range snapshot.Targets {
+			if snapshot.Targets[i].ID != "podman" {
+				continue
+			}
+			limits := host
+			allocation := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 48 << 30})
+			snapshot.Targets[i].ContainerHostLimits = &limits
+			snapshot.Targets[i].DefaultResourceAllocation = &allocation
+			return
+		}
+		panic("the sample snapshot has no podman target")
+	})
+
+	// One override keeps the default for the other dimension.
+	response, request := startSessionAwaitingAction(t, app, server, startBody(`,"cpus":4`))
+	action := requireNewAction(t, request)
+	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 48 << 30})
+	if action.ResourceAllocation == nil || !reflect.DeepEqual(*action.ResourceAllocation, want) {
+		t.Fatalf("resource allocation = %v, want %v", action.ResourceAllocation, want)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+	if got := response.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+
+	// A size the host cannot give is refused before anything is created.
+	tooLarge := startRequest(app, startBody(fmt.Sprintf(`,"memory_bytes":%d`, host.MemoryBytes+1)))
+	if tooLarge.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", tooLarge.Code, tooLarge.Body.String())
+	}
+
+	// A bare target has no container size to override.
+	bare := startRequest(app, `{"profile_id":"codex-1","target_id":"raw","project_directory":"/repo","cpus":4}`)
+	if bare.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", bare.Code, bare.Body.String())
+	}
+	if body := startBodyText(t, bare); !strings.Contains(body, "not a container target") {
+		t.Fatalf("%s", body)
+	}
+	if !noAction(server.actions) {
+		t.Fatal("no refused start reaches the controller")
+	}
+}
+
+// Launch finding R2-4: `mj workspaces create default` answered `500
+// Internal Server Error` with a sentence about sessions made before a
+// workspace was required. The name is the caller's mistake, so it is refused
+// as other unusable names are, in words a new user can act on.
+// Hard-won: 26ae8304: a reserved workspace name returned 500 for caller error.
+func TestTheReservedWorkspaceNameIsRefusedAsTheCallersMistake(t *testing.T) {
+	defer skipIfUnported(t)
+	backend := &FakeBackend{workspaces: fakeWorkspacesEmpty()}
+	app, _ := apiApp(t, backend, nil)
+
+	response := postJSON(app, "/api/v1/workspaces", apiBearer, `{"name":" Default "}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	body := startBodyText(t, response)
+	if !strings.Contains(body, `the workspace name \"default\" is reserved`) {
+		t.Fatalf("%s", body)
+	}
+	// Launch finding R3-11: the refusal gave no reason. It says what the
+	// name is kept for.
+	if !strings.Contains(body, "sessions made before Mjolnir had workspaces") {
+		t.Fatalf("%s", body)
+	}
+	if !strings.Contains(body, "choose another name") {
+		t.Fatalf("%s", body)
+	}
+	if got := backend.workspaceStore().All(); len(got) != 0 {
+		t.Fatalf("workspaces = %v, want none", got)
+	}
+}
+
+// Hard-won: 5bf8e5cf: a client key could resurrect a session after failed close.
+func TestStartRejectsARequestThatStillSendsAnIdempotencyKey(t *testing.T) {
+	backend := &FakeBackend{}
+	app, server := apiApp(t, backend, nil)
+
+	response := startRequest(app, startBody(`,"idempotency_key":"key-1"`))
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("the field is gone, so the body no longer parses: status = %d: %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "idempotency_key") {
+		t.Fatalf("the refusal must name the field it did not expect: %s", response.Body.String())
+	}
+	if !noAction(server.actions) {
+		t.Fatal("a request that does not parse must not reach the controller")
+	}
+	if got := backend.followups.Len(); got != 0 {
+		t.Fatalf("%d followups", got)
+	}
+}
+
+// Integration: the API chooses the controller-side fetch remote, then uses
+// the canonical project identifier returned by the controller.
+func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredentials(t *testing.T) {
+	defer skipIfUnported(t)
+	repository := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		command := core.NewCommandSpec("git", args)
+		command.Cwd = &repository
+		result, err := core.ProcessExecutor{}.Execute(&command)
+		if err != nil || result.Status != 0 {
+			t.Fatalf("git %v: status %d: %v: %s", args, result.Status, err, result.Stderr)
+		}
+	}
+	git("init", "--quiet")
+	git("remote", "add", "upstream", "https://user:secret@gitlab.example/team/hel.git")
+	git("remote", "set-url", "--push", "upstream", "https://gitlab.example/fork/hel.git")
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	body := map[string]any{
+		"profile_id":        "codex-1",
+		"target_id":         "podman",
+		"project_directory": repository,
+	}
+	encoded, err := core.SerdeJSON(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["create_managed_worktree"] = true
+	invalid, err := core.SerdeJSON(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, string(invalid)) })
+	deadline := time.Now().Add(within)
+	for !refused.Finished() {
+		if !noCall(server.bundles) {
+			t.Fatal("an invalid directory launch tried to save a project")
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the invalid directory launch did not answer")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := refused.value.Code; got != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", got, refused.value.Body.String())
+	}
+
+	response := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, string(encoded)) })
+	bundle := receiveCall(t, server.bundles, "the bundle request")
+	if !bundle.Discovered {
+		t.Fatal("the project was not discovered")
+	}
+	if bundle.Source != "https://gitlab.example/team/hel.git" {
+		t.Fatalf("source = %q", bundle.Source)
+	}
+	bundle.Reply.Send(InnerOk[CreateBundleResponse, BundleFailure](CreateBundleResponse{BundleID: "hel"}))
+	forwarded := receiveAction(t, server.actions)
+	action := requireNewAction(t, forwarded)
+	if action.BundleID != "hel" {
+		t.Fatalf("bundle = %q, want hel", action.BundleID)
+	}
+	if action.ProjectDirectory != nil {
+		t.Fatalf("project_directory = %q, want none", *action.ProjectDirectory)
+	}
+	forwarded.Reply.Send(acceptedSession("s1"))
+	answered := response.Await(t)
+	if answered.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", answered.Code, answered.Body.String())
+	}
+	if got := jsonBody(t, answered)["notice"]; got != core.HTTPUserinfoRemoved {
+		t.Fatalf("notice = %v, want %q", got, core.HTTPUserinfoRemoved)
+	}
+}
+
+func TestStartWithoutIdentifiersUsesTheSavedDefault(t *testing.T) {
+	defer skipIfUnported(t)
+	path := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, path, "codex-1", "podman")
+	app, server := apiAppWithPreferences(t, &FakeBackend{}, nil, path)
+
+	response, request := startSessionAwaitingAction(t, app, server, `{"bundle_id":"hel"}`)
+	action := requireNewAction(t, request)
+	// The controller always receives two explicit identifiers, whatever the
+	// caller left out: a session whose profile was implicit would be a session
+	// nobody could explain afterwards.
+	if action.ProfileID != "codex-1" {
+		t.Fatalf("profile = %q, want codex-1", action.ProfileID)
+	}
+	if action.TargetID != "podman" {
+		t.Fatalf("target = %q, want podman", action.TargetID)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+	if got := response.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+
+	// The saved default names the bare target; an explicit request target
+	// wins while only the omitted profile falls back to the same file.
+	saveGlobalDefault(t, path, "codex-1", "raw")
+	app, server = apiAppWithPreferences(t, &FakeBackend{}, nil, path)
+	response, request = startSessionAwaitingAction(t, app, server, `{"target_id":"podman","bundle_id":"hel"}`)
+	action = requireNewAction(t, request)
+	if action.ProfileID != "codex-1" {
+		t.Fatalf("the profile falls back: %q", action.ProfileID)
+	}
+	if action.TargetID != "podman" {
+		t.Fatalf("the named target wins: %q", action.TargetID)
+	}
+	request.Reply.Send(acceptedSession("session-2"))
+	if got := response.Await(t).Code; got != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+}
+
+func TestStartExplainsASavedDefaultThatNamesAMissingProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "go.json")
+	saveGlobalDefault(t, path, "gone", "podman")
+	app, server := apiAppWithPreferences(t, &FakeBackend{}, nil, path)
+
+	response := startRequest(app, `{"bundle_id":"hel"}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	message := startErrorMessage(t, response)
+	// The caller named nothing, so "unknown profile" alone would read as
+	// though it had.
+	if !strings.Contains(message, "saved default") {
+		t.Fatalf("%s", message)
+	}
+	if !strings.Contains(message, "gone") {
+		t.Fatalf("%s", message)
+	}
+	if !noAction(server.actions) {
+		t.Fatal("a refused start reached the controller")
+	}
+}
