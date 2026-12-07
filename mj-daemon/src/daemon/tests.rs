@@ -1050,6 +1050,7 @@ async fn workspace_deletion_guard_ignores_global_client_presence() {
     state.owner().lifecycle.insert(
         "session-a".into(),
         ActiveLifecycle {
+            close_hold: None,
             permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
@@ -1082,6 +1083,7 @@ async fn checkpoint_lifecycle_guard_is_per_session() {
     state.owner().lifecycle.insert(
         "session-b".into(),
         ActiveLifecycle {
+            close_hold: None,
             permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
@@ -3856,6 +3858,7 @@ async fn only_a_shutdown_cancel_reports_that_the_daemon_stopped() {
     let operation = |kind: LifecycleKind, control: LifecycleControl| {
         let (_completed, result) = tokio::sync::watch::channel(None);
         ActiveLifecycle {
+            close_hold: None,
             permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
@@ -3998,6 +4001,7 @@ async fn completed_stop_stays_visible_until_cleanup_takes_ownership() {
     state.owner().lifecycle.insert(
         "cleanup-gap".into(),
         ActiveLifecycle {
+            close_hold: None,
             permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
@@ -4082,6 +4086,72 @@ async fn session_projection_reads_lifecycles_without_relocking_the_controller() 
     assert_eq!(visible, 1);
     release.notify_one();
     RuntimeState::wait_lifecycle_result(running).await.unwrap();
+}
+
+#[tokio::test]
+async fn resume_refused_until_each_permanent_close_holder_releases() {
+    let state = test_runtime_state();
+    let first = state
+        .session_gate
+        .acquire_close_kind("identity", mj_core::state::move_machine::CloseKind::Close);
+    let second = state
+        .session_gate
+        .acquire_close_kind("identity", mj_core::state::move_machine::CloseKind::Close);
+    drop(first);
+    let attempt = state
+        .start_or_join_lifecycle(
+            "identity".into(),
+            LifecycleKind::Resume,
+            |_, _, _, _| async { Ok(DaemonLifecycleResult::Done) },
+        )
+        .await;
+    assert!(attempt.is_err());
+    drop(second);
+    let admitted = state
+        .start_or_join_lifecycle(
+            "identity".into(),
+            LifecycleKind::Resume,
+            |_, _, _, _| async { Ok(DaemonLifecycleResult::Done) },
+        )
+        .await
+        .unwrap();
+    RuntimeState::wait_lifecycle_result(admitted).await.unwrap();
+}
+
+#[tokio::test]
+async fn refused_permanent_close_does_not_publish_close_hold() {
+    const SESSION: &str = "refused-destroy-hold";
+    let state = test_runtime_state();
+    mj_controller::session_manager::move_ownership::set_move_queue_hold(SESSION, true);
+    let destroy_attempt = state
+        .start_or_join_lifecycle(
+            SESSION.into(),
+            LifecycleKind::DestroyStopped,
+            |_, _, _, _| async { Ok(DaemonLifecycleResult::Done) },
+        )
+        .await;
+    let archive_attempt = state
+        .start_or_join_lifecycle(
+            SESSION.into(),
+            LifecycleKind::ArchiveStopped,
+            |_, _, _, _| async { Ok(DaemonLifecycleResult::Done) },
+        )
+        .await;
+    let close_attempt = state
+        .admit_permanent_close_lifecycle(
+            SESSION.into(),
+            LifecycleKind::Suspend,
+            super::lifecycle::LifecycleStart::request("perm-close".into(), None, None),
+            None,
+            true,
+            |_, _, _, _| async { Ok(DaemonLifecycleResult::Done) },
+        )
+        .await;
+    mj_controller::session_manager::move_ownership::release_move_queue_hold(SESSION);
+    assert!(destroy_attempt.is_err());
+    assert!(archive_attempt.is_err());
+    assert!(close_attempt.is_err());
+    assert!(state.session_gate.close_kind(SESSION).is_none());
 }
 
 #[tokio::test]
@@ -4292,7 +4362,9 @@ async fn close_waits_for_cancelled_or_committed_provisioning_to_release_ownershi
         if committed {
             assert!(control.grant_commit());
         }
-        state.request_close("close-race");
+        let _close_hold = state
+            .session_gate
+            .acquire_close_kind("close-race", mj_core::state::move_machine::CloseKind::Close);
         let waiter = {
             let state = state.clone();
             mj_core::runtime::spawn(async move { state.wait_before_close("close-race").await })
@@ -14676,6 +14748,7 @@ async fn move_destination_ownership_is_typed_and_survives_cancellation() {
     state.owner().lifecycle.insert(
         "moving".into(),
         ActiveLifecycle {
+            close_hold: None,
             permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
@@ -17569,7 +17642,8 @@ async fn suspend_acceptance_survives_client_disconnect_during_checkpoint() {
     let receipt = started.receipt;
     drop(started.result);
     ready.await.unwrap();
-    assert!(state.close_is_requested("session-1"));
+    // This synthetic lifecycle has not persisted a suspension intent.
+    assert!(!state.close_is_requested("session-1"));
     let mut completion = Box::pin(state.wait_session_lifecycle(receipt));
     assert!(futures::poll!(&mut completion).is_pending());
     release.send(()).unwrap();
@@ -19815,6 +19889,25 @@ async fn close_refuses_pending_mail_before_persisting_intent() {
     )
     .unwrap();
     let state = test_runtime_state_loading_the_store();
+    let refused = state
+        .persist_suspension_intent(
+            session_id,
+            None,
+            Default::default(),
+            true,
+            None,
+            mj_core::state::move_machine::CloseKind::Suspend,
+        )
+        .await;
+    assert!(refused.is_err());
+    assert!(
+        !mj_controller::database::load_state()
+            .unwrap()
+            .close_kinds
+            .contains_key(session_id)
+    );
+    assert!(state.session_gate.close_kind(session_id).is_none());
+    assert!(!state.close_is_requested(session_id));
     let error = state
         .suspend_session_with_consent(session_id.into(), Default::default())
         .await
@@ -19828,6 +19921,51 @@ async fn close_refuses_pending_mail_before_persisting_intent() {
         .unwrap();
     assert_eq!(current.state, SessionState::Running);
     assert_eq!(current.last_error, None);
+}
+
+#[tokio::test]
+async fn failed_error_suspend_clears_durable_close_intent() {
+    const CHILD: &str = "MJ_TEST_FAILED_ERROR_SUSPEND_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(
+                module_path!(),
+                "failed_error_suspend_clears_durable_close_intent",
+            ),
+        )
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let id = "failed-error-suspend";
+    let record = runtime_test_session(id, "default", SessionState::Error);
+    mj_controller::database::save_session(&record).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    state
+        .persist_suspension_intent(
+            id,
+            None,
+            Default::default(),
+            false,
+            None,
+            mj_core::state::move_machine::CloseKind::Suspend,
+        )
+        .await
+        .unwrap();
+    assert!(state.close_is_requested(id));
+    mj_controller::database::save_failed_close(&record, false).unwrap();
+    state.reload_controller().await.unwrap();
+    assert!(
+        !mj_controller::database::load_state()
+            .unwrap()
+            .close_kinds
+            .contains_key(id)
+    );
+    assert!(state.session_gate.close_kind(id).is_none());
+    assert!(!state.close_is_requested(id));
 }
 
 #[tokio::test]

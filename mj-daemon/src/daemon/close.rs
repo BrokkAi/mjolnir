@@ -134,18 +134,8 @@ impl RuntimeState {
             })
     }
 
-    pub fn request_close(&self, session_id: &str) {
-        self.owner().close_requested.insert(session_id.to_owned());
-        self.publish_revision();
-    }
-
-    pub fn clear_close_request(&self, session_id: &str) {
-        self.owner().close_requested.remove(session_id);
-        self.publish_revision();
-    }
-
     pub fn close_is_requested(&self, session_id: &str) -> bool {
-        self.owner().close_requested.contains(session_id)
+        self.owner().in_progress_close_kind(session_id).is_some()
     }
 
     /// Make the intent durable before an HTTP caller receives acceptance.
@@ -718,7 +708,6 @@ impl RuntimeState {
                         let accepted_record = state
                             .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent, close_kind)
                             .await?;
-                        state.request_close(&session_id);
                         drop(_startup_enqueue);
                         if close_kind != mj_core::state::move_machine::CloseKind::Close
                             && state.lifecycle_is_permanent_close(&session_id, &control)
@@ -763,7 +752,6 @@ impl RuntimeState {
                                     if let Err(rollback) = rollback {
                                         return Err(error.context(format!("failed to restore session after Suspend acceptance failed: {rollback:#}")));
                                     }
-                                    state.clear_close_request(&session_id);
                                     state.reload_controller().await?;
                                     state.publish_revision();
                                 }

@@ -2866,7 +2866,7 @@ impl Model for FenceModel {
     type State = FenceState;
     type Action = FenceAction;
     fn init_states(&self) -> Vec<Self::State> {
-        (0..8)
+        (0..13)
             .flat_map(|recipient_case| {
                 [CloseKind::Close, CloseKind::Suspend, CloseKind::Restart]
                     .into_iter()
@@ -2956,7 +2956,35 @@ impl Model for FenceModel {
                         true,
                         false,
                     ),
-                    _ => (None, None, false, false, false),
+                    7 => (None, None, false, false, false),
+                    8 => (
+                        Some(SessionState::Running),
+                        Some(CloseKind::Suspend),
+                        false,
+                        false,
+                        false,
+                    ),
+                    9 => (
+                        Some(SessionState::Parked),
+                        Some(CloseKind::Suspend),
+                        false,
+                        false,
+                        false,
+                    ),
+                    10 => (
+                        Some(SessionState::Error),
+                        Some(CloseKind::Close),
+                        false,
+                        false,
+                        false,
+                    ),
+                    _ => (
+                        Some(SessionState::Error),
+                        Some(CloseKind::Suspend),
+                        n.recipient_case == 12,
+                        false,
+                        false,
+                    ),
                 };
                 if self.mutant == FenceMutant::DestroyingOverwritesSuspend
                     && state == Some(SessionState::Destroying)
@@ -2965,7 +2993,7 @@ impl Model for FenceModel {
                 }
                 let mut disposition =
                     recipient_disposition(state, durable, close, archived, child, resume);
-                if n.recipient_case == 5
+                if matches!(n.recipient_case, 5 | 8 | 9 | 11 | 12)
                     && close != Some(CloseKind::Close)
                     && disposition != RecipientDisposition::Resumable
                 {

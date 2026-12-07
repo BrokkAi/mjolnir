@@ -299,8 +299,19 @@ impl RuntimeState {
     /// clone of every record, which is what a poll wants.
     pub fn session_state(&self, session_id: &str) -> Option<mj_core::state::SessionState> {
         let owner = self.owner();
-        if owner.close_requested.contains(session_id) {
-            return Some(SessionState::Closing);
+        if owner.in_progress_close_kind(session_id).is_some() {
+            return Some(
+                match owner
+                    .controller()
+                    .state
+                    .sessions
+                    .get(session_id)
+                    .map(|record| record.state)
+                {
+                    Some(SessionState::Destroying) => SessionState::Destroying,
+                    _ => SessionState::Closing,
+                },
+            );
         }
         owner
             .controller()

@@ -406,6 +406,28 @@ pub(super) fn finish_operation(
                 }
             }
             "session" => {
+                let stored_kind: Option<String> = transaction
+                    .query_row(
+                        "SELECT close_kind FROM sessions WHERE session_id=?1",
+                        [key],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let close_kind = stored_kind
+                    .as_deref()
+                    .and_then(mj_core::state::move_machine::CloseKind::from_stored);
+                if state.close_kinds.get(key).copied() != close_kind {
+                    match close_kind {
+                        Some(kind) => {
+                            state.close_kinds.insert(key.clone(), kind);
+                        }
+                        None => {
+                            state.close_kinds.remove(key);
+                        }
+                    }
+                    changed = true;
+                }
                 // Most writes (drafts, titles, lifecycle fields) leave the
                 // project and runtime unchanged: reuse this record's values.
                 // Only a changed value consults the pool over all sessions.

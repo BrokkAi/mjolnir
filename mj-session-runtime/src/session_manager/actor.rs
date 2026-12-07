@@ -2400,7 +2400,13 @@ pub async fn deliver_submit(
         %command_id, elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
         accepted_ordinal = ?result.as_ref().ok(), "submission answered");
     if let Err(error) = result.as_ref()
+        && error.downcast_ref::<SubmissionFenced>().is_some()
+    {
+        tracing::debug!(session_id = %target.session_id, %command_id, error = %error, "relay command fenced before submission");
+    }
+    if let Err(error) = result.as_ref()
         && error.downcast_ref::<MailboxAdmissionDeferred>().is_none()
+        && error.downcast_ref::<SubmissionFenced>().is_none()
     {
         tracing::warn!(
             session_id = %target.session_id,
@@ -2414,6 +2420,7 @@ pub async fn deliver_submit(
     if let Err(error) = result.as_ref()
         && !is_final_rejection(error)
         && error.downcast_ref::<MailboxAdmissionDeferred>().is_none()
+        && error.downcast_ref::<SubmissionFenced>().is_none()
     {
         *connection = None;
     }
@@ -2489,10 +2496,21 @@ impl std::fmt::Display for NotSent {
 
 impl std::error::Error for NotSent {}
 
+#[derive(Debug)]
+struct SubmissionFenced;
+
+impl std::fmt::Display for SubmissionFenced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("submission fenced")
+    }
+}
+
+impl std::error::Error for SubmissionFenced {}
+
 /// Mailbox admission declined before sending. The text is the reason the
 /// outbox logs while the event waits.
 #[derive(Debug)]
-struct MailboxAdmissionDeferred(&'static str);
+pub(super) struct MailboxAdmissionDeferred(&'static str);
 
 impl std::fmt::Display for MailboxAdmissionDeferred {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2556,6 +2574,24 @@ pub fn is_final_rejection(error: &anyhow::Error) -> bool {
         .is_some_and(|rejected| !rejected.is_retryable())
 }
 
+fn submission_fence_for_snapshot(
+    gate: &Arc<crate::recovery_gate::RecoveryGate>,
+    session_id: &str,
+    snapshot: &crate::database::ActorSubmissionSnapshot,
+    command: &RelayCommand,
+) -> mj_core::state::move_machine::SubmissionFenceDecision {
+    let active_close = gate.close_kind(session_id);
+    let disposition = mj_core::state::move_machine::recipient_disposition(
+        snapshot.state,
+        snapshot.close_kind,
+        active_close,
+        snapshot.archived,
+        snapshot.is_subagent,
+        snapshot.resume_with_parent,
+    );
+    mj_core::state::move_machine::submission_fence(disposition, active_close, command)
+}
+
 pub async fn submit_actor_command(
     gate: &Arc<crate::recovery_gate::RecoveryGate>,
     target: &RelaySessionTarget,
@@ -2566,54 +2602,98 @@ pub async fn submit_actor_command(
 ) -> Result<u64> {
     let mut first_error = None;
     for attempt in 1..=2 {
-        if let RelayCommand::DeliverMailboxEvent { event } = command {
-            // Synchronize and decide inside the serialized session owner on
-            // every attempt. A clear completion must retire its outbox rows
-            // before a stale batch can reach the fresh native conversation.
-            sync_actor_connection_with_repair(gate, target, connection, repair_waiting).await?;
-            let session_id = target.session_id.clone();
-            let event_key = event.key.clone();
-            let status = mj_core::runtime::spawn_blocking(move || {
-                crate::database::mailbox_delivery_state(&session_id, &event_key)
-            })
-            .await
-            .context("mailbox admission reader failed")??;
-            match status {
-                crate::database::MailboxDeliveryState::Accepted(ordinal) => return Ok(ordinal),
-                crate::database::MailboxDeliveryState::Discarded
-                | crate::database::MailboxDeliveryState::Failed(_) => {
-                    return Err(MailboxAdmissionDeferred(
-                        "the event is already discarded or failed",
-                    )
-                    .into());
-                }
-                crate::database::MailboxDeliveryState::Pending => {}
-            }
-            if connection
-                .as_ref()
-                .expect("synchronized relay connection")
-                .operational
-                .clear_context_started_at_ms
-                .is_some()
-            {
-                return Err(
-                    MailboxAdmissionDeferred("the worker reports a /clear in progress").into(),
-                );
-            }
-        }
-        if connection.is_none()
+        if (connection.is_none() || matches!(command, RelayCommand::DeliverMailboxEvent { .. }))
             && let Err(error) =
                 sync_actor_connection_with_repair(gate, target, connection, repair_waiting).await
         {
-            // Before any send was attempted, a failure to reach the worker
-            // proves the command was not delivered. Callers may then retry
-            // under the same id instead of reporting a possible delivery,
-            // which is what a park that stopped the worker leaves behind.
             return Err(if attempt == 1 {
                 error.context(NotSent)
             } else {
                 error
             });
+        }
+        let mailbox_key = match command {
+            RelayCommand::DeliverMailboxEvent { event } => Some(event.key.clone()),
+            _ => None,
+        };
+        let fenced_error = |mailbox_reason: &'static str, detail: String| -> anyhow::Error {
+            if attempt == 1 {
+                if mailbox_key.is_some() {
+                    MailboxAdmissionDeferred(mailbox_reason).into()
+                } else {
+                    anyhow::anyhow!("{detail}")
+                        .context(SubmissionFenced)
+                        .context(NotSent)
+                }
+            } else {
+                let prior = first_error.as_deref().unwrap_or("relay submission failed");
+                anyhow::anyhow!(
+                    "relay command {command_id} fenced on reconnect ({detail}) after: {prior}"
+                )
+            }
+        };
+        if let mj_core::state::move_machine::SubmissionFenceDecision::Refuse(reason) =
+            mj_core::state::move_machine::submission_fence(
+                mj_core::state::move_machine::RecipientDisposition::Live,
+                gate.close_kind(&target.session_id),
+                command,
+            )
+        {
+            return Err(fenced_error(
+                "session lifecycle or mailbox state prevents submission",
+                format!("{reason:?}"),
+            ));
+        }
+        let session_id = target.session_id.clone();
+        let key = mailbox_key.clone();
+        let snapshot = match mj_core::runtime::spawn_blocking(move || {
+            crate::database::actor_submission_check(&session_id, key.as_deref())
+        })
+        .await
+        .context("actor submission reader failed")
+        .and_then(|result| result)
+        {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return Err(if attempt == 1 {
+                    error.context(NotSent)
+                } else {
+                    error
+                });
+            }
+        };
+        if let Some(status) = &snapshot.mailbox {
+            match status {
+                crate::database::MailboxSubmissionState::Accepted(ordinal) => return Ok(*ordinal),
+                crate::database::MailboxSubmissionState::Pending => {}
+                other => {
+                    return Err(fenced_error(
+                        "session lifecycle or mailbox state prevents submission",
+                        format!("{other:?}"),
+                    ));
+                }
+            }
+        }
+        if matches!(command, RelayCommand::DeliverMailboxEvent { .. })
+            && connection
+                .as_ref()
+                .expect("synchronized relay connection")
+                .operational
+                .clear_context_started_at_ms
+                .is_some()
+        {
+            return Err(fenced_error(
+                "the worker reports a /clear in progress",
+                "/clear in progress".to_owned(),
+            ));
+        }
+        if let mj_core::state::move_machine::SubmissionFenceDecision::Refuse(reason) =
+            submission_fence_for_snapshot(gate, &target.session_id, &snapshot, command)
+        {
+            return Err(fenced_error(
+                "session lifecycle or mailbox state prevents submission",
+                format!("{reason:?}"),
+            ));
         }
         let result = connection
             .as_mut()
@@ -2887,10 +2967,23 @@ async fn sync_actor_connection_reads(
             let read = crate::database::committed_state()?
                 .and_then(|committed| committed.state.sessions.get(&target.session_id)
                     .and_then(|record| notifications_read(fresh.operational(), record.viewed_through_event_ordinal)));
-            if let Some((command_id, command, _)) = read
-                && let Err(error) = fresh.submit_accepted(command_id, command).await
-            {
-                tracing::warn!(session_id = %target.session_id, %error, "could not prune read notifications on relay attachment");
+            if let Some((command_id, command, _)) = read {
+                let session_id = target.session_id.clone();
+                let snapshot = mj_core::runtime::spawn_blocking(move || {
+                    crate::database::actor_submission_check(&session_id, None)
+                })
+                .await
+                .context("actor submission reader failed")??;
+                match submission_fence_for_snapshot(gate, &target.session_id, &snapshot, &command) {
+                    mj_core::state::move_machine::SubmissionFenceDecision::Allow => {
+                        if let Err(error) = fresh.submit_accepted(command_id, command).await {
+                            tracing::warn!(session_id = %target.session_id, %error, "could not prune read notifications on relay attachment");
+                        }
+                    }
+                    mj_core::state::move_machine::SubmissionFenceDecision::Refuse(reason) => {
+                        tracing::debug!(session_id = %target.session_id, ?reason, "skipped read-notification pruning on fenced relay attachment");
+                    }
+                }
             }
         }
         if actor.is_some() {

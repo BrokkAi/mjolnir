@@ -599,6 +599,13 @@ impl RuntimeState {
             }
 
             let durable = durable_session_state(lifecycle_owner.controller(), &session_id);
+            ensure!(
+                kind != LifecycleKind::Resume
+                    || lifecycle_owner
+                        .in_progress_close_kind(&session_id)
+                        .is_none(),
+                "session is closing; retry Resume after close completes"
+            );
             // Every close of a child has the same effect. Startup recovery
             // has no caller key, while a replay has its durable MCP key; they
             // must join the same owner under this lock rather than compete.
@@ -805,7 +812,6 @@ impl RuntimeState {
                 let operation_control = control.clone();
                 let cancelled = control.cancelled.clone();
                 let (result_tx, result_rx) = tokio::sync::watch::channel(None);
-                let immediate_acceptance = acceptance.is_none();
                 let acceptance =
                     acceptance.unwrap_or_else(|| tokio::sync::watch::channel(Some(Ok(()))).1);
                 let stall_progress_changed = (watch_create_stall || kind == LifecycleKind::Unpark)
@@ -813,6 +819,22 @@ impl RuntimeState {
                 lifecycle.insert(
                     session_id.clone(),
                     ActiveLifecycle {
+                        close_hold: match kind {
+                            LifecycleKind::Restart => Some(self.session_gate.acquire_close_kind(
+                                &session_id,
+                                mj_core::state::move_machine::CloseKind::Restart,
+                            )),
+                            LifecycleKind::ForceDestroy
+                            | LifecycleKind::StopSubagent
+                            | LifecycleKind::DestroyStopped
+                            | LifecycleKind::ArchiveStopped => {
+                                Some(self.session_gate.acquire_close_kind(
+                                    &session_id,
+                                    mj_core::state::move_machine::CloseKind::Close,
+                                ))
+                            }
+                            _ => None,
+                        },
                         permanent_close: if permanent_close_hold {
                             PermanentClose::PendingPromotion
                         } else {
@@ -843,12 +865,6 @@ impl RuntimeState {
                         acceptance: acceptance.clone(),
                     },
                 );
-                if mode == AdmissionMode::FreshRequest
-                    && matches!(kind, LifecycleKind::Suspend)
-                    && immediate_acceptance
-                {
-                    lifecycle_owner.close_requested.insert(session_id.clone());
-                }
                 self.publish_revision();
                 let state = Arc::clone(self);
                 let operation_session_id = session_id.clone();
@@ -1330,6 +1346,7 @@ impl RuntimeState {
                             active.permanent_close = PermanentClose::Persisted;
                         }
                     }
+                    state.publish_revision();
                     drop(_startup_enqueue);
                     // Keep the notice under upgrade admission, but publish the
                     // result first: the relay actor can queue submissions

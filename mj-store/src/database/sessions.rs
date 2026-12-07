@@ -1865,6 +1865,10 @@ pub fn save_failed_close(
         // until cleanup or stop observation settles them.
         if !preserve_close_intent && session.state != SessionState::Destroying {
             tx.execute(
+                "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
+                [&session.id],
+            )?;
+            tx.execute(
                 "UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1",
                 [&session.id],
             )?;

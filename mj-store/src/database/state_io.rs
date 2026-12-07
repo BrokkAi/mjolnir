@@ -172,6 +172,24 @@ pub fn load_state_with(connection: &Connection, sessions_root: &Path) -> Result<
             state.sessions.insert(session.id.clone(), session);
         }
     }
+    // Migration fixtures load historical schemas before this column exists.
+    #[cfg(test)]
+    let has_close_kind =
+        super::legacy_schema::table_has_column(connection, "sessions", "close_kind")?;
+    #[cfg(not(test))]
+    let has_close_kind = true;
+    if has_close_kind {
+        let mut close_kinds = connection
+            .prepare("SELECT session_id, close_kind FROM sessions WHERE close_kind IS NOT NULL")?;
+        for row in close_kinds.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })? {
+            let (id, kind) = row?;
+            if let Some(kind) = mj_core::state::move_machine::CloseKind::from_stored(&kind) {
+                state.close_kinds.insert(id, kind);
+            }
+        }
+    }
     #[cfg(test)]
     super::tests::after_state_sessions_read();
     let mut statement = connection.prepare(

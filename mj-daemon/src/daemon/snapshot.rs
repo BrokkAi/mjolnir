@@ -297,7 +297,7 @@ impl RuntimeState {
             .lifecycle
             .get(id)
             .is_some_and(|active| active.is_running())
-            || owner.close_requested.contains(id)
+            || owner.in_progress_close_kind(id).is_some()
         {
             return None;
         }

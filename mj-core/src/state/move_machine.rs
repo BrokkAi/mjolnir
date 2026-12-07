@@ -56,6 +56,22 @@ pub fn active_close_kind(kinds: impl IntoIterator<Item = CloseKind>) -> Option<C
         })
 }
 
+/// The active close intent, excluding settled durable close records.
+pub fn in_progress_close_kind(
+    state: Option<SessionState>,
+    durable_close_kind: Option<CloseKind>,
+    in_flight_close_kind: Option<CloseKind>,
+) -> Option<CloseKind> {
+    use SessionState::*;
+    let durable = match state {
+        None | Some(Stopped | DestroyedWithDataLoss | Lost) => None,
+        Some(Closing) => Some(durable_close_kind.unwrap_or(CloseKind::Suspend)),
+        Some(Destroying) => Some(durable_close_kind.unwrap_or(CloseKind::Close)),
+        _ => durable_close_kind,
+    };
+    active_close_kind(durable.into_iter().chain(in_flight_close_kind))
+}
+
 pub fn recipient_disposition(
     state: Option<SessionState>,
     durable_close_kind: Option<CloseKind>,
@@ -69,9 +85,12 @@ pub fn recipient_disposition(
     let Some(state) = state else {
         return ClosedForGood;
     };
-    if in_flight_close_kind == Some(CloseKind::Close)
+    if durable_close_kind == Some(CloseKind::Close)
+        || in_flight_close_kind == Some(CloseKind::Close)
         || matches!(state, DestroyedWithDataLoss | Lost)
-        || (archived && matches!(state, Error | StartupCleanup))
+        || (archived
+            && matches!(state, Error | StartupCleanup)
+            && durable_close_kind != Some(CloseKind::Suspend))
     {
         return ClosedForGood;
     }
@@ -97,7 +116,7 @@ pub fn recipient_disposition(
                 ClosedForGood
             }
         }
-        _ if in_flight_close_kind.is_some() => Resumable,
+        _ if durable_close_kind.is_some() || in_flight_close_kind.is_some() => Resumable,
         Error | StartupCleanup => Resumable,
         Provisioning | Running | Disconnected | Checkpointing | Parked => Live,
         DestroyedWithDataLoss | Lost => ClosedForGood,

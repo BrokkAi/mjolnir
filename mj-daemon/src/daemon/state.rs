@@ -130,10 +130,12 @@ impl RuntimeState {
             reviewer_runtime.clone(),
         );
         let inactivity = auto_afk::Inactivity::new(controller.config.advanced.auto_afk_minutes);
-        let owner = Arc::new(Mutex::new(RuntimeStateOwner::new(controller, {
+        let mut runtime_owner = RuntimeStateOwner::new(controller, {
             let review_host = review_host.clone();
             Arc::new(move |child: &str, reason| review_host.child_ended(child.to_owned(), reason))
-        })));
+        });
+        runtime_owner.session_gate = session_gate.clone();
+        let owner = Arc::new(Mutex::new(runtime_owner));
         let quota_reserve_refresh = owner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
