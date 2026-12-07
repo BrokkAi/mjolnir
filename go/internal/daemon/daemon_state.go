@@ -1843,7 +1843,7 @@ func spawnRoleSync(path string, owner *controller.Mutex[runtimeStateOwner]) (*co
 func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, cancel context.Context) bool {
 	// Admission orders durable insertion and the empty-queue decision.
 	// No pending payload list or notification can lose an earlier row.
-	if !lockUnlessDone(cancel, &r.startupEnqueue) {
+	if _, locked := lockUnlessDone(cancel, &r.startupEnqueue); !locked {
 		return false
 	}
 	step, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(sessionID) })
@@ -2126,27 +2126,32 @@ func initLocked[T any](m *controller.Mutex[T], value T) {
 	m.Unlock()
 }
 
-// lockUnlessDone takes the lock, or gives up as soon as ctx ends (tokio's
-// `select!` between `cancelled()` and `lock()`). A lock acquired after the
-// caller gave up is released at once.
-func lockUnlessDone(ctx context.Context, m *controller.Mutex[struct{}]) bool {
+// lockUnlessDone takes the lock and returns the value it guards, or gives up
+// as soon as ctx ends (tokio's biased `select!` between `cancelled()` and
+// `lock()`). A lock acquired after the caller gave up is released at once.
+func lockUnlessDone[T any](ctx context.Context, m *controller.Mutex[T]) (*T, bool) {
 	if ctx.Err() != nil {
-		return false
+		return nil, false
 	}
+	var held *T
 	acquired := make(chan struct{})
 	go func() {
-		m.Lock()
+		held = m.Lock()
 		close(acquired)
 	}()
 	select {
 	case <-acquired:
-		return true
+		if ctx.Err() != nil {
+			m.Unlock()
+			return nil, false
+		}
+		return held, true
 	case <-ctx.Done():
 		go func() {
 			<-acquired
 			m.Unlock()
 		}()
-		return false
+		return nil, false
 	}
 }
 
