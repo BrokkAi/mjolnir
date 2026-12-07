@@ -2961,6 +2961,11 @@ impl ProjectionPage<'_> {
                     ordinal,
                 } => {
                     self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(mailbox_delivery_state.sender_session_id,excluded.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms", params![session_id,event_key,sender_session_id,from_parent,ordinal,now])?;
+                    super::mailbox::reconcile_projected_receipt_with(
+                        &self.transaction,
+                        session_id,
+                        event_key,
+                    )?;
                 }
                 Delivery::ClaimedByCommand {
                     event_keys,
