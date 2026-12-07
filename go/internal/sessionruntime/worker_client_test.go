@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	acpschema "github.com/BrokkAi/acp-go/schema"
 	"io"
 	"log/slog"
 	"maps"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -30,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // awsPushed is whether the result installed AWS credentials on the session.
@@ -5775,5 +5778,419 @@ func TestCredentialInstallReadbackMismatchConcludesTheDelivery(t *testing.T) {
 	}
 	if lines := strings.Count(string(installs), "\n"); lines != 1 {
 		t.Fatalf("install attempts: %d", lines)
+	}
+}
+
+func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			controller, workerEnd := net.Pipe()
+			client := duplexRelayClient(controller, SessionID)
+			cancelled, cancelWork := context.WithCancel(context.Background())
+			defer cancelWork()
+			progress, messages := NewWatch[*[]string](nil)
+			client.SetAdoptionWaitProgress(progress)
+			release := make(chan struct{})
+			peer := make(chan error, 1)
+			go func() {
+				defer workerEnd.Close()
+				peer <- func() error {
+					envelope, err := readRequestFrame(bufio.NewReader(workerEnd))
+					if err != nil {
+						return err
+					}
+					for _, payload := range []core.RelayResponsePayload{
+						core.RelayResponsePayloadLiveBaselineWaiting{Blockers: []string{"a running turn"}},
+						core.RelayResponsePayloadLiveBaselineStarted{TotalBytes: 0},
+					} {
+						if _, started := payload.(core.RelayResponsePayloadLiveBaselineStarted); started {
+							select {
+							case <-release:
+							case <-cancelled.Done():
+								return nil
+							}
+						}
+						if err := writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+							RequestID:       envelope.RequestID,
+							ProtocolVersion: envelope.ProtocolVersion,
+							Body:            core.RelayResponseBodyOk{Payload: payload},
+						}); err != nil {
+							return nil
+						}
+					}
+					return nil
+				}()
+			}()
+			type callResult struct {
+				payload core.RelayResponsePayload
+				err     error
+			}
+			work := make(chan callResult, 1)
+			go func() {
+				payload, err := client.Call(cancelled, core.RelayRequestBeginLiveBaseline{})
+				work <- callResult{payload, err}
+			}()
+			if err := messages.Changed(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			blockers := messages.BorrowAndUpdate()
+			if blockers == nil || !slices.Equal(*blockers, []string{"a running turn"}) {
+				t.Fatalf("blockers: %v", blockers)
+			}
+			time.Sleep(relayRPCTimeout * 4)
+			synctest.Wait()
+			select {
+			case result := <-work:
+				t.Fatalf("the wait ended: %v", result.err)
+			default:
+			}
+			if cancel {
+				cancelWork()
+				if result := <-work; result.err == nil {
+					t.Fatal("a cancelled adoption wait succeeded")
+				}
+			} else {
+				close(release)
+				result := <-work
+				if result.err != nil {
+					t.Fatal(result.err)
+				}
+				if _, started := result.payload.(core.RelayResponsePayloadLiveBaselineStarted); !started {
+					t.Fatalf("%#v", result.payload)
+				}
+			}
+			client.Close()
+			<-peer
+		})
+	}
+}
+
+// Hard-won: #1673: a remote harness reload answered after the 15 s relay deadline was abandoned although the worker went on to commit it.
+func TestInPlaceReloadWaitsForTheWorkerPastTheControlDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		release := make(chan struct{})
+		requested := make(chan struct{})
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				envelope, err := readRequestFrame(bufio.NewReader(workerEnd))
+				if err != nil {
+					return err
+				}
+				if _, ok := envelope.Request.(core.RelayRequestRestartHarnessInPlace); !ok {
+					return fmt.Errorf("unexpected request: %s", core.RelayRequestMethodName(envelope.Request))
+				}
+				close(requested)
+				<-release
+				return writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+					RequestID:       envelope.RequestID,
+					ProtocolVersion: envelope.ProtocolVersion,
+					Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}},
+				})
+			}()
+		}()
+		var launch core.WorkerLaunchConfig
+		launchJSON := fmt.Sprintf(`{"session_id":%q,"harness":"claude","bridge_command":"/usr/bin/false","bridge_args":[],"environment":{},"cwd":"workspace","execution_policy":true}`, SessionID)
+		if err := json.Unmarshal([]byte(launchJSON), &launch); err != nil {
+			t.Fatal(err)
+		}
+		work := make(chan error, 1)
+		go func() {
+			candidate := "candidate-1"
+			work <- client.RestartHarnessInPlace(context.Background(), "move-1", "store-1", &launch, &candidate)
+		}()
+		<-requested
+		time.Sleep(relayRPCTimeout * 4)
+		synctest.Wait()
+		select {
+		case err := <-work:
+			t.Fatalf("the control deadline must not cover the reload: %v", err)
+		default:
+		}
+		close(release)
+		if err := <-work; err != nil {
+			t.Fatal(err)
+		}
+		if client.abandoned != nil {
+			t.Fatalf("abandoned: %s", *client.abandoned)
+		}
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+	})
+}
+
+// Hard-won: #1625: cancelling RelayClient::connect waited for detach grace on a detached thread and leaked sleep proxies on process exit.
+func TestCancellingConnectBeforeHandshakeStopsProxyImmediately(t *testing.T) {
+	temp := t.TempDir()
+	fifo := filepath.Join(temp, "proxy-alive.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := core.NewCommandSpec("sh", []string{"-c", `exec 3>"$FIFO"; exec sleep 600`})
+	spec.Env = map[string]string{"FIFO": fifo}
+
+	type opened struct {
+		file *os.File
+		err  error
+	}
+	opening := make(chan opened, 1)
+	go func() {
+		file, err := os.Open(fifo)
+		opening <- opened{file, err}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	connected := make(chan struct{})
+	go func() {
+		defer close(connected)
+		if client, err := connectWithTimeout(ctx, &spec, SessionID, 30*time.Second); err == nil {
+			client.Close()
+		}
+	}()
+	var reader *os.File
+	select {
+	case result := <-opening:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		reader = result.file
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy must open the sentinel FIFO")
+	}
+	defer reader.Close()
+
+	cancel()
+	<-connected
+
+	// The kernel closes the proxy's write end of the FIFO as soon as the proxy
+	// is killed, even if container PID 1 does not reap zombies. Confirm it
+	// closes well before relayProxyDetachGrace.
+	eof := make(chan int, 1)
+	go func() {
+		var buffer [1]byte
+		count, _ := reader.Read(buffer[:])
+		eof <- count
+	}()
+	select {
+	case count := <-eof:
+		if count != 0 {
+			t.Fatalf("killed proxy must close the sentinel FIFO: read %d bytes", count)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancelled connect must kill its proxy immediately without waiting for detach grace")
+	}
+}
+
+func TestAwsRenewalUsesThePinnedProfileForScopedAndUnscopedSessions(t *testing.T) {
+	defer skipWhenUnported(t)
+	scratch := t.TempDir()
+	home := filepath.Join(scratch, "codex")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(scratch, "token")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	export := filepath.Join(scratch, "export.json")
+	mustWrite(t, export, `{"Version":1,"AccessKeyId":"exported","SecretAccessKey":"secret"}`)
+	calls := filepath.Join(scratch, "calls")
+	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf(
+		"#!/bin/sh\n/bin/echo \"$1 $AWS_PROFILE\" >> %s\ncase \"$1\" in\nconfigure) exec /bin/cat %s;;\nsts) exec /bin/cat %s;;\nesac\n",
+		calls, export, filepath.Join(scratch, "granted.json")))
+
+	config := core.DefaultConfig().WithLocalTargets()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	profile.Environment.Insert("PATH", cli)
+	var state core.StateState
+	sourceConfig := filepath.Join(home, "config.toml")
+	bedrock := "model_provider = \"amazon-bedrock-runtime\"\n[model_providers.amazon-bedrock-runtime.aws]\n"
+	for _, test := range []struct {
+		scoped  bool
+		changed string
+	}{{false, "from-file"}, {true, "from-environment"}} {
+		profile.AWS = nil
+		if test.scoped {
+			role := RoleConfig()
+			profile.AWS = &role
+		}
+		profile.Environment.Insert("AWS_PROFILE", "from-environment")
+		contents := bedrock + "profile = \"from-file\"\n"
+		if test.scoped {
+			contents = bedrock
+		}
+		mustWrite(t, sourceConfig, contents)
+		config.Profiles["codex"] = profile
+
+		for _, generation := range []struct{ name, expected string }{{"existing", "original"}, {"fresh", test.changed}} {
+			id := generation.name + "-" + test.changed
+			session := store.CheckpointTestSession(id)
+			session.TargetTemplateID = "docker"
+			session.Target = core.TargetLocatorLocalDocker{ContainerID: strings.Repeat("c", 64)}
+			root := filepath.Join(scratch, id)
+			if err := os.Mkdir(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			state.Sessions.Insert(id, session)
+			staged := "original"
+			if generation.name != "existing" {
+				source, err := workerlaunch.AwsCredentialSource(&config, &state, id)
+				if err != nil || source == nil {
+					t.Fatalf("%v, %v", source, err)
+				}
+				staged = source.Environment["AWS_PROFILE"]
+			}
+			state.Sessions.GetMut(id).StagedAwsProfile = &staged
+			target := AwsSyncSessionNamed(home, root, token, cli, id, nil)
+			syncSource, err := workerlaunch.AwsCredentialSyncSource(&config, &state, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.AwsCredentials = syncSource
+			outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+			for _, outcome := range outcomes {
+				if len(outcome.StepFailures) != 0 {
+					t.Fatalf("%#v", outcomes)
+				}
+			}
+			encoded, err := os.ReadFile(filepath.Join(root, "aws"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var installed map[string]any
+			if err := json.Unmarshal(encoded, &installed); err != nil {
+				t.Fatal(err)
+			}
+			if installed["Profile"] != generation.expected {
+				t.Fatalf("%s: profile %v, want %s", id, installed["Profile"], generation.expected)
+			}
+			if exists(filepath.Join(root, "aws-scope.json")) != test.scoped {
+				t.Fatalf("%s: scope record present: %v", id, !test.scoped)
+			}
+		}
+	}
+
+	recorded, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(recorded) != "configure original\nconfigure from-file\nsts original\nsts from-environment\n" {
+		t.Fatalf("%q", recorded)
+	}
+}
+
+func TestFileAttachmentSubmissionRefusesProtocol89BeforeWritingARequest(t *testing.T) {
+	ctx := context.Background()
+	spec := core.NewCommandSpec("sh", []string{"-c", oldProtocolFixture(89, "old")}).WithPurpose("protocol 89 attachment test")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	reference, err := core.NewFileAttachmentRef([]byte("abc"), "input.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := client.nextRequest
+	mimeType, size := reference.MimeType, int64(reference.Size)
+	_, err = client.Submit(ctx, "file-prompt", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{
+		Kind: acpschema.ContentBlockKindResourceLink,
+		ResourceLink: &acpschema.ResourceLink{
+			Name: reference.Filename, URI: reference.URI(), MimeType: &mimeType, Size: &size,
+		},
+	}}})
+	if err == nil {
+		t.Fatal("the submission was accepted")
+	}
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || !refusal.Equal(core.RefusalPrecondition(
+		"this session's worker predates file attachments; restart the session to attach files")) {
+		t.Fatalf("%v", err)
+	}
+	if client.nextRequest != before {
+		t.Fatal("a request was written")
+	}
+}
+
+// Hard-won: #1675: Create readiness persisted relay events before Create committed
+func TestCreateReadinessUsesOneStatusOnlyRelayAtTheNegotiatedProtocol(t *testing.T) {
+	directory := t.TempDir()
+	relay, err := worker.DurableRelayOpen(directory, SessionID, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := relay.OperationalState()
+	native := "native"
+	acpReady := true
+	ready.NativeSessionID = &native
+	ready.ACPReady = &acpReady
+	preparing := ready
+	preparing.HarnessPreparation = core.HarnessPreparationPreparing{Step: "install", SinceMs: 3}
+	closed := preparing
+	closed.Execution = core.RelayExecutionStateClosed
+	failed := closed
+	failed.HarnessPreparation = core.HarnessPreparationFailed{Step: "install", Error: "unavailable", AtMs: 3}
+	statuses := filepath.Join(directory, "statuses.json")
+	encoded, err := core.SerdeJSON([]core.RelayOperationalState{preparing, ready, closed, failed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statuses, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	protocol := core.RelayWorkerStartupDeadlineProtocol - 1
+	fixture := `
+import json, sys
+protocol = int(sys.argv[1])
+
+def respond(method, payload):
+    request = json.loads(sys.stdin.readline())
+    assert request["request"]["method"] == method, request
+    print(json.dumps(dict(request_id=request["request_id"], protocol_version=protocol,
+                          result="ok", payload=dict(type=method, data=payload))), flush=True)
+
+respond("hello", dict(negotiated=protocol, relay_version="old", session_id=sys.argv[2]))
+with open(sys.argv[3]) as statuses:
+    for status in json.load(statuses):
+        respond("status", status)
+assert not sys.stdin.readline()
+`
+	ctx := context.Background()
+	spec := core.NewCommandSpec("python3", []string{"-c", fixture, strconv.FormatUint(uint64(protocol), 10), SessionID, statuses})
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if client.ProtocolVersion() != protocol {
+		t.Fatalf("protocol: %d", client.ProtocolVersion())
+	}
+	nextRequest := client.nextRequest
+	readiness := func() NativeSessionReadiness {
+		t.Helper()
+		result, err := client.NativeSessionReadiness(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if got := readiness(); got.Kind != NativeSessionReadinessKindPreparing || got.Step != "install" || got.SinceMs != 3 {
+		t.Fatalf("%#v", got)
+	}
+	if got := readiness(); got.Kind != NativeSessionReadinessKindReady || got.SessionID != "native" {
+		t.Fatalf("%#v", got)
+	}
+	if got := readiness(); got.Kind != NativeSessionReadinessKindClosed {
+		t.Fatalf("%#v", got)
+	}
+	if got := readiness(); got.Kind != NativeSessionReadinessKindPreparationFailed || got.Step != "install" || got.Error != "unavailable" {
+		t.Fatalf("%#v", got)
+	}
+	if client.nextRequest != nextRequest+4 {
+		t.Fatalf("next request %d, want %d", client.nextRequest, nextRequest+4)
 	}
 }
