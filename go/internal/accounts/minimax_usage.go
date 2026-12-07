@@ -131,6 +131,13 @@ func MinimaxUsageQuery(ctx context.Context, environment map[string]string) ([]cl
 		return nil, errors.New("MiniMax quota request failed")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		limited := &RateLimited{}
+		if retryAfter, ok := RetryAfterHeader(response.Header); ok {
+			limited.RetryAfter = &retryAfter
+		}
+		return nil, limited
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("MiniMax quota request returned HTTP %s", reqwestStatusDisplay(response.StatusCode))
 	}
