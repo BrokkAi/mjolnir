@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -927,7 +928,26 @@ func (b *FakeBackend) ReadFile(ctx context.Context, sessionID, path string, mode
 	if b.file == nil {
 		return checkpoint.FetchedPath{}, ExportErrorRefused{Message: "this session has no live target"}
 	}
-	return *b.file, nil
+	// Every read answers its own copy of the payload, as the daemon's backend
+	// does: the handler owns what it is given and closes it when the response
+	// ends. (A Rust FetchedPath is a clone of one shared file, which closes
+	// when its last clone drops.)
+	return copyFetchedPath(b.file)
+}
+
+// copyFetchedPath is an independent FetchedPath over a copy of the payload.
+func copyFetchedPath(source *checkpoint.FetchedPath) (checkpoint.FetchedPath, error) {
+	file, err := os.CreateTemp("", "fetched-payload-")
+	if err != nil {
+		return checkpoint.FetchedPath{}, err
+	}
+	// `tempfile::tempfile()`: nothing is left behind once the file closes.
+	_ = os.Remove(file.Name())
+	copied, err := checkpoint.FetchedPathFromReader(source.Kind, source.Path, source.Reader(), file)
+	if err != nil {
+		return checkpoint.FetchedPath{}, err
+	}
+	return *copied, nil
 }
 
 func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
@@ -946,8 +966,13 @@ func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, bod
 			second <- err
 		}()
 		abort()
-		if err := <-second; err == nil {
-			return 0, errors.New("abort must unblock reader with an error")
+		// Rust's `expect_err` and `assert_eq!` panic and fail the test.
+		err = <-second
+		if err == nil {
+			panic("abort must unblock reader with an error")
+		}
+		if !errors.Is(err, errUploadInterrupted) {
+			panic(fmt.Sprintf("abort must interrupt the reader (ErrorKind::Interrupted), got %v", err))
 		}
 		return 0, ExportErrorFailed{Err: errors.New("simulated workspace barrier failure")}
 	}
