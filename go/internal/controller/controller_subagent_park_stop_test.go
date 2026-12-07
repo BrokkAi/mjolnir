@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -307,6 +308,53 @@ func TestAChildWithWorkInFlightIsNotParked(t *testing.T) {
 		requireNoError(t, err)
 		if !ok || state != core.SessionStateRunning {
 			t.Fatalf("state = %v, %v", state, ok)
+		}
+		shutdownLatchSessionManager(ctx, t, channels)
+	})
+}
+
+func TestStartupFailureStopsTheLiveWorkerOfAnErrorChild(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		root := t.TempDir()
+		registerParkChild(t, root)
+		id := core.LatchRelaySession
+		child, err := store.ReadDurableSessionRecord(id)
+		requireNoError(t, err)
+		failed, err := store.FailUnreadySession(id, "original readiness error", child.State, child.UpdatedAt)
+		requireNoError(t, err)
+		if failed == nil {
+			t.Fatal("the child was not failed")
+		}
+		channels := spawnLatchSessionManager(ctx, t)
+		target := newWakeTarget(t)
+
+		controller := loadedParkController(t)
+		admission := store.SessionAdmission(id)
+		outcome, err := controller.FailSubagentStartWorker(ctx, &admission, id, "later startup rejection", target, &channels.Control)
+		requireNoError(t, err)
+		if outcome != ParkOutcomeParked {
+			t.Fatalf("outcome = %v", outcome)
+		}
+		want := []string{
+			"probe Mjolnir worker daemon liveness",
+			"stop Mjolnir worker daemon",
+			"remove a parked sub-agent's daemon-return notice",
+		}
+		if purposes := target.recordedPurposes(); !slices.Equal(purposes, want) {
+			t.Fatalf("%v != %v", purposes, want)
+		}
+		persisted, err := store.ReadDurableSessionRecord(id)
+		requireNoError(t, err)
+		if persisted.State != core.SessionStateError {
+			t.Fatalf("state = %v", persisted.State)
+		}
+		if !reflect.DeepEqual(persisted.LastError, failed.LastError) {
+			t.Fatalf("last error = %v, want %v", persisted.LastError, failed.LastError)
 		}
 		shutdownLatchSessionManager(ctx, t, channels)
 	})

@@ -2014,14 +2014,20 @@ func (f *WakeFailure) UnmarshalJSON(data []byte) error {
 	if WakeFailureKind(tag) != WakeFailureAuthentication {
 		return transcriptUnknownVariant(tag, "authentication")
 	}
+	// An interface field cannot be filled by encoding/json: the fingerprint
+	// goes through its own decoder.
 	var v struct {
-		ProfileID   string           `json:"profile_id"`
-		StagedLogin LoginFingerprint `json:"staged_login"`
+		ProfileID   string          `json:"profile_id"`
+		StagedLogin json.RawMessage `json:"staged_login"`
 	}
 	if err := transcriptStrictDecode(data, &v, false, "kind"); err != nil {
 		return err
 	}
-	*f = WakeFailure{Kind: WakeFailureAuthentication, ProfileID: v.ProfileID, StagedLogin: v.StagedLogin}
+	login, err := UnmarshalLoginFingerprint(v.StagedLogin)
+	if err != nil {
+		return err
+	}
+	*f = WakeFailure{Kind: WakeFailureAuthentication, ProfileID: v.ProfileID, StagedLogin: login}
 	return nil
 }
 
