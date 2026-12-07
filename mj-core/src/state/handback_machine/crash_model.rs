@@ -12,6 +12,8 @@ struct State {
     marker: bool,
     row: bool,
     outbox_pending: bool,
+    outbox_reply: Option<u8>,
+    outbox_reply_lost: bool,
     peer_accepted: Option<u8>,
     outbox_accepted: Option<u8>,
     receipt: Option<u8>,
@@ -51,6 +53,8 @@ enum Action {
     RestartWorker,
     Settle,
     Deliver,
+    DeliveryReply,
+    LoseDeliveryReply,
     ParentEnd,
     Park,
 }
@@ -79,6 +83,8 @@ impl Model for CrashModel {
                 marker: false,
                 row: false,
                 outbox_pending: false,
+                outbox_reply: None,
+                outbox_reply_lost: false,
                 peer_accepted: None,
                 outbox_accepted: None,
                 receipt: None,
@@ -141,8 +147,14 @@ impl Model for CrashModel {
         if s.daemon_up && s.daemon_observed {
             out.push(Action::Settle);
         }
-        if s.outbox_pending {
+        if s.daemon_up && s.outbox_pending && s.outbox_reply.is_none() {
             out.push(Action::Deliver);
+        }
+        if s.daemon_up && s.outbox_reply.is_some() {
+            out.push(Action::DeliveryReply);
+            if !s.outbox_reply_lost {
+                out.push(Action::LoseDeliveryReply);
+            }
         }
         let newest = s
             .row_accepted_ordinal
@@ -172,6 +184,7 @@ impl Model for CrashModel {
             Action::DaemonCrash => {
                 n.daemon_up = false;
                 n.daemon_observed = false;
+                n.outbox_reply = None;
                 n.daemon_crashed = true;
                 n.daemon_notice_window = s.noticed && !s.marker;
             }
@@ -308,14 +321,45 @@ impl Model for CrashModel {
                 }
             }
             Action::Deliver => {
-                n.outbox_pending = false;
                 let ordinal = if s.correction {
                     2
                 } else {
                     s.peer_accepted.unwrap_or(2)
                 };
-                n.row_accepted_ordinal = Some(ordinal);
                 n.outbox_accepted = Some(ordinal);
+                n.outbox_reply = Some(ordinal);
+            }
+            Action::DeliveryReply => {
+                let ordinal = s.outbox_reply?;
+                let row = OutboxRow {
+                    accepted: false,
+                    failure: None,
+                    accepted_command_id: None,
+                    accepted_ordinal: None,
+                    attempt_id: Some("attempt".into()),
+                    attempt_command_id: Some("plain".into()),
+                    uncertain_reason: None,
+                };
+                if !matches!(
+                    apply_row(
+                        &row,
+                        RowEvent::Accepted {
+                            command_id: "plain".into(),
+                            ordinal: ordinal.into(),
+                            attempt_id: "attempt".into()
+                        }
+                    ),
+                    RowDecision::Accepted { .. }
+                ) {
+                    return None;
+                }
+                n.outbox_pending = false;
+                n.outbox_reply = None;
+                n.row_accepted_ordinal = Some(ordinal);
+            }
+            Action::LoseDeliveryReply => {
+                n.outbox_reply = None;
+                n.outbox_reply_lost = true;
             }
             Action::ParentEnd => {
                 n.parent_finished_through = s
@@ -375,6 +419,9 @@ impl Model for CrashModel {
                 (s.daemon_up || !s.daemon_observed)
                     && (s.worker_up
                         || (!s.pending_local_finish && !s.peer_inflight && s.peer_reply.is_none()))
+            }),
+            Property::sometimes("outbox_reply_loss_reachable", |_, s: &State| {
+                s.outbox_reply_lost
             }),
             Property::sometimes("peer_reply_loss_reachable", |_, s: &State| {
                 s.peer_reply_lost
