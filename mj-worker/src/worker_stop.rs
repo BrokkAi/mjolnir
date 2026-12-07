@@ -180,19 +180,12 @@ fn drain_recorded_worker_after_unlock(
     let Some((pid, birth)) = record else {
         return Ok(());
     };
-    let deadline = Instant::now() + timeout;
     let job_name = mj_core::subprocess::worker_job_name(pid, &birth);
-    // If the last job handle closed, KILL_ON_JOB_CLOSE is already tearing down
-    // the tree asynchronously in the kernel (#1804).
-    mj_core::subprocess::terminate_and_wait_named_job(
-        &job_name,
-        deadline.saturating_duration_since(Instant::now()),
-    )?;
-    mj_core::subprocess::wait_for_process_exit_by_birth(
-        pid,
-        &birth,
-        deadline.saturating_duration_since(Instant::now()),
-    )
+    // The birth-qualified job avoids probing a recycled PID from a stale record.
+    // Once its last handle closes, KILL_ON_JOB_CLOSE tears down the tree
+    // asynchronously (#1804).
+    mj_core::subprocess::terminate_and_wait_named_job(&job_name, timeout)?;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -235,11 +228,6 @@ pub fn stop(root: &Path, _term_grace: Duration) -> Result<()> {
             job_name = job_name,
         );
     }
-    mj_core::subprocess::wait_for_process_exit_by_birth(
-        pid,
-        &birth,
-        deadline.saturating_duration_since(Instant::now()),
-    )?;
     loop {
         if !WorkerRootOwner::is_held(root)? {
             return Ok(());
@@ -731,25 +719,15 @@ mod windows_tests {
     }
 
     #[test]
-    fn stop_drains_descendants_after_external_leader_kill() {
-        if helper() {
-            return;
-        }
+    fn stop_ignores_unlocked_record_without_job_even_for_system_pid() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let (mut child, _grandchild) = start(
-            root,
-            "worker_stop::windows_tests::stop_drains_descendants_after_external_leader_kill",
-            false,
-        );
-        child.0.kill().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while WorkerRootOwner::is_held(root).unwrap() {
-            assert!(Instant::now() < deadline, "worker lock did not release");
-            std::thread::sleep(POLL_INTERVAL);
-        }
+        std::fs::write(root.join("worker.lock"), b"").unwrap();
+        std::fs::write(
+            root.join(WORKER_STARTUP_FILE),
+            serde_json::json!({"pid": 4, "process_birth": "win:1"}).to_string(),
+        )
+        .unwrap();
         stop(root, Duration::ZERO).unwrap();
-        assert_signaled(child.0.as_raw_handle());
-        child.0.wait().unwrap();
     }
 }
