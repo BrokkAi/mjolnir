@@ -60,6 +60,7 @@ type acpDrivePipe struct {
 	capacity     int
 	writerClosed bool
 	readerClosed bool
+	held         bool
 }
 
 func newACPDrivePipe(capacity int) *acpDrivePipe {
@@ -71,7 +72,7 @@ func newACPDrivePipe(capacity int) *acpDrivePipe {
 func (p *acpDrivePipe) read(data []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for len(p.buffer) == 0 && !p.writerClosed && !p.readerClosed {
+	for (len(p.buffer) == 0 || p.held) && !p.writerClosed && !p.readerClosed {
 		p.changed.Wait()
 	}
 	if p.readerClosed {
@@ -103,6 +104,22 @@ func (p *acpDrivePipe) write(data []byte) (int, error) {
 		p.changed.Broadcast()
 	}
 	return written, nil
+}
+
+// hold stops the reader from taking data until it is released, as a process
+// that stops reading its stdin does; the writer then fills the buffer and waits.
+func (p *acpDrivePipe) hold(held bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.held = held
+	p.changed.Broadcast()
+}
+
+// full reports whether the buffer has no room left.
+func (p *acpDrivePipe) full() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.buffer) >= p.capacity
 }
 
 func (p *acpDrivePipe) closeWriter() {

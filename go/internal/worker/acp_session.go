@@ -1229,18 +1229,18 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestCancelTurnFor:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancelUnpromptedTurn:
-		var outcome error
 		owned := false
 		if s.spec.TerminalOwner != nil {
 			if owner := s.spec.TerminalOwner.Value(); owner != nil {
-				// Keep the relay's turn identity pinned until the non-blocking
-				// ACP cancel notification is queued, without pausing the relay
-				// writer on another task: the cancel runs on the writer itself.
+				// Check the relay's turn identity and stop the turn's terminals
+				// in one writer op, so the turn cannot change between the two.
+				// The cancel notification is sent after the op: acp-go's Notify
+				// waits for the harness's stdin, and the writer must not.
 				target := request.Target
 				owner.Read(func(relay *DurableRelay) {
 					if relay.OwnsUnpromptedInterrupt(target) {
 						owned = true
-						outcome = cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
+						beginPromptCancel(s.terminals, s.pending)
 					}
 				})
 			}
@@ -1248,6 +1248,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		if !owned {
 			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 		}
+		outcome := finishPromptCancel(ctx, connection, s.sessionID, s.pending)
 		s.pending.endWithdrawal()
 		if _, err := reportCancel(ctx, s.events, request.RequestID, outcome); err != nil {
 			return nil, true, err

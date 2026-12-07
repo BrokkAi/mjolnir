@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -22,6 +23,13 @@ type claudeRelayPeer struct {
 
 func newClaudeRelayPeer(t *testing.T) *claudeRelayPeer {
 	t.Helper()
+	return newClaudeRelayPeerOver(t, 64*1024)
+}
+
+// newClaudeRelayPeerOver is newClaudeRelayPeer over a duplex of capacity
+// bytes.
+func newClaudeRelayPeerOver(t *testing.T, capacity int) *claudeRelayPeer {
+	t.Helper()
 	durable, err := DurableRelayOpen(t.TempDir(), claudeSession, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +39,7 @@ func newClaudeRelayPeer(t *testing.T) *claudeRelayPeer {
 	relay := NewRelayCell(durable)
 	owner := weak.Make(relay)
 	peer := &claudeRelayPeer{
-		probe:    openClaudeProbe(t, false, &owner),
+		probe:    openClaudeProbeOver(t, false, &owner, capacity),
 		relay:    relay,
 		inFlight: map[string]core.RelayCommand{},
 	}
@@ -157,6 +165,64 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 				t.Fatalf("message = %v", message)
 			}
 		}
+	}
+}
+
+// The relay writer never waits on the harness: session/cancel is written to the
+// harness's stdin after the writer op that checks the turn, so a harness that
+// has stopped reading a full pipe does not stop the relay from recording.
+func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *testing.T) {
+	peer := newClaudeRelayPeerOver(t, 16)
+	var startOrdinal uint64
+	var claimed []core.ClaimedRelayCommand
+	var err error
+	peer.relay.Write(func(relay *DurableRelay) {
+		var ordinal uint64
+		ordinal, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+		if err != nil {
+			return
+		}
+		startOrdinal = ordinal
+		submitRelay(relay, "exact-interrupt", core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+		})
+		claimed, err = relay.ClaimPendingCommands(true)
+	})
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claimed = %#v, err = %v", claimed, err)
+	}
+	stdin := peer.probe.agentStream.in
+	stdin.hold(true)
+	t.Cleanup(func() { stdin.hold(false) })
+	peer.probe.command(CommandRequestCancelUnpromptedTurn{
+		RequestID: "exact-interrupt",
+		Target:    core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+	})
+	for deadline := time.Now().Add(5 * time.Second); !stdin.full(); {
+		if time.Now().After(deadline) {
+			t.Fatal("the runtime never wrote session/cancel into the full pipe")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	read := make(chan struct{})
+	go func() {
+		peer.relay.Read(func(*DurableRelay) {})
+		close(read)
+	}()
+	select {
+	case <-read:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay writer waits on the harness's stdin")
+	}
+	stdin.hold(false)
+	for {
+		event := peer.probe.event()
+		if applied, ok := event.(core.RuntimeEventCancelApplied); ok && applied.RequestID == "exact-interrupt" {
+			break
+		}
+	}
+	if message := peer.probe.message(); message["method"] != "session/cancel" {
+		t.Fatalf("message = %v", message)
 	}
 }
 

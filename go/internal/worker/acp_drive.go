@@ -1545,8 +1545,25 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 // `cancelled`. ACP requires that order of a client that cancels a turn, and
 // reserves `cancelled` for it.
 func cancelPromptTurn(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, pending *PendingElicitations) error {
+	beginPromptCancel(terminals, pending)
+	return finishPromptCancel(ctx, connection, sessionID, pending)
+}
+
+// beginPromptCancel is the part of cancelPromptTurn that never waits, so it
+// may run on the relay writer: it stops the turn's terminals and marks the
+// turn withdrawn before the agent is told of the cancel.
+func beginPromptCancel(terminals *TerminalRegistry, pending *PendingElicitations) {
 	terminals.KillLive()
 	pending.beginWithdrawal()
+}
+
+// finishPromptCancel is the rest of cancelPromptTurn: it sends
+// `session/cancel` and then withdraws the tool permission requests. Notify
+// returns once the frame is written to the harness's stdin, which does not
+// happen while the harness leaves a full pipe unread, so this must never run
+// on the relay writer. Rust's send_notification only queues the frame, which
+// is why its whole cancel can; acp-go has no public queue-only send.
+func finishPromptCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, pending *PendingElicitations) error {
 	sent := connection.Notify(context.WithoutCancel(ctx), "session/cancel", schema.CancelNotification{SessionID: sessionID})
 	// Some agents (Kimi, I2-15) never withdraw the request themselves, which
 	// left the form open on an idle session.
