@@ -2472,7 +2472,7 @@ fn spawn_role_sync(
     owner: std::sync::Weak<Mutex<super::owner::RuntimeStateOwner>>,
 ) -> (
     tokio::sync::mpsc::UnboundedSender<super::owner::RoleSyncRequest>,
-    tokio::task::JoinHandle<()>,
+    mj_core::runtime::JoinHandle<()>,
 ) {
     let (sender, mut receiver) =
         tokio::sync::mpsc::unbounded_channel::<super::owner::RoleSyncRequest>();

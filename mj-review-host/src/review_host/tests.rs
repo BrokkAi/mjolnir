@@ -6574,7 +6574,7 @@ fn begin_scoped(
     host: &TurnReviewHost,
     session: &str,
     paths: &[&str],
-) -> tokio::task::JoinHandle<Result<serde_json::Value, StartRefusal>> {
+) -> mj_core::runtime::JoinHandle<Result<serde_json::Value, StartRefusal>> {
     let host = host.clone();
     let session = session.to_owned();
     let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();

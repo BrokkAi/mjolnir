@@ -5602,9 +5602,9 @@ mod terminals {
         agent: ScriptedAgent,
         observed: Arc<Mutex<Vec<RuntimeEvent>>>,
         requests: mpsc::Sender<CommandRequest>,
-        driver: tokio::task::JoinHandle<Result<Option<SessionRestart>>>,
-        bridge: tokio::task::JoinHandle<()>,
-        events: tokio::task::JoinHandle<()>,
+        driver: mj_core::runtime::JoinHandle<Result<Option<SessionRestart>>>,
+        bridge: mj_core::runtime::JoinHandle<()>,
+        events: mj_core::runtime::JoinHandle<()>,
     }
 
     impl ScriptedRuntime {

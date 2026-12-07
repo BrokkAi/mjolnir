@@ -139,6 +139,12 @@ disallowed_methods = "warn"
 # `debug = 2` override when a debugger needs full variable info.
 debug = "line-tables-only"
 
+# Keep file:line backtraces in our own crates while dropping DWARF from
+# third-party dependencies (tokio, hyper, serde, etc.) to shrink debug
+# binaries, link time, and CI cache size.
+[profile.dev.package."*"]
+debug = false
+
 # Checkpoint packaging runs in the target's development worker during normal
 # local use. Optimize the measured compression and digest hot loops without
 # changing the rest of the development build.

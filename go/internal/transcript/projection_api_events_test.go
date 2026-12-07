@@ -37,7 +37,8 @@ func TestAwaitingInputEmitsInputRequiredBeforeTurnEnded(t *testing.T) {
 	current := core.MaterializedSessionEmpty("session")
 	event := apiEventsTestEvent()
 	mutation := apiEventsTestOutcome(core.AwaitingInputStopReason)
-	events := apiEventsDerive(&current, &event, &mutation)
+	index := NewProjectionIndex(&current)
+	events := apiEventsDerive(&current, index, &event, &mutation)
 	if len(events) != 2 {
 		t.Fatalf("events = %#v", events)
 	}
@@ -66,7 +67,8 @@ func TestInferredFinishedEmitsTurnEndedWithoutInputRequired(t *testing.T) {
 	current := core.MaterializedSessionEmpty("session")
 	event := apiEventsTestEvent()
 	mutation := apiEventsTestOutcome(core.InferredFinishedStopReason)
-	events := apiEventsDerive(&current, &event, &mutation)
+	index := NewProjectionIndex(&current)
+	events := apiEventsDerive(&current, index, &event, &mutation)
 	if len(events) != 1 {
 		t.Fatalf("events = %#v", events)
 	}

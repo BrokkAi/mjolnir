@@ -87,7 +87,7 @@ pub struct WorkerUpgradeResult {
 }
 
 pub struct WorkerUpgradeCoordinator {
-    supervisor: Option<tokio::task::JoinHandle<()>>,
+    supervisor: Option<mj_core::runtime::JoinHandle<()>>,
     observer: WorkerUpgradeObserver,
     results: ObservationReceiver<WorkerUpgradeResult>,
     gate: Arc<RecoveryGate>,

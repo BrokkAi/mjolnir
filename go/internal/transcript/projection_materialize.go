@@ -377,22 +377,9 @@ func CanonicalSessionFromMaterializedOwned(materialized core.MaterializedSession
 	default:
 		execution = core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle}
 	}
-	queuedPrompts := make([]core.CanonicalQueuedPrompt, 0, len(materialized.QueuedPrompts))
-	for _, prompt := range materialized.QueuedPrompts {
-		kind := core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}
-		if config, ok := prompt.Kind.(core.QueuedCommandKindSetConfig); ok {
-			kind = core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: config.Key, Value: config.Value}
-		}
-		content, err := queuedContentRaw(prompt.Content)
-		if err != nil {
-			return core.CanonicalSessionSnapshot{}, err
-		}
-		queuedPrompts = append(queuedPrompts, core.CanonicalQueuedPrompt{
-			CommandID:  prompt.CommandID,
-			Kind:       kind,
-			Content:    content,
-			QueuedAtMs: prompt.QueuedAtMs,
-		})
+	queuedPrompts, err := CanonicalQueuedPromptsFromMaterialized(materialized.QueuedPrompts)
+	if err != nil {
+		return core.CanonicalSessionSnapshot{}, err
 	}
 	return core.CanonicalSessionSnapshot{
 		EventFrontier:       materialized.AppliedEventOrdinal,
@@ -406,6 +393,30 @@ func CanonicalSessionFromMaterializedOwned(materialized core.MaterializedSession
 		Transcript:    transcript,
 		QueuedPrompts: queuedPrompts,
 	}, nil
+}
+
+// CanonicalQueuedPromptsFromMaterialized is
+// canonical_queued_prompts_from_materialized: it archives the queued commands
+// of a materialized session. Rust cannot fail here; Go's raw content can.
+func CanonicalQueuedPromptsFromMaterialized(queuedPrompts []core.MaterializedQueuedPrompt) ([]core.CanonicalQueuedPrompt, error) {
+	canonical := make([]core.CanonicalQueuedPrompt, 0, len(queuedPrompts))
+	for _, prompt := range queuedPrompts {
+		kind := core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}
+		if config, ok := prompt.Kind.(core.QueuedCommandKindSetConfig); ok {
+			kind = core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: config.Key, Value: config.Value}
+		}
+		content, err := queuedContentRaw(prompt.Content)
+		if err != nil {
+			return nil, err
+		}
+		canonical = append(canonical, core.CanonicalQueuedPrompt{
+			CommandID:  prompt.CommandID,
+			Kind:       kind,
+			Content:    content,
+			QueuedAtMs: prompt.QueuedAtMs,
+		})
+	}
+	return canonical, nil
 }
 
 // canonicalItemOwned converts an item nobody else holds. Rust moves its
@@ -498,8 +509,7 @@ func MaterializedSessionFromCanonical(sessionID string, canonical *core.Canonica
 		Configuration:       cloneSessionConfiguration(canonical.Session.Configuration),
 		Transcript:          transcript,
 		QueuedPrompts:       MaterializedQueuedPromptsFromCanonical(canonical.QueuedPrompts),
-		// The checkpoint archive does not carry turn identity, so a resumed
-		// session starts with no active turn and no last outcome.
+		// Checkpoint archives carry neither turn nor command-result identity.
 	}, nil
 }
 

@@ -1135,15 +1135,8 @@ func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessi
 	if capture := launch.SuspendCapture; capture != nil {
 		// The caller holds the relay barrier. This worker serves that
 		// barrier only after draining writers under its root lock.
-		operation, ok, err := core.WorkerSuspendRead[string](relayRoot, core.WorkerSuspendAccepted)
-		if err != nil {
+		if err := core.ValidateCaptureAcceptance(relayRoot, capture); err != nil {
 			return err
-		}
-		if !ok {
-			return errors.New("managed clone capture has no accepted suspend operation")
-		}
-		if capture.Operation != operation {
-			return errors.New("capture worker belongs to a different suspend operation")
 		}
 		checkout = capture.Checkout
 	} else {
@@ -1502,7 +1495,7 @@ func collectCheckpointRepository(
 	if err := rejectDirtySubmodules(git, path); err != nil {
 		return RepositorySnapshotOf[stagedPayload]{}, inRepository(err)
 	}
-	worktrees, err := linkedWorktreeDirectories(git, path)
+	worktrees, err := linkedWorktreeDirectoriesForHistory(git, path, history)
 	if err != nil {
 		return RepositorySnapshotOf[stagedPayload]{}, inRepository(err)
 	}
@@ -1643,7 +1636,7 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 	// carries that report tree. The stable launch flag owns this
 	// distinction.
 	var omittedReports CheckpointReportOmissions
-	if launchErr != nil || !launch.HandbackTool {
+	if reportDirectories != nil || launchErr != nil || !launch.HandbackTool {
 		var reports []core.NativeArtifact
 		reports, omittedReports, err = collectSubagentReports(workspaceRoot, reportDirectories)
 		if err != nil {

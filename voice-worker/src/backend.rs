@@ -561,21 +561,28 @@ pub(super) fn resample_linear(
         .collect())
 }
 
-/// Encode mono f32 samples as a PCM16 RIFF/WAVE file.
-pub(super) fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>> {
-    let data_len = samples
-        .len()
+/// The RIFF `data` length and chunk length for `sample_count` PCM16 samples,
+/// or why a WAV file cannot represent them. Kept apart from [`encode_wav`] so
+/// the size boundary is testable without a multi-gigabyte sample buffer.
+fn wav_lengths(sample_count: usize) -> Result<(u32, u32)> {
+    let data_len = sample_count
         .checked_mul(2)
         .context("audio capture is too large for a WAV file")?;
     let data_len_u32 = u32::try_from(data_len).context("audio capture exceeds WAV size limit")?;
     let riff_len = 36u32
         .checked_add(data_len_u32)
         .context("audio capture exceeds RIFF size limit")?;
+    Ok((data_len_u32, riff_len))
+}
+
+/// Encode mono f32 samples as a PCM16 RIFF/WAVE file.
+pub(super) fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>> {
+    let (data_len_u32, riff_len) = wav_lengths(samples.len())?;
     let byte_rate = sample_rate
         .checked_mul(2)
         .context("sample rate is too large for a WAV file")?;
 
-    let mut wav = Vec::with_capacity(44 + data_len);
+    let mut wav = Vec::with_capacity(44 + data_len_u32 as usize);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&riff_len.to_le_bytes());
     wav.extend_from_slice(b"WAVE");
@@ -674,29 +681,26 @@ mod tests {
 
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn encode_wav_rejects_audio_beyond_the_riff_size_limit() {
-        const SAMPLE_COUNT: usize = 2_147_483_630;
-        let layout =
-            std::alloc::Layout::array::<f32>(SAMPLE_COUNT).expect("sample allocation layout");
-        // The zeroed virtual allocation is valid as an f32 slice. encode_wav
-        // must reject its length before reading samples or allocating output.
-        let allocation = unsafe { std::alloc::alloc_zeroed(layout) };
-        assert!(
-            !allocation.is_null(),
-            "reserve virtual memory for RIFF boundary"
-        );
-        // SAFETY: `alloc_zeroed` returns `layout.size()` initialized bytes with
-        // the requested alignment, which is exactly SAMPLE_COUNT f32 values.
-        let samples = unsafe { std::slice::from_raw_parts(allocation.cast::<f32>(), SAMPLE_COUNT) };
-        let result = encode_wav(samples, 16_000);
-        // SAFETY: this pointer was allocated with the same layout above.
-        unsafe { std::alloc::dealloc(allocation, layout) };
-
+    fn wav_lengths_reject_audio_beyond_the_riff_size_limit() {
+        // 2_147_483_630 samples are 4_294_967_260 bytes: they fit the u32
+        // `data` length, but the 36 header bytes then overflow the RIFF length.
+        // Asking for the lengths needs no sample buffer, where encoding that
+        // audio needed 8.6 GB of address space and took over a minute on macOS.
         assert_eq!(
-            result
+            wav_lengths(2_147_483_630)
                 .expect_err("RIFF length cannot represent this audio")
                 .to_string(),
             "audio capture exceeds RIFF size limit"
+        );
+        assert_eq!(
+            wav_lengths(2_147_483_629).expect("the largest representable capture"),
+            (4_294_967_258, 4_294_967_294)
+        );
+        assert_eq!(
+            wav_lengths(2_147_483_648)
+                .expect_err("the data length alone overflows")
+                .to_string(),
+            "audio capture exceeds WAV size limit"
         );
     }
 

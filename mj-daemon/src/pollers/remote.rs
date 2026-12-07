@@ -393,7 +393,7 @@ mod expired_tail_cursor_tests {
     ) -> (
         mj_client::daemon::DaemonIdentity,
         tokio_util::sync::CancellationToken,
-        tokio::task::JoinHandle<Result<()>>,
+        mj_core::runtime::JoinHandle<Result<()>>,
     ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

@@ -534,7 +534,7 @@ pub(crate) mod test_support {
     pub(crate) struct TestPeer {
         pub(crate) relay: Arc<RelayCell>,
         attempts: mpsc::UnboundedReceiver<PeerAttempt>,
-        task: tokio::task::JoinHandle<()>,
+        task: mj_core::runtime::JoinHandle<()>,
     }
 
     impl TestPeer {

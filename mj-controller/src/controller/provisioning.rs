@@ -67,7 +67,7 @@ fn defer_git_cache_gc<E>(
     gate: &Arc<mj_core::upgrade::Gate>,
     gc: git_cache::PendingCloneCacheGc,
     make_executor: impl FnOnce(tokio_util::sync::CancellationToken) -> E + Send + 'static,
-) -> Option<tokio::task::JoinHandle<()>>
+) -> Option<mj_core::runtime::JoinHandle<()>>
 where
     E: CommandExecutor,
 {
