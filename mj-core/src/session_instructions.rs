@@ -6,6 +6,9 @@ use std::sync::LazyLock;
 
 pub const CODEX_REVIEW_RUBRIC: &str = include_str!("../assets/instructions/review_rubric.md");
 pub const BRIEF_WRITER_INSTRUCTIONS: &str = include_str!("../assets/instructions/brief_writer.md");
+/// Appended to the brief writer's prompt only when the writer has its own MCP servers.
+pub const BRIEF_WRITER_RQL_INSTRUCTIONS: &str =
+    include_str!("../assets/instructions/brief_writer_rql.md");
 
 pub fn delivered_by_staging(harness: HarnessKind) -> bool {
     matches!(

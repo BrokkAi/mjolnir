@@ -1,0 +1,72 @@
+This is a read-only consultation: do not edit files, build, or run tests.
+
+## The change
+
+Inspect each repository's changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command).
+
+Repository root: /workspace/app
+Baseline tree: baseline123
+Captured tree: capture456
+
+Per-file diffstat for the captured changes (2 changed lines):
+<changed_files source="git diff --numstat of the captured trees" trust="deterministic" changed_lines="2">
+Repository: /workspace/app -- 1 file changed
+  +1 -1 src/lib.rs
+</changed_files>
+
+<user_task>
+Fix the retry behavior
+</user_task>
+
+## Bifrost tools
+
+The Bifrost MCP tools inspect the live review root, which may advance during the review. Keep using grep and
+source reads with the same checklist; use the tools for facts that grep finds
+poorly: callers across files, paths to calls and writes, error exits, field
+reads and writes, locks held at calls, and value flow.
+
+How to read results:
+- `query_code` returns `results`, `truncated` and `diagnostics`. A diagnostic
+  such as `semantic_analysis_partial` or `execution_budget_exhausted` means the
+  answer may be incomplete. Zero rows with a diagnostic is not "none". State
+  only the rows you got; do not claim "no other callers" unless no diagnostic
+  says the answer is partial.
+- `flow_query` and `analyze_diff` report completeness per answer; treat
+  `incomplete` the same way.
+- Anchors in results are `path` plus `start_line`. Read the source at an anchor
+  before you state a relation from it.
+
+Find the declaration first with `search_symbols` or `get_symbol_locations` if
+you are unsure of a name or file. Use the file path in `where` and keep
+`limit` small. Replace `FILE` and `NAME`; use `"kind": "method"` if a
+`"function"` match returns nothing for a method.
+
+`query_code` recipes (copy the JSON as the tool arguments):
+
+- Callers of a changed function, two levels:
+  `{"where":["FILE"],"match":{"kind":"function","name":"NAME"},"steps":[{"op":"enclosing_decl"},{"op":"callers","depth":2}],"limit":20}`
+- Guarded paths from a function to the calls it makes (guards on each route):
+  `{"where":["FILE"],"match":{"kind":"function","name":"NAME"},"steps":[{"op":"procedure_of"},{"op":"guarded_paths","event":"call","depth":0}],"limit":20}`
+  Use `"event":"write"` for writes, `"event":"return"` or `"raise"` for exits.
+- Error, return and panic exits of a function (Rust only):
+  `{"where":["FILE"],"match":{"kind":"function","name":"NAME"},"steps":[{"op":"procedure_of"},{"op":"contract_cases","kind":"error","depth":1}],"limit":20}`
+  `kind` is one of `return`, `error`, `panic`, `all`.
+- Field reads, writes and initializations inside a function:
+  `{"where":["FILE"],"languages":["rust"],"match":{"kind":"function","name":"NAME"},"steps":[{"op":"procedure_of"},{"op":"state_events_of","event_class":["establish","kill","read"],"subject":["property"]}],"limit":30}`
+- Locks held at each call a function makes:
+  `{"where":["FILE"],"match":{"kind":"function","name":"NAME"},"steps":[{"op":"enclosing_decl"},{"op":"call_sites_from"},{"op":"locks_held_at"}],"limit":30}`
+
+Other tools:
+
+- `flow_query`: is there a control path or value flow between two source
+  points? Points are `path` with 1-based `line` and `column` on the token.
+  `{"question":"control_path","from":[{"path":"FILE","line":L1,"column":C1}],"to":[{"path":"FILE","line":L2,"column":C2}]}`
+  `question` is `control_path`, `value_flow` or `call_path`. `value_flow` can
+  take more than a minute.
+- `analyze_diff`: symbols the diff changes and the call edges it adds or
+  removes. Pass the review baseline and HEAD explicitly as base and target.
+- `scan_usages_by_location`, `get_symbol_sources`, `usage_graph`: usages,
+  source and the usage graph of the symbol at a location.
+
+Send one call at a time. Do not use tools to judge the change; the rules above
+still apply to what you write.

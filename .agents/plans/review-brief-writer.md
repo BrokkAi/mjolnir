@@ -23,6 +23,8 @@ A later milestone gives the writer Bifrost query tools (RQL steps over a code gr
 - [x] Milestone 4 (2026-11-17): ship decision. The writer stays opt-in, because `PLAN-bifrost-bugs.md` read "Does not generalize". The recommended writer is Sol/high, because `PLAN-writer-terra.md` read "Sol writes". `docs/src/content/docs/turn-review.md` states the measured effect and cost. See Outcomes.
 - [ ] Milestone 5: Bifrost tools for the writer (a per-role MCP server for the writer child), added template by template, each measured. On hold since 2026-11-18 as a prioritization decision. On bifrost-dev, whether a brief that passes the strict leak checks helps reviewers is unmeasured (see the Decision Log).
 
+- [ ] Milestone 5 implementation (2026-12-06): inline writer MCP configuration and config-version fence added. Codex probe observed server cwd = session cwd and empty MCP roots; the Bifrost example uses `--root .` for single-repository reviews. Codex writer server approval uses registration metadata; other harnesses retain existing approval behavior.
+
 
 ## Surprises & Discoveries
 

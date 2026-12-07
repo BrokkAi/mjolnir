@@ -216,6 +216,9 @@ pub struct ReviewConfig {
 /// reviewer's prompt then carries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BriefWriterConfig {
+    /// Servers available only to the brief writer. Cache paths must be visible on the target.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_servers: BTreeMap<String, mcp::McpServerConfig>,
     #[serde(default)]
     pub enabled: bool,
     /// Required while `enabled`. Resolved to a profile like a reviewer's.
@@ -744,6 +747,24 @@ impl ReviewConfig {
         {
             bail!("[review] brief_writer needs a model while it is enabled");
         }
+        if let Some(writer) = &self.brief_writer {
+            mcp::McpConfig {
+                servers: writer.mcp_servers.clone(),
+            }
+            .validate()?;
+            for (name, server) in &writer.mcp_servers {
+                if server
+                    .env
+                    .sources()
+                    .values()
+                    .any(|value| matches!(value, EnvironmentValue::FromSecret(_)))
+                {
+                    bail!(
+                        "brief writer MCP server {name:?} cannot use from_secret: its launch is persisted"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -1231,7 +1252,8 @@ impl Config {
 /// persistent SSH machine with a container runtime.
 pub const LEGACY_EC2_TARGET_NOTICE: &str = "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`.";
 
-pub const CONFIG_VERSION: u32 = 25;
+// Version 26 is breaking for older readers: they would silently ignore writer servers.
+pub const CONFIG_VERSION: u32 = 26;
 /// The page that documents config.toml, schema version included.
 pub const CONFIGURATION_DOCUMENTATION_URL: &str = "https://mjolnir.brokk.ai/configuration/";
 pub const PRODUCT_DIR: &str = "mjolnir";
@@ -1841,7 +1863,7 @@ impl TryFrom<StoredConfig> for Config {
             // target-specific sub-agent choices; 24 generalizes [subagents]
             // into multi-pair category lists and drops [subagents.yolo.*];
             // 25 adds configured MCP servers under [mcp.servers].
-            version: if matches!(version, 1..=24) {
+            version: if matches!(version, 1..=25) {
                 CONFIG_VERSION
             } else {
                 version

@@ -489,6 +489,36 @@ fn every_launch_request_registers_only_acp_delivered_mcp_servers() {
 }
 
 #[test]
+fn only_writer_specific_servers_are_preapproved() {
+    use mj_core::worker_launch::{ReviewChildRole, ReviewMcpServer, ReviewerLaunchConfig};
+    let mut review = ReviewerLaunchConfig {
+        role: ReviewChildRole::BriefWriter,
+        profile_id: "writer".into(),
+        harness: HarnessKind::Codex,
+        bridge_command: "codex-acp".into(),
+        bridge_args: vec![],
+        environment: BTreeMap::new(),
+        excluded_environment: vec![],
+        execution_policy: ExecutionPolicy::ConfiguredApprovals,
+        model: None,
+        effort: None,
+        fast_mode: None,
+        generation: 0,
+        mcp_servers: vec![ReviewMcpServer {
+            name: "writer".into(),
+            command: "server".into(),
+            args: vec![],
+            env: BTreeMap::new(),
+        }],
+    };
+    assert!(writer_approves_server(Some(&review), "writer"));
+    assert!(!writer_approves_server(Some(&review), "global"));
+    review.role = ReviewChildRole::Reviewer;
+    assert!(!writer_approves_server(Some(&review), "writer"));
+    assert!(!writer_approves_server(None, "writer"));
+}
+
+#[test]
 fn a_configured_mcp_server_travels_over_acp_with_its_environment() {
     use mj_core::worker_launch::ReviewMcpServer;
     let configured = || {
@@ -515,6 +545,20 @@ fn a_configured_mcp_server_travels_over_acp_with_its_environment() {
     );
     assert_eq!(server["env"][0]["name"], "CONTEXT7_API_KEY");
     assert_eq!(server["env"][0]["value"], "secret");
+
+    spec.execution_policy = ExecutionPolicy::ConfiguredApprovals;
+    spec.extra_mcp_servers[0].approved = true;
+    let request = serde_json::to_value(new_session_request(&spec, &[], true, None)).unwrap();
+    let server = request["mcpServers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|server| server["name"] == "context7")
+        .unwrap();
+    assert_eq!(
+        server["_meta"]["codex"]["defaultToolsApprovalMode"],
+        "approve"
+    );
 
     // Claude is not given ACP servers at all; its staged `.claude.json` is
     // written by the worker instead.
