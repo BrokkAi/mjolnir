@@ -6,6 +6,7 @@
 package controller
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -173,25 +175,131 @@ func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 	requireNoError(t, err)
 	controller = &loaded
 	executor := newDurableTargetExecutor()
-	// The rest of this test goes through the checkpoint layout of
-	// checkpoint/layout.rs (ctl-u01), `register_subagent` and
-	// `stop_subagent` of subagents.rs (ctl-u08) and `force_destroy_session`
-	// of lifecycle.rs (ctl-u14, ctl-u15):
-	//
-	//   original_backend = controller.session_export_layout(id, executor).backend
-	//   launch = controller.current_worker_launch_config(id, original_backend)
-	//   assert launch.environment["TARGET_SETTING"] == "original"
-	//   a replacement template for podman on replacement.test is saved and
-	//   the controller reloaded; the layout's backend is still original_backend
-	//   the worker command on that backend names builder@original.test, the
-	//   original key and `-p 2222`
-	//   a child registered under the parent records the parent's runtime, and
-	//   force-destroying it keeps the parent's container
-	//   stop_subagent(parent) fails while the executor fails, and leaves the
-	//   saved runtime and target
-	//   force_destroy_session(parent) then removes the session and runs `rm`
-	_ = executor
-	t.Skip("needs ctl-u01 checkpoint layout, ctl-u08 subagents and ctl-u14/15 lifecycle (not yet ported)")
+	layout, err := controller.SessionExportLayout(id, executor)
+	requireNoError(t, err)
+	originalBackend := layout.Backend
+	launch, err := controller.currentWorkerLaunchConfig(id, &originalBackend)
+	requireNoError(t, err)
+	if got := launch.Environment["TARGET_SETTING"]; got != "original" {
+		t.Fatalf("TARGET_SETTING = %q", got)
+	}
+	controller.Config.Targets["podman"] = durableRemoteTemplate(t, "replacement.test")
+	requireNoError(t, controller.Config.Save())
+	requireNoError(t, controller.Reload())
+	layout, err = controller.SessionExportLayout(id, executor)
+	requireNoError(t, err)
+	backend := layout.Backend
+	if !reflect.DeepEqual(backend, originalBackend) {
+		t.Fatalf("%+v != %+v", backend, originalBackend)
+	}
+	// The branch-export worker command uses the same resolved destination as checkpoint/bundle export.
+	command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, id,
+		[]string{"hel", "worker", "push-branch"}, "branch export")
+	requireNoError(t, err)
+	_, err = executor.Execute(&command)
+	requireNoError(t, err)
+	child, err := controller.RegisterSubagent(sessiontypes.RegisterSubagentRequest{
+		SpawnWorktree:       nil,
+		NoGithubCredentials: false,
+		Kind:                core.SubagentKindWorker,
+		Orchestrator:        false,
+		ReviewerLaunch:      nil,
+		ParentSessionID:     id,
+		TaskName:            "child",
+		ProfileID:           "codex",
+		Model:               nil,
+		Effort:              nil,
+		FastMode:            false,
+		WorkingDirectory:    "/workspace/project",
+		InitialPrompt:       "test child",
+		RequestKey:          "durable-child",
+		ReportRoot:          nil,
+		Category:            "straightforward",
+	})
+	requireNoError(t, err)
+	childRuntime := controller.State.Sessions.Index(child.ChildSessionID).TargetRuntime
+	if childRuntime == nil || !reflect.DeepEqual(*childRuntime, *runtime) {
+		t.Fatalf("the child records the parent's runtime: %+v != %+v", childRuntime, runtime)
+	}
+	// The rest force-destroys and stops through lifecycle.rs (ctl-u14,
+	// ctl-u15); it skips, naming the stub, until those bodies land.
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		requireNoError(t, store.WorkerTestScope(ctx, child.ChildSessionID, func(ctx context.Context) error {
+			_, err := controller.ForceDestroySession(child.ChildSessionID, executor, BranchDispositionKeep)
+			return err
+		}))
+		if !controller.State.Sessions.ContainsKey(id) {
+			t.Fatal("the parent session is gone")
+		}
+		executor.mu.Lock()
+		for _, command := range executor.commands {
+			if strings.Contains(command.Args[len(command.Args)-1], "'podman' 'rm'") {
+				t.Fatalf("borrowed cleanup must retain the parent container: %+v", command)
+			}
+		}
+		executor.mu.Unlock()
+		executor.mu.Lock()
+		executor.failing = true
+		executor.mu.Unlock()
+		stopErr := store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
+			_, err := controller.StopSubagent(id, executor)
+			return err
+		})
+		if stopErr == nil {
+			t.Fatal("stopping with a failing target succeeded")
+		}
+		saved, err := store.LoadState()
+		requireNoError(t, err)
+		savedRuntime := saved.Sessions.Index(id).TargetRuntime
+		if savedRuntime == nil || !reflect.DeepEqual(*savedRuntime, *runtime) {
+			t.Fatalf("the saved runtime changed: %+v", savedRuntime)
+		}
+		if saved.Sessions.Index(id).Target == nil {
+			t.Fatal("the saved target was dropped")
+		}
+		executor.mu.Lock()
+		executor.failing = false
+		executor.mu.Unlock()
+		requireNoError(t, store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
+			_, err := controller.ForceDestroySession(id, executor, BranchDispositionKeep)
+			return err
+		}))
+		after, err := store.LoadState()
+		requireNoError(t, err)
+		if after.Sessions.ContainsKey(id) {
+			t.Fatal("the destroyed session is still stored")
+		}
+		executor.mu.Lock()
+		defer executor.mu.Unlock()
+		removed := false
+		for _, command := range executor.commands {
+			if strings.Contains(command.Args[len(command.Args)-1], "rm") {
+				removed = true
+			}
+		}
+		if !removed {
+			t.Fatal("no command removed the container")
+		}
+		for _, command := range executor.commands {
+			if command.Program != "ssh" {
+				t.Fatalf("%+v", command)
+			}
+			if !slices.Contains(command.Args, "builder@original.test") {
+				t.Fatalf("%+v", command)
+			}
+			if !slices.Contains(command.Args, "/keys/original key") {
+				t.Fatalf("%+v", command)
+			}
+			adjacent := false
+			for i := 0; i+1 < len(command.Args); i++ {
+				adjacent = adjacent || (command.Args[i] == "-p" && command.Args[i+1] == "2222")
+			}
+			if !adjacent {
+				t.Fatalf("%+v", command)
+			}
+		}
+	})
 }
 
 func TestLegacyAccessBackfillsBeforeReloadAndRefusesAnUnrecoverableHost(t *testing.T) {
@@ -230,18 +338,64 @@ func TestLegacyAccessBackfillsBeforeReloadAndRefusesAnUnrecoverableHost(t *testi
 	if winner == nil || !reflect.DeepEqual(*winner, *saved) {
 		t.Fatalf("backfill must return the winning snapshot without overwriting it: %+v", winner)
 	}
-	// The rest of this test needs `session_export_layout` (ctl-u01) and
-	// `stop_subagent` (ctl-u08/u14):
-	//
-	//   controller = Controller::load(); the layout of the session resolves
-	//   with a host that must never be asked to run anything
-	//   a pre-upgrade remote record whose template was already removed
-	//   (id abcdef0123456789abcdef0123456789) refuses the layout with a
-	//   Precondition refusal naming the session and "podman"; stop_subagent
-	//   on it fails and the record stays; a template naming another host
-	//   still refuses; a legacy local locator is self-contained even with
-	//   no template and resolves its layout
-	t.Skip("needs ctl-u01 checkpoint layout and ctl-u08 stop_subagent (not yet ported)")
+	loaded, err := ControllerLoad()
+	requireNoError(t, err)
+	controller = &loaded
+	_, err = controller.SessionExportLayout(session.ID, unusedExecutor())
+	requireNoError(t, err)
+	// Simulate a pre-upgrade remote record whose template was already removed.
+	session.ID = "abcdef0123456789abcdef0123456789"
+	requireNoError(t, store.SaveSession(&session))
+	owner, err := store.SessionEnvironmentOwner(session.ID)
+	requireNoError(t, err)
+	if owner == nil {
+		t.Fatal("saving a session binds it to an environment")
+	}
+	controller.State.EnvironmentOwners.Insert(session.ID, *owner)
+	controller.State.Sessions.Insert(session.ID, session)
+	_, err = controller.SessionExportLayout(session.ID, unusedExecutor())
+	if err == nil {
+		t.Fatal("the layout of an unrecoverable host resolved")
+	}
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("not a refusal: %v", err)
+	}
+	if refusal.Kind() != core.RefusalKindPrecondition {
+		t.Fatalf("kind = %v", refusal.Kind())
+	}
+	if !strings.Contains(refusal.Message(), session.ID) || !strings.Contains(refusal.Message(), "podman") {
+		t.Fatalf("%s", refusal.Message())
+	}
+	// `stop_subagent` is lifecycle.rs (ctl-u14, ctl-u15); the rest of the
+	// test skips, naming it, until that body lands.
+	skipWhenUnported(t, func() {
+		stopErr := store.WorkerTestScope(context.Background(), session.ID, func(ctx context.Context) error {
+			_, err := controller.StopSubagent(session.ID, unusedExecutor())
+			return err
+		})
+		if stopErr == nil {
+			t.Fatal("stopping an unrecoverable host succeeded")
+		}
+		stored, err := store.LoadState()
+		requireNoError(t, err)
+		if !stored.Sessions.ContainsKey(session.ID) {
+			t.Fatal("the record was removed")
+		}
+		controller.Config.Targets["podman"] = durableRemoteTemplate(t, "different.test")
+		if _, err := controller.SessionExportLayout(session.ID, unusedExecutor()); err == nil {
+			t.Fatal("a template naming another host resolved the layout")
+		}
+		// A legacy local locator is self-contained even with no template.
+		controller.State.Sessions.GetMut(session.ID).Target = core.TargetLocatorLocalDocker{
+			ContainerID:  "local-container",
+			BorrowedFrom: nil,
+		}
+		controller.Config.Targets = map[string]core.TargetTemplate{}
+		if _, err := controller.SessionExportLayout(session.ID, unusedExecutor()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // Revision 160 leaves SSH placements without a machine. Loading the daemon
