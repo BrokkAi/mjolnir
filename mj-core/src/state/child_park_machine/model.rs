@@ -2321,7 +2321,7 @@ fn known_defect_a_started_child_is_published_as_a_failed_start() {
 // failed-start stop runs. The stop's precheck finds the close and answers "not
 // running", the record does not yet prove the worker stopped, and the drain's
 // error pauses its startup queue. The close then ends the child and the
-// rejection is never published. Tell the issue tracker; no production change here.
+// rejection is never published. Tracked as #1816; no production change here.
 #[test]
 fn known_defect_a_close_strands_a_startup_rejection() {
     finds(
