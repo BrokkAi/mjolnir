@@ -228,11 +228,14 @@ mod tests {
         relay.write_blocking(|relay| relay.set_harness_turn_policy(HarnessTurnPolicy::Antigravity));
         assert!(!Arc::ptr_eq(&before, &relay.drain_gate()));
         assert!(drain_needs_lock(&relay.drain_gate(), "PostToolBatch", None));
-        let unquiesced = relay.drain_gate();
-        assert!(!unquiesced.quiesced);
-        relay.write_blocking(|relay| relay.set_quiesced_operation(Some("suspend".into())));
-        assert!(relay.drain_gate().quiesced);
-        assert!(!Arc::ptr_eq(&unquiesced, &relay.drain_gate()));
+        #[cfg(unix)]
+        {
+            let unquiesced = relay.drain_gate();
+            assert!(!unquiesced.quiesced);
+            relay.write_blocking(|relay| relay.set_quiesced_operation(Some("suspend".into())));
+            assert!(relay.drain_gate().quiesced);
+            assert!(!Arc::ptr_eq(&unquiesced, &relay.drain_gate()));
+        }
     }
     #[test]
     fn spoiling_a_live_checkpoint_cut_publishes_the_drain_gate() {
