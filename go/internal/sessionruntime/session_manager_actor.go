@@ -739,7 +739,10 @@ func (a *sessionActor) nextEvent() actorEvent {
 
 	var tickTimer <-chan time.Time
 	if !a.targetMissing() && (a.connection == nil || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
-		timer := time.NewTimer(time.Until(a.schedule.deadline))
+		// A deadline already past still takes a turn of the timer (tokio's
+		// wheel ticks in milliseconds), so a command that is ready now is
+		// chosen over the tick that is due now.
+		timer := time.NewTimer(max(time.Until(a.schedule.deadline), time.Millisecond))
 		defer timer.Stop()
 		tickTimer = timer.C
 	}
