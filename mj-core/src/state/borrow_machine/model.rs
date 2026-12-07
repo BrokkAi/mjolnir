@@ -265,6 +265,9 @@ struct World {
     dropped: [bool; N],
     turn: [bool; N],
     queued: [bool; N],
+    /// The worker's journal holds an in-flight prompt for the session: its
+    /// durable relay state, which survives a worker crash.
+    inflight: [bool; N],
     alive: [bool; N],
     task: [bool; N],
     goal: [bool; N],
@@ -278,6 +281,8 @@ struct World {
     fired_worker_crash: bool,
     fired_reply_lost: bool,
     fired_refusal_lost: bool,
+    /// A turn the crash interrupted ran again after the restart.
+    resumed_after_crash: bool,
     registration_over_cap: bool,
     wake_over_cap: bool,
     woken: bool,
@@ -845,6 +850,7 @@ impl Model for Borrow {
                         dropped: [false; N],
                         turn: [false; N],
                         queued: [false; N],
+                        inflight: [false; N],
                         alive,
                         task: [false; N],
                         goal,
@@ -857,6 +863,7 @@ impl Model for Borrow {
                         fired_worker_crash: false,
                         fired_reply_lost: false,
                         fired_refusal_lost: false,
+                        resumed_after_crash: false,
                         registration_over_cap: false,
                         wake_over_cap: false,
                         woken: false,
@@ -1555,6 +1562,9 @@ impl Model for Borrow {
                 b.worker_crash -= 1;
                 w.fired_worker_crash = true;
                 w.alive[session] = false;
+                // The turn dies with the process; the journal keeps the prompt
+                // that was in flight.
+                w.inflight[session] = w.turn[session];
                 w.turn[session] = false;
                 w.task[session] = false;
                 // A barrier is in the worker's memory: the crash takes it.
@@ -1564,10 +1574,15 @@ impl Model for Borrow {
             }
             Action::WorkerRecover(session) => {
                 w.alive[session] = true;
-                if w.queued[session] {
-                    w.queued[session] = false;
-                    w.turn[session] = true;
+                // The relay's own recovery decides what the journal leaves to
+                // run; nothing holds a barrier after a crash, so it starts.
+                let runs = restart_recovery(w.inflight[session], w.queued[session]);
+                if runs && w.inflight[session] {
+                    w.resumed_after_crash = true;
                 }
+                w.inflight[session] = false;
+                w.queued[session] = false;
+                w.turn[session] = runs;
             }
             Action::Deliver(request) => {
                 let at = w.flights.iter().position(|f| f.request == request)?;
@@ -1763,6 +1778,9 @@ impl Model for Borrow {
             Property::sometimes("worker_crash_fired", |_, s: &State| {
                 s.world.fired_worker_crash
             }),
+            Property::sometimes("interrupted_turn_resumes", |_, s: &State| {
+                s.world.resumed_after_crash
+            }),
             Property::sometimes("refusal_reply_lost", |_, s: &State| {
                 s.world.fired_refusal_lost
             }),
@@ -1910,6 +1928,94 @@ fn settled(s: &State) -> bool {
         && !s.store.upgrading
 }
 
+/// What the worker's journal leaves to run after a restart, decided by the
+/// relay's own recovery: `dispatch_machine::recover` picks the in-flight
+/// prompt, `step` interrupts it with reason `WorkerRestarted` (which queues a
+/// restart continuation at the front of the queue), the observation is applied
+/// to the snapshot, and `apply_session_restarted` settles the rest. Returns
+/// whether a command is left queued, which the worker starts as soon as no
+/// barrier holds it back.
+fn restart_recovery(in_flight: bool, queued: bool) -> bool {
+    use crate::relay::dispatch_machine::{
+        DispatchEffect, DispatchEvent, InterruptDecision, recover, step,
+    };
+    use crate::relay::{
+        HandledRelayCommand, QueuedRelayPrompt, RelayDispatchRecord, RelayDispatchState,
+        RelaySnapshot,
+    };
+    use agent_client_protocol::v1::schema::ContentBlock;
+    use std::borrow::Cow;
+
+    let mut snapshot = RelaySnapshot::new("model".into());
+    let mut add = |id: &str, state: RelayDispatchState, ordinal: u64| {
+        snapshot.dispatches.insert(
+            id.into(),
+            RelayDispatchRecord {
+                command: RelayCommand::Prompt {
+                    prompt: vec![ContentBlock::from("work")],
+                },
+                state,
+            },
+        );
+        snapshot.handled_commands.insert(
+            id.into(),
+            HandledRelayCommand {
+                accepted_ordinal: ordinal,
+                terminal_identity: None,
+                terminal_ordinal: None,
+                outcome: None,
+                failure: None,
+            },
+        );
+    };
+    if in_flight {
+        add("turn", RelayDispatchState::InFlight, 1);
+    }
+    if queued {
+        add("queued", RelayDispatchState::Queued, 2);
+        snapshot.queued_prompts.push(QueuedRelayPrompt {
+            command_id: "queued".into(),
+            created_at_ms: 0,
+        });
+    }
+    snapshot.latest_ordinal = 2;
+    let (mut machine, mut effects) = recover(Cow::Owned(snapshot.clone()));
+    let Some(DispatchEffect::RecoveryCommands(ids)) = effects.pop() else {
+        panic!("recovery lists the in-flight commands");
+    };
+    for id in ids {
+        step(
+            &mut machine,
+            DispatchEvent::RecoverCommand {
+                command_id: id.clone(),
+            },
+        );
+        let Some(DispatchEffect::Interrupted(Ok(InterruptDecision::Record(observation)))) = step(
+            &mut machine,
+            DispatchEvent::Interrupt {
+                command_id: id,
+                reason: crate::event_outcome::OutcomeReason::WorkerRestarted,
+                message: "worker restarted".into(),
+            },
+        )
+        .pop() else {
+            panic!("recovery interrupts the command");
+        };
+        let ordinal = snapshot.latest_ordinal + 1;
+        snapshot
+            .apply_stateful_observation(
+                observation.stateful().expect("a stateful observation"),
+                ordinal,
+                0,
+                "digest",
+            )
+            .expect("the interruption applies");
+        snapshot.advance_frontier(ordinal, "digest".into());
+    }
+    snapshot.apply_session_restarted();
+    !snapshot.queued_prompts.is_empty()
+}
+
 /// The actions of a counterexample, for the test output.
 fn actions_of(path: stateright::Path<State, Action>) -> Vec<Action> {
     path.into_actions()
@@ -1938,6 +2044,7 @@ fn required_witnesses(name: &str) -> &'static [&'static str] {
         ],
         "errored" => &["registration_commits", "lost_reply_leaves_a_barrier"],
         "fence" => &[
+            "interrupted_turn_resumes",
             "repair_edits",
             "repair_on_a_borrower_edits",
             "repair_leases_a_borrower",
@@ -1991,6 +2098,15 @@ fn check_scenario(name: &str, scenario: Scenario) {
         checker.unique_state_count(),
         started.elapsed()
     );
+}
+
+/// The model relies on the relay's recovery leaving an interrupted turn as a
+/// queued continuation. If that changes, the model must change with it.
+#[test]
+fn a_restart_leaves_an_interrupted_turn_queued() {
+    assert!(restart_recovery(true, false));
+    assert!(restart_recovery(false, true));
+    assert!(!restart_recovery(false, false));
 }
 
 #[test]
