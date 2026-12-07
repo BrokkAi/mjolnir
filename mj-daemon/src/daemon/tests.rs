@@ -18843,7 +18843,7 @@ async fn attention_pruning_retries_when_close_hold_releases() {
     };
     let mut manager = TestRemoteManager::new().await;
     let state = test_runtime_state_with_manager(&manager);
-    let mut record = runtime_test_session("session-1", "workspace", SessionState::Running);
+    let mut record = runtime_test_session("session-1", "workspace", SessionState::Error);
     record.viewed_through_event_ordinal = 5;
     let mut view = ready_startup_view();
     let live = &mut view.snapshot.as_mut().unwrap().operational;
@@ -18870,6 +18870,22 @@ async fn attention_pruning_retries_when_close_hold_releases() {
         state.clone(),
         cancel.clone(),
     ));
+    for value in [SessionState::Error, SessionState::StartupCleanup] {
+        state.owner().edit_sessions(|sessions| {
+            sessions.get_mut("session-1").unwrap().state = value;
+        });
+        state.publish_revision();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), manager.requests.recv())
+                .await
+                .is_err(),
+            "{value:?} must not submit notifications"
+        );
+    }
+    state.owner().edit_sessions(|sessions| {
+        sessions.get_mut("session-1").unwrap().state = SessionState::Running;
+    });
+    state.publish_revision();
     let (_, first_id, first_reply) = manager.next_submit().await;
     assert_eq!(first_id, "notifications-read-5");
     first_reply.send(Ok(11)).unwrap();
@@ -18897,6 +18913,95 @@ async fn attention_pruning_retries_when_close_hold_releases() {
     next_reply.send(Ok(12)).unwrap();
     cancel.cancel();
     task.await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn attention_persistent_durable_fence_does_not_spin() {
+    use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
+    use mj_core::attention::{
+        EntryMessage, NotificationKind, NotificationStack, NotificationStackEntry,
+    };
+    use std::sync::atomic::Ordering;
+    const NAME: &str = "attention_persistent_durable_fence_does_not_spin";
+    if !in_isolated_live_parent_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let parent = live_parent_with_a_working_sub_agent(ParentRecoveryCopy::Missing).await;
+    let state = parent.state.clone();
+    let mut closing = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    closing.state = SessionState::Closing;
+    mj_controller::database::save_suspension_intent(&closing, None, None).unwrap();
+    assert_eq!(
+        mj_controller::database::load_session_state(LATCH_RELAY_SESSION).unwrap(),
+        Some(SessionState::Closing)
+    );
+    let mut view = ready_startup_view();
+    let live = &mut view.snapshot.as_mut().unwrap().operational;
+    live.latest_ordinal = 10;
+    live.notification_stack = NotificationStack {
+        revision: 1,
+        entries: vec![NotificationStackEntry {
+            completed_at_ms: 1,
+            completed_ordinal: 5,
+            kind: NotificationKind::Important,
+            message: EntryMessage::None,
+        }],
+    }
+    .into();
+    {
+        let mut owner = state.owner();
+        owner.edit_sessions(|sessions| {
+            let session = sessions.get_mut(LATCH_RELAY_SESSION).unwrap();
+            session.state = SessionState::Running;
+            session.viewed_through_event_ordinal = 5;
+        });
+        owner.publish_view(LATCH_RELAY_SESSION.into(), view);
+        assert!(owner.allows_live_submission(LATCH_RELAY_SESSION));
+    }
+    super::attention::PRUNE_SUBMIT_COUNT.store(0, Ordering::SeqCst);
+    let cancel = CancellationToken::new();
+    let task = mj_core::runtime::spawn(super::attention::prune_read_notifications(
+        state.clone(),
+        cancel.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while super::attention::PRUNE_SUBMIT_COUNT.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("one fenced submission and its one immediate retry");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        super::attention::PRUNE_SUBMIT_COUNT.load(Ordering::SeqCst),
+        2
+    );
+    state.owner().edit_sessions(|sessions| {
+        sessions
+            .get_mut(LATCH_RELAY_SESSION)
+            .unwrap()
+            .viewed_through_event_ordinal = 6;
+    });
+    state.publish_revision();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while super::attention::PRUNE_SUBMIT_COUNT.load(Ordering::SeqCst) < 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a changed record grants a fresh bounded retry");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        super::attention::PRUNE_SUBMIT_COUNT.load(Ordering::SeqCst),
+        4
+    );
+    cancel.cancel();
+    task.await.unwrap().unwrap();
+    parent.channels.shutdown.shutdown().await.unwrap();
 }
 
 /// The whole dismiss seam: a served question target, the daemon operation the

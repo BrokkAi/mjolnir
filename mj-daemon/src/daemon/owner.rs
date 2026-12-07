@@ -12,7 +12,7 @@ pub(super) struct PollableWorkerInputs {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct ClosingSnapshot {
     pub(super) effective: BTreeMap<String, mj_core::state::move_machine::CloseKind>,
-    gate: BTreeMap<String, mj_core::state::move_machine::CloseKind>,
+    pub(super) gate: BTreeMap<String, mj_core::state::move_machine::CloseKind>,
 }
 
 struct WorkerInputsPublication {
@@ -280,6 +280,31 @@ impl RuntimeStateOwner {
             self.controller.state.close_kinds.get(id).copied(),
             self.session_gate.close_kind(id),
         )
+    }
+
+    pub(super) fn allows_live_submission_with_close(
+        &self,
+        id: &str,
+        active_close: Option<mj_core::state::move_machine::CloseKind>,
+    ) -> bool {
+        use mj_core::state::move_machine::{RecipientDisposition, recipient_disposition};
+        let Some(record) = self.controller.state.sessions.get(id) else {
+            return false;
+        };
+        // resume_with_parent only distinguishes two non-live Stopped outcomes.
+        active_close.is_none()
+            && recipient_disposition(
+                Some(record.state),
+                self.controller.state.close_kinds.get(id).copied(),
+                active_close,
+                record.archived,
+                self.controller.state.subagents.contains_key(id),
+                false,
+            ) == RecipientDisposition::Live
+    }
+
+    pub(super) fn allows_live_submission(&self, id: &str) -> bool {
+        self.allows_live_submission_with_close(id, self.session_gate.close_kind(id))
     }
 
     pub(super) fn closing_sessions(&self) -> ClosingSnapshot {
