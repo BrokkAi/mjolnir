@@ -1774,6 +1774,7 @@ fn save_review_reloads_latest_config_and_preserves_unrelated_sections() {
             3
         ],
         brief_writer: Some(BriefWriterConfig {
+            mcp_servers: Default::default(),
             enabled: true,
             model: "brief-model".into(),
             effort: Some("high".into()),
@@ -4248,6 +4249,34 @@ env = { CONTEXT7_KEY = { from_secret = "MCP_TEST_KEY" } }
     );
     let error = reserved.validate().unwrap_err().to_string();
     assert!(error.contains("reserved by Mjolnir"), "{error}");
+}
+
+#[test]
+fn brief_writer_mcp_upgrade_round_trip_and_secret_refusal() {
+    let text = r#"version = 25
+[review.brief_writer]
+enabled = true
+model = "writer"
+[review.brief_writer.mcp_servers.bifrost]
+command = "bifrost"
+args = ["--mcp", "extended|symbol|diff"]
+env = { BIFROST_CACHE_DIR = "/workspace/cache" }
+"#;
+    let config: Config = toml::from_str(text).unwrap();
+    assert_eq!(config.version, CONFIG_VERSION);
+    config.validate().unwrap();
+    let saved = toml::to_string(&config).unwrap();
+    let restored: Config = toml::from_str(&saved).unwrap();
+    assert_eq!(restored.review.brief_writer, config.review.brief_writer);
+    let secret = text.replace("\"/workspace/cache\"", "{ from_secret = \"CACHE\" }");
+    let config: Config = toml::from_str(&secret).unwrap();
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("from_secret")
+    );
 }
 
 #[test]

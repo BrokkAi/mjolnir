@@ -1,0 +1,19 @@
+This is a read-only consultation: do not edit files, build, or run tests.
+
+## The change
+
+Inspect each repository's changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command).
+
+Repository root: /workspace/app
+Baseline tree: baseline123
+Captured tree: capture456
+
+Per-file diffstat for the captured changes (2 changed lines):
+<changed_files source="git diff --numstat of the captured trees" trust="deterministic" changed_lines="2">
+Repository: /workspace/app -- 1 file changed
+  +1 -1 src/lib.rs
+</changed_files>
+
+<user_task>
+Fix the retry behavior
+</user_task>

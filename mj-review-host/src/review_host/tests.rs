@@ -1142,6 +1142,7 @@ fn armed_with_writer() -> ReviewConfigSource {
         legacy: None,
         disabled: false,
         brief_writer: Some(mj_core::config::BriefWriterConfig {
+            mcp_servers: Default::default(),
             enabled: true,
             model: "test-writer".into(),
             effort: Some("high".into()),

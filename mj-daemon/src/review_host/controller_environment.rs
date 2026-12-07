@@ -7,6 +7,36 @@ use mj_controller::session_manager::ManagedSessionHandle;
 use mj_core::config::ReviewConfig;
 use mj_core::state::SessionState;
 
+fn child_mcp_servers(
+    review: &ReviewConfig,
+    role: mj_core::worker_launch::ReviewChildRole,
+) -> Vec<mj_core::worker_launch::ReviewMcpServer> {
+    if role != mj_core::worker_launch::ReviewChildRole::BriefWriter {
+        return Vec::new();
+    }
+    review
+        .brief_writer
+        .as_ref()
+        .map(|writer| {
+            mj_core::config::McpConfig {
+                servers: writer.mcp_servers.clone(),
+            }
+            .launch_servers()
+        })
+        .unwrap_or_default()
+}
+
+fn writer_prompt_with_servers(prompt: String, has_servers: bool) -> String {
+    if has_servers {
+        format!(
+            "{prompt}\n\n{}",
+            mj_core::session_instructions::BRIEF_WRITER_RQL_INSTRUCTIONS
+        )
+    } else {
+        prompt
+    }
+}
+
 /// The production environment: the controller as it is on disk right now.
 ///
 /// It is reloaded per call rather than held, because a review is rare and the
@@ -211,8 +241,10 @@ impl ReviewEnvironment for ControllerEnvironment {
             };
             let mut controller =
                 mj_controller::controller::Controller::load().map_err(|e| format!("{e:#}"))?;
+            let servers = child_mcp_servers(&controller.config.review, role);
+            let prompt = writer_prompt_with_servers(prompt, !servers.is_empty());
             let mut launch = controller
-                .reviewer_launch_config(session_id, &reviewer.profile, 0, &[])
+                .reviewer_launch_config(session_id, &reviewer.profile, 0, &servers)
                 .map_err(|e| format!("{e:#}"))?;
             launch.role = role;
             launch.model = reviewer.main.model.clone();
@@ -421,6 +453,57 @@ pub(crate) fn validate_review_profile(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn golden_writer_prompt_with_and_without_servers() {
+        let job = mj_review::lanes::ReviewJob {
+            task: "Fix the retry behavior".into(),
+            user_messages: vec![],
+            repositories: vec![mj_review::lanes::RepositoryCapture {
+                root: "/workspace/app".into(),
+                baseline_tree: "baseline123".into(),
+                capture_tree: "capture456".into(),
+                merged_in: vec![],
+                unattributed: None,
+            }],
+            changed_files: "Repository: /workspace/app -- 1 file changed\n  +1 -1 src/lib.rs"
+                .into(),
+            changed_lines: 2,
+            declined: vec![],
+            brief: None,
+        };
+        let prompt = mj_review::lanes::brief_writer_prompt(&job);
+        mj_core::golden::assert_golden(
+            env!("CARGO_MANIFEST_DIR"),
+            "writer-without-mcp",
+            &super::writer_prompt_with_servers(prompt.clone(), false),
+        );
+        mj_core::golden::assert_golden(
+            env!("CARGO_MANIFEST_DIR"),
+            "writer-with-mcp",
+            &super::writer_prompt_with_servers(prompt, true),
+        );
+    }
+
+    #[test]
+    fn writer_servers_are_not_attached_to_reviewers() {
+        use mj_core::worker_launch::ReviewChildRole;
+        let mut config = mj_core::config::ReviewConfig::default();
+        let mut writer = mj_core::config::BriefWriterConfig::default();
+        writer.mcp_servers.insert(
+            "writer".into(),
+            mj_core::config::McpServerConfig {
+                command: "server".into(),
+                ..Default::default()
+            },
+        );
+        config.brief_writer = Some(writer);
+        assert_eq!(
+            super::child_mcp_servers(&config, ReviewChildRole::BriefWriter)[0].name,
+            "writer"
+        );
+        assert!(super::child_mcp_servers(&config, ReviewChildRole::Reviewer).is_empty());
+    }
+
     use super::*;
     use crate::daemon::tests::{
         runtime_test_session, runtime_test_subagent, test_runtime_state_loading_the_store,

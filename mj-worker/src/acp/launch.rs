@@ -144,7 +144,23 @@ pub(crate) fn launch_extra_mcp_servers(
             servers.insert(server.name.clone(), server.clone());
         }
     }
-    servers.into_values().map(ReviewerMcpServer::new).collect()
+    servers
+        .into_values()
+        .map(|server| {
+            let approved = writer_approves_server(config.reviewer_launch.as_ref(), &server.name);
+            ReviewerMcpServer { server, approved }
+        })
+        .collect()
+}
+
+pub(super) fn writer_approves_server(
+    review: Option<&mj_core::worker_launch::ReviewerLaunchConfig>,
+    name: &str,
+) -> bool {
+    review.is_some_and(|review| {
+        review.role == mj_core::worker_launch::ReviewChildRole::BriefWriter
+            && review.mcp_servers.iter().any(|server| server.name == name)
+    })
 }
 
 pub(crate) fn launch_util_mcp_socket(
@@ -197,11 +213,15 @@ pub(crate) fn launch_subagent_mcp_socket(
 #[derive(Debug, Clone)]
 pub struct ReviewerMcpServer {
     server: mj_core::worker_launch::ReviewMcpServer,
+    pub(super) approved: bool,
 }
 
 impl ReviewerMcpServer {
     pub fn new(server: mj_core::worker_launch::ReviewMcpServer) -> Self {
-        Self { server }
+        Self {
+            server,
+            approved: false,
+        }
     }
 }
 
@@ -501,7 +521,11 @@ pub(super) fn extra_mcp(spec: &LaunchSpec) -> Vec<McpServer> {
                 let registration = McpServerStdio::new(server.name.clone(), server.command.clone())
                     .args(server.args.clone())
                     .env(env);
-                McpServer::Stdio(registration)
+                McpServer::Stdio(if entry.approved {
+                    approve_owned_mcp(spec, registration)
+                } else {
+                    registration
+                })
             })
             .collect()
     } else {

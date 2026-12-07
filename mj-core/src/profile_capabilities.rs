@@ -570,6 +570,7 @@ mod tests {
         before.subagents.oracle = vec![choice.clone()];
         before.review.reviewers = vec![choice.clone(), choice.clone()];
         before.review.brief_writer = Some(crate::config::BriefWriterConfig {
+            mcp_servers: Default::default(),
             enabled: true,
             model: choice.model,
             effort: None,
