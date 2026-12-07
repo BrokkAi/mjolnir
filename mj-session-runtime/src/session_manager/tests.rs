@@ -4189,13 +4189,10 @@ fn fail_if_the_actor_stalls(reason: &'static str) {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn mailbox_reconnect_imports_clear_before_returning_accepted_receipt() {
+async fn mailbox_fenced_receipt_waits_for_reconnect_clear() {
     const CHILD: &str = "MJ_TEST_RECONNECT_ACCEPTED_MAILBOX_CLEAR";
     if std::env::var_os(CHILD).is_none() {
-        run_in_isolated_child(
-            CHILD,
-            "mailbox_reconnect_imports_clear_before_returning_accepted_receipt",
-        );
+        run_in_isolated_child(CHILD, "mailbox_fenced_receipt_waits_for_reconnect_clear");
         return;
     }
     let _writer = crate::database::install_isolated_test_writer();
@@ -4266,28 +4263,65 @@ async fn mailbox_reconnect_imports_clear_before_returning_accepted_receipt() {
         matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
         Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
     );
-    let error = submit_actor_command(
-        &gate,
-        &target,
-        &mut connection,
-        &command_id,
-        &RelayCommand::DeliverMailboxEvent {
-            event: event.clone(),
-        },
-        &mut repair_waiting,
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        error
-            .downcast_ref::<actor::MailboxAdmissionDeferred>()
-            .is_some()
+    use crate::mailbox_outbox::MailboxEventDelivery;
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
     );
+    let (commands, mut commands_rx) = mpsc::channel(8);
+    let (view_tx, view) = watch::channel(ManagedSessionView::default());
+    let (mut updates, _updates_rx) = coalesced_update_channel();
+    updates.session_gate = gate;
+    let handle = ManagedSessionHandle {
+        session_id: LEASED_RELAY_SESSION.into(),
+        commands,
+        releases: mpsc::unbounded_channel().0,
+        view,
+    };
+    // Drive the real submission path without an eager actor reconnect: the
+    // first delivery must see the stale receipt while the close hold is active.
+    let actor = mj_core::runtime::spawn(async move {
+        while let Some(ActorCommand::Submit {
+            queued_at,
+            command_id,
+            command,
+            reply,
+        }) = commands_rx.recv().await
+        {
+            actor::deliver_submit(
+                &target,
+                &mut connection,
+                DeferredSubmit {
+                    queued_at,
+                    command_id,
+                    command,
+                    reply,
+                },
+                &view_tx,
+                &updates,
+                &mut repair_waiting,
+            )
+            .await;
+        }
+        if let Some(connection) = connection {
+            connection.detach().await.unwrap();
+        }
+    });
+    assert!(matches!(
+        handle.deliver_mailbox_event(event.clone()).await.unwrap(),
+        MailboxEventDelivery::Pending(_)
+    ));
     assert!(matches!(
         crate::database::mailbox_delivery_state(LEASED_RELAY_SESSION, &event.key).unwrap(),
-        crate::database::MailboxDeliveryState::Discarded
+        crate::database::MailboxDeliveryState::Accepted(value) if value == ordinal
     ));
-    connection.take().unwrap().detach().await.unwrap();
+    drop(hold);
+    assert_eq!(
+        handle.deliver_mailbox_event(event.clone()).await.unwrap(),
+        MailboxEventDelivery::Discarded
+    );
+    drop(handle);
+    actor.await.unwrap();
 }
 
 #[cfg(unix)]
@@ -4451,6 +4485,7 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
             .downcast_ref::<actor::MailboxAdmissionDeferred>()
             .is_some()
     );
+    assert!(actor::is_submission_fenced(&fenced));
     assert_eq!(
         connection.as_ref().unwrap().operational().latest_ordinal,
         before
@@ -4478,6 +4513,7 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
     let failure = actor::submit_failure(&error);
     assert!(!failure.unconfirmed);
     assert!(!failure.refused);
+    assert!(!failure.submission_fenced);
     assert!(
         failure
             .message

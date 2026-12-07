@@ -289,6 +289,13 @@ impl ManagedSessionHandle {
             .await?;
         match pending.response.await.context("session manager stopped")? {
             Ok(ordinal) => Ok(MailboxEventDelivery::Accepted(ordinal)),
+            Err(failure) if failure.submission_fenced => {
+                if !failure.unconfirmed && !failure.refused {
+                    Ok(MailboxEventDelivery::Pending(failure.failure.message))
+                } else {
+                    Err(anyhow::anyhow!(failure.failure.message))
+                }
+            }
             Err(failure) => {
                 let session_id = self.session_id.clone();
                 let status = mj_core::runtime::spawn_blocking(move || {

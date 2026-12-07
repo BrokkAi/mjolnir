@@ -2630,7 +2630,8 @@ pub async fn submit_actor_command(
         let fenced_error = |mailbox_reason: &'static str, detail: String| -> anyhow::Error {
             if attempt == 1 {
                 if mailbox_key.is_some() {
-                    MailboxAdmissionDeferred(mailbox_reason).into()
+                    anyhow::Error::new(MailboxAdmissionDeferred(mailbox_reason))
+                        .context(SubmissionFenced)
                 } else {
                     anyhow::anyhow!("{detail}")
                         .context(SubmissionFenced)
@@ -2699,10 +2700,17 @@ pub async fn submit_actor_command(
                     }
                     crate::database::MailboxSubmissionState::Pending => {}
                     other => {
-                        return Err(fenced_error(
-                            "session lifecycle or mailbox state prevents submission",
-                            format!("{other:?}"),
-                        ));
+                        return Err(if attempt == 1 {
+                            MailboxAdmissionDeferred(
+                                "session lifecycle or mailbox state prevents submission",
+                            )
+                            .into()
+                        } else {
+                            let prior = first_error.as_deref().unwrap_or("relay submission failed");
+                            anyhow::anyhow!(
+                                "relay command {command_id} prevented by mailbox state ({other:?}) after: {prior}"
+                            )
+                        });
                     }
                 }
             }
