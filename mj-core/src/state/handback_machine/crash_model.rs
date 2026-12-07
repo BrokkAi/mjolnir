@@ -10,6 +10,10 @@ struct State {
     handback: bool,
     noticed: bool,
     marker: bool,
+    notice_reply_pending: bool,
+    settlement_reply_pending: bool,
+    notice_reply_lost: bool,
+    settlement_reply_lost: bool,
     row: bool,
     outbox_pending: bool,
     outbox_reply: Option<u8>,
@@ -42,6 +46,11 @@ struct State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     Notice,
+    NoticeReply,
+    LoseNoticeReply,
+    SettlementReply,
+    LoseSettlementReply,
+    Reobserve,
     DaemonCrash,
     RestartDaemon,
     PeerSend,
@@ -81,6 +90,10 @@ impl Model for CrashModel {
                 handback: true,
                 noticed: false,
                 marker: false,
+                notice_reply_pending: false,
+                settlement_reply_pending: false,
+                notice_reply_lost: false,
+                settlement_reply_lost: false,
                 row: false,
                 outbox_pending: false,
                 outbox_reply: None,
@@ -113,6 +126,21 @@ impl Model for CrashModel {
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
         if s.daemon_up && s.daemon_observed {
             out.push(Action::Notice);
+        }
+        if s.daemon_up && s.notice_reply_pending {
+            out.push(Action::NoticeReply);
+            if !s.notice_reply_lost {
+                out.push(Action::LoseNoticeReply);
+            }
+        }
+        if s.daemon_up && s.settlement_reply_pending {
+            out.push(Action::SettlementReply);
+            if !s.settlement_reply_lost {
+                out.push(Action::LoseSettlementReply);
+            }
+        }
+        if s.daemon_up && !s.daemon_observed && s.worker_up {
+            out.push(Action::Reobserve);
         }
         if s.daemon_up && !s.daemon_crashed && !s.parked {
             out.push(Action::DaemonCrash);
@@ -180,11 +208,37 @@ impl Model for CrashModel {
                     return None;
                 }
                 n.noticed = true;
+                n.notice_reply_pending = true;
+            }
+            Action::NoticeReply => n.notice_reply_pending = false,
+            Action::LoseNoticeReply => {
+                n.notice_reply_pending = false;
+                n.notice_reply_lost = true;
+                n.daemon_observed = false;
+            }
+            Action::SettlementReply => n.settlement_reply_pending = false,
+            Action::LoseSettlementReply => {
+                n.settlement_reply_pending = false;
+                n.settlement_reply_lost = true;
+                n.daemon_observed = false;
+            }
+            Action::Reobserve => {
+                let image = ChildFinishImage {
+                    completed_ordinal: 1,
+                    noticed_turn: s.noticed.then_some(1),
+                    ..Default::default()
+                };
+                if !recover(&image).contains(&ChildEffect::EnqueueReport) || self.forget_recovery {
+                    return None;
+                }
+                n.daemon_observed = true;
             }
             Action::DaemonCrash => {
                 n.daemon_up = false;
                 n.daemon_observed = false;
                 n.outbox_reply = None;
+                n.notice_reply_pending = false;
+                n.settlement_reply_pending = false;
                 n.daemon_crashed = true;
                 n.daemon_notice_window = s.noticed && !s.marker;
             }
@@ -308,12 +362,14 @@ impl Model for CrashModel {
                             return None;
                         }
                         n.marker = true;
+                        n.settlement_reply_pending = true;
                         n.row = true;
                         n.row_accepted_ordinal = Some(ordinal as u8);
                     }
                     SettlementPlan::InsertPending { key } => {
                         n.correction = key == "correction";
                         n.marker = true;
+                        n.settlement_reply_pending = true;
                         n.row = true;
                         n.outbox_pending = true;
                     }
@@ -419,6 +475,12 @@ impl Model for CrashModel {
                 (s.daemon_up || !s.daemon_observed)
                     && (s.worker_up
                         || (!s.pending_local_finish && !s.peer_inflight && s.peer_reply.is_none()))
+            }),
+            Property::sometimes("notice_commit_reply_loss_reachable", |_, s: &State| {
+                s.notice_reply_lost
+            }),
+            Property::sometimes("settlement_commit_reply_loss_reachable", |_, s: &State| {
+                s.settlement_reply_lost
             }),
             Property::sometimes("outbox_reply_loss_reachable", |_, s: &State| {
                 s.outbox_reply_lost
