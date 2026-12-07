@@ -25,10 +25,62 @@ package reviewhost
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
+
+// spawnTask is `tokio::spawn` for a task nothing joins: it runs work on its
+// own goroutine. Rust's panic hook reports a panic inside a task and the
+// process goes on; here the panic is logged with the task's name (a panic is
+// never dropped silently) and the goroutine ends.
+func spawnTask(name string, work func()) {
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("review host task panicked", "task", name, "panic", fmt.Sprint(recovered))
+			}
+		}()
+		work()
+	}()
+}
+
+// blockingResult is `spawn_blocking(work).await.map_err(|e| format!("{what}:
+// {e}"))` for work that itself returns a result: the work's own error comes
+// back as it is, and a panic or a cancellation is that error prefixed with
+// what stopped.
+func blockingResult[T any](ctx context.Context, what string, work func() (T, error)) (T, error) {
+	type outcome struct {
+		value T
+		err   error
+	}
+	joined, err := core.SpawnBlocking(func() outcome {
+		value, err := work()
+		return outcome{value, err}
+	}).Join(ctx)
+	if err != nil {
+		var zero T
+		return zero, fmt.Errorf("%s: %w", what, err)
+	}
+	return joined.value, joined.err
+}
+
+// markSeen is the gate receiver's `borrow_and_update`: whatever was published
+// so far no longer counts as a change.
+func markSeen(changes *core.RecoveryBusyReceiver) {
+	if changes.HasChanged() {
+		// A change is pending, so this returns at once.
+		_ = changes.Changed(context.Background())
+	}
+}
+
+// errPersistenceStopped is the error of a request to a persistence lane that
+// no longer takes any.
+var errPersistenceStopped = errors.New("the review persistence lane stopped")
 
 // Result is Rust's `Result<T, E>` where it travels through an event or a
 // channel: the value, or the error that stands for the failure. The error is

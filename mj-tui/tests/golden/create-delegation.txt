@@ -1,6 +1,6 @@
 === configured=false ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -8,8 +8,8 @@
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  podman  codex-                                                                                                                 │
 │  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│  │                        │                                                                                  │                           │
+│                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -40,8 +40,8 @@
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === configured=false, selecting None ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -49,8 +49,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  podman  codex-                                                                                                                 │
 │  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│  │                        │                                                                                  │                           │
+│                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -82,8 +82,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 action: CreateSession { remember_container_size: false, create_managed_worktree: Some(false), subagents: Some(None), oracle: None, oracle_choice: None, review: None, workspace_id: "default", profile_id: "codex-1", provider: None, bundle_id: "hel", project_directory: None, target_template_id: "podman", additional_mounts: [], resource_allocation: None, carried: CarriedLaunchSettings { no_project_memory: false, no_github_events: false, no_github_credentials: false, note: None } }
 === configured=true ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -91,8 +91,8 @@ action: CreateSession { remember_container_size: false, create_managed_worktree:
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  podman  codex-                                                                                                                 │
 │  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│  │                        │                                                                                  │                           │
+│                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -123,8 +123,8 @@ action: CreateSession { remember_container_size: false, create_managed_worktree:
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === orchestrators enabled ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -132,8 +132,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  podman  codex-                                                                                                                 │
 │  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│  │                        │                                                                                  │                           │
+│                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -164,8 +164,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === configured=true, selecting None ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -173,8 +173,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  podman  codex-                                                                                                                 │
 │  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│  │                        │                                                                                  │                           │
+│                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -206,8 +206,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 action: CreateSession { remember_container_size: false, create_managed_worktree: Some(false), subagents: Some(None), oracle: None, oracle_choice: None, review: None, workspace_id: "default", profile_id: "codex-1", provider: None, bundle_id: "hel", project_directory: None, target_template_id: "podman", additional_mounts: [], resource_allocation: None, carried: CarriedLaunchSettings { no_project_memory: false, no_github_events: false, no_github_credentials: false, note: None } }
 === DSH, remembered Native, configured=true ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -215,8 +215,8 @@ action: CreateSession { remember_container_size: false, create_managed_worktree:
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  podman  codex-                                                                                                                 │
 │  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│  │                        │                                                                                  │                           │
+│                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -247,8 +247,8 @@ action: CreateSession { remember_container_size: false, create_managed_worktree:
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === DSH, remembered Mjolnir { straightforward: None, subtle: None, orchestrators: false }, configured=true ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -256,8 +256,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  podman  codex-                                                                                                                 │
 │  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│  │                        │                                                                                  │                           │
+│                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -288,8 +288,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === DSH, remembered Mjolnir { straightforward: None, subtle: None, orchestrators: false }, configured=false ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -297,8 +297,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  podman  codex-                                                                                                                 │
 │  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│  │                        │                                                                                  │                           │
+│                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
