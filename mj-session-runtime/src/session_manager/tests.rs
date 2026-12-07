@@ -16,6 +16,28 @@ fn record_mailbox_receipt(key: &str, command: &str, ordinal: u64) -> anyhow::Res
     crate::database::mark_mailbox_event_accepted_for_attempt(key, command, ordinal, "test-attempt")
 }
 
+#[tokio::test]
+async fn actor_submission_fence_marker_survives_submit_reply() {
+    for uncertain in [false, true] {
+        let error = anyhow::anyhow!("fenced").context(actor::SubmissionFenced);
+        let error = if uncertain {
+            error
+        } else {
+            error.context(actor::NotSent)
+        };
+        let (send, response) = oneshot::channel();
+        send.send(Err(actor::submit_failure(&error))).unwrap();
+        let received = PendingRelaySubmit { response }.wait().await.unwrap_err();
+        assert!(is_submission_fenced(&received));
+        assert_eq!(
+            received
+                .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
+                .is_some(),
+            uncertain
+        );
+    }
+}
+
 /// I1-12: a relay's final rejection reaches the user as the relay's reason
 /// alone, not "relay 2.20.0 could not perform submit: relay rejected request
 /// (InvalidState): …", and is not reported as unconfirmed.

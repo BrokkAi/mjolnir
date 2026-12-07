@@ -2524,10 +2524,15 @@ pub(super) fn submission_drops_connection(error: &anyhow::Error) -> bool {
         && error.downcast_ref::<SubmissionFenced>().is_none()
 }
 
+pub fn is_submission_fenced(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<SubmissionFenced>().is_some()
+}
+
 pub fn submit_failure(error: &anyhow::Error) -> SubmitFailure {
     let failure = client_submit_failure(error);
     SubmitFailure {
         failure,
+        submission_fenced: is_submission_fenced(error),
         code: error
             .downcast_ref::<RelayRejected>()
             .map(|rejected| rejected.0.code),

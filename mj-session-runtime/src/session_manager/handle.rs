@@ -592,8 +592,15 @@ impl PendingRelaySubmit {
                 anyhow::Error::new(error).context(mj_client::session::DeliveryUnconfirmed)
             })?
             .map_err(|failure| {
-                let SubmitFailure { failure, code } = failure;
+                let SubmitFailure {
+                    failure,
+                    code,
+                    submission_fenced,
+                } = failure;
                 let mut error = anyhow::Error::msg(failure.message);
+                if submission_fenced {
+                    error = error.context(super::actor::SubmissionFenced);
+                }
                 if let Some(code) = code {
                     error = error.context(SubmitRefusalCode(code));
                 }

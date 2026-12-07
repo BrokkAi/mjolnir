@@ -11,7 +11,7 @@ pub(super) struct PollableWorkerInputs {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct ClosingSnapshot {
-    effective: BTreeMap<String, mj_core::state::move_machine::CloseKind>,
+    pub(super) effective: BTreeMap<String, mj_core::state::move_machine::CloseKind>,
     gate: BTreeMap<String, mj_core::state::move_machine::CloseKind>,
 }
 

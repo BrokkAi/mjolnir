@@ -600,13 +600,16 @@ impl RuntimeState {
             }
 
             let durable = durable_session_state(lifecycle_owner.controller(), &session_id);
-            ensure!(
-                kind != LifecycleKind::Resume
-                    || lifecycle_owner
-                        .in_progress_close_kind(&session_id)
-                        .is_none(),
-                "session is closing; retry Resume after close completes"
-            );
+            if kind == LifecycleKind::Resume
+                && lifecycle_owner
+                    .in_progress_close_kind(&session_id)
+                    .is_some()
+            {
+                return Err(Refusal::precondition(
+                    "session is closing; retry Resume after close completes",
+                )
+                .into());
+            }
             // Every close of a child has the same effect. Startup recovery
             // has no caller key, while a replay has its durable MCP key; they
             // must join the same owner under this lock rather than compete.

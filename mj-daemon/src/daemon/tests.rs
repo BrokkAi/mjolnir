@@ -4145,7 +4145,18 @@ async fn resume_refused_until_each_permanent_close_holder_releases() {
             |_, _, _, _| async { Ok(DaemonLifecycleResult::Done) },
         )
         .await;
-    assert!(attempt.is_err());
+    let error = match attempt {
+        Err(error) => error,
+        Ok(_) => panic!("Resume must refuse while closing"),
+    };
+    let refusal = error
+        .downcast_ref::<mj_core::refusal::Refusal>()
+        .expect("typed precondition refusal");
+    assert_eq!(
+        refusal.message(),
+        "session is closing; retry Resume after close completes"
+    );
+    assert_eq!(refusal.kind(), mj_core::refusal::RefusalKind::Precondition);
     drop(second);
     let admitted = state
         .start_or_join_lifecycle(
@@ -18823,6 +18834,69 @@ async fn dismiss_notification_refuses_a_stale_target_before_dispatch() {
             .to_string()
             .contains("notification is no longer current")
     );
+}
+
+#[tokio::test]
+async fn attention_pruning_retries_when_close_hold_releases() {
+    use mj_core::attention::{
+        EntryMessage, NotificationKind, NotificationStack, NotificationStackEntry,
+    };
+    let mut manager = TestRemoteManager::new().await;
+    let state = test_runtime_state_with_manager(&manager);
+    let mut record = runtime_test_session("session-1", "workspace", SessionState::Running);
+    record.viewed_through_event_ordinal = 5;
+    let mut view = ready_startup_view();
+    let live = &mut view.snapshot.as_mut().unwrap().operational;
+    live.latest_ordinal = 10;
+    live.notification_stack = NotificationStack {
+        revision: 1,
+        entries: vec![NotificationStackEntry {
+            completed_at_ms: 1,
+            completed_ordinal: 5,
+            kind: NotificationKind::Important,
+            message: EntryMessage::None,
+        }],
+    }
+    .into();
+    {
+        let mut owner = state.owner();
+        owner.edit_sessions(|sessions| {
+            sessions.insert(record.id.clone(), record);
+        });
+        owner.publish_view("session-1".into(), view);
+    }
+    let cancel = CancellationToken::new();
+    let task = mj_core::runtime::spawn(super::attention::prune_read_notifications(
+        state.clone(),
+        cancel.clone(),
+    ));
+    let (_, first_id, first_reply) = manager.next_submit().await;
+    assert_eq!(first_id, "notifications-read-5");
+    first_reply.send(Ok(11)).unwrap();
+    let hold = state.session_gate.acquire_close_kind(
+        "session-1",
+        mj_core::state::move_machine::CloseKind::Restart,
+    );
+    state.owner().edit_sessions(|sessions| {
+        sessions
+            .get_mut("session-1")
+            .unwrap()
+            .viewed_through_event_ordinal = 6;
+    });
+    state.publish_revision();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), manager.requests.recv())
+            .await
+            .is_err(),
+        "no prune is submitted during the hold"
+    );
+    drop(hold);
+    state.publish_revision();
+    let (_, next_id, next_reply) = manager.next_submit().await;
+    assert_eq!(next_id, "notifications-read-6");
+    next_reply.send(Ok(12)).unwrap();
+    cancel.cancel();
+    task.await.unwrap().unwrap();
 }
 
 /// The whole dismiss seam: a served question target, the daemon operation the

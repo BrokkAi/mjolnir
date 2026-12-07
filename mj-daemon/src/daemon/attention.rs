@@ -185,26 +185,35 @@ pub(super) async fn prune_read_notifications(
     let mut revisions = state.revisions.subscribe();
     let mut previous_records = SnapshotMap::default();
     let mut previous_views = SnapshotMap::default();
+    let mut previous_closing = BTreeSet::new();
+    let mut retry_ids = BTreeSet::new();
     let mut attempted = BTreeMap::new();
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         revisions.borrow_and_update();
-        let (records, views) = {
+        let (records, views, closing) = {
             let owner = state.owner();
             (
                 owner.controller().state.sessions.clone(),
                 owner.sessions.clone(),
+                owner
+                    .closing_sessions()
+                    .effective
+                    .into_keys()
+                    .collect::<BTreeSet<_>>(),
             )
         };
         let changed: BTreeSet<_> = previous_records
             .changes(&records)
-            .map(|(id, _)| id)
-            .chain(previous_views.changes(&views).map(|(id, _)| id))
+            .map(|(id, _)| id.clone())
+            .chain(previous_views.changes(&views).map(|(id, _)| id.clone()))
+            .chain(previous_closing.symmetric_difference(&closing).cloned())
+            .chain(std::mem::take(&mut retry_ids))
             .collect();
         for id in changed {
             let candidate = records
-                .get(id)
-                .zip(views.get(id))
+                .get(&id)
+                .zip(views.get(&id))
                 .and_then(|(record, view)| {
                     let live = view.operational.as_deref()?;
                     let through = record.viewed_through_event_ordinal;
@@ -212,31 +221,39 @@ pub(super) async fn prune_read_notifications(
                         entry.kind == NotificationKind::Important
                             && entry.completed_ordinal <= through
                     });
-                    (view.connected && record.state.is_active() && has_read_entry)
-                        .then(|| mj_controller::session_manager::notifications_read(live, through))
-                        .flatten()
+                    (view.connected
+                        && record.state.is_active()
+                        && has_read_entry
+                        && !closing.contains(&id))
+                    .then(|| mj_controller::session_manager::notifications_read(live, through))
+                    .flatten()
                 });
             let Some((command_id, command, through)) = candidate else {
-                attempted.remove(id);
+                attempted.remove(&id);
                 continue;
             };
-            if attempted.get(id) == Some(&through) {
+            if attempted.get(&id) == Some(&through) {
                 continue;
             }
             attempted.insert(id.clone(), through);
-            let id = id.clone();
             let manager = state.session_manager.clone();
             tasks.spawn(async move {
                 let result = async {
                     manager.session(&id).await?.submit(command_id, command).await
                 }.await;
                 if let Err(error) = result {
+                    if mj_controller::session_manager::is_submission_fenced(&error) {
+                        tracing::debug!(session_id = %id, %error, "notification pruning fenced");
+                        return Some((id, through));
+                    }
                     tracing::warn!(session_id = %id, %error, "could not prune read notification entries");
                 }
+                None
             });
         }
         previous_records = records;
         previous_views = views;
+        previous_closing = closing;
         loop {
             tokio::select! {
                 _ = cancellation.cancelled() => {
@@ -248,7 +265,15 @@ pub(super) async fn prune_read_notifications(
                     break;
                 }
                 Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
-                    joined?;
+                    if let Some((id, through)) = joined? {
+                        if attempted.get(&id) == Some(&through) {
+                            attempted.remove(&id);
+                        }
+                        if state.owner().in_progress_close_kind(&id).is_none() {
+                            retry_ids.insert(id);
+                            break;
+                        }
+                    }
                 }
             }
         }
