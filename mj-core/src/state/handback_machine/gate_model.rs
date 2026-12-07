@@ -8,6 +8,8 @@ use stateright::{Checker, Model, Property};
 struct State {
     reviewer: bool,
     review_open: bool,
+    review_unknown: bool,
+    review_opened: bool,
     queued: bool,
     judged: bool,
     attempted_local: bool,
@@ -19,6 +21,8 @@ struct State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     CloseReview,
+    ResolveUnknown,
+    OpenReview,
     ResolveQueue,
     Judge,
     LocalHandback,
@@ -44,9 +48,12 @@ impl Model for GateModel {
     fn init_states(&self) -> Vec<State> {
         [false, true]
             .into_iter()
-            .map(|reviewer| State {
+            .flat_map(|reviewer| (0..3).map(move |review| (reviewer, review)))
+            .map(|(reviewer, review)| State {
                 reviewer,
-                review_open: true,
+                review_open: review == 0,
+                review_unknown: review == 1,
+                review_opened: review != 2,
                 queued: true,
                 judged: false,
                 attempted_local: false,
@@ -63,6 +70,12 @@ impl Model for GateModel {
         }
         if s.review_open {
             out.push(Action::CloseReview);
+        }
+        if s.review_unknown {
+            out.push(Action::ResolveUnknown);
+        }
+        if !s.judged && !s.review_open && !s.review_unknown && !s.review_opened {
+            out.push(Action::OpenReview);
         }
         if s.queued {
             out.push(Action::ResolveQueue);
@@ -82,7 +95,8 @@ impl Model for GateModel {
             } else {
                 let image = ChildFinishImage {
                     completed_ordinal: 1,
-                    review_open: s.review_open && self.mutant != Mutant::IgnoreReview,
+                    review_open: (s.review_open || s.review_unknown)
+                        && self.mutant != Mutant::IgnoreReview,
                     handback_queued: s.queued && self.mutant != Mutant::IgnoreQueue,
                     ..Default::default()
                 };
@@ -105,20 +119,26 @@ impl Model for GateModel {
                 }
             }
             Action::CloseReview => n.review_open = false,
+            Action::ResolveUnknown => n.review_unknown = false,
+            Action::OpenReview => {
+                n.review_open = true;
+                n.review_opened = true;
+            }
             Action::ResolveQueue => n.queued = false,
             Action::Judge => n.judged = true,
             Action::LocalFinish => {
                 n.attempted_finish = true;
                 let facts = LocalTurnFacts {
                     busy: false,
-                    review_open: s.review_open && self.mutant != Mutant::FinishIgnoresReview,
+                    review_open: (s.review_open || s.review_unknown)
+                        && self.mutant != Mutant::FinishIgnoresReview,
                     unfinished: false,
                     handback_required: false,
                     has_handback: false,
                     resumed_message: false,
                     empty_mailbox_wake: false,
                 };
-                n.local_reported_while_blocked = s.review_open
+                n.local_reported_while_blocked = (s.review_open || s.review_unknown)
                     && matches!(local_finish_decision(&facts), LocalFinish::Report { .. });
             }
             Action::LocalHandback => {
@@ -132,10 +152,11 @@ impl Model for GateModel {
                 let decision = record_local_handback(
                     &snapshot,
                     &request,
-                    s.review_open && self.mutant != Mutant::LocalIgnoresReview,
+                    (s.review_open || s.review_unknown)
+                        && self.mutant != Mutant::LocalIgnoresReview,
                 );
-                n.accepted_during_review =
-                    s.review_open && decision.admission == HandbackAdmission::Record;
+                n.accepted_during_review = (s.review_open || s.review_unknown)
+                    && decision.admission == HandbackAdmission::Record;
             }
         }
         Some(n)
@@ -144,7 +165,7 @@ impl Model for GateModel {
         vec![
             Property::always("queue_owns_handback", |_, s: &State| !s.judged || !s.queued),
             Property::always("review_holds_plain_child", |_, s: &State| {
-                s.reviewer || !s.judged || !s.review_open
+                s.reviewer || !s.judged || (!s.review_open && !s.review_unknown)
             }),
             Property::always("review_refuses_local_handback", |_, s: &State| {
                 !s.accepted_during_review
