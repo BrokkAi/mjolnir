@@ -66,6 +66,8 @@ enum Mutant {
     OracleRuleDropped,
     /// The container-upgrade fence is not checked.
     UpgradeFenceDropped,
+    /// Resuming a stopped borrower does not take the registration gate.
+    ResumeSkipsGate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -240,8 +242,9 @@ struct Borrow {
     /// separately loaded snapshot. `true` is the proposed fix: the commit
     /// decides.
     wake_cap_in_commit: bool,
-    /// Whether a stopped borrower can be resumed. Production appears to
-    /// refuse it; see the report.
+    /// Whether a stopped borrower can be resumed. The resume attaches the
+    /// borrower to the owner's checkout, so it takes the registration gate's
+    /// read side and is refused while a repair holds it.
     resume_reachable: bool,
     uploads: bool,
     init: Vec<[Option<Rec>; 2]>,
@@ -369,6 +372,27 @@ impl Borrow {
                 ..Budget::none()
             },
         )
+    }
+
+    /// A stopped borrower resumed around a repair.
+    fn resume(mutant: Mutant) -> Self {
+        let stopped = Rec {
+            state: SessionState::Stopped,
+            has_target: false,
+            kind: SubagentKind::Worker,
+            prompt: true,
+        };
+        let mut model = Self::scenario(
+            mutant,
+            vec![[Some(stopped), None]],
+            Budget {
+                ops: 1,
+                resume: 1,
+                ..Budget::none()
+            },
+        );
+        model.resume_reachable = true;
+        model
     }
 
     /// A file upload next to a running sibling. The upload's lease is scoped
@@ -751,7 +775,11 @@ impl Model for Borrow {
             if rec.state == SessionState::Error && rec.has_target && w.adm[index] == Adm::Free {
                 out.push(Action::Teardown(index));
             }
-            if self.resume_reachable && b.resume > 0 && rec.state == SessionState::Stopped {
+            if self.resume_reachable
+                && b.resume > 0
+                && rec.state == SessionState::Stopped
+                && (!w.writer || self.mutant == Mutant::ResumeSkipsGate)
+            {
                 out.push(Action::Resume(index));
             }
         }
@@ -1325,6 +1353,7 @@ impl Model for Borrow {
             Mutant::NativeTaskIgnored => Some(&["lease_only_when_quiet"]),
             Mutant::ConfirmWithFreshBarrier => Some(&["confirm_keeps_barrier"]),
             Mutant::OracleRuleDropped => Some(&["one_live_oracle"]),
+            Mutant::ResumeSkipsGate => Some(&["registration_excluded_from_repair"]),
             Mutant::UpgradeFenceDropped => Some(&["no_registration_during_upgrade"]),
         };
         match wanted {
@@ -1394,11 +1423,12 @@ const KNOWN_DEFECTS: &[&str] = &["wake_within_cap"];
 /// property passes by never being exercised.
 #[test]
 fn borrow_machine_model() {
-    let scenarios: [(&str, Scenario); 4] = [
+    let scenarios: [(&str, Scenario); 5] = [
         ("gate", Borrow::gate),
         ("fence", Borrow::repair_scenario),
         ("cap", Borrow::cap),
         ("upload", Borrow::upload),
+        ("resume", Borrow::resume),
     ];
     let mut witnessed = std::collections::BTreeSet::new();
     let mut wanted = std::collections::BTreeSet::new();
@@ -1519,6 +1549,11 @@ fn borrow_machine_mutants() {
         ),
         (Mutant::OracleRuleDropped, Borrow::gate, "one_live_oracle"),
         (
+            Mutant::ResumeSkipsGate,
+            Borrow::resume,
+            "registration_excluded_from_repair",
+        ),
+        (
             Mutant::UpgradeFenceDropped,
             Borrow::gate,
             "no_registration_during_upgrade",
@@ -1583,34 +1618,6 @@ fn known_defect_wake_cap_race() {
     );
     model.wake_cap_in_commit = true;
     run(model).assert_no_discovery("wake_within_cap");
-}
-
-/// Reproduced only if a stopped borrower can be resumed: resume takes neither
-/// the registration gate nor a foreground admission the repair holds, so a
-/// borrower enters the workspace after the repair enumerated it. See the
-/// report for whether production can reach it.
-#[test]
-fn known_defect_resumed_borrower_enters_repair() {
-    let stopped = Rec {
-        state: SessionState::Stopped,
-        has_target: false,
-        kind: SubagentKind::Worker,
-        prompt: true,
-    };
-    let mut model = Borrow::scenario(
-        Mutant::None,
-        vec![[Some(stopped), None]],
-        Budget {
-            ops: 1,
-            resume: 1,
-            ..Budget::none()
-        },
-    );
-    model.resume_reachable = true;
-    println!(
-        "resumed borrower: {:?}",
-        actions_of(run(model).assert_any_discovery("registration_excluded_from_repair"))
-    );
 }
 
 /// Deeper budgets: two daemon crashes and two worker crashes, with a

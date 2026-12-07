@@ -23367,3 +23367,70 @@ async fn suspend_unreadable_shown_consent_refuses_before_stop() {
     )
     .await;
 }
+
+/// Resuming a stopped borrower attaches it to its owner's checkout, so it
+/// takes the registration gate's read side: refused while a repair holds the
+/// gate, and not refused otherwise (here it goes on and stops at the test
+/// store's missing target).
+#[cfg(unix)]
+#[tokio::test]
+async fn resuming_a_stopped_borrower_waits_out_a_repair_of_its_workspace() {
+    const CHILD: &str = "MJ_TEST_RESUME_BORROWER_DURING_REPAIR";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(
+                module_path!(),
+                "resuming_a_stopped_borrower_waits_out_a_repair_of_its_workspace",
+            ),
+        )
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let parent = "resume-owner";
+    let child = "resume-borrower";
+    mj_controller::database::save_session(&runtime_test_session(
+        parent,
+        "default",
+        SessionState::Running,
+    ))
+    .unwrap();
+    let mut session = runtime_test_session(child, "default", SessionState::Stopped);
+    session.target = None;
+    mj_controller::database::register_subagent_with_startup(
+        &session,
+        &runtime_test_subagent(child, parent),
+        Vec::new(),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let (state, _recovery, _upgrades) = test_runtime_state_loading_the_store_with_live_recovery();
+    let request = || ResumeSessionRequest {
+        session_id: child.into(),
+        workspace_id: session.workspace_id.clone(),
+        profile_id: session.last_profile.clone(),
+        target_template_id: session.target_template_id.clone(),
+        additional_mounts: None,
+        resource_allocation: None,
+        discard_queue: false,
+        repository_preflight: None,
+    };
+    let gate = state.borrower_registration_gate(child).unwrap();
+    let repair = gate.try_write().unwrap();
+    let error = state.resume_session(request()).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("suspend blockers are being repaired"),
+        "{error:#}"
+    );
+    drop(repair);
+    let error = state.resume_session(request()).await.unwrap_err();
+    assert!(
+        !format!("{error:#}").contains("suspend blockers are being repaired"),
+        "{error:#}"
+    );
+}
