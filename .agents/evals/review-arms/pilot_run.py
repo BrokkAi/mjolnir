@@ -399,12 +399,14 @@ def expected_tools(arm):
 
 
 
-def real_assignment(args, diff):
+def real_assignment(args, diff, *, prewarm_existing=True):
     from rql_real import seal
     from rql_real.protocol import mcp_preflight
+    from rql_real.settings import child_environment, host_settings
     mirror = (args.mjolnir_clone if diff["repo"] == "mjolnir" else args.bifrost_clone).resolve()
     root = args.run_root / "sealed" / diff["repo"] / diff["id"]
     cache = args.run_root / "cache" / diff["repo"]
+    bifrost_environment = host_settings()
     root.parent.mkdir(parents=True, exist_ok=True)
     with root.with_name(root.name + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -415,13 +417,15 @@ def real_assignment(args, diff):
             shutil.rmtree(stale)
         if root.exists():
             tree = seal.validate(mirror, root, diff["intro"], diff["fix"])
+            if prewarm_existing:
+                seal.prewarm(root, diff["intro"], args.bifrost_binary, cache, settings=bifrost_environment)
         else:
             with tempfile.TemporaryDirectory(prefix=prefix, dir=root.parent) as temp:
                 staged = Path(temp) / "tree"
-                tree = seal.seal(mirror, staged, diff["intro"], diff["fix"], args.bifrost_binary, cache)
+                tree = seal.seal(mirror, staged, diff["intro"], diff["fix"], args.bifrost_binary, cache,
+                                 settings=bifrost_environment)
                 staged.rename(root)
-        env = dict(os.environ, BIFROST_CACHE_DIR=str(cache), BIFROST_CACHE_GC="0",
-                   BIFROST_OPEN_PACKS_OFFLINE="1", BIFROST_SEMANTIC_PACK_DOWNLOAD="off")
+        env = child_environment(cache, bifrost_environment, "300")
         replies = mcp_preflight([str(args.bifrost_binary), "--root", str(root), "--mcp", "extended|symbol|diff"],
                                 env=env)
         catalog = {"result": replies[2]}
@@ -429,7 +433,7 @@ def real_assignment(args, diff):
             raise ValueError("Bifrost live catalog differs from frozen catalog")
     return {"root": str(root), "cache": str(cache), "binary": str(args.bifrost_binary),
             "binary_sha256": digest(args.bifrost_binary.read_bytes()), "binary_version": args.bifrost_version,
-            "sealed_tree_sha": tree}
+            "sealed_tree_sha": tree, "bifrost_environment": bifrost_environment}
 
 def publish_tool_assignment(path, args, job, diff, sid, *, engine_identity):
     marker = path / "tool-endpoint.json"
@@ -442,8 +446,14 @@ def publish_tool_assignment(path, args, job, diff, sid, *, engine_identity):
         if arm != "none":
             log = path / f"queries-{sid}.jsonl"
             if arm == REAL_ARM:
-                record.update(diff=job["diff"], intro=diff["intro"], base=diff["base"], log=str(log),
-                              **real_assignment(args, diff))
+                inputs_path = path / "inputs.json"
+                identity = real_assignment(args, diff, prewarm_existing=not inputs_path.exists())
+                if inputs_path.exists():
+                    admitted = read_json(inputs_path)
+                    if any(admitted.get(key, {} if key == "bifrost_environment" else None) != value
+                           for key, value in identity.items()):
+                        raise ValueError("Bifrost identity or host settings changed after writer admission")
+                record.update(diff=job["diff"], intro=diff["intro"], base=diff["base"], log=str(log), **identity)
             else:
                 record.update(diff=job["diff"], intro=diff["intro"], log=str(log), **engine_identity)
         driver.save(assignment, record)

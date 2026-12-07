@@ -112,7 +112,7 @@ def mcp_preflight(command, *, env=None, readiness=False, startup_seconds=60, rea
                     replies[response["id"]] = response["result"]
         if readiness:
             probe = {"jsonrpc": "2.0", "id": readiness_id, "method": "tools/call",
-                     "params": {"name": "query_code", "arguments": {"match": {"kind": "function"}, "limit": 1}}}
+                     "params": {"name": "query_code", "arguments": {"match": {"kind": "callable"}, "limit": 1}}}
             process.stdin.write((json.dumps(probe) + "\n").encode())
             process.stdin.flush()
             deadline = time.monotonic() + readiness_seconds

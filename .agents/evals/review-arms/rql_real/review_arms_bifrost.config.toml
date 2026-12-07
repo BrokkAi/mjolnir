@@ -6,7 +6,7 @@ env_vars = [
     "RQL_SSH_TARGET", "MJ_SESSION_ID",
 ]
 startup_timeout_sec = 60
-# Bifrost reference/mcp-tools.md, request budgets: ordinary calls default to
-# 60 seconds; 240 seconds is the largest bounded default (run_policy).
-tool_timeout_sec = 300
+# The proxy's 300-second request budget plus its 600-second readiness
+# allowance need 900 seconds; leave 60 seconds for transport overhead.
+tool_timeout_sec = 960
 default_tools_approval_mode = "approve"

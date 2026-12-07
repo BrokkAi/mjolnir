@@ -27,3 +27,31 @@ and `--bifrost-catalog` matching the frozen inputs. The first writer seals and
 prewarms a clone at intro under the run root; each subsequent admission checks
 its tree and absence of the fix. Cache data is shared only by repository on
 the host. The pilot still requires a named Mjolnir instance and a pinned image.
+
+## Host pack settings and budgets
+
+Set these variables in the host environment that launches `pilot_run.py` if
+local packs are available. The pilot records their exact values in the writer's
+`inputs.json` and host-owned assignment; the proxy records them in telemetry and
+passes the same settings to Bifrost. Paths are host paths, not writer mounts.
+Prewarming and the live proxy use the same explicit settings.
+
+- `BIFROST_OPEN_SEMANTIC_PACK_BUNDLE` names an extracted native semantic-pack
+  release bundle directory. Its root contains `index.json`, `rejects.json`,
+  `measurements.json`, `SHA256SUMS`, and the indexed pack assets. It is not a
+  path to an individual pack or to an installed catalog. Bifrost verifies and
+  installs compatible packs; an empty, malformed, or incompatible bundle fails
+  activation. The binary itself embeds no semantic packs.
+- `BIFROST_POLICY_PACK_ROOT` names an extracted policy rules tree, or an
+  OS-separated list of such trees (`:` on Unix). It replaces the embedded
+  policy catalog; invalid roots or duplicate IDs are errors.
+- `BIFROST_OPEN_PACKS_DISABLE=1` (or `true`) disables open-pack acquisition;
+  explicitly provided bundle and policy roots still apply. Without explicit
+  content, no semantic packs activate. The pilot always sets
+  `BIFROST_OPEN_PACKS_OFFLINE=1` and `BIFROST_SEMANTIC_PACK_DOWNLOAD=off`.
+
+`BIFROST_MCP_REQUEST_BUDGET_SECS` can override the default per-call budget. The
+proxy defaults to 300 seconds; index and semantic prewarming default to 600.
+The checked-in Codex overlay allows 960 seconds (600 for readiness, 300 for a
+call, and 60 for transport). If the host raises the budget, set the installed
+overlay's `tool_timeout_sec` above that budget plus the readiness allowance.

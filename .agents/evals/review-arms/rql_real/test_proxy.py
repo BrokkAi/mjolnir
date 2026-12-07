@@ -450,3 +450,65 @@ for line in sys.stdin:
                 process.wait(timeout=10)
                 process.stdout.close()
                 process.stderr.close()
+
+    def test_host_pack_settings_and_budget_reach_child_and_telemetry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake = root / 'fake'
+            fake.write_text('''#!/usr/bin/env python3
+import json, os, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('method') != 'tools/call':
+        continue
+    keys = ('BIFROST_OPEN_SEMANTIC_PACK_BUNDLE', 'BIFROST_POLICY_PACK_ROOT',
+            'BIFROST_OPEN_PACKS_DISABLE', 'BIFROST_MCP_REQUEST_BUDGET_SECS')
+    body = {'results': [], 'environment': {key: os.environ.get(key) for key in keys}}
+    print(json.dumps({'jsonrpc':'2.0', 'id':m['id'], 'result':{'structuredContent':body}}), flush=True)
+''')
+            fake.chmod(0o755)
+            settings = {'BIFROST_OPEN_SEMANTIC_PACK_BUNDLE': '/host/bundle',
+                        'BIFROST_POLICY_PACK_ROOT': '/host/policies',
+                        'BIFROST_OPEN_PACKS_DISABLE': '1'}
+            log = root / 'log'
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(log), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test',
+                    '--bifrost-environment', json.dumps(settings)]
+            env = dict(os.environ, BIFROST_OPEN_SEMANTIC_PACK_BUNDLE='/wrong',
+                       BIFROST_MCP_REQUEST_BUDGET_SECS='999')
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            try:
+                process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_code"}}\n')
+                process.stdin.flush()
+                selector = selectors.DefaultSelector()
+                selector.register(process.stdout, selectors.EVENT_READ)
+                self.assertTrue(selector.select(15), 'proxy did not respond')
+                response = json.loads(process.stdout.readline())
+                observed = response['result']['structuredContent']['environment']
+                self.assertEqual(observed, {**settings, 'BIFROST_MCP_REQUEST_BUDGET_SECS': '300'})
+            finally:
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=10), 0, process.stderr.read().decode())
+                process.stdout.close()
+                process.stderr.close()
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual(rows[0]['bifrost']['environment'], settings)
+            self.assertEqual(rows[0]['bifrost']['request_budget_secs'], '300')
+            settings['BIFROST_MCP_REQUEST_BUDGET_SECS'] = '450'
+            args[-1] = json.dumps(settings)
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            try:
+                process.stdin.write(b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query_code"}}\n')
+                process.stdin.flush()
+                selector = selectors.DefaultSelector()
+                selector.register(process.stdout, selectors.EVENT_READ)
+                self.assertTrue(selector.select(15), 'proxy did not respond with an overridden budget')
+                response = json.loads(process.stdout.readline())
+                self.assertEqual(response['result']['structuredContent']['environment']['BIFROST_MCP_REQUEST_BUDGET_SECS'], '450')
+            finally:
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=10), 0, process.stderr.read().decode())
+                process.stdout.close()
+                process.stderr.close()

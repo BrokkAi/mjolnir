@@ -1659,13 +1659,27 @@ if not (attempt / "recover").exists():
         sid = "a" * 32
         record = {"session_id": sid, "arm": "R-real", "diff": "mjolnir/test", "intro": "b" * 40,
                   "base": "c" * 40, "log": str(self.root / "log"), "root": str(self.root / "sealed"),
-                  "cache": str(self.root / "cache"), "binary": "/bin/true", "binary_sha256": "d" * 64,
-                  "binary_version": "test"}
+                  "cache": str(self.root / "cache"), "binary": "/bin/true",
+                  "binary_sha256": hashlib.sha256(Path("/bin/true").read_bytes()).hexdigest(),
+                  "binary_version": "test", "bifrost_environment": {
+                      "BIFROST_OPEN_SEMANTIC_PACK_BUNDLE": "/host/bundle",
+                      "BIFROST_POLICY_PACK_ROOT": "/host/policies",
+                      "BIFROST_OPEN_PACKS_DISABLE": "1"}}
         with unittest.mock.patch.dict(os.environ, {"RQL_TRANSPORT_CONFIG": str(transport),
                                                    "RQL_AUTHORIZED_KEYS": str(authorized)}):
             key = installer.host_assignment(record, revoke=False)
             self.assertIn("PRIVATE KEY", key)
-            self.assertEqual(json.loads(transport.read_text())["sessions"][sid]["root"], record["root"])
+            host_entry = json.loads(transport.read_text())["sessions"][sid]
+            self.assertEqual(host_entry["root"], record["root"])
+            self.assertEqual(host_entry["bifrost_environment"], record["bifrost_environment"])
+            fake_systemd = self.root / "systemd-run"
+            command_log = self.root / "systemd-argv.json"
+            fake_systemd.write_text(f'#!/usr/bin/env python3\nimport json, pathlib, sys\npathlib.Path({str(command_log)!r}).write_text(json.dumps(sys.argv[1:]))\n')
+            fake_systemd.chmod(0o755)
+            subprocess.run([sys.executable, str(script.with_name("serve.py")), str(transport), sid],
+                           check=True, env={**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]})
+            argv = json.loads(command_log.read_text())
+            self.assertEqual(json.loads(argv[argv.index("--bifrost-environment") + 1]), record["bifrost_environment"])
             self.assertIn("serve-bifrost.sh", authorized.read_text())
             self.assertIn(sid, authorized.read_text())
             installer.host_assignment(record, revoke=True)
@@ -1705,7 +1719,7 @@ if not (attempt / "recover").exists():
         diff = {"repo":"mjolnir", "id":"test", "intro":intro, "fix":fix}
         from rql_real import seal
         final = args.run_root / "sealed/mjolnir/test"
-        def interrupted(mirror, target, intro, fix, binary, cache):
+        def interrupted(mirror, target, intro, fix, binary, cache, *, settings=None):
             target.mkdir()
             (target / "partial").write_text("interrupted")
             raise RuntimeError("prewarm failed")
@@ -1716,12 +1730,17 @@ if not (attempt / "recover").exists():
         stale = final.parent / "test.sealing-stale"
         stale.mkdir()
         (stale / "partial").write_text("abandoned")
-        identity = pilot.real_assignment(args, diff)
-        self.assertFalse(stale.exists())
-        self.assertEqual(identity["sealed_tree_sha"], git("rev-parse", intro + "^{tree}"))
-        self.assertNotEqual(subprocess.run(["git", "-C", identity["root"], "cat-file", "-e", fix],
-                                           capture_output=True).returncode, 0)
-        self.assertEqual(pilot.real_assignment(args, diff), identity)
+        with unittest.mock.patch.object(seal, "prewarm", wraps=seal.prewarm) as warmed:
+            identity = pilot.real_assignment(args, diff)
+            self.assertFalse(stale.exists())
+            self.assertEqual(identity["sealed_tree_sha"], git("rev-parse", intro + "^{tree}"))
+            self.assertNotEqual(subprocess.run(["git", "-C", identity["root"], "cat-file", "-e", fix],
+                                               capture_output=True).returncode, 0)
+            self.assertEqual(warmed.call_count, 1)
+            self.assertEqual(pilot.real_assignment(args, diff, prewarm_existing=False), identity)
+            self.assertEqual(warmed.call_count, 1)
+            self.assertEqual(pilot.real_assignment(args, diff), identity)
+            self.assertEqual(warmed.call_count, 2)
 
     def test_catalog_handshake_keeps_stdin_open_until_large_reply(self):
         from rql_real.protocol import mcp_preflight

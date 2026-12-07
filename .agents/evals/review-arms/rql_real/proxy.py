@@ -13,6 +13,8 @@ import sys
 import time
 from datetime import datetime, timezone
 
+from settings import child_environment, host_settings
+
 TOOLS = frozenset('query_code query_code_diagnostics flow_query analyze_diff blast_radius search_symbols get_symbol_locations get_symbol_sources get_summaries scan_usages_by_location get_declarations_by_location get_definitions_by_location get_type_by_location usage_graph get_symbol_ancestors list_function_sources'.split())
 # A transport buffer watermark, not a limit on a message or number of calls.
 # A single line can exceed it; reads resume when the other side drains.
@@ -73,9 +75,11 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ('binary', 'root', 'cache', 'log', 'session', 'diff', 'base', 'intro', 'binary-sha256', 'binary-version'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--bifrost-environment', help='JSON host settings from the session assignment')
     args = parser.parse_args()
-    env = dict(os.environ, BIFROST_CACHE_DIR=args.cache, BIFROST_CACHE_GC='0',
-               BIFROST_OPEN_PACKS_OFFLINE='1', BIFROST_SEMANTIC_PACK_DOWNLOAD='off')
+    settings = json.loads(args.bifrost_environment) if args.bifrost_environment is not None else host_settings()
+    # Step 1 saw 24/52 queries reach 60 seconds; 300 seconds completed them.
+    env = child_environment(args.cache, settings, '300')
     child = subprocess.Popen([args.binary, '--root', args.root, '--mcp', 'extended|symbol|diff'],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True)
     client_in, client_out = sys.stdin.fileno(), sys.stdout.fileno()
@@ -100,7 +104,8 @@ def main():
         row = dict(ts=datetime.now(timezone.utc).isoformat(), session=args.session,
                    diff=args.diff, arm='R-real', intro=args.intro, base=args.base,
                    bifrost=dict(binary_sha256=args.binary_sha256, version=args.binary_version,
-                                toolsets='extended|symbol|diff'), **values)
+                                toolsets='extended|symbol|diff', environment=settings,
+                                request_budget_secs=env['BIFROST_MCP_REQUEST_BUDGET_SECS']), **values)
         try:
             with open(args.log, 'a', encoding='utf-8') as output:
                 output.write(encoded(row) + '\n')
@@ -130,7 +135,7 @@ def main():
         if probe_started is None:
             probe_started = time.monotonic()
         forward({'jsonrpc':'2.0', 'id':PROBE_ID, 'method':'tools/call',
-                 'params':{'name':'query_code', 'arguments':{'match':{'kind':'function'}, 'limit':1}}})
+                 'params':{'name':'query_code', 'arguments':{'match':{'kind':'callable'}, 'limit':1}}})
         probe_active, probe_due = True, None
 
     def client_message(message):

@@ -21,5 +21,6 @@ command = ['systemd-run', '--user', '--scope', '-p', 'MemoryMax=48G',
            sys.executable, '-B', str(proxy)]
 for name in ('binary', 'root', 'cache', 'log', 'diff', 'base', 'intro', 'binary_sha256', 'binary_version'):
     command.extend(['--' + name.replace('_', '-'), entry[name]])
-command.extend(['--session', session])
+command.extend(['--session', session, '--bifrost-environment',
+                json.dumps(entry.get('bifrost_environment', {}))])
 os.execvp(command[0], command)

@@ -86,6 +86,7 @@ def host_assignment(assignment, *, revoke):
 
         required = ("arm", "diff", "intro", "log", "base", "root", "cache", "binary", "binary_sha256", "binary_version")
         entry = {name: assignment[name] for name in required}
+        entry["bifrost_environment"] = assignment.get("bifrost_environment", {})
         if (not Path(entry["log"]).is_absolute()
                 or not re.fullmatch(r"[0-9a-f]{64}", entry["binary_sha256"])):
             raise ValueError("the RQL assignment requires an absolute log and both frozen input digests")

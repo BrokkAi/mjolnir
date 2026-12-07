@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Create and validate a repository containing only the intro and its ancestors."""
 import argparse
-import os
+import json
 from pathlib import Path
 import subprocess
+
+try:
+    from .settings import child_environment, host_settings
+except ImportError:  # Standalone CLI.
+    from settings import child_environment, host_settings
 
 
 def git(root, *args, check=True):
@@ -27,7 +32,7 @@ def validate(mirror, root, intro, fix):
     return actual
 
 
-def seal(mirror, root, intro, fix, binary, cache):
+def seal(mirror, root, intro, fix, binary, cache, *, settings=None):
     if git(mirror, 'rev-parse', '--is-shallow-repository').stdout.strip() != 'false':
         raise ValueError('mirror is shallow')
     if git(mirror, 'config', '--get-regexp', r'^remote\..*\.promisor$', check=False).returncode == 0:
@@ -39,12 +44,30 @@ def seal(mirror, root, intro, fix, binary, cache):
     git(root, 'checkout', '-q', '--detach', 'FETCH_HEAD')
     (root / '.git/FETCH_HEAD').unlink()
     tree = validate(mirror, root, intro, fix)
-    env = dict(os.environ, BIFROST_CACHE_DIR=str(cache), BIFROST_CACHE_GC='0',
-               BIFROST_OPEN_PACKS_OFFLINE='1', BIFROST_SEMANTIC_PACK_DOWNLOAD='off')
-    subprocess.run([str(binary), '--root', str(root), '--tool', 'query_code',
-                    '--args', '{"match":{"kind":"function"},"limit":1}'],
-                   env=env, check=True, stdout=subprocess.DEVNULL)
+    prewarm(root, intro, binary, cache, settings=settings)
     return tree
+
+
+def prewarm(root, intro, binary, cache, *, settings=None):
+    # Step 1 saw 24/52 calls reach 60 seconds; 300 seconds completed them.
+    # Prewarming uses 600 seconds unless the host explicitly supplies a budget.
+    env = child_environment(cache, host_settings() if settings is None else settings, '600')
+    def run_query(query):
+        result = subprocess.run([str(binary), '--root', str(root), '--tool', 'query_code',
+                                 '--args', json.dumps(query)], env=env, check=True,
+                                stdout=subprocess.PIPE, text=True)
+        payload = json.loads(result.stdout)
+        if payload.get('isError'):
+            raise RuntimeError(f"Bifrost prewarm query failed: {result.stdout}")
+
+    run_query({'match': {'kind': 'callable'}, 'limit': 1})
+    changed = git(root, 'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', intro).stdout
+    rust_file = next((name for name in changed.split('\0') if name.endswith('.rs') and (root / name).is_file()), None)
+    if rust_file:
+        query = {'where': [rust_file], 'match': {'kind': 'callable'},
+                 'steps': [{'op': 'procedure_of'}, {'op': 'guarded_paths', 'event': 'call', 'depth': 0}],
+                 'limit': 1}
+        run_query(query)
 
 
 def main():
