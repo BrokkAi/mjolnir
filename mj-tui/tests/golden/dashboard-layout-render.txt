@@ -91,19 +91,19 @@ Alt+g session · Alt+n next · Alt+s skip · Alt+↑ scroll · Tab pane │ ctrl
 notification header color: Rgb(158, 194, 238)
 open Rename action: None
 === Rename modal over dashboard (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name               ◇ ⋯ ││                                                                              │
+│› · ACP pretty name               ◇ ⋯ ││                               ✦  M J O L N I R                               │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                                                                              ──────────── ◇   ⋯───╮
+│  │ No messages yet                   ││                  Select a session to open its conversation.                  │
+│  │                                                                                                                   │
 │                                                                                                                      │
 │                       ╭ × Rename session ────────────────────────────────────────────────────╮                       │
-│                       │Session: ACP pretty name                                              │  on.                  │
+│                       │Session: ACP pretty name                                              │                       │
 │                       │                                                                      │                       │
 │                       │ACP pretty name                                                       │                       │
 │                       │                                                                      │  ─────────────────────╯
@@ -122,20 +122,20 @@ open Rename action: None
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === standard panes at height 32 (120x32) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________▐│                                                                              │
 │[1] proj00 ───────────────────────────▐│                                                                              │
 │  · ACP pretty name               ◇ ⋯ ▐│                                                                              │
-│  Idle  podman [1]  codex-1           ▐│                                                                              │
-│  │ No messages yet                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                   ▐╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│  Idle  podman [1]  codex-1           ▐│                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ▐│                                                                              │
+│  │                                   ▐│                  Select a session to open its conversation.                  │
 │                                      ▐│                                                                              │
-│  · ACP pretty name               ◇ ⋯ ▐│                               ✦  M J O L N I R                               │
+│  · ACP pretty name               ◇ ⋯ ▐│                                                                              │
 │  Idle  podman [2]  codex-1           ▐│                                                                              │
-│  │ No messages yet                   ▐│                  Select a session to open its conversation.                  │
+│  │ No messages yet                   ▐│                                                                              │
 │  │                                   ▐│                                                                              │
 │                                      ▐│                                                                              │
 │[2] proj01 ───────────────────────────▐│                                                                              │
@@ -154,10 +154,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Idle  podman [1]  codex-1           ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-standard transcript area at height 32: Rect { x: 40, y: 9, width: 80, height: 9 }
+standard transcript area at height 32: Rect { x: 40, y: 1, width: 80, height: 17 }
 compact pane preset action: None
 === compact panes at height 32 (120x32) ===
-╭ Workspaces ──────╮ Notifications (0) ────────────────────────────────────────────────────────────────────────── ▁   ▄
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
@@ -192,20 +192,20 @@ compact pane preset action: None
 compact transcript area at height 32: Rect { x: 20, y: 1, width: 100, height: 24 }
 restore pane preset action: None
 === restored panes at height 32 (120x32) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________▐│                                                                              │
 │[1] proj00 ───────────────────────────▐│                                                                              │
 │  · ACP pretty name               ◇ ⋯ ▐│                                                                              │
-│  Idle  podman [1]  codex-1           ▐│                                                                              │
-│  │ No messages yet                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                   ▐╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│  Idle  podman [1]  codex-1           ▐│                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ▐│                                                                              │
+│  │                                   ▐│                  Select a session to open its conversation.                  │
 │                                      ▐│                                                                              │
-│  · ACP pretty name               ◇ ⋯ ▐│                               ✦  M J O L N I R                               │
+│  · ACP pretty name               ◇ ⋯ ▐│                                                                              │
 │  Idle  podman [2]  codex-1           ▐│                                                                              │
-│  │ No messages yet                   ▐│                  Select a session to open its conversation.                  │
+│  │ No messages yet                   ▐│                                                                              │
 │  │                                   ▐│                                                                              │
 │                                      ▐│                                                                              │
 │[2] proj01 ───────────────────────────▐│                                                                              │
@@ -224,10 +224,10 @@ restore pane preset action: None
 │  Idle  podman [1]  codex-1           ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-restored transcript area at height 32: Rect { x: 40, y: 9, width: 80, height: 9 }
+restored transcript area at height 32: Rect { x: 40, y: 1, width: 80, height: 17 }
 === standard panes at height 44 (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -236,17 +236,17 @@ restored transcript area at height 32: Rect { x: 40, y: 9, width: 80, height: 9 
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│  · ACP pretty name               ◇ ⋯ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│  Idle  podman [2]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
 │                                      ││                                                                              │
+│  · ACP pretty name               ◇ ⋯ ││                                                                              │
+│  Idle  podman [2]  codex-1           ││                                                                              │
+│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
+│  │                                   ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
 │[2] proj01 ───────────────────────────││                                                                              │
 │  · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
+│  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │  · ACP pretty name               ◇ ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
@@ -270,10 +270,10 @@ restored transcript area at height 32: Rect { x: 40, y: 9, width: 80, height: 9 
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-standard transcript area at height 44: Rect { x: 40, y: 11, width: 80, height: 19 }
+standard transcript area at height 44: Rect { x: 40, y: 1, width: 80, height: 29 }
 compact pane preset action: None
 === compact panes at height 44 (120x44) ===
-╭ Workspaces ──────╮ Notifications (0) ────────────────────────────────────────────────────────────────────────── ▁   ▄
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
@@ -320,8 +320,8 @@ compact pane preset action: None
 compact transcript area at height 44: Rect { x: 20, y: 1, width: 100, height: 36 }
 restore pane preset action: None
 === restored panes at height 44 (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -330,17 +330,17 @@ restore pane preset action: None
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│  · ACP pretty name               ◇ ⋯ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│  Idle  podman [2]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
 │                                      ││                                                                              │
+│  · ACP pretty name               ◇ ⋯ ││                                                                              │
+│  Idle  podman [2]  codex-1           ││                                                                              │
+│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
+│  │                                   ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
 │[2] proj01 ───────────────────────────││                                                                              │
 │  · ACP pretty name               ◇ ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
+│  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │  · ACP pretty name               ◇ ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
@@ -364,7 +364,7 @@ restore pane preset action: None
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-restored transcript area at height 44: Rect { x: 40, y: 11, width: 80, height: 19 }
+restored transcript area at height 44: Rect { x: 40, y: 1, width: 80, height: 29 }
 === dashboard at 59 columns (59x30) ===
                     Terminal too small
                  Need at least 60 columns.
@@ -407,47 +407,47 @@ dashboard geometry at 59 columns: (None, None, false)
 │› · ACP pretty name                                             ◇ ⋯ │
 │  Idle  podman  codex-1                                             │
 ╰────────────────────────────────────────────────────────────────────╯
-╭ Notifications (0) ────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                   │
-│                                                                    │
-│                                                                    │
-│                                                                    │
-│                                                                    │
-│                                                                    │
-╰────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ──────────────────────────────────────────────────
 ╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
+│                                                                    │
+│                                                                    │
 │                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ No conversation open ──────────────────────────────────────────────╮
 │No conversation open.                                               │
+│Press Tab for Sessions, then Enter on the one to open.              │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets     CPU          RAM                        ▐
+│  Host / fleet  Targets     CPU          RAM                        │
+│  local         podman [Y]  unavailable                             │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────── ▁   ▄ ╮
-│ANTHROPIC                                                           ▐
+│ANTHROPIC                                                           │
+│ + refreshing…                                                      │
+│OPENAI                                                              │
+│ + 2 refreshing…                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
-dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 6 }, Rect { x: 0, y: 23, width: 70, height: 3 }, Rect { x: 0, y: 26, width: 70, height: 3 }]), Some(Rect { x: 0, y: 17, width: 70, height: 6 }), true)
+dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 6 }, Rect { x: 0, y: 19, width: 70, height: 4 }, Rect { x: 0, y: 23, width: 70, height: 6 }]), Some(Rect { x: 0, y: 10, width: 70, height: 9 }), true)
 === dashboard at 80 columns (80x30) ===
-╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                             │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
 │ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
-│ Create   Open   Filter: _____________││                                      │
-│hel ──────────────────────────────────│╰──────────────────────────────────────╯
-│› · ACP pretty name               ◇ ⋯ │╭ No conversation open ────────────────╮
-│  Idle  podman  codex-1               ││No conversation open.                 │
-│  │ No messages yet                   ││Press Tab for Sessions, then Enter on │
+│ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
+│hel ──────────────────────────────────││                                      │
+│› · ACP pretty name               ◇ ⋯ ││Select a session to open its conversat│
+│  Idle  podman  codex-1               ││                                      │
+│  │ No messages yet                   ││                                      │
+│  │                                   ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      │╰──────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────╮
+│                                      ││No conversation open.                 │
+│                                      ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets     CPU          RAM                                  │
@@ -460,4 +460,4 @@ dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 6
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
-dashboard geometry at 80 columns: (Some([Rect { x: 0, y: 12, width: 40, height: 7 }, Rect { x: 0, y: 19, width: 80, height: 4 }, Rect { x: 0, y: 23, width: 80, height: 6 }]), Some(Rect { x: 40, y: 9, width: 40, height: 10 }), false)
+dashboard geometry at 80 columns: (Some([Rect { x: 0, y: 4, width: 40, height: 15 }, Rect { x: 0, y: 19, width: 80, height: 4 }, Rect { x: 0, y: 23, width: 80, height: 6 }]), Some(Rect { x: 40, y: 1, width: 40, height: 18 }), false)

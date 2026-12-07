@@ -1,15 +1,11 @@
 === Targets hides unavailable defaults (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ─────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                         ≡ ││Nothing needs you                                                                                        │
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
+│ default                                         ≡ │╭ Browse | Conversation ───────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
 │No sessions yet                                    ││                                                                                                         │
 │Create new work or open a session.                 ││                                                                                                         │
-│                                                   ││                                                                                                         │
-│                                                   ││                                                                                                         │
-│                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                                   │╭ Browse | Conversation ───────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
@@ -18,6 +14,10 @@
 │                                                   ││                                            ✦  M J O L N I R                                             │
 │                                                   ││                                                                                                         │
 │                                                   ││                                   Create a session to start building.                                   │
+│                                                   ││                                                                                                         │
+│                                                   ││                                                                                                         │
+│                                                   ││                                                                                                         │
+│                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
@@ -40,8 +40,8 @@
 ╰───────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then g sessions · a read · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 === grouped host load without sample clock (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -49,15 +49,15 @@
 │Create new work or open a session.    ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -81,23 +81,23 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === stale reading notice under the Targets column (100x40) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                 │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
-│ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
+│ Create   Open   Filter: _____________││                                                          │
 │No sessions yet                       ││                                                          │
-│Create new work or open a session.    ││            Create a session to start building.           │
+│Create new work or open a session.    ││                                                          │
+│                                      ││                                                          │
+│                                      ││                                                          │
+│                                      ││                     ✦  M J O L N I R                     │
+│                                      ││                                                          │
+│                                      ││            Create a session to start building.           │
+│                                      ││                                                          │
+│                                      ││                                                          │
+│                                      ││                                                          │
+│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
@@ -122,16 +122,16 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === quota error with refresh age (120x28) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│No sessions yet                       ││                                                                              │
+│No sessions yet                       ││                               ✦  M J O L N I R                               │
 │Create new work or open a session.    ││                                                                              │
+│                                      ││                      Create a session to start building.                     │
 │                                      ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -151,16 +151,16 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === expired login quota (120x28) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│No sessions yet                       ││                                                                              │
+│No sessions yet                       ││                               ✦  M J O L N I R                               │
 │Create new work or open a session.    ││                                                                              │
+│                                      ││                      Create a session to start building.                     │
 │                                      ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -180,16 +180,16 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === usage-priced API quota (120x28) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│No sessions yet                       ││                                                                              │
+│No sessions yet                       ││                               ✦  M J O L N I R                               │
 │Create new work or open a session.    ││                                                                              │
+│                                      ││                      Create a session to start building.                     │
 │                                      ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -209,16 +209,16 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === quota a harness never shares (120x28) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
+│ Create   Open   Filter: _____________││                               ✦  M J O L N I R                               │
 │No sessions yet                       ││                                                                              │
-│Create new work or open a session.    ││                                                                              │
+│Create new work or open a session.    ││                      Create a session to start building.                     │
 │                                      ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -238,16 +238,16 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === Claude Fable weekly quota (140x28) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│No sessions yet                             ││                                      ✦  M J O L N I R                                      │
 │Create new work or open a session.          ││                                                                                            │
+│                                            ││                             Create a session to start building.                            │
 │                                            ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -267,16 +267,16 @@
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === weekly and five-hour quota columns (140x28) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
-│ Create   Open   Filter: ___________________││                                                                                            │
+│ Create   Open   Filter: ___________________││                                      ✦  M J O L N I R                                      │
 │No sessions yet                             ││                                                                                            │
-│Create new work or open a session.          ││                                                                                            │
+│Create new work or open a session.          ││                             Create a session to start building.                            │
 │                                            ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -296,22 +296,22 @@
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === weekly and five-hour quota at 80 columns (80x28) ===
-╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                             │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
+─ Notifications (0) ────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
 │ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
-╭ Sessions ───────────────────── ▁   ▄ ╮╰──────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No live session ─────────────────────╮
-│No sessions yet                       ││No live session in this workspace.    │
-│Create new work or open a session.    ││Press ctrl+b c to create a session or │
+╭ Sessions ───────────────────── ▁   ▄ ╮│           ✦  M J O L N I R           │
+│ Create   Open   Filter: _____________││                                      │
+│No sessions yet                       ││  Create a session to start building. │
+│Create new work or open a session.    ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      │╰──────────────────────────────────────╯
+│                                      │╭ No live session ─────────────────────╮
+│                                      ││No live session in this workspace.    │
+│                                      ││Press ctrl+b c to create a session or │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                             │
@@ -325,16 +325,16 @@
 ╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Antigravity Gemini and Claude quota pools (140x28) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
-│ Create   Open   Filter: ___________________││                                                                                            │
+│ Create   Open   Filter: ___________________││                                      ✦  M J O L N I R                                      │
 │No sessions yet                             ││                                                                                            │
-│Create new work or open a session.          ││                                                                                            │
+│Create new work or open a session.          ││                             Create a session to start building.                            │
 │                                            ││                                                                                            │
-│                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯

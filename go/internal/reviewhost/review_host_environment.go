@@ -186,14 +186,27 @@ type ChildStanding struct {
 // answerToStartup is the handback text, when the report answers the startup
 // prompt of the reviewer registered under requestKey; nil otherwise.
 func (s ChildStanding) answerToStartup(requestKey string) *string {
-	panic("unported: mj-review-host/src/review_host/environment.rs ChildStanding::answer_to_startup")
+	startupKey := core.SubagentKindReviewer.StartupRequestKey(requestKey)
+	group := core.GeneratedPromptSubagentSpawnID(startupKey)
+	commandID := store.StartupStepID(group, "prompt")
+	// Daemons predating worker preload used the registration key directly.
+	legacyID := store.StartupStepID(requestKey, "prompt")
+	if s.Handback == nil || !(s.Handback.Answers(commandID) || s.Handback.Answers(legacyID)) {
+		return nil
+	}
+	message := s.Handback.Message
+	return &message
 }
 
 // AnswerTo is the handback text, when the report answers the turn commandID
 // names: the same rule delegation applies to a finished reviewer turn; nil
 // otherwise.
 func (s ChildStanding) AnswerTo(commandID string) *string {
-	panic("unported: mj-review-host/src/review_host/environment.rs ChildStanding::answer_to")
+	if s.Handback == nil || !s.Handback.Answers(commandID) {
+		return nil
+	}
+	message := s.Handback.Message
+	return &message
 }
 
 // BackgroundHold keeps background work off a session while a review needs its
