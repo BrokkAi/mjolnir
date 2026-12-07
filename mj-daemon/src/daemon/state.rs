@@ -15,8 +15,9 @@ impl std::error::Error for StartupQueueChanged {}
 
 enum StartupReadiness {
     Ready,
-    Wait,
-    Unavailable(String),
+    WaitForMove,
+    WaitForClose,
+    Unavailable(Option<SessionState>),
 }
 
 enum SessionMessageHold {
@@ -656,7 +657,7 @@ impl RuntimeState {
                 {
                     return Err(refuse("was superseded"));
                 }
-                return Ok(StartupReadiness::Wait);
+                return Ok(StartupReadiness::WaitForMove);
             }
             if active.is_some_and(|active| {
                 active.kind == LifecycleKind::Move
@@ -671,7 +672,7 @@ impl RuntimeState {
                 .filter(|operation| operation.operation_id == origin)
                 .ok_or_else(|| refuse("is missing or was superseded"))?;
             if operation.is_active() {
-                return Ok(StartupReadiness::Wait);
+                return Ok(StartupReadiness::WaitForMove);
             }
             if operation.phase != mj_core::state::MovePhase::Completed {
                 return Err(refuse("failed or was cancelled"));
@@ -686,7 +687,7 @@ impl RuntimeState {
                     || (operation.queue_admission_started && !operation.queue_admission_finished)
             })
         {
-            return Ok(StartupReadiness::Wait);
+            return Ok(StartupReadiness::WaitForMove);
         }
         match owner
             .controller()
@@ -701,19 +702,10 @@ impl RuntimeState {
                 | SessionState::Disconnected
                 | SessionState::Checkpointing,
             ) => {}
-            Some(state) => {
-                return Ok(StartupReadiness::Unavailable(format!(
-                    "session {session_id} is {state:?} before its hand-off"
-                )));
-            }
-            None => {
-                return Ok(StartupReadiness::Unavailable(format!(
-                    "session {session_id} disappeared before its hand-off"
-                )));
-            }
+            state => return Ok(StartupReadiness::Unavailable(state)),
         }
         if owner.in_progress_close_kind(session_id).is_some() {
-            return Ok(StartupReadiness::Wait);
+            return Ok(StartupReadiness::WaitForClose);
         }
         // Even input queued before Move must wait for its destination actor.
         // Historical failures do not bind ordinary later startup/resume work.
@@ -725,7 +717,7 @@ impl RuntimeState {
                 Ok(if operational.store_id.as_ref() == Some(expected) {
                     StartupReadiness::Ready
                 } else {
-                    StartupReadiness::Wait
+                    StartupReadiness::WaitForMove
                 })
             }
             (None, Some(_)) if move_origin.is_some() => {
@@ -751,9 +743,14 @@ impl RuntimeState {
         loop {
             let gate = self.startup_delivery_gate(session_id).lock_owned().await;
             match self.startup_readiness(session_id, move_origin, None)? {
-                StartupReadiness::Unavailable(reason) => bail!("{reason}"),
+                StartupReadiness::Unavailable(Some(state)) => {
+                    bail!("session {session_id} is {state:?} before its hand-off")
+                }
+                StartupReadiness::Unavailable(None) => {
+                    bail!("session {session_id} disappeared before its hand-off")
+                }
                 StartupReadiness::Ready => {}
-                StartupReadiness::Wait => {
+                StartupReadiness::WaitForMove | StartupReadiness::WaitForClose => {
                     // Durable Move ownership also protects the source after restart.
                     // Failed Move disposition retires pending work; uncertain
                     // delivery retains its identity for explicit recovery.
@@ -787,8 +784,13 @@ impl RuntimeState {
                         Some(&snapshot.operational),
                     )? {
                         StartupReadiness::Ready => return Ok((handle, gate)),
-                        StartupReadiness::Unavailable(reason) => bail!("{reason}"),
-                        StartupReadiness::Wait => {}
+                        StartupReadiness::Unavailable(Some(state)) => {
+                            bail!("session {session_id} is {state:?} before its hand-off")
+                        }
+                        StartupReadiness::Unavailable(None) => {
+                            bail!("session {session_id} disappeared before its hand-off")
+                        }
+                        StartupReadiness::WaitForMove | StartupReadiness::WaitForClose => {}
                     }
                 }
             }
@@ -1194,31 +1196,26 @@ impl RuntimeState {
     ) -> Result<()> {
         // The same set `wait_for_ready_session` accepts: anything else will
         // never become ready, so queueing would only lose the text later.
-        match self.session_state(session_id) {
-            Some(_)
-                if steps.iter().any(|(_, step)| {
-                    matches!(
-                        step,
-                        StartupStep::Prompt {
-                            move_operation_id: Some(_),
-                            ..
-                        }
-                    )
-                }) => {}
-            _ if matches!(
-                self.startup_readiness(session_id, None, None)?,
-                StartupReadiness::Wait
-            ) => {}
-            Some(
-                SessionState::Provisioning
-                | SessionState::Running
-                | SessionState::Disconnected
-                | SessionState::Checkpointing,
-            ) => {}
-            Some(state) => {
-                bail!("session {session_id} is {state:?}; it cannot take a queued prompt")
+        let move_prompt = steps.iter().any(|(_, step)| {
+            matches!(
+                step,
+                StartupStep::Prompt {
+                    move_operation_id: Some(_),
+                    ..
+                }
+            )
+        });
+        if !move_prompt || self.session_state(session_id).is_none() {
+            match self.startup_readiness(session_id, None, None)? {
+                StartupReadiness::Ready | StartupReadiness::WaitForMove => {}
+                StartupReadiness::WaitForClose => {
+                    bail!("session {session_id} is Closing; it cannot take a queued prompt")
+                }
+                StartupReadiness::Unavailable(Some(state)) => {
+                    bail!("session {session_id} is {state:?}; it cannot take a queued prompt")
+                }
+                StartupReadiness::Unavailable(None) => bail!("unknown session {session_id}"),
             }
-            None => bail!("unknown session {session_id}"),
         }
         let deliveries = steps
             .into_iter()
@@ -2617,6 +2614,9 @@ mod session_message_tests {
             ])
             .unwrap();
         };
+        let held_id =
+            mj_core::continuation::GeneratedPrompt::SessionMessageTurn.command_id("held-message");
+        enqueue(&held_id);
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, wait) = tokio::sync::oneshot::channel();
         let destroy = state
@@ -2647,9 +2647,30 @@ mod session_message_tests {
                 .unwrap(),
             None
         );
-        let held_id =
-            mj_core::continuation::GeneratedPrompt::SessionMessageTurn.command_id("held-message");
-        enqueue(&held_id);
+        let refused = state
+            .queue_startup_steps_with_ids(
+                "session-1",
+                vec![(
+                    "new-prompt".into(),
+                    StartupStep::Prompt {
+                        move_operation_id: None,
+                        prompt: None,
+                        encoded_draft: None,
+                        text: "must not queue".into(),
+                        inherited_draft: None,
+                    },
+                )],
+                None,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("Closing; it cannot take a queued prompt"));
+        assert!(
+            mj_controller::database::load_startup_delivery("new-prompt")
+                .unwrap()
+                .is_none()
+        );
         let cancel = CancellationToken::new();
         let drain = mj_core::runtime::spawn({
             let state = state.clone();
@@ -2741,7 +2762,7 @@ mod session_message_tests {
         ready.await.unwrap();
         assert!(matches!(
             state.startup_readiness("target", None, None).unwrap(),
-            StartupReadiness::Wait
+            StartupReadiness::WaitForMove
         ));
         state
             .owner()
