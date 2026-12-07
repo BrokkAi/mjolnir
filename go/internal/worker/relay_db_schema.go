@@ -85,7 +85,12 @@ func relayDBURI(path string, query string) string {
 // relayDBOpenConnection establishes exclusive WAL before issuing any other
 // SQL statement.
 func relayDBOpenConnection(root string) (*relayDBConnection, error) {
-	path := filepath.Join(root, core.RelayDBFile)
+	return relayDBOpenConnectionAt(filepath.Join(root, core.RelayDBFile))
+}
+
+// relayDBOpenConnectionAt establishes exclusive WAL on an explicit database
+// path (live or staged).
+func relayDBOpenConnectionAt(path string) (*relayDBConnection, error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)

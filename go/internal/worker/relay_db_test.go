@@ -908,3 +908,105 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	}
 	dbEqual(t, dbMust(relayDBLoadSnapshot(db.conn)), s)
 }
+
+func TestOutboxPageReadsFromAcknowledgedFrontierWhenRecoveryFloorIsAhead(t *testing.T) {
+	root := t.TempDir()
+	db, state := dbOpen(root)
+	defer dbClose(db)
+	notice := func(ordinal uint64, recordedAt int64, message string) core.RelayEvent {
+		event := core.RelayEvent{
+			Format:       core.RelayEventFormatV2,
+			Ordinal:      ordinal,
+			RecordedAtMs: recordedAt,
+			Observation:  core.RelayObservationNotice{Message: message},
+		}
+		event.Digest = dbMust(core.RelayEventDigest(&event))
+		return event
+	}
+	first, second := notice(1, 10, "one"), notice(2, 20, "two")
+	state.LatestOrdinal = 2
+	state.LatestDigest = second.Digest
+	state.AcknowledgedThrough = 0
+	state.AcknowledgedDigest = core.RelayEventGenesisDigest
+	// Simulate checkpoint advancing recovery floor ahead of controller ACK.
+	state.RecoveryFloorOrdinal = 1
+	state.RecoveryFloorDigest = first.Digest
+	dbCommit(db, &state, []core.RelayEvent{first, second}, nil)
+	page := dbMust(db.readOutboxPage(0, core.RelayEventGenesisDigest, 1024*1024))
+	if len(page.events) != 2 || page.throughOrdinal != 2 || page.throughDigest != second.Digest {
+		t.Fatalf("page = %+v", page)
+	}
+}
+
+func TestFailedReplacementImportPreservesExistingCommittedDatabase(t *testing.T) {
+	root := t.TempDir()
+	db, state := dbOpen(root)
+	committedStore := "committed-store"
+	state.StoreID = &committedStore
+	dbCommit(db, &state, nil, nil)
+	dbClose(db)
+	// Write a mismatched-session legacy snapshot alongside the committed DB.
+	badLegacy := core.NewRelaySnapshot("other-session")
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(badLegacy)), 0o666))
+	if _, _, err := relayDBOpenOrMigrate(root, "test"); err == nil {
+		t.Fatal("a legacy snapshot of another session must be refused")
+	}
+	if relayPathExists(filepath.Join(root, "relay.db.new")) {
+		t.Fatal("the staged database was left behind")
+	}
+	// Remove the invalid legacy file and verify the committed DB is untouched.
+	dbNoErr(os.Remove(filepath.Join(root, core.RelayStateFile)))
+	db, reopened := dbOpen(root)
+	defer dbClose(db)
+	if reopened.StoreID == nil || *reopened.StoreID != "committed-store" {
+		t.Fatalf("store ID = %v", reopened.StoreID)
+	}
+}
+
+func TestBusyDatabaseIsNotUnlinkedWhenLegacySourceExists(t *testing.T) {
+	root := t.TempDir()
+	legacy := core.NewRelaySnapshot("test")
+	legacyBytes := dbMust(core.SerdeJSON(legacy))
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), legacyBytes, 0o666))
+	db, state := dbOpen(root)
+	owner := "active-owner"
+	state.StoreID = &owner
+	dbCommit(db, &state, nil, nil)
+	// Reintroduce a legacy file while `db` still holds the exclusive WAL lock.
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), legacyBytes, 0o666))
+	_, _, err := relayDBOpenOrMigrate(root, "test")
+	if err == nil {
+		t.Fatal("second opener must fail with busy lock")
+	}
+	if !relayDBIsBusy(err) {
+		t.Fatalf("expected SQLITE_BUSY/LOCKED, got: %v", err)
+	}
+	dbClose(db)
+	// The original database was neither unlinked nor overwritten.
+	db, reopened := dbOpen(root)
+	defer dbClose(db)
+	if reopened.StoreID == nil || *reopened.StoreID != "active-owner" {
+		t.Fatalf("store ID = %v", reopened.StoreID)
+	}
+}
+
+func TestLegacyImportAppliesShippedSnapshotUpgradesBeforeFencing(t *testing.T) {
+	root := t.TempDir()
+	legacy := core.NewRelaySnapshot("test")
+	legacy.FormatVersion = 24
+	legacy.Continuation.QuotaSuppressed = true
+	legacy.Continuation.WithdrawnOrdinal = nil
+	legacy.LegacyCommandRetention = false
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(legacy)), 0o666))
+	db, imported := dbOpen(root)
+	defer dbClose(db)
+	if imported.FormatVersion != core.RelayStateVersion {
+		t.Fatalf("format version = %d", imported.FormatVersion)
+	}
+	if imported.Continuation.WithdrawnOrdinal == nil || *imported.Continuation.WithdrawnOrdinal != 0 {
+		t.Fatalf("withdrawn ordinal = %v", imported.Continuation.WithdrawnOrdinal)
+	}
+	if !imported.LegacyCommandRetention {
+		t.Fatal("the import must keep legacy command retention")
+	}
+}

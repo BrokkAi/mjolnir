@@ -21,9 +21,15 @@ import (
 	"slices"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	sqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// relayDBStagingFile is the database a replacement is built in, renamed over
+// relay.db only once it is complete.
+const relayDBStagingFile = "relay.db.new"
 
 // relayDBDowngradeFenceVersion is the format version of the stub left in
 // relay-state.json: an older worker refuses it as newer than it supports.
@@ -122,66 +128,90 @@ func relayDBSortedEntries(dir string) ([]string, error) {
 	return paths, nil
 }
 
-// relayDBReadLegacy reads the legacy snapshot and replays its journal over
-// it, copying every retained event into the outbox.
-func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnapshot, error) {
-	snapshot, err := readRelaySnapshot(filepath.Join(root, core.RelayStateFile))
-	if err != nil {
-		return core.RelaySnapshot{}, err
+// relayDBIsBusy is whether err says another connection owns the database
+// (SQLITE_BUSY or SQLITE_LOCKED), which is not a reason to discard it.
+func relayDBIsBusy(err error) bool {
+	var failure *sqlite.Error
+	if !errors.As(err, &failure) {
+		return false
 	}
-	if snapshot.SessionID != sessionID {
-		return core.RelaySnapshot{}, fmt.Errorf("relay state belongs to session %s, not %s", snapshot.SessionID, sessionID)
+	switch failure.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+		return true
 	}
-	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
-		return core.RelaySnapshot{}, err
+	return false
+}
+
+func relayDBRemoveFileIfPresent(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	originalOrdinal := snapshot.LatestOrdinal
-	type journalFile struct {
-		path        string
-		first, last uint64
+	return nil
+}
+
+func relayDBRemoveStagingFiles(root string) error {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		if err := relayDBRemoveFileIfPresent(filepath.Join(root, relayDBStagingFile+suffix)); err != nil {
+			return err
+		}
 	}
-	var files []journalFile
+	return nil
+}
+
+// relayDBJournalFile is a journal file and the first and last ordinal it holds.
+type relayDBJournalFile struct {
+	path        string
+	first, last uint64
+}
+
+// relayDBScanJournalFiles reads each journal file's range.
+func relayDBScanJournalFiles(root string) ([]relayDBJournalFile, error) {
+	var files []relayDBJournalFile
 	journal := filepath.Join(root, core.RelayJournalDir)
-	if relayPathExists(journal) {
-		paths, err := relayDBSortedEntries(journal)
-		if err != nil {
-			return core.RelaySnapshot{}, err
+	if !relayPathExists(journal) {
+		return files, nil
+	}
+	paths, err := relayDBSortedEntries(journal)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range paths {
+		if filepath.Base(path) != core.RelayActiveSegment && filepath.Ext(path) != ".gz" {
+			continue
 		}
-		for _, path := range paths {
-			if filepath.Base(path) != core.RelayActiveSegment && filepath.Ext(path) != ".gz" {
-				continue
-			}
-			var first, last *uint64
-			if _, err := visitRelayJournalFile(path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
-				if first == nil {
-					ordinal := event.Ordinal
-					first = &ordinal
-				}
+		var first, last *uint64
+		if _, err := visitRelayJournalFile(path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
+			if first == nil {
 				ordinal := event.Ordinal
-				last = &ordinal
-				return false, nil
-			}); err != nil {
-				return core.RelaySnapshot{}, err
+				first = &ordinal
 			}
-			if first != nil && last != nil {
-				files = append(files, journalFile{path, *first, *last})
-			}
+			ordinal := event.Ordinal
+			last = &ordinal
+			return false, nil
+		}); err != nil {
+			return nil, err
+		}
+		if first != nil && last != nil {
+			files = append(files, relayDBJournalFile{path, *first, *last})
 		}
 	}
-	ordinal := snapshot.RetainedThrough()
-	digest := snapshot.RetainedDigest()
-	last := ordinal
-	for _, file := range files {
-		last = max(last, file.last)
-	}
-	for ordinal < last {
+	return files, nil
+}
+
+// relayDBWalkJournalRange hands each event after the start cursor, up to
+// targetLast, to onEvent, validating continuity, and returns the cursor it
+// reached. The file reaching furthest serves each ordinal, the active one
+// over a sealed copy that ends at the same ordinal; among equals the last
+// listed.
+func relayDBWalkJournalRange(files []relayDBJournalFile, startOrdinal uint64, startDigest string, targetLast uint64, onEvent func(core.RelayEvent) error) (uint64, string, error) {
+	ordinal := startOrdinal
+	digest := startDigest
+	for ordinal < targetLast {
 		if ordinal == ^uint64(0) {
-			return core.RelaySnapshot{}, errors.New("relay event ordinal exhausted")
+			return 0, "", errors.New("relay event ordinal exhausted")
 		}
 		wanted := ordinal + 1
-		// The file reaching furthest wins, the active one over a sealed copy
-		// that ends at the same ordinal; among equals the last listed.
-		var chosen *journalFile
+		var chosen *relayDBJournalFile
 		for index := range files {
 			candidate := &files[index]
 			if candidate.first > wanted || candidate.last < wanted {
@@ -193,7 +223,7 @@ func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnap
 			}
 		}
 		if chosen == nil {
-			return core.RelaySnapshot{}, errors.New("relay journal gap")
+			return 0, "", errors.New("relay journal gap")
 		}
 		boundary := ordinal
 		boundaryVerified := chosen.first == wanted
@@ -216,39 +246,18 @@ func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnap
 			}
 			ordinal = event.Ordinal
 			digest = event.Digest
-			if event.Ordinal == originalOrdinal && event.Digest != snapshot.LatestDigest {
-				return false, errors.New("snapshot frontier digest conflicts")
-			}
-			if event.Ordinal > originalOrdinal {
-				if _, isUpdate := event.Observation.(core.RelayObservationSessionUpdate); core.ObservationChangesState(event.Observation) || isUpdate {
-					snapshot.IdleSinceMs = nil
-					snapshot.ActivityWasIdle = nil
-				}
-				if err := core.ApplyRelayEvent(&snapshot, &event); err != nil {
-					return false, err
-				}
-			}
-			payload, err := core.SerdeJSON(&event)
-			if err != nil {
+			if err := onEvent(event); err != nil {
 				return false, err
 			}
-			_, err = tx.Exec("INSERT INTO outbox_events VALUES(?1,?2,?3,?4,?5,?6,?7)",
-				event.Ordinal, event.Format, event.PreviousDigest, event.Digest, event.RecordedAtMs, event.CommandID, payload)
-			return false, err
+			return ordinal >= targetLast, nil
 		}); err != nil {
-			return core.RelaySnapshot{}, err
+			return 0, "", err
 		}
-		if ordinal != chosen.last {
-			return core.RelaySnapshot{}, errors.New("relay journal ended before its declared frontier")
+		if ordinal != min(chosen.last, targetLast) {
+			return 0, "", errors.New("relay journal ended before its declared frontier")
 		}
 	}
-	if ordinal < originalOrdinal {
-		return core.RelaySnapshot{}, errors.New("snapshot frontier ahead of journal")
-	}
-	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
-		return core.RelaySnapshot{}, err
-	}
-	return snapshot, nil
+	return ordinal, digest, nil
 }
 
 func relayDBIsActive(path string) int {
@@ -256,6 +265,110 @@ func relayDBIsActive(path string) int {
 		return 1
 	}
 	return 0
+}
+
+// relayDBReadLegacy reads the legacy snapshot, upgrades it to the current
+// schema and replays its journal over it, copying every retained event into
+// the outbox, and recovers the evidence only the journal still holds.
+func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnapshot, error) {
+	snapshot, err := readRelaySnapshot(filepath.Join(root, core.RelayStateFile))
+	if err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	if snapshot.FormatVersion > core.RelayStateVersion {
+		return core.RelaySnapshot{}, fmt.Errorf("relay state schema %d is newer than supported schema %d", snapshot.FormatVersion, core.RelayStateVersion)
+	}
+	if snapshot.SessionID != sessionID {
+		return core.RelaySnapshot{}, fmt.Errorf("relay state belongs to session %s, not %s", snapshot.SessionID, sessionID)
+	}
+	upgradeRelaySnapshot(&snapshot)
+	if _, err := snapshot.CompactTerminalCommands(); err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	originalOrdinal := snapshot.LatestOrdinal
+	files, err := relayDBScanJournalFiles(root)
+	if err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	retainedThrough := snapshot.RetainedThrough()
+	retainedDigest := snapshot.RetainedDigest()
+	last := retainedThrough
+	for _, file := range files {
+		last = max(last, file.last)
+	}
+	ordinal, _, err := relayDBWalkJournalRange(files, retainedThrough, retainedDigest, last, func(event core.RelayEvent) error {
+		if event.Ordinal == originalOrdinal && event.Digest != snapshot.LatestDigest {
+			return errors.New("snapshot frontier digest conflicts")
+		}
+		if event.Ordinal > originalOrdinal {
+			if _, isUpdate := event.Observation.(core.RelayObservationSessionUpdate); core.ObservationChangesState(event.Observation) || isUpdate {
+				snapshot.IdleSinceMs = nil
+				snapshot.ActivityWasIdle = nil
+			}
+			if err := core.ApplyRelayEvent(&snapshot, &event); err != nil {
+				return err
+			}
+		}
+		payload, err := core.SerdeJSON(&event)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("INSERT INTO outbox_events VALUES(?1,?2,?3,?4,?5,?6,?7)",
+			event.Ordinal, event.Format, event.PreviousDigest, event.Digest, event.RecordedAtMs, event.CommandID, payload)
+		return err
+	})
+	if err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	if ordinal < originalOrdinal {
+		return core.RelaySnapshot{}, errors.New("snapshot frontier ahead of journal")
+	}
+	migrateLegacyRetryAssessment(&snapshot)
+	// Recover pre-v28 native-use evidence and legacy pending questions before
+	// cleanup removes the sealed journal segments they depend on.
+	needsNativeScan := snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil && !snapshot.NativeSessionUsed &&
+		!(snapshot.NativeSessionOpenedOrdinal != nil && *snapshot.NativeSessionOpenedOrdinal > snapshot.RecoveryFloorOrdinal)
+	missingQuestions := missingLegacyElicitations(&snapshot)
+	switch {
+	case needsNativeScan || len(missingQuestions) != 0:
+		startOrdinal := min(snapshot.AcknowledgedThrough, snapshot.RecoveryFloorOrdinal)
+		startDigest := snapshot.RecoveryFloorDigest
+		if startOrdinal == snapshot.AcknowledgedThrough {
+			startDigest = snapshot.AcknowledgedDigest
+		}
+		var evidence NativeHistoryEvidence
+		recoveredQuestions := map[string]core.ElicitationRequest{}
+		_, _, scanErr := relayDBWalkJournalRange(files, startOrdinal, startDigest, snapshot.LatestOrdinal, func(event core.RelayEvent) error {
+			if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok && len(missingQuestions) != 0 {
+				if _, wanted := missingQuestions[requested.Request.ID]; wanted {
+					recoveredQuestions[requested.Request.ID] = requested.Request
+				}
+			}
+			if needsNativeScan {
+				evidence.observe(event, snapshot.Dispatches)
+			}
+			return nil
+		})
+		if needsNativeScan {
+			applyRecoveredNativeHistoryEvidence(&snapshot, evidence, scanErr)
+		}
+		if len(missingQuestions) != 0 {
+			if scanErr != nil {
+				slog.Warn(fmt.Sprintf("could not read legacy pending question history; preserving unavailable IDs: %v", scanErr),
+					"session_id", snapshot.SessionID)
+			}
+			applyRecoveredPendingElicitations(&snapshot, missingQuestions, recoveredQuestions)
+		}
+	case snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil:
+		applyRecoveredNativeHistoryEvidence(&snapshot, NativeHistoryEvidence{}, nil)
+	}
+	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	return snapshot, nil
 }
 
 // relayDBOpenOrMigrate opens the root's relay database, importing the legacy
@@ -318,7 +431,7 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 		switch {
 		case err == nil:
 			existing = conn
-		case mayReinitialize:
+		case mayReinitialize && !relayDBIsBusy(err):
 			slog.Warn(fmt.Sprintf("discarding unreadable partial relay database while recovery source exists: %v", err),
 				"session_id", sessionID, "root", root)
 		default:
@@ -342,7 +455,7 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 			complete = migrationState == "complete"
 			storedDigest = digest
 		case err == nil:
-		case mayReinitialize:
+		case mayReinitialize && !relayDBIsBusy(err):
 			slog.Warn(fmt.Sprintf("discarding corrupt partial relay database while recovery source exists: %v", err),
 				"session_id", sessionID, "root", root)
 		default:
@@ -378,6 +491,10 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 			existing.Close()
 			return nil, core.RelaySnapshot{}, fmt.Errorf("relay state belongs to session %s, not %s", snapshot.SessionID, sessionID)
 		}
+		if err := relayDBRemoveStagingFiles(root); err != nil {
+			existing.Close()
+			return nil, core.RelaySnapshot{}, err
+		}
 		if err := relayDBFinishCleanup(root, state, source); err != nil {
 			existing.Close()
 			return nil, core.RelaySnapshot{}, err
@@ -391,32 +508,75 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 		}
 		return nil, core.RelaySnapshot{}, errors.New("relay database missing or incomplete with downgrade fence and no recovery source")
 	}
+	// Build and validate the replacement database in a staging file first so
+	// any invalid legacy state, seed error, or journal gap leaves an existing
+	// committed relay.db intact.
+	if err := relayDBRemoveStagingFiles(root); err != nil {
+		if existing != nil {
+			existing.Close()
+		}
+		return nil, core.RelaySnapshot{}, err
+	}
+	stagingPath := filepath.Join(root, relayDBStagingFile)
+	snapshot, err := relayDBStageReplacement(root, sessionID, stagingPath, source, sourceHash)
+	if err != nil {
+		_ = relayDBRemoveStagingFiles(root)
+		if existing != nil {
+			existing.Close()
+		}
+		return nil, core.RelaySnapshot{}, err
+	}
 	if existing != nil {
 		existing.Close()
 	}
-	for _, name := range []string{core.RelayDBFile, core.RelayDBWALFile, core.RelayDBSHMFile, core.RelayDBJournalFile} {
-		if err := os.Remove(filepath.Join(root, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	for _, sidecar := range []string{core.RelayDBWALFile, core.RelayDBSHMFile, core.RelayDBJournalFile} {
+		if err := relayDBRemoveFileIfPresent(filepath.Join(root, sidecar)); err != nil {
 			return nil, core.RelaySnapshot{}, err
 		}
+	}
+	if err := os.Rename(stagingPath, dbPath); err != nil {
+		return nil, core.RelaySnapshot{}, fmt.Errorf("replace %s with %s: %w", dbPath, stagingPath, err)
+	}
+	if err := core.SyncDirectory(root); err != nil {
+		return nil, core.RelaySnapshot{}, err
 	}
 	conn, err := relayDBOpenConnection(root)
 	if err != nil {
 		return nil, core.RelaySnapshot{}, err
 	}
-	fail := func(err error) (*relayDB, core.RelaySnapshot, error) {
+	if err := relayDBFinishCleanup(root, state, source); err != nil {
 		conn.Close()
 		return nil, core.RelaySnapshot{}, err
 	}
-	tx, err := conn.begin(true)
+	committed := snapshot.Clone()
+	return &relayDB{root: root, conn: conn, committed: &committed}, snapshot, nil
+}
+
+// relayDBStageReplacement builds the complete database for the import in the
+// staging file and syncs it, and returns the snapshot it holds.
+func relayDBStageReplacement(root, sessionID, stagingPath string, source relayDBSource, sourceHash *string) (core.RelaySnapshot, error) {
+	staging, err := relayDBOpenConnectionAt(stagingPath)
 	if err != nil {
-		return fail(err)
+		return core.RelaySnapshot{}, err
 	}
-	rollback := func(err error) (*relayDB, core.RelaySnapshot, error) {
-		_ = tx.Rollback()
-		return fail(err)
+	closed := false
+	defer func() {
+		if !closed {
+			staging.Close()
+		}
+	}()
+	tx, err := staging.begin(true)
+	if err != nil {
+		return core.RelaySnapshot{}, err
 	}
+	finished := false
+	defer func() {
+		if !finished {
+			_ = tx.Rollback()
+		}
+	}()
 	if err := relayDBCreateSchema(tx); err != nil {
-		return rollback(err)
+		return core.RelaySnapshot{}, err
 	}
 	var snapshot core.RelaySnapshot
 	switch source {
@@ -428,40 +588,51 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 		snapshot = core.NewRelaySnapshot(sessionID)
 	}
 	if err != nil {
-		return rollback(err)
+		return core.RelaySnapshot{}, err
 	}
 	if _, err := tx.Exec("INSERT INTO meta VALUES(1,1,'in_progress',?1,?2,?3,?4,?5,?6,?7,?8,?9)",
 		sourceHash, snapshot.StoreID, snapshot.SessionID, snapshot.LatestOrdinal, snapshot.LatestDigest,
 		snapshot.AcknowledgedThrough, snapshot.AcknowledgedDigest, snapshot.RecoveryFloorOrdinal, snapshot.RecoveryFloorDigest); err != nil {
-		return rollback(err)
+		return core.RelaySnapshot{}, err
 	}
 	if err := relayDBPersistSnapshotDiff(tx, nil, &snapshot); err != nil {
-		return rollback(err)
+		return core.RelaySnapshot{}, err
 	}
 	if _, err := tx.Exec("UPDATE meta SET migration_state='complete' WHERE id=1"); err != nil {
-		return rollback(err)
+		return core.RelaySnapshot{}, err
 	}
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		return rollback(fmt.Errorf("worker root %s is missing", root))
+		return core.RelaySnapshot{}, fmt.Errorf("worker root %s is missing", root)
 	}
+	finished = true
 	if err := tx.Commit(); err != nil {
-		return fail(err)
+		return core.RelaySnapshot{}, err
 	}
 	var busy, logFrames, checkpointed int64
-	if err := conn.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
-		return fail(err)
+	if err := staging.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return core.RelaySnapshot{}, err
 	}
 	if busy != 0 {
-		return fail(errors.New("relay database checkpoint was blocked"))
+		return core.RelaySnapshot{}, errors.New("relay database checkpoint was blocked")
 	}
-	if err := core.SyncDirectory(root); err != nil {
-		return fail(err)
+	closed = true
+	if err := staging.Close(); err != nil {
+		return core.RelaySnapshot{}, err
 	}
-	if err := relayDBFinishCleanup(root, state, source); err != nil {
-		return fail(err)
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := relayDBRemoveFileIfPresent(filepath.Join(root, relayDBStagingFile+suffix)); err != nil {
+			return core.RelaySnapshot{}, err
+		}
 	}
-	committed := snapshot.Clone()
-	return &relayDB{root: root, conn: conn, committed: &committed}, snapshot, nil
+	file, err := os.Open(stagingPath)
+	if err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	defer file.Close()
+	if err := file.Sync(); err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	return snapshot, nil
 }
 
 // relayDBProbe reads the database's meta row: its schema version, migration

@@ -22,70 +22,19 @@ func (r *DurableRelay) recoverNativeHistoryEvidence() bool {
 	if r.snapshot.NativeUseEvidence != nil {
 		return false
 	}
-	if r.snapshot.NativeSessionUsed {
-		r.snapshot.RecordNativeUse(core.NativeSessionUseUsed)
-		return true
-	}
-	// Shipped snapshots already proved this identity was opened after the
-	// retained floor and never used. Startup text is not contrary evidence.
-	if opened := r.snapshot.NativeSessionOpenedOrdinal; opened != nil && *opened > r.snapshot.RecoveryFloorOrdinal {
-		usage := core.NativeSessionUseUnused
-		for _, dispatch := range r.snapshot.Dispatches {
-			if dispatch.PromptMayHaveReachedAgent() {
-				r.snapshot.NativeSessionUsed = true
-				usage = core.NativeSessionUseUnknown
-				break
-			}
-		}
-		r.snapshot.RecordNativeUse(usage)
-		return true
-	}
-	evidence, err := r.readNativeHistoryEvidence()
-	if err != nil {
-		// Old sealed history may be damaged even while the current native
-		// conversation is usable. Keep resume possible, but do not authorize
-		// an empty replacement from unproven evidence.
-		slog.Warn(fmt.Sprintf("could not recover native session history evidence: %v", err),
-			"session_id", r.snapshot.SessionID)
-		r.snapshot.NativeSessionUsed = true
-		r.snapshot.RecordNativeUse(core.NativeSessionUseUnknown)
-		return true
-	}
-	r.snapshot.NativeSessionOpenedOrdinal = nil
-	if opened := evidence.opened; opened != nil &&
-		r.snapshot.NativeSessionID != nil && opened.nativeSessionID == *r.snapshot.NativeSessionID {
-		ordinal := opened.ordinal
-		r.snapshot.NativeSessionOpenedOrdinal = &ordinal
-	}
-	openedOrdinal := r.snapshot.NativeSessionOpenedOrdinal
-	r.snapshot.NativeSessionUsed = evidence.used ||
-		openedOrdinal == nil || *openedOrdinal <= r.snapshot.RecoveryFloorOrdinal
-	if r.snapshot.NativeSessionUsed {
-		r.snapshot.RecordNativeUse(core.NativeSessionUseUnknown)
-	} else {
-		r.snapshot.RecordNativeUse(core.NativeSessionUseUnused)
-	}
-	if evidence.used {
-		r.snapshot.RecordNativeUse(core.NativeSessionUseUsed)
-	}
-	return true
-}
-
-func (r *DurableRelay) readNativeHistoryEvidence() (NativeHistoryEvidence, error) {
 	var evidence NativeHistoryEvidence
-	err := r.visitLegacyEvidence(func(event core.RelayEvent) {
-		evidence.observe(event, r.snapshot.Dispatches)
-	})
-	return evidence, err
+	var readErr error
+	if opened := r.snapshot.NativeSessionOpenedOrdinal; !r.snapshot.NativeSessionUsed &&
+		!(opened != nil && *opened > r.snapshot.RecoveryFloorOrdinal) {
+		readErr = r.visitLegacyEvidence(func(event core.RelayEvent) {
+			evidence.observe(event, r.snapshot.Dispatches)
+		})
+	}
+	return applyRecoveredNativeHistoryEvidence(&r.snapshot, evidence, readErr)
 }
 
 func (r *DurableRelay) recoverPendingElicitations() bool {
-	missing := map[string]struct{}{}
-	for _, id := range r.snapshot.AssessmentQuestions {
-		if _, ok := r.snapshot.PendingElicitations[id]; !ok {
-			missing[id] = struct{}{}
-		}
-	}
+	missing := missingLegacyElicitations(&r.snapshot)
 	if len(missing) == 0 {
 		return false
 	}
@@ -109,8 +58,27 @@ func (r *DurableRelay) recoverPendingElicitations() bool {
 				"session_id", r.snapshot.SessionID)
 		}
 	}
-	if r.snapshot.PendingElicitations == nil {
-		r.snapshot.PendingElicitations = map[string]*core.ElicitationRequest{}
+	applyRecoveredPendingElicitations(&r.snapshot, missing, recovered)
+	return true
+}
+
+// missingLegacyElicitations are the assessment questions with no stored
+// pending elicitation.
+func missingLegacyElicitations(snapshot *core.RelaySnapshot) map[string]struct{} {
+	missing := map[string]struct{}{}
+	for _, id := range snapshot.AssessmentQuestions {
+		if _, ok := snapshot.PendingElicitations[id]; !ok {
+			missing[id] = struct{}{}
+		}
+	}
+	return missing
+}
+
+// applyRecoveredPendingElicitations stores each missing question's recovered
+// body, or nothing for one whose body is gone, in ID order.
+func applyRecoveredPendingElicitations(snapshot *core.RelaySnapshot, missing map[string]struct{}, recovered map[string]core.ElicitationRequest) {
+	if snapshot.PendingElicitations == nil {
+		snapshot.PendingElicitations = map[string]*core.ElicitationRequest{}
 	}
 	for _, id := range slices.Sorted(maps.Keys(missing)) {
 		var body *core.ElicitationRequest
@@ -119,9 +87,63 @@ func (r *DurableRelay) recoverPendingElicitations() bool {
 			delete(recovered, id)
 		} else {
 			slog.Warn("legacy pending question body is unavailable; the worker remains usable",
-				"session_id", r.snapshot.SessionID, "question_id", id)
+				"session_id", snapshot.SessionID, "question_id", id)
 		}
-		r.snapshot.PendingElicitations[id] = body
+		snapshot.PendingElicitations[id] = body
+	}
+}
+
+// applyRecoveredNativeHistoryEvidence settles the native session's use
+// evidence from what the history read found; readErr is why the read failed,
+// if it did. It reports whether the snapshot changed.
+func applyRecoveredNativeHistoryEvidence(snapshot *core.RelaySnapshot, evidence NativeHistoryEvidence, readErr error) bool {
+	if snapshot.NativeUseEvidence != nil {
+		return false
+	}
+	if snapshot.NativeSessionUsed {
+		snapshot.RecordNativeUse(core.NativeSessionUseUsed)
+		return true
+	}
+	// Shipped snapshots already proved this identity was opened after the
+	// retained floor and never used. Startup text is not contrary evidence.
+	if opened := snapshot.NativeSessionOpenedOrdinal; opened != nil && *opened > snapshot.RecoveryFloorOrdinal {
+		usage := core.NativeSessionUseUnused
+		for _, dispatch := range snapshot.Dispatches {
+			if dispatch.PromptMayHaveReachedAgent() {
+				snapshot.NativeSessionUsed = true
+				usage = core.NativeSessionUseUnknown
+				break
+			}
+		}
+		snapshot.RecordNativeUse(usage)
+		return true
+	}
+	if readErr != nil {
+		// Old sealed history may be damaged even while the current native
+		// conversation is usable. Keep resume possible, but do not authorize
+		// an empty replacement from unproven evidence.
+		slog.Warn(fmt.Sprintf("could not recover native session history evidence: %v", readErr),
+			"session_id", snapshot.SessionID)
+		snapshot.NativeSessionUsed = true
+		snapshot.RecordNativeUse(core.NativeSessionUseUnknown)
+		return true
+	}
+	snapshot.NativeSessionOpenedOrdinal = nil
+	if opened := evidence.opened; opened != nil &&
+		snapshot.NativeSessionID != nil && opened.nativeSessionID == *snapshot.NativeSessionID {
+		ordinal := opened.ordinal
+		snapshot.NativeSessionOpenedOrdinal = &ordinal
+	}
+	openedOrdinal := snapshot.NativeSessionOpenedOrdinal
+	snapshot.NativeSessionUsed = evidence.used ||
+		openedOrdinal == nil || *openedOrdinal <= snapshot.RecoveryFloorOrdinal
+	if snapshot.NativeSessionUsed {
+		snapshot.RecordNativeUse(core.NativeSessionUseUnknown)
+	} else {
+		snapshot.RecordNativeUse(core.NativeSessionUseUnused)
+	}
+	if evidence.used {
+		snapshot.RecordNativeUse(core.NativeSessionUseUsed)
 	}
 	return true
 }

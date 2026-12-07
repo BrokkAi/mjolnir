@@ -180,15 +180,14 @@ type relayOutboxPage struct {
 // budget (always at least one), validating each against the one before it.
 func (d *relayDB) readOutboxPage(afterOrdinal uint64, afterDigest string, byteBudget int) (relayOutboxPage, error) {
 	snapshot := d.committed
-	if afterOrdinal < snapshot.RecoveryFloorOrdinal || afterOrdinal > snapshot.LatestOrdinal {
+	retained := snapshot.RetainedThrough()
+	if afterOrdinal < retained || afterOrdinal > snapshot.LatestOrdinal {
 		return relayOutboxPage{}, errors.New("outbox cursor outside retained history")
 	}
 	var actual string
 	switch afterOrdinal {
-	case snapshot.RecoveryFloorOrdinal:
-		actual = snapshot.RecoveryFloorDigest
-	case snapshot.AcknowledgedThrough:
-		actual = snapshot.AcknowledgedDigest
+	case retained:
+		actual = snapshot.RetainedDigest()
 	case snapshot.LatestOrdinal:
 		actual = snapshot.LatestDigest
 	default:
