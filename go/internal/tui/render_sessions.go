@@ -1907,9 +1907,9 @@ func recoveryWarningName(session *core.SessionRecord, name string, nowEpochSecon
 		return name
 	}
 	warning := chat.ThemeGlyphs().Warning
-	if session.PublishedMirrorAtMs != nil {
+	if time := session.LatestRecoveryCopyAtMs(); time != nil {
 		return fmt.Sprintf("%s  %s Recovery copy %s old", name, warning,
-			checkpointAgeMs(nowEpochSeconds, *session.PublishedMirrorAtMs))
+			checkpointAgeMs(nowEpochSeconds, *time))
 	}
 	if session.Checkpoint != nil {
 		return fmt.Sprintf("%s  %s Recovery copy %s old", name, warning,

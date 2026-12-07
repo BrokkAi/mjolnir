@@ -2806,6 +2806,29 @@ func (r *SessionRecord) HasRecoveryCopy() bool {
 	return r.Checkpoint != nil || r.PublishedMirrorAtMs != nil
 }
 
+// LatestRecoveryCopyAtMs is the time of the newest recovery copy, the
+// published mirror generation or the legacy archive, whichever is later;
+// Resume selects the same one.
+func (r *SessionRecord) LatestRecoveryCopyAtMs() *int64 {
+	var archive *int64
+	if r.Checkpoint != nil {
+		if created, ok := ParseChronoRFC3339(r.Checkpoint.CreatedAt); ok {
+			millis := created.UnixMilli()
+			archive = &millis
+		}
+	}
+	// Option::max: None is less than any Some.
+	switch {
+	case r.PublishedMirrorAtMs == nil:
+		return archive
+	case archive == nil || *r.PublishedMirrorAtMs >= *archive:
+		published := *r.PublishedMirrorAtMs
+		return &published
+	default:
+		return archive
+	}
+}
+
 func (r *SessionRecord) UnmarshalJSON(data []byte) error {
 	data, err := stateRenameAliases(data, map[string]string{
 		"mjolnir_subagents":            "subagents",

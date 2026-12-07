@@ -1952,8 +1952,8 @@ type ResumeCandidate struct {
 	Origin        string `json:"origin"`
 	Project       string `json:"project"`
 	HasCheckpoint bool   `json:"has_checkpoint"`
-	// LastActivityMs is the latest published recovery copy's time, or the
-	// record's last update without one; nil when neither parses.
+	// LastActivityMs is the newest recovery copy's time, or the record's last
+	// update without one; nil when neither parses.
 	LastActivityMs *int64                 `json:"last_activity_ms"`
 	Publication    *core.PublicationState `json:"publication"`
 	// CheckpointArchive is the checkpoint archive whose size the row shows.
@@ -1993,14 +1993,7 @@ func ResumeCandidateOf(record *core.SessionRecord, config *core.Config) ResumeCa
 	if len(title) > ResumeCandidateTitleChars {
 		title = title[:ResumeCandidateTitleChars]
 	}
-	var lastActivityMs *int64
-	if record.PublishedMirrorAtMs != nil {
-		published := *record.PublishedMirrorAtMs
-		lastActivityMs = &published
-	}
-	if lastActivityMs == nil && record.Checkpoint != nil {
-		lastActivityMs = timestampMs(record.Checkpoint.CreatedAt)
-	}
+	lastActivityMs := record.LatestRecoveryCopyAtMs()
 	if lastActivityMs == nil {
 		lastActivityMs = timestampMs(record.UpdatedAt)
 	}
