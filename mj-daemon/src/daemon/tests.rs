@@ -8167,7 +8167,7 @@ pub(crate) async fn start_test_http_api(
 ) -> (
     mj_client::http::HttpDaemonClient,
     CancellationToken,
-    tokio::task::JoinHandle<Result<()>>,
+    mj_core::runtime::JoinHandle<Result<()>>,
 ) {
     let remote = spawn_remote_session_manager().unwrap();
     let (updates, delegation_updates) = mj_controller::session_manager::delegation_channel();
@@ -8209,7 +8209,7 @@ pub(super) async fn start_test_dashboard_http_api(
 ) -> (
     mj_client::http::HttpDaemonClient,
     CancellationToken,
-    tokio::task::JoinHandle<Result<()>>,
+    mj_core::runtime::JoinHandle<Result<()>>,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     start_test_dashboard_http_api_on(state, listener).await
@@ -8221,7 +8221,7 @@ pub(crate) async fn start_test_dashboard_http_api_on(
 ) -> (
     mj_client::http::HttpDaemonClient,
     CancellationToken,
-    tokio::task::JoinHandle<Result<()>>,
+    mj_core::runtime::JoinHandle<Result<()>>,
 ) {
     let address = listener.local_addr().unwrap();
     let token = "direct-test-token";

@@ -390,7 +390,9 @@ fn ndjson_line(
 
 // Worker quiescence is unbounded. Only the synchronous controller operations
 // leave async workers; the wait must never occupy a blocking-pool thread.
-pub(super) fn spawn_adoption_operation<F, T>(operation: F) -> tokio::task::JoinHandle<Result<T>>
+pub(super) fn spawn_adoption_operation<F, T>(
+    operation: F,
+) -> mj_core::runtime::JoinHandle<Result<T>>
 where
     F: std::future::Future<Output = Result<T>> + Send + 'static,
     T: Send + 'static,

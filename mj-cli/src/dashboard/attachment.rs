@@ -7,7 +7,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use tokio::task::JoinHandle;
+use mj_core::runtime::JoinHandle;
 
 pub(super) const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -381,7 +381,7 @@ impl SessionAttachment {
         self.task = Some(mj_core::runtime::spawn(async move {
             let result = tokio::time::timeout(
                 timeout,
-                tokio_util::task::AbortOnDropHandle::new(mj_core::runtime::spawn(work)),
+                mj_core::runtime::AbortOnDropHandle::new(mj_core::runtime::spawn(work)),
             )
             .await;
             let result = match result {

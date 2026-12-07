@@ -447,13 +447,13 @@ pub(super) enum FeedEnd {
 /// feed reports the service's decision instead of guessing a cause.
 pub(super) struct UpdateFeed {
     updates: SessionManagerUpdates,
-    service: Option<tokio::task::JoinHandle<Result<FeedEnd>>>,
+    service: Option<mj_core::runtime::JoinHandle<Result<FeedEnd>>>,
 }
 
 impl UpdateFeed {
     fn new(
         updates: SessionManagerUpdates,
-        service: tokio::task::JoinHandle<Result<FeedEnd>>,
+        service: mj_core::runtime::JoinHandle<Result<FeedEnd>>,
     ) -> Self {
         Self {
             updates,
@@ -566,7 +566,7 @@ fn spawn_in(
     cancellation: CancellationToken,
 ) -> (
     SessionManagerUpdates,
-    tokio::task::JoinHandle<Result<FeedEnd>>,
+    mj_core::runtime::JoinHandle<Result<FeedEnd>>,
 ) {
     spawn_with_gate(
         environment,
@@ -583,7 +583,7 @@ fn spawn_with_gate(
     gate: Arc<mj_controller::upgrade::Gate>,
 ) -> (
     SessionManagerUpdates,
-    tokio::task::JoinHandle<Result<FeedEnd>>,
+    mj_core::runtime::JoinHandle<Result<FeedEnd>>,
 ) {
     let (tx, rx) = coalesced_update_channel();
     let task = mj_core::runtime::spawn(async move {

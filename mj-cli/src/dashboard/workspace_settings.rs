@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use mj_chat::chat::Notices;
+use mj_core::runtime::JoinHandle;
 use mj_core::workspace::{ConversationLayout, PaneSize, PaneSizes};
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 

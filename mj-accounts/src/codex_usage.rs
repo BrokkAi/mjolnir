@@ -91,7 +91,7 @@ pub struct CodexUsageClient {
     stdin: crate::streamed_child::ProxyWriter,
     stdout: BufReader<crate::streamed_child::ProxyReader>,
     stderr: StderrTail,
-    stderr_reader: tokio::task::JoinHandle<()>,
+    stderr_reader: mj_core::runtime::JoinHandle<()>,
     next_id: u64,
     initialized: bool,
 }
@@ -255,7 +255,7 @@ impl CodexUsageClient {
 
     /// Stop the process and hand back its stderr reader, which ends on its
     /// own once the pipe closes.
-    async fn stop(mut self) -> tokio::task::JoinHandle<()> {
+    async fn stop(mut self) -> mj_core::runtime::JoinHandle<()> {
         drop(self.stdin);
         // Closing stdin asks app-server to stop. The quota process is always
         // launched directly (never through npx), so killing the recorded child
@@ -281,7 +281,9 @@ struct StderrTail(Arc<Mutex<VecDeque<String>>>);
 impl StderrTail {
     /// Keep reading `stderr` until app-server closes it. Reading also keeps a
     /// chatty process from blocking on a full pipe.
-    fn capture(stderr: crate::streamed_child::ProxyReader) -> (Self, tokio::task::JoinHandle<()>) {
+    fn capture(
+        stderr: crate::streamed_child::ProxyReader,
+    ) -> (Self, mj_core::runtime::JoinHandle<()>) {
         let tail = Self::default();
         let writer = tail.clone();
         let reader = mj_core::runtime::spawn(async move {

@@ -193,7 +193,7 @@ fn project_memory_socket(
     endpoint: unix::ProjectMemoryEndpoint,
 ) -> (
     tokio::net::UnixStream,
-    tokio::task::JoinHandle<anyhow::Result<()>>,
+    mj_core::runtime::JoinHandle<anyhow::Result<()>>,
 ) {
     let (server, client) = tokio::net::UnixStream::pair().unwrap();
     let (wake, _) = mpsc::channel(1);
@@ -8575,7 +8575,7 @@ fn attach_frame(request_id: &str, after_ordinal: u64, after_digest: &str) -> Vec
 /// fsync is deliberately left out of it.
 struct LiveRecorder {
     stop: Arc<std::sync::atomic::AtomicBool>,
-    task: tokio::task::JoinHandle<(u64, std::time::Duration)>,
+    task: mj_core::runtime::JoinHandle<(u64, std::time::Duration)>,
 }
 
 impl LiveRecorder {
@@ -10814,7 +10814,7 @@ async fn coordinator_behind_a_ready_barrier(
     Arc<RelayCell>,
     mpsc::Sender<RuntimeEvent>,
     mpsc::Sender<()>,
-    tokio::task::JoinHandle<anyhow::Result<()>>,
+    mj_core::runtime::JoinHandle<anyhow::Result<()>>,
     mj_core::relay::RelayCursor,
 ) {
     let mut durable = DurableRelay::open(temp.path(), SESSION_ID, "1.0.0").unwrap();

@@ -51,7 +51,7 @@ fn quota_requests_from(
 pub fn spawn_quota_harness_prewarm(
     profiles: Vec<(String, mj_core::config::HarnessProfile)>,
     cancellation: tokio_util::sync::CancellationToken,
-) -> tokio::task::JoinHandle<()> {
+) -> mj_core::runtime::JoinHandle<()> {
     mj_core::runtime::spawn(async move {
         // Building requests reads credential and provider files, which a
         // stalled filesystem can hang. Shutdown must not wait for that, so the
@@ -832,7 +832,7 @@ pub fn spawn_image_refresher(
     report: impl Fn(ImageRefreshReport) + Send + Sync + 'static,
     apple_container_settled: tokio_util::sync::CancellationToken,
     cancellation: tokio_util::sync::CancellationToken,
-) -> tokio::task::JoinHandle<()> {
+) -> mj_core::runtime::JoinHandle<()> {
     let report: Arc<dyn Fn(ImageRefreshReport) + Send + Sync> = Arc::new(report);
     mj_core::runtime::spawn(async move {
         let mut interval = tokio::time::interval_at(

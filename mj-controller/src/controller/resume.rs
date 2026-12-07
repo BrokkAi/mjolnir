@@ -1914,7 +1914,7 @@ pub(super) struct RestoreIntoTarget<'a> {
     /// The compacted handoff a cross-harness restore installs as its first
     /// prompt context. Required whenever `native_continuity` is false.
     pub utility_handoff: Option<String>,
-    pub projection_build: Option<tokio::task::JoinHandle<Result<MaterializedSession>>>,
+    pub projection_build: Option<mj_core::runtime::JoinHandle<Result<MaterializedSession>>>,
     /// Conversation lines to record once the destination answers.
     pub resume_notices: Vec<String>,
     /// Refresh the retained-child roster immediately before prompt context and
@@ -1993,7 +1993,7 @@ pub(super) fn deferred_mail_commands_from_mailbox(
 async fn restore_archive_projection(
     session_id: &str,
     canonical_session: &Arc<CanonicalSessionSnapshot>,
-    projection_build: Option<tokio::task::JoinHandle<Result<MaterializedSession>>>,
+    projection_build: Option<mj_core::runtime::JoinHandle<Result<MaterializedSession>>>,
     discard_queued_prompts: bool,
     preserve_move_queue: bool,
 ) -> Result<()> {

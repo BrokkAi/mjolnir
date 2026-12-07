@@ -19,7 +19,7 @@ type ObservationSnapshot = (
 
 pub struct SubagentQueueObserver {
     view: watch::Receiver<Observation>,
-    task: tokio::task::JoinHandle<()>,
+    task: mj_core::runtime::JoinHandle<()>,
     active: watch::Sender<bool>,
     /// Counts relay and delegation updates, with a separate counter for
     /// guardian requests that should interrupt even the busy sync cadence.

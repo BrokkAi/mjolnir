@@ -327,12 +327,29 @@ pub fn ensure_room_for<'a>(
     bytes: impl FnOnce() -> Result<u64>,
     what: &str,
 ) -> Result<()> {
+    let paths: Vec<&str> = paths.into_iter().collect();
+    let mut bytes = Some(bytes);
+    ensure_room_for_inner(
+        locator,
+        &paths,
+        &mut || bytes.take().expect("ensure_room_for calls bytes once")(),
+        what,
+    )
+}
+
+fn ensure_room_for_inner(
+    locator: &TargetLocator,
+    paths: &[&str],
+    bytes: &mut dyn FnMut() -> Result<u64>,
+    what: &str,
+) -> Result<()> {
     let host = storage_host(locator);
     let Some(view) = view(&host) else {
         return Ok(());
     };
     let paths = paths
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(|path| host_path(locator, path))
         .filter(|path| view.filesystem_for(path).is_some() || view.unattributed_no_space.is_some())
         .collect::<Vec<_>>();

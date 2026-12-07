@@ -95,7 +95,7 @@ struct GrokUsageSession {
     stdin: crate::streamed_child::ProxyWriter,
     stdout: BufReader<crate::streamed_child::ProxyReader>,
     /// Drains stderr so a chatty agent cannot block on a full pipe.
-    stderr: tokio::task::JoinHandle<()>,
+    stderr: mj_core::runtime::JoinHandle<()>,
 }
 
 impl GrokUsageSession {
