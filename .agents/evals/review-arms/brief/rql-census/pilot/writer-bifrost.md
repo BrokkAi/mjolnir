@@ -1,10 +1,18 @@
 ## Bifrost tools
 
 The `bifrost` MCP tools are the permitted network call. They analyze the same
-commit you have checked out (HEAD) and nothing later. Keep using grep and
+commit you have checked out (HEAD) and nothing later. Right after reading the
+diff, call `analyze_diff` with `{}` for changed symbols and added or removed
+call edges. Read the text output (`content[0].text`) or targeted fields rather
+than dumping raw `structuredContent`, which can truncate. Keep using grep and
 source reads with the same checklist; use the tools for facts that grep finds
 poorly: callers across files, paths to calls and writes, error exits, field
 reads and writes, locks held at calls, and value flow.
+
+Follow up with `query_code` (callers, guarded paths, state events and contract
+cases), `scan_usages_by_location` and `flow_query` on key changed symbols and
+closely related sibling handlers and state producers in the same module, such
+as code that reads or sets the same flag, key, lock or state the diff touches.
 
 How to read results:
 - `query_code` returns `results`, `truncated` and `diagnostics`. A diagnostic

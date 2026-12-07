@@ -6,6 +6,7 @@ import selectors
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from test_cache_blinding import BINARY, git, seal
@@ -59,6 +60,14 @@ class ProxyIntegration(unittest.TestCase):
                 self.assertIn('error', request(8, 'resources/list'))
                 catalog = request(2, 'tools/list')['result']['tools']
                 self.assertEqual({x['name'] for x in catalog}, __import__('proxy').TOOLS)
+                deadline = time.monotonic() + 120
+                while time.monotonic() < deadline:
+                    rows = [json.loads(line) for line in log.read_text().splitlines()]
+                    if any(row.get('event') == 'ready' for row in rows):
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(any(row.get('event') == 'ready' for row in rows), 'initialization did not start readiness')
+                self.assertFalse(any(row.get('status') == 'forwarded' for row in rows))
                 first = request(3, 'tools/call', {'name':'search_symbols','arguments':{'patterns':['intro_function']}})
                 self.assertIn('intro_function', json.dumps(first['result']))
                 missing = request(4, 'tools/call', {'name':'get_symbol_sources','arguments':{'symbols':[fix + ':src/lib.rs']}})
@@ -92,6 +101,37 @@ class ProxyIntegration(unittest.TestCase):
 
 
 class ProxyBackpressure(unittest.TestCase):
+    def test_catalog_preflight_does_not_wait_for_initialization_probe(self):
+        from protocol import mcp_preflight
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake, pidfile, probe = root / 'fake', root / 'pid', root / 'probe'
+            fake.write_text(f'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('id') == '__review_arms_readiness__':
+        pathlib.Path({str(probe)!r}).write_text('started')
+    elif m.get('method') in ('initialize', 'ping', 'tools/list'):
+        result = {{'tools': []}} if m['method'] == 'tools/list' else {{}}
+        print(json.dumps({{'jsonrpc':'2.0', 'id':m['id'], 'result':result}}), flush=True)
+''')
+            fake.chmod(0o755)
+            log = root / 'log'
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(log), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            replies = mcp_preflight(args, startup_seconds=10)
+            self.assertEqual(replies[2]['tools'], [])
+            self.assertTrue(probe.exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pidfile.read_text()), 0)
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertTrue(any(row.get('event') == 'exit' and not row.get('failure') for row in rows))
+            self.assertFalse(any(row.get('event') == 'ready' for row in rows))
+
     def test_notification_during_readiness_and_large_response(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

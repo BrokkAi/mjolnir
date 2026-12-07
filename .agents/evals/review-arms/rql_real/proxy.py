@@ -207,6 +207,8 @@ def main():
             return
         record = {'method':method} if 'id' in message and method is not None else None
         forward(message, record)
+        if method == 'notifications/initialized' and not ready and not probe_active and probe_due is None:
+            send_probe()
 
     def child_message(message, line):
         nonlocal ready, probe_active, probe_due

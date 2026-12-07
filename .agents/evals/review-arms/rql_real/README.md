@@ -35,6 +35,11 @@ an MCP `initialize` request, `notifications/initialized`, and `tools/list`
 over its stdin and check that the replies arrive. This tests the same
 session-bound path used by the writer; close stdin to stop the proxy.
 
+On mj >= 2.83.0, when restarting the isolated pilot daemon inside a Mjolnir
+session, pass explicit `MJ_INSTANCE`, `MJ_CONFIG_DIR` and `MJ_DATA_DIR` together
+with `CONTAINERS_CONF_OVERRIDE` so `host_daemon_login_environment` preserves
+`CONTAINERS_CONF_OVERRIDE`.
+
 Prepare a template whose rows identify the intended corpus diffs. Supply a
 JSON array of selected keys to `make_manifest.py --template TEMPLATE
 --diff-list KEYS --binary BIFROST --version SOURCE_REVISION --catalog CATALOG
