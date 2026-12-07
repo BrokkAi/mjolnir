@@ -280,6 +280,9 @@ struct State {
     stop_outcome: Option<ParkOutcome>,
     /// A park released its admission before its record write (mutant only).
     late_write: bool,
+    /// The next liveness probe fails, once. Spent by the probe that reads it;
+    /// a daemon restart drops it.
+    probe_armed: bool,
     /// A failed-start stop found the projection behind; it asks again once
     /// the projection has caught up.
     awaiting_projection: bool,
@@ -548,6 +551,7 @@ impl Child {
         n.stop_outcome = None;
         n.late_write = false;
         n.awaiting_projection = false;
+        n.probe_armed = false;
         n.coord_settled = false;
         n.park_block = None;
     }
@@ -615,6 +619,7 @@ impl Model for Child {
             stop_outcome: None,
             late_write: false,
             awaiting_projection: false,
+            probe_armed: false,
             retries: 0,
             coord_settled: false,
             park_block: None,
@@ -725,7 +730,15 @@ impl Model for Child {
         if self.fault(s, FOREGROUND) && s.lc == Lc::None && matches!(s.bg, Bg::Replacement { .. }) {
             a.push(Action::ForegroundEnter);
         }
-        if self.fault(s, PROBE_FAIL) && matches!(s.lc, Lc::Unpark { .. }) {
+        if self.fault(s, PROBE_FAIL)
+            && matches!(
+                s.lc,
+                Lc::Unpark {
+                    step: UStep::Admitted | UStep::Started,
+                    ..
+                }
+            )
+        {
             a.push(Action::ProbeFails);
         }
 
@@ -1019,6 +1032,7 @@ impl Model for Child {
             }
             Action::ProbeFails => {
                 n.used |= PROBE_FAIL;
+                n.probe_armed = true;
             }
 
             // ---- startup ----------------------------------------------------
@@ -1330,11 +1344,12 @@ impl Model for Child {
                 let Lc::Unpark { cancelled, .. } = s.lc else {
                     return None;
                 };
-                let probe = s.used & PROBE_FAIL != 0 && self.faults & PROBE_FAIL != 0;
                 let intent = s.intent.is_some();
                 let mut decision = unpark_decision(s.rec.st(), intent, None);
                 if decision == UnparkDecision::ProbeLiveness {
-                    let liveness = self.liveness_of(s, probe);
+                    // The probe reads the armed failure and spends it.
+                    let liveness = self.liveness_of(s, s.probe_armed);
+                    n.probe_armed = false;
                     decision = unpark_decision(s.rec.st(), intent, Some(liveness));
                 }
                 match decision {
@@ -1436,8 +1451,8 @@ impl Model for Child {
                 if self.fault(s, WAKE_FAIL) && !probe_unknown {
                     n.used |= WAKE_FAIL;
                 }
-                let probe =
-                    probe_unknown || s.used & PROBE_FAIL != 0 && self.faults & PROBE_FAIL != 0;
+                let probe = probe_unknown || s.probe_armed;
+                n.probe_armed = false;
                 if self.mutant == Mutant::TimeoutStopsWorker && probe_unknown {
                     // A timeout stops the worker it could not observe.
                     n.ghost |= WAKE_STOPPED_LIVE;
@@ -1741,6 +1756,10 @@ fn properties() -> Vec<Property<Child>> {
         }),
         // Witnesses: the model reaches the interesting endings.
         Property::sometimes(
+            "a_failed_probe_is_retried_and_retires_the_intent",
+            |_, s: &State| s.legacy_intent && s.intent.is_none() && s.used & PROBE_FAIL != 0,
+        ),
+        Property::sometimes(
             "a_lagging_projection_defers_a_real_rejection",
             |_, s: &State| {
                 s.group == Group::Failed
@@ -1859,7 +1878,11 @@ fn parked_child_close_races_a_wake() {
 fn legacy_boot_intent_is_retired_only_when_the_worker_is_dead() {
     check_base(
         "parked/legacy-intent",
-        Child::new(Scenario::ParkedLegacyIntent, SEND | PROBE_FAIL | CRASH),
+        Child::new(
+            Scenario::ParkedLegacyIntent,
+            SEND | MAIL | PROBE_FAIL | CRASH,
+        )
+        .witnessing(&["a_failed_probe_is_retried_and_retires_the_intent"]),
     );
 }
 
