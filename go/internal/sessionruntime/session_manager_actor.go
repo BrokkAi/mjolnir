@@ -461,9 +461,17 @@ type sessionActor struct {
 }
 
 func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *core.Unbounded[ReturnedConnection], retirement *WatchReceiver[bool], viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
+	actor := newSessionActor(ctx, target, commands, releases, retirement, viewTx, updates, workerRecovery)
+	defer commands.Close()
+	defer updates.Release()
+	actor.run()
+}
+
+// newSessionActor is the state of an actor that has not run yet.
+func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *core.Unbounded[ReturnedConnection], retirement *WatchReceiver[bool], viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) *sessionActor {
 	reviewerContext, reviewerCancel := context.WithCancel(ctx)
 	storageChanged, stopStorage := targetsStorageSubscribe()
-	actor := &sessionActor{
+	return &sessionActor{
 		ctx:                 ctx,
 		target:              target,
 		commands:            commands,
@@ -491,9 +499,6 @@ func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionT
 		projection:          core.NewUnbounded[ProjectionRequest](),
 		liveLastError:       &lastSyncError{},
 	}
-	defer commands.Close()
-	defer updates.Release()
-	actor.run()
 }
 
 func (a *sessionActor) run() {
