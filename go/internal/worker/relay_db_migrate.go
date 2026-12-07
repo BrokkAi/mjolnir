@@ -164,8 +164,10 @@ type relayDBJournalFile struct {
 	first, last uint64
 }
 
-// relayDBScanJournalFiles reads each journal file's range.
-func relayDBScanJournalFiles(root string) ([]relayDBJournalFile, error) {
+// relayDBScanJournalFiles reads each journal file's range, leaving out the
+// files that end at or below neededFloor. A sealed segment's range comes from
+// its name, so an obsolete one is never opened, damaged or not.
+func relayDBScanJournalFiles(root string, neededFloor uint64) ([]relayDBJournalFile, error) {
 	var files []relayDBJournalFile
 	journal := filepath.Join(root, core.RelayJournalDir)
 	if !relayPathExists(journal) {
@@ -176,7 +178,16 @@ func relayDBScanJournalFiles(root string) ([]relayDBJournalFile, error) {
 		return nil, err
 	}
 	for _, path := range paths {
-		if filepath.Base(path) != core.RelayActiveSegment && filepath.Ext(path) != ".gz" {
+		if filepath.Base(path) != core.RelayActiveSegment {
+			if filepath.Ext(path) == ".gz" {
+				span, err := sealedRelayJournalMetadata(path)
+				if err != nil {
+					return nil, err
+				}
+				if span.fileLastOrdinal > neededFloor {
+					files = append(files, relayDBJournalFile{path, span.fileFirstOrdinal, span.fileLastOrdinal})
+				}
+			}
 			continue
 		}
 		var first, last *uint64
@@ -191,7 +202,7 @@ func relayDBScanJournalFiles(root string) ([]relayDBJournalFile, error) {
 		}); err != nil {
 			return nil, err
 		}
-		if first != nil && last != nil {
+		if first != nil && last != nil && *last > neededFloor {
 			files = append(files, relayDBJournalFile{path, *first, *last})
 		}
 	}
@@ -289,7 +300,13 @@ func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnap
 		return core.RelaySnapshot{}, err
 	}
 	originalOrdinal := snapshot.LatestOrdinal
-	files, err := relayDBScanJournalFiles(root)
+	upgradingNative := snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil
+	upgradingQuestions := len(missingLegacyElicitations(&snapshot)) != 0
+	neededFloor := snapshot.RetainedThrough()
+	if upgradingNative || upgradingQuestions {
+		neededFloor = min(snapshot.AcknowledgedThrough, snapshot.RecoveryFloorOrdinal)
+	}
+	files, err := relayDBScanJournalFiles(root, neededFloor)
 	if err != nil {
 		return core.RelaySnapshot{}, err
 	}
@@ -588,6 +605,9 @@ func relayDBStageReplacement(root, sessionID, stagingPath string, source relayDB
 		snapshot = core.NewRelaySnapshot(sessionID)
 	}
 	if err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	if _, err := ensureStoreID(&snapshot); err != nil {
 		return core.RelaySnapshot{}, err
 	}
 	if _, err := tx.Exec("INSERT INTO meta VALUES(1,1,'in_progress',?1,?2,?3,?4,?5,?6,?7,?8,?9)",

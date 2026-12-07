@@ -284,7 +284,12 @@ func TestSeedAuthorityAndInterruptedInitialization(t *testing.T) {
 	dbExec(conn, "UPDATE meta SET migration_state='in_progress'")
 	dbNoErr(conn.Close())
 	db, fresh := dbOpen(root)
-	dbEqual(t, fresh, core.NewRelaySnapshot("test"))
+	if fresh.StoreID == nil {
+		t.Fatal("a fresh database must assign a store ID")
+	}
+	expected := core.NewRelaySnapshot("test")
+	expected.StoreID = fresh.StoreID
+	dbEqual(t, fresh, expected)
 	dbClose(db)
 }
 
@@ -668,7 +673,12 @@ func TestCorruptPartialDBReimportsFromLegacyButFenceRefusesCorruptDB(t *testing.
 	dbNoErr(os.WriteFile(filepath.Join(root, "relay-state.json"), dbMust(core.SerdeJSON(legacy)), 0o666))
 	dbNoErr(os.WriteFile(filepath.Join(root, "relay.db"), []byte("not a sqlite file"), 0o666))
 	db, imported := dbOpen(root)
-	dbEqual(t, imported, legacy)
+	if imported.StoreID == nil {
+		t.Fatal("an import must assign a store ID")
+	}
+	expected := legacy.Clone()
+	expected.StoreID = imported.StoreID
+	dbEqual(t, imported, expected)
 	dbClose(db)
 	// Now the downgrade fence is written and no recovery source exists: a
 	// corrupt relay.db must fail loudly rather than wiping state.
@@ -1009,4 +1019,88 @@ func TestLegacyImportAppliesShippedSnapshotUpgradesBeforeFencing(t *testing.T) {
 	if !imported.LegacyCommandRetention {
 		t.Fatal("the import must keep legacy command retention")
 	}
+}
+
+func TestLegacyImportSkipsObsoleteDamagedSealedSegment(t *testing.T) {
+	root := t.TempDir()
+	snap := core.NewRelaySnapshot("test")
+	var events []core.RelayEvent
+	for ordinal := uint64(1); ordinal <= 3; ordinal++ {
+		event := core.RelayEvent{
+			Ordinal:        ordinal,
+			Format:         core.RelayEventFormatV1,
+			PreviousDigest: snap.LatestDigest,
+			RecordedAtMs:   int64(ordinal),
+			Observation:    core.RelayObservationWarning{Message: fmt.Sprintf("w%d", ordinal)},
+		}
+		event.Digest = dbMust(core.RelayEventDigest(&event))
+		dbNoErr(core.ApplyRelayEvent(&snap, &event))
+		events = append(events, event)
+	}
+	snap.AcknowledgedThrough = 2
+	snap.AcknowledgedDigest = events[1].Digest
+	snap.RecoveryFloorOrdinal = 2
+	snap.RecoveryFloorDigest = events[1].Digest
+	journal := filepath.Join(root, core.RelayJournalDir)
+	dbNoErr(os.MkdirAll(journal, 0o777))
+	// Corrupt obsolete sealed segment completely below the retained frontier.
+	dbNoErr(os.WriteFile(filepath.Join(journal, "segment-1-2.jsonl.gz"), []byte("not a valid gzip stream"), 0o666))
+	dbNoErr(os.WriteFile(filepath.Join(journal, core.RelayActiveSegment), append(dbMust(core.SerdeJSON(events[2])), '\n'), 0o666))
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(snap)), 0o666))
+	db, imported := dbOpen(root)
+	defer dbClose(db)
+	if imported.LatestOrdinal != 3 {
+		t.Fatalf("latest ordinal = %d", imported.LatestOrdinal)
+	}
+	page := dbMust(db.readOutboxPage(2, events[1].Digest, 64*1024))
+	if len(page.events) != 1 || page.events[0].Ordinal != 3 {
+		t.Fatalf("page = %+v", page)
+	}
+}
+
+func TestOpenOrMigrateAssignsDurableStoreIDAndPreservesExisting(t *testing.T) {
+	// 1. Fresh root gets a durable 32-hex-char store_id that survives reopen.
+	fresh := t.TempDir()
+	db, opened := relayDBOpenOrMigrateForTest(fresh, "fresh")
+	if opened.StoreID == nil {
+		t.Fatal("fresh root must assign store_id")
+	}
+	assigned := *opened.StoreID
+	if len(assigned) != 32 {
+		t.Fatalf("store ID = %q", assigned)
+	}
+	dbClose(db)
+	db2, reopened := relayDBOpenOrMigrateForTest(fresh, "fresh")
+	defer dbClose(db2)
+	if reopened.StoreID == nil || *reopened.StoreID != assigned {
+		t.Fatalf("reopened store ID = %v, want %s", reopened.StoreID, assigned)
+	}
+
+	// 2. Restored seed without store_id gets one assigned durably.
+	seedDir := t.TempDir()
+	dbWriteSeed(seedDir, "seeded")
+	dbSeed, seeded := relayDBOpenOrMigrateForTest(seedDir, "seeded")
+	if seeded.StoreID == nil || len(*seeded.StoreID) != 32 {
+		t.Fatalf("seeded store ID = %v", seeded.StoreID)
+	}
+	dbClose(dbSeed)
+
+	// 3. Legacy snapshot with an existing store_id preserves it verbatim.
+	preserved := t.TempDir()
+	legacy := core.NewRelaySnapshot("legacy")
+	existing := "0123456789abcdef0123456789abcdef"
+	legacy.StoreID = &existing
+	dbNoErr(os.WriteFile(filepath.Join(preserved, core.RelayStateFile), dbMust(core.SerdeJSON(legacy)), 0o666))
+	db3, imported := relayDBOpenOrMigrateForTest(preserved, "legacy")
+	defer dbClose(db3)
+	if imported.StoreID == nil || *imported.StoreID != existing {
+		t.Fatalf("imported store ID = %v", imported.StoreID)
+	}
+}
+
+// relayDBOpenOrMigrateForTest is open_or_migrate(..).unwrap() for a session.
+func relayDBOpenOrMigrateForTest(root, sessionID string) (*relayDB, core.RelaySnapshot) {
+	db, snapshot, err := relayDBOpenOrMigrate(root, sessionID)
+	dbNoErr(err)
+	return db, snapshot
 }

@@ -1191,6 +1191,23 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 	return snapshot, nil
 }
 
+// ensureStoreID assigns a durable 128-bit hex store identity if the snapshot
+// has none, and reports whether it assigned one.
+func ensureStoreID(snapshot *core.RelaySnapshot) (bool, error) {
+	if snapshot.StoreID != nil {
+		return false, nil
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return false, fmt.Errorf("generate worker store identity: %w", err)
+	}
+	// Rust formats u128::from_le_bytes(random) as 32 hex digits.
+	slices.Reverse(random[:])
+	storeID := hex.EncodeToString(random[:])
+	snapshot.StoreID = &storeID
+	return true, nil
+}
+
 // migrateLegacyRetryAssessment converts a shipped command-bound retry record
 // into the turn-owned assessment state machine once, at upgrade or import
 // time, and reports whether it did.
@@ -1335,16 +1352,9 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if err != nil {
 		return nil, err
 	}
-	assignedStoreID := snapshot.StoreID == nil
-	if assignedStoreID {
-		var random [16]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return nil, fmt.Errorf("generate worker store identity: %w", err)
-		}
-		// Rust formats u128::from_le_bytes(random) as 32 hex digits.
-		slices.Reverse(random[:])
-		storeID := hex.EncodeToString(random[:])
-		snapshot.StoreID = &storeID
+	assignedStoreID, err := ensureStoreID(&snapshot)
+	if err != nil {
+		return nil, err
 	}
 	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
 		return nil, err
