@@ -71,6 +71,13 @@ def test_trimmed_mcp_recovers_completed_call_without_reusing_host_receipt(tmp_pa
     rollout.write_text(json.dumps(row) + '\n' + json.dumps({**row, 'payload': {**row['payload'], 'item': {
         **row['payload']['item'], 'arguments': {'conflict': True}}}}) + '\n')
     assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    # true and 1 compare equal in Python but are different JSON; either order is a conflict.
+    if server == 'rql':
+        for first, second in ((True, 1), (1, True)):
+            records = [{**row, 'payload': {**row['payload'], 'item': {
+                **row['payload']['item'], 'arguments': {**arguments, 'page': page}}}} for page in (first, second)]
+            rollout.write_text(''.join(json.dumps(record) + '\n' for record in records))
+            assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
     row['payload']['item']['arguments'] = 'invalid'
     rollout.write_text(json.dumps(row) + '\n')
     assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}

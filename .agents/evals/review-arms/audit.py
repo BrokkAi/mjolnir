@@ -139,7 +139,7 @@ def rollout_mcp_details(paths):
     """Index completed MCP calls, rejecting ambiguous or malformed arguments."""
     if not paths:
         return {ROLLOUT_UNREADABLE: True}
-    calls, conflicts = {}, set()
+    calls, seen, conflicts = {}, {}, set()
     try:
         for path in paths:
             with path.open(encoding="utf-8") as rows:
@@ -165,9 +165,11 @@ def rollout_mcp_details(paths):
                             or not isinstance(arguments, dict)):
                         conflicts.add(identifier)
                         continue
-                    record = (server, tool, arguments)
-                    if calls.setdefault(identifier, record) != record:
+                    # Compare canonical JSON: Python equality treats true == 1 and 1.0 == 1.
+                    canonical = (server, tool, json.dumps(arguments, sort_keys=True, separators=(",", ":")))
+                    if seen.setdefault(identifier, canonical) != canonical:
                         conflicts.add(identifier)
+                    calls.setdefault(identifier, (server, tool, arguments))
     except (OSError, ValueError, AttributeError, TypeError):
         return {ROLLOUT_UNREADABLE: True}
     for identifier in conflicts:
