@@ -749,3 +749,33 @@ func TestASessionNeverRunsFromTheProfileHomeItself(t *testing.T) {
 		}
 	}
 }
+
+// A relaunch rewrites `launch.json`. It must carry the session's delegation
+// choice, or the new worker never serves the sub-agent socket (#1067).
+// Hard-won: 7f8ae32394f7: a relaunched worker lost sub-agent socket settings and refused child requests.
+func TestARelaunchConfigKeepsTheSessionsSubagentTools(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_RELAUNCH_SUBAGENT_TOOLS_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	controller := registrationController(registrationConfig())
+	options := launchOptions(nil)
+	options.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	id := register(t, controller, "delegating", options)
+	resource, err := core.ResourceName(id)
+	requireNoError(t, err)
+	backend := core.TargetsTargetLocator{
+		Kind:             core.TargetsTargetLocatorLocalPodman,
+		BorrowedFrom:     nil,
+		ContainerID:      resource,
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{},
+	}
+
+	t.Skip("needs mj-worker-launch worker_launch_config_for_move (workerlaunch is not yet ported)")
+	relaunch, err := controller.currentWorkerLaunchConfig(id, &backend)
+	requireNoError(t, err)
+
+	if !relaunch.Subagents.UsesMjolnir() {
+		t.Fatalf("subagents = %+v", relaunch.Subagents)
+	}
+}
