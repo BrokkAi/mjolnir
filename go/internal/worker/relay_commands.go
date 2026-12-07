@@ -3096,7 +3096,11 @@ func (r *DurableRelay) hookLease() *core.MailboxHookLease {
 }
 
 // unleasedPendingMailboxEvents are the pending events no hook lease holds.
+// The result is read-only: with no lease it is the snapshot's own slice.
 func (r *DurableRelay) unleasedPendingMailboxEvents() []core.MailboxEvent {
+	if r.activeHookLease == nil && r.snapshot.MailboxHookLease == nil {
+		return r.snapshot.PendingMailboxEvents
+	}
 	leasedKeys := map[string]struct{}{}
 	for _, lease := range []*core.MailboxHookLease{r.activeHookLease, r.snapshot.MailboxHookLease} {
 		if lease == nil {
@@ -3213,6 +3217,9 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		return nil, errors.New("unsupported mailbox hook event")
 	}
 	empty := core.RelayResponsePayloadMailboxDrained{}
+	if gate := r.drainGateSnapshot(); !drainNeedsLock(&gate, hookEvent, conversationID) {
+		return empty, nil
+	}
 	if conversationID != nil && *conversationID != "" &&
 		r.snapshot.NativeSessionID != nil && *conversationID != *r.snapshot.NativeSessionID {
 		return empty, nil

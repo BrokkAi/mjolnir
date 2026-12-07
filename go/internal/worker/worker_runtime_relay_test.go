@@ -11517,3 +11517,49 @@ func TestLiveCkptSeedRunningPromptRestart(t *testing.T) {
 		t.Fatal("no streaming agent item after the restart")
 	}
 }
+
+func TestInjectedSyncStallDoesNotBlockEmptyClaudeOrCodexHook(t *testing.T) {
+	for _, tc := range []struct {
+		policy HarnessTurnPolicy
+		hook   string
+	}{
+		{HarnessTurnPolicyClaudeAdapter, "PostToolBatch"},
+		{HarnessTurnPolicyCodexAdapter, "PostToolUse"},
+	} {
+		temp := t.TempDir()
+		durable := runtimeRelayOpen(t, temp, "test")
+		durable.SetHarnessTurnPolicy(tc.policy)
+		durable.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+		relay := NewRelayCell(durable)
+		server, client := runtimeRelayPair(t)
+		wake := newDispatchWakeChannel()
+		fatal, _ := fatalReports()
+		task := core.Spawn(func() error {
+			return serveClient(context.Background(), server, relay, wake, testCredentials(), nil, fatal)
+		})
+		held := make(chan struct{})
+		release := make(chan struct{})
+		holderDone := make(chan struct{})
+		go func() {
+			defer close(holderDone)
+			guard := relay.Lock()
+			defer guard.Unlock()
+			close(held)
+			<-release
+		}()
+		<-held
+		lines := bufio.NewReader(client)
+		payload := delegationExchange(t, lines, client, core.RelayRequestDrainMailbox{
+			HookEvent:       tc.hook,
+			ConversationID:  nil,
+			InitialNumSteps: nil,
+		})
+		if drained, ok := payload.(core.RelayResponsePayloadMailboxDrained); !ok || drained.LeaseID != nil || drained.Count != 0 {
+			t.Fatalf("%s: %#v", tc.hook, payload)
+		}
+		client.Close()
+		runtimeRelayJoinOk(t, task, "serve the hook connection")
+		close(release)
+		<-holderDone
+	}
+}

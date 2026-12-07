@@ -2511,6 +2511,9 @@ func reportFatal(fatal chan<- error, err error, sessionID, reason string) {
 // releaseCheckpointBarriers cancels the checkpoint barriers a disconnected
 // connection still owned.
 func releaseCheckpointBarriers(relay *RelayCell, dispatchWake *dispatchWakeChannel, checkpointBarriers map[string]struct{}) error {
+	if len(checkpointBarriers) == 0 {
+		return nil
+	}
 	barriers := make([]string, 0, len(checkpointBarriers))
 	for commandID := range checkpointBarriers {
 		barriers = append(barriers, commandID)
