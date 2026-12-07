@@ -10,7 +10,7 @@ use mj_core::config::HarnessKind;
 mod project_memory;
 pub mod reload_commit;
 mod root_owner;
-pub use root_owner::{RootLockProbe, WorkerRootOwner};
+pub use root_owner::{ExitRecordGate, RootLockProbe, WorkerRootOwner};
 
 pub use mj_core::relay::{WORKER_EXIT_FILE, WORKER_PID_FILE, WORKER_STARTUP_FILE};
 

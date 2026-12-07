@@ -1,0 +1,824 @@
+// The `#[cfg(test)]` items and tests of mj-controller/src/controller/environment.rs.
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// retireSessionEnvironment is the `#[cfg(test)]` retire_session_environment.
+func retireSessionEnvironment(ctx context.Context, session *core.SessionRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition) error {
+	return retireSessionEnvironmentWithClonePrerequisite(ctx, session, config, executor, branch, cloneRetirementPrerequisiteNone)
+}
+
+// cleanupUnstartedCheckout rolls back a checkout created during preparation,
+// before any worker could receive it. This explicit authority is only for
+// that construction path (`#[cfg(test)]` cleanup_unstarted_checkout).
+func cleanupUnstartedCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, branch BranchDisposition) error {
+	authority := checkoutRemoval{checkout: checkout, retirement: nil}
+	return cleanupManagedWorktree(&authority, executor, checkout, branch)
+}
+
+// retireCheckoutForTest is the `#[cfg(test)]` retire_checkout_for_test.
+func retireCheckoutForTest(executor core.CommandExecutor, checkout *core.ManagedWorktree, prerequisite cloneRetirementPrerequisite) error {
+	authority := checkoutRemoval{checkout: checkout, retirement: nil}
+	return retireManagedWorktree(&authority, executor, checkout, prerequisite)
+}
+
+// testBarrier is Rust's `std::sync::Barrier`: wait returns once the given
+// number of callers are waiting, and the barrier is then reusable.
+type testBarrier struct {
+	mu      sync.Mutex
+	parties int
+	waiting int
+	release chan struct{}
+}
+
+func newTestBarrier(parties int) *testBarrier {
+	return &testBarrier{parties: parties, release: make(chan struct{})}
+}
+
+func (b *testBarrier) wait() {
+	b.mu.Lock()
+	b.waiting++
+	if b.waiting == b.parties {
+		b.waiting = 0
+		close(b.release)
+		b.release = make(chan struct{})
+		b.mu.Unlock()
+		return
+	}
+	release := b.release
+	b.mu.Unlock()
+	<-release
+}
+
+// controlledExecutor is the tests' `ControlledExecutor`: it records each
+// command's purpose, can hold every worker stop at a barrier, and fails
+// stops on request.
+type controlledExecutor struct {
+	ctlTestExecutor
+	waiting     chan struct{}
+	mu          sync.Mutex
+	operations  []string
+	stopBarrier *testBarrier
+	failStops   atomic.Bool
+}
+
+func newControlledExecutor(stopBarrier *testBarrier, failStops bool) *controlledExecutor {
+	executor := &controlledExecutor{
+		// Rust's channel is unbounded and its receiver is often dropped.
+		waiting:     make(chan struct{}, 64),
+		stopBarrier: stopBarrier,
+	}
+	executor.failStops.Store(failStops)
+	executor.execute = executor.run
+	executor.notice = func(notice string) {
+		if strings.HasPrefix(notice, "Waiting for ") {
+			select {
+			case executor.waiting <- struct{}{}:
+			default:
+				panic("the waiting channel is full")
+			}
+		}
+	}
+	return executor
+}
+
+func (e *controlledExecutor) run(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.mu.Lock()
+	e.operations = append(e.operations, command.Purpose)
+	e.mu.Unlock()
+	if command.Purpose == "probe retained target before Restart" && e.failStops.Load() {
+		return core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte{}}, nil
+	}
+	if command.Purpose == "kill retired Mjolnir worker daemon" {
+		if e.stopBarrier != nil {
+			e.stopBarrier.wait()
+		}
+		if e.failStops.Load() {
+			return core.CommandOutput{}, errors.New("injected stop failure")
+		}
+	} else if strings.Contains(command.Purpose, "remove exact") {
+		for _, arg := range command.Args {
+			if strings.Contains(arg, "worker stop --root") {
+				panic("reclamation must not repeat worker stopping")
+			}
+		}
+	}
+	return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
+}
+
+func (e *controlledExecutor) recorded() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.operations)
+}
+
+func (e *controlledExecutor) clearRecorded() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.operations = nil
+}
+
+// tomlBasicString is `toml::Value::String(text).to_string()` for a path.
+func tomlBasicString(text string) string {
+	return strconv.Quote(text)
+}
+
+// isolateConfigDirectory keeps a test that reads the EC2 records directory
+// away from the default instance's configuration.
+func isolateConfigDirectory(t *testing.T) {
+	t.Helper()
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+}
+
+const boxConfig = "version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n"
+
+// boxSession is the checkpoint session placed on the `box` SSH machine.
+func boxSession(t *testing.T) core.SessionRecord {
+	t.Helper()
+	session := store.CheckpointTestSession("11111111111111111111111111111111")
+	session.TargetTemplateID = "box"
+	machine, err := core.NewMachineID("box")
+	requireNoError(t, err)
+	session.MachineID = &machine
+	session.Target = core.TargetLocatorSshBare{
+		Host:      "box.example.test",
+		Workspace: "/workspace/" + session.ID,
+		WorkerID:  nil,
+	}
+	return session
+}
+
+func setBoxHost(t *testing.T, controller *Controller, machine core.MachineID, host string) {
+	t.Helper()
+	ssh, ok := controller.Config.Machines[machine].(core.MachineSsh)
+	if !ok {
+		t.Fatal("expected SSH machine")
+	}
+	ssh.SSH.Host = host
+	controller.Config.Machines[machine] = ssh
+}
+
+func TestRemovedHostConfigControlsResumeClassification(t *testing.T) {
+	isolateConfigDirectory(t)
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.toml")
+	requireNoError(t, os.WriteFile(path, []byte(boxConfig), 0o666))
+	config, err := core.ConfigLoadFrom(path)
+	requireNoError(t, err)
+	session := boxSession(t)
+	controller := &Controller{Config: config}
+	controller.State.Sessions.Insert(session.ID, session)
+	executor := newControlledExecutor(nil, false)
+	noLongerConfigured := func() bool {
+		return PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &controller.Config)
+	}
+	if noLongerConfigured() {
+		t.Fatal("a configured host was treated as removed")
+	}
+	setBoxHost(t, controller, *session.MachineID, "new.example.test")
+	if noLongerConfigured() {
+		t.Fatal("a host that changed its address was treated as removed")
+	}
+	setBoxHost(t, controller, *session.MachineID, "box.example.test")
+	clear(controller.Config.Targets)
+	if noLongerConfigured() {
+		t.Fatal("removing the target template removed the host")
+	}
+	executor.failStops.Store(true)
+	if _, unknown := classifyResumeEnvironment(context.Background(), controller, session.ID, executor).(resumeEnvironmentUnknown); !unknown {
+		t.Fatal("an unreachable host was not left unknown")
+	}
+	executor.clearRecorded()
+	machine := controller.Config.Machines[*session.MachineID]
+	delete(controller.Config.Machines, *session.MachineID)
+	renamed, err := core.NewMachineID("renamed")
+	requireNoError(t, err)
+	controller.Config.Machines[renamed] = machine
+	if noLongerConfigured() {
+		t.Fatal("a renamed machine was treated as removed")
+	}
+	clear(controller.Config.Machines)
+	clear(controller.Config.Targets)
+	ec2 := core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: nil}
+	if !PlacementNoLongerConfigured(ec2, "box", session.MachineID, &controller.Config) {
+		t.Fatal("an EC2 host without a configured machine was kept")
+	}
+	session.MachineID = nil
+	if noLongerConfigured() {
+		t.Fatal("a placement without a machine identity proved removal")
+	}
+	requireNoError(t, os.WriteFile(path, []byte("invalid = ["), 0o666))
+	if _, err := core.ConfigLoadFrom(path); err == nil {
+		t.Fatal("an invalid configuration loaded")
+	}
+}
+
+// awsFake answers `aws` the way the test needs: `response` is the instance
+// state, "aged-out" and "wrong-account" report the instance not found, and
+// nil is an AWS failure. Every other command fails to reach its host.
+func awsFake(response *string) *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "aws" {
+			return core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte{}}, nil
+		}
+		if slices.Contains(command.Args, "get-caller-identity") {
+			stdout := `{"Account":"123"}`
+			if response != nil && *response == "wrong-account" {
+				stdout = `{"Account":"999"}`
+			}
+			return core.CommandOutput{Status: 0, Stdout: []byte(stdout), Stderr: []byte{}}, nil
+		}
+		if response == nil {
+			return core.CommandOutput{}, errors.New("injected AWS failure")
+		}
+		state := *response
+		if state == "aged-out" || state == "wrong-account" {
+			return core.CommandOutput{Status: 254, Stdout: []byte{}, Stderr: []byte("An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation: not found")}, nil
+		}
+		return core.CommandOutput{Status: 0, Stdout: []byte(fmt.Sprintf(`{"Reservations":[{"Instances":[{"InstanceId":"i-test","State":{"Name":"%s"}}]}]}`, state)), Stderr: []byte{}}, nil
+	}}
+}
+
+func TestUnreachableEc2ResumeUsesAwsFinalStateAndPreservesUnknown(t *testing.T) {
+	isolateConfigDirectory(t)
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.toml")
+	requireNoError(t, os.WriteFile(path, []byte(boxConfig), 0o666))
+	session := boxSession(t)
+	config, err := core.ConfigLoadFrom(path)
+	requireNoError(t, err)
+	controller := &Controller{Config: config}
+	controller.State.Sessions.Insert(session.ID, session)
+	lookup := func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) {
+		account := "123"
+		return core.Ec2InstanceRef{
+			InstanceID: "i-test",
+			Region:     "us-east-1",
+			Account:    &account,
+			AwsProfile: nil,
+		}, true
+	}
+	ctx := context.Background()
+	for _, state := range []string{"terminated", "aged-out"} {
+		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(&state), lookup)
+		if unknown, ok := result.(resumeEnvironmentUnknown); ok {
+			t.Fatalf("%s: %v", state, unknown.value)
+		}
+		if _, absent := result.(resumeEnvironmentAbsent); !absent {
+			t.Fatalf("%s: %#v", state, result)
+		}
+	}
+	shuttingDown := "shutting-down"
+	result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(&shuttingDown), lookup)
+	if unknown, ok := result.(resumeEnvironmentUnknown); !ok || !strings.Contains(unknown.value.Error(), "still shutting down; retry shortly") {
+		t.Fatalf("%#v", result)
+	}
+	running, stopped, wrongAccount := "running", "stopped", "wrong-account"
+	for _, state := range []*string{nil, &running, &stopped, &wrongAccount} {
+		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(state), lookup)
+		if _, unknown := result.(resumeEnvironmentUnknown); !unknown {
+			t.Fatalf("%v: %#v", state, result)
+		}
+	}
+}
+
+// olderMovePreparation is the tests' deny_unknown_fields reader of the
+// MovePreparation an older client knows.
+func decodeOlderMovePreparation(data []byte) error {
+	required := []string{
+		"selection", "source_profile_id", "source_target_template_id", "cross_harness",
+		"active", "queued_commands", "fingerprint", "operation_id",
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	for _, name := range required {
+		if _, ok := members[name]; !ok {
+			return fmt.Errorf("missing field `%s`", name)
+		}
+	}
+	type olderWire struct {
+		ContainerUpgrade       json.RawMessage `json:"container_upgrade"`
+		DestinationChecks      json.RawMessage `json:"destination_checks"`
+		RoutePreview           json.RawMessage `json:"route_preview"`
+		SuspendPreflight       json.RawMessage `json:"suspend_preflight"`
+		SkipKeepSizes          json.RawMessage `json:"skip_keep_sizes"`
+		SourceUnavailable      json.RawMessage `json:"source_unavailable"`
+		InPlace                json.RawMessage `json:"in_place"`
+		StopsSubagents         json.RawMessage `json:"stops_subagents"`
+		Conversion             json.RawMessage `json:"conversion"`
+		Selection              json.RawMessage `json:"selection"`
+		SizedByDestination     json.RawMessage `json:"sized_by_destination_default"`
+		SourceProfileID        string          `json:"source_profile_id"`
+		SourceTargetTemplateID string          `json:"source_target_template_id"`
+		CrossHarness           bool            `json:"cross_harness"`
+		Active                 bool            `json:"active"`
+		QueuedCommands         json.RawMessage `json:"queued_commands"`
+		LockedQueue            json.RawMessage `json:"locked_queue"`
+		Fingerprint            string          `json:"fingerprint"`
+		OperationID            string          `json:"operation_id"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var wire olderWire
+	return decoder.Decode(&wire)
+}
+
+func TestMovePreparationWireOmitsRecoveryFieldForOlderClients(t *testing.T) {
+	var ordinary core.MovePreparation
+	requireNoError(t, json.Unmarshal([]byte(`{
+		"selection": {"session_id":"session-1", "profile_id":"p1", "target_template_id":"t1", "additional_mounts":null, "resource_allocation":null},
+		"source_profile_id":"p1", "source_target_template_id":"t1", "cross_harness":false,
+		"active":false, "queued_commands":[], "fingerprint":"f", "operation_id":"m"
+	}`), &ordinary))
+	oldWire, err := core.SerdeJSON(ordinary)
+	requireNoError(t, err)
+	requireNoError(t, decodeOlderMovePreparation(oldWire))
+	var roundTripped core.MovePreparation
+	requireNoError(t, json.Unmarshal(oldWire, &roundTripped))
+	if !reflect.DeepEqual(roundTripped, ordinary) {
+		t.Fatalf("%+v != %+v", roundTripped, ordinary)
+	}
+	recovery := ordinary
+	recovery.SourceRecovery = &core.MoveRecoveryNotice{
+		CreatedAt:      "2026-12-04T12:00:00Z",
+		LiveCheckpoint: true,
+	}
+	recoveryWire, err := core.SerdeJSON(recovery)
+	requireNoError(t, err)
+	if decodeOlderMovePreparation(recoveryWire) == nil {
+		t.Fatal("an older client accepted the recovery field")
+	}
+	var decoded core.MovePreparation
+	requireNoError(t, json.Unmarshal(recoveryWire, &decoded))
+	if !reflect.DeepEqual(decoded, recovery) {
+		t.Fatalf("%+v != %+v", decoded, recovery)
+	}
+}
+
+func TestRunningMissingContainerIsDistinctFromADisconnectedWorker(t *testing.T) {
+	skipWhenUnported(t, func() {
+		sessionID := "0123456789abcdef0123456789abcdef"
+		controller := StoppedPodmanCleanupController(sessionID)
+		controller.State.Sessions.IndexMut(sessionID).State = core.SessionStateRunning
+		// The lifecycle fixtures are another unit's stubs: their executor
+		// does not yet implement core.CommandExecutor, so the test waits for it.
+		deferred := func(status int32) core.CommandExecutor {
+			fixture := &DeferredCleanupExecutor{}
+			fixture.Statuses.With(func(statuses *[]int32) { *statuses = []int32{status} })
+			var executor any = fixture
+			implemented, ok := executor.(core.CommandExecutor)
+			if !ok {
+				t.Skip("needs lifecycle/test_fixtures.rs DeferredCleanupExecutor (ctl-u08 not yet ported)")
+			}
+			return implemented
+		}
+		classified, err := ClassifyTargetLoss(&controller, sessionID, deferred(1))
+		requireNoError(t, err)
+		if _, ok := classified.(TargetLossClassificationMissing); !ok {
+			t.Fatalf("%#v", classified)
+		}
+		classified, err = ClassifyTargetLoss(&controller, sessionID, deferred(0))
+		requireNoError(t, err)
+		if _, ok := classified.(TargetLossClassificationReachable); !ok {
+			t.Fatalf("%#v", classified)
+		}
+	})
+}
+
+// isolatedEnvironmentChild runs the calling test alone in a child with its
+// own store and reports whether this is that child. The parent returns after
+// the child passed.
+func isolatedEnvironmentChild(t *testing.T, marker string) bool {
+	t.Helper()
+	if _, ok := os.LookupEnv(marker); ok {
+		return true
+	}
+	runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::environment::tests", t.Name())).
+		IsolatedStore(t.TempDir()).
+		Env(marker, "1"))
+	return false
+}
+
+func TestRemovedHostRetirementDoesNotContactHost(t *testing.T) {
+	const test = "removed_host_retirement_does_not_contact_host"
+	if !isolatedEnvironmentChild(t, "MJ_TEST_REMOVED_HOST_RETIREMENT") {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession("11111111111111111111111111111111")
+	session.TargetTemplateID = "removed"
+	machine, err := core.NewMachineID("removed")
+	requireNoError(t, err)
+	session.MachineID = &machine
+	session.Target = core.TargetLocatorSshBare{
+		Host:      "removed.example.test",
+		Workspace: "/workspace/" + session.ID,
+		WorkerID:  nil,
+	}
+	requireNoError(t, store.SaveSession(&session))
+	environment, err := store.SessionEnvironment(session.ID)
+	requireNoError(t, err)
+	if environment == nil {
+		t.Fatal("the session has no environment")
+	}
+	executor := newControlledExecutor(nil, false)
+	permit, err := store.WorkerTestPermit(context.Background(), session.ID, test)
+	requireNoError(t, err)
+	if permit == nil {
+		t.Fatal("the gate refused the test permit")
+	}
+	defer permit.Release()
+	ctx := permit.ScopeBlocking(context.Background())
+	_, err = store.WorkerTestRunBlocking(ctx, session.ID, test, executor, func(ctx context.Context) (struct{}, error) {
+		loss := ConfirmedTargetLoss{
+			target:           session.Target,
+			machineID:        session.MachineID,
+			targetTemplateID: session.TargetTemplateID,
+			ec2:              nil,
+			machine:          nil,
+			template:         nil,
+		}
+		config := core.Config{}
+		_, _, err := retireOwnedEnvironmentWithLoss(
+			ctx,
+			*environment,
+			&config,
+			executor,
+			BranchDispositionKeep,
+			CheckoutDispositionKeepWhenDirty,
+			cloneRetirementPrerequisiteNone,
+			&loss,
+		)
+		return struct{}{}, err
+	})
+	requireNoError(t, err)
+	if operations := executor.recorded(); len(operations) != 0 {
+		t.Fatalf("%v", operations)
+	}
+}
+
+// ec2Fake is the tests' `Fake`: `aws` answers a terminated instance or
+// fails, and every other command fails to reach its host.
+type ec2Fake struct {
+	terminated bool
+	calls      atomic.Int64
+}
+
+func (f *ec2Fake) executor() *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "aws" {
+			f.calls.Add(1)
+			if f.terminated {
+				return core.CommandOutput{Status: 0, Stdout: []byte(`{"Reservations":[{"Instances":[{"InstanceId":"i-test","State":{"Name":"terminated"}}]}]}`), Stderr: []byte{}}, nil
+			}
+			return core.CommandOutput{}, errors.New("injected AWS failure")
+		}
+		return core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("injected SSH failure")}, nil
+	}}
+}
+
+func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
+	const test = "interrupted_ec2_retirement_requeries_before_skipping_cleanup"
+	if !isolatedEnvironmentChild(t, "MJ_TEST_REQUERY_EC2_RETIREMENT") {
+		return
+	}
+	installIsolatedWriter(t)
+	records := core.Ec2RecordsDir()
+	operation := filepath.Join(records, "test-operation")
+	requireNoError(t, os.MkdirAll(operation, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(operation, "resources.json"), []byte(`{"operation":"test-operation","region":"us-east-1","instance_id":"i-test","state":"active"}`), 0o666))
+	configPath := filepath.Join(filepath.Dir(records), "config.toml")
+	requireNoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = %s\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n", tomlBasicString(filepath.Join(operation, "id_ed25519")))), 0o666))
+	config, err := core.ConfigLoadFrom(configPath)
+	requireNoError(t, err)
+	session := boxSession(t)
+	session.State = core.SessionStateRunning
+	requireNoError(t, store.SaveSession(&session))
+	_, err = store.PublishGeneration(session.ID, 1, 0, "test-generation", "{}", false)
+	requireNoError(t, err)
+	controller := &Controller{Config: config}
+	controller.State.Sessions.Insert(session.ID, session)
+	durableState := func() core.SessionState {
+		t.Helper()
+		record, err := store.ReadDurableSessionRecord(session.ID)
+		requireNoError(t, err)
+		if record == nil {
+			t.Fatal("the durable session disappeared")
+		}
+		return record.State
+	}
+	failing := &ec2Fake{terminated: false}
+	_, err = ClassifyTargetLoss(controller, session.ID, failing.executor())
+	if err == nil || !strings.Contains(err.Error(), "Fix AWS access") {
+		t.Fatalf("%v", err)
+	}
+	if state := durableState(); state != core.SessionStateRunning {
+		t.Fatalf("%v", state)
+	}
+	terminated := &ec2Fake{terminated: true}
+	classified, err := ClassifyTargetLoss(controller, session.ID, terminated.executor())
+	requireNoError(t, err)
+	lost, ok := classified.(TargetLossClassificationLost)
+	if !ok {
+		t.Fatalf("expected loss: %#v", classified)
+	}
+	loss := lost.Value
+	originalBytes, err := os.ReadFile(configPath)
+	requireNoError(t, err)
+	original := string(originalBytes)
+	requireNoError(t, os.WriteFile(configPath, []byte(strings.ReplaceAll(original, "box.example.test", "changed.example.test")), 0o666))
+	if _, err := CommitConfirmedTargetLoss(&session, loss); err == nil {
+		t.Fatal("a changed host committed the loss")
+	}
+	if state := durableState(); state != core.SessionStateRunning {
+		t.Fatalf("%v", state)
+	}
+	requireNoError(t, os.WriteFile(configPath, []byte(original), 0o666))
+	committed, err := CommitConfirmedTargetLoss(&session, loss)
+	requireNoError(t, err)
+	if committed != core.SessionStateError {
+		t.Fatalf("%v", committed)
+	}
+	errorSession, err := store.ReadDurableSessionRecord(session.ID)
+	requireNoError(t, err)
+	currentBytes, err := os.ReadFile(configPath)
+	requireNoError(t, err)
+	current := string(currentBytes)
+	requireNoError(t, os.WriteFile(configPath, []byte(strings.ReplaceAll(current, "box.example.test", "changed.example.test")), 0o666))
+	if _, err := CommitConfirmedTargetLoss(errorSession, loss); err == nil {
+		t.Fatal("a changed host reconfirmed the loss")
+	}
+	requireNoError(t, os.WriteFile(configPath, []byte(current), 0o666))
+	reconfirmed, err := CommitConfirmedTargetLoss(errorSession, loss)
+	requireNoError(t, err)
+	if reconfirmed != core.SessionStateError {
+		t.Fatalf("%v", reconfirmed)
+	}
+	environment, err := store.SessionEnvironment(session.ID)
+	requireNoError(t, err)
+	_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+	requireNoError(t, err)
+	environment, err = store.SessionEnvironment(session.ID)
+	requireNoError(t, err)
+	if environment.Phase != store.EnvironmentPhaseRetiring {
+		t.Fatalf("%v", environment.Phase)
+	}
+	permit, err := store.WorkerTestPermit(context.Background(), session.ID, test)
+	requireNoError(t, err)
+	if permit == nil {
+		t.Fatal("the gate refused the test permit")
+	}
+	defer permit.Release()
+	ctx := permit.ScopeBlocking(context.Background())
+	for _, terminated := range []bool{false, true} {
+		fake := &ec2Fake{terminated: terminated}
+		executor := fake.executor()
+		_, err := store.WorkerTestRunBlocking(ctx, session.ID, test, executor, func(ctx context.Context) (struct{}, error) {
+			_, _, err := retireOwnedEnvironment(ctx, *environment, &config, executor, BranchDispositionKeep, CheckoutDispositionRemove)
+			return struct{}{}, err
+		})
+		if calls := fake.calls.Load(); calls != 0 {
+			t.Fatalf("aws ran %d times", calls)
+		}
+		if err == nil {
+			t.Fatal("retirement without fresh evidence must attempt the worker stop")
+		}
+	}
+}
+
+// Hard-won: old-placement cleanup cleared the replacement worker's restart intent.
+func TestRetiringAMoveSourcePreservesTheDestinationRestartIntent(t *testing.T) {
+	skipOnWindowsLocalBare(t)
+	if !isolatedEnvironmentChild(t, "MJ_TEST_MOVE_SOURCE_RETIREMENT") {
+		return
+	}
+	// The child reaches subagents.rs cleanup_owned_reports (another unit).
+	skipWhenUnported(t, func() { retiringAMoveSourceChild(t) })
+}
+
+func retiringAMoveSourceChild(t *testing.T) {
+	t.Helper()
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	session := store.CheckpointTestSession("11111111111111111111111111111111")
+	session.TargetTemplateID = "local"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, "source", session.ID)}
+	requireNoError(t, store.SaveSession(&session))
+	source, err := store.SessionEnvironment(session.ID)
+	requireNoError(t, err)
+	if source == nil {
+		t.Fatal("the session has no environment")
+	}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, "destination", session.ID)}
+	requireNoError(t, store.SaveSession(&session))
+	executor := newControlledExecutor(nil, false)
+	intent := store.WorkerRestartIntent{
+		OperationID:  "replacement",
+		Target:       session.Target,
+		DesiredBuild: "test-build",
+	}
+	const launch = "Move destination launch"
+	owner, err := store.WorkerTestPermit(context.Background(), session.ID, launch)
+	requireNoError(t, err)
+	if owner == nil {
+		t.Fatal("the gate refused the test permit")
+	}
+	defer owner.Release()
+	ctx := owner.ScopeBlocking(context.Background())
+	_, err = store.WorkerTestRunBlocking(ctx, session.ID, launch, executor, func(ctx context.Context) (struct{}, error) {
+		if err := store.BeginWorkerRestart(ctx, session.ID, &intent); err != nil {
+			return struct{}{}, err
+		}
+		required, err := store.Require(ctx, session.ID)
+		requireNoError(t, err)
+		admission := required.Admission()
+		config := core.DefaultConfig()
+		authority, err := reclamationAcquire(ctx, &admission, *source, &config, executor)
+		requireNoError(t, err)
+		requireNoError(t, authority.removeTargets(ctx, executor))
+		return struct{}{}, authority.Finish()
+	})
+	requireNoError(t, err)
+	loaded, err := store.LoadWorkerRestart(session.ID)
+	requireNoError(t, err)
+	if loaded == nil || !reflect.DeepEqual(*loaded, intent) {
+		t.Fatalf("%+v != %+v", loaded, intent)
+	}
+	requireNoError(t, store.AdmitEnvironmentWorker(session.ID, session.Target))
+}
+
+// Hard-won: #1506: retirement serialized historical workers and stopped each twice.
+func TestRetirementDrainsAnAdmittedChildAndRefusesLaterLaunchAndRegistration(t *testing.T) {
+	skipOnWindowsLocalBare(t)
+	if !isolatedEnvironmentChild(t, "MJ_TEST_ENVIRONMENT_ADMISSION") {
+		return
+	}
+	// The child reaches subagents.rs cleanup_owned_reports (another unit).
+	skipWhenUnported(t, func() { retirementDrainsAnAdmittedChildChild(t) })
+}
+
+func retirementDrainsAnAdmittedChildChild(t *testing.T) {
+	t.Helper()
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	parent := store.CheckpointTestSession("11111111111111111111111111111111")
+	parent.State = core.SessionStateRunning
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, parent.ID)}
+	requireNoError(t, store.SaveSession(&parent))
+	child := parent
+	child.ID = "22222222222222222222222222222222"
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, child.ID)}
+	relation := core.SubagentRecord{
+		TaskType:         nil,
+		SpawnWorktree:    nil,
+		Kind:             core.SubagentKindWorker,
+		ReviewerLaunch:   nil,
+		ChildSessionID:   child.ID,
+		ParentSessionID:  parent.ID,
+		TaskName:         "ownership race",
+		ProfileID:        "codex",
+		Model:            nil,
+		Effort:           nil,
+		WorkingDirectory: "",
+		InitialPrompt:    "work",
+		RequestKey:       "ownership-race",
+		CreatedAt:        parent.CreatedAt,
+		NoticedTurn:      nil,
+		ReportedFinish:   nil,
+		HandbackTool:     false,
+		Orchestrator:     false,
+	}
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	grandchild := child
+	grandchild.ID = "01010101010101010101010101010101"
+	grandchild.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, grandchild.ID)}
+	grandchildRelation := relation
+	grandchildRelation.Kind = core.SubagentKindReviewer
+	grandchildRelation.ChildSessionID = grandchild.ID
+	grandchildRelation.ParentSessionID = child.ID
+	grandchildRelation.RequestKey = "grandchild-ownership-race"
+	requireNoError(t, store.SaveSubagentSession(&grandchild, &grandchildRelation))
+	executor := newControlledExecutor(newTestBarrier(3), true)
+	gate := store.WorkerTestGate()
+	ctx := context.Background()
+	childAdmission, err := gate.EnterForeground(ctx, child.ID, "accepted child launch", core.LifecycleOriginPerson, new(atomic.Bool), executor)
+	requireNoError(t, err)
+	admitted, err := store.WorkerPermitAcquire(ctx, child.ID, childAdmission)
+	requireNoError(t, err)
+	childAdmission.Release()
+	if attempt, refusal := gate.TryStart(child.ID, core.BackgroundWorkWorkerReplacement); refusal == nil {
+		attempt.Release()
+		t.Fatal("a replacement started under an accepted child launch")
+	}
+	requireNoError(t, store.AdmitEnvironmentWorker(child.ID, child.Target))
+	environment, err := store.SessionEnvironment(parent.ID)
+	requireNoError(t, err)
+	destroyed, err := store.BeginSessionDestroy(parent.ID)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(destroyed, []string{child.ID}) {
+		t.Fatalf("%v", destroyed)
+	}
+	if err := store.AdmitEnvironmentWorker(child.ID, child.Target); err == nil {
+		t.Fatal("a worker was admitted to a destroyed environment")
+	}
+	later := child
+	later.ID = "33333333333333333333333333333333"
+	laterRelation := relation
+	laterRelation.ChildSessionID = later.ID
+	if err := store.SaveSubagentSession(&later, &laterRelation); err == nil {
+		t.Fatal("a child registered under a destroyed parent")
+	}
+	parentForeground, err := gate.EnterForeground(ctx, parent.ID, "environment retirement", core.LifecycleOriginPerson, new(atomic.Bool), executor)
+	requireNoError(t, err)
+	parentAdmission := parentForeground.Admission()
+	parentForeground.Release()
+	defer parentAdmission.Release()
+	type acquired struct {
+		authority reclamation
+		err       error
+	}
+	retiring := make(chan acquired, 1)
+	go func() {
+		admission := parentAdmission.Clone()
+		defer admission.Release()
+		config := core.DefaultConfig()
+		authority, err := reclamationAcquire(ctx, &admission, *environment, &config, executor)
+		retiring <- acquired{authority, err}
+	}()
+	select {
+	case <-executor.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("retirement never waited for the accepted launch")
+	}
+	if operations := executor.recorded(); len(operations) != 0 {
+		t.Fatalf("no writer may be stopped or files removed before the accepted launch settles: %v", operations)
+	}
+	// A lower-ID grandchild must remain available to the child owner.
+	// ID-only retirement ordering would hold it while waiting on child,
+	// deadlocking the ordinary parent-to-descendant teardown order.
+	nestedContext, cancel := context.WithTimeout(ctx, 5*time.Second)
+	nested, err := gate.EnterForeground(nestedContext, grandchild.ID, "nested child teardown", core.LifecycleOriginPerson, new(atomic.Bool), executor)
+	cancel()
+	if err != nil {
+		t.Fatalf("retirement cannot take a descendant before its ancestor: %v", err)
+	}
+	nested.Release()
+	admitted.Release()
+	result := <-retiring
+	if result.err == nil {
+		result.authority.release()
+		t.Fatal("stop failures must refuse reclamation")
+	}
+	message := result.err.Error()
+	if !strings.Contains(message, parent.ID) || !strings.Contains(message, child.ID) {
+		t.Fatalf("%s", message)
+	}
+	if operations := executor.recorded(); len(operations) != 3 {
+		t.Fatalf("no deletion after a stop failure: %v", operations)
+	}
+	executor.clearRecorded()
+	executor.failStops.Store(false)
+	environment, err = store.SessionEnvironment(parent.ID)
+	requireNoError(t, err)
+	config := core.DefaultConfig()
+	authority, err := reclamationAcquire(ctx, &parentAdmission, *environment, &config, executor)
+	requireNoError(t, err)
+	// The three workers stop concurrently: one kill per worker.
+	operations := executor.recorded()
+	if !slices.Equal(operations, []string{"kill retired Mjolnir worker daemon", "kill retired Mjolnir worker daemon", "kill retired Mjolnir worker daemon"}) {
+		t.Fatalf("%v", operations)
+	}
+	requireNoError(t, authority.removeTargets(ctx, executor))
+	requireNoError(t, authority.Finish())
+	if err := store.AdmitEnvironmentWorker(child.ID, child.Target); err == nil {
+		t.Fatal("a worker was admitted to a reclaimed environment")
+	}
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	if state.Sessions.ContainsKey(later.ID) {
+		t.Fatal("the refused child was recorded")
+	}
+}

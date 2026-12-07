@@ -108,9 +108,6 @@ use mj_core::elicitation::{
 use mj_core::relay::{AcpActivityClock, ClaimedSteeringPrompt};
 use mj_core::worker_launch::{ProjectMemoryLaunchConfig, ProjectMemoryMcpDelivery};
 
-/// Heads the context a failed bridge's stderr tail is attached as.
-const BRIDGE_STDERR_CONTEXT: &str = "ACP bridge stderr:";
-
 /// What a worker's exit record says it stopped on: the error chain on one
 /// line, then the bridge's stderr tail when there is one.
 ///
@@ -120,25 +117,33 @@ const BRIDGE_STDERR_CONTEXT: &str = "ACP bridge stderr:";
 /// the session's error (R8-2). With the cause first, the record's first line
 /// says why the worker stopped.
 pub fn worker_exit_reason(error: &anyhow::Error) -> String {
-    let (tails, causes): (Vec<String>, Vec<String>) = error
+    error
         .chain()
         .map(ToString::to_string)
-        .partition(|text| text.starts_with(BRIDGE_STDERR_CONTEXT));
-    let cause = error
+        .filter(|text| text.starts_with(BRIDGE_STDERR_CONTEXT))
+        .fold(worker_exit_cause(error), |reason, tail| {
+            format!("{reason}\n{tail}")
+        })
+}
+
+/// [`worker_exit_reason`] without the bridge's stderr tail: the error chain
+/// on one line. The tail is raw harness output, so a reason that leaves the
+/// worker for a client is this.
+pub fn worker_exit_cause(error: &anyhow::Error) -> String {
+    error
         .downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>()
         .map_or_else(
             || {
-                causes
-                    .iter()
+                error
+                    .chain()
+                    .map(ToString::to_string)
+                    .filter(|text| !text.starts_with(BRIDGE_STDERR_CONTEXT))
                     .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
                     .collect::<Vec<_>>()
                     .join(": ")
             },
             |failure| failure.message.clone(),
-        );
-    tails
-        .into_iter()
-        .fold(cause, |reason, tail| format!("{reason}\n{tail}"))
+        )
 }
 
 /// The first block of a prompt the relay attached controller-only context to

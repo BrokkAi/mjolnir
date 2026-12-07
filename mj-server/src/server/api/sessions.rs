@@ -289,9 +289,7 @@ pub(super) async fn start_session(
         let mut choices = backend
             .profile_config(profile_id.clone(), request.model.clone(), false)
             .await
-            .map_err(|error| {
-                ApiFailure::unavailable(format!("profile discovery failed: {error:#}"))
-            })?;
+            .map_err(|error| config::discovery_failure("profile discovery failed", error))?;
         if validate_selectors(
             &choices,
             request.model.as_deref(),
@@ -302,9 +300,7 @@ pub(super) async fn start_session(
             choices = backend
                 .profile_config(profile_id.clone(), request.model.clone(), true)
                 .await
-                .map_err(|error| {
-                    ApiFailure::unavailable(format!("profile discovery failed: {error:#}"))
-                })?;
+                .map_err(|error| config::discovery_failure("profile discovery failed", error))?;
         }
         validate_selectors(
             &choices,
