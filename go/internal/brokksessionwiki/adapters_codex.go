@@ -301,8 +301,8 @@ func codexRolloutSuffix(path string) (string, bool) {
 	return id, true
 }
 
-// jsEqStr is `value == "text"`.
-func jsEqStr(value any, text string) bool {
+// codexEqStr is `value == "text"`.
+func codexEqStr(value any, text string) bool {
 	s, ok := value.(string)
 	return ok && s == text
 }
@@ -311,7 +311,7 @@ func jsEqStr(value any, text string) bool {
 // UUID in its file name.
 func (a *Codex) NativeID(key string) (string, bool) {
 	if id, ok := findInJSONLHeader(key, func(v any) (string, bool) {
-		if !jsEqStr(jsIndex(v, "type"), "session_meta") {
+		if !codexEqStr(jsIndex(v, "type"), "session_meta") {
 			return "", false
 		}
 		return jsNonblank(jsPath(v, "payload", "id"))
@@ -465,11 +465,11 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				}
 				continue
 			}
-			if jsEqStr(jsIndex(v, "type"), "event_msg") &&
-				jsEqStr(jsPath(v, "payload", "type"), "item_completed") &&
-				jsEqStr(jsPath(v, "payload", "item", "type"), "FileChange") {
+			if codexEqStr(jsIndex(v, "type"), "event_msg") &&
+				codexEqStr(jsPath(v, "payload", "type"), "item_completed") &&
+				codexEqStr(jsPath(v, "payload", "item", "type"), "FileChange") {
 				item := jsPath(v, "payload", "item")
-				evidence.fileChange(line, jsStrPtr(jsIndex(item, "id")), jsStrPtr(jsIndex(item, "status")))
+				evidence.fileChange(line, codexStrPtr(jsIndex(item, "id")), codexStrPtr(jsIndex(item, "status")))
 			}
 			var payloadKind, turnID *string
 			if text, ok := jsStr(jsPath(v, "payload", "type")); ok {
@@ -544,7 +544,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				// or tool content and remain excluded from the index.
 			}
 		case "event_msg":
-			if !jsEqStr(jsPath(v, "payload", "type"), "mcp_tool_call_end") {
+			if !codexEqStr(jsPath(v, "payload", "type"), "mcp_tool_call_end") {
 				break
 			}
 			result, hasResult := jsGet(jsIndex(v, "payload"), "result")
@@ -620,7 +620,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,
-		Project:                derefString(evidence.cwd),
+		Project:                codexDeref(evidence.cwd),
 		Started:                started,
 		Ended:                  ended,
 		Title:                  title,
@@ -632,15 +632,15 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	}, nil
 }
 
-func derefString(text *string) string {
+func codexDeref(text *string) string {
 	if text == nil {
 		return ""
 	}
 	return *text
 }
 
-// jsStrPtr is `value.as_str()` as an optional string.
-func jsStrPtr(value any) *string {
+// codexStrPtr is `value.as_str()` as an optional string.
+func codexStrPtr(value any) *string {
 	if text, ok := value.(string); ok {
 		return &text
 	}
@@ -802,13 +802,13 @@ func (t *codexTurnDialogue) byText(role Role) map[[32]byte]*[3]int {
 	return t.assistant
 }
 
-func maxCount(counts *[3]int) int {
+func codexMaxCount(counts *[3]int) int {
 	return max(counts[0], counts[1], counts[2])
 }
 
 func (t *codexTurnDialogue) wouldEmit(dialogue *codexDialogue, source codexDialogueSource) bool {
 	counts, ok := t.byText(dialogue.role)[dialogue.key]
-	return !ok || counts[source] == maxCount(counts)
+	return !ok || counts[source] == codexMaxCount(counts)
 }
 
 func (t *codexTurnDialogue) observe(dialogue *codexDialogue, source codexDialogueSource, implicit bool) bool {
@@ -820,7 +820,7 @@ func (t *codexTurnDialogue) observe(dialogue *codexDialogue, source codexDialogu
 	}
 	// The nth occurrence from a source matches the nth occurrence of
 	// this text in any other source. Emit at the first record's position.
-	first := counts[source] == maxCount(counts)
+	first := counts[source] == codexMaxCount(counts)
 	counts[source]++
 	// Without explicit turn markers, a new prompt after an assistant
 	// response starts a new turn. Late mirrors of that prompt still match
@@ -1138,7 +1138,7 @@ func (e *codexEvidence) observe(record any) {
 	switch {
 	case hasRecordType && recordType == "session_meta":
 		e.subagent = e.subagent || codexIsSubagentMeta(record)
-		e.paginated = e.paginated || jsEqStr(jsIndex(payload, "history_mode"), "paginated")
+		e.paginated = e.paginated || codexEqStr(jsIndex(payload, "history_mode"), "paginated")
 		if e.cwd == nil {
 			if cwd, ok := jsNonblank(jsIndex(payload, "cwd")); ok {
 				e.cwd = &cwd
@@ -1148,7 +1148,7 @@ func (e *codexEvidence) observe(record any) {
 		hasRecordType && recordType == "response_item" && hasPayloadType && payloadType == "compaction":
 		e.compactedPrefix = e.compactedPrefix || !e.sawPrompt
 	case hasRecordType && recordType == "event_msg" && hasPayloadType && payloadType == "item_completed" &&
-		jsEqStr(jsPath(payload, "item", "type"), "ContextCompaction"):
+		codexEqStr(jsPath(payload, "item", "type"), "ContextCompaction"):
 		e.compactedPrefix = e.compactedPrefix || !e.sawPrompt
 	case hasRecordType && recordType == "response_item" && hasPayloadType &&
 		(payloadType == "function_call" || payloadType == "custom_tool_call"):
@@ -1266,7 +1266,7 @@ func codexTouchedBy(payload any, out *[]string) {
 		}
 	}
 	if _, patch, ok := strings.Cut(args, "*** Begin Patch"); ok {
-		if jsEqStr(jsIndex(payload, "name"), "apply_patch") && strings.Contains(patch, "\n") {
+		if codexEqStr(jsIndex(payload, "name"), "apply_patch") && strings.Contains(patch, "\n") {
 			codexCollectPatchedPaths(patch, out)
 		} else {
 			codexCollectPatchedPaths(strings.ReplaceAll(patch, "\\n", "\n"), out)
@@ -1314,7 +1314,7 @@ func (p *codexPatches) call(payload any) {
 		text, _ = jsStr(value)
 	}
 	if id != nil && strings.Count(text, "*** Begin Patch") == 1 {
-		p.single[*id] = jsEqStr(jsIndex(payload, "name"), "apply_patch")
+		p.single[*id] = codexEqStr(jsIndex(payload, "name"), "apply_patch")
 	}
 	p.calls = append(p.calls, codexPatchCall{id: id, paths: paths})
 }
@@ -1375,7 +1375,7 @@ func codexFunctionCalls(lines []NumberedLine) (map[string]bool, []any) {
 		if !ok {
 			continue
 		}
-		if !jsEqStr(jsIndex(v, "type"), "response_item") {
+		if !codexEqStr(jsIndex(v, "type"), "response_item") {
 			continue
 		}
 		payload := jsIndex(v, "payload")
@@ -1501,16 +1501,16 @@ func codexUnwrapTextOutput(text string) (output string, isError bool, ok bool) {
 		if !ok {
 			continue
 		}
-		if code, ok := parseRustI64(strings.TrimSpace(rest)); ok {
+		if code, ok := codexParseI64(strings.TrimSpace(rest)); ok {
 			return output, code != 0, true
 		}
 	}
 	return "", false, false
 }
 
-// parseRustI64 is `str::parse::<i64>`: an optional sign and decimal digits
+// codexParseI64 is `str::parse::<i64>`: an optional sign and decimal digits
 // only.
-func parseRustI64(text string) (int64, bool) {
+func codexParseI64(text string) (int64, bool) {
 	value, err := strconv.ParseInt(text, 10, 64)
 	return value, err == nil
 }
@@ -1568,7 +1568,7 @@ func codexPush(messages []Message, role Role, text string, ts *time.Time) []Mess
 // sub-agent thread. Shared with the index, which reclassifies rows parsed
 // before this was read.
 func codexIsSubagentMeta(v any) bool {
-	if jsEqStr(jsPath(v, "payload", "thread_source"), "subagent") {
+	if codexEqStr(jsPath(v, "payload", "thread_source"), "subagent") {
 		return true
 	}
 	_, ok := jsGet(jsPath(v, "payload", "source"), "subagent")

@@ -104,7 +104,7 @@ func codexNewest(home, prefix string) (string, bool) {
 		if !ok {
 			continue
 		}
-		number, ok := parseRustU32(digits)
+		number, ok := codexParseU32(digits)
 		if !ok {
 			continue
 		}
@@ -116,8 +116,8 @@ func codexNewest(home, prefix string) (string, bool) {
 	return best, found
 }
 
-// parseRustU32 is `str::parse::<u32>`: an optional `+` and decimal digits.
-func parseRustU32(text string) (uint32, bool) {
+// codexParseU32 is `str::parse::<u32>`: an optional `+` and decimal digits.
+func codexParseU32(text string) (uint32, bool) {
 	if strings.HasPrefix(text, "+") {
 		text = text[1:]
 	}
@@ -324,15 +324,15 @@ func (a *CodexHistory) Store() *Store {
 	}
 	var keys []StoreKey
 	for _, thread := range threads {
-		if !onDisk[asciiLower(thread.id)] {
+		if !onDisk[codexASCIILower(thread.id)] {
 			keys = append(keys, StoreKey{Key: db + codexKeySep + thread.id, Token: thread.token})
 		}
 	}
 	return &Store{Keys: keys, Files: []string{db}, HadError: hadError}
 }
 
-// asciiLower is str::to_ascii_lowercase.
-func asciiLower(text string) string {
+// codexASCIILower is str::to_ascii_lowercase.
+func codexASCIILower(text string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' {
 			return r + ('a' - 'A')
@@ -386,7 +386,7 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 		if !ok {
 			continue
 		}
-		ts, hasTS := timestampMillis(item.ms)
+		ts, hasTS := codexTimestampMillis(item.ms)
 		var tsPtr *time.Time
 		if hasTS {
 			tsPtr = &ts
@@ -420,7 +420,7 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 		ID:                     ShortID(key),
 		Tool:                   a.Name(),
 		Path:                   key,
-		Project:                derefString(rawCwd),
+		Project:                codexDeref(rawCwd),
 		Started:                started,
 		Ended:                  ended,
 		Title:                  titleFromMessages(messages),
@@ -448,9 +448,9 @@ func codexParent(path string) (string, bool) {
 	return trimmed[:i], true
 }
 
-// timestampMillis is `DateTime::from_timestamp_millis`: none for a time chrono
+// codexTimestampMillis is `DateTime::from_timestamp_millis`: none for a time chrono
 // cannot represent.
-func timestampMillis(ms int64) (time.Time, bool) {
+func codexTimestampMillis(ms int64) (time.Time, bool) {
 	// chrono's NaiveDate spans the years -262143 to 262142.
 	const limit = int64(8_210_298_412_800_000)
 	if ms < -limit || ms >= limit {
@@ -511,7 +511,7 @@ func codexNullableText(value any) (*string, bool) {
 }
 
 func codexReadItem(item any, ts *time.Time, messages []Message, touched *[]string) []Message {
-	id := jsStrPtr(jsIndex(item, "id"))
+	id := codexStrPtr(jsIndex(item, "id"))
 	// `declined` is a call refused at approval: it never ran.
 	status, _ := jsStr(jsIndex(item, "status"))
 	failed := status == "failed" || status == "declined"
