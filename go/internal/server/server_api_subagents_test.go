@@ -1,0 +1,1357 @@
+// Port of the `tests` module of mj-server/src/server/api/subagents.rs and the
+// sub-agent tests of mj-server/src/server/api/tests.rs.
+//
+// A Rust `#[tokio::test(start_paused = true)]` test runs in a testing/synctest
+// bubble, as in server_api_prompts_test.go.
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// wrappedCandidate is the test's `Wrapped`: a candidate with its schedule.
+type wrappedCandidate struct {
+	candidate accounts.SubagentCandidate
+	scheduled accounts.ScheduledCandidate
+}
+
+func (w *wrappedCandidate) AsScheduledCandidate() *accounts.ScheduledCandidate { return &w.scheduled }
+
+func wrapTestCandidates(candidates []accounts.SubagentCandidate, model string) []*wrappedCandidate {
+	wrapped := make([]*wrappedCandidate, len(candidates))
+	for index := range candidates {
+		candidate := candidates[index]
+		wrapped[index] = &wrappedCandidate{candidate: candidate, scheduled: scheduledCandidate(&candidate, model, nil)}
+	}
+	return wrapped
+}
+
+func testSchedulingContext(rankingAnchor *string, nowSeconds int64, placement accounts.Placement) accounts.SchedulingContext {
+	telemetry := accounts.QuotaTelemetrySnapshot{}
+	return accounts.SchedulingContext{
+		Placement:     placement,
+		Category:      ptr("straightforward"),
+		RankingAnchor: rankingAnchor,
+		Telemetry:     &telemetry,
+		PowerRanking:  accounts.PowerRankingSnapshotBaseline(),
+		NowSeconds:    nowSeconds,
+		SessionID:     nil,
+	}
+}
+
+// rankTestCandidates is `rank_test_candidates`.
+func rankTestCandidates(candidates *[]accounts.SubagentCandidate, rankingAnchor *string, model string, nowSeconds int64, placement accounts.Placement) {
+	ctx := testSchedulingContext(rankingAnchor, nowSeconds, placement)
+	wrapped := wrapTestCandidates(*candidates, model)
+	*candidates = nil
+	accounts.RankScheduledCandidates(&wrapped, &ctx)
+	for _, entry := range wrapped {
+		*candidates = append(*candidates, entry.candidate)
+	}
+}
+
+// drawTestCandidates is `draw_test_candidates`.
+func drawTestCandidates(candidates *[]accounts.SubagentCandidate, rankingAnchor *string, units []float64, model string, nowSeconds int64, placement accounts.Placement) {
+	ctx := testSchedulingContext(rankingAnchor, nowSeconds, placement)
+	wrapped := wrapTestCandidates(*candidates, model)
+	*candidates = nil
+	accounts.OrderScheduledCandidatesByDraw(&wrapped, units, &ctx)
+	for _, entry := range wrapped {
+		*candidates = append(*candidates, entry.candidate)
+	}
+}
+
+// mergeSameModels is the candidates `list_profiles` shows: ranked, with
+// profiles of one harness that offer exactly the same models merged into the
+// best-ranked of them. Several logins of one account type become one entry,
+// and a profile that offers different models is never hidden behind another
+// (Rust: `#[cfg(test)]`).
+func mergeSameModels(candidates []accounts.SubagentCandidate, parentProfile, model string, nowSeconds int64) []accounts.SubagentCandidate {
+	ranked := slices.Clone(candidates)
+	rankTestCandidates(&ranked, &parentProfile, model, nowSeconds, accounts.PlacementChild)
+	type group struct {
+		harness core.HarnessKind
+		models  string
+	}
+	seen := map[group]struct{}{}
+	return slices.DeleteFunc(ranked, func(candidate accounts.SubagentCandidate) bool {
+		models := make([]string, len(candidate.Choices.Models))
+		for index, choice := range candidate.Choices.Models {
+			models[index] = choice.Value
+		}
+		slices.Sort(models)
+		key := group{harness: candidate.Harness, models: strings.Join(models, "\x00")}
+		if _, ok := seen[key]; ok {
+			return true
+		}
+		seen[key] = struct{}{}
+		return false
+	})
+}
+
+// stagedCandidates is a profile set that becomes ready the given seconds in.
+type stagedCandidates struct {
+	at         uint64
+	candidates accounts.SubagentCandidates
+}
+
+// fakeSelectionBackend is `FakeSelectionBackend`: just enough of a backend to
+// drive `resolve_subagent_selection`: one profile's candidates, and no live
+// parent session (so effort inherits nothing and the parent's real model is
+// never consulted).
+type fakeSelectionBackend struct {
+	SubagentBackendDefaults
+	readyFirst bool
+	// staged are profiles that become ready one by one, each after the given
+	// seconds, for the cold-start fallback; none is ready before that. nil
+	// is none.
+	staged         []stagedCandidates
+	discoveryFails bool
+	telemetryStore *accounts.QuotaTelemetryStore
+	config         core.SubagentConfig
+	candidates     accounts.SubagentCandidates
+}
+
+var _ SubagentBackend = (*fakeSelectionBackend)(nil)
+
+// pending is `std::future::pending()`: it answers once its context ends.
+func pendingUntilDone[T any](ctx context.Context) (T, error) {
+	<-ctx.Done()
+	var zero T
+	return zero, ctx.Err()
+}
+
+func (b *fakeSelectionBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	return b.candidates, nil
+}
+
+func (b *fakeSelectionBackend) CachedModelEfforts(profile, model string) *[]core.SessionConfigChoice {
+	switch profile {
+	case "cached-low":
+		return &[]core.SessionConfigChoice{{Value: "low", Name: "Low"}}
+	case "cached-none":
+		// A completed discovery that found no effort choices.
+		return &[]core.SessionConfigChoice{}
+	}
+	for index := range b.candidates.Offered {
+		candidate := &b.candidates.Offered[index]
+		if candidate.ProfileID != profile {
+			continue
+		}
+		choices := &candidate.Choices
+		if choices.Model != nil && *choices.Model == model && len(choices.Efforts) > 0 {
+			efforts := slices.Clone(choices.Efforts)
+			return &efforts
+		}
+		return nil
+	}
+	return nil
+}
+
+func (b *fakeSelectionBackend) QuotaTelemetryStore() *accounts.QuotaTelemetryStore {
+	if b.telemetryStore != nil {
+		return b.telemetryStore
+	}
+	return accounts.NewQuotaTelemetryStore()
+}
+
+func (b *fakeSelectionBackend) SubagentConfig(ctx context.Context) (core.SubagentConfig, error) {
+	return b.config, nil
+}
+
+func (b *fakeSelectionBackend) ProfileConfig(ctx context.Context, profile string, model *string, refresh bool) (core.ProfileConfig, error) {
+	if strings.HasPrefix(profile, "stalled-") {
+		return pendingUntilDone[core.ProfileConfig](ctx)
+	}
+	if strings.HasPrefix(profile, "delayed-") {
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			return core.ProfileConfig{}, ctx.Err()
+		}
+	}
+	if strings.HasPrefix(profile, "probe-fails-") {
+		if b.telemetryStore != nil {
+			now := nowEpochSeconds()
+			for index := range 30 {
+				b.telemetryStore.RecordCommittedPlacement(fmt.Sprintf("concurrent-%d", index), "runway-one", "subtle", now)
+			}
+		}
+		return core.ProfileConfig{}, errors.New("model-specific probe failed for this profile")
+	}
+	if b.discoveryFails {
+		return core.ProfileConfig{}, errors.New("model-specific probe failed: expired login")
+	}
+	var choices core.ProfileConfig
+	found := false
+	for index := range b.candidates.Offered {
+		if b.candidates.Offered[index].ProfileID == profile {
+			choices, found = b.candidates.Offered[index].Choices, true
+			break
+		}
+	}
+	if !found {
+		panic(fmt.Sprintf("the fake backend holds no candidate %q", profile))
+	}
+	if model != nil && !slices.ContainsFunc(choices.Models, func(choice core.SessionConfigChoice) bool { return choice.Value == *model }) {
+		return core.ProfileConfig{}, errors.New("probe received an unadvertised model value")
+	}
+	// Like Claude Haiku: the profile's default model has efforts, this model
+	// has none.
+	if model != nil && *model == "no-effort" {
+		choices.Efforts = []core.SessionConfigChoice{}
+	}
+	// Only the model-specific discovery exposes high effort.
+	if model != nil && *model == "fixed" && profile != "full-but-wrong-effort" {
+		choices.Efforts = []core.SessionConfigChoice{{Value: "high", Name: "High"}}
+	}
+	return choices, nil
+}
+
+func (b *fakeSelectionBackend) UnrestrictedProfileConfig(ctx context.Context, profile string) (core.ProfileConfig, error) {
+	return DefaultUnrestrictedProfileConfig(ctx, b, profile)
+}
+
+func (b *fakeSelectionBackend) SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error) {
+	return b.candidates, nil
+}
+
+func (b *fakeSelectionBackend) ReviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	if b.readyFirst {
+		return pendingUntilDone[accounts.SubagentCandidates](ctx)
+	}
+	return b.candidates, nil
+}
+
+func (b *fakeSelectionBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string) (accounts.SubagentCandidates, error) {
+	if b.staged == nil {
+		return b.ReviewerCandidates(ctx)
+	}
+	var elapsed uint64
+	for _, stage := range b.staged {
+		var wait uint64
+		if stage.at > elapsed {
+			wait = stage.at - elapsed
+		}
+		if wait > 0 {
+			select {
+			case <-time.After(time.Duration(wait) * time.Second):
+			case <-ctx.Done():
+				return accounts.SubagentCandidates{}, ctx.Err()
+			}
+		}
+		elapsed = stage.at
+		fresh := false
+		for index := range stage.candidates.Offered {
+			if !slices.Contains(tried, stage.candidates.Offered[index].ProfileID) {
+				fresh = true
+			}
+		}
+		for _, entry := range stage.candidates.Unavailable {
+			if !slices.Contains(tried, entry[0]) {
+				fresh = true
+			}
+		}
+		if fresh {
+			return stage.candidates, nil
+		}
+	}
+	return accounts.SubagentCandidates{}, errors.New("no further profile offers the model")
+}
+
+func (b *fakeSelectionBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerAutoconfigureCandidates(ctx, b)
+}
+
+func (b *fakeSelectionBackend) ReviewerReadyCandidates(ctx context.Context, model string) (accounts.SubagentCandidates, error) {
+	if b.staged != nil {
+		return accounts.SubagentCandidates{}, nil
+	}
+	return b.candidates, nil
+}
+
+func (b *fakeSelectionBackend) SessionHandle(ctx context.Context, sessionID string) (*client.SessionHandle, error) {
+	return nil, nil
+}
+
+func (b *fakeSelectionBackend) Prompt(ctx context.Context, sessionID, text string) (uint64, error) {
+	return 0, errors.New("not used in this test")
+}
+
+func (b *fakeSelectionBackend) PromptWithID(ctx context.Context, sessionID, text string, commandID *string) (uint64, error) {
+	return DefaultPromptWithID(ctx, b, sessionID, text, commandID)
+}
+
+func (b *fakeSelectionBackend) SubmitHumanPromptWithID(ctx context.Context, sessionID, text string, commandID *string) (uint64, error) {
+	return DefaultSubmitHumanPromptWithID(ctx, b, sessionID, text, commandID)
+}
+
+func (b *fakeSelectionBackend) SetConfig(ctx context.Context, sessionID, key, value string) error {
+	return DefaultSetConfig(ctx, b, sessionID, key, value)
+}
+
+func (b *fakeSelectionBackend) SubagentHandedBack(ctx context.Context, childSessionID string) (bool, error) {
+	return DefaultSubagentHandedBack(ctx, b, childSessionID)
+}
+
+func (b *fakeSelectionBackend) TurnState(ctx context.Context, sessionID string) (*TurnState, error) {
+	return nil, nil
+}
+
+func (b *fakeSelectionBackend) TurnSummary(ctx context.Context, sessionID string, turn sessionruntime.TurnSpan) (core.TurnSummary, error) {
+	return core.TurnSummary{}, errors.New("not used in this test")
+}
+
+func (b *fakeSelectionBackend) StartFollowup(ctx context.Context, sessionID string, followup store.StartFollowup) error {
+	return errors.New("not used in this test")
+}
+
+func (b *fakeSelectionBackend) StartStatus(ctx context.Context, sessionID string) (sessionruntime.StartStatus, error) {
+	return nil, nil
+}
+
+func (b *fakeSelectionBackend) Transcript(ctx context.Context, sessionID string, afterSeq uint64, limit int, roles []core.TranscriptRole, finishedOnly bool) (*core.TranscriptPage, error) {
+	return nil, nil
+}
+
+func (b *fakeSelectionBackend) Diff(ctx context.Context, sessionID string, options DiffOptions) (string, error) {
+	return "", ExportErrorRefused{Message: "not used in this test"}
+}
+
+func (b *fakeSelectionBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
+	if sessionID != "parent" || path != "legacy.rs" {
+		return nil, ExportErrorFailed{Err: fmt.Errorf("unexpected read of %q in session %q", path, sessionID)}
+	}
+	return []byte("unselected\nselected\nevidence\nunselected\n"), nil
+}
+
+func (b *fakeSelectionBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+	return checkpoint.FetchedPath{}, ExportErrorRefused{Message: "not used in this test"}
+}
+
+func (b *fakeSelectionBackend) PushBranch(ctx context.Context, sessionID, branch string) (PushedBranch, error) {
+	return PushedBranch{}, ExportErrorRefused{Message: "not used in this test"}
+}
+
+func (b *fakeSelectionBackend) ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error) {
+	return ExportPatch{}, ExportErrorRefused{Message: "not used in this test"}
+}
+
+func (b *fakeSelectionBackend) Bundle(ctx context.Context, sessionID string) (BundleExport, error) {
+	return BundleExport{}, ExportErrorRefused{Message: "not used in this test"}
+}
+
+// pct is `Some(remaining)`.
+func percentLeft(remaining uint8) *uint8 { return &remaining }
+
+// candidate is the test's `candidate`.
+func profileCandidate(profileID string, remaining *uint8, models ...string) accounts.SubagentCandidate {
+	choices := make([]core.SessionConfigChoice, len(models))
+	for index, model := range models {
+		choices[index] = core.SessionConfigChoice{Value: model, Name: model}
+	}
+	var firstModel *string
+	if len(models) > 0 {
+		firstModel = ptr(models[0])
+	}
+	quota := accounts.CandidateQuota{Kind: accounts.CandidateQuotaUnknown}
+	if remaining != nil {
+		quota = accounts.CandidateQuota{
+			Kind:                    accounts.CandidateQuotaSubscription,
+			MonthlyPriceUsd:         nil,
+			RefreshedAtEpochSeconds: 0,
+			PaidCredits:             nil,
+			Windows: []client.QuotaWindow{{
+				Label:                "Week",
+				RemainingPercent:     remaining,
+				DurationSeconds:      nil,
+				ModelScope:           nil,
+				Used:                 nil,
+				Limit:                nil,
+				Resets:               nil,
+				ResetsAtEpochSeconds: nil,
+			}},
+		}
+	}
+	return accounts.SubagentCandidate{
+		ProfileID: profileID,
+		Harness:   core.HarnessKindCodex,
+		Choices: core.ProfileConfig{
+			Model:      firstModel,
+			Models:     choices,
+			Efforts:    []core.SessionConfigChoice{},
+			ObservedAt: 1,
+		},
+		Quota:             quota,
+		MayConsumeCredits: false,
+		Unhealthy:         nil,
+		CacheIdentity:     nil,
+	}
+}
+
+// ids is the test's `ids`.
+func candidateIDs(candidates []accounts.SubagentCandidate) []string {
+	out := make([]string, len(candidates))
+	for index := range candidates {
+		out[index] = candidates[index].ProfileID
+	}
+	return out
+}
+
+// efforts is the test's `efforts`.
+func effortChoices(values ...string) []core.SessionConfigChoice {
+	out := make([]core.SessionConfigChoice, len(values))
+	for index, value := range values {
+		out[index] = core.SessionConfigChoice{Value: value, Name: value}
+	}
+	return out
+}
+
+// failureOf is the ApiFailure an error is (Rust's `unwrap_err`).
+func selectionFailure(t testing.TB, err error) *ApiFailure {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected a failure, got none")
+	}
+	var failure *ApiFailure
+	if !errors.As(err, &failure) {
+		t.Fatalf("error %v is not an ApiFailure", err)
+	}
+	return failure
+}
+
+// selectionRefusal is `unwrap_err().message`.
+func selectionRefusal(t testing.TB, err error) string {
+	t.Helper()
+	return selectionFailure(t, err).Message
+}
+
+// requireSelected is `.unwrap()` of a selection.
+func requireSelected(t testing.TB, selected SubagentSelection, err error) SubagentSelection {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("selection failed: %v", err)
+	}
+	return selected
+}
+
+// mjolnirPolicy is `SubagentPolicy::Mjolnir { orchestrators: false,
+// straightforward: None, subtle: None }`.
+func mjolnirPolicy() *core.SubagentPolicy {
+	return &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+}
+
+func TestNewSpawnAssignmentsUseOnlyValidatedInstructions(t *testing.T) {
+	prompt, err := buildSubagentPrompt("  Read src/lib.rs:1-20 and report.\n")
+	if err != nil || prompt != "Read src/lib.rs:1-20 and report." {
+		t.Fatalf("prompt = %q, %v", prompt, err)
+	}
+	for _, text := range []string{"   ", " !shell"} {
+		if _, err := buildSubagentPrompt(text); err == nil {
+			t.Fatalf("%q was accepted", text)
+		}
+	}
+	if _, err := buildSubagentPrompt(strings.Repeat("🦀", maxSubagentContextBytes/4)); err != nil {
+		t.Fatalf("a handoff at the limit was refused: %v", err)
+	}
+	if _, err := buildSubagentPrompt(strings.Repeat("🦀", maxSubagentContextBytes/4+1)); err == nil {
+		t.Fatal("a handoff over the limit was accepted")
+	}
+	for _, member := range []struct{ key, value string }{
+		{"files", `[]`},
+		{"context", `"do not lose me"`},
+	} {
+		request := fmt.Sprintf(`{"task_name":"task", "instructions":"read src/lib.rs", %q:%s}`, member.key, member.value)
+		var decoded SpawnSubagentRequest
+		err := core.SerdeDecodeStruct([]byte(request), &decoded, true)
+		if err == nil {
+			t.Fatalf("a request with %s was accepted", member.key)
+		}
+		requireContains(t, err.Error(), "unknown field")
+		requireContains(t, err.Error(), "instructions")
+	}
+}
+
+func TestAcceptedLegacySpawnPreservesContextAndSourceRanges(t *testing.T) {
+	decoded, err := core.DecodeSubagentToolAction(json.RawMessage(`{
+		"action":"spawn", "params":{"task_name":"legacy", "instructions":"inspect", "context":"prior findings",
+		"files":[{"file":"legacy.rs", "ranges":[{"start":2,"end":3}]}]}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawn, ok := decoded.(core.SubagentToolActionSpawn)
+	if !ok {
+		t.Fatalf("spawn expected, got %T", decoded)
+	}
+	var ranges []LegacySubagentSourceRange
+	for _, file := range spawn.Files {
+		for _, sourceRange := range file.Ranges {
+			ranges = append(ranges, LegacySubagentSourceRange{File: file.File, Start: sourceRange.Start, End: sourceRange.End})
+		}
+	}
+	backend := &fakeSelectionBackend{}
+	prompt, err := BuildLegacySubagentPrompt(context.Background(), backend, "parent", spawn.Instructions, spawn.Context, ranges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(prompt, "inspect\n\n<parent_context>\nprior findings") {
+		t.Fatalf("prompt = %q", prompt)
+	}
+	if !strings.Contains(prompt, "     2  selected\n     3  evidence") {
+		t.Fatalf("%s", prompt)
+	}
+	if strings.Contains(prompt, "unselected") {
+		t.Fatalf("the prompt holds lines outside the range: %s", prompt)
+	}
+	longInstructions := strings.Repeat("x", 65_537)
+	got, err := BuildLegacySubagentPrompt(context.Background(), backend, "parent", longInstructions, nil, nil)
+	if err != nil || got != longInstructions {
+		t.Fatalf("long instructions answered %d bytes, %v", len(got), err)
+	}
+}
+
+// Hard-won: 435b4ed9: children used the parent's nearly depleted profile over one with quota
+func TestRankingPutsMostQuotaFirstThenUnknownApiAndEmptyAndTiesToTheParent(t *testing.T) {
+	api := profileCandidate("api", nil, "luna")
+	api.Quota = accounts.CandidateQuota{Kind: accounts.CandidateQuotaUsagePriced}
+	candidates := []accounts.SubagentCandidate{
+		api,
+		profileCandidate("unknown", nil, "luna"),
+		profileCandidate("b-other", percentLeft(40), "luna"),
+		profileCandidate("parent", percentLeft(40), "luna"),
+		profileCandidate("a-other", percentLeft(40), "luna"),
+		profileCandidate("high", percentLeft(90), "luna"),
+		profileCandidate("empty", percentLeft(0), "luna"),
+	}
+	rankTestCandidates(&candidates, ptr("parent"), "luna", 0, accounts.PlacementChild)
+	want := []string{"high", "parent", "a-other", "b-other", "unknown", "api"}
+	if got := candidateIDs(candidates); !slices.Equal(got, want) {
+		t.Fatalf("ranking = %v, want %v", got, want)
+	}
+}
+
+// A top-level launch ranks a profile inside a five-hour window below
+// unwindowed and unknown quota but above paid credits and usage-priced
+// profiles, which bill per request; a five-hour window that has already
+// reset, or an idle one with no reset time, is not in force. Child placements keep the plain quota order.
+
+func TestScopedExhaustionRanksOnlyTheScopedModelLast(t *testing.T) {
+	fable := profileCandidate("fable-profile", percentLeft(80), "claude-fable-5-1", "claude-opus-5")
+	if fable.Quota.Kind != accounts.CandidateQuotaSubscription {
+		t.Fatal("the fixture has a reading")
+	}
+	fable.Quota.PaidCredits = client.NewPaidCreditsLimited(1e12)
+	fable.Quota.Windows = append(fable.Quota.Windows, client.QuotaWindow{
+		Label:            "Week (Fable)",
+		RemainingPercent: percentLeft(0),
+		DurationSeconds:  ptr(int64(604_800)),
+		ModelScope:       ptr("fable"),
+	})
+	other := profileCandidate("other", percentLeft(40), "claude-fable-5-1", "claude-opus-5")
+
+	forFable := []accounts.SubagentCandidate{fable, other}
+	rankTestCandidates(&forFable, nil, "claude-fable-5-1", 1_000, accounts.PlacementChild)
+	if got := candidateIDs(forFable); !slices.Equal(got, []string{"other"}) {
+		t.Fatalf("for fable = %v, want [other]", got)
+	}
+
+	forOpus := []accounts.SubagentCandidate{fable, other}
+	rankTestCandidates(&forOpus, nil, "claude-opus-5", 1_000, accounts.PlacementChild)
+	if got := candidateIDs(forOpus); !slices.Equal(got, []string{"fable-profile", "other"}) {
+		t.Fatalf("for opus = %v, want [fable-profile other]", got)
+	}
+}
+
+func TestDrawingPicksInProportionToSubscriptionDollarsAndQuotaThenPaidBalances(t *testing.T) {
+	// A fixed stream proves the distribution and prevents one large paid
+	// wallet from jumping ahead of included subscription usage.
+	state := uint64(0x2545_f491_4f6c_dd1d)
+	unit := func() float64 {
+		state = state*6_364_136_223_846_793_005 + 1_442_695_040_888_963_407
+		return float64((state>>11)+1) / float64(uint64(1)<<53)
+	}
+	for _, mode := range []struct{ included, priceWeighted bool }{{true, false}, {true, true}, {false, true}} {
+		included, priceWeighted := mode.included, mode.priceWeighted
+		api := profileCandidate("api", nil, "luna")
+		api.Quota = accounts.CandidateQuota{Kind: accounts.CandidateQuotaUsagePriced}
+		profiles := []accounts.SubagentCandidate{
+			api,
+			profileCandidate("unknown", nil, "luna"),
+			profileCandidate("empty", percentLeft(0), "luna"),
+		}
+		for _, entry := range []struct {
+			id     string
+			amount int
+		}{{"sixty", 60}, {"thirty-a", 30}, {"thirty-b", 30}} {
+			var remaining uint8
+			switch {
+			case !included:
+				remaining = 0
+			case priceWeighted:
+				remaining = 90
+			default:
+				remaining = uint8(entry.amount)
+			}
+			profile := profileCandidate(entry.id, percentLeft(remaining), "luna")
+			if priceWeighted {
+				price := uint32(100)
+				if entry.amount == 60 {
+					price = 200
+				}
+				profile.Quota.MonthlyPriceUsd = &price
+			}
+			// Opposite paid weights while quota remains must have no effect.
+			var balance float64
+			if included {
+				if entry.amount == 60 {
+					balance = 0.01
+				} else {
+					balance = 1e12
+				}
+			} else {
+				balance = float64(entry.amount)
+			}
+			profile.Quota.PaidCredits = client.NewPaidCreditsLimited(balance)
+			profile.MayConsumeCredits = !included
+			profiles = append(profiles, profile)
+		}
+		const draws = 40_000
+		first := map[string]uint32{}
+		for range draws {
+			candidates := slices.Clone(profiles)
+			units := make([]float64, len(candidates))
+			for index := range units {
+				units[index] = unit()
+			}
+			drawTestCandidates(&candidates, ptr("thirty-b"), units, "luna", 0, accounts.PlacementChild)
+			var chosen *accounts.SubagentCandidate
+			if included {
+				if got := candidateIDs(candidates)[3:]; !slices.Equal(got, []string{"unknown", "api"}) {
+					t.Fatalf("tail = %v, want [unknown api]", got)
+				}
+				chosen = &candidates[0]
+			} else {
+				if candidates[0].ProfileID != "unknown" {
+					t.Fatalf("first = %s, want unknown", candidates[0].ProfileID)
+				}
+				if !slices.Contains(candidateIDs(candidates)[1:], "api") {
+					t.Fatalf("api is not among %v", candidateIDs(candidates)[1:])
+				}
+				chosen = &candidates[1]
+			}
+			first[chosen.ProfileID]++
+		}
+		share := func(id string) float64 {
+			count, ok := first[id]
+			if !ok {
+				t.Fatalf("%s was never drawn first: %v", id, first)
+			}
+			return float64(count) / float64(draws)
+		}
+		if included && !priceWeighted {
+			// Included subscriptions with equal prices and 60% vs 30% vs 30% remaining
+			// use 1% reserve floor and pace exponent alpha = 2.0:
+			// 59^2 : 29^2 : 29^2 => 0.6742 : 0.1629 : 0.1629.
+			w60 := math.Pow(59.0, 2)
+			w30 := math.Pow(29.0, 2)
+			total := w60 + 2.0*w30
+			for id, want := range map[string]float64{"sixty": w60 / total, "thirty-a": w30 / total, "thirty-b": w30 / total} {
+				if math.Abs(share(id)-want) >= 0.01 {
+					t.Fatalf("%s share %v, want %v: %v", id, share(id), want, first)
+				}
+			}
+		} else {
+			for id, want := range map[string]float64{"sixty": 0.5, "thirty-a": 0.25, "thirty-b": 0.25} {
+				if math.Abs(share(id)-want) >= 0.01 {
+					t.Fatalf("%s share %v, want %v: %v", id, share(id), want, first)
+				}
+			}
+		}
+	}
+}
+
+func TestAPinnedProfileMustBeEligibleAndOfferTheModel(t *testing.T) {
+	candidates := func() accounts.SubagentCandidates {
+		return accounts.SubagentCandidates{
+			Offered:     []accounts.SubagentCandidate{profileCandidate("codex", percentLeft(5), "luna")},
+			Unavailable: [][2]string{{"glm", "not signed in"}},
+		}
+	}
+	backend := &fakeSelectionBackend{candidates: candidates()}
+	choose := func(profile, model string) (SubagentSelection, error) {
+		return resolveModelProfileSelectionFrom(context.Background(), backend, candidates(), &profile, model,
+			effortRequirement{kind: effortRequirementAny}, nil,
+			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "codex"}, nil)
+	}
+	selected, err := choose("codex", "luna")
+	if got := requireSelected(t, selected, err).ProfileID; got != "codex" {
+		t.Fatalf("profile = %s, want codex", got)
+	}
+	_, err = choose("codex", "sol")
+	requireContains(t, selectionRefusal(t, err), `does not offer "sol"`)
+	_, err = choose("kimi", "luna")
+	requireContains(t, selectionRefusal(t, err), "unavailable")
+	_, err = choose("glm", "luna")
+	requireContains(t, selectionRefusal(t, err), "not signed in")
+}
+
+// Hard-won: 435b4ed9: same-harness profiles hid models needed by sub-agents
+func TestMergingKeepsTheBestOfEachSameModelGroup(t *testing.T) {
+	merged := mergeSameModels([]accounts.SubagentCandidate{
+		profileCandidate("codex2", percentLeft(3), "nova", "luna"),
+		profileCandidate("codex4", percentLeft(60), "luna", "nova"),
+		profileCandidate("deepseek", percentLeft(100), "flash"),
+		profileCandidate("codex3", percentLeft(20), "luna"),
+	}, "codex2", "nova", 0)
+	if got, want := candidateIDs(merged), []string{"deepseek", "codex4", "codex3"}; !slices.Equal(got, want) {
+		t.Fatalf("merged = %v, want %v", got, want)
+	}
+}
+
+// I1-2: a parent at `high` spawned Claude Haiku, which offers no efforts.
+// The child inherited `high`, and every explicit effort the parent tried
+// passed because it was checked against the profile's default model; the
+// child's first prompt then never ran ("this agent does not offer high as
+// a effort"). Efforts are the child model's own.
+// Hard-won: f67ed023: Haiku inherited an invalid effort from a sibling model and never ran its first prompt
+func TestAChildEffortComesFromTheEffortsItsOwnModelOffers(t *testing.T) {
+	got, err := childEffort("haiku", nil, nil, ptr("high"))
+	if err != nil || got != nil {
+		t.Fatalf("haiku inherited %v, %v", got, err)
+	}
+	got, err = childEffort("sonnet", effortChoices("low", "high"), nil, ptr("high"))
+	if err != nil || got == nil || *got != "high" {
+		t.Fatalf("sonnet took %v, %v", got, err)
+	}
+	got, err = childEffort("sonnet", effortChoices("low"), nil, ptr("high"))
+	if err != nil || got != nil {
+		t.Fatalf("sonnet without high took %v, %v", got, err)
+	}
+	_, err = childEffort("haiku", nil, ptr("low"), nil)
+	requireContains(t, selectionRefusal(t, err), "offers no effort choices")
+	_, err = childEffort("sonnet", effortChoices("low"), ptr("high"), nil)
+	requireContains(t, selectionRefusal(t, err), "choices: low")
+}
+
+// Hard-won: discovery failures with omitted effort panicked instead of refusing the spawn.
+func TestDefaultEffortSpawnReportsAllFailedModelDiscoveries(t *testing.T) {
+	choice := core.SubagentChoice{Model: "no-effort"}
+	backend := &fakeSelectionBackend{
+		discoveryFails: true,
+		config: core.SubagentConfig{
+			Straightforward: []core.SubagentChoice{choice},
+			Subtle:          []core.SubagentChoice{choice},
+		},
+		candidates: accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				profileCandidate("expired-first", percentLeft(90), "no-effort"),
+				profileCandidate("expired-second", percentLeft(50), "no-effort"),
+			},
+		},
+	}
+	_, err := ResolveSubagentPolicySelection(context.Background(), backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
+	message := selectionRefusal(t, err)
+	for _, detail := range []string{
+		"[subagents.straightforward]",
+		"harness default effort",
+		"no-effort",
+		"expired-first",
+		"expired-second",
+		"expired login",
+	} {
+		requireContains(t, message, detail)
+	}
+}
+
+func TestRedrawAfterFailedDiscoveryRechecksRunwayAgainstConcurrentReservations(t *testing.T) {
+	now := nowEpochSeconds()
+	reset := now + 3*86_400
+	offered := []accounts.SubagentCandidate{
+		profileCandidate("probe-fails-zero", percentLeft(99), "gpt-6.1-sol"),
+		profileCandidate("runway-one", percentLeft(10), "gpt-6.1-sol"),
+		profileCandidate("healthy-two", percentLeft(60), "gpt-6.1-sol"),
+	}
+	for index := range offered {
+		window := &offered[index].Quota.Windows[0]
+		window.DurationSeconds = ptr(int64(604_800))
+		// Put `probe-fails-zero` strongly behind weekly pace so it wins the
+		// first weighted draw reliably without needing `[quota] prefer`.
+		resetsAt := reset
+		if index == 0 {
+			resetsAt = now + 3_600
+		}
+		window.ResetsAtEpochSeconds = &resetsAt
+		if index > 0 {
+			offered[index].Choices.Efforts = effortChoices("high")
+		}
+	}
+	telemetryStore := accounts.NewQuotaTelemetryStore()
+	backend := &fakeSelectionBackend{
+		telemetryStore: telemetryStore,
+		candidates:     accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: [][2]string{}},
+	}
+	// The first draw is weighted; repeat within a small bound until the
+	// failing probe is drawn, then verify the redraw observes the placements
+	// made during that probe.
+	verified := false
+	for range 64 {
+		selected, err := resolveModelProfileSelectionFrom(context.Background(), backend,
+			accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: [][2]string{}},
+			nil, "gpt-6.1-sol", effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
+			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "probe-fails-zero"}, ptr("subtle"))
+		selected = requireSelected(t, selected, err)
+		// The selection is dropped at the end of its iteration.
+		selected.Reservation.Release()
+		if len(telemetryStore.Snapshot().RecentPlacements["runway-one"]) == 30 {
+			if selected.ProfileID != "healthy-two" {
+				t.Fatalf("profile = %s, want healthy-two", selected.ProfileID)
+			}
+			verified = true
+			break
+		}
+	}
+	if !verified {
+		t.Fatal("expected probe-fails-zero to be drawn first")
+	}
+}
+
+func TestReviewerUsesReadyProfileWithoutWaitingForPendingDiscovery(t *testing.T) {
+	backend := &fakeSelectionBackend{
+		readyFirst: true,
+		candidates: accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{profileCandidate("ready", percentLeft(70), "fixed")},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	selected, err := ResolveReviewerModelProfileSelection(ctx, backend, "fixed", ptr("high"), "reviewer")
+	if got := requireSelected(t, selected, err).ProfileID; got != "ready" {
+		t.Fatalf("profile = %s, want ready", got)
+	}
+}
+
+// A profile refused for the model must not hide another profile whose
+// capabilities could not be checked.
+func TestReviewerRefusalStillListsProfilesThatCouldNotBeChecked(t *testing.T) {
+	rateLimited := profileCandidate("rate-limited", percentLeft(70), "fixed")
+	rateLimited.Unhealthy = map[string]accounts.Unhealthy{
+		"fixed": {
+			Fault:   accounts.ProfileFaultRateLimited,
+			Until:   time.Unix(1_792_937_100, 0),
+			Message: "exceeded retry limit, last status: 429",
+		},
+	}
+	backend := &fakeSelectionBackend{
+		staged: []stagedCandidates{
+			{at: 0, candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{rateLimited}}},
+			{at: 0, candidates: accounts.SubagentCandidates{Unavailable: [][2]string{{"signed-out", "capability probe failed"}}}},
+		},
+	}
+	_, err := ResolveReviewerModelProfileSelection(context.Background(), backend, "fixed", nil, "reviewer")
+	message := selectionRefusal(t, err)
+	requireContains(t, message, "rate-limited until 2026-10-25 14:05:00 UTC")
+	requireContains(t, message, "Could not check: signed-out (capability probe failed)")
+}
+
+// A profile whose ID is the tail of an already listed one is still listed.
+func TestReviewerRefusalListsAnUncheckedProfileNamedLikeAListedOne(t *testing.T) {
+	stage := func(offered []accounts.SubagentCandidate, unavailable ...[2]string) stagedCandidates {
+		return stagedCandidates{at: 0, candidates: accounts.SubagentCandidates{Offered: offered, Unavailable: unavailable}}
+	}
+	backend := &fakeSelectionBackend{
+		staged: []stagedCandidates{
+			stage([]accounts.SubagentCandidate{profileCandidate("other", percentLeft(70), "flash")}, [2]string{"team-terra", "probe failed"}),
+			stage(nil, [2]string{"terra", "login expired"}),
+		},
+	}
+	_, err := ResolveReviewerModelProfileSelection(context.Background(), backend, "fixed", nil, "reviewer")
+	message := selectionRefusal(t, err)
+	if !strings.Contains(message, "team-terra (probe failed)") || !strings.Contains(message, "terra (login expired)") {
+		t.Fatalf("%s", message)
+	}
+}
+
+func TestLegacyPinnedReviewerKeepsItsProfileWhenAnotherOffersTheModel(t *testing.T) {
+	backend := &fakeSelectionBackend{
+		candidates: accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				profileCandidate("pinned", percentLeft(0), "fixed"),
+				profileCandidate("other", percentLeft(90), "fixed"),
+			},
+		},
+	}
+	selected, err := ResolvePinnedReviewerModelProfileSelection(context.Background(), backend, "pinned", "fixed", ptr("high"))
+	if got := requireSelected(t, selected, err).ProfileID; got != "pinned" {
+		t.Fatalf("profile = %s, want pinned", got)
+	}
+}
+
+func TestReviewerDrawKeepsQuotaAheadOfCachedPaidEfforts(t *testing.T) {
+	paid := profileCandidate("paid", percentLeft(0), "fixed")
+	paid.Choices.Efforts = []core.SessionConfigChoice{{Value: "high", Name: "High"}}
+	backend := &fakeSelectionBackend{
+		candidates: accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{paid, profileCandidate("subscription", percentLeft(80), "fixed")},
+		},
+	}
+	selected, err := resolveModelProfileSelectionMatching(context.Background(), backend, nil, "fixed",
+		effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
+		modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil)
+	if got := requireSelected(t, selected, err).ProfileID; got != "subscription" {
+		t.Fatalf("profile = %s, want subscription", got)
+	}
+}
+
+// Hard-won: a stalled effort probe refused a reviewer whose effort was configured.
+func TestReviewerConfiguredOrDefaultEffortSkipsStalledModelEffortProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &fakeSelectionBackend{
+			candidates: accounts.SubagentCandidates{
+				Offered: []accounts.SubagentCandidate{profileCandidate("stalled-default", percentLeft(80), "fixed")},
+			},
+		}
+		for _, entry := range []struct {
+			requirement effortRequirement
+			effort      *string
+		}{
+			{effortRequirement{kind: effortRequirementDefault}, nil},
+			{effortRequirement{kind: effortRequirementExact, exact: "high"}, ptr("high")},
+		} {
+			start := time.Now()
+			selected, err := resolveModelProfileSelectionMatching(context.Background(), backend, nil, "fixed",
+				entry.requirement, nil, modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil)
+			selected = requireSelected(t, selected, err)
+			if selected.ProfileID != "stalled-default" {
+				t.Fatalf("profile = %s, want stalled-default", selected.ProfileID)
+			}
+			if !equalOptionalString(selected.Effort, entry.effort) {
+				t.Fatalf("effort = %v, want %v", selected.Effort, entry.effort)
+			}
+			if !time.Now().Equal(start) {
+				t.Fatalf("the selection waited %v", time.Since(start))
+			}
+		}
+
+		// A preferred profile known not to offer the configured effort yields
+		// the slot to one whose efforts are unknown, still without probing,
+		// whether the efforts are known from its default model or from a
+		// completed discovery of this model.
+		lowOnly := profileCandidate("low-only", percentLeft(90), "fixed")
+		lowOnly.Choices.Efforts = []core.SessionConfigChoice{{Value: "low", Name: "Low"}}
+		cachedLow := profileCandidate("cached-low", percentLeft(80), "other", "fixed")
+		cachedNone := profileCandidate("cached-none", percentLeft(80), "other", "fixed")
+		backend = &fakeSelectionBackend{
+			candidates: accounts.SubagentCandidates{
+				Offered: []accounts.SubagentCandidate{lowOnly, cachedLow, cachedNone, profileCandidate("unknown", percentLeft(10), "fixed")},
+			},
+		}
+		// The draw is random; repeat so a profile wrongly kept is drawn.
+		for range 24 {
+			start := time.Now()
+			selected, err := resolveModelProfileSelectionMatching(context.Background(), backend, nil, "fixed",
+				effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
+				modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil)
+			selected = requireSelected(t, selected, err)
+			if selected.ProfileID != "unknown" {
+				t.Fatalf("profile = %s, want unknown", selected.ProfileID)
+			}
+			if !time.Now().Equal(start) {
+				t.Fatalf("the selection waited %v", time.Since(start))
+			}
+		}
+	})
+}
+
+func TestReviewerSelectionSharesSpawnEffortHealthAndDrawRules(t *testing.T) {
+	backend := &fakeSelectionBackend{
+		candidates: accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				profileCandidate("first", percentLeft(70), "no-effort", "fixed"),
+				profileCandidate("second", percentLeft(70), "no-effort", "fixed"),
+			},
+		},
+	}
+	ctx := context.Background()
+	selected, err := ResolveReviewerModelProfileSelection(ctx, backend, "fixed", ptr("high"), "reviewer")
+	selected = requireSelected(t, selected, err)
+	if !equalOptionalString(selected.Effort, ptr("high")) {
+		t.Fatalf("effort = %v, want high", selected.Effort)
+	}
+	_, err = ResolveReviewerModelProfileSelection(ctx, backend, "missing", nil, "reviewer")
+	requireContains(t, selectionRefusal(t, err), "no enabled profile")
+	sawDifferentProfiles := false
+	for range 48 {
+		first, err := ResolveReviewerModelProfileSelection(ctx, backend, "no-effort", nil, "reviewer")
+		first = requireSelected(t, first, err)
+		second, err := ResolveReviewerModelProfileSelection(ctx, backend, "no-effort", nil, "reviewer")
+		second = requireSelected(t, second, err)
+		if first.Effort != nil || second.Effort != nil {
+			t.Fatalf("efforts = %v and %v, want none", first.Effort, second.Effort)
+		}
+		sawDifferentProfiles = sawDifferentProfiles || first.ProfileID != second.ProfileID
+	}
+	if !sawDifferentProfiles {
+		t.Fatal("same-model reviewer slots never drew different profiles")
+	}
+}
+
+// Hard-won: #1534: exact alias matching stranded Antigravity's Claude quota.
+func TestSonnetAliasBalancesScopedQuotaAndLaunchesEachHarnessValue(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "fixtures", "claude-antigravity-models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded map[string][]core.SessionConfigChoice
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []struct {
+		claudeLeft, geminiLeft uint8
+		expected, value        string
+	}{
+		{0, 100, "gemini", "claude-sonnet-5-5"},
+		{100, 0, "claude", "sonnet"},
+	} {
+		claude := profileCandidate("claude", percentLeft(scenario.claudeLeft), "sonnet")
+		claude.Harness = core.HarnessKindClaude
+		claude.Choices.Models = slices.Clone(recorded["claude"])
+		claude.Choices.Model = ptr("opus")
+		gemini := profileCandidate("gemini", percentLeft(scenario.geminiLeft), "claude-sonnet-5-5")
+		gemini.Harness = core.HarnessKindAntigravity
+		gemini.Choices.Models = slices.Clone(recorded["antigravity"])
+		gemini.Choices.Model = ptr("gemini-4-carbon")
+		if gemini.Quota.Kind == accounts.CandidateQuotaSubscription {
+			gemini.Quota.Windows[0].ModelScope = ptr("claude,gpt")
+			unrelated := gemini.Quota.Windows[0]
+			unrelated.ModelScope = ptr("gemini")
+			unrelated.RemainingPercent = percentLeft(0)
+			gemini.Quota.Windows = append(gemini.Quota.Windows, unrelated)
+		}
+		for _, entry := range []*accounts.SubagentCandidate{&claude, &gemini} {
+			entry.Choices.Efforts = []core.SessionConfigChoice{{Value: "high", Name: "High"}}
+		}
+		// An always-full account running an older Sonnet must never join this draw.
+		stale := profileCandidate("stale", percentLeft(100), "sonnet")
+		stale.Choices.Models[0].Name = "Sonnet 5"
+		backend := &fakeSelectionBackend{
+			config: core.SubagentConfig{
+				Straightforward: []core.SubagentChoice{{Model: "sonnet", Effort: ptr("high")}},
+			},
+			candidates: accounts.SubagentCandidates{
+				Offered: []accounts.SubagentCandidate{stale, gemini, claude},
+			},
+		}
+		for _, request := range []string{"sonnet", "claude-sonnet-5-5"} {
+			selected, err := ResolveOracleSelection(context.Background(), backend, "parent",
+				[]core.SubagentChoice{{Model: request, Effort: ptr("high")}})
+			selected = requireSelected(t, selected, err)
+			if selected.ProfileID != scenario.expected || selected.Model != scenario.value || !equalOptionalString(selected.Effort, ptr("high")) {
+				t.Fatalf("%s selected (%s, %s, %v), want (%s, %s, high)", request,
+					selected.ProfileID, selected.Model, selected.Effort, scenario.expected, scenario.value)
+			}
+			reviewer, err := ResolveReviewerModelProfileSelection(context.Background(), backend, request, ptr("high"), "reviewer")
+			reviewer = requireSelected(t, reviewer, err)
+			if reviewer.ProfileID != selected.ProfileID || reviewer.Model != selected.Model ||
+				!equalOptionalString(reviewer.Effort, selected.Effort) || reviewer.FastMode != selected.FastMode {
+				t.Fatalf("%s: reviewer %+v differs from the oracle's %+v", request, reviewer, selected)
+			}
+		}
+		selected, err := ResolveSubagentPolicySelection(context.Background(), backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
+		selected = requireSelected(t, selected, err)
+		if selected.ProfileID != scenario.expected || selected.Model != scenario.value {
+			t.Fatalf("policy selected (%s, %s), want (%s, %s)", selected.ProfileID, selected.Model, scenario.expected, scenario.value)
+		}
+	}
+}
+
+func TestMultiChoiceCategoryExpandsAcrossConfiguredPeers(t *testing.T) {
+	choice := func(model string) core.SubagentChoice { return core.SubagentChoice{Model: model} }
+	backend := &fakeSelectionBackend{
+		config: core.SubagentConfig{
+			Straightforward: []core.SubagentChoice{choice("claude-sonnet-4-6"), choice("gpt-5.4-mini")},
+		},
+		candidates: accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				profileCandidate("claude-exhausted", percentLeft(0), "claude-sonnet-4-6"),
+				profileCandidate("codex-ready", percentLeft(80), "gpt-5.4-mini"),
+			},
+		},
+	}
+	selected, err := ResolveSubagentPolicySelection(context.Background(), backend, "claude-exhausted", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
+	selected = requireSelected(t, selected, err)
+	if selected.ProfileID != "codex-ready" || selected.Model != "gpt-5.4-mini" {
+		t.Fatalf("selected (%s, %s), want (codex-ready, gpt-5.4-mini)", selected.ProfileID, selected.Model)
+	}
+}
+
+func TestTaskTypeSpawnUsesGlobalChoicesAndQuotaRankedEnabledProfiles(t *testing.T) {
+	candidates := accounts.SubagentCandidates{
+		Offered: []accounts.SubagentCandidate{
+			// No quota left, so the weighted draw never puts it first.
+			profileCandidate("parent", nil, "fixed", "no-effort"),
+			profileCandidate("best", percentLeft(70), "fixed", "no-effort"),
+			profileCandidate("full-but-wrong-effort", percentLeft(100), "fixed"),
+		},
+	}
+	config := core.SubagentConfig{
+		Straightforward: []core.SubagentChoice{{Model: "no-effort"}},
+		Subtle:          []core.SubagentChoice{{Model: "fixed", Effort: ptr("high")}},
+	}
+	backend := &fakeSelectionBackend{config: config, candidates: candidates}
+	ctx := context.Background()
+	for _, entry := range []struct {
+		taskType core.SubagentTaskType
+		model    string
+		effort   *string
+	}{
+		{core.SubagentTaskTypeStraightforward, "no-effort", nil},
+		{core.SubagentTaskTypeSubtle, "fixed", ptr("high")},
+	} {
+		selected, err := ResolveSubagentPolicySelection(ctx, backend, "parent", mjolnirPolicy(), entry.taskType)
+		selected = requireSelected(t, selected, err)
+		if selected.ProfileID != "best" || selected.Model != entry.model || !equalOptionalString(selected.Effort, entry.effort) {
+			t.Fatalf("%s selected (%s, %s, %v), want (best, %s, %v)", entry.taskType,
+				selected.ProfileID, selected.Model, selected.Effort, entry.model, entry.effort)
+		}
+	}
+
+	// A profile whose sessions just failed at the provider is skipped for
+	// that model despite its quota; with none left, the refusal says until
+	// when (#1361).
+	marked := func(profiles ...string) SubagentBackend {
+		marked := accounts.SubagentCandidates{Offered: slices.Clone(candidates.Offered)}
+		for index := range marked.Offered {
+			if slices.Contains(profiles, marked.Offered[index].ProfileID) {
+				marked.Offered[index].Unhealthy = map[string]accounts.Unhealthy{
+					"fixed": {
+						Fault:   accounts.ProfileFaultRateLimited,
+						Until:   time.Unix(1_792_937_100, 0),
+						Message: "exceeded retry limit, last status: 429",
+					},
+				}
+			}
+		}
+		return &fakeSelectionBackend{config: config, candidates: marked}
+	}
+	selected, err := ResolveSubagentPolicySelection(ctx, marked("best"), "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
+	if got := requireSelected(t, selected, err).ProfileID; got != "parent" {
+		t.Fatalf("profile = %s, want parent", got)
+	}
+	_, err = ResolveSubagentPolicySelection(ctx, marked("best", "parent"), "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
+	requireContains(t, selectionRefusal(t, err),
+		"profile best is rate-limited until 2026-10-25 14:05:00 UTC (exceeded retry limit, last status: 429)")
+	unconfigured := &fakeSelectionBackend{candidates: candidates}
+	mixedPolicy := &core.SubagentPolicy{
+		Mode:   core.SubagentPolicyMjolnir,
+		Subtle: &core.SubagentChoice{Model: "fixed", Effort: ptr("high")},
+	}
+	for _, entry := range []struct {
+		taskType core.SubagentTaskType
+		model    string
+		effort   *string
+	}{
+		{core.SubagentTaskTypeStraightforward, "no-effort", nil},
+		{core.SubagentTaskTypeSubtle, "fixed", ptr("high")},
+	} {
+		selected, err := ResolveSubagentPolicySelection(ctx, backend, "parent", mixedPolicy, entry.taskType)
+		selected = requireSelected(t, selected, err)
+		if selected.ProfileID != "best" || selected.Model != entry.model || !equalOptionalString(selected.Effort, entry.effort) {
+			t.Fatalf("%s selected (%s, %s, %v), want (best, %s, %v)", entry.taskType,
+				selected.ProfileID, selected.Model, selected.Effort, entry.model, entry.effort)
+		}
+	}
+	_, err = ResolveSubagentPolicySelection(ctx, unconfigured, "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
+	message := selectionRefusal(t, err)
+	requireContains(t, message, "[subagents.subtle]")
+	requireContains(t, message, "--subagent-subtle")
+
+	// With only straightforward configured, a subtle request names the
+	// type the parent can use.
+	straightforwardOnly := &fakeSelectionBackend{
+		config: core.SubagentConfig{Straightforward: []core.SubagentChoice{{Model: "no-effort"}}},
+		candidates: accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{profileCandidate("best", percentLeft(70), "no-effort")},
+		},
+	}
+	policy := mjolnirPolicy()
+	_, err = ResolveSubagentPolicySelection(ctx, straightforwardOnly, "parent", policy, core.SubagentTaskTypeSubtle)
+	requireContains(t, selectionRefusal(t, err), "task_type `straightforward`")
+	selected, err = ResolveSubagentPolicySelection(ctx, straightforwardOnly, "parent", policy, core.SubagentTaskTypeStraightforward)
+	if got := requireSelected(t, selected, err).Model; got != "no-effort" {
+		t.Fatalf("model = %s, want no-effort", got)
+	}
+}
+
+func TestUnhealthyHigherValueModelOnSharedPoolFallsBackToHealthySibling(t *testing.T) {
+	sharedProfile := profileCandidate("codex1", percentLeft(80), "gpt-6.1-luna", "gpt-6.1-sol")
+	sharedProfile.Unhealthy = map[string]accounts.Unhealthy{
+		"gpt-6.1-luna": {
+			Fault:   accounts.ProfileFaultRateLimited,
+			Message: "rate limited",
+			Until:   time.Now().Add(300 * time.Second),
+		},
+	}
+	backend := &fakeSelectionBackend{
+		config: core.SubagentConfig{
+			Straightforward: []core.SubagentChoice{{Model: "gpt-6.1-luna"}, {Model: "gpt-6.1-sol"}},
+		},
+		candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{sharedProfile}},
+	}
+	selected, err := ResolveSubagentPolicySelection(context.Background(), backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
+	if err != nil {
+		t.Fatalf("healthy sibling model on the same pool must still be selected: %v", err)
+	}
+	if selected.ProfileID != "codex1" || selected.Model != "gpt-6.1-sol" {
+		t.Fatalf("selected (%s, %s), want (codex1, gpt-6.1-sol)", selected.ProfileID, selected.Model)
+	}
+}
+
+func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["claude-low"] = core.NewHarnessProfile(core.HarnessKindClaude, "/profiles/claude-low")
+	config.Profiles["claude-high"] = core.NewHarnessProfile(core.HarnessKindClaude, "/profiles/claude-high")
+	config.Profiles["kimi-full"] = core.NewHarnessProfile(core.HarnessKindKimi, "/profiles/kimi-full")
+
+	makeCandidate := func(id string, harness core.HarnessKind, remaining uint8) accounts.SubagentCandidate {
+		entry := profileCandidate(id, percentLeft(remaining), "default-model")
+		entry.Harness = harness
+		return entry
+	}
+	backend := &fakeSelectionBackend{
+		candidates: accounts.SubagentCandidates{
+			Offered: []accounts.SubagentCandidate{
+				makeCandidate("claude-low", core.HarnessKindClaude, 0),
+				makeCandidate("claude-high", core.HarnessKindClaude, 80),
+				makeCandidate("kimi-full", core.HarnessKindKimi, 100),
+			},
+		},
+	}
+
+	selected, err := ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderAnthropic{}, nil)
+	if err != nil {
+		t.Fatalf("Anthropic should pick the non-exhausted Claude profile: %v", err)
+	}
+	if selected.ProfileID != "claude-high" {
+		t.Fatalf("profile = %s, want claude-high", selected.ProfileID)
+	}
+	selected.Reservation.Release()
+
+	_, err = ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderGoogle{}, nil)
+	if err == nil {
+		t.Fatal("provider with no enabled profiles must fail")
+	}
+	if message := selectionRefusal(t, err); !strings.Contains(message, "Google") {
+		t.Fatalf("unexpected error: %s", message)
+	}
+}
+
+func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		session := firstSession(snapshot)
+		session.HarnessKind = "codex"
+		session.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	})
+	snapshot := server.snapshotTx.Borrow()
+	parent := firstSession(&snapshot).ID
+
+	// The child reaches the snapshot a moment after the spawn returns from the
+	// controller, which is what happens in a live daemon.
+	var publisher sync.WaitGroup
+	publisher.Add(1)
+	go func() {
+		defer publisher.Done()
+		time.Sleep(150 * time.Millisecond)
+		server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
+			child := *firstSession(snapshot)
+			child.ID = spawnedChild
+			child.Title = "spawned child"
+			snapshot.Sessions.Push(child)
+		})
+	}()
+
+	response := postJSON(app, fmt.Sprintf("/api/v1/sessions/%s/subagents", parent), apiBearer,
+		`{"task_name":"probe","instructions":"say ready"}`)
+	publisher.Wait()
+
+	if response.Code != 201 {
+		t.Fatalf("status = %d, want 201: %s", response.Code, response.Body.String())
+	}
+	body := jsonBody(t, response)
+	if got := body["session"].(map[string]any)["id"]; got != spawnedChild {
+		t.Fatalf("session id = %v, want %s: %v", got, spawnedChild, body)
+	}
+	if body["task_name"] != "probe" {
+		t.Fatalf("task_name = %v", body["task_name"])
+	}
+	if _, present := body["request_key"]; present {
+		t.Fatalf("the response carries a request_key: %v", body)
+	}
+}
+
+func TestTheSubagentListApiExcludesReviewerChildren(t *testing.T) {
+	if !inIsolatedStore(t, "TestTheSubagentListApiExcludesReviewerChildren") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	parent := store.CheckpointTestSession("session-1")
+	child := store.CheckpointTestSession("review-child")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	relation := core.SubagentRecord{
+		TaskType:         nil,
+		SpawnWorktree:    nil,
+		ResumeWithParent: false,
+		Kind:             core.SubagentKindReviewer,
+		ReviewerLaunch:   nil,
+		ChildSessionID:   child.ID,
+		ParentSessionID:  parent.ID,
+		TaskName:         "review",
+		ProfileID:        "codex",
+		Model:            nil,
+		Effort:           nil,
+		WorkingDirectory: "",
+		InitialPrompt:    "review",
+		RequestKey:       "review-child-request",
+		CreatedAt:        parent.CreatedAt,
+		NoticedTurn:      nil,
+		ReportedFinish:   nil,
+		HandbackTool:     true,
+		Orchestrator:     false,
+	}
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := getWith(app, "/api/v1/sessions/session-1/subagents", apiBearer)
+	if response.Code != 200 {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	requireJSONEqual(t, mustMarshal(t, jsonBody(t, response)["subagents"]), `[]`)
+}
