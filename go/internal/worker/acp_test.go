@@ -456,7 +456,7 @@ func acpTestsStartDrive(transport ByteStreams, spec LaunchSpec, requests <-chan 
 // does. Aborting it is its shutdown signal.
 func acpTestsStartRun(spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue) *acpTestsDriver {
 	return acpTestsSpawn(func(ctx context.Context) (SessionRestart, error) {
-		return nil, RunWithShutdown(ctx, spec, requests, events)
+		return nil, RunWithShutdown(ctx, spec, requests, RuntimeEventSenderFrom(events))
 	})
 }
 

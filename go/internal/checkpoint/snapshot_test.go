@@ -261,6 +261,17 @@ func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 	if !slices.ContainsFunc(snap.Metadata.Notices, func(notice string) bool { return strings.Contains(notice, "stale") }) {
 		t.Fatalf("notices %q", snap.Metadata.Notices)
 	}
+	snapGit(r.checkout, "remote", "set-url", "origin", "../origin.git")
+	snap = snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "relative"), nil, nil))
+	// `..` resolves through the filesystem, so compare canonical paths (a
+	// temporary directory can sit under a symlink, as on macOS).
+	origin := snapMust(core.Canonicalize(r.origin))
+	if snap.Metadata.OriginURL == nil || *snap.Metadata.OriginURL != origin {
+		t.Fatalf("origin URL %v, want %q", snap.Metadata.OriginURL, origin)
+	}
+	snapMustDo(os.Rename(r.checkout, filepath.Join(r.temp, "retired")))
+	relativeRestored := r.provision("relative-restored")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, relativeRestored))
 }
 
 // liveCaptureWriter commits to the repository once, right after the first
@@ -744,7 +755,8 @@ func newHostGit(path string, name string) hostGit {
 }
 
 func scopedItemPath(root string, checkout CheckoutKey, path string) UntrackedItem {
-	identity := snapMust(FileIdentityOf(snapMust(os.Lstat(filepath.Join(root, path)))))
+	fullPath := filepath.Join(root, path)
+	identity := snapMust(untrackedFileIdentity(fullPath, snapMust(os.Lstat(fullPath))))
 	return core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: checkout, Path: path, Identity: identity}
 }
 
@@ -1575,15 +1587,21 @@ func TestStructuralGitStateRefusesPublishedLeftoversAndCleanModuleWorktreesAndWa
 	outside := filepath.Join(root.temp, "outside-root-with-module")
 	snapGit(root.checkout, "worktree", "add", "--detach", outside)
 	snapGit(outside, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "sub")
+	locked := filepath.Join(root.temp, "locked-external")
+	snapGit(root.checkout, "worktree", "add", "--detach", locked)
+	snapGit(root.checkout, "worktree", "lock", locked)
 	_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "structure.pack"), anyConsent(), nil)
 	if _, ok := refusedAs[SnapshotRefusedUnrepresentedGitState](err); !ok {
 		t.Fatalf("%v", err)
 	}
 	message := err.Error()
-	for _, path := range []string{leftover, linked, outside} {
+	for _, path := range []string{leftover, linked, locked} {
 		if !strings.Contains(message, path) {
 			t.Fatalf("%s missing from %s", path, message)
 		}
+	}
+	if strings.Contains(message, outside) {
+		t.Fatalf("%s is in %s", outside, message)
 	}
 	if !strings.Contains(message, "worktree remove --force") {
 		t.Fatal(message)
@@ -2222,7 +2240,7 @@ func TestHistoryCutoffCaptureAndRestoreWithoutOriginOrLaterHistory(t *testing.T)
 	// Live capture obeys the same cutoff even if the agent added an origin.
 	originURL := fileDirectoryURL(r.origin)
 	live := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, cutoffCheckout, filepath.Join(r.temp, "live-cutoff.pack"),
-		&originURL, nil, &[]string{cutoff}))
+		&originURL, nil, &[]string{cutoff}, false, false))
 	if !live.Metadata.HistoryCutoff {
 		t.Fatal("the live capture is not a history cutoff")
 	}
@@ -2516,13 +2534,8 @@ func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *te
 		}
 
 		input := snapMust(ManagedCloneSnapshotInput("project", repo.checkout, nil, "", nil))
-		fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
-
-		if len(fixed.MovedWorktrees) != 0 {
-			t.Fatalf("%+v", fixed)
-		}
-		if want := []string{external + " (.mj/worktrees escapes clone)"}; !reflect.DeepEqual(fixed.SkippedWorktrees, want) {
-			t.Fatalf("%q, want %q", fixed.SkippedWorktrees, want)
+		if _, err := ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}); err == nil {
+			t.Fatal("a managed destination that escapes the clone was accepted")
 		}
 		if info, err := os.Stat(external); err != nil || !info.IsDir() {
 			t.Fatal("external worktree must stay in place")
@@ -2583,7 +2596,6 @@ func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
 func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *testing.T) {
 	root := newSnapRepo(t)
 	fixtureRoot := snapMust(filepath.EvalSymlinks(root.temp))
-	checkoutRoot := snapMust(filepath.EvalSymlinks(root.checkout))
 	module := newSnapRepo(t)
 	sub := addSubmodule(root, module)
 	inside := filepath.Join(root.checkout, ".mj/worktrees/inside")
@@ -2609,18 +2621,12 @@ func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *test
 	snapGit(root.checkout, "worktree", "lock", external[2])
 	input := snapMust(ManagedCloneSnapshotInput("project", root.checkout, nil, "", nil))
 	fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
-	if len(fixed.ClearedHiddenPaths) != 6 || len(fixed.MovedWorktrees) != 2 || len(fixed.SkippedWorktrees) != 1 {
+	if len(fixed.ClearedHiddenPaths) != 6 || len(fixed.MovedWorktrees) != 0 || len(fixed.SkippedWorktrees) != 1 {
 		t.Fatalf("%+v", fixed)
 	}
-	if fixed.MovedWorktrees[0].To == fixed.MovedWorktrees[1].To {
-		t.Fatal("two worktrees moved to one place")
-	}
-	for _, tree := range fixed.MovedWorktrees {
-		if _, inside := snapshotStripPrefix(tree.To, filepath.Join(checkoutRoot, ".mj/worktrees")); !inside {
-			t.Fatalf("%s moved outside the clone", tree.To)
-		}
-		if _, err := os.Stat(filepath.Join(tree.To, "file")); err != nil {
-			t.Fatal(err)
+	for _, path := range external {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s: %v", path, err)
 		}
 	}
 	if _, err := os.Stat(external[2]); err != nil {
@@ -2644,8 +2650,470 @@ func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *test
 	}
 }
 
-// snapshotStripPrefix is Rust's Path::starts_with for the test.
-func snapshotStripPrefix(path, base string) (string, bool) {
-	rest, ok := strings.CutPrefix(path, strings.TrimRight(base, "/")+"/")
-	return rest, ok || path == base
+// Hard-won: #1762: external linked worktrees could not move across filesystems.
+func TestExternalWorktreesCaptureInPlaceAndRestoreUnderStableNames(t *testing.T) {
+	root := newSnapRepo(t)
+	paths := []string{
+		filepath.Join(root.temp, "a/lane"),
+		filepath.Join(root.temp, "b/lane"),
+	}
+	for _, path := range paths {
+		snapMustDo(os.MkdirAll(filepath.Dir(path), 0o777))
+		snapGit(root.checkout, "worktree", "add", "--detach", path, "HEAD")
+	}
+	snapMustDo(os.WriteFile(filepath.Join(paths[0], "unique"), []byte("commit\n"), 0o644))
+	snapGit(paths[0], "add", "unique")
+	snapGit(paths[0], "commit", "-m", "detached")
+	head := snapGit(paths[0], "rev-parse", "HEAD")
+	snapMustDo(os.WriteFile(filepath.Join(paths[0], "file"), []byte("staged\n"), 0o644))
+	snapGit(paths[0], "add", "file")
+	snapMustDo(os.WriteFile(filepath.Join(paths[0], "file"), []byte("unstaged\n"), 0o644))
+	snapMustDo(os.WriteFile(filepath.Join(paths[0], "untracked"), []byte("secret"), 0o644))
+	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
+	if len(inventory.Worktrees) != 2 {
+		t.Fatalf("worktrees %d", len(inventory.Worktrees))
+	}
+	if len(inventory.UnrepresentedWorktrees) != 0 {
+		t.Fatalf("unrepresented worktrees %v", inventory.UnrepresentedWorktrees)
+	}
+	if len(inventory.Notices) != 2 {
+		t.Fatalf("notices %q", inventory.Notices)
+	}
+	findTree := func(directory string) NestedInventory {
+		index := slices.IndexFunc(inventory.Worktrees, func(nested NestedInventory) bool {
+			return nested.Inventory.sourceDirectory == directory
+		})
+		if index < 0 {
+			t.Fatalf("no inventory for %s", directory)
+		}
+		return inventory.Worktrees[index]
+	}
+	first := findTree(paths[0])
+	relative := first.Path
+	other := findTree(paths[1]).Path
+	if inventory.Worktrees[0].Path == inventory.Worktrees[1].Path {
+		t.Fatal("two external worktrees share a destination")
+	}
+	if len(first.Inventory.Untracked) != 1 {
+		t.Fatalf("untracked %v", first.Inventory.Untracked)
+	}
+	consent := CaptureConsent{
+		Untracked:  UntrackedConsent{Kind: core.ConsentNone},
+		Operations: OperationConsent{Kind: core.ConsentNone},
+	}
+	if _, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+		filepath.Join(root.temp, "refused"), consent, nil); err == nil {
+		t.Fatal("capture without consent succeeded")
+	}
+	shown := first.Inventory.Untracked[0]
+	stale := core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: shown.Checkout, Path: shown.Path, Identity: shown.Identity}
+	snapMustDo(os.WriteFile(filepath.Join(paths[0], "untracked"), []byte("changed secret and size"), 0o644))
+	staleConsent := CaptureConsent{
+		Untracked:  UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{stale}},
+		Operations: OperationConsent{Kind: core.ConsentNone},
+	}
+	if _, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+		filepath.Join(root.temp, "stale"), staleConsent, nil); err == nil {
+		t.Fatal("capture with stale consent succeeded")
+	}
+	staged := snapGit(paths[0], "diff", "--cached")
+	unstaged := snapGit(paths[0], "diff")
+	snapshot := root.capture(CheckoutOwnershipManaged())
+	for _, path := range paths {
+		if !checkpointExists(path) {
+			t.Fatalf("%s was removed", path)
+		}
+	}
+	if !checkpointExists(filepath.Join(paths[0], "untracked")) {
+		t.Fatal("capture removed the untracked file")
+	}
+	restoredRoot := root.restore(snapshot)
+	if !checkpointExists(filepath.Join(restoredRoot, other, "file")) {
+		t.Fatal("the second worktree was not restored")
+	}
+	restored := filepath.Join(restoredRoot, relative)
+	if got := snapGit(restored, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("restored HEAD %s, want %s", got, head)
+	}
+	if got := snapGit(restored, "diff", "--cached"); got != staged {
+		t.Fatalf("restored staged diff %q, want %q", got, staged)
+	}
+	if got := snapGit(restored, "diff"); got != unstaged {
+		t.Fatalf("restored diff %q, want %q", got, unstaged)
+	}
+	if checkpointExists(filepath.Join(restored, "untracked")) {
+		t.Fatal("the untracked file was restored")
+	}
+}
+
+// Hard-won: #1762: a legacy linked session must not capture or abort sibling worktrees.
+func TestLegacyLinkedCheckoutExcludesSiblingWorktree(t *testing.T) {
+	root := newSnapRepo(t)
+	session := filepath.Join(root.temp, "session-wt")
+	sibling := filepath.Join(root.temp, "sibling-wt")
+	for _, path := range []string{session, sibling} {
+		snapGit(root.checkout, "worktree", "add", "--detach", path, "HEAD")
+	}
+	snapMustDo(os.WriteFile(filepath.Join(sibling, "file"), []byte("sibling secret\n"), 0o644))
+	admin := strings.TrimSpace(snapGit(sibling, "rev-parse", "--absolute-git-dir"))
+	head := snapGit(sibling, "rev-parse", "HEAD")
+	snapMustDo(os.WriteFile(filepath.Join(admin, "MERGE_HEAD"), []byte(head), 0o644))
+	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, session, CheckoutOwnershipManaged()))
+	if len(inventory.Worktrees) != 0 {
+		t.Fatalf("worktrees %v", inventory.Worktrees)
+	}
+	snapshot := snapMust(CaptureWorkspaceSnapshot(fileGit{}, session, CheckoutOwnershipManaged(),
+		filepath.Join(root.temp, "session-pack"), anyConsent(), nil))
+	if len(snapshot.Metadata.Worktrees) != 0 {
+		t.Fatalf("worktrees %v", snapshot.Metadata.Worktrees)
+	}
+	if got := checkpointReadFile(t, filepath.Join(sibling, "file")); string(got) != "sibling secret\n" {
+		t.Fatalf("sibling file %q", got)
+	}
+	if !checkpointExists(filepath.Join(admin, "MERGE_HEAD")) {
+		t.Fatal("the sibling's operation was aborted")
+	}
+	restored := root.restore(snapshot)
+	if got := checkpointReadFile(t, filepath.Join(restored, "file")); string(got) == "sibling secret\n" {
+		t.Fatal("the sibling's file was captured")
+	}
+}
+
+// Hard-won: #1762: linked checkout remediation must target the external index.
+func TestExternalWorktreeCollisionLiveAndHiddenIndex(t *testing.T) {
+	root := newSnapRepo(t)
+	outside := filepath.Join(root.temp, "outside")
+	snapGit(root.checkout, "worktree", "add", "--detach", outside, "HEAD")
+	first := snapMust(discoverLinkedWorktreesScoped(fileGit{}, root.checkout, worktreeScopeIncludeExternalRoot))
+	occupied := filepath.Join(root.checkout, first[0].relative)
+	snapMustDo(os.MkdirAll(occupied, 0o777))
+	second := snapMust(discoverLinkedWorktreesScoped(fileGit{}, root.checkout, worktreeScopeIncludeExternalRoot))
+	if first[0].relative == second[0].relative {
+		t.Fatal("an occupied destination was reused")
+	}
+	if !strings.HasSuffix(second[0].relative, "-2") {
+		t.Fatalf("relative %q", second[0].relative)
+	}
+	live := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, root.checkout, filepath.Join(root.temp, "live"),
+		nil, nil, nil, false, true))
+	if live.Metadata.Worktrees[0].RelativePath != second[0].relative {
+		t.Fatalf("relative path %q, want %q", live.Metadata.Worktrees[0].RelativePath, second[0].relative)
+	}
+	snapGit(outside, "update-index", "--skip-worktree", "--", "file")
+	input := snapMust(ManagedCloneSnapshotInput("project", root.checkout, nil, "", nil))
+	fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+	if len(fixed.ClearedHiddenPaths) != 1 {
+		t.Fatalf("cleared %v", fixed.ClearedHiddenPaths)
+	}
+	hidden := snapMust(HiddenTrackedPaths(fileGit{}, outside))
+	if len(hidden) != 0 {
+		t.Fatalf("hidden %v", hidden)
+	}
+	if !checkpointExists(outside) {
+		t.Fatal("the external worktree was removed")
+	}
+}
+
+// Hard-won: #1762: operation consent must name and abort the physical checkout.
+func TestExternalOperationRequiresShownConsentBeforeAbort(t *testing.T) {
+	root := newSnapRepo(t)
+	root.conflict()
+	outside := filepath.Join(root.temp, "operation")
+	snapGit(root.checkout, "worktree", "add", "--detach", outside, "HEAD")
+	if snapMust(runGit(fileGit{}, outside, []string{"merge", "side"}, nil)).Status == 0 {
+		t.Fatal("the merge succeeded")
+	}
+	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
+	operation := *inventory.Worktrees[0].Inventory.Operation
+	if _, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+		filepath.Join(root.temp, "no-operation"), CaptureConsent{}, nil); err == nil {
+		t.Fatal("capture without operation consent succeeded")
+	}
+	if record := snapMust(operationRecord(fileGit{}, outside, operation.Checkout)); record == nil {
+		t.Fatal("the operation was aborted without consent")
+	}
+	yes := CaptureConsent{
+		Untracked:  UntrackedConsent{Kind: core.ConsentNone},
+		Operations: OperationConsent{Kind: core.ConsentShown, Shown: []ShownOperation{operation}},
+	}
+	snapshot := snapMust(CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+		filepath.Join(root.temp, "operation-pack"), yes, nil))
+	if record := snapMust(operationRecord(fileGit{}, outside, core.DefaultCheckoutKey())); record != nil {
+		t.Fatalf("the operation remains: %+v", record)
+	}
+	if len(snapshot.Metadata.Worktrees) != 1 {
+		t.Fatalf("worktrees %d", len(snapshot.Metadata.Worktrees))
+	}
+	if !checkpointExists(outside) {
+		t.Fatal("the external worktree was removed")
+	}
+}
+
+// Hard-won: #1762: external worktrees nested physically were inventoried twice.
+func TestExternalNestedWorktreesInventoryPhysicalChildrenAndRestore(t *testing.T) {
+	root := newSnapRepo(t)
+	parent := filepath.Join(root.temp, "parent")
+	child := filepath.Join(parent, "child")
+	for _, path := range []string{parent, child} {
+		snapGit(root.checkout, "worktree", "add", "--detach", path, "HEAD")
+	}
+	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
+	if len(inventory.Worktrees) != 2 {
+		t.Fatalf("worktrees %d", len(inventory.Worktrees))
+	}
+	index := slices.IndexFunc(inventory.Worktrees, func(nested NestedInventory) bool {
+		return nested.Inventory.sourceDirectory == parent
+	})
+	if index < 0 {
+		t.Fatal("no inventory for the parent worktree")
+	}
+	parentTree := inventory.Worktrees[index]
+	for _, entry := range parentTree.Inventory.Untracked {
+		if checkpointPathStartsWith(entry.Path, "child") {
+			t.Fatalf("the parent inventoried %s", entry.Path)
+		}
+	}
+	for _, entry := range parentTree.Inventory.NestedRepositories {
+		if checkpointPathStartsWith(entry.Path, "child") {
+			t.Fatalf("the parent inventoried the nested repository %s", entry.Path)
+		}
+	}
+	var relatives []string
+	for _, nested := range inventory.Worktrees {
+		relatives = append(relatives, nested.Path)
+	}
+	snapshot := root.capture(CheckoutOwnershipManaged())
+	restored := root.restore(snapshot)
+	for _, path := range relatives {
+		if !checkpointExists(filepath.Join(restored, path, "file")) {
+			t.Fatalf("%s was not restored", path)
+		}
+	}
+	if !checkpointExists(parent) || !checkpointExists(child) {
+		t.Fatal("capture removed an external worktree")
+	}
+}
+
+func TestExternalNamedBranchTrackingIsCapturedFromPhysicalCheckout(t *testing.T) {
+	root := newSnapRepo(t)
+	path := filepath.Join(root.temp, "outside-branch")
+	snapGit(root.checkout, "worktree", "add", "-b", "topic", path, "HEAD")
+	snapGit(root.checkout, "config", "branch.topic.remote", "origin")
+	snapGit(root.checkout, "config", "branch.topic.merge", "refs/heads/topic")
+	snapshot := root.capture(CheckoutOwnershipManaged())
+	tracking := snapshot.Metadata.BranchTracking["topic"]
+	if tracking.Remote == nil || *tracking.Remote != "origin" {
+		t.Fatalf("tracking remote %v", tracking.Remote)
+	}
+	if !slices.Equal(tracking.Merge, []string{"refs/heads/topic"}) {
+		t.Fatalf("tracking merge %q", tracking.Merge)
+	}
+	relative := snapshot.Metadata.Worktrees[0].RelativePath
+	restored := root.restore(snapshot)
+	if got := snapGit(filepath.Join(restored, relative), "branch", "--show-current"); got != "topic" {
+		t.Fatalf("restored branch %q", got)
+	}
+	if got := snapGit(restored, "config", "branch.topic.merge"); got != "refs/heads/topic" {
+		t.Fatalf("restored merge %q", got)
+	}
+}
+
+func TestLiveCaptureRawWithoutLaunchExcludesExternalWorktree(t *testing.T) {
+	root := newSnapRepo(t)
+	outside := filepath.Join(root.temp, "outside-raw")
+	snapGit(root.checkout, "worktree", "add", "--detach", outside, "HEAD")
+	snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, root.checkout, filepath.Join(root.temp, "raw-live"),
+		nil, nil, nil, false, false))
+	if len(snapshot.Metadata.Worktrees) != 0 {
+		t.Fatalf("worktrees %v", snapshot.Metadata.Worktrees)
+	}
+	if !slices.ContainsFunc(snapshot.Metadata.Notices, func(notice string) bool { return strings.Contains(notice, "were omitted") }) {
+		t.Fatalf("notices %q", snapshot.Metadata.Notices)
+	}
+}
+
+// Hard-won: #1765: embedded repository content edits invalidate discard consent.
+func TestUntrackedNestedRepositoryContentChangeInvalidatesConsent(t *testing.T) {
+	root := newSnapRepo(t)
+	nested := filepath.Join(root.checkout, "nested")
+	snapMustDo(os.Mkdir(nested, 0o777))
+	snapGit(nested, "init")
+	path := filepath.Join(nested, "secret.txt")
+	snapMustDo(os.WriteFile(path, []byte("aaaa"), 0o644))
+	before := snapMust(os.Stat(path))
+	_, identity, err := nestedRepositoryInventory(nested)
+	snapMustDo(err)
+	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
+	item := inventory.Untracked[0]
+	consent := CaptureConsent{
+		Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{{
+			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity,
+		}}},
+		Operations: OperationConsent{Kind: core.ConsentNone},
+	}
+	snapMustDo(os.WriteFile(path, []byte("bbbb"), 0o644))
+	snapMustDo(os.Chtimes(path, before.ModTime(), before.ModTime()))
+	_, changed, err := nestedRepositoryInventory(nested)
+	snapMustDo(err)
+	if identity == changed {
+		t.Fatal("the nested repository identity ignored a content edit")
+	}
+	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+		filepath.Join(root.temp, "nested-pack"), consent, nil)
+	if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
+func TestUntrackedContentChangeInvalidatesShownDiscardConsent(t *testing.T) {
+	root := newSnapRepo(t)
+	path := filepath.Join(root.checkout, "notes")
+	snapMustDo(os.WriteFile(path, []byte("first"), 0o644))
+	before := snapMust(os.Lstat(path))
+	original := snapMust(untrackedFileIdentity(path, before))
+	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
+	item := inventory.Untracked[0]
+	consent := CaptureConsent{
+		Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{{
+			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity,
+		}}},
+		Operations: OperationConsent{Kind: core.ConsentNone},
+	}
+	snapMustDo(os.WriteFile(path, []byte("other"), 0o644))
+	snapMustDo(os.Chtimes(path, before.ModTime(), before.ModTime()))
+	if changed := snapMust(untrackedFileIdentity(path, snapMust(os.Lstat(path)))); original == changed {
+		t.Fatal("the untracked identity ignored a content edit")
+	}
+	_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+		filepath.Join(root.temp, "untracked-pack"), consent, nil)
+	if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
+func TestKeepDirScanDetectsSameLengthRestoredMtimeEdit(t *testing.T) {
+	root := newSnapRepo(t)
+	directory := filepath.Join(root.checkout, ".mj/keep")
+	snapMustDo(os.MkdirAll(directory, 0o777))
+	path := filepath.Join(directory, "evidence")
+	snapMustDo(os.WriteFile(path, []byte("first"), 0o644))
+	before := snapMust(os.Stat(path))
+	first, _, err := ScanKeepDir(core.DefaultCheckoutKey(), directory)
+	snapMustDo(err)
+	snapMustDo(os.WriteFile(path, []byte("other"), 0o644))
+	snapMustDo(os.Chtimes(path, before.ModTime(), before.ModTime()))
+	second, _, err := ScanKeepDir(core.DefaultCheckoutKey(), directory)
+	snapMustDo(err)
+	if first[0].Identity == second[0].Identity {
+		t.Fatal("the keep directory identity ignored a content edit")
+	}
+}
+
+func TestLiveCaptureManagedSubmodulesRestoreInExternalWorktree(t *testing.T) {
+	root := newSnapRepo(t)
+	module := newSnapRepo(t)
+	addSubmodule(root, module)
+	commit := snapGit(filepath.Join(root.checkout, "sub"), "rev-parse", "HEAD")
+	outside := filepath.Join(root.temp, "outside-submodule")
+	snapGit(root.checkout, "worktree", "add", "--detach", outside, "HEAD")
+	snapGit(outside, "submodule", "update", "--init")
+	snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, root.checkout, filepath.Join(root.temp, "managed-live"),
+		nil, nil, nil, false, true))
+	if len(snapshot.Metadata.InitializedSubmodules) == 0 || len(snapshot.Metadata.IndexGitlinks) == 0 {
+		t.Fatalf("primary submodules %+v", snapshot.Metadata)
+	}
+	if len(snapshot.Metadata.Worktrees[0].InitializedSubmodules) == 0 || len(snapshot.Metadata.Worktrees[0].IndexGitlinks) == 0 {
+		t.Fatalf("worktree submodules %+v", snapshot.Metadata.Worktrees[0])
+	}
+	restored := root.provision("managed-live-restored")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+	if got := snapGit(filepath.Join(restored, "sub"), "rev-parse", "HEAD"); got != commit {
+		t.Fatalf("restored submodule %s, want %s", got, commit)
+	}
+	if got := snapGit(filepath.Join(restored, snapshot.Metadata.Worktrees[0].RelativePath, "sub"), "rev-parse", "HEAD"); got != commit {
+		t.Fatalf("restored worktree submodule %s, want %s", got, commit)
+	}
+	cutoff := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, root.checkout, filepath.Join(root.temp, "managed-cutoff"),
+		nil, nil, &[]string{}, false, true))
+	if len(cutoff.Metadata.InitializedSubmodules) != 0 {
+		t.Fatalf("cutoff submodules %v", cutoff.Metadata.InitializedSubmodules)
+	}
+	for _, tree := range cutoff.Metadata.Worktrees {
+		if len(tree.InitializedSubmodules) != 0 {
+			t.Fatalf("cutoff worktree submodules %v", tree.InitializedSubmodules)
+		}
+	}
+}
+
+func TestLiveCaptureUsesAcceptedOriginAfterRemoteIsRemoved(t *testing.T) {
+	r := newSnapRepo(t)
+	r.commit("upstream")
+	snapGit(r.checkout, "push", "origin", "main")
+	r.commit("local work")
+	head := snapGit(r.checkout, "rev-parse", "HEAD")
+	fallback := "/fallback-origin"
+	input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", &fallback))
+	inventory := snapMust(SessionInventory(fileGit{}, []RepositoryInput{input}))
+	observed := inventory["project"].ObservedOrigin
+	if observed == nil {
+		t.Fatal("no observed origin")
+	}
+	accepted := *observed
+	if accepted != r.origin {
+		t.Fatalf("accepted origin %q, want %q", accepted, r.origin)
+	}
+	snapGit(r.checkout, "remote", "remove", "origin")
+	snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "accepted-origin.pack"),
+		&accepted, nil, nil, true, false))
+	restored := r.provision("accepted-origin-restored")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+	if got := snapGit(restored, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("restored HEAD %s, want %s", got, head)
+	}
+	snapGit(r.checkout, "remote", "add", "origin", "/incorrect-origin")
+	pinnedInput := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", &accepted))
+	pinned := snapMust(SessionInventoryWithAcceptedOrigin(fileGit{}, []RepositoryInput{pinnedInput}, true))
+	if got := pinned["project"].ObservedOrigin; got == nil || *got != accepted {
+		t.Fatalf("pinned origin %v, want %q", got, accepted)
+	}
+	changedOrigin := r.origin
+	changed := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "changed-origin.pack"),
+		&changedOrigin, nil, nil, true, false))
+	if changed.Metadata.OriginURL == nil || *changed.Metadata.OriginURL != r.origin {
+		t.Fatalf("changed origin %v, want %q", changed.Metadata.OriginURL, r.origin)
+	}
+}
+
+func TestLiveCaptureAcceptedOriginHandlesOfflineRepointAndUnfetchedTips(t *testing.T) {
+	r := newSnapRepo(t)
+	r.commit("published work")
+	snapGit(r.checkout, "push", "origin", "main")
+	accepted := r.origin
+	upstream := filepath.Join(r.temp, "upstream")
+	snapGit(r.temp, "clone", accepted, upstream)
+	snapGit(upstream, "config", "user.name", "Test")
+	snapGit(upstream, "config", "user.email", "test@example.invalid")
+	snapMustDo(os.WriteFile(filepath.Join(upstream, "upstream-only"), []byte("new"), 0o644))
+	snapGit(upstream, "add", "upstream-only")
+	snapGit(upstream, "commit", "-m", "unfetched")
+	snapGit(upstream, "push", "origin", "main")
+	snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "unfetched.pack"),
+		&accepted, nil, nil, true, false))
+
+	head := snapGit(r.checkout, "rev-parse", "HEAD")
+	snapGit(r.checkout, "remote", "set-url", "origin", "/unrelated-origin")
+	snapMustDo(os.Rename(r.origin, filepath.Join(r.temp, "offline-origin")))
+	snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "offline-accepted.pack"),
+		&accepted, nil, nil, true, false))
+	if len(snapshot.Metadata.Prerequisites) != 0 {
+		t.Fatalf("prerequisites %q", snapshot.Metadata.Prerequisites)
+	}
+	restored := filepath.Join(r.temp, "offline-restored")
+	snapGit(r.temp, "init", restored)
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+	if got := snapGit(restored, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("restored HEAD %s, want %s", got, head)
+	}
 }

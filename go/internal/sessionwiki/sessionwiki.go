@@ -99,9 +99,14 @@ func indexedSessionsOf(state *core.StateState, config *core.Config) indexedSessi
 		slog.Warn("could not read session activity for SessionWiki", "error", err)
 		live = map[string]int64{}
 	}
+	logged, err := store.SessionNativeConversations()
+	if err != nil {
+		slog.Warn("could not read the native conversation log for SessionWiki", "error", err)
+		logged = store.NativeConversations{}
+	}
 	return indexedSessions{
 		records:            state.Sessions,
-		ownership:          topLevelSnapshotFromState(state),
+		ownership:          topLevelSnapshotFromState(state, logged),
 		projectDirectories: projectDirectoriesOf(state, config),
 		live:               live,
 		activityError:      activityError,
@@ -1126,6 +1131,24 @@ func namedLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow,
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs named_like")
 }
 
+// ChildSessionOwningNativeConversation is the sub-agent whose ownership view
+// includes nativeSessionID, read from the store: each record's native
+// identity plus every identity its row has been overwritten from. False when
+// a top-level session owns it or no Mjolnir session does. This is the
+// classification every wiki listing applies to a standalone transcript, asked
+// without an index.
+func ChildSessionOwningNativeConversation(nativeSessionID string) (string, bool, error) {
+	ownership, err := currentSnapshot()
+	if err != nil {
+		return "", false, err
+	}
+	pointer, ok := ownership.exactChildPointer(nativeSessionID)
+	if !ok {
+		return "", false, nil
+	}
+	return pointer.childSessionID, true, nil
+}
+
 // Brief is the briefing for one indexed session, or false when the id names
 // none.
 func Brief(id string, maxChars int) (string, bool, error) {
@@ -1247,14 +1270,11 @@ func ancestorDepth(sessionID string, subagents core.SnapshotMap[string, core.Sub
 // check.
 //
 // Walks the filesystem, so callers on an event loop run it as blocking work.
-func ArchiveSpacePreview(olderThanDays *uint32) (core.ArchiveSpacePreview, error) {
+//
+// eligible is the archive job's selection rule, given the configuration, the
+// state, the time and the age in days.
+func ArchiveSpacePreview(olderThanDays *uint32, eligible func(*core.Config, *core.StateState, time.Time, uint32) ([]string, error)) (core.ArchiveSpacePreview, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_space_preview")
-}
-
-// archiveSpaceOverState sizes archives using a State view so borrowed
-// checkout owners remain visible.
-func archiveSpaceOverState(sessionsRoot string, state *core.StateState, now time.Time, olderThanDays *uint32) (core.ArchiveSpacePreview, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_space_over_state")
 }
 
 // archiveSpaceOverStateWith is archiveSpaceOverState with the archive job's

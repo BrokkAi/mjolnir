@@ -30,9 +30,14 @@ const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profil
 
 const reportActiveSQL = `SELECT m.session_id, s.profile FROM materialized_sessions m
     LEFT JOIN session_turn_selections s ON s.session_id=m.session_id
-        AND s.command_id=json_extract(m.active_turn_json, '$.command_id')
+        AND s.command_id=COALESCE(json_extract(m.active_turn_json, '$.steered_into'),
+                                  json_extract(m.active_turn_json, '$.command_id'))
     WHERE m.active_turn_json IS NOT NULL
-    AND json_extract(m.active_turn_json, '$.started_at_ms') <= ?1`
+    AND COALESCE(s.started_at_ms,
+        CASE WHEN json_extract(m.active_turn_json, '$.steered_into') IS NOT NULL
+                  AND m.running_started_at_ms IS NOT NULL
+             THEN MIN(m.running_started_at_ms, json_extract(m.active_turn_json, '$.started_at_ms'))
+        END, json_extract(m.active_turn_json, '$.started_at_ms')) <= ?1`
 
 // LoadSessionUsageReport reads the report. models is each profile's newest
 // advertised model list, used to price model aliases.

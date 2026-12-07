@@ -18,8 +18,11 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -97,7 +100,7 @@ func prepareLiveSyncRequest(relay *RelayCell, request core.RelayRequestPrepareSy
 	// The permit and the staging belong to the blocking task from here:
 	// it releases them itself when it fails.
 	result, err := core.SpawnBlocking(func() prepared {
-		sync, payload, err := prepareLiveSync(root, request.Known, request.Repositories, fields, nativeID, permit)
+		sync, payload, err := prepareLiveSync(root, request.Known, request.Repositories, request.ReportDirectories, fields, nativeID, permit)
 		return prepared{sync, payload, err}
 	}).Join(context.Background())
 	if err != nil {
@@ -215,10 +218,23 @@ func attachFailure(err error, envelope *core.RelayRequestEnvelope, desynchronize
 // recordRuntimeEvent, and once its bounded event channel fills the agent's
 // turn stalls with it. So attach reads the raw outbox rows on the writer and
 // decodes them on a blocking goroutine with the writer released.
-func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation, emptyDrain bool) (core.RelayResponseEnvelope, error) {
+//
+// mutationGuard is the connection's admission of a mutating request: this
+// call owns it and releases it when the writer has run the request.
+func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation, emptyDrain bool, mutationGuard *requestMutationGuard) (core.RelayResponseEnvelope, error) {
 	started := time.Now()
 	method := core.RelayRequestMethodName(envelope.Request)
 	if emptyDrain {
+		// Read the published gate: a relay write can be stalled for the whole
+		// sync, and an empty hook drain must still answer without the writer.
+		if relay.publishedDrainGate().quiesced {
+			releaseRequestMutation(mutationGuard)
+			return core.RelayResponseEnvelope{
+				RequestID:       envelope.RequestID,
+				ProtocolVersion: envelope.ProtocolVersion,
+				Body:            compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing"),
+			}, nil
+		}
 		slog.Debug("relay request timing",
 			"method", method,
 			"lock_wait_us", uint64(0),
@@ -246,6 +262,7 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 	attachEnvelope := envelope
 	lockStarted := time.Now()
 	taken := RelayWriteValue(relay, func(guard *DurableRelay) admitted {
+		defer releaseRequestMutation(mutationGuard)
 		waitedUs := uint64(time.Since(lockStarted).Microseconds())
 		before := guard.timing
 		raw, err := guard.takeRawAttach(&envelope, harnessPreparation)
@@ -310,7 +327,6 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 		"snapshot_persist_us", after.snapshotPersistUs - before.snapshotPersistUs,
 		"journal_appends", after.journalAppends,
 		"snapshot_persists", after.snapshotPersists,
-		"segment_seals", after.segmentSeals,
 		"acknowledge_snapshot_persists", after.acknowledgeSnapshotPersists,
 		"drain_mailbox_persists", after.drainMailboxPersists,
 		"ack_mailbox_persists", after.ackMailboxPersists,
@@ -373,12 +389,40 @@ func awaitCommandResolution(ctx context.Context, commands *commandChannel, resol
 	}
 }
 
+// retainRequestMutation is another handle on a request's mutation admission
+// (Rust: Option<Arc<RequestMutationGuard>>::clone).
+func retainRequestMutation(guard *requestMutationGuard) *requestMutationGuard {
+	if guard == nil {
+		return nil
+	}
+	return guard.clone()
+}
+
+// releaseRequestMutation drops one handle on a request's mutation admission.
+func releaseRequestMutation(guard *requestMutationGuard) {
+	if guard != nil {
+		guard.release()
+	}
+}
+
 // elicitationResponse hands a form answer to the ACP runtime and waits for
-// its resolution.
-func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel) core.RelayResponseEnvelope {
+// its resolution. The runtime's command slot is reserved first and the
+// answer is sent on the relay writer, after the checkpoint cut is spoiled,
+// so a quiescence either sees the answer sent or refuses it.
+func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell) core.RelayResponseEnvelope {
 	request, ok := envelope.Request.(core.RelayRequestRespondElicitation)
 	if !ok {
 		panic("elicitationResponse only serves form answers")
+	}
+	respond := func(body core.RelayResponseBody) core.RelayResponseEnvelope {
+		return core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            body,
+		}
+	}
+	if RelayReadValue(relay, func(guard *DurableRelay) bool { return guard.isQuiesced() }) {
+		return respond(compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing"))
 	}
 	var body core.RelayResponseBody
 	if commands == nil {
@@ -386,14 +430,37 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 			"session is closed; no ACP runtime can answer the elicitation")
 	} else {
 		resolution := make(chan error, 1)
-		err := commands.send(ctx, CommandRequestResolveElicitation{
-			ElicitationID: request.ElicitationID,
-			Response:      request.Response,
-			Resolved:      resolution,
-		})
+		type admission struct {
+			code    core.RelayErrorCode
+			message string
+		}
+		var refused *admission
+		permit, err := commands.reserve(ctx)
 		if err != nil {
-			body = compactionError(core.RelayErrorCodeInternal,
-				"ACP runtime stopped before accepting the elicitation answer")
+			refused = &admission{core.RelayErrorCodeInternal, "ACP runtime stopped before accepting the elicitation answer"}
+		} else {
+			sent := false
+			refused = RelayWriteValue(relay, func(guard *DurableRelay) *admission {
+				if guard.isQuiesced() {
+					return &admission{core.RelayErrorCodeInvalidState, "relay session is quiescing"}
+				}
+				if err := guard.spoilCheckpointCut(); err != nil {
+					return &admission{core.RelayErrorCodeInternal, err.Error()}
+				}
+				permit.send(CommandRequestResolveElicitation{
+					ElicitationID: request.ElicitationID,
+					Response:      request.Response,
+					Resolved:      resolution,
+				})
+				sent = true
+				return nil
+			})
+			if !sent {
+				permit.release()
+			}
+		}
+		if refused != nil {
+			body = compactionError(refused.code, refused.message)
 		} else {
 			refusal, stopped := awaitCommandResolution(ctx, commands, resolution)
 			switch {
@@ -409,76 +476,104 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 			}
 		}
 	}
-	return core.RelayResponseEnvelope{
-		RequestID:       envelope.RequestID,
-		ProtocolVersion: envelope.ProtocolVersion,
-		Body:            body,
-	}
+	return respond(body)
 }
 
 // backgroundTaskStopResponse asks the ACP runtime to stop a background task
-// and waits for it to accept the stop.
+// and waits for it to accept the stop. The runtime's command slot is reserved
+// first and the stop is sent on the relay writer, after the checkpoint cut is
+// spoiled, so a quiescence either sees the stop sent or refuses it.
 func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell) core.RelayResponseEnvelope {
 	request, ok := envelope.Request.(core.RelayRequestStopBackgroundTask)
 	if !ok {
 		panic("backgroundTaskStopResponse only serves task stops")
 	}
+	respond := func(body core.RelayResponseBody) core.RelayResponseEnvelope {
+		return core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            body,
+		}
+	}
+	if RelayReadValue(relay, func(guard *DurableRelay) bool { return guard.isQuiesced() }) {
+		return respond(compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing"))
+	}
+	if commands == nil {
+		return respond(compactionError(core.RelayErrorCodeInvalidState,
+			"session is closed; no ACP runtime can stop the background task"))
+	}
+	permit, err := commands.reserve(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			// Aborted: Rust drops the request at this await. The caller
+			// returns ctx.Err().
+			return respond(nil)
+		}
+		return respond(compactionError(core.RelayErrorCodeInternal,
+			"ACP runtime stopped before accepting the background task stop"))
+	}
 	taskID := request.BackgroundTaskID
-	target, targetErr := RelayWriteResult(relay, func(guard *DurableRelay) (core.BackgroundTaskStopTarget, error) {
-		return guard.BackgroundTaskStopTarget(taskID)
+	resolution := make(chan error, 1)
+	type admission struct {
+		// claudeTask is the Claude task the stop targets, whose
+		// acknowledgement the relay now expects.
+		claudeTask *core.BackgroundTaskStopTargetAirAsyncTask
+	}
+	sent := false
+	admitted, admitErr := RelayWriteResult(relay, func(guard *DurableRelay) (admission, error) {
+		if guard.isQuiesced() {
+			return admission{}, errors.New("relay session is quiescing")
+		}
+		target, err := guard.BackgroundTaskStopTarget(taskID)
+		if err != nil {
+			return admission{}, err
+		}
+		var claude *core.BackgroundTaskStopTargetAirAsyncTask
+		if task, ok := target.(core.BackgroundTaskStopTargetAirAsyncTask); ok {
+			claude = &task
+		}
+		if err := guard.spoilCheckpointCut(); err != nil {
+			if claude != nil {
+				guard.ClaudeStopNotSent(claude.SessionID, claude.TaskID)
+			}
+			return admission{}, err
+		}
+		permit.send(CommandRequestStopBackgroundTask{Target: target, Resolved: resolution})
+		sent = true
+		return admission{claudeTask: claude}, nil
 	})
-	var body core.RelayResponseBody
+	if !sent {
+		permit.release()
+	}
+	if admitErr != nil {
+		return respond(compactionError(core.RelayErrorCodeInvalidState, admitErr.Error()))
+	}
+	// The relay expects the adapter's acknowledgement once a Claude stop is
+	// requested; forget it if the stop never gets there.
+	stopNotSent := func() {
+		if task := admitted.claudeTask; task != nil {
+			relay.Write(func(guard *DurableRelay) {
+				guard.ClaudeStopNotSent(task.SessionID, task.TaskID)
+			})
+		}
+	}
+	refusal, stopped := awaitCommandResolution(ctx, commands, resolution)
 	switch {
-	case commands == nil:
-		body = compactionError(core.RelayErrorCodeInvalidState,
-			"session is closed; no ACP runtime can stop the background task")
-	case targetErr != nil:
-		body = compactionError(core.RelayErrorCodeInvalidState, targetErr.Error())
-	default:
-		// The relay expects the adapter's acknowledgement once a Claude stop
-		// is requested; forget it if the stop never gets there.
-		stopNotSent := func() {
-			if task, ok := target.(core.BackgroundTaskStopTargetAirAsyncTask); ok {
-				relay.Write(func(guard *DurableRelay) {
-					guard.ClaudeStopNotSent(task.SessionID, task.TaskID)
-				})
-			}
-		}
-		resolution := make(chan error, 1)
-		if err := commands.send(ctx, CommandRequestStopBackgroundTask{Target: target, Resolved: resolution}); err != nil {
-			if ctx.Err() != nil {
-				// Aborted: Rust drops the request at this await and never
-				// forgets the stop. The caller returns ctx.Err().
-				break
-			}
-			stopNotSent()
-			body = compactionError(core.RelayErrorCodeInternal,
-				"ACP runtime stopped before accepting the background task stop")
-			break
-		}
-		refusal, stopped := awaitCommandResolution(ctx, commands, resolution)
-		switch {
-		case stopped && ctx.Err() != nil:
-			// Aborted, as above: awaitCommandResolution reports a cancelled
-			// ctx as a stopped runtime.
-		case stopped:
-			stopNotSent()
-			body = compactionError(core.RelayErrorCodeInternal,
-				"ACP runtime stopped before resolving the background task stop")
-		case refusal != nil:
-			stopNotSent()
-			body = compactionError(core.RelayErrorCodeInvalidState, refusal.Error())
-		default:
-			body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadBackgroundTaskStopRequested{
-				BackgroundTaskID: request.BackgroundTaskID,
-			}}
-		}
+	case stopped && ctx.Err() != nil:
+		// Aborted, as above: awaitCommandResolution reports a cancelled ctx
+		// as a stopped runtime.
+		return respond(nil)
+	case stopped:
+		stopNotSent()
+		return respond(compactionError(core.RelayErrorCodeInternal,
+			"ACP runtime stopped before resolving the background task stop"))
+	case refusal != nil:
+		stopNotSent()
+		return respond(compactionError(core.RelayErrorCodeInvalidState, refusal.Error()))
 	}
-	return core.RelayResponseEnvelope{
-		RequestID:       envelope.RequestID,
-		ProtocolVersion: envelope.ProtocolVersion,
-		Body:            body,
-	}
+	return respond(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadBackgroundTaskStopRequested{
+		BackgroundTaskID: request.BackgroundTaskID,
+	}})
 }
 
 // credentialResponse serves a credential or skills request against this
@@ -705,7 +800,12 @@ func unixNotifyOne(signal chan struct{}) {
 
 // projectMemoryResponse answers a project memory request; nil when ctx
 // cancelled it before it was admitted (the connection went away).
-func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelope, endpoint *projectMemoryEndpoint, transfer *connectionProjectMemoryTransfer, sessionID string, tools *core.ToolsInFlight) *core.RelayResponseEnvelope {
+//
+// mutationGuard is the connection's admission of a mutating request. The I/O
+// closure holds it until its filesystem work ends; it is released here when
+// the request is never admitted.
+func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelope, endpoint *projectMemoryEndpoint, transfer *connectionProjectMemoryTransfer, sessionID string, tools *core.ToolsInFlight, mutationGuard *requestMutationGuard) *core.RelayResponseEnvelope {
+	releaseMutation := sync.OnceFunc(func() { releaseRequestMutation(mutationGuard) })
 	var body core.RelayResponseBody
 	request := envelope.Request
 	requestID := envelope.RequestID
@@ -717,10 +817,7 @@ func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelo
 	case core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestReplaceProjectMemoryTree:
 		mutatesMemory = true
 	case core.RelayRequestProjectMemoryTransfer:
-		switch request.Action.(type) {
-		case core.ProjectMemoryTransferActionCommitUpload, core.ProjectMemoryTransferActionBeginTurnSnapshot:
-			mutatesMemory = true
-		}
+		mutatesMemory = projectMemoryTransferMutates(request.Action)
 	}
 	unixNotifyOne(endpoint.ioRequested)
 	ioBlock := endpoint.ioBlock
@@ -734,6 +831,7 @@ func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelo
 		transfer   connectionProjectMemoryTransfer
 	}
 	outcome, admitted := runSerializedProjectMemoryIO(ctx, endpoint.io, mutatesMemory, func() (answered, error) {
+		defer releaseMutation()
 		if ioBlock != nil {
 			unixNotifyOne(ioBlock.started)
 			released, open := <-ioBlock.release
@@ -769,6 +867,7 @@ func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelo
 		return answered{configured: true, payload: payload, err: err, transfer: connectionTransfer}, nil
 	})
 	if !admitted {
+		releaseMutation()
 		return nil
 	}
 	switch {
@@ -1330,20 +1429,29 @@ func githubTokenStatePayload(snapshot *core.GithubTokenSnapshot) core.RelayRespo
 	return core.RelayResponsePayloadGithubTokenState{Present: snapshot.Present, Fingerprint: snapshot.Fingerprint}
 }
 
-// writeResponse writes one response frame: its JSON, as serde_json writes
-// it, and a newline.
-func writeResponse(writer io.Writer, response *core.RelayResponseEnvelope) error {
+// encodeResponse is one response frame: its JSON, as serde_json writes it,
+// and a newline.
+func encodeResponse(response *core.RelayResponseEnvelope) ([]byte, error) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
 	// Encode ends the frame with its newline.
 	if err := encoder.Encode(response); err != nil {
-		return err
+		return nil, err
 	}
 	if encoded.Len() > core.MaxFrameBytes {
-		return errors.New("relay response frame is too large")
+		return nil, errors.New("relay response frame is too large")
 	}
-	_, err := writer.Write(encoded.Bytes())
+	return encoded.Bytes(), nil
+}
+
+// writeResponse writes one response frame.
+func writeResponse(writer io.Writer, response *core.RelayResponseEnvelope) error {
+	encoded, err := encodeResponse(response)
+	if err != nil {
+		return err
+	}
+	_, err = writer.Write(encoded)
 	return err
 }
 
@@ -1353,6 +1461,53 @@ func writeResponse(writer io.Writer, response *core.RelayResponseEnvelope) error
 // so every request route (including credentials and old protocol methods)
 // gets the same session and operation context.
 func writeLoggedResponse(writer io.Writer, response *core.RelayResponseEnvelope, sessionID, operation string) error {
+	logResponseError(response, sessionID, operation)
+	return writeResponse(writer, response)
+}
+
+// tryWriteLoggedResponse writes a response without waiting for the peer:
+// false when the socket's buffer filled before the frame was written, which
+// the peer's backpressure causes (Rust: UnixStream::try_write).
+func tryWriteLoggedResponse(stream *net.UnixConn, response *core.RelayResponseEnvelope, sessionID, operation string) (bool, error) {
+	logResponseError(response, sessionID, operation)
+	encoded, err := encodeResponse(response)
+	if err != nil {
+		return false, err
+	}
+	raw, err := stream.SyscallConn()
+	if err != nil {
+		return false, err
+	}
+	written := 0
+	for written < len(encoded) {
+		var count int
+		var writeErr error
+		if err := raw.Write(func(fd uintptr) bool {
+			count, writeErr = syscall.Write(int(fd), encoded[written:])
+			// One attempt: a full buffer is the caller's to report, not
+			// this call's to wait out.
+			return true
+		}); err != nil {
+			return false, err
+		}
+		switch {
+		case writeErr == nil && count == 0:
+			return false, fmt.Errorf("peer closed relay connection before accepting %s reply", operation)
+		case writeErr == nil:
+			written += count
+		case errors.Is(writeErr, syscall.EINTR):
+		case errors.Is(writeErr, syscall.EAGAIN):
+			slog.Warn("relay reply blocked by peer", "session_id", sessionID, "operation", operation,
+				"request_id", response.RequestID, "written", written, "total", len(encoded))
+			return false, nil
+		default:
+			return false, writeErr
+		}
+	}
+	return true, nil
+}
+
+func logResponseError(response *core.RelayResponseEnvelope, sessionID, operation string) {
 	if failure, ok := response.Body.(core.RelayResponseBodyError); ok {
 		slog.Warn("relay request returned an error",
 			"session_id", sessionID,
@@ -1363,5 +1518,4 @@ func writeLoggedResponse(writer io.Writer, response *core.RelayResponseEnvelope,
 			"relay_retryable", failure.Error.Retryable,
 			"error_message", failure.Error.Message)
 	}
-	return writeResponse(writer, response)
 }

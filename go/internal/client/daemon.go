@@ -1160,6 +1160,7 @@ type SessionLifecycleRequest interface {
 
 type SessionLifecycleRequestSuspend struct {
 	SessionID           string                `json:"session_id"`
+	Interrupt           bool                  `json:"interrupt,omitempty"`
 	DiscardUntracked    core.UntrackedConsent `json:"discard_untracked" serde:"default"`
 	AbortOperations     core.OperationConsent `json:"abort_operations" serde:"default"`
 	WithoutCheckpoint   bool                  `json:"without_checkpoint" serde:"default"`
@@ -1571,6 +1572,11 @@ type DaemonActionPrepareUpgrade struct{}
 // and say nothing about what the upgrade is waiting for.
 type DaemonActionUpgradeBlockers struct{}
 
+// DaemonActionLaunchIdentity is the launch ID of this daemon, if it has an
+// exit waiter. Older daemons may close the connection on this unknown
+// request; callers must reconnect.
+type DaemonActionLaunchIdentity struct{}
+
 // DaemonActionIdentity is this daemon's per-start identity, build and placement. Added
 // after protocol 74, so it is deliberately not part of the frozen management
 // subset: a client asks only a daemon of its own protocol.
@@ -1584,6 +1590,7 @@ func (DaemonActionProveIdentity) isDaemonAction()   {}
 func (DaemonActionPing) isDaemonAction()            {}
 func (DaemonActionPrepareUpgrade) isDaemonAction()  {}
 func (DaemonActionUpgradeBlockers) isDaemonAction() {}
+func (DaemonActionLaunchIdentity) isDaemonAction()  {}
 func (DaemonActionIdentity) isDaemonAction()        {}
 func (DaemonActionStatus) isDaemonAction()          {}
 func (DaemonActionStop) isDaemonAction()            {}
@@ -1605,6 +1612,10 @@ func (DaemonActionUpgradeBlockers) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "upgrade_blockers", nil)
 }
 
+func (DaemonActionLaunchIdentity) MarshalJSON() ([]byte, error) {
+	return daemonAdjacentJSON("action", "arguments", "launch_identity", nil)
+}
+
 func (DaemonActionIdentity) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "identity", nil)
 }
@@ -1624,6 +1635,7 @@ var daemonActionVariantNames = []string{
 	"ping",
 	"prepare_upgrade",
 	"upgrade_blockers",
+	"launch_identity",
 	"identity",
 	"status",
 	"stop",
@@ -1645,6 +1657,8 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return DaemonActionPrepareUpgrade{}, nil
 	case "upgrade_blockers":
 		return DaemonActionUpgradeBlockers{}, nil
+	case "launch_identity":
+		return DaemonActionLaunchIdentity{}, nil
 	case "identity":
 		return DaemonActionIdentity{}, nil
 	case "status":
@@ -1765,6 +1779,12 @@ type DaemonReplyUpgradeBlockers struct {
 	Blockers []string
 }
 
+// DaemonReplyLaunchIdentity is the daemon's launch ID, nil when it has no
+// exit waiter. It answers DaemonActionLaunchIdentity.
+type DaemonReplyLaunchIdentity struct {
+	ID *string
+}
+
 type DaemonReplyIdentity struct {
 	Identity DaemonIdentity
 }
@@ -1779,6 +1799,7 @@ func (DaemonReplyIdentityProof) isDaemonReply()   {}
 func (DaemonReplyPong) isDaemonReply()            {}
 func (DaemonReplyUpgradePending) isDaemonReply()  {}
 func (DaemonReplyUpgradeBlockers) isDaemonReply() {}
+func (DaemonReplyLaunchIdentity) isDaemonReply()  {}
 func (DaemonReplyIdentity) isDaemonReply()        {}
 func (DaemonReplyStatus) isDaemonReply()          {}
 func (DaemonReplyDone) isDaemonReply()            {}
@@ -1793,6 +1814,10 @@ func (DaemonReplyUpgradePending) MarshalJSON() ([]byte, error) {
 
 func (v DaemonReplyUpgradeBlockers) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "upgrade_blockers", v.Blockers)
+}
+
+func (v DaemonReplyLaunchIdentity) MarshalJSON() ([]byte, error) {
+	return daemonAdjacentValue("reply", "value", "launch_identity", v.ID)
 }
 
 func (v DaemonReplyIdentity) MarshalJSON() ([]byte, error) {
@@ -1814,6 +1839,7 @@ var daemonReplyVariantNames = []string{
 	"pong",
 	"upgrade_pending",
 	"upgrade_blockers",
+	"launch_identity",
 	"identity",
 	"status",
 	"done",
@@ -1837,6 +1863,16 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 		var v DaemonReplyUpgradeBlockers
 		if err := daemonDecodeRequired(body, "value", &v.Blockers); err != nil {
 			return nil, err
+		}
+		return v, nil
+	case "launch_identity":
+		// An Option payload that is absent reads as None, as serde's
+		// missing-field rule gives an adjacently tagged newtype variant.
+		var v DaemonReplyLaunchIdentity
+		if body != nil {
+			if err := daemonDecodeValue(body, &v.ID); err != nil {
+				return nil, err
+			}
 		}
 		return v, nil
 	case "identity":
@@ -2160,7 +2196,7 @@ func ReadMetadata() (DaemonMetadata, error) {
 	if err != nil {
 		return DaemonMetadata{}, err
 	}
-	if metadata.ProtocolVersion != ProtocolVersion {
+	if !SameDaemonProtocol(metadata.ProtocolVersion) {
 		return DaemonMetadata{}, fmt.Errorf("daemon protocol %d is incompatible with client protocol %d",
 			metadata.ProtocolVersion, ProtocolVersion)
 	}
@@ -2549,6 +2585,15 @@ func (c *DaemonClient) finishExchange(ctx context.Context, stream net.Conn, requ
 // is connected to.
 func (c *DaemonClient) HTTP(ctx context.Context) (*HttpDaemonClient, error) {
 	return HttpDaemonClientFromDaemonClient(ctx, c)
+}
+
+// LaunchIdentity is the launch ID of the daemon, if it has an exit waiter. An
+// older daemon may close the connection on this unknown request; callers
+// must reconnect.
+func (c *DaemonClient) LaunchIdentity(ctx context.Context) (*string, error) {
+	reply, err := c.Request(ctx, DaemonActionLaunchIdentity{})
+	matched, err := daemonExpect[DaemonReplyLaunchIdentity](reply, err, "unexpected daemon launch identity reply")
+	return matched.ID, err
 }
 
 func (c *DaemonClient) Identity(ctx context.Context) (DaemonIdentity, error) {
@@ -3030,7 +3075,7 @@ func (c *DaemonClient) RestartSession(ctx context.Context, sessionID string) err
 }
 
 func (c *DaemonClient) RestartSessionWithAck(ctx context.Context, sessionID string, acknowledgeContainerRecreation bool) error {
-	if c.metadata.ProtocolVersion != ProtocolVersion {
+	if !SameDaemonProtocol(c.metadata.ProtocolVersion) {
 		return fmt.Errorf("cannot Restart a session: daemon protocol %d does not match client protocol %d; restart the daemon, then try again",
 			c.metadata.ProtocolVersion, ProtocolVersion)
 	}
@@ -3169,6 +3214,10 @@ func (m *ManagementClient) Metadata() DaemonMetadata {
 // Close drops the management connection, as dropping the Rust client does.
 func (m *ManagementClient) Close() { m.inner.Close() }
 
+func (m *ManagementClient) LaunchIdentity(ctx context.Context) (*string, error) {
+	return m.inner.LaunchIdentity(ctx)
+}
+
 func (m *ManagementClient) Identity(ctx context.Context) (DaemonIdentity, error) {
 	return m.inner.Identity(ctx)
 }
@@ -3200,6 +3249,12 @@ func ConnectManagement(ctx context.Context) (*ManagementClient, error) {
 		return nil, err
 	}
 	return &ManagementClient{inner: inner}, nil
+}
+
+// SameDaemonProtocol reports whether the daemon and client use the same wire
+// contract.
+func SameDaemonProtocol(protocol uint32) bool {
+	return protocol == ProtocolVersion
 }
 
 // EnsureSupportedDaemonProtocol refuses to speak to a daemon whose protocol

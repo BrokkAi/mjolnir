@@ -5,6 +5,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,24 +57,24 @@ func TestProjectionEventApplicationIsAtomicOrderedAndIdempotent(t *testing.T) {
 	firstDigest := EventDigest(1)
 	secondDigest := EventDigest(2)
 	thirdDigest := EventDigest(3)
-	dtEqual(t, dtMust(applyProjectionEventTo(database, "session-1", 1, core.RelayEventGenesisDigest, firstDigest, &first)),
+	dtEqual(t, dtMust(applyProjectionEventTest(database, "session-1", 1, core.RelayEventGenesisDigest, firstDigest, &first)),
 		core.ProjectionApplyOutcomeApplied)
 
 	destructiveDuplicate := core.MaterializedSessionMutation{
 		Transcript: []core.TranscriptMutation{core.TranscriptMutationRemove{StableID: firstItem.StableID}},
 	}
-	dtEqual(t, dtMust(applyProjectionEventTo(database, "session-1", 1, core.RelayEventGenesisDigest, firstDigest, &destructiveDuplicate)),
+	dtEqual(t, dtMust(applyProjectionEventTest(database, "session-1", 1, core.RelayEventGenesisDigest, firstDigest, &destructiveDuplicate)),
 		core.ProjectionApplyOutcomeAlreadyApplied)
 	dtProjectionRefused(t, "digest mismatch", func() error {
-		_, err := applyProjectionEventTo(database, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(99), &core.MaterializedSessionMutation{})
+		_, err := applyProjectionEventTest(database, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(99), &core.MaterializedSessionMutation{})
 		return err
 	})
 	dtProjectionRefused(t, "expected ordinal 2", func() error {
-		_, err := applyProjectionEventTo(database, "session-1", 3, firstDigest, thirdDigest, &core.MaterializedSessionMutation{})
+		_, err := applyProjectionEventTest(database, "session-1", 3, firstDigest, thirdDigest, &core.MaterializedSessionMutation{})
 		return err
 	})
 	dtProjectionRefused(t, "chain diverged", func() error {
-		_, err := applyProjectionEventTo(database, "session-1", 2, EventDigest(99), secondDigest, &core.MaterializedSessionMutation{})
+		_, err := applyProjectionEventTest(database, "session-1", 2, EventDigest(99), secondDigest, &core.MaterializedSessionMutation{})
 		return err
 	})
 
@@ -84,7 +85,7 @@ func TestProjectionEventApplicationIsAtomicOrderedAndIdempotent(t *testing.T) {
 		Chunks:    []json.RawMessage{dtAgentText(t, "hello")},
 		Streaming: false,
 	}
-	dtMust(applyProjectionEventTo(database, "session-1", 2, firstDigest, secondDigest, &core.MaterializedSessionMutation{
+	dtMust(applyProjectionEventTest(database, "session-1", 2, firstDigest, secondDigest, &core.MaterializedSessionMutation{
 		LastActivityAtMs: dtPtr(int64(120)),
 		Transcript:       []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: updatedItem}},
 	}))
@@ -93,7 +94,7 @@ func TestProjectionEventApplicationIsAtomicOrderedAndIdempotent(t *testing.T) {
 	regressedContentOrdinal.LatestContentEventOrdinal = dtPtr(uint64(1))
 	regressedContentOrdinal.LastChangedAtMs = 130
 	dtProjectionRefused(t, "latest content ordinal backwards", func() error {
-		_, err := applyProjectionEventTo(database, "session-1", 3, secondDigest, thirdDigest, &core.MaterializedSessionMutation{
+		_, err := applyProjectionEventTest(database, "session-1", 3, secondDigest, thirdDigest, &core.MaterializedSessionMutation{
 			LastActivityAtMs: dtPtr(int64(130)),
 			Transcript:       []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: regressedContentOrdinal}},
 		})
@@ -103,7 +104,7 @@ func TestProjectionEventApplicationIsAtomicOrderedAndIdempotent(t *testing.T) {
 	invalidIdentity := updatedItem
 	invalidIdentity.Position = 2
 	dtProjectionRefused(t, "immutable identity", func() error {
-		_, err := applyProjectionEventTo(database, "session-1", 3, secondDigest, thirdDigest, &core.MaterializedSessionMutation{
+		_, err := applyProjectionEventTest(database, "session-1", 3, secondDigest, thirdDigest, &core.MaterializedSessionMutation{
 			LastActivityAtMs: dtPtr(int64(130)),
 			Transcript:       []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: invalidIdentity}},
 		})
@@ -136,7 +137,7 @@ func TestDetachReceiptIsMonotonicAndCannotPassProjection(t *testing.T) {
 	previousDigest := core.RelayEventGenesisDigest
 	for ordinal := uint64(1); ordinal <= 2; ordinal++ {
 		digest := EventDigest(ordinal)
-		dtMust(applyProjectionEventTo(database, "session-1", ordinal, previousDigest, digest, &core.MaterializedSessionMutation{}))
+		dtMust(applyProjectionEventTest(database, "session-1", ordinal, previousDigest, digest, &core.MaterializedSessionMutation{}))
 		previousDigest = digest
 	}
 
@@ -241,7 +242,7 @@ func TestProjectionActivityWatermarkIsAtomicAndMonotonic(t *testing.T) {
 	record := session("session-1", "project-1")
 	dtOK(t, SaveSessionTo(database, &record))
 	firstDigest := EventDigest(1)
-	dtMust(applyProjectionEventTo(database, "session-1", 1, core.RelayEventGenesisDigest, firstDigest, &core.MaterializedSessionMutation{
+	dtMust(applyProjectionEventTest(database, "session-1", 1, core.RelayEventGenesisDigest, firstDigest, &core.MaterializedSessionMutation{
 		LastActivityAtMs: dtPtr(int64(500)),
 		QueuedPrompts: &[]core.MaterializedQueuedPrompt{{
 			CommandID:  "queued-1",
@@ -250,7 +251,7 @@ func TestProjectionActivityWatermarkIsAtomicAndMonotonic(t *testing.T) {
 			QueuedAtMs: 500,
 		}},
 	}))
-	dtMust(applyProjectionEventTo(database, "session-1", 2, firstDigest, EventDigest(2), &core.MaterializedSessionMutation{
+	dtMust(applyProjectionEventTest(database, "session-1", 2, firstDigest, EventDigest(2), &core.MaterializedSessionMutation{
 		LastActivityAtMs: dtPtr(int64(400)),
 		QueuedPrompts:    &[]core.MaterializedQueuedPrompt{},
 	}))
@@ -287,7 +288,7 @@ func agentMessageMutation(ordinal uint64) core.MaterializedSessionMutation {
 // dtApplyPage is a projection page applying each step in turn, as Rust's
 // `page.apply(..)?` chains do.
 func dtApplyPage(path, sessionID string, steps ...func(page *ProjectionPage) error) error {
-	_, err := applyProjectionPageTo(path, sessionID, func(page *ProjectionPage) (struct{}, error) {
+	_, err := applyProjectionPageTest(path, sessionID, func(page *ProjectionPage) (struct{}, error) {
 		for _, step := range steps {
 			if err := step(page); err != nil {
 				return struct{}{}, err
@@ -304,6 +305,237 @@ func dtPageApply(ordinal uint64, previous, digest string, mutation core.Material
 		_, err := page.Apply(ordinal, previous, digest, &mutation)
 		return err
 	}
+}
+
+func TestGenerationAdvanceChecksFrontierBeforeMutating(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	cut := core.MaterializedSessionEmpty("session-1")
+	cut.AppliedEventOrdinal = 2
+	cut.AppliedEventDigest = EventDigest(2)
+	cut.QueuedPrompts = append(cut.QueuedPrompts, core.MaterializedQueuedPrompt{
+		AcceptedOrdinal: nil,
+		CommandID:       "queued",
+		Kind:            core.QueuedCommandKindSetConfig{Key: "model", Value: "test"},
+		Content:         []any{},
+		QueuedAtMs:      1,
+	})
+	dtOK(t, SaveMaterializedSessionTo(path, &cut))
+	conn := dtOpen(t, path)
+	initial := dtMust(generationWith(conn, "session-1"))
+	tx := dtMust(conn.BeginWith(TransactionImmediate))
+	empty := []core.MaterializedQueuedPrompt{}
+	dtTrue(t, dtMust(advanceProjectionGenerationIfFrontierWith(tx, "session-1", 2, EventDigest(2), &empty)))
+	dtOK(t, tx.Commit())
+	dtEqual(t, dtMust(generationWith(conn, "session-1")), initial+1)
+	dtEqual(t, len(dtMust(LoadMaterializedSessionFrom(path, "session-1")).QueuedPrompts), 0)
+	dtOK(t, SaveMaterializedSessionTo(path, &cut))
+	initial = dtMust(generationWith(conn, "session-1")) - 1
+	dtExec(t, conn, "UPDATE materialized_sessions SET applied_event_ordinal=3, applied_event_digest=?1 WHERE session_id='session-1'", EventDigest(3))
+	before := dtMust(LoadMaterializedSessionFrom(path, "session-1"))
+	tx = dtMust(conn.BeginWith(TransactionImmediate))
+	dtTrue(t, !dtMust(advanceProjectionGenerationIfFrontierWith(tx, "session-1", 2, EventDigest(2), &empty)))
+	dtOK(t, tx.Commit())
+	dtEqual(t, dtMust(generationWith(conn, "session-1")), initial+1)
+	dtEqual(t, dtMust(LoadMaterializedSessionFrom(path, "session-1")), before)
+}
+
+func TestSupersededProjectionPageCannotMutateARestoredCut(t *testing.T) {
+	for mode := 0; mode < 3; mode++ {
+		path := dtDatabase(t, "store.sqlite")
+		record := session("session-1", "project-1")
+		dtOK(t, SaveSessionTo(path, &record))
+		cut := core.MaterializedSessionEmpty("session-1")
+		cut.AppliedEventOrdinal = 2
+		cut.AppliedEventDigest = EventDigest(2)
+		dtOK(t, SaveMaterializedSessionTo(path, &cut))
+		conn := dtOpen(t, path)
+		dtExec(t, conn, "UPDATE materialized_sessions SET projection_generation=0 WHERE session_id='session-1'")
+		switch mode {
+		case 0:
+			dtOK(t, SaveMaterializedSessionTo(path, &cut))
+		case 1:
+			dtOK(t, saveMoveMaterializedSessionWith(conn, &cut))
+		default:
+			tx := dtMust(conn.BeginWith(TransactionImmediate))
+			dtTrue(t, dtMust(advanceProjectionGenerationIfFrontierWith(tx, "session-1", 2, EventDigest(2), nil)))
+			dtOK(t, tx.Commit())
+		}
+		dtEqual(t, dtMust(generationWith(conn, "session-1")), uint64(1))
+		mutation := agentMessageMutation(3)
+		mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventAccepted{
+			EventKey: "stale", SenderSessionID: nil, FromParent: false, Ordinal: 3,
+		})
+		type snapshotted struct {
+			session core.MaterializedSession
+			counts  []int64
+			columns [3]uint64
+		}
+		snapshot := func() snapshotted {
+			c := dtOpen(t, path)
+			var counts []int64
+			for _, table := range []string{"materialized_transcript_items", "session_steering", "mailbox_delivery_state", "materialized_queued_prompts"} {
+				counts = append(counts, dtQuery[int64](t, c, "SELECT count(*) FROM "+table))
+			}
+			var columns [3]uint64
+			dtOK(t, c.QueryRow("SELECT projection_generation, input_required_event_frontier, operator_away_event_frontier FROM materialized_sessions WHERE session_id='session-1'").
+				Scan(&columns[0], &columns[1], &columns[2]))
+			return snapshotted{*dtMust(LoadMaterializedSessionFrom(path, "session-1")), counts, columns}
+		}
+		isSuperseded := func(err error) bool {
+			var superseded *ProjectionSupersededError
+			return errors.As(err, &superseded)
+		}
+		before := snapshot()
+		_, err := applyProjectionPageTo(path, "session-1", 0, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+			return page.Apply(3, EventDigest(2), EventDigest(3), &mutation)
+		})
+		dtTrue(t, isSuperseded(dtErr(t, err)))
+		dtEqual(t, snapshot(), before)
+		_, err = repairMaterializedSessionIfCurrentTo(path, &cut, 0, 2, EventDigest(2))
+		dtTrue(t, isSuperseded(dtErr(t, err)))
+		snapshotState := core.NewRelaySnapshot("session-1")
+		baseline := core.LiveSessionBaseline{
+			DeliveredInitialPrompts: []core.LiveQueuedCommand{},
+			State:                   snapshotState.OperationalState(),
+			Queue:                   []core.LiveQueuedCommand{},
+			Questions:               []core.ElicitationRequest{},
+		}
+		_, err = installLiveSessionBaselineTo(path, &cut, &baseline, 0)
+		dtTrue(t, isSuperseded(dtErr(t, err)))
+		dtEqual(t, snapshot(), before)
+		outcome := dtMust(applyProjectionPageTo(path, "session-1", 1, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+			return page.Apply(3, EventDigest(2), EventDigest(3), &mutation)
+		}))
+		dtEqual(t, outcome, core.ProjectionApplyOutcomeApplied)
+	}
+}
+
+func TestProjectionPageRecordsSteeringAtItsFrontierAndAFullReplaceClearsIt(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(database, &record))
+
+	// A page that observed no steering lifecycle does not claim to know it.
+	dtOK(t, dtApplyPage(database, "session-1",
+		dtPageApply(1, core.RelayEventGenesisDigest, EventDigest(1), agentMessageMutation(1)),
+		func(page *ProjectionPage) error { page.ApplySteering(nil); return nil },
+	))
+	dtTrue(t, dtMust(loadSessionSteeringFrom(database, "session-1")) == nil, "an unobserved steering state stays unknown")
+
+	// An interrupted steer this projection never saw queued says nothing about
+	// which prompt is held, so it must not claim a state either.
+	dtOK(t, dtApplyPage(database, "session-1",
+		dtPageApply(2, EventDigest(1), EventDigest(2), agentMessageMutation(2)),
+		func(page *ProjectionPage) error {
+			page.ApplySteering(core.SteeringEventInterrupted{CommandID: "steer-from-an-older-build", Message: "connection lost"})
+			return nil
+		},
+	))
+	dtTrue(t, dtMust(loadSessionSteeringFrom(database, "session-1")) == nil, "an unknown operation stays unknown")
+
+	held := core.MaterializedQueuedPrompt{
+		AcceptedOrdinal: nil,
+		CommandID:       "held-prompt",
+		Kind:            core.QueuedCommandKindPrompt{},
+		Content:         []any{map[string]any{"type": "text", "text": "held"}},
+		QueuedAtMs:      1_000,
+	}
+	steering := core.SteeringOperation{
+		CommandID:      "steer-held",
+		ActivePromptID: "first",
+		QueuedPromptID: held.CommandID,
+		Status:         core.SteeringStatusPending,
+		Message:        nil,
+	}
+	queuedMutation := agentMessageMutation(3)
+	queuedMutation.QueuedPrompts = &[]core.MaterializedQueuedPrompt{held}
+	dtOK(t, dtApplyPage(database, "session-1",
+		dtPageApply(3, EventDigest(2), EventDigest(3), queuedMutation),
+		func(page *ProjectionPage) error {
+			page.ApplySteering(core.SteeringEventQueued{Operation: steering})
+			page.ApplySteering(core.SteeringEventDeliveryUnconfirmed{CommandID: "steer-held", Message: "connection lost"})
+			return nil
+		},
+	))
+
+	projected := dtMust(loadSessionSteeringFrom(database, "session-1"))
+	if projected == nil {
+		t.Fatal("an observed steering lifecycle is recorded")
+	}
+	dtEqual(t, projected.ThroughOrdinal, uint64(3))
+	dtEqual(t, projected.ThroughDigest, EventDigest(3))
+	if projected.Steering == nil {
+		t.Fatal("the hold is recorded")
+	}
+	dtEqual(t, projected.Steering.Status, core.SteeringStatusUnconfirmed)
+	dtEqual(t, projected.Steering.Message, dtPtr("connection lost"))
+
+	// A later page with no steering event keeps the known state at the new
+	// frontier.
+	dtOK(t, dtApplyPage(database, "session-1",
+		dtPageApply(4, EventDigest(3), EventDigest(4), agentMessageMutation(4)),
+		func(page *ProjectionPage) error { page.ApplySteering(nil); return nil },
+	))
+	advanced := dtMust(loadSessionSteeringFrom(database, "session-1"))
+	if advanced == nil {
+		t.Fatal("the known state advances with the frontier")
+	}
+	dtEqual(t, advanced.ThroughOrdinal, uint64(4))
+	if advanced.Steering == nil {
+		t.Fatal("the hold survives an ordinary event")
+	}
+	dtEqual(t, advanced.Steering.Status, core.SteeringStatusUnconfirmed)
+
+	// A page whose events were applied without their steering transition must
+	// leave the sidecar at its previous frontier rather than claim the new one.
+	dtOK(t, dtApplyPage(database, "session-1",
+		dtPageApply(5, EventDigest(4), EventDigest(5), agentMessageMutation(5)),
+	))
+	stale := dtMust(loadSessionSteeringFrom(database, "session-1"))
+	if stale == nil {
+		t.Fatal("the sidecar stays at the last observed frontier")
+	}
+	dtEqual(t, stale.ThroughOrdinal, uint64(4))
+
+	// A value this build cannot read is advisory only; the caller falls back.
+	dtExec(t, dtOpen(t, database), "UPDATE session_steering SET steering_json = 'not json' WHERE session_id = 'session-1'")
+	dtTrue(t, dtMust(loadSessionSteeringFrom(database, "session-1")) == nil, "unreadable steering falls back to unknown")
+
+	// A full projection replacement invalidates the recorded state.
+	materialized := dtMust(LoadMaterializedSessionFrom(database, "session-1"))
+	dtOK(t, SaveMaterializedSessionTo(database, materialized))
+	dtTrue(t, dtMust(loadSessionSteeringFrom(database, "session-1")) == nil)
+}
+
+func TestSessionNoticesWaitForDeliveryAndAreRemovedWithTheirSession(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	first, second := session("session-1", "project-1"), session("session-2", "project-1")
+	dtOK(t, SaveSessionTo(database, &first))
+	dtOK(t, SaveSessionTo(database, &second))
+	connection := dtOpen(t, database)
+	tx := dtMust(connection.Begin())
+	firstNotice := dtMust(enqueueSessionNoticeWith(tx, "session-1", "Restart failed: nope"))
+	secondNotice := dtMust(enqueueSessionNoticeWith(tx, "session-1", "Suspend failed: nope"))
+	dtMust(enqueueSessionNoticeWith(tx, "session-2", "Move failed: nope"))
+	dtOK(t, tx.Commit())
+
+	dtNotEqual(t, firstNotice.CommandID, secondNotice.CommandID)
+	pending := dtMust(loadSessionNoticesFrom(connection, "session-1"))
+	dtEqual(t, len(pending), 2)
+	dtEqual(t, pending[0].Text, "Restart failed: nope")
+	dtEqual(t, len(dtMust(loadAllSessionNoticesFrom(connection))), 3)
+
+	tx = dtMust(connection.Begin())
+	dtOK(t, deleteSessionNoticeWith(tx, firstNotice.CommandID))
+	dtOK(t, deleteSessionNoticeWith(tx, "action-notice-missing"))
+	dtOK(t, tx.Commit())
+	dtEqual(t, len(dtMust(loadSessionNoticesFrom(connection, "session-1"))), 1)
+
+	dtExec(t, connection, "DELETE FROM sessions WHERE session_id = 'session-1'")
+	dtEqual(t, len(dtMust(loadSessionNoticesFrom(connection, "session-1"))), 0)
+	dtEqual(t, len(dtMust(loadAllSessionNoticesFrom(connection))), 1)
 }
 
 func TestProjectionPageAdvancesTheFrontierOnlyWhenTheWholePageCommits(t *testing.T) {
@@ -384,7 +616,7 @@ func TestProjectionPagePreservesRemoveThenReinsertIdentityBoundary(t *testing.T)
 	record := session("session-1", "project-1")
 	dtOK(t, SaveSessionTo(database, &record))
 	first := agentMessageMutation(1)
-	dtMust(applyProjectionEventTo(database, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &first))
+	dtMust(applyProjectionEventTest(database, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &first))
 
 	removed := core.MaterializedSessionMutation{
 		Transcript: []core.TranscriptMutation{core.TranscriptMutationRemove{StableID: "item-1"}},
@@ -443,14 +675,14 @@ func TestProjectionPageApplyOutrunsPerEventApply(t *testing.T) {
 	started := time.Now()
 	for ordinal := uint64(1); ordinal <= events; ordinal++ {
 		mutation := agentMessageMutation(ordinal)
-		dtMust(applyProjectionEventTo(perEventDatabase, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
+		dtMust(applyProjectionEventTest(perEventDatabase, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
 	}
 	perEvent := time.Since(started)
 
 	perPageDatabase := filepath.Join(directory, "per-page", "hel.sqlite3")
 	dtOK(t, SaveSessionTo(perPageDatabase, &record))
 	started = time.Now()
-	dtMust(applyProjectionPageTo(perPageDatabase, "session-1", func(page *ProjectionPage) (struct{}, error) {
+	dtMust(applyProjectionPageTest(perPageDatabase, "session-1", func(page *ProjectionPage) (struct{}, error) {
 		for ordinal := uint64(1); ordinal <= events; ordinal++ {
 			mutation := agentMessageMutation(ordinal)
 			if _, err := page.Apply(ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation); err != nil {

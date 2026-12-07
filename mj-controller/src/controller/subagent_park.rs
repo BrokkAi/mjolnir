@@ -831,7 +831,7 @@ pub(in crate::controller) mod tests {
                 tokio::runtime::Handle,
             )>,
         >,
-        raced: Mutex<Option<tokio::task::JoinHandle<Result<u64>>>>,
+        raced: Mutex<Option<mj_core::runtime::JoinHandle<Result<u64>>>>,
     }
 
     impl CommandExecutor for RacingStop {
@@ -861,16 +861,17 @@ pub(in crate::controller) mod tests {
         fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
             self.purposes.lock().unwrap().push(command.purpose.clone());
             if let Some((handle, runtime)) = self.racer.lock().unwrap().take() {
-                *self.raced.lock().unwrap() = Some(runtime.spawn(async move {
-                    handle
-                        .submit(
-                            "raced-prompt".into(),
-                            RelayCommand::Prompt {
-                                prompt: vec![ContentBlock::from("one more thing")],
-                            },
-                        )
-                        .await
-                }));
+                *self.raced.lock().unwrap() =
+                    Some(mj_core::runtime::spawn_on(&runtime, async move {
+                        handle
+                            .submit(
+                                "raced-prompt".into(),
+                                RelayCommand::Prompt {
+                                    prompt: vec![ContentBlock::from("one more thing")],
+                                },
+                            )
+                            .await
+                    }));
             }
             Ok(CommandOutput {
                 status: 0,

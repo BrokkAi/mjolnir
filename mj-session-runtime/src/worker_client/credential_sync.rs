@@ -1869,7 +1869,7 @@ pub struct RenewalWake {
 
 struct RenewalTask {
     target: CredentialSyncTarget,
-    handle: tokio::task::JoinHandle<()>,
+    handle: mj_core::runtime::JoinHandle<()>,
     wakes: mpsc::UnboundedSender<RenewalWake>,
 }
 
@@ -1886,7 +1886,7 @@ impl RenewalTasks {
     #[cfg(all(test, unix))]
     pub fn with_task(
         target: &CredentialSyncTarget,
-        handle: tokio::task::JoinHandle<()>,
+        handle: mj_core::runtime::JoinHandle<()>,
         wakes: mpsc::UnboundedSender<RenewalWake>,
     ) -> Self {
         Self(BTreeMap::from([(
@@ -2175,7 +2175,7 @@ fn start_aws_mint(
     force_new: bool,
     static_refresh_interval: Duration,
 ) -> (
-    tokio::task::JoinHandle<Result<mj_core::aws_credentials::AwsCredentials>>,
+    mj_core::runtime::JoinHandle<Result<mj_core::aws_credentials::AwsCredentials>>,
     mj_core::targets::ProcessCancellationGuard,
 ) {
     let source = source.clone();

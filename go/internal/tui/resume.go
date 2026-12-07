@@ -1503,7 +1503,7 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 				}
 			}
 		}
-		if operation != nil && !operation.OffersRetry() {
+		if id, ok := row.sessionID(); operation != nil && !(ok && b.verdict(id).MoveRetry) {
 			operation = nil
 		}
 		row.moveRecovery = operation

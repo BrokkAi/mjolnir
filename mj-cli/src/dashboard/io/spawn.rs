@@ -56,7 +56,7 @@ pub(crate) fn spawn_async_io<T: Send + 'static>(
     to_update: impl FnOnce(std::result::Result<T, String>) -> DashboardIoUpdate + Send + 'static,
 ) {
     mj_core::runtime::spawn(async move {
-        let task = tokio_util::task::AbortOnDropHandle::new(mj_core::runtime::spawn(work));
+        let task = mj_core::runtime::AbortOnDropHandle::new(mj_core::runtime::spawn(work));
         let result = blocking_result(operation, task.await);
         report(operation, &updates, to_update(result));
     });
@@ -97,7 +97,7 @@ pub(crate) fn spawn_async_job<T: Send + 'static>(
     let label = label.into();
     let guard = tracker.map(|tracker| tracker.begin(label.clone()));
     mj_core::runtime::spawn(async move {
-        let task = tokio_util::task::AbortOnDropHandle::new(mj_core::runtime::spawn(work));
+        let task = mj_core::runtime::AbortOnDropHandle::new(mj_core::runtime::spawn(work));
         let result = match tokio::time::timeout(timeout, task).await {
             Ok(Ok(result)) => result.map_err(|error| format!("{error:#}")),
             Ok(Err(error)) => Err(format!("{label} task failed: {error}")),
@@ -523,7 +523,7 @@ pub(crate) fn spawn_cancellable_http<T: Send + 'static>(
     let guard = tracker.begin_cancellable(label, cancelled.clone());
     let worker_cancelled = cancelled.clone();
     mj_core::runtime::spawn(async move {
-        let task = tokio_util::task::AbortOnDropHandle::new(mj_core::runtime::spawn(work));
+        let task = mj_core::runtime::AbortOnDropHandle::new(mj_core::runtime::spawn(work));
         let result = tokio::select! {
             joined = task => blocking_result(label, joined),
             () = async {
@@ -966,7 +966,7 @@ pub(crate) fn spawn_notification_message_read(
                 result,
             },
         );
-        if let Err(error) = tokio_util::task::AbortOnDropHandle::new(task).await {
+        if let Err(error) = mj_core::runtime::AbortOnDropHandle::new(task).await {
             tracing::error!(%error, "notification read supervisor failed");
         }
     })
@@ -1014,7 +1014,7 @@ pub(crate) fn spawn_stored_session_summary(
                 result,
             },
         );
-        if let Err(error) = tokio_util::task::AbortOnDropHandle::new(task).await {
+        if let Err(error) = mj_core::runtime::AbortOnDropHandle::new(task).await {
             tracing::error!(%error, "stored summary supervisor failed");
         }
     })
@@ -1797,7 +1797,7 @@ async fn supervised_wiki_task<T: Send + 'static>(
 ) -> std::result::Result<T, String> {
     blocking_result(
         operation,
-        tokio_util::task::AbortOnDropHandle::new(mj_core::runtime::spawn(work)).await,
+        mj_core::runtime::AbortOnDropHandle::new(mj_core::runtime::spawn(work)).await,
     )
 }
 
@@ -2248,7 +2248,7 @@ mod create_wait_tests {
 
     async fn serve(
         script: Vec<Option<(&str, &str)>>,
-    ) -> (HttpDaemonClient, tokio::task::JoinHandle<()>) {
+    ) -> (HttpDaemonClient, mj_core::runtime::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = HttpDaemonClient::new(
             format!("http://{}", listener.local_addr().unwrap()),

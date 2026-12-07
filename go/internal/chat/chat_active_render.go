@@ -36,16 +36,17 @@ func renderFullFrame(frame *Frame, chat *ChatState, transcriptSelected bool) {
 		TitleControls: 0,
 		TitleLead:     0,
 		PaneFocused:   false,
-	}, true, transcriptSelected)
+	}, true, false, transcriptSelected)
 }
 
 // renderIn draws the transcript and the composer into regions.
 //
 // promptFocused says whether the composer owns the keyboard; only then does
-// it draw a cursor and an accent border. transcriptSelected says the
+// it draw a cursor and an accent border. transcriptFocused gives the
+// transcript's border the accent instead. transcriptSelected says the
 // selection engine still owns a selection on the transcript, so its row space
 // has to stay frozen for this frame.
-func renderIn(frame *Frame, chat *ChatState, regions ChatRegions, promptFocused bool, transcriptSelected bool) {
+func renderIn(frame *Frame, chat *ChatState, regions ChatRegions, promptFocused bool, transcriptFocused bool, transcriptSelected bool) {
 	chat.footerCommandAreas = chat.footerCommandAreas[:0]
 	chat.voiceForm.BeginFrame()
 	if chat.composerReplaced() {
@@ -93,7 +94,7 @@ func renderIn(frame *Frame, chat *ChatState, regions ChatRegions, promptFocused 
 		chat.voiceForm.EndFrame(VoiceControlMicrophone)
 
 		renderTranscript(frame, upperTranscript, chat, transcriptSelected,
-			regions.TitleControls, regions.TitleLead, regions.PaneFocused)
+			regions.TitleControls, regions.TitleLead, regions.PaneFocused || transcriptFocused)
 		if questionHeight > 0 && chat.elicitation != nil {
 			renderElicitationIn(frame, chat.elicitation, &chat.frameSurfaces, questionArea, promptFocused)
 		}
@@ -110,7 +111,7 @@ func renderIn(frame *Frame, chat *ChatState, regions ChatRegions, promptFocused 
 	chat.reviewerControlArea = nil
 	chat.taskDialogArea = nil
 	renderTranscript(frame, transcriptArea, chat, transcriptSelected,
-		regions.TitleControls, regions.TitleLead, regions.PaneFocused)
+		regions.TitleControls, regions.TitleLead, regions.PaneFocused || transcriptFocused)
 	renderComposerBand(frame, promptArea, chat, promptFocused, nil)
 	if regions.Footer != nil {
 		renderChatFooter(frame, *regions.Footer, chat, promptFocused)
@@ -172,7 +173,7 @@ func renderChatFooter(frame *Frame, footer ChatFooter, chat *ChatState, promptFo
 	var composerKeys string
 	switch {
 	case !promptFocused:
-		composerKeys = "Tab pane" + sep + "PgUp/PgDn transcript"
+		composerKeys = "Tab pane" + sep + "↑/↓ scroll" + sep + "PgUp/PgDn page" + sep + "Home/End top/bottom"
 	case chat.voiceActive:
 		composerKeys = "Listening… click the microphone to stop" + sep + "PgUp/PgDn transcript"
 	case len(chat.queuedPrompts) > 0:

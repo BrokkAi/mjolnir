@@ -418,6 +418,8 @@ func imagePrograms(harness core.HarnessKind) (string, string, string) {
 		return "claude-agent-acp", "claude-agent-acp", "claude"
 	case core.HarnessKindMuse:
 		return "muse-acp", "muse", "muse"
+	case core.HarnessKindMuseNative:
+		return "muse", "muse", "muse"
 	case core.HarnessKindKimi:
 		return "kimi", "kimi", "kimi"
 	case core.HarnessKindGrok:
@@ -502,7 +504,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
 		}
-	case core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindMcode:
+	case core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindMcode, core.HarnessKindMuseNative:
 		command = bridge
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
@@ -578,6 +580,8 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		command = "grok"
 	case core.HarnessKindOpenCode:
 		command = "opencode"
+	case core.HarnessKindMuseNative:
+		command = "muse"
 	default:
 		return false, nil
 	}
@@ -595,6 +599,8 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 		homeSuffix = ".kimi-code/bin/kimi"
 	case core.HarnessKindOpenCode:
 		homeSuffix = ".opencode/bin/opencode"
+	case core.HarnessKindMuseNative:
+		homeSuffix = ".local/bin/muse"
 	}
 	if hasHome && homeSuffix != "" && EntrypointIsExecutable(filepath.Join(home, homeSuffix)) {
 		return true, nil
@@ -1041,8 +1047,8 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		err = installKimi(ctx, staging, environment)
 	case core.HarnessKindGrok:
 		err = installGrok(ctx, staging, environment)
-	case core.HarnessKindMuse:
-		err = installMuseNative(ctx, staging, environment)
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		err = installMuseBinary(ctx, staging, environment)
 	case core.HarnessKindOpenCode:
 		err = installOpencode(ctx, staging, environment)
 	case core.HarnessKindAntigravity:
@@ -1366,13 +1372,12 @@ func installAntigravityFromMetadata(ctx context.Context, staging string, environ
 	return os.Chmod(executable, 0o755)
 }
 
-// installMuseNative installs the native Muse server a managed Muse session
-// drives.
-//
-// The `@brokkai/muse-acp` adapter comes from its pinned npm package, which
-// carries the adapter only; the `muse` executable it drives keeps its own
-// verified download.
-func installMuseNative(ctx context.Context, staging string, environment map[string]string) error {
+// installMuseBinary installs the native Muse server a managed Muse session
+// drives, for either ACP adapter. The `@brokkai/muse-acp` adapter comes from
+// its pinned npm package and carries the adapter only; the `muse` executable
+// keeps its own verified download. The native adapter runs that executable
+// directly.
+func installMuseBinary(ctx context.Context, staging string, environment map[string]string) error {
 	metadata, err := runtimeManifest("muse")
 	if err != nil {
 		return err

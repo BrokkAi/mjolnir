@@ -189,7 +189,7 @@ func (d *DashboardState) PendingElicitations(sessionID string) (uint64, []core.E
 
 func (d *DashboardState) focusedRowsVisible() bool {
 	pane, ok := d.focus.SupportPane()
-	return !ok || pane == SupportPaneSessions || d.PaneSize(pane) != core.PaneSizeMinimized
+	return ok && (pane == SupportPaneSessions || d.PaneSize(pane) != core.PaneSizeMinimized)
 }
 
 // ModalOpen is whether a modal dialog or wizard owns the keyboard.

@@ -199,10 +199,13 @@ func (d *ProviderDiscovery) requestRefresh() {
 	d.refreshRequested = true
 }
 
-// spawnMissing starts one task per enabled file-backed profile that has no
-// reading for its current configuration and none in flight.
+// spawnMissing starts one task per configured file-backed profile that has no
+// reading for its current configuration and none in flight. Switched-off
+// profiles are read too: a session that ran on one still names its provider
+// for "New session with these settings".
 func (d *ProviderDiscovery) spawnMissing(config *core.Config) {
-	for id, profile := range config.EnabledProfiles() {
+	for _, id := range slices.Sorted(maps.Keys(config.Profiles)) {
+		profile := config.Profiles[id]
 		if !readsFiles(&profile) {
 			continue
 		}
@@ -856,7 +859,7 @@ func providerPools(config *core.Config, quotas map[string]client.ProfileQuota, p
 					// Claude omits the short window until first use, and
 					// Muse while none is open; other adapters do not define
 					// an absent window as idle.
-					FiveHourIdle: profile.Kind == core.HarnessKindClaude || profile.Kind == core.HarnessKindMuse,
+					FiveHourIdle: profile.Kind == core.HarnessKindClaude || profile.Kind.IsMuse(),
 				}
 				if quota.MonthlyPriceUsd != nil {
 					member.Weight = float64(*quota.MonthlyPriceUsd)
@@ -1108,6 +1111,17 @@ func totalCmp(a, b float64) int {
 	x ^= int64(uint64(x>>63) >> 1)
 	y ^= int64(uint64(y>>63) >> 1)
 	return cmp.Compare(x, y)
+}
+
+// launchProvider is the provider a launch can name for this profile: nil
+// while discovery is still reading it or after discovery failed, when only a
+// placeholder that matches no real provider is known.
+func launchProvider(id string, profile *core.HarnessProfile, providers *ProviderDiscovery) core.QuotaProvider {
+	provider, ok := providers.provider(id, profile)
+	if !ok || provider == providerUnavailable(profile) {
+		return nil
+	}
+	return provider
 }
 
 // profileProvider is the provider a profile's quota is grouped under; a

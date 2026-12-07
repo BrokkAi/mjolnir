@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1505,6 +1506,13 @@ func TestARefusedStartNamesTheFlagsTheUserTyped(t *testing.T) {
 // `--acknowledge-unpublished-work`.
 // Hard-won: d7b2f496: the unpublished-work refusal named the API field instead of the CLI flag.
 func TestARefusedSuspendNamesTheFlagTheUserTypes(t *testing.T) {
+	if got := nameSuspendFlags(errors.New("retry with interrupt=true")).Error(); got != "retry with --interrupt" {
+		t.Errorf("%q, want %q", got, "retry with --interrupt")
+	}
+	interrupt, ok := mustParse(t, "suspend", "--interrupt").(commandSuspend)
+	if !ok || !interrupt.args.interrupt || interrupt.args.discardUntracked || interrupt.args.abortOperation {
+		t.Errorf("suspend --interrupt parsed as %+v", interrupt)
+	}
 	for _, entry := range []struct{ api, cli string }{
 		{
 			"the Mjolnir API answered 409 Conflict: publication status is unverified for this live clone; retry with acknowledge_unpublished_work=true to suspend it",

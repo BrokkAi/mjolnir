@@ -785,7 +785,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 	if d.TransitionFailureKind(session.ID) != nil {
 		return recoverFailed(d.verdict(session.ID).RecoveryAvailable, false)
 	}
-	if operation, ok := d.moveOperations.Get(session.ID); ok && operation.OffersRetry() {
+	if operation, ok := d.moveOperations.Get(session.ID); ok && d.verdict(session.ID).MoveRetry {
 		dialog := newConfirmDialog(ConfirmationRecoverMove{Operation: operation})
 		d.mode = ModeConfirm{&dialog}
 		return DashboardActionNone{}

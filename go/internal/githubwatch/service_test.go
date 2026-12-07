@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -29,6 +30,12 @@ import (
 // test-only poll_repository_timelines).
 func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githubAPI, activeWorkersByOwner map[string][]string) error {
 	return pollRepositoryTimelinesWithFallback(ctx, owner, repo, api, nil, activeWorkersByOwner)
+}
+
+// pollCycle is Rust's test-only poll_cycle: one cycle that remembers no feed
+// failures.
+func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot) error {
+	return pollCycleWithBackoff(ctx, host, snapshot, map[ownerRepo]feedFailure{})
 }
 
 // alwaysEnabledPollControl is Rust's test-only PollControl::always_enabled.
@@ -473,6 +480,121 @@ func TestGithubAPIBaseAllowsPlainHTTPOnlyForLoopbackHosts(t *testing.T) {
 }
 
 // Hard-won: review f2c1683: an item moving between offset pages hid its neighbor.
+// countingCredentialHost counts the credentials asked for a repository.
+type countingCredentialHost struct{ credentials atomic.Int64 }
+
+func (*countingCredentialHost) GithubWatchSnapshot() GithubWatchSnapshot {
+	panic("unreachable")
+}
+
+func (*countingCredentialHost) GithubEventsEnabled() bool { return true }
+
+func (*countingCredentialHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	return nil, nil
+}
+
+func (h *countingCredentialHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
+	h.credentials.Add(1)
+	return ptr("test-token"), nil
+}
+
+// Hard-won: #1741: renamed repository feeds failed on every poll.
+func TestRedirectedFeedPreservesKeyRefusesOtherOriginAndBacksOff(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	var stolen atomic.Int64
+	otherMux := http.NewServeMux()
+	otherMux.HandleFunc("GET /stolen", func(w http.ResponseWriter, _ *http.Request) {
+		stolen.Add(1)
+		writeJSON(w, []any{})
+	})
+	other := httptest.NewServer(otherMux)
+	defer other.Close()
+	otherURL := other.URL + "/stolen"
+	var failures, metadataRequests atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/acme/old/issues", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/repositories/123/issues", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET /repositories/123/issues", func(w http.ResponseWriter, _ *http.Request) {
+		item := githubItem(42, 42, "renamed", time.Now().UTC().Format("2006-01-02T15:04:05.999999999-07:00"), false)
+		item["repository"] = map[string]any{"full_name": "acme/new"}
+		writeJSON(w, []any{item})
+	})
+	mux.HandleFunc("GET /repositories/123", func(w http.ResponseWriter, _ *http.Request) {
+		metadataRequests.Add(1)
+		writeJSON(w, map[string]any{"full_name": "acme/new"})
+	})
+	mux.HandleFunc("GET /repos/acme/cross/issues", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, otherURL, http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET /repos/acme/fail/issues", func(w http.ResponseWriter, _ *http.Request) {
+		failures.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	base := server.URL
+	api := must(newGithubAPI(base, ptr("secret")))
+	cursor := must(store.GithubRepoCursorFor("acme", "old"))
+	mustNil(t, recordRepository(context.Background(), "acme", "old", &cursor, api))
+	assertEqual(t, len(must(store.LoadGithubSeenItems("acme", "old"))), 1)
+	assertTrue(t, len(must(store.LoadGithubSeenItems("acme", "new"))) == 0)
+	_, err := api.getJSON(context.Background(), "repos/acme/cross/issues", nil)
+	assertTrue(t, err != nil && strings.Contains(err.Error(), "refused GitHub redirect"), err)
+	assertEqual(t, stolen.Load(), 0)
+	assertEqual(t, metadataRequests.Load(), 0)
+	original := must(url.Parse(base + "/repos/acme/old/issues"))
+	destination := must(url.Parse(base + "/repositories/123/issues"))
+	_, _, name, ok := repositoryRedirectIdentity(original, destination, jsonValueOf(t, []any{map[string]any{"repository": map[string]any{"full_name": "acme/new"}}}))
+	assertTrue(t, ok)
+	assertEqual(t, name, "acme/new")
+	_, _, name, ok = repositoryRedirectIdentity(original, destination, jsonValueOf(t, []any{}))
+	assertTrue(t, ok)
+	assertEqual(t, name, "repository ID 123")
+	session := store.TestSession("backoff", "project")
+	session.State = core.SessionStateRunning
+	withProjectRepo(&session, "acme", "fail")
+	mustNil(t, store.SaveSession(&session))
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = base
+	host := &countingCredentialHost{}
+	retries := map[ownerRepo]feedFailure{}
+	poll := func(config core.GithubWatchConfig) {
+		t.Helper()
+		mustNil(t, pollCycleWithBackoff(context.Background(), host,
+			GithubWatchSnapshot{Enabled: true, Config: config, State: state}, retries))
+	}
+	poll(config)
+	poll(config)
+	assertEqual(t, failures.Load(), 1)
+	assertEqual(t, host.credentials.Load(), 1)
+	key := ownerRepo{Owner: "acme", Repo: "fail"}
+	expire := func(count uint32) {
+		failure := retries[key]
+		failure.count = count
+		failure.deadline = time.Now()
+		retries[key] = failure
+	}
+	expire(retries[key].count)
+	poll(config)
+	assertEqual(t, retries[key].count, 2)
+	assertTrue(t, time.Until(retries[key].deadline) > 119*time.Second)
+	expire(100)
+	poll(config)
+	assertTrue(t, time.Until(retries[key].deadline) <= 15*time.Minute)
+	assertTrue(t, time.Until(retries[key].deadline) > 899*time.Second)
+	changed := config
+	changed.IntervalSeconds = config.IntervalSeconds + 1
+	poll(changed)
+	assertEqual(t, failures.Load(), 4)
+	assertEqual(t, retries[key].count, 1)
+}
+
 func TestWatcherKeysetRecordingKeepsItemsMovingBetweenPages(t *testing.T) {
 	if !runIsolatedChild(t) {
 		return
@@ -1407,7 +1529,7 @@ func TestClearFencesInflightRegistrationAndOldWorkerAction(t *testing.T) {
 			Body:            core.TranscriptBodySystem{Text: "clear"},
 		}}},
 	}
-	must(store.ApplyProjectionEvent(owner.ID, 1, "", strings.Repeat("1", 64), &clear))
+	must(store.ApplyProjectionEvent(owner.ID, must(store.ReadProjectionGeneration(owner.ID)), 1, "", strings.Repeat("1", 64), &clear))
 	assertTrue(t, !must(store.CommitGithubWatchRegistration(stale)), "a registration from before the clear must be refused")
 	mustNil(t, scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &worker, &owner))
 	assertTrue(t, len(githubSubscriptions(t, 10)) == 0, "a worker action from before the clear must not subscribe")

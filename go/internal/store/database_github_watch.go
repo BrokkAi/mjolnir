@@ -389,7 +389,9 @@ func sessionTurnWindows(tx *sql.Tx, sessionID string) ([]GithubSessionTurnWindow
 		switch event := event.(type) {
 		case core.ApiEventDataTurnStarted:
 			promptTurnStarts[int64(event.Turn.TurnStartPosition)] = struct{}{}
-			starts[event.Turn.CommandID] = event.Turn.StartedAtMs
+			if event.Turn.SteeredInto == nil {
+				starts[event.Turn.CommandID] = event.Turn.StartedAtMs
+			}
 		case core.ApiEventDataTurnEnded:
 			if startedAtMs, ok := starts[event.Turn.CommandID]; ok {
 				delete(starts, event.Turn.CommandID)
@@ -415,9 +417,13 @@ func sessionTurnWindows(tx *sql.Tx, sessionID string) ([]GithubSessionTurnWindow
 	}
 	harnessTurnRunning := running && activeTurn == nil
 	if activeTurn != nil {
-		startedAtMs, ok := starts[activeTurn.CommandID]
+		receiver := activeTurn.CommandID
+		if activeTurn.SteeredInto != nil {
+			receiver = *activeTurn.SteeredInto
+		}
+		startedAtMs, ok := starts[receiver]
 		if ok {
-			delete(starts, activeTurn.CommandID)
+			delete(starts, receiver)
 		} else {
 			startedAtMs = activeTurn.StartedAtMs
 		}

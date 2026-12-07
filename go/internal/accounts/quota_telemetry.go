@@ -255,14 +255,6 @@ type QuotaTelemetrySnapshot struct {
 	// shared like Rust's Arc. Nil (an empty plan) until the first refresh,
 	// which leaves every draw with zero reserve.
 	WeeklyReserves *CrossRoleReservePlan
-	// ActiveGoogleProfile is the currently active Google (Antigravity)
-	// subscription profile ID.
-	//
-	// Cautious interpretation of Google's TOS against load balancing across
-	// multiple subscriptions: pool Google's total weight against other
-	// providers, but draw from only one Google subscription until it is
-	// gone. Hopefully temporary if Google's TOS clarifies.
-	ActiveGoogleProfile *string
 }
 
 // weeklyReservePlan is the snapshot's plan, an empty one before the first
@@ -1563,11 +1555,6 @@ type pendingReservation struct {
 	profileID string
 	placement RecentPlacement
 	decision  *PlacementDecision
-	// googleProfile is the provisional Google subscription profile claimed
-	// by this in-flight draw. Concurrent draws see it immediately;
-	// abandoning the reservation without Commit rolls back automatically to
-	// committedGoogleProfile.
-	googleProfile *string
 }
 
 type quotaTelemetryStoreInner struct {
@@ -1581,37 +1568,9 @@ type quotaTelemetryStoreInner struct {
 	cellCosts         map[store.CellCostKey]store.CellCostObservation
 	roleDemand        RoleDemandCache
 	weeklyReserves    *CrossRoleReservePlan
-	// committedGoogleProfile is the last committed Google subscription
-	// `(reservation_id, profile_id)`. Storing the monotonic reservation ID
-	// prevents an older in-flight reservation from eclipsing or
-	// overwriting a newer committed rollover.
-	committedGoogleProfile *committedGoogleProfile
-	nextReservationID      uint64
-	inFlight               map[uint64]pendingReservation
-	committedPending       map[committedPlacementKey]profilePlacement
-}
-
-// committedGoogleProfile is Rust's `(u64, String)` committed latch.
-type committedGoogleProfile struct {
-	reservationID uint64
-	profileID     string
-}
-
-// activeGoogleProfile is the newest in-flight reservation's provisional
-// Google profile that is newer than the committed latch, else the
-// committed one.
-func (i *quotaTelemetryStoreInner) activeGoogleProfile() *string {
-	ids := slices.Sorted(maps.Keys(i.inFlight))
-	for index := len(ids) - 1; index >= 0; index-- {
-		profile := i.inFlight[ids[index]].googleProfile
-		if profile != nil && (i.committedGoogleProfile == nil || ids[index] > i.committedGoogleProfile.reservationID) {
-			return cloneOptionalString(profile)
-		}
-	}
-	if i.committedGoogleProfile == nil {
-		return nil
-	}
-	return cloneOptionalString(&i.committedGoogleProfile.profileID)
+	nextReservationID uint64
+	inFlight          map[uint64]pendingReservation
+	committedPending  map[committedPlacementKey]profilePlacement
 }
 
 func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
@@ -1654,15 +1613,14 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		categoryStats[key] = value
 	}
 	return QuotaTelemetrySnapshot{
-		PreferredProfiles:   maps.Clone(i.preferredProfiles),
-		Projections:         projections,
-		PaidSpillCounters:   i.paidSpillCounters.clone(),
-		Windows:             windows,
-		RecentPlacements:    recentPlacements,
-		CategoryStats:       categoryStats,
-		CellCosts:           maps.Clone(i.cellCosts),
-		WeeklyReserves:      i.weeklyReserves,
-		ActiveGoogleProfile: i.activeGoogleProfile(),
+		PreferredProfiles: maps.Clone(i.preferredProfiles),
+		Projections:       projections,
+		PaidSpillCounters: i.paidSpillCounters.clone(),
+		Windows:           windows,
+		RecentPlacements:  recentPlacements,
+		CategoryStats:     categoryStats,
+		CellCosts:         maps.Clone(i.cellCosts),
+		WeeklyReserves:    i.weeklyReserves,
 	}
 }
 
@@ -1722,9 +1680,6 @@ func (r *PlacementReservation) Commit(sessionID *string) {
 			}
 			counters.UnsafeSubFallbackByCategory[pending.placement.Category]++
 		}
-	}
-	if pending.googleProfile != nil && (r.store.inner.committedGoogleProfile == nil || r.reservationID > r.store.inner.committedGoogleProfile.reservationID) {
-		r.store.inner.committedGoogleProfile = &committedGoogleProfile{reservationID: r.reservationID, profileID: *pending.googleProfile}
 	}
 	entry := profilePlacement{profileID: pending.profileID, placement: pending.placement}
 	key := committedPlacementKey{profileID: entry.profileID}
@@ -1919,15 +1874,6 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 		return nil, nil
 	}
 	first := (*candidates)[0].AsScheduledCandidate()
-	// Tentatively bind the chosen Google subscription to this in-flight
-	// reservation so concurrent draws share it, an abandoned reservation
-	// rolls back on release, and Commit updates committedGoogleProfile
-	// monotonically by reservation ID.
-	var googleProfile *string
-	if first.Harness == core.HarnessKindAntigravity && (decision == nil || decision.ChosenTier != 2) {
-		chosenID := first.ProfileID
-		googleProfile = &chosenID
-	}
 	reservationID := s.inner.nextReservationID
 	if s.inner.nextReservationID != math.MaxUint64 {
 		s.inner.nextReservationID++
@@ -1943,8 +1889,7 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 			Effort:                cloneOptionalString(first.Effort),
 			CreatedAtEpochSeconds: nowSeconds,
 		},
-		decision:      decision,
-		googleProfile: googleProfile,
+		decision: decision,
 	}
 	return &PlacementReservation{store: s, reservationID: reservationID}, nil
 }

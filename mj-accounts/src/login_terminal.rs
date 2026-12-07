@@ -68,7 +68,7 @@ impl Drop for Process {
 // Observe exit without reaping: the process id remains reserved until the
 // terminal owner has signaled the group and drained the PTY.
 #[cfg(unix)]
-fn observe_exit(process: &Process) -> Result<tokio::task::JoinHandle<Result<()>>> {
+fn observe_exit(process: &Process) -> Result<mj_core::runtime::JoinHandle<Result<()>>> {
     let pid = process
         .child
         .as_ref()
@@ -101,7 +101,7 @@ fn wait_for_exit(pid: u32) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn observe_exit(process: &Process) -> Result<tokio::task::JoinHandle<Result<()>>> {
+fn observe_exit(process: &Process) -> Result<mj_core::runtime::JoinHandle<Result<()>>> {
     use std::os::windows::io::{AsRawHandle, BorrowedHandle};
     let raw = process
         .child
@@ -145,7 +145,7 @@ impl Drop for Master {
     }
 }
 
-fn close_console_on_exit(master: &Master) -> Option<tokio::task::JoinHandle<()>> {
+fn close_console_on_exit(master: &Master) -> Option<mj_core::runtime::JoinHandle<()>> {
     if cfg!(windows) {
         // Closing ConPTY sends CTRL_CLOSE_EVENT. The login handler retains
         // cleanup ownership until preparation groups stop. Drain output

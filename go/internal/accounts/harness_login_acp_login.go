@@ -415,7 +415,7 @@ func knownTerminalFallback(kind core.HarnessKind, method string, entrypoint stri
 	switch {
 	case kind == core.HarnessKindOpenCode && method == "opencode-login":
 		args = []string{"auth", "login", "--standalone"}
-	case kind == core.HarnessKindMuse && method == "muse-login":
+	case (kind == core.HarnessKindMuse || kind == core.HarnessKindMuseNative) && method == "muse-login":
 		args = []string{"login"}
 	// Grok's ACP bridge names an agent method, but its usable sign-in is the
 	// CLI's own login. Running it is safer than leaving `authenticate` to

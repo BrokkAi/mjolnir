@@ -159,6 +159,7 @@ type SessionVerdict struct {
 	LiveDashboard     bool                        `json:"live_dashboard"`
 	NeedsPerson       bool                        `json:"needs_person"`
 	MoveQueueHeld     bool                        `json:"move_queue_held"`
+	MoveRetry         bool                        `json:"move_retry"`
 	Idle              bool                        `json:"idle"`
 	Working           bool                        `json:"working"`
 	// ReviewWorking defaults to false and is omitted when false.

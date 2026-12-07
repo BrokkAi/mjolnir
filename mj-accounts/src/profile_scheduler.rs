@@ -457,6 +457,11 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
             .then_with(|| right.1.is_preferred.cmp(&left.1.is_preferred))
             .then_with(|| {
                 left.1
+                    .orchestrator_on_five_hour
+                    .cmp(&right.1.orchestrator_on_five_hour)
+            })
+            .then_with(|| {
+                left.1
                     .paid_cost_usd
                     .unwrap_or(f64::INFINITY)
                     .total_cmp(&right.1.paid_cost_usd.unwrap_or(f64::INFINITY))
@@ -505,7 +510,8 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
 }
 
 /// Deterministic ranking (no random draw): orders surviving pools by tier,
-/// descending weight, `ranking_anchor`, and `profile_id`.
+/// preference, an orchestrator's 5-hour avoidance, descending weight,
+/// `ranking_anchor`, and `profile_id`.
 pub fn rank_scheduled_candidates<T: AsRef<ScheduledCandidate>>(
     candidates: &mut Vec<T>,
     ctx: &SchedulingContext<'_>,
@@ -549,6 +555,10 @@ struct ScoredPool<T> {
     /// Tier 4 because a cross-role reserve (not the role's own weekly runway)
     /// pushed this pool below Paid. Counted separately from weekly-unsafe.
     cross_role_reserved: bool,
+    /// An orchestrator draw on a subscription pool with a 5-hour window.
+    /// Orchestrators run long, and a 5-hour limit can stop one mid-run while
+    /// its children wait, so within a tier these pools sort after the others.
+    orchestrator_on_five_hour: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -962,15 +972,16 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
         let is_preferred = ctx.telemetry.preferred_profiles.contains(&cand.profile_id);
         let is_anchor = ctx.ranking_anchor == Some(cand.profile_id.as_str());
 
-        let (tier, weight, binding_failure, cross_role_reserved) = match &cand.quota {
-            CandidateQuota::Unknown => (1u8, 1.0, None, false),
+        let (tier, weight, binding_failure, cross_role_reserved, has_five_hour) = match &cand.quota
+        {
+            CandidateQuota::Unknown => (1u8, 1.0, None, false, false),
             CandidateQuota::UsagePriced => {
                 let tp200_api = lookup
                     .as_ref()
                     .and_then(|l| l.tasks_per_200_api.or(l.tasks_per_200_sub))
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .unwrap_or(1.0);
-                (2u8, tp200_api, None, false)
+                (2u8, tp200_api, None, false, false)
             }
             CandidateQuota::Subscription {
                 windows,
@@ -988,12 +999,12 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                             .and_then(|l| l.tasks_per_200_sub.or(l.tasks_per_200_api))
                             .filter(|v| v.is_finite() && *v > 0.0)
                             .unwrap_or(1.0);
-                        (2u8, tp200 * credit_w, None, false)
+                        (2u8, tp200 * credit_w, None, false, false)
                     } else if windows.is_empty() && paid_credits.is_some() {
                         // Exhausted paid-only subscription with 0 credits.
                         continue;
                     } else {
-                        (1u8, 1.0, None, false)
+                        (1u8, 1.0, None, false, false)
                     }
                 } else if evals.iter().any(|e| e.remaining_pct <= 0.0) {
                     // Exhausted subscription: fall back to Paid credits if allowed, else drop (tier 6).
@@ -1006,7 +1017,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                             .and_then(|l| l.tasks_per_200_sub.or(l.tasks_per_200_api))
                             .filter(|v| v.is_finite() && *v > 0.0)
                             .unwrap_or(1.0);
-                        (2u8, tp200 * credit_w, None, false)
+                        (2u8, tp200 * credit_w, None, false, false)
                     } else {
                         continue;
                     }
@@ -1230,7 +1241,16 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                         } else {
                             (3u8, failing_tier3)
                         };
-                    (tier, weight, binding_failure, cross_role_reserved)
+                    let has_five_hour = evals
+                        .iter()
+                        .any(|ev| ev.kind == crate::quota_telemetry::WindowKind::Short5h);
+                    (
+                        tier,
+                        weight,
+                        binding_failure,
+                        cross_role_reserved,
+                        has_five_hour,
+                    )
                 }
             }
         };
@@ -1251,6 +1271,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
             is_preferred,
             binding_failure,
             cross_role_reserved,
+            orchestrator_on_five_hour: ctx.placement == Placement::Orchestrator && has_five_hour,
         });
     }
 
@@ -1264,6 +1285,10 @@ fn sort_scored_pools<T: AsRef<ScheduledCandidate>>(scored: &mut [ScoredPool<T>])
         left.tier
             .cmp(&right.tier)
             .then_with(|| right.is_preferred.cmp(&left.is_preferred))
+            .then_with(|| {
+                left.orchestrator_on_five_hour
+                    .cmp(&right.orchestrator_on_five_hour)
+            })
             .then_with(|| {
                 left.paid_cost_usd
                     .unwrap_or(f64::INFINITY)
@@ -2681,15 +2706,35 @@ mod tests {
                 None,
                 false,
             ),
+            // More headroom than codex-1, but behind a 5-hour window.
+            scheduled_sub(
+                "claude-1",
+                mj_core::config::HarnessKind::Claude,
+                "claude-opus-5-5",
+                Some("high"),
+                Some(200),
+                vec![short_window(100, now + 3600), week_window(100, now + 3600)],
+                None,
+                false,
+            ),
         ];
-        rank_scheduled_candidates(&mut candidates, &ctx);
-        assert_eq!(
+        let order = |candidates: &[ScheduledCandidate]| {
             candidates
                 .iter()
-                .map(|c| c.profile_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["codex-1"]
-        );
+                .map(|c| c.profile_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let delegating = vec![candidates[3].clone(), candidates[4].clone()];
+        rank_scheduled_candidates(&mut candidates, &ctx);
+        assert_eq!(order(&candidates), vec!["codex-1", "claude-1"]);
+        // Only orchestrators avoid the 5-hour pool; a child takes the headroom.
+        let child_ctx = SchedulingContext {
+            placement: Placement::Child,
+            ..ctx
+        };
+        let mut child = delegating;
+        rank_scheduled_candidates(&mut child, &child_ctx);
+        assert_eq!(order(&child), vec!["claude-1", "codex-1"]);
     }
 
     fn scoped_week_window(

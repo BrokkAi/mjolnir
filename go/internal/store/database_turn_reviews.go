@@ -209,9 +209,9 @@ func turnReviewStateIn(path, sessionID string) (core.TurnReviewState, error) {
 	}
 	defer connection.Close()
 	var openReviews string
-	var pushFindings, declinedFindings *string
-	found, err := valuesOptional(connection.QueryRow("SELECT open_reviews, push_findings, declined_findings FROM turn_review_state WHERE session_id = ?1", sessionID).
-		Scan(&openReviews, &pushFindings, &declinedFindings))
+	var pushFindings, declinedFindings, reviewChains *string
+	found, err := valuesOptional(connection.QueryRow("SELECT open_reviews, push_findings, declined_findings, review_chains FROM turn_review_state WHERE session_id = ?1", sessionID).
+		Scan(&openReviews, &pushFindings, &declinedFindings, &reviewChains))
 	if err != nil {
 		return core.TurnReviewState{}, err
 	}
@@ -219,6 +219,11 @@ func turnReviewStateIn(path, sessionID string) (core.TurnReviewState, error) {
 		return core.TurnReviewState{}, nil
 	}
 	var state core.TurnReviewState
+	if reviewChains != nil {
+		if err := json.Unmarshal([]byte(*reviewChains), &state.ReviewChains); err != nil {
+			return core.TurnReviewState{}, fmt.Errorf("parse stored review chains: %w", err)
+		}
+	}
 	if err := json.Unmarshal([]byte(openReviews), &state.OpenReviews); err != nil {
 		return core.TurnReviewState{}, fmt.Errorf("parse stored open reviews: %w", err)
 	}
@@ -681,11 +686,20 @@ func saveTurnReviewStateWith(conn Queryer, sessionID string, state *core.TurnRev
 		text := string(encoded)
 		declinedFindings = &text
 	}
+	var reviewChains *string
+	if len(state.ReviewChains) > 0 {
+		encoded, err := databaseMarshalJSON(state.ReviewChains)
+		if err != nil {
+			return err
+		}
+		text := string(encoded)
+		reviewChains = &text
+	}
 	_, err = conn.Exec(`INSERT INTO turn_review_state(
              session_id, baselines, reviewed_through_ordinal, open_reviews,
              pending_forward, child_session_id, push_findings, pending_followup, forward_attempts,
-             declined_findings
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             declined_findings, review_chains
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(session_id) DO UPDATE SET
              baselines = excluded.baselines,
              reviewed_through_ordinal = excluded.reviewed_through_ordinal,
@@ -695,8 +709,9 @@ func saveTurnReviewStateWith(conn Queryer, sessionID string, state *core.TurnRev
              push_findings = excluded.push_findings,
              pending_followup = 0,
              forward_attempts = excluded.forward_attempts,
-             declined_findings = excluded.declined_findings`,
-		sessionID, "{}", 0, openReviews, nil, nil, pushFindings, 0, 0, declinedFindings)
+             declined_findings = excluded.declined_findings,
+             review_chains = excluded.review_chains`,
+		sessionID, "{}", 0, openReviews, nil, nil, pushFindings, 0, 0, declinedFindings, reviewChains)
 	return err
 }
 

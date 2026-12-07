@@ -68,7 +68,7 @@ func TestUserShellDrainsMoreThanAPipeBufferFromBothStreams(t *testing.T) {
 	cwd := t.TempDir()
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.receiver()
-	shells := NewUserShellRegistry(cwd, map[string]string{}, eventsQueue)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start(
 		"shell-large-output",

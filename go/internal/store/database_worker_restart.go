@@ -133,40 +133,15 @@ func updateUnparkDestination(tx Queryer, record *core.SessionRecord) error {
 	return err
 }
 
-type WorkerRestartPhase int
+// WorkerRestartPhase is the worker replacement machine's phase: Rust
+// re-exports mj_core::state::worker_restart_machine::Phase.
+type WorkerRestartPhase = core.WorkerRestartMachinePhase
 
 const (
-	WorkerRestartPhasePrepared WorkerRestartPhase = iota
-	WorkerRestartPhaseSwapping
-	WorkerRestartPhaseAwaitingReadiness
+	WorkerRestartPhasePrepared          = core.WorkerRestartMachinePhasePrepared
+	WorkerRestartPhaseSwapping          = core.WorkerRestartMachinePhaseSwapping
+	WorkerRestartPhaseAwaitingReadiness = core.WorkerRestartMachinePhaseAwaitingReadiness
 )
-
-// String is the Rust Debug name.
-func (p WorkerRestartPhase) String() string {
-	switch p {
-	case WorkerRestartPhasePrepared:
-		return "Prepared"
-	case WorkerRestartPhaseSwapping:
-		return "Swapping"
-	case WorkerRestartPhaseAwaitingReadiness:
-		return "AwaitingReadiness"
-	}
-	return fmt.Sprintf("WorkerRestartPhase(%d)", int(p))
-}
-
-// transition is the stored phase this phase follows and its own stored
-// phase.
-func (p WorkerRestartPhase) transition() (previous, next string) {
-	switch p {
-	case WorkerRestartPhasePrepared:
-		return "prepared", "prepared"
-	case WorkerRestartPhaseSwapping:
-		return "prepared", "swapping"
-	case WorkerRestartPhaseAwaitingReadiness:
-		return "swapping", "awaiting_readiness"
-	}
-	panic(fmt.Sprintf("unknown worker replacement phase %d", int(p)))
-}
 
 // WorkerRestartPhaseOf is the session's worker replacement phase; nil when
 // it has none (Rust's worker_restart_phase, named apart from the type).
@@ -200,7 +175,7 @@ func AdvanceWorkerRestart(ctx context.Context, sessionID, operationID string, ph
 		return err
 	}
 	_, err := submitDatabaseWrite("advance_worker_restart", func(connection *Connection) (struct{}, error) {
-		previous, next := phase.transition()
+		previous, next := phase.Transition()
 		result, err := connection.Exec("UPDATE worker_restart_intents SET phase=?3 WHERE session_id=?1 AND operation_id=?2 AND phase=?4",
 			sessionID, operationID, next, previous)
 		if err != nil {

@@ -37,7 +37,7 @@ func recordChildAccounting(connection Queryer, child *core.SubagentRecord, categ
 	return nil
 }
 
-func recordTurnSelection(connection Queryer, session, command string, configuration *core.SessionConfiguration) error {
+func recordTurnSelectionAt(connection Queryer, session, command string, configuration *core.SessionConfiguration, startedAtMs *int64) error {
 	surface := core.AcpSessionSurfaceFromConfiguration(configuration.Values)
 	// A reviewer's launch settings are the authority for its turn. Its
 	// projected configuration can record the model without the effort the
@@ -64,7 +64,7 @@ func recordTurnSelection(connection Queryer, session, command string, configurat
 	// the column. A session with no accounting row is top-level, so it is
 	// `primary`. Older writers name columns and leave `category` untouched.
 	_, err = connection.Exec(`INSERT INTO session_turn_selections(
-            session_id, command_id, model, effort, profile, category
+            session_id, command_id, model, effort, profile, category, started_at_ms
         ) VALUES (
             ?1, ?2, ?3, ?4,
             (SELECT last_profile FROM sessions WHERE session_id=?1),
@@ -76,10 +76,186 @@ func recordTurnSelection(connection Queryer, session, command string, configurat
                     SELECT category FROM subagent_accounting WHERE child_session_id=?1
                 )
                 ELSE 'primary'
-            END
+            END, ?5
         )
-        ON CONFLICT(session_id, command_id) DO NOTHING`, session, command, model, effort)
+        ON CONFLICT(session_id, command_id) DO NOTHING`, session, command, model, effort, startedAtMs)
 	return err
+}
+
+// LegacyTurnSelectionScan is where a bounded scan of turn selections stands.
+type LegacyTurnSelectionScan interface {
+	isLegacyTurnSelectionScan()
+}
+
+// LegacyTurnSelectionScanFound is a session with an unmatched row written
+// before revision 182, and the API event frontier to reconcile it through.
+type LegacyTurnSelectionScanFound struct {
+	SessionID string
+	Frontier  int64
+}
+
+// LegacyTurnSelectionScanContinue is the cursor of the next page.
+type LegacyTurnSelectionScanContinue struct {
+	SessionAfter string
+	CommandAfter string
+}
+
+// LegacyTurnSelectionScanDone: no page is left.
+type LegacyTurnSelectionScanDone struct{}
+
+func (LegacyTurnSelectionScanFound) isLegacyTurnSelectionScan()    {}
+func (LegacyTurnSelectionScanContinue) isLegacyTurnSelectionScan() {}
+func (LegacyTurnSelectionScanDone) isLegacyTurnSelectionScan()     {}
+
+// NextLegacyTurnSelectionSession scans one bounded primary-key page of
+// `session_turn_selections` for unmatched rows written before revision 182
+// so daemon shutdown stays interruptible.
+func NextLegacyTurnSelectionSession(sessionAfter string, commandAfter *string) (LegacyTurnSelectionScan, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return nextLegacyTurnSelectionSessionWith(connection, sessionAfter, commandAfter, 256)
+}
+
+func nextLegacyTurnSelectionSessionWith(connection Queryer, sessionAfter string, commandAfter *string, limit int) (LegacyTurnSelectionScan, error) {
+	limit = max(limit, 1)
+	type selectionRow struct {
+		sessionID, commandID string
+		startedAtMs          *int64
+	}
+	var rows []selectionRow
+	err := func() error {
+		var queried *sql.Rows
+		var err error
+		if commandAfter != nil {
+			queried, err = connection.Query(`SELECT session_id, command_id, started_at_ms
+                 FROM session_turn_selections
+                 WHERE (session_id, command_id) > (?1, ?2)
+                 ORDER BY session_id, command_id
+                 LIMIT ?3`, sessionAfter, *commandAfter, int64(limit))
+		} else {
+			queried, err = connection.Query(`SELECT session_id, command_id, started_at_ms
+                 FROM session_turn_selections
+                 WHERE session_id > ?1
+                 ORDER BY session_id, command_id
+                 LIMIT ?2`, sessionAfter, int64(limit))
+		}
+		if err != nil {
+			return err
+		}
+		defer queried.Close()
+		for queried.Next() {
+			var row selectionRow
+			if err := queried.Scan(&row.sessionID, &row.commandID, &row.startedAtMs); err != nil {
+				return err
+			}
+			rows = append(rows, row)
+		}
+		return queried.Err()
+	}()
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.startedAtMs != nil {
+			continue
+		}
+		var hasUsage bool
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2)",
+			row.sessionID, row.commandID).Scan(&hasUsage); err != nil {
+			return nil, err
+		}
+		if !hasUsage {
+			var frontier int64
+			if err := connection.QueryRow("SELECT COALESCE((SELECT MAX(seq) FROM api_events WHERE session_id=?1), 0)",
+				row.sessionID).Scan(&frontier); err != nil {
+				return nil, err
+			}
+			return LegacyTurnSelectionScanFound{SessionID: row.sessionID, Frontier: frontier}, nil
+		}
+	}
+	if len(rows) < limit {
+		return LegacyTurnSelectionScanDone{}, nil
+	}
+	last := rows[len(rows)-1]
+	return LegacyTurnSelectionScanContinue{SessionAfter: last.sessionID, CommandAfter: last.commandID}, nil
+}
+
+// ReconcileLegacyTurnSelectionsBatch reconciles one bounded page of retained
+// events, committing before the next page. The result is nil when the page
+// held no events.
+func ReconcileLegacyTurnSelectionsBatch(session string, after int64, frontier int64) (*int64, error) {
+	return submitDatabaseWrite("reconcile legacy turn selections", func(connection *Connection) (*int64, error) {
+		return reconcileLegacyTurnSelectionsWith(connection, session, after, frontier)
+	})
+}
+
+func reconcileLegacyTurnSelectionsWith(connection *Connection, session string, after int64, frontier int64) (*int64, error) {
+	tx, err := connection.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	type eventRow struct {
+		seq  int64
+		body *string
+	}
+	var events []eventRow
+	err = func() error {
+		rows, err := tx.Query(`SELECT seq, CASE WHEN json_extract(body, '$.type')='turn_started' THEN body END
+             FROM api_events WHERE session_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 128`, session, after, frontier)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var row eventRow
+			if err := rows.Scan(&row.seq, &row.body); err != nil {
+				return err
+			}
+			events = append(events, row)
+		}
+		return rows.Err()
+	}()
+	if err != nil {
+		return nil, err
+	}
+	for _, event := range events {
+		if event.body == nil {
+			continue
+		}
+		decoded, err := core.UnmarshalApiEventData([]byte(*event.body))
+		if err != nil {
+			return nil, err
+		}
+		started, ok := decoded.(core.ApiEventDataTurnStarted)
+		if !ok {
+			continue
+		}
+		turn := started.Turn
+		if turn.SteeredInto != nil {
+			if _, err := tx.Exec("DELETE FROM session_turn_selections WHERE session_id=?1 AND command_id=?2 AND started_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=?1 AND u.command_id=?2)",
+				session, turn.CommandID); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := tx.Exec("UPDATE session_turn_selections SET started_at_ms=?3 WHERE session_id=?1 AND command_id=?2 AND started_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=?1 AND u.command_id=?2)",
+				session, turn.CommandID, turn.StartedAtMs); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var next *int64
+	if len(events) != 0 {
+		last := events[len(events)-1].seq
+		next = &last
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return next, nil
 }
 
 func LoadSessionUsage(sessionID string, afterSeq uint64, limit int) (*core.UsagePage, error) {
@@ -499,11 +675,68 @@ func sessionSummary(connection Queryer, session string) (core.UsageSummary, erro
 			summary.Coverage.MissingReports++
 		}
 	}
-	if err := connection.QueryRow(`SELECT COUNT(*) FROM session_turn_selections s
-        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)`,
-		session).Scan(&summary.Coverage.UnfinishedTurns); err != nil {
+	legacy := map[string]struct{}{}
+	err = func() error {
+		rows, err := connection.Query(`SELECT command_id, started_at_ms FROM session_turn_selections s
+        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)`, session)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var command string
+			var startedAtMs *int64
+			if err := rows.Scan(&command, &startedAtMs); err != nil {
+				return err
+			}
+			if startedAtMs != nil {
+				summary.Coverage.UnfinishedTurns++
+			} else {
+				legacy[command] = struct{}{}
+			}
+		}
+		return rows.Err()
+	}()
+	if err != nil {
 		return core.UsageSummary{}, err
 	}
+	if len(legacy) != 0 {
+		var active *string
+		err := connection.QueryRow("SELECT COALESCE(json_extract(active_turn_json, '$.steered_into'), json_extract(active_turn_json, '$.command_id')) FROM materialized_sessions WHERE session_id=?1",
+			session).Scan(&active)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return core.UsageSummary{}, err
+		}
+		if active != nil {
+			if _, ok := legacy[*active]; ok {
+				delete(legacy, *active)
+				summary.Coverage.UnfinishedTurns++
+			}
+		}
+	}
+	if len(legacy) != 0 {
+		err := func() error {
+			rows, err := connection.Query(`SELECT json_extract(body, '$.data.turn.command_id') FROM api_events
+            WHERE session_id=?1 AND json_extract(body, '$.type')='turn_started'
+              AND json_extract(body, '$.data.turn.steered_into') IS NOT NULL`, session)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var command string
+				if err := rows.Scan(&command); err != nil {
+					return err
+				}
+				delete(legacy, command)
+			}
+			return rows.Err()
+		}()
+		if err != nil {
+			return core.UsageSummary{}, err
+		}
+	}
+	summary.Coverage.UnfinishedTurns += uint64(len(legacy))
 	summary.ByModel = groups.modelTotals()
 	cost, err := environmentOptionalString(connection, "SELECT body FROM session_provider_cost WHERE session_id=?1", session)
 	if err != nil {

@@ -10,7 +10,11 @@ import (
 
 // apiEventsDerive is api_events::derive: it retains transitions before the
 // database page coalesces its final projection.
-func apiEventsDerive(current *core.MaterializedSession, event *core.RelayEvent, mutation *core.MaterializedSessionMutation) []core.ApiEventData {
+//
+// index is the projection's lookup state before this event. A command's
+// completion reads its queued row from it to name the acceptance ordinal the
+// result answers, so a caller that waited on that ordinal can find the result.
+func apiEventsDerive(current *core.MaterializedSession, index *ProjectionIndex, event *core.RelayEvent, mutation *core.MaterializedSessionMutation) []core.ApiEventData {
 	var events []core.ApiEventData
 	if mutation.ActiveTurn != nil && *mutation.ActiveTurn != nil {
 		turn := *mutation.ActiveTurn
@@ -29,20 +33,33 @@ func apiEventsDerive(current *core.MaterializedSession, event *core.RelayEvent, 
 		}
 	case core.RelayObservationCommandRejected:
 		if observation.Command != core.RelayCommandKindPrompt {
-			events = append(events, commandFailureEvent(observation.CommandID, observation.Command, observation.Message, observation.Reason))
+			events = append(events, commandFailureEvent(index, observation.CommandID, observation.Command, observation.Message, observation.Reason))
 		}
 	case core.RelayObservationCommandInterrupted:
 		if observation.Command != core.RelayCommandKindPrompt {
-			events = append(events, commandFailureEvent(observation.CommandID, observation.Command, observation.Message, observation.Reason))
+			events = append(events, commandFailureEvent(index, observation.CommandID, observation.Command, observation.Message, observation.Reason))
 		}
 	case core.RelayObservationCommandCompleted:
-		if observation.Command != nil && *observation.Command != core.RelayCommandKindPrompt {
+		// A worker that predates the typed command on this observation still
+		// says what it did through the outcome; the clear must answer the
+		// caller's wait either way.
+		var command core.RelayCommandKind
+		known := observation.Command != nil
+		if known {
+			command = *observation.Command
+		} else if _, cleared := observation.Outcome.(core.RelayCommandOutcomeContextCleared); cleared {
+			command, known = core.RelayCommandKindClearContext, true
+		}
+		if known && command != core.RelayCommandKindPrompt {
 			if barrier := observation.BarrierCommandID; barrier != nil {
 				events = append(events, core.ApiEventDataCommandEnded{Result: core.CommandResultWorker(
 					*barrier, core.RelayCommandKindBeginCheckpoint, core.CommandResultKindSucceeded, nil, nil)})
 			}
-			events = append(events, core.ApiEventDataCommandEnded{Result: core.CommandResultCompleted(
-				observation.CommandID, *observation.Command, observation.Outcome)})
+			result := core.CommandResultCompleted(observation.CommandID, command, observation.Outcome)
+			if command == core.RelayCommandKindClearContext {
+				result.AcceptedOrdinal = clearAcceptedOrdinal(index, observation.CommandID)
+			}
+			events = append(events, core.ApiEventDataCommandEnded{Result: result})
 		}
 	case core.RelayObservationMailboxEventsDelivered:
 		if steering := observation.Steering; steering != nil {
@@ -111,7 +128,11 @@ func apiEventsDerive(current *core.MaterializedSession, event *core.RelayEvent, 
 // commandFailureEvent is the API event for a control command the relay
 // rejected or interrupted: a typed command result when the worker classified
 // the failure, otherwise the legacy error notice.
-func commandFailureEvent(commandID string, command core.RelayCommandKind, message string, reason *core.OutcomeReason) core.ApiEventData {
+func commandFailureEvent(index *ProjectionIndex, commandID string, command core.RelayCommandKind, message string, reason *core.OutcomeReason) core.ApiEventData {
+	var acceptedOrdinal *uint64
+	if command == core.RelayCommandKindClearContext {
+		acceptedOrdinal = clearAcceptedOrdinal(index, commandID)
+	}
 	if reason != nil && *reason != core.OutcomeReasonLegacyUnclassified {
 		outcome := core.CommandResultKindFailed
 		if reason.ExpectedCancellation() {
@@ -121,8 +142,32 @@ func commandFailureEvent(commandID string, command core.RelayCommandKind, messag
 		}
 		classified := *reason
 		text := message
-		return core.ApiEventDataCommandEnded{Result: core.CommandResultWorker(commandID, command, outcome, &classified, &text)}
+		result := core.CommandResultWorker(commandID, command, outcome, &classified, &text)
+		result.AcceptedOrdinal = acceptedOrdinal
+		return core.ApiEventDataCommandEnded{Result: result}
+	}
+	if command == core.RelayCommandKindClearContext {
+		// A `/clear` ends a turn the caller is waiting on, so it always
+		// leaves a result. An unclassified reason must not downgrade it
+		// to a notice nobody can answer a wait with.
+		text := message
+		result := core.CommandResultWorker(commandID, command, core.CommandResultKindFailed, nil, &text)
+		result.AcceptedOrdinal = acceptedOrdinal
+		return core.ApiEventDataCommandEnded{Result: result}
 	}
 	id := commandID
 	return core.ApiEventDataLegacyNotice{OriginalType: "error", Message: message, CommandID: &id}
+}
+
+// clearAcceptedOrdinal is clear_accepted_ordinal: the relay acceptance
+// ordinal of a queued `/clear`, read from the keyed transcript row its queue
+// event created. nil when the clear was never queued by this build or when
+// the row is absent.
+func clearAcceptedOrdinal(index *ProjectionIndex, commandID string) *uint64 {
+	item := index.get(clearContextQueuedItemID(commandID))
+	if item == nil {
+		return nil
+	}
+	position := item.Position
+	return &position
 }

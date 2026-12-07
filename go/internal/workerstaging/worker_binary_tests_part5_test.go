@@ -577,7 +577,7 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 			{"models_cache.json", false},
 			{"memory-v2/store.json", false},
 		}
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return []fixtureEntry{
 			{"auth.json", true},
 			{"settings.json", true},
@@ -623,6 +623,8 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 		// dsh-acp keeps only its sessions, written atomically through a
 		// temporary file beside each record.
 		return []fixtureEntry{
+			{"dsh-home/profiles/sdk/cordis.patch.yml", true},
+			{"dsh-home/cordis.patch.yml", false},
 			{"AGENTS.md", true},
 			{"skills/review/SKILL.md", true},
 			{"sessions/dsh-0123.json", false},
@@ -973,7 +975,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindOpenCode, core.HarnessKindGrok} {
+	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindMuseNative} {
 		source := t.TempDir()
 		const own = "User's own instructions without a final newline"
 		instructionPath := filepath.Join(source, harness.AgentInstructionsFile())

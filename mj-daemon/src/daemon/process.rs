@@ -1919,7 +1919,7 @@ async fn backfill_tool_details(cancellation: CancellationToken) {
 /// selects its own cancellation branch. The shared token owns that decision;
 /// selecting a completed task alone does not mean the service failed.
 async fn supervise_service(
-    task: &mut tokio::task::JoinHandle<Result<()>>,
+    task: &mut mj_core::runtime::JoinHandle<Result<()>>,
     outcome: &mut Option<Result<()>>,
     cancellation: &CancellationToken,
     service: &'static str,
@@ -2071,7 +2071,7 @@ pub(super) fn spawn_manager_target_refresher(
     targets: tokio::sync::watch::Sender<Vec<mj_controller::session_manager::RelaySessionTarget>>,
     cancellation: CancellationToken,
     state: Arc<RuntimeState>,
-) -> tokio::task::JoinHandle<()> {
+) -> mj_core::runtime::JoinHandle<()> {
     mj_core::runtime::spawn(async move {
         let mut committed = state
             .committed
@@ -2351,7 +2351,9 @@ pub(super) fn spawn_manager_target_refresher(
 
 /// Store compatibility is a mandatory guard, independent of optional profile,
 /// target and credential preparation. A mismatch owns daemon cancellation.
-fn spawn_store_compatibility_watch(cancellation: CancellationToken) -> tokio::task::JoinHandle<()> {
+fn spawn_store_compatibility_watch(
+    cancellation: CancellationToken,
+) -> mj_core::runtime::JoinHandle<()> {
     mj_core::runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(500));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2399,7 +2401,7 @@ fn spawn_apple_container_startup(
     cancellation: CancellationToken,
     settled: CancellationToken,
     apple_target_configured: bool,
-) -> Option<tokio::task::JoinHandle<()>> {
+) -> Option<mj_core::runtime::JoinHandle<()>> {
     if !cfg!(target_os = "macos") || !apple_target_configured {
         settled.cancel();
         return None;

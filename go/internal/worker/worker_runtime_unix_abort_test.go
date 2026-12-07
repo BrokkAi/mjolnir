@@ -234,9 +234,10 @@ func TestAnAbortedCredentialInstallLeavesTheRelayAlone(t *testing.T) {
 }
 
 // A background-task stop aborted while it waits for the ACP runtime, either
-// for room to send the stop or for the stop's resolution, keeps the Claude
-// stop the relay expects an acknowledgement for: Rust drops the request at
-// that await and never calls ClaudeStopNotSent.
+// for room to reserve a command slot or for the stop's resolution, keeps the
+// Claude stop the relay expects an acknowledgement for once the slot is
+// reserved: Rust drops the request at that await and never calls
+// ClaudeStopNotSent.
 func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 	for _, mode := range []string{"send", "resolution"} {
 		t.Run(mode, func(t *testing.T) {
@@ -276,8 +277,15 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 					pending[session] = maps.Clone(stops)
 				}
 			})
-			if len(pending["root"]) != 1 {
-				t.Fatalf("the stop did not expect an acknowledgement: %#v", pending)
+			// The command slot is reserved before the stop is admitted on the
+			// relay writer, so a stop still waiting for room has registered
+			// nothing; one the runtime holds expects its acknowledgement.
+			expected := 1
+			if mode == "send" {
+				expected = 0
+			}
+			if len(pending["root"]) != expected {
+				t.Fatalf("the stop expects %d acknowledgements: %#v", expected, pending)
 			}
 			ordinal := observedOrdinal(relay)
 

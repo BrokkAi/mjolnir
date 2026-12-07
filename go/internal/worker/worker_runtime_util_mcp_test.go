@@ -343,6 +343,129 @@ func TestUtilMcpWebFetchMarkdownKeepsPrivateUseText(t *testing.T) {
 	}
 }
 
+func TestQuiescenceMonitorSpawnCrossingCutWaitsAndSpoilsIt(t *testing.T) {
+	root := t.TempDir()
+	relay := utilMCPTestRelay(t, root)
+	t.Cleanup(relay.Close)
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+	defer guard.Shutdown()
+	gate := &utilMCPMonitorGate{reached: make(chan struct{}), release: make(chan struct{})}
+	guard.service.monitorBeforeSpawnMu.Lock()
+	guard.service.monitorBeforeSpawn = gate
+	guard.service.monitorBeforeSpawnMu.Unlock()
+	type started struct {
+		result any
+		err    error
+	}
+	startedMonitor := make(chan started, 1)
+	go func() {
+		result, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
+			{Key: "description", Value: "cut race"},
+			{Key: "command", Value: "sleep 30"},
+			{Key: "persistent", Value: true},
+		})
+		startedMonitor <- started{result, err}
+	}()
+	select {
+	case <-gate.reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor start never reached its gate")
+	}
+	cut := RelayWriteValue(relay, func(state *DurableRelay) core.RelayCursor { return readyCheckpoint(state, "barrier-1") })
+	_, receiver := newRuntimeEventChannel(1)
+	eventGate := receiver.gate
+	mutation := relay.mutationGate
+	request := core.RelayRequestRequestQuiesce{
+		Operation: "operation", Checkout: root, ChildSessions: []string{},
+		BarrierCommandID: "barrier-1", Expected: cut,
+	}
+	attempt := RelayWriteValue(relay, func(state *DurableRelay) quiesceAttempt {
+		return tryAcceptQuiesce(state, eventGate, mutation, request)
+	})
+	if !attempt.drainMore {
+		t.Fatalf("a monitor start in flight must be waited for: %#v", attempt)
+	}
+	gate.release <- struct{}{}
+	var result any
+	select {
+	case outcome := <-startedMonitor:
+		if outcome.err != nil {
+			t.Fatal(outcome.err)
+		}
+		result = outcome.result
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor start never finished")
+	}
+	decision := RelayWriteValue(relay, func(state *DurableRelay) quiesceAttempt {
+		return tryAcceptQuiesce(state, eventGate, mutation, request)
+	})
+	if decision.drainMore || decision.accepted != nil || !quiesceInvalidState(decision.answer) {
+		t.Fatalf("a monitor spawned across the cut must spoil it: %#v", decision)
+	}
+	id, _ := result.(jsonvalue.Object).Get("task_id")
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := utilMCPMonitorStop(context.Background(), guard.service, id.(string))
+		stopped <- err
+	}()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor never stopped")
+	}
+}
+
+func TestQuiescenceMonitorRefusesExistingBarrierAndClosedGate(t *testing.T) {
+	root := t.TempDir()
+	relay := utilMCPTestRelay(t, root)
+	t.Cleanup(relay.Close)
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+	defer guard.Shutdown()
+	cut := RelayWriteValue(relay, func(state *DurableRelay) core.RelayCursor { return readyCheckpoint(state, "barrier-1") })
+	arguments := jsonvalue.Object{
+		{Key: "description", Value: "refused"},
+		{Key: "command", Value: "touch should-not-exist"},
+		{Key: "persistent", Value: true},
+	}
+	if _, err := utilMCPMonitorStart(guard.service, arguments); err == nil || !strings.Contains(err.Error(), "checkpoint barrier is active") {
+		t.Fatalf("a monitor start behind a barrier: %v", err)
+	}
+	if !RelayReadValue(relay, func(state *DurableRelay) bool {
+		_, refused := state.closeCutRefusal("barrier-1", &cut)
+		return !refused
+	}) {
+		t.Fatal("a refused monitor spoiled the cut")
+	}
+	relay.mutationGate.mu.Lock()
+	relay.mutationGate.quiesced = true
+	relay.mutationGate.mu.Unlock()
+	RelayWriteValue(relay, func(state *DurableRelay) struct{} {
+		operation := "operation"
+		state.setQuiescedOperation(&operation)
+		return struct{}{}
+	})
+	if _, err := utilMCPMonitorStart(guard.service, arguments); err == nil || !strings.Contains(err.Error(), "relay session is quiescing") {
+		t.Fatalf("a monitor start in a quiescing relay: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "should-not-exist")); err == nil {
+		t.Fatal("a refused monitor ran")
+	}
+	guard.service.monitorsMu.Lock()
+	registered := len(guard.service.monitors)
+	guard.service.monitorsMu.Unlock()
+	if registered != 0 {
+		t.Fatalf("%d monitors registered", registered)
+	}
+	if _, err := RelayWriteResult(relay, func(state *DurableRelay) (bool, error) {
+		return state.registerMonitor("late", "late")
+	}); err == nil {
+		t.Fatal("a monitor registered in a quiescing relay")
+	}
+}
+
 func TestUtilMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
 	root := t.TempDir()
 	guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
@@ -502,17 +625,29 @@ func TestUtilMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				request := make([]byte, 4096)
-				if read, err := stream.Read(request); err != nil || read == 0 {
-					return fmt.Errorf("read request: %v", err)
+				// Read the whole header block: the client may split its request.
+				var request []byte
+				chunk := make([]byte, 1024)
+				for !bytes.Contains(request, []byte("\r\n\r\n")) {
+					read, err := stream.Read(chunk)
+					if err != nil || read == 0 {
+						return fmt.Errorf("request ended before its headers: %v", err)
+					}
+					request = append(request, chunk[:read]...)
 				}
 				body := "<html><script src='ignored'></script><h1>hé😀</h1><p><a data-href='https://wrong.example' href='https://example.com'>link &amp; more</a><code>x</code></p><script>bad; if (a < b) { console.log(1); }</script><p>after x < y</p><a title=\"a > b\" href=\"/docs\">Docs</a></html>"
-				reply := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+				reply := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 				if n == 0 {
-					reply = fmt.Sprintf("HTTP/1.1 302 Found\r\nLocation: http://%s/final\r\nContent-Length: 0\r\n\r\n", address)
+					reply = fmt.Sprintf("HTTP/1.1 302 Found\r\nLocation: http://%s/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", address)
 				}
 				if _, err := stream.Write([]byte(reply)); err != nil {
 					return err
+				}
+				// Rust shuts the write side down, ending the response cleanly.
+				if tcp, ok := stream.(*net.TCPConn); ok {
+					if err := tcp.CloseWrite(); err != nil {
+						return err
+					}
 				}
 				stream.Close()
 			}

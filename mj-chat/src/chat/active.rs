@@ -419,7 +419,7 @@ pub struct ActiveChat {
     /// ticks after the chat itself opens. Keep it here until that exact source
     /// form surfaces, instead of dropping it or applying it to the primary.
     deferred_elicitation_drafts: Vec<ChatElicitationDraft>,
-    earlier_task: Option<tokio::task::JoinHandle<()>>,
+    earlier_task: Option<mj_core::runtime::JoinHandle<()>>,
 }
 
 /// Sendable chat initialization data. Build this off the UI thread, then

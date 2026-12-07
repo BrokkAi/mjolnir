@@ -9,7 +9,7 @@ pub(super) fn spawn_phone_server(
     cancellation: CancellationToken,
     state: Arc<RuntimeState>,
     mut options: crate::server::ServerOptions,
-) -> tokio::task::JoinHandle<()> {
+) -> mj_core::runtime::JoinHandle<()> {
     state.set_phone_status(WebViewerStatus::Starting);
     // The API runtime owns shared resources used by both listeners. A
     // shutdown of the phone listener must not cancel that runtime.

@@ -586,7 +586,9 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		default:
 			return nil, false, errors.New("missing field `task_type`")
 		}
+		spawnWorktree := core.CaptureSpawnBlocking(resolved)
 		action = core.SubagentToolActionSpawn{
+			SpawnWorktree:       &spawnWorktree,
 			NoGithubCredentials: args.NoGithubCredentials,
 			TaskName:            args.TaskName,
 			Instructions:        instructions,

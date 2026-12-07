@@ -579,6 +579,13 @@ func (d *DashboardState) PromptHasFocus() bool {
 	return dashboard && d.focus == FocusPrompt
 }
 
+// TranscriptHasFocus is whether the transcript, rather than the composer,
+// owns the keyboard.
+func (d *DashboardState) TranscriptHasFocus() bool {
+	_, dashboard := d.mode.(ModeDashboard)
+	return dashboard && d.focus == FocusTranscript
+}
+
 func (d *DashboardState) setSessionActionFocus(action *CommandId) {
 	if action == nil {
 		d.sessionActionFocus = nil

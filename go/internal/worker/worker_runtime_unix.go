@@ -87,6 +87,359 @@ type preparedConnectionServices struct {
 	commands  *commandChannel
 	reviewer  *reviewCapture
 	subagents *SubagentEndpoint
+	// quiesce hands a request_quiesce to the relay coordinator.
+	quiesce *quiesceQueue
+}
+
+// quiesceRequest is one request_quiesce handed to the relay coordinator,
+// with the reply its connection waits on.
+type quiesceRequest struct {
+	request core.RelayRequest
+	reply   *quiesceReply
+}
+
+// quiesceAnswer is the coordinator's answer: the response body and, when the
+// request was admitted, the guard that holds shutdown back until the reply
+// is delivered.
+type quiesceAnswer struct {
+	body  core.RelayResponseBody
+	guard *quiesceReplyGuard
+}
+
+// releaseQuiesceReply drops a reply guard that may be absent: the worker's
+// shutdown no longer waits for the reply it covered.
+func releaseQuiesceReply(guard *quiesceReplyGuard) {
+	if guard != nil {
+		guard.release()
+	}
+}
+
+// quiesceReply is the oneshot channel of a quiesce answer.
+type quiesceReply = oneshotChannel[quiesceAnswer]
+
+func newQuiesceReply() *quiesceReply {
+	return newOneshot(func(answer quiesceAnswer) { releaseQuiesceReply(answer.guard) })
+}
+
+// oneshotChannel is tokio's oneshot channel: one value, and the sender sees
+// a receiver that is gone. A value nobody will receive is dropped through
+// drop, as Rust drops it with the channel.
+type oneshotChannel[T any] struct {
+	mu     sync.Mutex
+	closed bool
+	// gone is closed when the receiver is dropped.
+	gone chan struct{}
+	// senderDropped is closed when the sender is dropped without a value.
+	senderDropped chan struct{}
+	abandoned     bool
+	value         chan T
+	drop          func(T)
+}
+
+func newOneshot[T any](drop func(T)) *oneshotChannel[T] {
+	return &oneshotChannel[T]{
+		gone: make(chan struct{}), senderDropped: make(chan struct{}),
+		value: make(chan T, 1), drop: drop,
+	}
+}
+
+// isClosed is whether the receiver is gone (Rust: Sender::is_closed).
+func (o *oneshotChannel[T]) isClosed() bool {
+	select {
+	case <-o.gone:
+		return true
+	default:
+		return false
+	}
+}
+
+// receiverGone is closed once the receiver is dropped (Rust: Sender::closed).
+func (o *oneshotChannel[T]) receiverGone() <-chan struct{} { return o.gone }
+
+// receive is the receiving side.
+func (o *oneshotChannel[T]) receive() <-chan T { return o.value }
+
+// abandon is the sender being dropped without a value: the receiver sees
+// senderGone, and still takes a value that was sent first.
+func (o *oneshotChannel[T]) abandon() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.abandoned {
+		o.abandoned = true
+		close(o.senderDropped)
+	}
+}
+
+// senderGone is closed once the sender was dropped.
+func (o *oneshotChannel[T]) senderGone() <-chan struct{} { return o.senderDropped }
+
+// closeReceiver is dropping the receiver: a value already sent and not
+// received is dropped.
+func (o *oneshotChannel[T]) closeReceiver() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		return
+	}
+	o.closed = true
+	close(o.gone)
+	select {
+	case value := <-o.value:
+		o.drop(value)
+	default:
+	}
+}
+
+// send delivers the value; when the receiver is gone the value is dropped
+// and send reports false.
+func (o *oneshotChannel[T]) send(value T) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		o.drop(value)
+		return false
+	}
+	o.value <- value
+	return true
+}
+
+// quiesceQueue is Rust's unbounded channel of quiesce requests: sending never
+// waits, and fails once the coordinator has stopped.
+type quiesceQueue struct {
+	mu     sync.Mutex
+	items  []*quiesceRequest
+	closed bool
+	// wake holds one token while items is not empty.
+	wake chan struct{}
+}
+
+func newQuiesceQueue() *quiesceQueue {
+	return &quiesceQueue{wake: make(chan struct{}, 1)}
+}
+
+func (q *quiesceQueue) send(request *quiesceRequest) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return errors.New("channel closed")
+	}
+	q.items = append(q.items, request)
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// ready is signalled while a request may be queued.
+func (q *quiesceQueue) ready() <-chan struct{} { return q.wake }
+
+// tryReceive takes the next queued request, if any.
+func (q *quiesceQueue) tryReceive() (*quiesceRequest, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.items) == 0 {
+		return nil, false
+	}
+	request := q.items[0]
+	q.items[0] = nil
+	q.items = q.items[1:]
+	if len(q.items) > 0 {
+		select {
+		case q.wake <- struct{}{}:
+		default:
+		}
+	}
+	return request, true
+}
+
+// closeReceiver is the coordinator stopping: a request still queued is
+// dropped, which its connection sees as a coordinator that stopped.
+func (q *quiesceQueue) closeReceiver() {
+	q.mu.Lock()
+	q.closed = true
+	queued := q.items
+	q.items = nil
+	q.mu.Unlock()
+	for _, request := range queued {
+		request.reply.abandon()
+	}
+}
+
+// quiesceAttempt is Rust's QuiesceAttempt: drain more runtime events first,
+// or answer. accepted is the suspend request a quiescence left durable.
+type quiesceAttempt struct {
+	drainMore bool
+	answer    core.RelayResponseBody
+	accepted  *core.SuspendRequest
+}
+
+// preparationQuiesce is Rust's PreparationQuiesce: wait for in-flight
+// mutations, or answer with what the preparation snapshot says. body is nil
+// when the request goes on to the prepared services.
+type preparationQuiesce struct {
+	drainMore bool
+	snapshot  preparationSnapshot
+	body      *core.RelayResponseBody
+	guard     *quiesceReplyGuard
+}
+
+// goalJournal is the journal the goal recovery writes its decisions to. It
+// holds a mutation guard while it writes, so a quiescence waits for it, and
+// refuses once the relay is quiescing.
+func goalJournal(relay *RelayCell) core.GoalJournal {
+	return func(update acpschema.SessionUpdate) error {
+		guard := relay.mutationGate.tryEnter()
+		if guard == nil {
+			return errors.New("relay session is quiescing")
+		}
+		defer guard.release()
+		_, err := RelayWriteResult(relay, func(durable *DurableRelay) (struct{}, error) {
+			_, err := durable.RecordSessionUpdate(update)
+			return struct{}{}, err
+		})
+		return err
+	}
+}
+
+// quiescePrecheck answers a request_quiesce that needs no stop, or refuses
+// it; nil when the worker should be stopped for it.
+func quiescePrecheck(relay *DurableRelay, request core.RelayRequest) *core.RelayResponseBody {
+	quiesce, ok := request.(core.RelayRequestRequestQuiesce)
+	if !ok {
+		panic("quiesce requests only")
+	}
+	if owner := relay.quiescedOperation(); owner != nil {
+		if *owner == quiesce.Operation {
+			return nil
+		}
+		body := compactionError(core.RelayErrorCodeInvalidState, "worker is already quiescing for another operation")
+		return &body
+	}
+	receipt, found, err := core.WorkerSuspendRead[core.SuspendReceipt](relay.Root(), core.WorkerSuspendReceipt)
+	if err != nil {
+		body := compactionError(core.RelayErrorCodeInternal, err.Error())
+		return &body
+	}
+	complete := found && receipt.Operation == quiesce.Operation
+	var refusal *string
+	if !complete {
+		if message, refused := relay.closeCutRefusal(quiesce.BarrierCommandID, &quiesce.Expected); refused {
+			refusal = &message
+		}
+	}
+	switch decision := core.SourceCutMachineQuiescenceOf(complete, refusal); decision.Kind {
+	case core.SourceCutMachineQuiescenceAlreadyComplete:
+		if err := core.ValidateAcceptedScope(relay.Root(), quiesce.Operation, quiesce.Checkout, quiesce.ChildSessions, true); err != nil {
+			body := compactionError(core.RelayErrorCodeInternal, err.Error())
+			return &body
+		}
+		body := core.RelayResponseBody(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadQuiesceAccepted{}})
+		return &body
+	case core.SourceCutMachineQuiescenceRefuse:
+		body := core.RelayResponseBody(core.RelayResponseBodyError{Error: core.RelayProtocolError{
+			Code:      core.RelayErrorCodeInvalidState,
+			Message:   decision.Reason,
+			Retryable: false,
+		}})
+		return &body
+	default:
+		return nil
+	}
+}
+
+// tryAcceptQuiesce is the quiescence decision without pausing runtime-event
+// admission (Rust: cfg(test)).
+func tryAcceptQuiesce(relay *DurableRelay, gate *runtimeEventGate, mutationGate *quiesceMutationGate, request core.RelayRequest) quiesceAttempt {
+	return tryAcceptQuiesceInner(relay, gate, mutationGate, request, false)
+}
+
+// tryAcceptQuiesceBounded is the quiescence decision of one drain round; the
+// drain guard keeps runtime-event admission paused across rounds.
+func tryAcceptQuiesceBounded(relay *DurableRelay, drain *runtimeEventDrainGuard, mutationGate *quiesceMutationGate, request core.RelayRequest) quiesceAttempt {
+	return tryAcceptQuiesceInner(relay, drain.gate(), mutationGate, request, true)
+}
+
+func tryAcceptQuiesceInner(relay *DurableRelay, gate *runtimeEventGate, mutationGate *quiesceMutationGate, request core.RelayRequest, pauseAdmission bool) quiesceAttempt {
+	if answer := quiescePrecheck(relay, request); answer != nil {
+		return quiesceAttempt{answer: *answer}
+	}
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	mutationGate.mu.Lock()
+	defer mutationGate.mu.Unlock()
+	alreadyQuiesced := relay.quiescedOperation() != nil
+	if !alreadyQuiesced && mutationGate.inFlight != 0 {
+		// Never hold runtime-event admission paused while a mutation guard is
+		// live (e.g. terminal creation emits TerminalStarted before dropping it).
+		if gate.draining {
+			gate.draining = false
+			gate.notifyLocked()
+		}
+		return quiesceAttempt{drainMore: true}
+	}
+	if gate.queued != 0 {
+		if pauseAdmission {
+			gate.draining = true
+		}
+		return quiesceAttempt{drainMore: true}
+	}
+	answer, accepted := acceptCheckedQuiesce(relay, request, func(closed bool) {
+		gate.quiesced = closed
+		mutationGate.quiesced = closed
+		if closed {
+			gate.draining = false
+			gate.notifyLocked()
+		}
+	}, requestQuiescence)
+	return quiesceAttempt{answer: answer, accepted: accepted}
+}
+
+// acceptQuiesce validates and accepts a request_quiesce, calling setQuiesced
+// to close admission around the stop.
+func acceptQuiesce(relay *DurableRelay, request core.RelayRequest, setQuiesced func(bool)) (core.RelayResponseBody, *core.SuspendRequest) {
+	if answer := quiescePrecheck(relay, request); answer != nil {
+		return *answer, nil
+	}
+	return acceptCheckedQuiesce(relay, request, setQuiesced, requestQuiescence)
+}
+
+// requestQuiescence stops the worker's checkout writers for the operation:
+// publishes the suspend request, closing admission through setQuiesced first.
+func requestQuiescence(root, operation, checkout string, childSessions []string, setQuiesced func(bool)) (*core.SuspendRequest, error) {
+	return requestQuiescenceOnHost(root, operation, checkout, childSessions, setQuiesced)
+}
+
+func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQuiesced func(bool), stop func(root, operation, checkout string, childSessions []string, setQuiesced func(bool)) (*core.SuspendRequest, error)) (core.RelayResponseBody, *core.SuspendRequest) {
+	quiesce, ok := request.(core.RelayRequestRequestQuiesce)
+	if !ok {
+		panic("quiesce requests only")
+	}
+	root := relay.Root()
+	alreadyQuiesced := false
+	if owner := relay.quiescedOperation(); owner != nil && *owner == quiesce.Operation {
+		alreadyQuiesced = true
+	}
+	fence := func(closed bool) {
+		if closed {
+			operation := quiesce.Operation
+			relay.setQuiescedOperation(&operation)
+		} else if !alreadyQuiesced {
+			relay.setQuiescedOperation(nil)
+		}
+		setQuiesced(closed || alreadyQuiesced)
+	}
+	accepted, err := stop(root, quiesce.Operation, quiesce.Checkout, quiesce.ChildSessions, fence)
+	if err != nil {
+		var fenced *FencedSuspendRequest
+		var acceptedRequest *core.SuspendRequest
+		if errors.As(err, &fenced) {
+			request := fenced.Request
+			acceptedRequest = &request
+		}
+		return compactionError(core.RelayErrorCodeInternal, err.Error()), acceptedRequest
+	}
+	return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadQuiesceAccepted{}}, accepted
 }
 
 // sharedSubagents is the one owner of the worker's sub-agent socket: the
@@ -201,10 +554,14 @@ func (g *sharedSubagentsShutdownGuard) Release() { g.owner.stop() }
 // runningHarness is a started bridge and its relay coordinator.
 type runningHarness struct {
 	acpTask *core.JoinHandle[error]
-	// eventTask is the relay coordinator; eventAbort aborts it.
-	eventTask           *core.JoinHandle[error]
-	eventAbort          context.CancelFunc
-	acpShutdown         context.CancelFunc
+	// eventTask is the relay coordinator; eventAbort aborts it. It ends with
+	// the suspend request a quiescence accepted, if one did.
+	eventTask   *core.JoinHandle[coordinatorResult]
+	eventAbort  context.CancelFunc
+	acpShutdown context.CancelFunc
+	// acpExited tells the coordinator the ACP runtime has stopped, so it
+	// drains the runtime events that are left.
+	acpExited           *cancellationToken
 	commands            *commandChannel
 	reviewer            *reviewCapture
 	subagentSocketGuard *sharedSubagentsShutdownGuard
@@ -390,8 +747,8 @@ type acpPreparationSetup struct {
 type preparedAcpSetup struct {
 	commandsTx          *commandChannel
 	commandsRx          <-chan CommandRequest
-	eventsTx            *runtimeEventQueue
-	eventsRx            <-chan core.RuntimeEvent
+	eventsTx            *RuntimeEventSender
+	eventsRx            *runtimeEventReceiver
 	userShells          *UserShellRegistry
 	reviewer            *reviewCapture
 	subagents           *SubagentEndpoint
@@ -407,8 +764,9 @@ type preparedAcpSetup struct {
 // Drop) stops whatever intoRunning has not taken.
 type startedBridgeTasks struct {
 	acpShutdown         context.CancelFunc
+	acpExited           *cancellationToken
 	acpTask             *core.JoinHandle[error]
-	eventTask           *core.JoinHandle[error]
+	eventTask           *core.JoinHandle[coordinatorResult]
 	eventAbort          context.CancelFunc
 	harnessGC           context.CancelFunc
 	commands            *commandChannel
@@ -436,8 +794,11 @@ func (t *startedBridgeTasks) intoRunning() *runningHarness {
 	if t.shellCleanup == nil {
 		panic("shell tracker was prepared")
 	}
+	if t.acpExited == nil {
+		panic("ACP task was started")
+	}
 	running := &runningHarness{
-		acpShutdown: t.acpShutdown, acpTask: t.acpTask,
+		acpShutdown: t.acpShutdown, acpExited: t.acpExited, acpTask: t.acpTask,
 		eventTask: t.eventTask, eventAbort: t.eventAbort,
 		harnessGC: t.harnessGC, commands: t.commands, reviewer: t.reviewer,
 		subagentSocketGuard: t.subagentSocketGuard, utilMCPGuard: t.utilMCPGuard, subagents: t.subagents,
@@ -476,7 +837,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	relay := setup.relay
 	root := setup.root
 	commands := newCommandChannel(acpCommandChannelCapacity)
-	events := newRuntimeEventQueue(acpEventChannelCapacity)
+	events, eventsRx := newRuntimeEventChannel(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
 	bootConfig := config
 	acceptedConfig, err := RelayWriteResult(relay, func(guard *DurableRelay) (core.AcceptedSessionConfig, error) {
@@ -556,7 +917,12 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	}
 	shellCleanup := userShells.completionTracker()
 	if request := config.GoalResumeRequest; request != nil {
+		mutation := relay.mutationGate.tryEnter()
+		if mutation == nil {
+			return nil, errors.New("relay session is quiescing")
+		}
 		if err := func() error {
+			defer mutation.release()
 			return RelayWriteValue(relay, func(guard *DurableRelay) error {
 
 				if answered := guard.OperationalState().Goal.AnsweredResume; answered != nil && *answered == *request {
@@ -587,13 +953,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	goalRecovery := NewShared(core.GoalRecoveryContext{
 		State:   goal,
 		Request: config.GoalResumeRequest,
-		Journal: func(update acpschema.SessionUpdate) error {
-			return RelayWriteValue(relay, func(guard *DurableRelay) error {
-
-				_, err := guard.RecordSessionUpdate(update)
-				return err
-			})
-		},
+		Journal: goalJournal(relay),
 	})
 	additionalDirectories := acpSessionDirectories(&config, setup.sessionEnvironment)
 	terminalOwner := weak.Make(relay)
@@ -630,6 +990,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		InitialModel:          config.InitialModel,
 		Harness:               config.Harness,
 		ExecutionPolicy:       config.ExecutionPolicy,
+		Discovery:             false,
 		// The profile's approval choices the controller resolved into this
 		// launch (Rust: WorkerLaunchConfig::approval_choices).
 		ApprovalChoices: core.ApprovalChoices{
@@ -647,7 +1008,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		commandsTx:          commands,
 		commandsRx:          commands.receiver(),
 		eventsTx:            events,
-		eventsRx:            events.receiver(),
+		eventsRx:            eventsRx,
 		userShells:          userShells,
 		reviewer:            reviewer,
 		subagents:           subagents,
@@ -763,7 +1124,7 @@ func (p *preparationThreads) idleNow() <-chan struct{} {
 func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *RelayCell, status *core.Watch[preparationSnapshot], dispatchWakes **dispatchWakeChannel, services preparedConnectionServices) (*dispatchWakeChannel, error) {
 	return RelayWriteResult(relay, func(guard *DurableRelay) (*dispatchWakeChannel, error) {
 
-		if guard.SealedByClose() {
+		if guard.SealedByClose() || guard.isQuiesced() {
 			cancel()
 		}
 		if ctx.Err() != nil {
@@ -791,10 +1152,12 @@ func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *Relay
 // always has a coordinator. ctx and cancel are the preparation's
 // cancellation token.
 func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, antigravityRefresh *antigravityRefreshChannel, relay *RelayCell, dispatchWakes **dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
+	quiesce := newQuiesceQueue()
 	wakes, err := publishStarted(ctx, cancel, relay, status, dispatchWakes, preparedConnectionServices{
 		commands:  setup.commandsTx,
 		reviewer:  setup.reviewer,
 		subagents: setup.subagents,
+		quiesce:   quiesce,
 	})
 	if err != nil {
 		return nil, err
@@ -805,8 +1168,10 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 	// The bridge and its coordinator outlive the preparation that started
 	// them, so neither runs under the preparation's token.
 	acpContext, acpShutdown := context.WithCancel(context.Background())
+	acpExited := newCancellationToken()
 	started := &startedBridgeTasks{
 		acpShutdown:         acpShutdown,
+		acpExited:           acpExited,
 		commands:            setup.commandsTx,
 		reviewer:            setup.reviewer,
 		subagentSocketGuard: setup.subagentSocketGuard,
@@ -826,22 +1191,24 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 		defer commands.closeReceiver()
 		return runWithGuardian(acpContext, setup.acpSpec, setup.commandsRx, setup.eventsTx, relay.guardian)
 	})
-	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, monitors, capture, antigravityRefresh)
+	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, monitors, capture, antigravityRefresh, quiesce, acpExited)
 	return started, nil
 }
 
 // spawnEventCoordinator starts the relay coordinator on setup's runtime
 // events, outside any preparation's token, and returns its task and abort.
-func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, antigravityRefresh *antigravityRefreshChannel) (*core.JoinHandle[error], context.CancelFunc) {
+func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, antigravityRefresh *antigravityRefreshChannel, quiesce *quiesceQueue, acpExited *cancellationToken) (*core.JoinHandle[coordinatorResult], context.CancelFunc) {
 	eventContext, eventAbort := context.WithCancel(context.Background())
-	events := setup.eventsTx
-	task := core.Spawn(func() error {
+	events := setup.eventsRx
+	task := core.Spawn(func() coordinatorResult {
 		// The coordinator owns the receiving side: once it stops, a sender's
 		// reservation fails and nothing it would report gets recorded, as
 		// when Rust drops the receiver with the coordinator.
 		defer events.closeReceiver()
-		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, setup.commandsTx,
-			setup.userShells, monitors, capture, newHarnessStartup(), antigravityRefresh, setup.subagents)
+		defer quiesce.closeReceiver()
+		accepted, err := runRelayCoordinatorWithShells(eventContext, relay, events, wakes, setup.commandsTx,
+			setup.userShells, monitors, capture, newHarnessStartup(), antigravityRefresh, setup.subagents, quiesce, acpExited)
+		return coordinatorResult{accepted: accepted, err: err}
 	})
 	return task, eventAbort
 }
@@ -1210,67 +1577,10 @@ func defaultProjectMemoryEndpoint() projectMemoryEndpoint {
 	return newProjectMemoryEndpoint(nil)
 }
 
-// socketGuard removes the control socket it names when closed (Rust's Drop).
-type socketGuard string
-
-func (g socketGuard) Close() {
-	if err := removeControlSocket(string(g), "shutdown"); err != nil {
-		slog.Warn("control socket shutdown cleanup failed", "error", err, "socket", string(g))
-	}
-}
-
-// logControlSocket logs a control socket operation with both sides of it:
-// overlay filesystems can report a successful operation while subsequent
-// path lookup still exposes an old inode.
-func logControlSocket(path, operation string, err error) {
-	var errno, lookupErrno *int
-	var syscallErr syscall.Errno
-	if err != nil && errors.As(err, &syscallErr) {
-		value := int(syscallErr)
-		errno = &value
-	}
-	attributes := []any{"socket", path, "operation", operation, "success", err == nil}
-	info, lookup := os.Lstat(path)
-	if lookup != nil {
-		if errors.As(lookup, &syscallErr) {
-			value := int(syscallErr)
-			lookupErrno = &value
-		}
-	}
-	attributes = append(attributes, "errno", controlSocketOptionalDebug(errno))
-	if err != nil {
-		attributes = append(attributes, "error", fmt.Sprintf("Some(%s)", err))
-	} else {
-		attributes = append(attributes, "error", "None")
-	}
-	if lookup == nil {
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-			attributes = append(attributes,
-				"inode", fmt.Sprintf("Some(%d)", stat.Ino),
-				"links", fmt.Sprintf("Some(%d)", stat.Nlink),
-				"mode", fmt.Sprintf("Some(%d)", stat.Mode),
-				"device", fmt.Sprintf("Some(%d)", stat.Dev))
-		}
-		attributes = append(attributes, "file_type", fmt.Sprintf("Some(%s)", info.Mode().Type()))
-	} else {
-		attributes = append(attributes, "inode", "None", "links", "None", "mode", "None", "device", "None", "file_type", "None")
-	}
-	attributes = append(attributes, "lookup_errno", controlSocketOptionalDebug(lookupErrno), "pid", os.Getpid())
-	slog.Info("control socket operation", attributes...)
-}
-
-// controlSocketOptionalDebug is an Option<i32>'s Debug form.
-func controlSocketOptionalDebug(value *int) string {
-	if value == nil {
-		return "None"
-	}
-	return fmt.Sprintf("Some(%d)", *value)
-}
-
 func removeControlSocket(path, phase string) error {
-	logControlSocket(path, phase+": before unlink", nil)
+	core.LogSocketOperation(path, phase+": before unlink", nil)
 	err := os.Remove(path)
-	logControlSocket(path, phase+": unlink", err)
+	core.LogSocketOperation(path, phase+": unlink", err)
 	return err
 }
 
@@ -1278,19 +1588,13 @@ func removeControlSocket(path, phase string) error {
 // records the `bind-socket` and `serving` startup steps. The caller must
 // accept on the listener promptly: the daemon reads the socket's existence
 // as "this worker answers".
-func publishControlSocket(root, socket string) (*net.UnixListener, socketGuard, error) {
+func publishControlSocket(root, socket string) (*net.UnixListener, *core.SocketGuard, error) {
 	RecordStartupStep(root, "bind-socket")
-	logControlSocket(socket, "before bind", nil)
-	listener, err := core.BindUnixListener(socket)
-	logControlSocket(socket, "bind", err)
+	core.LogSocketOperation(socket, "before bind", nil)
+	listener, guard, err := core.BindOwnedUnixListener(socket)
+	core.LogSocketOperation(socket, "bind", err)
 	if err != nil {
-		return nil, "", fmt.Errorf("bind worker socket %s: %w", socket, err)
-	}
-	guard := socketGuard(socket)
-	if err := os.Chmod(socket, 0o600); err != nil {
-		_ = listener.Close()
-		guard.Close()
-		return nil, "", err
+		return nil, nil, fmt.Errorf("bind worker socket %s: %w", socket, err)
 	}
 	RecordStartupStep(root, "serving")
 	return listener, guard, nil
@@ -1305,6 +1609,59 @@ func writeWorkerPidfile(root string, pid uint32) error {
 		return fmt.Errorf("write worker pidfile %s: %w", path, err)
 	}
 	return nil
+}
+
+// waitForSuspendBeforeHarness waits for a stop request before the harness is
+// running: a suspend signal, or a quiescence accepted over the relay. It
+// returns once every reply that was admitted before has been delivered.
+func waitForSuspendBeforeHarness(ctx context.Context, signal *SuspendSignal, shutdown *quiesceShutdown) (core.SuspendRequest, error) {
+	waitContext, stop := context.WithCancel(ctx)
+	defer stop()
+	type signalResult struct {
+		request core.SuspendRequest
+		err     error
+	}
+	signalled := make(chan signalResult, 1)
+	accepted := make(chan core.SuspendRequest, 1)
+	go func() {
+		request, err := waitForSuspend(waitContext, signal)
+		signalled <- signalResult{request, err}
+	}()
+	go func() {
+		request := shutdown.waitForAccepted(waitContext)
+		if waitContext.Err() == nil {
+			accepted <- request
+		}
+	}()
+	var request core.SuspendRequest
+	select {
+	case result := <-signalled:
+		if result.err != nil {
+			return core.SuspendRequest{}, result.err
+		}
+		request = result.request
+	case request = <-accepted:
+	case <-ctx.Done():
+		return core.SuspendRequest{}, ctx.Err()
+	}
+	shutdown.waitUntilRepliesDelivered(ctx)
+	return request, nil
+}
+
+// waitForExternalSuspend waits for a suspend signal while the harness runs.
+// A request the relay accepted itself is stopped for by the coordinator's own
+// path, so it never completes here.
+func waitForExternalSuspend(ctx context.Context, signal *SuspendSignal, shutdown *quiesceShutdown) (core.SuspendRequest, error) {
+	request, err := waitForSuspend(ctx, signal)
+	if err != nil {
+		return core.SuspendRequest{}, err
+	}
+	shutdown.waitUntilRepliesDelivered(ctx)
+	if shutdown.ownsRequest(request) {
+		<-ctx.Done()
+		return core.SuspendRequest{}, ctx.Err()
+	}
+	return request, nil
 }
 
 // RunDaemon acquires the worker root and runs the worker daemon in it.
@@ -1368,15 +1725,15 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	_, statErr := os.Stat(socket)
 	exists := statErr == nil
 	if exists {
-		logControlSocket(socket, "startup: exists", nil)
+		core.LogSocketOperation(socket, "startup: exists", nil)
 		connection, connectErr := core.ConnectUnixStream(socket)
-		logControlSocket(socket, "startup: connect", connectErr)
+		core.LogSocketOperation(socket, "startup: connect", connectErr)
 		if connectErr == nil {
 			_ = connection.Close()
 			return fmt.Errorf("a worker is already running at %s", socket)
 		}
 	} else {
-		logControlSocket(socket, "startup: absent", nil)
+		core.LogSocketOperation(socket, "startup: absent", nil)
 	}
 	// A crashed worker cannot have a live sync reader. Discard its private
 	// staging only after excluding another worker that owns this root.
@@ -1458,6 +1815,9 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// must drain writers before it can admit a checkpoint barrier.
 	if capture := config.SuspendCapture; checkpointOnly && !durableRelay.SealedByClose() && capture != nil {
 		config.SuspendCapture = nil
+		if err := core.ValidateCaptureAcceptance(root, capture); err != nil {
+			return err
+		}
 		if err := quiesceCheckpointCheckout(root, config.SessionID, capture); err != nil {
 			return err
 		}
@@ -1632,7 +1992,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		if err != nil {
 			return err
 		}
-		defer guard.Close()
+		defer guard.Drop()
 		runtime := defaultConnectionRuntime()
 		runtime.projectMemory = projectMemory
 		runtime.cpu = cpu
@@ -1663,19 +2023,6 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	if err != nil {
 		return err
 	}
-	type suspendWait struct {
-		request core.SuspendRequest
-		err     error
-	}
-	suspendRequests := make(chan suspendWait, 1)
-	suspendContext, stopSuspendWait := context.WithCancel(context.Background())
-	defer stopSuspendWait()
-	go func() {
-		request, err := waitForSuspend(suspendContext, suspendSignal)
-		if suspendContext.Err() == nil {
-			suspendRequests <- suspendWait{request: request, err: err}
-		}
-	}()
 	suspendSessionID := config.SessionID
 
 	initialStep := "login-resolve"
@@ -1758,7 +2105,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return guard.flushForCleanShutdown()
 		})
 	}
-	finishSuspended := func(request core.SuspendRequest) error {
+	finishAcceptedSuspend := func(request core.SuspendRequest) error {
+		// A quiescence accepted over the relay owns the request: the worker
+		// stops for it, whichever signal woke the daemon.
+		if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
+			request = *accepted
+		}
 		abortClients()
 		<-clientTask.Done()
 		// A failed flush does not stop the suspend: the receipt carries it,
@@ -1778,6 +2130,43 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		// true.
 		<-relay.preparationWriter.close()
 		return finishSuspend(context.Background(), root, suspendSessionID, request, flushError)
+	}
+	// finishSignalShutdown ends the daemon for an interrupt or terminate: it
+	// stops for a quiescence that was accepted, and otherwise flushes the
+	// relay and returns. stopPreparation is nil when no preparation runs.
+	finishSignalShutdown := func(stopPreparation func()) error {
+		accepted := relay.quiesceShutdown.closeAndWait(context.Background())
+		if stopPreparation != nil {
+			stopPreparation()
+		}
+		if accepted != nil {
+			return finishAcceptedSuspend(*accepted)
+		}
+		abortClients()
+		<-clientTask.Done()
+		return flushRelay()
+	}
+	// startSuspendWait waits for a suspend request on its own goroutine until
+	// stop; the select it feeds ends with it, as Rust drops the future.
+	type suspendWait struct {
+		request core.SuspendRequest
+		err     error
+	}
+	startSuspendWait := func(wait func(ctx context.Context) (core.SuspendRequest, error)) (<-chan suspendWait, func()) {
+		waitContext, cancelWait := context.WithCancel(context.Background())
+		results := make(chan suspendWait, 1)
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			request, err := wait(waitContext)
+			if waitContext.Err() == nil {
+				results <- suspendWait{request: request, err: err}
+			}
+		}()
+		return results, func() {
+			cancelWait()
+			<-finished
+		}
 	}
 
 	preparationSetup := harnessPreparationSetup{
@@ -1800,34 +2189,43 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// A Close during preparation cancels it from the request handler; the
 	// supervisor then returns Cancelled once its threads have returned.
 	var outcome preparationOutcome
+	suspendRequests, stopSuspendWait := startSuspendWait(func(waitContext context.Context) (core.SuspendRequest, error) {
+		return waitForSuspendBeforeHarness(waitContext, suspendSignal, relay.quiesceShutdown)
+	})
 	select {
 	case <-prepTask.Done():
+		stopSuspendWait()
 		var joinErr error
 		outcome, joinErr = prepTask.Join(context.Background())
 		if joinErr != nil {
+			if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
+				return finishAcceptedSuspend(*accepted)
+			}
 			abortClients()
 			return fmt.Errorf("harness preparation task stopped: %s", joinErr)
 		}
 	case report := <-fatal:
+		stopSuspendWait()
+		relay.quiesceShutdown.close()
 		stopPreparation(ctx, preparationCancel, prepTask)
 		abortClients()
 		return relayFatal(report)
 	case suspended := <-suspendRequests:
+		stopSuspendWait()
 		// Joined on this path too, so the preparation has taken its writer
 		// before the deferred close of the gate, and the close joins it.
 		stopPreparation(ctx, preparationCancel, prepTask)
 		if suspended.err != nil {
 			return suspended.err
 		}
-		return finishSuspended(suspended.request)
+		return finishAcceptedSuspend(suspended.request)
 	case <-clientTask.Done():
+		stopSuspendWait()
 		stopPreparation(ctx, preparationCancel, prepTask)
 		return clientStopped()
 	case <-stopping:
-		stopPreparation(ctx, preparationCancel, prepTask)
-		abortClients()
-		<-clientTask.Done()
-		return flushRelay()
+		stopSuspendWait()
+		return finishSignalShutdown(func() { stopPreparation(ctx, preparationCancel, prepTask) })
 	}
 
 	var running *runningHarness
@@ -1835,6 +2233,9 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	case preparationOutcomeStarted:
 		running = outcome.Value
 	case preparationOutcomeFailed:
+		if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
+			return finishAcceptedSuspend(*accepted)
+		}
 		relay.Write(func(guard *DurableRelay) {
 			if operationID, storeID, ok := guard.committedReloadOperation(); ok {
 				if err := guard.markInPlaceHarnessFailedAfterCommit(operationID, storeID, outcome.Value.Error()); err != nil {
@@ -1852,24 +2253,30 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		// wake receiver stays open: a request that releases the close's
 		// barrier still wakes dispatch, and the handler completes the Close
 		// locally.
+		suspendRequests, stopSuspendWait := startSuspendWait(func(waitContext context.Context) (core.SuspendRequest, error) {
+			return waitForSuspendBeforeHarness(waitContext, suspendSignal, relay.quiesceShutdown)
+		})
+		defer stopSuspendWait()
 		select {
 		case suspended := <-suspendRequests:
 			if suspended.err != nil {
 				abortClients()
 				return suspended.err
 			}
-			return finishSuspended(suspended.request)
+			return finishAcceptedSuspend(suspended.request)
 		case report := <-fatal:
+			relay.quiesceShutdown.close()
 			abortClients()
 			return relayFatal(report)
 		case <-clientTask.Done():
 			return clientStopped()
 		case <-stopping:
-			abortClients()
-			<-clientTask.Done()
-			return flushRelay()
+			return finishSignalShutdown(nil)
 		}
 	default:
+		if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
+			return finishAcceptedSuspend(*accepted)
+		}
 		abortClients()
 		return fmt.Errorf("harness preparation task stopped: unknown outcome %T", outcome)
 	}
@@ -1877,11 +2284,15 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 
 	var suspendRequest *core.SuspendRequest
 	var suspendErr error
+	externalSuspends, stopExternalSuspendWait := startSuspendWait(func(waitContext context.Context) (core.SuspendRequest, error) {
+		return waitForExternalSuspend(waitContext, suspendSignal, relay.quiesceShutdown)
+	})
 	acpResult := func() error {
+		defer stopExternalSuspendWait()
 		var acpResult error
 		var acpJoinErr error
 		select {
-		case suspended := <-suspendRequests:
+		case suspended := <-externalSuspends:
 			running.acpShutdown()
 			stopFailedCoordinator(running.eventAbort, running.eventTask)
 			_, _ = running.acpTask.Join(context.Background())
@@ -1892,6 +2303,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			suspendRequest = &suspended.request
 			return nil
 		case report := <-fatal:
+			relay.quiesceShutdown.close()
 			stopFailedCoordinator(running.eventAbort, running.eventTask)
 			return stopPeerAndReturn(running.acpTask, running.acpShutdown, report, "relay durable state became unwritable")
 		case <-clientTask.Done():
@@ -1909,21 +2321,28 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			switch {
 			case joinErr != nil:
 				return stopPeerAndReturn(running.acpTask, running.acpShutdown, joinErr, "relay coordinator task stopped")
-			case result != nil:
-				return stopPeerAndReturn(running.acpTask, running.acpShutdown, result, "relay coordinator failed")
+			case result.err != nil:
+				return stopPeerAndReturn(running.acpTask, running.acpShutdown, result.err, "relay coordinator failed")
+			case result.accepted != nil:
+				suspendRequest = result.accepted
+				running.acpShutdown()
+				_, _ = running.acpTask.Join(context.Background())
+				return nil
 			}
 			running.acpShutdown()
 			acpResult, acpJoinErr = running.acpTask.Join(context.Background())
 		case <-running.acpTask.Done():
 			acpResult, acpJoinErr = running.acpTask.Join(context.Background())
-			eventResult, eventJoinErr := running.eventTask.Join(context.Background())
-			if eventJoinErr != nil {
-				return fmt.Errorf("relay event task stopped: %w", eventJoinErr)
+			accepted, err := awaitCoordinatorAfterACP(running.eventTask, running.acpExited)
+			if err != nil {
+				return err
 			}
-			if eventResult != nil {
-				return eventResult
+			if accepted != nil {
+				suspendRequest = accepted
+				return nil
 			}
 		case <-stopping:
+			suspendRequest = relay.quiesceShutdown.closeAndWait(context.Background())
 			running.acpShutdown()
 			stopFailedCoordinator(running.eventAbort, running.eventTask)
 			_, _ = running.acpTask.Join(context.Background())
@@ -1963,9 +2382,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		running.harnessGC()
 	}
 	if suspendRequest != nil {
-		return finishSuspended(*suspendRequest)
+		return finishAcceptedSuspend(*suspendRequest)
 	}
 	if !closed {
+		if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
+			return finishAcceptedSuspend(*accepted)
+		}
 		// Includes a harness that did not open its session: the
 		// coordinator's typed startup failure ends the worker and reaches
 		// the exit record.
@@ -1987,11 +2409,13 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// checkpoint. Harness-only operations are rejected.
 	select {
 	case report := <-fatal:
+		relay.quiesceShutdown.close()
 		abortClients()
 		return relayFatal(report)
 	case <-clientTask.Done():
 		return clientStopped()
 	case <-stopping:
+		relay.quiesceShutdown.close()
 		abortClients()
 		<-clientTask.Done()
 		return flushRelay()
@@ -2018,8 +2442,8 @@ func acceptControlConnections(ctx context.Context, listener *net.UnixListener, a
 
 // acceptWorkerClients serves every relay connection on listener until
 // accepting fails.
-func acceptWorkerClients(ctx context.Context, listener *net.UnixListener, socketGuard socketGuard, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials *sharedCredentials, runtime connectionRuntime, fatal chan<- error) error {
-	defer socketGuard.Close()
+func acceptWorkerClients(ctx context.Context, listener *net.UnixListener, socketGuard *core.SocketGuard, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials *sharedCredentials, runtime connectionRuntime, fatal chan<- error) error {
+	defer socketGuard.Drop()
 	// The accept loop owns its connections, as Rust's JoinSet belongs to the
 	// accept future: however the loop ends (aborted, or accept failed), every
 	// connection is aborted, and the loop returns only after they have all
@@ -3704,8 +4128,18 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			liveSync.drop()
 		}
 	}()
+	// mutationGuard is the admission of the request in progress, when it
+	// mutates: a quiescence waits for it. It is released before each
+	// response is written and again before the next request is awaited.
+	var mutationGuard *requestMutationGuard
+	releaseMutation := func() {
+		releaseRequestMutation(mutationGuard)
+		mutationGuard = nil
+	}
+	defer releaseMutation()
 	servingResult := func() error {
 		for {
+			releaseMutation()
 			var frame connectionFrame
 			select {
 			case frame = <-frames:
@@ -3760,10 +4194,27 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				}
 				continue
 			}
+			switch class := quiescedRequestClass(envelope.Request); class {
+			case quiescedRequestMutateHousekeeping, quiescedRequestMutateArchivedState:
+				admitted, refusal := relay.admitRequestMutation(ctx, class == quiescedRequestMutateArchivedState)
+				if refusal != nil {
+					response := core.RelayResponseEnvelope{
+						RequestID:       envelope.RequestID,
+						ProtocolVersion: envelope.ProtocolVersion,
+						Body:            *refusal,
+					}
+					if err := writeLoggedResponse(writer, &response, sessionID, core.RelayRequestMethodName(envelope.Request)); err != nil {
+						return err
+					}
+					continue
+				}
+				mutationGuard = admitted
+			}
 			switch envelope.Request.(type) {
 			case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
 				operation := core.RelayRequestMethodName(envelope.Request)
 				response := liveSyncResponse(relay, envelope, &liveSync)
+				releaseMutation()
 				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 					return err
 				}
@@ -3772,6 +4223,16 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			var prepSnapshot preparationSnapshot
 			if preparation != nil {
 				prepSnapshot = preparation.Borrow()
+			}
+			if _, quiesce := envelope.Request.(core.RelayRequestRequestQuiesce); quiesce {
+				ended, err := serveQuiesce(ctx, stream, relay, frames, envelope, preparation, preparationCancel, sessionID, &mutationGuard)
+				if err != nil {
+					return err
+				}
+				if ended {
+					return nil
+				}
+				continue
 			}
 			// The prepared services' endpoint, else one an in-place reload
 			// started, else the connection's own.
@@ -3791,6 +4252,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					ProtocolVersion: envelope.ProtocolVersion,
 					Body:            body,
 				}
+				releaseMutation()
 				return writeLoggedResponse(writer, &response, sessionID, operation)
 			}
 			switch request := envelope.Request.(type) {
@@ -3844,12 +4306,16 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				}
 				continue
 			case core.RelayRequestSetOperatorAway:
-				var state core.RelayOperationalState
-				relay.Write(func(guard *DurableRelay) {
+				held := retainRequestMutation(mutationGuard)
+				body := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayResponseBody {
+					defer releaseRequestMutation(held)
+					if guard.isQuiesced() {
+						return compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing")
+					}
 					guard.operatorAway.set(core.OperatorPresence{Away: request.Away, Revision: request.Revision})
-					state = guard.OperationalState()
+					return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: guard.OperationalState()}}
 				})
-				if err := respond(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: state}}, "set_operator_away"); err != nil {
+				if err := respond(body, "set_operator_away"); err != nil {
 					return err
 				}
 				continue
@@ -4066,6 +4532,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				} else {
 					body = core.RelayResponseBodyOk{Payload: result.payload}
 				}
+				releaseMutation()
 				err := writeLoggedResponse(writer, &core.RelayResponseEnvelope{
 					RequestID:       envelope.RequestID,
 					ProtocolVersion: envelope.ProtocolVersion,
@@ -4132,6 +4599,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					// A failed read can withdraw the previous observation.
 					relay.Write(func(*DurableRelay) {})
 				}
+				releaseMutation()
 				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 					return err
 				}
@@ -4145,8 +4613,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				relay.Read(func(guard *DurableRelay) {
 					tools = guard.ToolsInFlight()
 				})
+				memoryGuard := retainRequestMutation(mutationGuard)
 				go func() {
-					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer, sessionID, tools)
+					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer, sessionID, tools, memoryGuard)
 				}()
 				// The relay protocol is strictly request-then-response per
 				// connection.
@@ -4177,6 +4646,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if response == nil {
 					return nil
 				}
+				releaseMutation()
 				if err := writeLoggedResponse(writer, response, sessionID, operation); err != nil {
 					return err
 				}
@@ -4193,13 +4663,34 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				}
 				continue
 			case core.RelayRequestCompleteGuardianRequest:
-				relay.guardian.Complete(request.Result)
-				body := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadGuardianRequestCompleted{}}
+				held := retainRequestMutation(mutationGuard)
+				body := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayResponseBody {
+					defer releaseRequestMutation(held)
+					if guard.isQuiesced() {
+						return compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing")
+					}
+					relay.guardian.Complete(request.Result)
+					return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadGuardianRequestCompleted{}}
+				})
 				if err := respond(body, core.RelayRequestMethodName(envelope.Request)); err != nil {
 					return err
 				}
 				continue
-			case core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestCompleteHistoryRequest:
+			case core.RelayRequestCompleteHistoryRequest:
+				held := retainRequestMutation(mutationGuard)
+				body := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayResponseBody {
+					defer releaseRequestMutation(held)
+					if guard.isQuiesced() {
+						return compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing")
+					}
+					projectMemory.history.Complete(request.Result)
+					return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHistoryRequestCompleted{}}
+				})
+				if err := respond(body, "complete_history_request"); err != nil {
+					return err
+				}
+				continue
+			case core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests:
 				operation := core.RelayRequestMethodName(envelope.Request)
 				var payload core.RelayResponsePayload
 				var err error
@@ -4208,9 +4699,6 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					requests := projectMemory.history.RequestsForProtocol(envelope.ProtocolVersion)
 					daemonQueueResumed(presence, connectionID, false, relay, dispatchWake)
 					payload = core.RelayResponsePayloadHistoryRequests{Requests: requests}
-				case core.RelayRequestCompleteHistoryRequest:
-					projectMemory.history.Complete(request.Result)
-					payload = core.RelayResponsePayloadHistoryRequestCompleted{}
 				case core.RelayRequestHistoryQuery:
 					if config := projectMemory.config.get(); config == nil || config.HistorySocket == nil {
 						err = errors.New("history tools are unavailable in this worker; resume with a current controller")
@@ -4278,6 +4766,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				} else {
 					response = reviewCaptureResponse(ctx, envelope, requestReviewer)
 				}
+				releaseMutation()
 				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 					return err
 				}
@@ -4314,8 +4803,24 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 							body = compactionError(core.RelayErrorCodeInvalidRequest, "this session has no Mjolnir sub-agent tools")
 							break
 						}
-						delivered, err := requestSubagents.Complete(request.Result)
+						type completion struct {
+							delivered bool
+							err       error
+							quiescing bool
+						}
+						held := retainRequestMutation(mutationGuard)
+						completed := RelayWriteValue(relay, func(guard *DurableRelay) completion {
+							defer releaseRequestMutation(held)
+							if guard.isQuiesced() {
+								return completion{quiescing: true}
+							}
+							delivered, err := requestSubagents.Complete(request.Result)
+							return completion{delivered: delivered, err: err}
+						})
+						delivered, err := completed.delivered, completed.err
 						switch {
+						case completed.quiescing:
+							body = compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing")
 						case err != nil:
 							body = compactionError(core.RelayErrorCodeInternal, "persist sub-agent result: "+err.Error())
 						case envelope.ProtocolVersion >= core.RelaySubagentDeliveryProtocol:
@@ -4326,15 +4831,37 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 							body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestCompleted{}}
 						}
 					case core.RelayRequestClaimSubagentRequests:
-						body = claimSubagentRequestsBody(requestSubagents, request.RequestIDs)
+						held := retainRequestMutation(mutationGuard)
+						body = RelayWriteValue(relay, func(guard *DurableRelay) core.RelayResponseBody {
+							defer releaseRequestMutation(held)
+							if guard.isQuiesced() {
+								return compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing")
+							}
+							return claimSubagentRequestsBody(requestSubagents, request.RequestIDs)
+						})
 					case core.RelayRequestSetSubagentAdmission:
 						if requestSubagents == nil {
 							body = compactionError(core.RelayErrorCodeInvalidRequest, "this session has no Mjolnir sub-agent tools")
 							break
 						}
-						if err := requestSubagents.SetMutatingAdmission(request.Open); err != nil {
-							body = compactionError(core.RelayErrorCodeInternal, "change sub-agent admission: "+err.Error())
-						} else {
+						held := retainRequestMutation(mutationGuard)
+						type admission struct {
+							err       error
+							quiescing bool
+						}
+						changed := RelayWriteValue(relay, func(guard *DurableRelay) admission {
+							defer releaseRequestMutation(held)
+							if guard.isQuiesced() {
+								return admission{quiescing: true}
+							}
+							return admission{err: requestSubagents.SetMutatingAdmission(request.Open)}
+						})
+						switch {
+						case changed.quiescing:
+							body = compactionError(core.RelayErrorCodeInvalidState, "relay session is quiescing")
+						case changed.err != nil:
+							body = compactionError(core.RelayErrorCodeInternal, "change sub-agent admission: "+changed.err.Error())
+						default:
 							body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentAdmissionChanged{Open: request.Open}}
 						}
 					}
@@ -4350,8 +4877,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if message, unavailable := preparationError(&prepSnapshot, "elicitation responses"); unavailable {
 					response = unavailableRequest(envelope, message)
 				} else {
-					response = elicitationResponse(ctx, envelope, requestCommands)
+					response = elicitationResponse(ctx, envelope, requestCommands, relay)
 				}
+				releaseMutation()
 				if err := writeLoggedResponse(writer, &response, sessionID, "respond_elicitation"); err != nil {
 					return err
 				}
@@ -4366,6 +4894,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				releaseMutation()
 				if err := writeLoggedResponse(writer, &response, sessionID, "stop_background_task"); err != nil {
 					return err
 				}
@@ -4380,6 +4909,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				releaseMutation()
 				if err := writeLoggedResponse(writer, &response, sessionID, "restart_harness_in_place"); err != nil {
 					return err
 				}
@@ -4388,7 +4918,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			wakesDispatch, hookActivityChanged := false, false
 			switch envelope.Request.(type) {
 			case core.RelayRequestSubmit, core.RelayRequestSubmitPeerMailbox, core.RelayRequestReserveIdle,
-				core.RelayRequestReleaseInPlaceMoveDispatch:
+				core.RelayRequestReserveSuspendIdle, core.RelayRequestReleaseInPlaceMoveDispatch:
 				wakesDispatch = true
 			case core.RelayRequestAckMailbox, core.RelayRequestAntigravityStop:
 				hookActivityChanged = true
@@ -4408,10 +4938,19 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			var response core.RelayResponseEnvelope
 			var err error
-			if reserve, ok := envelope.Request.(core.RelayRequestReserveIdle); ok {
+			var reservationCommandID string
+			isReservation, suspendReservation := false, false
+			switch reserve := envelope.Request.(type) {
+			case core.RelayRequestReserveIdle:
+				reservationCommandID, isReservation = reserve.CommandID, true
+			case core.RelayRequestReserveSuspendIdle:
+				reservationCommandID, isReservation, suspendReservation = reserve.CommandID, true, true
+			}
+			if isReservation {
 				// Admission and the reservation happen under the relay lock;
 				// a scan in between only supplies the epoch it synchronized
 				// to, which the second hold checks against the current one.
+				reservationPreparation := attachPreparation
 				type immediateReservation struct {
 					response *core.RelayResponseEnvelope
 				}
@@ -4425,13 +4964,26 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 							Body:            rejection,
 						}}
 					}
-					switch guard.reserveIdleAntigravityCheck(reserve.CommandID) {
-					case reserveIdleProceedDirectly:
+					if guard.isQuiesced() {
 						handled := guard.Handle(envelope)
 						return immediateReservation{&handled}
+					}
+					check, refused := guard.reserveIdleAntigravityCheck(reservationCommandID, suspendReservation, reservationPreparation)
+					switch check {
+					case reserveIdleProceedDirectly:
+						handled := guard.handleWithPreparation(envelope, nil, reservationPreparation)
+						return immediateReservation{&handled}
 					case reserveIdleRejectNow:
-						rejected := guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+						rejected := guard.reserveIdleAfterAntigravityRefresh(envelope, nil, reservationPreparation)
 						return immediateReservation{&rejected}
+					case reserveIdleRefuseSuspend:
+						return immediateReservation{&core.RelayResponseEnvelope{
+							RequestID:       envelope.RequestID,
+							ProtocolVersion: envelope.ProtocolVersion,
+							Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSuspendReservation{
+								Ordinal: nil, Refused: refused,
+							}},
+						}}
 					}
 					return immediateReservation{}
 				})
@@ -4446,13 +4998,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 						return ctx.Err()
 					}
 					relay.Write(func(guard *DurableRelay) {
-						response = guard.reserveIdleAfterAntigravityRefresh(envelope, syncedEpoch)
+						response = guard.reserveIdleAfterAntigravityRefresh(envelope, syncedEpoch, reservationPreparation)
 					})
 				}
 			} else if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
 				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
 			} else {
-				response, err = handleRequestWithGate(ctx, relay, envelope, attachPreparation, emptyDrain)
+				response, err = handleRequestWithGate(ctx, relay, envelope, attachPreparation, emptyDrain, retainRequestMutation(mutationGuard))
 			}
 			if err != nil && ctx.Err() != nil {
 				// An aborted task is silent, as Rust's dropped future is.
@@ -4489,7 +5041,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 						// that decides who owns the lifecycle work is repeated
 						// under it.
 						currentPreparation = preparation.Borrow()
-						if !currentPreparation.isPending() {
+						if !currentPreparation.isPending() || guard.isQuiesced() {
 							return nil
 						}
 						if err := guard.DispatchPreparationLifecycle(); err != nil {
@@ -4515,6 +5067,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				case core.RelayResponsePayloadAccepted, core.RelayResponsePayloadPeerMailboxAccepted:
 					accepted = true
 				case core.RelayResponsePayloadIdleReservation:
+					accepted = payload.Ordinal != nil
+				case core.RelayResponsePayloadSuspendReservation:
 					accepted = payload.Ordinal != nil
 				case core.RelayResponsePayloadInPlaceMoveDispatchReleased:
 					accepted = true
@@ -4546,6 +5100,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			// Dispatch is driven from durable state, not from delivery of the
 			// acknowledgement. A controller can disappear after its request
 			// reaches the relay but before the response write.
+			releaseMutation()
 			if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 				return err
 			}
@@ -4584,6 +5139,162 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 		}
 	}
 	return outcome
+}
+
+// serveQuiesce answers a request_quiesce: it decides on the relay writer
+// whether the worker can be stopped for the request, waiting for in-flight
+// mutations to end, and hands the request to the coordinator when the
+// harness is running. ended is true when the connection went away first.
+// The reply is written without waiting for the peer, while the reply guard
+// keeps the worker's shutdown back until the answer is on the wire.
+func serveQuiesce(ctx context.Context, stream *net.UnixConn, relay *RelayCell, frames <-chan connectionFrame, envelope core.RelayRequestEnvelope, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc, sessionID string, mutationGuard **requestMutationGuard) (ended bool, err error) {
+	// The relay protocol is strictly request-then-response per connection:
+	// whatever arrives before the answer is the peer going away or breaking it.
+	interrupted := func(frame connectionFrame) (bool, error) {
+		disconnected, err := frame.disconnected()
+		if err != nil {
+			return false, err
+		}
+		if disconnected {
+			return true, nil
+		}
+		return false, errors.New("protocol error: received a request before the request_quiesce response")
+	}
+	var snapshot preparationSnapshot
+	var immediate *core.RelayResponseBody
+	var immediateGuard *quiesceReplyGuard
+	for {
+		changed := relay.mutationGate.changedCh()
+		var statusChanged <-chan struct{}
+		if preparation != nil {
+			statusChanged = preparation.Changed()
+		}
+		validation := envelope
+		request := envelope.Request
+		gate := relay.mutationGate
+		shutdown := relay.quiesceShutdown
+		decisions := newOneshot(func(decision preparationQuiesce) { releaseQuiesceReply(decision.guard) })
+		relay.WriteDetached(func(state *DurableRelay) {
+			if decisions.isClosed() {
+				return
+			}
+			decisions.send(decideQuiesce(state, &validation, request, preparation, preparationCancel, gate, shutdown))
+		})
+		var decision preparationQuiesce
+		select {
+		case decision = <-decisions.receive():
+		case frame := <-frames:
+			decisions.closeReceiver()
+			return interrupted(frame)
+		case <-ctx.Done():
+			decisions.closeReceiver()
+			return false, ctx.Err()
+		}
+		if !decision.drainMore {
+			snapshot, immediate, immediateGuard = decision.snapshot, decision.body, decision.guard
+			break
+		}
+		select {
+		case <-changed:
+		case frame := <-frames:
+			return interrupted(frame)
+		case <-statusChanged:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+	var body core.RelayResponseBody
+	var replyGuard *quiesceReplyGuard
+	switch {
+	case immediate != nil:
+		body, replyGuard = *immediate, immediateGuard
+	case snapshot.services != nil:
+		reply := newQuiesceReply()
+		if snapshot.services.quiesce.send(&quiesceRequest{request: envelope.Request, reply: reply}) != nil {
+			body = compactionError(core.RelayErrorCodeInternal, "quiesce coordinator stopped")
+			break
+		}
+		select {
+		case answer := <-reply.receive():
+			body, replyGuard = answer.body, answer.guard
+		case <-reply.senderGone():
+			select {
+			case answer := <-reply.receive():
+				body, replyGuard = answer.body, answer.guard
+			default:
+				body = compactionError(core.RelayErrorCodeInternal, "quiesce coordinator stopped")
+			}
+		case frame := <-frames:
+			reply.closeReceiver()
+			return interrupted(frame)
+		case <-ctx.Done():
+			reply.closeReceiver()
+			return false, ctx.Err()
+		}
+	default:
+		body = compactionError(core.RelayErrorCodeInvalidState, "worker cannot quiesce")
+	}
+	response := core.RelayResponseEnvelope{
+		RequestID:       envelope.RequestID,
+		ProtocolVersion: envelope.ProtocolVersion,
+		Body:            body,
+	}
+	releaseRequestMutation(*mutationGuard)
+	*mutationGuard = nil
+	if replyGuard == nil {
+		return false, writeLoggedResponse(stream, &response, sessionID, "request_quiesce")
+	}
+	delivered, err := tryWriteLoggedResponse(stream, &response, sessionID, "request_quiesce")
+	replyGuard.release()
+	if err != nil {
+		return false, err
+	}
+	// A reply the peer's backpressure blocked ends the connection: the worker
+	// stops for the accepted request, and the controller learns from the
+	// receipt.
+	return !delivered, nil
+}
+
+// decideQuiesce is the writer's decision on one round of a request_quiesce:
+// an answer, or "wait for in-flight mutations first". Until the harness is
+// prepared (or once the relay is quiesced) the worker answers here itself;
+// otherwise the answer comes from the coordinator and body is nil.
+func decideQuiesce(state *DurableRelay, validation *core.RelayRequestEnvelope, request core.RelayRequest, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc, gate *quiesceMutationGate, shutdown *quiesceShutdown) preparationQuiesce {
+	var snapshot preparationSnapshot
+	if preparation != nil {
+		snapshot = preparation.Borrow()
+	}
+	if rejection := state.envelopeRejection(validation); rejection != nil {
+		return preparationQuiesce{snapshot: snapshot, body: &rejection}
+	}
+	if !snapshot.isPending() && !state.isQuiesced() {
+		return preparationQuiesce{snapshot: snapshot}
+	}
+	if answer := quiescePrecheck(state, request); answer != nil {
+		return preparationQuiesce{snapshot: snapshot, body: answer}
+	}
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if !state.isQuiesced() && gate.inFlight != 0 {
+		return preparationQuiesce{drainMore: true}
+	}
+	replyGuard := shutdown.tryBeginReply()
+	if replyGuard == nil {
+		body := compactionError(core.RelayErrorCodeInvalidState, "worker is shutting down")
+		return preparationQuiesce{snapshot: snapshot, body: &body}
+	}
+	fenced := false
+	response, stop := acceptQuiesce(state, request, func(closed bool) {
+		gate.quiesced = closed
+		fenced = closed
+	})
+	if stop != nil {
+		shutdown.recordAccepted(*stop)
+	}
+	if (fenced || stop != nil) && preparationCancel != nil {
+		preparationCancel()
+	}
+	return preparationQuiesce{snapshot: snapshot, body: &response, guard: replyGuard}
 }
 
 // awaitLiveBaseline holds a BeginLiveBaseline until the worker reaches a

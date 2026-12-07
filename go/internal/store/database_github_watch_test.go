@@ -121,6 +121,60 @@ func githubTestAgentMessage(t *testing.T, text string, messageID string) core.Re
 	return githubTestUpdate(t, fmt.Sprintf(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q},"messageId":%q}`, text, messageID))
 }
 
+// Hard-won: #1763: a steered wake shifted the running turn's start.
+func TestSteeredWakeKeepsTheReceivingTurnWindow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "steered-window.sqlite")
+	record := session("session-1", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	empty := core.MaterializedSessionEmpty("session-1")
+	if err := SaveMaterializedSessionTo(path, &empty); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	start := `{"type":"turn_started","data":{"turn":{"command_id":"T0","turn_start_position":1,"started_at_ms":100}}}`
+	wake := `{"type":"turn_started","data":{"turn":{"command_id":"W1","turn_start_position":2,"started_at_ms":200,"steered_into":"T0"}}}`
+	for _, event := range []struct {
+		time int64
+		body string
+	}{{100, start}, {200, wake}} {
+		if _, err := connection.Exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('session-1',?1,?2)", event.time, event.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active := `{"command_id":"W1","turn_start_position":2,"started_at_ms":200,"steered_into":"T0"}`
+	if _, err := connection.Exec("UPDATE materialized_sessions SET active_turn_json=?1, execution_state='running', running_started_at_ms=100 WHERE session_id='session-1'", active); err != nil {
+		t.Fatal(err)
+	}
+	windows, err := loadGithubSessionTurnWindowsFrom(path, "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []GithubSessionTurnWindow{{StartedAtMs: 100}}; !reflect.DeepEqual(windows, want) {
+		t.Fatalf("turn windows = %+v, want %+v", windows, want)
+	}
+	end := `{"type":"turn_ended","data":{"turn":{"command_id":"T0","completed_ordinal":3,"completed_at_ms":300,"outcome":{"kind":"completed"}}}}`
+	if _, err := connection.Exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('session-1',300,?1)", end); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("UPDATE materialized_sessions SET active_turn_json=NULL, execution_state='idle', running_started_at_ms=NULL WHERE session_id='session-1'"); err != nil {
+		t.Fatal(err)
+	}
+	windows, err = loadGithubSessionTurnWindowsFrom(path, "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := int64(300)
+	if want := []GithubSessionTurnWindow{{StartedAtMs: 100, CompletedAtMs: &completed}}; !reflect.DeepEqual(windows, want) {
+		t.Fatalf("turn windows = %+v, want %+v", windows, want)
+	}
+}
+
 // Hard-won: b4476dc76: comments a session posted in turns the harness started on its own still came back to it.
 func TestTurnsTheHarnessStartsEndWithItsLastWorkBeforeTheNextTurnOrRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "harness-turns.sqlite")
@@ -154,7 +208,7 @@ func TestTurnsTheHarnessStartsEndWithItsLastWorkBeforeTheNextTurnOrRestart(t *te
 	if current == nil {
 		t.Fatal("the saved session has no projection")
 	}
-	_, err = applyProjectionPageTo(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
+	_, err = applyProjectionPageTest(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
 		for _, observed := range observations {
 			event := &core.RelayEvent{
 				Format:         core.RelayEventFormatV1,

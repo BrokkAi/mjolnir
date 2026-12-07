@@ -812,6 +812,9 @@ type activeLifecycleOperation struct {
 	kind       tui.SessionOperationKind
 	// retryLaunch is nil when the operation has no launch to retry.
 	retryLaunch tui.DashboardAction
+	// suspendConsent is the consent a suspend operation was submitted with;
+	// nil for every other operation.
+	suspendConsent *core.SuspendConsent
 	// noticeName is how notices named the session when the operation
 	// began. The completion notice falls back to it when the record is
 	// already gone.
@@ -1038,6 +1041,13 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 
 func (c *dashboardContext) applyWorkerDiagnosis(sessionID string, episodeID uint64, diagnosis *string, err error) {
 	panic("unported: mj-cli/src/dashboard/io.rs apply_worker_diagnosis")
+}
+
+// showSuspensionFailure shows a failed suspend: an interrupt refusal offers
+// the interrupt confirmation with the consent the operation was submitted
+// with, and any other failure the close-failure choices.
+func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err string, operation *activeLifecycleOperation) {
+	panic("unported: mj-cli/src/dashboard/io.rs show_suspension_failure")
 }
 
 // sessionNoticeName is how a notice names a session; see

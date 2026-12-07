@@ -279,7 +279,7 @@ func submitPeerMailboxWithCommit(ctx context.Context, target *peerTarget, event 
 		return peerSubmitExplicitFallback{}, nil
 	}
 	negotiated := helloPayload.Negotiated
-	if negotiated < core.RelayColocatedP2PProtocol || event.Body.MinimumRelayProtocol() > negotiated {
+	if !core.PeerProtocolSupportsMailbox(negotiated, event.Body.MinimumRelayProtocol()) {
 		return peerSubmitExplicitFallback{}, nil
 	}
 	// The target proved the compatible protocol. Persist the mailbox route

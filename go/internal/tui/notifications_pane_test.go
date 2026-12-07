@@ -2047,6 +2047,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	dashboard.focus = FocusSessions
 	dashboard.HandleKey(key(tea.KeyTab))
+	dashboard.HandleKey(key(tea.KeyTab))
 	if dashboard.focus != FocusNotifications {
 		t.Fatalf("focus %v", dashboard.focus)
 	}

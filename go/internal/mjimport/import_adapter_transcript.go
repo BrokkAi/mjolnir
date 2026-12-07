@@ -116,8 +116,11 @@ type sessionwikiSession struct {
 func importAdapter(harness core.HarnessKind, home *string) sessionwikiAdapter {
 	switch harness {
 	case core.HarnessKindClaude, core.HarnessKindCodex, core.HarnessKindKimi,
-		core.HarnessKindGrok, core.HarnessKindMuse, core.HarnessKindOpenCode:
+		core.HarnessKindGrok, core.HarnessKindOpenCode:
 		return sessionwikiPendingAdapter{harness: harness}
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		// Both read their sessions with the Muse adapter.
+		return sessionwikiPendingAdapter{harness: core.HarnessKindMuse}
 	case core.HarnessKindAntigravity, core.HarnessKindDsh:
 		// Antigravity::cli / cli_in_home and Dsh::acp_default / in_home.
 		return sessionwikiPendingAdapter{harness: harness, home: home}

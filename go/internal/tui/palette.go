@@ -438,6 +438,8 @@ func paneScope(focus Focus) Scope {
 		return ScopeQuota
 	case FocusNotifications:
 		return ScopeNotifications
+	case FocusTranscript:
+		return ScopePane
 	default:
 		return ScopeSessions
 	}

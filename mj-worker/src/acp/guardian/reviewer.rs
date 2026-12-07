@@ -756,7 +756,7 @@ struct ReviewerHost {
     supports_close: bool,
     replies: Arc<Replies>,
     stop: CancellationToken,
-    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    task: Mutex<Option<mj_core::runtime::JoinHandle<()>>>,
     /// Cancelled once the bridge or its connection is gone, by whichever
     /// observer sees it first (see [`ReviewerHost::until_exit`]). The one
     /// owner of whether this reviewer is alive: a request to a dead bridge

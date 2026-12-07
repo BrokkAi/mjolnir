@@ -3,6 +3,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"testing"
@@ -120,15 +121,63 @@ func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
 		}
 	}
 	connection.Close()
-	claim := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
-		core.MaterializedMailboxDeliveryEventClaimedByCommand{
-			EventKeys:        []string{"mail"},
-			CarrierCommandID: "new-wake",
-			Path:             core.ProjectedMailboxPathWake,
-			Ordinal:          1,
+	claim := core.MaterializedSessionMutation{
+		Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+			StableID:        "new-item",
+			Position:        1,
+			CreatedAtMs:     1,
+			LastChangedAtMs: 1,
+			Body:            core.TranscriptBodySystem{Text: "new"},
+		}}},
+		MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+			core.MaterializedMailboxDeliveryEventClaimedByCommand{
+				EventKeys:        []string{"mail"},
+				CarrierCommandID: "new-wake",
+				Path:             core.ProjectedMailboxPathWake,
+				Ordinal:          1,
+			},
 		},
-	}}
-	if _, err := ApplyProjectionEvent("retry", 1, core.RelayEventGenesisDigest, EventDigest(1), &claim); err != nil {
+	}
+	if generation, err := ReadProjectionGeneration("retry"); err != nil || generation != 1 {
+		t.Fatalf("generation = %d, %v", generation, err)
+	}
+	_, err = ApplyProjectionEvent("retry", 0, 1, core.RelayEventGenesisDigest, EventDigest(1), &claim)
+	var superseded *ProjectionSupersededError
+	if !errors.As(err, &superseded) {
+		t.Fatalf("stale apply = %v, want a superseded projection", err)
+	}
+	if ordinal, _, _, err := MaterializedEventFrontier("retry"); err != nil || ordinal != 0 {
+		t.Fatalf("frontier = %d, %v", ordinal, err)
+	}
+	if generation, err := ReadProjectionGeneration("retry"); err != nil || generation != 1 {
+		t.Fatalf("generation = %d, %v", generation, err)
+	}
+	connection, err = openReader(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"materialized_transcript_items", "session_steering", "materialized_queued_prompts"} {
+		var count uint64
+		if err := connection.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("%s: %d rows, want 0", table, count)
+		}
+	}
+	var staleCarrier string
+	if err := connection.QueryRow("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id='retry' AND event_key='mail'").Scan(&staleCarrier); err != nil {
+		t.Fatal(err)
+	}
+	if staleCarrier != "old-wake" {
+		t.Fatalf("carrier = %q", staleCarrier)
+	}
+	connection.Close()
+	generation, err := ReadProjectionGeneration("retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyProjectionEvent("retry", generation, 1, core.RelayEventGenesisDigest, EventDigest(1), &claim); err != nil {
 		t.Fatal(err)
 	}
 	connection, err = openReader(DatabasePath())
