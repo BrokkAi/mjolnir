@@ -266,7 +266,7 @@ func (e *ContinuationEvidence) Validate() error {
 }
 
 func PromptBlocks() []acp.ContentBlock {
-	return []acp.ContentBlock{{Text: &acp.TextContent{Text: Prompt}}}
+	return []acp.ContentBlock{{Kind: acp.ContentBlockKindText, Text: &acp.TextContent{Text: Prompt}}}
 }
 
 // IsControlOriginPrompt reports whether a harness note was authored by

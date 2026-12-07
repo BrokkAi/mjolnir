@@ -157,9 +157,11 @@ func exited(command *exec.Cmd) bool {
 
 func startRealWorker(t *testing.T, root, scratch string) *exec.Cmd {
 	t.Helper()
-	if _, err := worker.DurableRelayOpen(root, stopTestSession, "test"); err != nil {
+	relay, err := worker.DurableRelayOpen(root, stopTestSession, "test")
+	if err != nil {
 		t.Fatal(err)
 	}
+	relay.Shutdown() // drop(DurableRelay::open(..)): the real worker takes the root's lock.
 	config := filepath.Join(scratch, "launch.json")
 	writeJSON(t, config, map[string]any{
 		"run_mode":           "checkpoint_only",
