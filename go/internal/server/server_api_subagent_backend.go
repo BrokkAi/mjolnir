@@ -622,5 +622,8 @@ func DefaultPromptWithID(ctx context.Context, backend SubagentBackend, sessionID
 // backend is the installed SubagentBackend, or a 503 failure when the server
 // has none.
 func backend(state *serverState) (SubagentBackend, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs backend")
+	if state.subagent == nil {
+		return nil, ApiFailureUnavailable("this server has no subagent backend installed")
+	}
+	return state.subagent, nil
 }

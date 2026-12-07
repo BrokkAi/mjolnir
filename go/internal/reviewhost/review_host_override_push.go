@@ -4,8 +4,15 @@ package reviewhost
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"strings"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -22,13 +29,186 @@ const noticeOverridesBytes = 24 * 1024
 // validatedOverrides trims and bounds an `override_review` request, or says
 // how to fix it (the error text).
 func validatedOverrides(overrides []core.ReviewOverride) ([]core.ReviewOverride, error) {
-	panic("unported: mj-review-host/src/review_host/override_push.rs validated_overrides")
+	if len(overrides) == 0 {
+		return nil, errors.New("override_review needs at least one finding with a reason")
+	}
+	if len(overrides) > maxOverrides {
+		return nil, errors.New("override_review takes at most 32 findings; group related findings into one entry")
+	}
+	validated := make([]core.ReviewOverride, 0, len(overrides))
+	for _, entry := range overrides {
+		finding := strings.TrimSpace(entry.Finding)
+		reason := strings.TrimSpace(entry.Reason)
+		switch {
+		case finding == "":
+			return nil, errors.New("every override_review entry needs the finding it declines")
+		case reason == "":
+			return nil, errors.New("every override_review entry needs a reason")
+		}
+		validated = append(validated, core.ReviewOverride{
+			Finding: review.BoundTail(finding, findingBytes, "finding"),
+			Reason:  review.BoundTail(reason, reasonBytes, "override reason"),
+		})
+	}
+	return validated, nil
 }
 
 func (s *HostState) OverridePush(sessionID string, path *string, overrides []core.ReviewOverride, reply PushReply) {
-	panic("unported: mj-review-host/src/review_host/override_push.rs HostState::override_push")
+	validated, invalid := validatedOverrides(overrides)
+	refusal := s.PushOperationRefusal(sessionID)
+	if refusal == nil && invalid != nil {
+		message := invalid.Error()
+		refusal = &message
+	}
+	if refusal != nil {
+		reply.Send(Result[any]{Err: StartRefusal(*refusal)})
+		return
+	}
+	s.SpawnOperation(sessionID, reply, "override",
+		func(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, owner string) (any, error) {
+			return runOverride(ctx, control, link, owner, path, validated)
+		})
 }
 
 func runOverride(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
-	panic("unported: mj-review-host/src/review_host/override_push.rs run_override")
+	protocol, err := SessionProtocol(ctx, control, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	// An explicit path is resolved to its root before the host selects the
+	// verdict; without one the host selects the only outstanding verdict.
+	var roots *[]string
+	switch {
+	case path != nil && ConcurrentReviews(protocol):
+		resolved, err := ResolveRoots(ctx, control, sessionID, []string{*path})
+		if err != nil {
+			return nil, err
+		}
+		roots = &resolved
+	case path != nil:
+		return nil, StartRefusal("this session's worker is older than override_review's path argument; restart the session, or call override_review without a path")
+	}
+	answer, err := link.Ask(ctx, OperationRequestReserveOverride{Protocol: protocol, Roots: roots})
+	if err != nil {
+		return nil, err
+	}
+	reserved, isReserved := answer.(OperationAnswerReserved)
+	if !isReserved || reserved.Findings == nil {
+		return nil, StartRefusal("the review host did not select a findings verdict")
+	}
+	findings := *reserved.Findings
+	deltas, err := captureOverriddenTrees(ctx, control, sessionID, protocol, &findings)
+	if err != nil {
+		return nil, err
+	}
+
+	declinedEntries := make([]string, len(overrides))
+	for index, entry := range overrides {
+		// Continuation lines cannot impersonate a field or section boundary.
+		declinedEntries[index] = fmt.Sprintf("- Finding: %s\n  Reason: %s",
+			strings.ReplaceAll(entry.Finding, "\n", "\n    "),
+			strings.ReplaceAll(entry.Reason, "\n", "\n    "))
+	}
+	declined := review.BoundTail(strings.Join(declinedEntries, "\n"), noticeOverridesBytes, "overrides")
+	synthesis := review.BoundTail(findings.Synthesis, 16*1024, "overridden findings")
+	notice := fmt.Sprintf("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n",
+		declined, review.BoundTail(findings.ReviewID, 512, "review id"), synthesis)
+	var repositories strings.Builder
+	for _, delta := range deltas {
+		base, head := "?", "?"
+		if delta.BaseCommit != nil {
+			base = *delta.BaseCommit
+		}
+		if delta.HeadCommit != nil {
+			head = *delta.HeadCommit
+		}
+		fmt.Fprintf(&repositories, "%s: %s..%s (tree %s)\n",
+			review.BoundTail(delta.Root, 1024, "repository path"),
+			review.BoundTail(base, 128, "base commit"),
+			review.BoundTail(head, 128, "head commit"),
+			review.BoundTail(delta.CurrentTree, 128, "tree"))
+	}
+	notice += review.BoundTail(repositories.String(), 8*1024, "repositories")
+	handle, err := control.Session(ctx, sessionID)
+	if err != nil {
+		return nil, StartRefusal(err.Error())
+	}
+	commandID, err := core.NewCommandID("push-review-override-notice")
+	if err != nil {
+		return nil, StartRefusal(err.Error())
+	}
+	if _, err := handle.Submit(ctx, commandID, core.RelayCommandRecordNotice{Text: notice}); err != nil {
+		return nil, StartRefusal(fmt.Sprintf("could not record override notice: %s", err))
+	}
+
+	// Keep pending findings until the worker ref is recorded. A retry can
+	// safely repeat either write after a crash.
+	if err := link.AskSaved(ctx, OperationRequestDeclineFindings{Overrides: overrides}); err != nil {
+		return nil, err
+	}
+
+	// A worker that predates overridden records can only write the reviewed
+	// ref, which also moves the base of the next review.
+	baseMoved := protocol < core.RelayReviewBaseProtocol
+	trees := maps.Clone(findings.Trees)
+	var action client.ReviewerAction = client.ReviewerActionRecordOverridden{Trees: trees}
+	if baseMoved {
+		action = client.ReviewerActionRecordReviewed{Trees: trees}
+	}
+	if _, err := PushAction(ctx, control, sessionID, action); err != nil {
+		return nil, StartRefusal(err.Error())
+	}
+	if err := link.AskSaved(ctx, OperationRequestFinishOverride{}); err != nil {
+		return nil, err
+	}
+	covered := []any{}
+	for _, root := range sortedRoots(findings.Trees) {
+		pair := findings.Trees[root]
+		covered = append(covered, jsonvalue.Object{
+			{Key: "repository", Value: root},
+			{Key: "tree", Value: pair[0]},
+			{Key: "head_commit", Value: pair[1]},
+		})
+	}
+	message := "The findings are recorded as declined. You may push these commits. The review base is unchanged: later reviews still cover this change and are told not to report the declined findings again. Call set_baseline (named set_review_baseline in sessions started before it was renamed) with a reviewed commit to move the base."
+	if baseMoved {
+		message = "The findings are recorded as declined. You may push these commits. This session's worker is older than this feature, so the review base moved to these commits: later reviews cover only later changes. Restart the session to get the new behaviour."
+	}
+	return jsonvalue.Object{
+		{Key: "accepted", Value: true},
+		{Key: "review_id", Value: findings.ReviewID},
+		{Key: "repositories", Value: covered},
+		{Key: "message", Value: message},
+	}, nil
+}
+
+// captureOverriddenTrees captures the verdict's repositories again and checks
+// they still hold the trees the verdict was about.
+func captureOverriddenTrees(ctx context.Context, control sessionruntime.SessionManagerControl, sessionID string, protocol uint32, findings *core.PushFindingsRecord) ([]core.RepoDelta, error) {
+	var repositories *[]string
+	if protocol >= core.RelayWorktreeReviewProtocol {
+		roots := sortedRoots(findings.Trees)
+		repositories = &roots
+	}
+	outcome, err := PushAction(ctx, control, sessionID, client.ReviewerActionCaptureDelta{Repositories: repositories})
+	if err != nil {
+		return nil, StartRefusal(err.Error())
+	}
+	captured, isDelta := outcome.(client.ReviewerOutcomeDelta)
+	if !isDelta {
+		return nil, StartRefusal("the worker did not return a push review capture")
+	}
+	deltas := captured.Repositories
+	roots := map[string]struct{}{}
+	changed := false
+	for _, delta := range deltas {
+		roots[delta.Root] = struct{}{}
+		if pair, held := findings.Trees[delta.Root]; !held || pair[0] != delta.CurrentTree {
+			changed = true
+		}
+	}
+	if len(deltas) == 0 || len(roots) != len(deltas) || len(roots) != len(findings.Trees) || changed {
+		return nil, StartRefusal("HEAD changed since the last verdict; call request_review")
+	}
+	return deltas, nil
 }

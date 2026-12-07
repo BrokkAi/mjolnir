@@ -20,6 +20,12 @@ package reviewhost
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math"
+	"slices"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -55,94 +61,320 @@ func ConcurrentReviews(protocol uint32) bool {
 
 // list is the roots, comma separated, as the refusals name them.
 func list(roots []string) string {
-	panic("unported: mj-review-host/src/review_host/state.rs list")
+	return strings.Join(roots, ", ")
+}
+
+// sortedKeys is the keys of a map keyed by review, in Rust's BTreeMap order.
+func sortedKeys[V any](reviews map[ReviewKey]V) []ReviewKey {
+	keys := make([]ReviewKey, 0, len(reviews))
+	for key := range reviews {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, ReviewKey.Compare)
+	return keys
+}
+
+// sortedRoots is the roots a tree map covers, in Rust's BTreeMap<PathBuf, _>
+// order.
+func sortedRoots[V any](trees map[string]V) []string {
+	roots := make([]string, 0, len(trees))
+	for root := range trees {
+		roots = append(roots, root)
+	}
+	slices.SortFunc(roots, core.ComparePaths)
+	return roots
 }
 
 // ---- lookups -------------------------------------------------------------
 
 // KeysOf is the session's open reviews, oldest key first.
 func (s *HostState) KeysOf(sessionID string) []ReviewKey {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::keys_of")
+	var keys []ReviewKey
+	for _, key := range sortedKeys(s.Reviews) {
+		if key.SessionID == sessionID {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 func (s *HostState) HasSlot(sessionID string) bool {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::has_slot")
+	for key := range s.Reviews {
+		if key.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 // KeyForEpoch is the review a result belongs to: the session's review with
 // this epoch. A result whose review was cancelled, resolved or replaced finds
 // none.
 func (s *HostState) KeyForEpoch(sessionID string, epoch uint64) (ReviewKey, bool) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::key_for_epoch")
+	for _, key := range sortedKeys(s.Reviews) {
+		if key.SessionID == sessionID && s.Reviews[key].Epoch == epoch {
+			return key, true
+		}
+	}
+	return ReviewKey{}, false
+}
+
+// registeredChild is whether the open review has a reviewer child registered
+// as child.
+func registeredChild(open *core.OpenReview, child string) bool {
+	if open.ActiveGroup == nil {
+		return false
+	}
+	return slices.ContainsFunc(open.ActiveGroup.Registrations, func(item core.ReviewerRegistration) bool {
+		return item.ChildSessionID != nil && *item.ChildSessionID == child
+	})
 }
 
 // KeyForChild is the session's review that has a reviewer child registered.
 func (s *HostState) KeyForChild(sessionID, child string) (ReviewKey, bool) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::key_for_child")
+	for _, key := range sortedKeys(s.Reviews) {
+		if key.SessionID == sessionID && registeredChild(&s.Reviews[key].Open, child) {
+			return key, true
+		}
+	}
+	return ReviewKey{}, false
 }
 
 // HasOpenWork is whether the session has a review open, being opened, being
 // prepared or being changed by an operation.
 func (s *HostState) HasOpenWork(sessionID string) bool {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::has_open_work")
+	if s.HasSlot(sessionID) {
+		return true
+	}
+	for key := range s.PendingOpen {
+		if key.SessionID == sessionID {
+			return true
+		}
+	}
+	for _, preparation := range s.Preparations {
+		if preparation.SessionID == sessionID {
+			return true
+		}
+	}
+	for _, operation := range s.Operations {
+		if operation.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- the stored row ------------------------------------------------------
+
+// cloneDeclined is Rust's `Vec<DeclinedFinding>::clone`: nothing it returns
+// shares a slice with the original, which is edited in place later.
+func cloneDeclined(entries []core.DeclinedFinding) []core.DeclinedFinding {
+	if entries == nil {
+		return nil
+	}
+	cloned := make([]core.DeclinedFinding, len(entries))
+	for index, entry := range entries {
+		entry.Repositories = slices.Clone(entry.Repositories)
+		cloned[index] = entry
+	}
+	return cloned
+}
+
+// clonePushFindingsRecord is Rust's `PushFindingsRecord::clone`.
+func clonePushFindingsRecord(record core.PushFindingsRecord) core.PushFindingsRecord {
+	record.Trees = maps.Clone(record.Trees)
+	return record
+}
+
+// clonePushFindings is Rust's `Vec<PushFindingsRecord>::clone`.
+func clonePushFindings(records []core.PushFindingsRecord) []core.PushFindingsRecord {
+	if records == nil {
+		return nil
+	}
+	cloned := make([]core.PushFindingsRecord, len(records))
+	for index, record := range records {
+		cloned[index] = clonePushFindingsRecord(record)
+	}
+	return cloned
+}
+
+// cloneOpenReview is Rust's `OpenReview::clone`. The group's driver snapshot
+// is built fresh at each sync and never edited afterwards, so only what the
+// host edits in place (the registrations and the reviewer list) is copied.
+func cloneOpenReview(open core.OpenReview) core.OpenReview {
+	if open.ActiveGroup != nil {
+		group := *open.ActiveGroup
+		group.Reviewers = slices.Clone(group.Reviewers)
+		group.Registrations = slices.Clone(group.Registrations)
+		open.ActiveGroup = &group
+	}
+	return open
+}
 
 // Adopt takes a session's stored state as the host's own, unless the host
 // already holds it. What the host holds is newer than any read: every save of
 // the row came from here.
 func (s *HostState) Adopt(sessionID string, loaded *core.TurnReviewState) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::adopt")
+	if _, held := s.ReviewState[sessionID]; held {
+		return
+	}
+	s.ReviewState[sessionID] = &SessionReviews{
+		Part: core.TurnReviewState{
+			ReviewChains:     maps.Clone(loaded.ReviewChains),
+			DeclinedFindings: cloneDeclined(loaded.DeclinedFindings),
+			PushFindings:     clonePushFindings(loaded.PushFindings),
+			OpenReviews:      nil,
+		},
+	}
 }
 
 // Compose is the row to save: the session part and every review the row
 // should list, in the order they opened. A review whose removal was queued is
 // left out, and one being opened is in, so a save never undoes another.
 func (s *HostState) Compose(sessionID string) (core.TurnReviewState, error) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::compose")
+	owner, loaded := s.ReviewState[sessionID]
+	if !loaded {
+		return core.TurnReviewState{}, fmt.Errorf("the review state of session %s is not loaded", sessionID)
+	}
+	type listed struct {
+		epoch uint64
+		open  core.OpenReview
+	}
+	var open []listed
+	for _, key := range sortedKeys(s.Reviews) {
+		slot := s.Reviews[key]
+		if key.SessionID == sessionID && !slot.LeavingRow && slot.Open.IsStored() {
+			open = append(open, listed{slot.Epoch, cloneOpenReview(slot.Open)})
+		}
+	}
+	for _, key := range sortedKeys(s.PendingOpen) {
+		if key.SessionID == sessionID {
+			pending := s.PendingOpen[key]
+			open = append(open, listed{pending.Epoch, cloneOpenReview(pending.Open)})
+		}
+	}
+	slices.SortStableFunc(open, func(a, b listed) int {
+		switch {
+		case a.epoch < b.epoch:
+			return -1
+		case a.epoch > b.epoch:
+			return 1
+		}
+		return 0
+	})
+	state := core.TurnReviewState{
+		ReviewChains:     maps.Clone(owner.Part.ReviewChains),
+		DeclinedFindings: cloneDeclined(owner.Part.DeclinedFindings),
+		PushFindings:     clonePushFindings(owner.Part.PushFindings),
+	}
+	for _, review := range open {
+		state.OpenReviews = append(state.OpenReviews, review.open)
+	}
+	return state, nil
 }
 
 // CheckinRefusal is why a review of roots may not start while a check-in is
 // due; nil when none is. The error is a StartRefusal.
 func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::checkin_refusal")
+	owner, loaded := s.ReviewState[sessionID]
+	if !loaded {
+		return nil
+	}
+	blocked := owner.Part.ArmedRoots(roots)
+	if len(blocked) == 0 {
+		return nil
+	}
+	names := make([]string, len(blocked))
+	for index, armed := range blocked {
+		names[index] = fmt.Sprintf("%s (round %d)", armed.Root, armed.Round)
+	}
+	return StartRefusal(fmt.Sprintf("Review paused for %s; follow the check-in verdict: report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent.", strings.Join(names, ", ")))
 }
 
 // Persist queues a save of the composed row. completion (nil for none) says
 // what the host does when it finishes.
 func (s *HostState) Persist(sessionID string, completion PersistenceCompletion) error {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::persist")
+	state, err := s.Compose(sessionID)
+	if err != nil {
+		return err
+	}
+	if s.Persistence == nil {
+		return errPersistenceStopped
+	}
+	if err := s.Persistence.Send(PersistenceRequestSave{
+		SessionID:  sessionID,
+		State:      &state,
+		Completion: completion,
+	}); err != nil {
+		return errPersistenceStopped
+	}
+	return nil
 }
 
 // PersistAcknowledged queues a save of the composed row whose acknowledgement
 // the receiver reports, for an operation that must not go on before the row
 // is durable.
 func (s *HostState) PersistAcknowledged(operation string, sessionID string) (*sessionruntime.OneshotReceiver[error], error) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::persist_acknowledged")
+	state, err := s.Compose(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	reply, saved := sessionruntime.NewOneshot[error]()
+	if s.Persistence == nil {
+		return nil, errPersistenceStopped
+	}
+	if err := s.Persistence.Send(PersistenceRequestSaveAcknowledged{
+		Operation: operation,
+		SessionID: sessionID,
+		State:     &state,
+		Reply:     reply,
+	}); err != nil {
+		return nil, errPersistenceStopped
+	}
+	return saved, nil
 }
 
 // DropSlot ends a review: removes its slot and counts the close, which can
-// have moved a base. nil when the review had no slot.
+// have moved a base. nil when the review had no slot. Rust drops the slot as
+// its caller lets go of it, which releases its background hold and its
+// waiting replies; the returned slot has been released already.
 func (s *HostState) DropSlot(key ReviewKey) *ReviewSlot {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::drop_slot")
+	slot, found := s.Reviews[key]
+	if !found {
+		return nil
+	}
+	delete(s.Reviews, key)
+	s.MovedBase(key.SessionID)
+	slot.release()
+	return slot
 }
 
 // MovedBase counts a change that can have moved one of the session's review
 // bases.
 func (s *HostState) MovedBase(sessionID string) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::moved_base")
+	if owner, held := s.ReviewState[sessionID]; held && owner.BaseGeneration < math.MaxUint64 {
+		owner.BaseGeneration++
+	}
 }
 
 func (s *HostState) BaseGeneration(sessionID string) uint64 {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::base_generation")
+	if owner, held := s.ReviewState[sessionID]; held {
+		return owner.BaseGeneration
+	}
+	return 0
 }
 
 // ReleaseIdleState forgets the state of sessions that have nothing open.
 // Anything read again later equals what was saved, because the lane is in
 // order.
 func (s *HostState) ReleaseIdleState(live map[string]struct{}) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::release_idle_state")
+	for sessionID := range s.ReviewState {
+		_, isLive := live[sessionID]
+		_, loading := s.Loading[sessionID]
+		if !isLive && !s.HasOpenWork(sessionID) && !loading {
+			delete(s.ReviewState, sessionID)
+		}
+	}
 }
 
 // ---- loading ---------------------------------------------------------------
@@ -150,15 +382,57 @@ func (s *HostState) ReleaseIdleState(live map[string]struct{}) {
 // WhenLoaded hands the event back when the session's state is held, and
 // otherwise keeps it until the state is read (and returns nil).
 func (s *HostState) WhenLoaded(sessionID string, event HostEvent) HostEvent {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::when_loaded")
+	if _, held := s.ReviewState[sessionID]; held {
+		return event
+	}
+	waiting := s.Loading[sessionID]
+	first := len(waiting) == 0
+	s.Loading[sessionID] = append(waiting, event)
+	if first {
+		s.loadSession(sessionID)
+	}
+	return nil
 }
 
 func (s *HostState) loadSession(sessionID string) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::load_session")
+	reply, loaded := sessionruntime.NewOneshot[Result[core.TurnReviewState]]()
+	var queued error
+	if s.Persistence == nil {
+		queued = errPersistenceStopped
+	} else if err := s.Persistence.Send(PersistenceRequestLoad{SessionID: sessionID, Reply: reply}); err != nil {
+		queued = errPersistenceStopped
+	}
+	events := s.Events
+	ctx := s.taskContext()
+	spawnTask("review state load", func() {
+		var result Result[core.TurnReviewState]
+		if queued == nil {
+			value, err := loaded.Recv(ctx)
+			if err != nil {
+				result = Result[core.TurnReviewState]{Err: errPersistenceStopped}
+			} else {
+				result = value
+			}
+		} else {
+			result = Result[core.TurnReviewState]{Err: queued}
+		}
+		_ = events.Send(HostEventSessionLoaded{SessionID: sessionID, Result: result})
+	})
 }
 
 func (s *HostState) SessionLoaded(ctx context.Context, sessionID string, result Result[core.TurnReviewState]) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::session_loaded")
+	waiting := s.Loading[sessionID]
+	delete(s.Loading, sessionID)
+	if result.Err == nil {
+		s.Adopt(sessionID, &result.Value)
+		for _, event := range waiting {
+			s.Handle(ctx, event)
+		}
+		return
+	}
+	for _, event := range waiting {
+		refuse(event, "could not read the review state: "+result.Err.Error())
+	}
 }
 
 // ---- who may change which root ---------------------------------------------
@@ -167,47 +441,217 @@ func (s *HostState) SessionLoaded(ctx context.Context, sessionID string, result 
 // first of roots, in the order they were asked for, that is owned; nil when
 // none does.
 func (s *HostState) FirstOverlap(sessionID string, roots []string) Overlap {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::first_overlap")
+	owner := s.ReviewState[sessionID]
+	var reservations []Reservation
+	if owner != nil {
+		reservations = owner.Reservations
+	}
+	// The roots of each of the session's reviews, then of each one being
+	// opened, as Rust chains them.
+	var reviews [][]string
+	for _, key := range sortedKeys(s.Reviews) {
+		if key.SessionID == sessionID {
+			reviews = append(reviews, s.Reviews[key].Roots())
+		}
+	}
+	for _, key := range sortedKeys(s.PendingOpen) {
+		if key.SessionID == sessionID {
+			deltas := s.PendingOpen[key].Driver.Deltas()
+			roots := make([]string, len(deltas))
+			for index, delta := range deltas {
+				roots[index] = delta.Root
+			}
+			reviews = append(reviews, roots)
+		}
+	}
+	for _, root := range roots {
+		for _, reviewRoots := range reviews {
+			if slices.Contains(reviewRoots, root) {
+				return OverlapReview{Root: root, ReviewRoots: reviewRoots}
+			}
+		}
+		for _, reservation := range reservations {
+			switch held := reservation.Roots.(type) {
+			case ReservedRootsEverything:
+				return OverlapOperation{Label: reservation.Label}
+			case ReservedRootsRoots:
+				if slices.Contains(held.Roots, root) {
+					root := root
+					return OverlapOperation{Label: reservation.Label, Root: &root}
+				}
+			}
+		}
+	}
+	// A reservation that covers everything owns a session with no roots
+	// asked for, too.
+	for _, reservation := range reservations {
+		if _, everything := reservation.Roots.(ReservedRootsEverything); everything {
+			return OverlapOperation{Label: reservation.Label}
+		}
+	}
+	return nil
 }
 
 // ownsAnyRoot is whether anything at all of the session's owns a root: a
 // review, one being opened, or a reservation.
 func (s *HostState) ownsAnyRoot(sessionID string) bool {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::owns_any_root")
+	if s.HasSlot(sessionID) {
+		return true
+	}
+	for key := range s.PendingOpen {
+		if key.SessionID == sessionID {
+			return true
+		}
+	}
+	owner := s.ReviewState[sessionID]
+	return owner != nil && len(owner.Reservations) > 0
 }
 
 // OpenRefusal is the decision to open a prepared review, made once and in the
 // actor, where nothing else can run between it and the open: the refusal (a
 // StartRefusal), or nil when the review may open.
 func (s *HostState) OpenRefusal(sessionID string, protocol uint32, roots []string) error {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::open_refusal")
+	if !ConcurrentReviews(protocol) {
+		if s.ownsAnyRoot(sessionID) {
+			return StartRefusal("a review is already open; wait for its verdict or cancel it before starting another")
+		}
+		return nil
+	}
+	var refusal string
+	switch overlap := s.FirstOverlap(sessionID, roots).(type) {
+	case nil:
+		return nil
+	case OverlapReview:
+		var free []string
+		for _, candidate := range roots {
+			if s.FirstOverlap(sessionID, []string{candidate}) == nil {
+				free = append(free, candidate)
+			}
+		}
+		var next string
+		if len(free) == 0 {
+			next = fmt.Sprintf("Wait for that verdict and then request %s together.", list(roots))
+		} else {
+			next = fmt.Sprintf("Request a review of %s now, or wait for that verdict and then request %s together.", list(free), list(roots))
+		}
+		refusal = fmt.Sprintf("%s is already in the open review of %s. %s", overlap.Root, list(overlap.ReviewRoots), next)
+	case OverlapOperation:
+		what := "this session's repositories"
+		if overlap.Root != nil {
+			what = *overlap.Root
+		}
+		refusal = fmt.Sprintf("%s is being changed by the %s that is still running; request the review again when it finishes.", what, overlap.Label)
+	}
+	return StartRefusal(refusal)
 }
 
 // Reserve reserves roots for an operation about to change refs, or refuses
 // (with a StartRefusal) because a review, a review being opened or another
 // operation owns one.
 func (s *HostState) Reserve(operation uint64, sessionID string, label string, protocol uint32, roots []string, findings *string) error {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::reserve")
+	var held ReservedRoots
+	if ConcurrentReviews(protocol) {
+		switch overlap := s.FirstOverlap(sessionID, roots).(type) {
+		case OverlapReview:
+			return StartRefusal(fmt.Sprintf("a review of %s is still open and covers %s; wait for its verdict or cancel it, then try again", list(overlap.ReviewRoots), overlap.Root))
+		case OverlapOperation:
+			return StartRefusal(fmt.Sprintf("the %s is still running on this session; try again when it finishes", overlap.Label))
+		}
+		held = ReservedRootsRoots{Roots: roots}
+	} else {
+		// The worker cannot say which roots the operation touches, so it
+		// runs alone, as it always has.
+		preparing := false
+		for _, preparation := range s.Preparations {
+			if preparation.SessionID == sessionID {
+				preparing = true
+			}
+		}
+		if s.ownsAnyRoot(sessionID) || preparing {
+			return StartRefusal("a review is open; wait for its verdict or cancel it, then try again")
+		}
+		held = ReservedRootsEverything{}
+	}
+	owner, loaded := s.ReviewState[sessionID]
+	if !loaded {
+		return StartRefusal(fmt.Sprintf("the review state of session %s is not loaded", sessionID))
+	}
+	owner.Reservations = append(owner.Reservations, Reservation{
+		Operation: operation,
+		Label:     label,
+		Roots:     held,
+		Findings:  findings,
+	})
+	return nil
 }
 
 // Release releases what an operation reserved and returns the reservation;
 // nil when it reserved nothing.
 func (s *HostState) Release(operation uint64, sessionID string) *Reservation {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::release")
+	owner, loaded := s.ReviewState[sessionID]
+	if !loaded {
+		return nil
+	}
+	position := slices.IndexFunc(owner.Reservations, func(reservation Reservation) bool {
+		return reservation.Operation == operation
+	})
+	if position < 0 {
+		return nil
+	}
+	reservation := owner.Reservations[position]
+	owner.Reservations = slices.Delete(owner.Reservations, position, position+1)
+	return &reservation
 }
 
 // SelectFindings is the outstanding findings verdict an override answers,
 // selected by the roots of its `path` or, with no path (roots nil), by being
 // the only one. The error is a StartRefusal.
 func (s *HostState) SelectFindings(sessionID string, protocol uint32, roots *[]string) (core.PushFindingsRecord, error) {
-	panic("unported: mj-review-host/src/review_host/state.rs HostState::select_findings")
+	var records []core.PushFindingsRecord
+	if owner, loaded := s.ReviewState[sessionID]; loaded {
+		records = owner.Part.PushFindings
+	}
+	var selected []core.PushFindingsRecord
+	for _, record := range records {
+		if roots == nil || slices.ContainsFunc(*roots, func(root string) bool { return record.Covers(root) }) {
+			selected = append(selected, record)
+		}
+	}
+	switch {
+	case len(selected) == 1:
+		return clonePushFindingsRecord(selected[0]), nil
+	case len(selected) == 0 && len(records) == 0:
+		return core.PushFindingsRecord{}, StartRefusal("no findings verdict is pending; call request_review")
+	case len(selected) == 0:
+		return core.PushFindingsRecord{}, StartRefusal(fmt.Sprintf("no findings verdict is pending for that path; the outstanding verdicts cover %s", list(outstandingRoots(records))))
+	}
+	how := "restart the session so override_review can name a path"
+	if ConcurrentReviews(protocol) {
+		how = "pass the path of the one to override"
+	}
+	return core.PushFindingsRecord{}, StartRefusal(fmt.Sprintf("more than one findings verdict is outstanding, covering %s; %s", list(outstandingRoots(records)), how))
 }
 
 func outstandingRoots(records []core.PushFindingsRecord) []string {
-	panic("unported: mj-review-host/src/review_host/state.rs outstanding_roots")
+	var roots []string
+	for _, record := range records {
+		roots = append(roots, sortedRoots(record.Trees)...)
+	}
+	return roots
 }
 
 // refuse answers an event that cannot run, when it has a caller waiting.
 func refuse(event HostEvent, reason string) {
-	panic("unported: mj-review-host/src/review_host/state.rs refuse")
+	switch event := event.(type) {
+	case HostEventStartPush:
+		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+	case HostEventOverridePush:
+		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+	case HostEventSetPushBase:
+		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+	case HostEventRecordSupervisorCheckin:
+		slog.Warn("dropping review check-in", "session_id", event.SessionID, "reason", reason)
+	default:
+		dropHostEvent(event)
+	}
 }
