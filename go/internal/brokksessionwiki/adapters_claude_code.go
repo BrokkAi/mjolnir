@@ -11,3 +11,8 @@ type ClaudeCode struct {
 func ClaudeCodeInHome(home string) *ClaudeCode {
 	panic("unported: brokk-sessionwiki src/adapters/claude_code.rs ClaudeCode::in_home")
 }
+
+// ClaudeCodeDefault is `ClaudeCode::default()`: the stock `~/.claude` install.
+func ClaudeCodeDefault() *ClaudeCode {
+	panic("unported: brokk-sessionwiki src/adapters/claude_code.rs ClaudeCode::default")
+}

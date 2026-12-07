@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -522,16 +523,34 @@ func TestGithubCredentialsCreationDefaultIsResolvedOnceAndChildrenCanOptOut(t *t
 		BorrowedFrom:     nil,
 	}
 	requireNoError(t, store.SaveSession(parent))
-	// The rest registers a sub-agent, which is subagents.rs of ctl-u08:
-	//
-	//   let child_id = controller.register_subagent(RegisterSubagentRequest {
-	//       no_github_credentials: true, kind: Worker, parent_session_id: parent_id,
-	//       task_name: "without credentials", profile_id: "codex", request_key:
-	//       "credential-child", category: "straightforward", ..})
-	//   let restored = database::load_state();
-	//   assert!(restored.sessions[child_id].no_github_credentials);
-	//   assert!(!restored.sessions[parent_id].no_github_credentials);
-	t.Skip("needs ctl-u08 subagents::register_subagent (not yet ported)")
+	child, err := controller.RegisterSubagent(sessiontypes.RegisterSubagentRequest{
+		SpawnWorktree:       nil,
+		NoGithubCredentials: true,
+		Kind:                core.SubagentKindWorker,
+		Orchestrator:        false,
+		ReviewerLaunch:      nil,
+		ParentSessionID:     parentID,
+		TaskName:            "without credentials",
+		ProfileID:           "codex",
+		Model:               nil,
+		Effort:              nil,
+		FastMode:            false,
+		WorkingDirectory:    "",
+		InitialPrompt:       "Inspect the source",
+		RequestKey:          "credential-child",
+		ReportRoot:          nil,
+		Category:            "straightforward",
+	})
+	requireNoError(t, err)
+	childID := child.ChildSessionID
+	restored, err := store.LoadState()
+	requireNoError(t, err)
+	if !restored.Sessions.Index(childID).NoGithubCredentials {
+		t.Fatal("the child did not keep its opt-out")
+	}
+	if restored.Sessions.Index(parentID).NoGithubCredentials {
+		t.Fatal("the parent lost its credentials")
+	}
 }
 
 // Hard-won: f0f32ab19: an explicitly requested oracle was silently absent from the worker launch.

@@ -125,7 +125,7 @@ type installedWorkerRestart struct {
 	Launch               *core.WorkerLaunchConfig
 	Prepared             bool
 	DiscardQueuedPrompts *string
-	StagedAwsProfile     *string
+	StagedAwsProfile     **string // Rust: Option<Option<&str>>; nil is the outer None.
 	SwapAdmission        *core.UpgradeWork
 	Messages             *workerRestartMessages
 }
