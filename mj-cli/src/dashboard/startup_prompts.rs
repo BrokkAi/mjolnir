@@ -1212,6 +1212,8 @@ mod tests {
                         dashboard.seed_standby_prompt("session-1", "Keep the real composer".into());
                     }
                     dashboard.focus_sessions();
+                    // Tab visits the transcript between Sessions and Notifications.
+                    dashboard.handle_key(key(KeyCode::Tab));
                     dashboard.handle_key(key(KeyCode::Tab));
                     for ch in "Quick response".chars() {
                         dashboard.handle_key(key(KeyCode::Char(ch)));

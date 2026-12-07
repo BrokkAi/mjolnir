@@ -201,6 +201,24 @@ pub fn crashed_log_name(name: &str) -> Option<String> {
         .then(|| format!("{stem}{CRASHED_LOG_MARK}.log"))
 }
 
+/// The name a crashed daemon's log is kept under. A launch with an identity
+/// replaces the PID with its launch ID, because a later launch can reuse the
+/// PID and must not be able to protect or claim the archived log. Launches
+/// from older binaries have no ID and keep the PID-and-time name.
+pub fn crashed_daemon_log_name(name: &str, launch_id: Option<&str>) -> Option<String> {
+    let parsed = parse_daemon_log_name(name)?;
+    if parsed.crashed {
+        return None;
+    }
+    match launch_id.filter(|id| crate::daemon_exit::valid_launch_id(id)) {
+        Some(id) => Some(format!(
+            "mj-daemon-{}-{id}{CRASHED_LOG_MARK}.log",
+            parsed.started
+        )),
+        None => crashed_log_name(name),
+    }
+}
+
 /// `name` without its crashed mark, and whether it had one. Everything that
 /// parses managed log names reads them through this, so a crashed log parses
 /// as the log it was.
@@ -216,15 +234,19 @@ pub fn without_crashed_mark(name: &str) -> (std::borrow::Cow<'_, str>, bool) {
 
 /// What a managed log file's name says. This is the one reader of the
 /// `mj-<kind>-<time>-<pid>[.crashed].log` shape; log retention and the
-/// previous-daemon report both read names through it.
+/// previous-daemon report both read names through it. Archived daemon logs
+/// may carry a launch ID instead of a PID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogName {
     /// The process kind label (`daemon`, `tui`, `cli`), or `None` for the
     /// older `mj-<time>-<pid>.log` names, which carried no kind.
     pub kind: Option<String>,
     pub started: String,
-    /// `None` when the pid field does not parse.
+    /// `None` when the identity field is a launch ID or does not parse.
     pub pid: Option<u32>,
+    /// The launch ID when the identity field is one, as in an archived daemon
+    /// log from a launch that had an identity.
+    pub launch_id: Option<String>,
     pub crashed: bool,
 }
 
@@ -234,35 +256,42 @@ pub fn parse_log_name(name: &str) -> Option<LogName> {
     let (name, crashed) = without_crashed_mark(name);
     let stem = name.strip_prefix("mj-")?.strip_suffix(".log")?;
     let parts: Vec<&str> = stem.split('-').collect();
-    let (kind, started, pid) = match parts.as_slice() {
-        [kind, started, pid] => (Some((*kind).to_owned()), *started, *pid),
-        [started, pid] => (None, *started, *pid),
+    let (kind, started, identity) = match parts.as_slice() {
+        [kind, started, identity] => (Some((*kind).to_owned()), *started, *identity),
+        [started, identity] => (None, *started, *identity),
         _ => return None,
     };
     Some(LogName {
         kind,
         started: started.to_owned(),
-        pid: pid.parse().ok(),
+        pid: identity.parse().ok(),
+        launch_id: crate::daemon_exit::valid_launch_id(identity).then(|| identity.to_owned()),
         crashed,
     })
 }
 
-/// The start time and process of a daemon-kind log, read from its file name.
+/// The start time and process, or launch, of a daemon-kind log, read from its
+/// file name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonLogName {
     pub started: String,
-    pub pid: u32,
+    /// `None` for an archived log keyed by launch ID instead of PID.
+    pub pid: Option<u32>,
+    /// The launch ID of an archived log from an identified launch.
+    pub launch_id: Option<String>,
     pub crashed: bool,
 }
 
-/// Parse `mj-daemon-<time>-<pid>.log`, with or without the crashed mark. The
-/// `mj node` process that serves a daemon writes the same kind of log.
+/// Parse `mj-daemon-<time>-<pid>.log` or an archived launch-keyed name, with
+/// or without the crashed mark. The `mj node` process that serves a daemon
+/// writes the same kind of log.
 pub fn parse_daemon_log_name(name: &str) -> Option<DaemonLogName> {
     let name = parse_log_name(name)?;
     (name.kind.as_deref() == Some("daemon")).then_some(())?;
     Some(DaemonLogName {
         started: name.started,
-        pid: name.pid?,
+        pid: name.pid,
+        launch_id: name.launch_id,
         crashed: name.crashed,
     })
 }
@@ -352,5 +381,31 @@ mod tests {
         let tail = writer.recent_log();
         assert!(tail.iter().map(String::len).sum::<usize>() <= RECENT_LOG_BYTES);
         assert!(tail.last().unwrap().ends_with("last\n"));
+    }
+
+    #[test]
+    fn archived_daemon_log_names_keep_the_launch_identity_in_place_of_the_pid() {
+        let id = "a".repeat(64);
+        let live = "mj-daemon-20261106T163501.626Z-42.log";
+
+        let archived = crashed_daemon_log_name(live, Some(&id)).unwrap();
+        assert_eq!(
+            archived,
+            format!("mj-daemon-20261106T163501.626Z-{id}.crashed.log")
+        );
+        let parsed = parse_daemon_log_name(&archived).unwrap();
+        assert_eq!(parsed.started, "20261106T163501.626Z");
+        assert_eq!(parsed.pid, None);
+        assert_eq!(parsed.launch_id.as_deref(), Some(id.as_str()));
+        assert!(parsed.crashed);
+
+        // A launch from an older binary has no ID and keeps the PID-and-time
+        // name that older readers already understand.
+        let legacy = crashed_daemon_log_name(live, None).unwrap();
+        assert_eq!(legacy, "mj-daemon-20261106T163501.626Z-42.crashed.log");
+        let parsed = parse_daemon_log_name(&legacy).unwrap();
+        assert_eq!(parsed.pid, Some(42));
+        assert_eq!(parsed.launch_id, None);
+        assert!(parsed.crashed);
     }
 }
