@@ -429,3 +429,27 @@ func TestRustDebugStringMatchesWhatRustPrints(t *testing.T) {
 		}
 	}
 }
+
+// Go: reflect.Copy panicked on an array of one pointer-shaped element (a map
+// or a pointer) that serdeCollectionsValue had to change.
+func TestSerdeCollectionsWalksArraysOfPointerShapedElements(t *testing.T) {
+	type holder struct {
+		Items []string `json:"items"`
+	}
+	for name, test := range map[string]struct {
+		value any
+		want  string
+	}{
+		"a nil map becomes {}":           {[1]map[string]int{nil}, `[{}]`},
+		"a pointer to a nil slice":       {[1]*holder{{}}, `[{"items":[]}]`},
+		"a nil pointer stays null":       {[1]*holder{nil}, `[null]`},
+		"a nil slice in a larger array":  {[2][]int{{1}, nil}, `[[1],[]]`},
+		"an array already complete":      {[2]string{"a", "b"}, `["a","b"]`},
+		"a nested map in an array's map": {[1]map[string]map[string]int{{"k": nil}}, `[{"k":{}}]`},
+	} {
+		encoded, err := SerdeJSON(test.value)
+		if err != nil || string(encoded) != test.want {
+			t.Errorf("%s: %s, %v; want %s", name, encoded, err, test.want)
+		}
+	}
+}

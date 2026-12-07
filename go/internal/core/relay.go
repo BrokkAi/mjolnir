@@ -958,10 +958,16 @@ func serdeCollectionsValue(value reflect.Value) (reflect.Value, bool) {
 			if !normalized.IsValid() {
 				if value.Kind() == reflect.Slice {
 					normalized = reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+					reflect.Copy(normalized, value)
 				} else {
+					// reflect.Copy reads the array through the value's data
+					// word, which holds the element itself for an array of one
+					// pointer-shaped element (a pointer or a map), and panics.
 					normalized = reflect.New(value.Type()).Elem()
+					for j := range value.Len() {
+						normalized.Index(j).Set(value.Index(j))
+					}
 				}
-				reflect.Copy(normalized, value)
 			}
 			normalized.Index(i).Set(replacement)
 		}
