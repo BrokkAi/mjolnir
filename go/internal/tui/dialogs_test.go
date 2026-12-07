@@ -1782,6 +1782,12 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	narrowBuffer := uv.NewBuffer(28, 36)
 	renderModal(chat.NewFrame(narrowBuffer), narrowBuffer.Bounds(), usage)
 	narrow := bufferLines(narrowBuffer)
+	if !slices.ContainsFunc(narrow, func(line string) bool { return strings.Contains(line, "Provider OpenAI ▾") }) {
+		t.Fatalf("no stacked Provider filter in the narrow dialog:\n%s", strings.Join(narrow, "\n"))
+	}
+	if !slices.ContainsFunc(narrow, func(line string) bool { return strings.Contains(line, "Profile codex ▾") }) {
+		t.Fatalf("no stacked Profile filter in the narrow dialog:\n%s", strings.Join(narrow, "\n"))
+	}
 	narrowRow := slices.IndexFunc(narrow, func(line string) bool { return strings.Contains(line, "$0 ") })
 	if narrowRow < 0 {
 		t.Fatal("no narrow graph base row")

@@ -1598,6 +1598,16 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 	return lines, rowMap, keys
 }
 
+// usageCheckboxRow is the row of the "Include suspended sessions" checkbox
+// below the filters: a short terminal drops the blank line between them,
+// unless the filters are stacked.
+func usageCheckboxRow(compact, stacked bool) int {
+	if compact && !stacked {
+		return 1
+	}
+	return 2
+}
+
 // sessionUsageReportRender is the module's render (named apart from
 // render.go's).
 func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageDialog, surfaces *chat.FrameSurfaces) {
@@ -1619,7 +1629,17 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		}
 		return roomy
 	}
-	providerWidth := min(inner.Dx()/2, 31)
+	stacked := inner.Dx() < 32
+	providerWidth := inner.Dx()
+	profileOffset := 0
+	if !stacked {
+		providerWidth = min(inner.Dx()/2, 31)
+		profileOffset = providerWidth
+	}
+	profileY := inner.Min.Y
+	if stacked {
+		profileY++
+	}
 	type usageFilter struct {
 		control  UsageControl
 		label    string
@@ -1634,10 +1654,11 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		control UsageControl
 		label   string
 		x       int
+		y       int
 		width   int
 	}{
-		{UsageControlProvider, "Provider", inner.Min.X, providerWidth},
-		{UsageControlProfile, "Profile", inner.Min.X + providerWidth, inner.Dx() - providerWidth},
+		{UsageControlProvider, "Provider", inner.Min.X, inner.Min.Y, providerWidth},
+		{UsageControlProfile, "Profile", inner.Min.X + profileOffset, profileY, inner.Dx() - profileOffset},
 	} {
 		expanded := dialog.combo.IsOpen(filter.control)
 		options := dialog.filterOptions(filter.control)
@@ -1652,11 +1673,15 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			Expanded: expanded,
 		})
 		labelWidth := min(len(filter.label)+1, filter.width)
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(filter.label)), uv.Rect(filter.x, inner.Min.Y, labelWidth, 1))
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(filter.label)), uv.Rect(filter.x, filter.y, labelWidth, 1))
+		trailing := 1
+		if stacked {
+			trailing = 0
+		}
 		field := uv.Rect(
 			filter.x+labelWidth,
-			inner.Min.Y,
-			min(max(filter.width-labelWidth-1, 0), 40),
+			filter.y,
+			min(max(filter.width-labelWidth-trailing, 0), 40),
 			1,
 		)
 		shown := "All"
@@ -1667,7 +1692,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	}
 	chat.CheckboxRender(
 		frame,
-		uv.Rect(inner.Min.X, inner.Min.Y+ifCompact(1, 2), inner.Dx(), 1),
+		uv.Rect(inner.Min.X, inner.Min.Y+usageCheckboxRow(compact, stacked), inner.Dx(), 1),
 		"Include suspended sessions",
 		dialog.query.IncludeSuspended,
 		true,
@@ -1694,7 +1719,13 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	case compact:
 		barRows = 1
 	}
-	headerHeight := ifCompact(3, 5)
+	headerHeight := 5
+	if compact {
+		headerHeight = 3
+		if stacked {
+			headerHeight++
+		}
+	}
 	// The chart label row occupies one of these rows; normal mode adds a
 	// gap.
 	var changes []core.RoleAssignmentChange
