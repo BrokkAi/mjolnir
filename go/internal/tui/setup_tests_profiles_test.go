@@ -355,7 +355,7 @@ func TestDetectingProfilesOnAMachineWithoutAnAgentSaysSoPlainly(t *testing.T) {
 		t.Fatal("detection reports what it did")
 	}
 	want := "No coding agent installation was found on this machine. Add a profile, choose Sign in, " +
-		"or install Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, or Antigravity, " +
+		"or install Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, or MiniMax Code, " +
 		"sign in to it once, and choose Detect profiles again."
 	if *notice != want {
 		t.Fatalf("notice = %q", *notice)
