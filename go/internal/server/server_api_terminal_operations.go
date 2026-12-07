@@ -7,8 +7,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -131,150 +137,575 @@ type TerminalOperations interface {
 
 // interruptAll is `POST /api/v1/sessions/{id}/interrupt-all`: Path<String>.
 func interruptAll(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs interrupt_all")
+	sessionID := r.PathValue("id")
+	return dashboardMutation(ctx, state, "interrupt session work", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+		result, err := backend.TerminalInterruptAll(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, result), nil
+	})
 }
 
 // submitSessionCommand: Path<String>, Json<client.SessionCommandRequest>.
 func submitSessionCommand(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs submit_session_command")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[client.SessionCommandRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	return dashboardMutation(ctx, state, "session command", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+		ordinal, err := backend.TerminalSubmitSessionCommand(ctx, sessionID, request)
+		if err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, ordinal), nil
+	})
 }
 
 // queueStartupPrompt: Path<String>, Json<client.StartupPromptRequest>.
 func queueStartupPrompt(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs queue_startup_prompt")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[client.StartupPromptRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	cancellation := state.shutdown
+	return dashboardMutation(ctx, state, "startup prompt", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+		if err := backend.TerminalQueueStartupPrompt(ctx, sessionID, request, cancellation); err != nil {
+			var conflict client.StartupPromptIdentityConflict
+			if errors.As(err, &conflict) {
+				code := client.StartupPromptIdentityConflictCode
+				return nil, ApiFailureConflict(err.Error()).WithCode(&code)
+			}
+			return nil, err
+		}
+		return StatusResponse(http.StatusNoContent), nil
+	})
 }
 
 // withdrawStartupPrompt: Path<(String, String)>.
 func withdrawStartupPrompt(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs withdraw_startup_prompt")
+	sessionID, commandID := r.PathValue("id"), r.PathValue("command_id")
+	return dashboardMutation(ctx, state, "withdraw startup prompt", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+		withdrawn, err := backend.TerminalWithdrawStartupPrompt(ctx, sessionID, commandID)
+		if err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, withdrawn), nil
+	})
 }
 
 // startupPromptOutcomes: Path<String>, Json<client.StartupPromptOutcomesRequest>.
 func startupPromptOutcomes(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs startup_prompt_outcomes")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[client.StartupPromptOutcomesRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(request.CommandIDs) > 128 {
+		return nil, ApiFailureBadRequest("request at most 128 startup prompt outcomes")
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	outcomes, err := backend.TerminalStartupPromptOutcomes(ctx, sessionID, request)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, outcomes), nil
 }
 
 // syncSession: Path<String>.
 func syncSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs sync_session")
+	sessionID := r.PathValue("id")
+	return dashboardMutation(ctx, state, "sync session", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+		if err := backend.TerminalSyncSession(ctx, sessionID); err != nil {
+			return nil, err
+		}
+		return StatusResponse(http.StatusNoContent), nil
+	})
 }
 
 // terminalRespondElicitation is the terminal route (Rust's private
 // `respond_elicitation`): Path<(String, String)>,
 // Json<core.ElicitationResponse>.
 func terminalRespondElicitation(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs respond_elicitation")
+	sessionID, elicitationID := r.PathValue("id"), r.PathValue("elicitation_id")
+	request, err := ExtractJSON[core.ElicitationResponse](r, false)
+	if err != nil {
+		return nil, err
+	}
+	return dashboardMutation(ctx, state, "elicitation response", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+		if err := backend.TerminalRespondElicitation(ctx, sessionID, elicitationID, request); err != nil {
+			return nil, err
+		}
+		return StatusResponse(http.StatusNoContent), nil
+	})
 }
 
 // recordAbandonedPrompt: Path<String>, Json<client.AbandonedPromptRequest>.
 func recordAbandonedPrompt(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs record_abandoned_prompt")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[client.AbandonedPromptRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	return dashboardMutation(ctx, state, "abandoned prompt", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+		if err := backend.TerminalRecordAbandonedPrompt(ctx, sessionID, request); err != nil {
+			return nil, err
+		}
+		return StatusResponse(http.StatusNoContent), nil
+	})
 }
 
 // startSessionLifecycle: Json<client.SessionLifecycleRequest>.
 func startSessionLifecycle(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs start_session_lifecycle")
+	request, err := extractJSONWith(r, client.UnmarshalSessionLifecycleRequestJSON)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	receipt, err := backend.TerminalStartSessionLifecycle(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, receipt), nil
 }
 
 // waitSessionLifecycle: Json<client.LifecycleReceipt>.
 func waitSessionLifecycle(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs wait_session_lifecycle")
+	request, err := ExtractJSON[client.LifecycleReceipt](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	completion, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (client.LifecycleCompletion, error) {
+		return backend.TerminalWaitSessionLifecycle(ctx, request)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, completion), nil
 }
 
 // terminalSuspendPreflight is the terminal route (Rust's private
 // `suspend_preflight`): Path<String>, Json<client.SuspendPreflightRequest>.
 func terminalSuspendPreflight(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs suspend_preflight")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[client.SuspendPreflightRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	preflight, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (core.SuspendPreflight, error) {
+		return backend.TerminalSuspendPreflight(ctx, sessionID, request)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, preflight), nil
 }
 
 // suspendSessionWithConsent: Path<String>, Json<core.SuspendConsent>.
 func suspendSessionWithConsent(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs suspend_session_with_consent")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[core.SuspendConsent](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.TerminalSuspendSessionWithConsent(ctx, sessionID, request); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // restartSessionWithAck: Path<String>, Json<client.RestartSessionRequest>.
 func restartSessionWithAck(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs restart_session_with_ack")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[client.RestartSessionRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.TerminalRestartSessionWithAck(ctx, sessionID, request); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // startCreateSession: Json<client.CreateSessionRequest>.
 func startCreateSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs start_create_session")
+	request, err := ExtractJSON[client.CreateSessionRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	// The runtime takes its admission at registration. Retain it through
+	// durable publication even when the HTTP client disconnects.
+	registered, err := runDetached(ctx, "session creation", func(ctx context.Context) (client.RegisteredSession, error) {
+		return backend.TerminalStartCreateSession(ctx, request)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, registered), nil
 }
 
 // waitCreateSession: Path<String>.
 func waitCreateSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs wait_create_session")
+	sessionID := r.PathValue("id")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (unit, error) {
+		return unit{}, backend.TerminalWaitCreateSession(ctx, sessionID)
+	}); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // resumeSession: Path<String>, Json<client.ResumeSessionRequest>.
 func resumeSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs resume_session")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[client.ResumeSessionRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if request.SessionID != sessionID {
+		return nil, ApiFailureBadRequest("session id differs from request path")
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.TerminalResumeSession(ctx, request); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // moveSession: Path<String>, Json<core.MoveSessionRequest>.
 func moveSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs move_session")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[core.MoveSessionRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if request.Preparation.Selection.SessionID != sessionID {
+		return nil, ApiFailureBadRequest("session id differs from request path")
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	outcome, err := backend.TerminalMoveSession(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, outcome), nil
 }
 
 // moveSources: Path<String>, Json<client.MoveSourcesRequest>.
 func moveSources(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs move_sources")
+	sessionID := r.PathValue("id")
+	request, err := ExtractJSON[client.MoveSourcesRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := backend.TerminalMoveSources(ctx, sessionID, request)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, sources), nil
 }
 
 // destroyStoppedSession: Path<String>.
 func destroyStoppedSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs destroy_stopped_session")
+	sessionID := r.PathValue("id")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := runDetached(ctx, "destroy_stopped_session", func(ctx context.Context) (unit, error) {
+		return unit{}, backend.TerminalDestroyStoppedSession(ctx, sessionID)
+	}); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // forceDestroySession: Path<String>.
 func forceDestroySession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs force_destroy_session")
+	sessionID := r.PathValue("id")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := runDetached(ctx, "force_destroy_session", func(ctx context.Context) (unit, error) {
+		return unit{}, backend.TerminalForceDestroySession(ctx, sessionID)
+	}); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // cancelLifecycle: Path<String>.
 func cancelLifecycle(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs cancel_lifecycle")
+	sessionID := r.PathValue("id")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.TerminalCancelLifecycle(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // cancelMove: Path<String> and the raw body (an optional
 // client.CancelMoveRequest; an empty body names no operation).
 func cancelMove(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs cancel_move")
+	sessionID := r.PathValue("id")
+	body, err := ExtractBytes(r)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	var operationID *string
+	if len(body) > 0 {
+		// No content type is required: a client that omits it must still
+		// deliver its operation id instead of silently dropping it.
+		request, err := DecodeCancelMoveRequest(body)
+		if err != nil {
+			return nil, ApiFailureBadRequest(fmt.Sprintf("invalid cancel move request: %v", err))
+		}
+		operationID = request.OperationID
+	}
+	if err := backend.TerminalCancelMove(ctx, sessionID, operationID); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // transcriptionAvailable: Query<client.TranscriptionProfile>.
 func transcriptionAvailable(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs transcription_available")
+	profile, err := ExtractQuery[client.TranscriptionProfile](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	available, err := backend.TerminalTranscriptionAvailable(ctx, profile.PreferredProfile)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, available), nil
 }
 
 // transcribeAudio: Query<client.TranscriptionProfile> and the raw audio body.
 func transcribeAudio(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs transcribe_audio")
+	profile, err := ExtractQuery[client.TranscriptionProfile](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (*Response, error) {
+		audio, err := ExtractBytes(r)
+		if err != nil {
+			// The extractor's refusal answers as it is, as Rust's
+			// `Ok(refusal.into_response())` does.
+			return ErrorResponse(err), nil
+		}
+		text, err := backend.TerminalTranscribeAudio(ctx, profile.PreferredProfile, audio)
+		if err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, client.TranscriptionResponse{Text: text}), nil
+	})
 }
+
+// shutdownFailure is the answer to terminal work a shutdown ended
+// (`ApiFailure::shutdown`): a handoff when the daemon is being replaced,
+// otherwise a plain refusal.
+func shutdownFailure(state *serverState) func() error {
+	return func() error { return apiFailureShutdown(state) }
+}
+
+// extractJSONWith is ExtractJSON for a type that decodes through its own
+// function (a sealed interface plain decoding cannot fill).
+func extractJSONWith[T any](r *http.Request, decode func([]byte) (T, error)) (T, error) {
+	var zero T
+	data, err := ExtractJSONBody(r)
+	if err != nil {
+		return zero, err
+	}
+	if err := core.SerdeJSONValueError(data); err != nil {
+		return zero, JSONSyntaxRejection(err)
+	}
+	value, err := decode(data)
+	if err != nil {
+		return zero, JSONDataRejection(err)
+	}
+	return value, nil
+}
+
+// DecodeCancelMoveRequest is `serde_json::from_slice::<CancelMoveRequest>`.
+func DecodeCancelMoveRequest(data []byte) (client.CancelMoveRequest, error) {
+	var request client.CancelMoveRequest
+	if err := core.SerdeJSONValueError(data); err != nil {
+		return request, err
+	}
+	err := request.UnmarshalJSON(data)
+	return request, err
+}
+
+// importAcknowledgementBody is the `{}` of an import's answer. It owns the
+// admission until the body is closed, which the response writer does after
+// the last write reached the connection.
+type importAcknowledgementBody struct {
+	*bytes.Reader
+	admission *core.UpgradeWork
+	once      sync.Once
+}
+
+func (b *importAcknowledgementBody) Close() error {
+	b.once.Do(b.admission.Release)
+	return nil
+}
+
+var _ io.ReadCloser = (*importAcknowledgementBody)(nil)
 
 // runTerminalRead runs disposable terminal work, which can run during drain
 // and ends when the daemon shuts down. Cancelling the context cancels the
 // backend's probes.
 func runTerminalRead[T any](ctx context.Context, state *serverState, work func(ctx context.Context) (T, error)) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs run_terminal_read")
+	value, err := untilShutdown(ctx, state, shutdownFailure(state), work)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, value), nil
 }
 
 // runDetached runs work on its own goroutine, which the request's end does not
 // cancel, and logs the failure under label.
 func runDetached[T any](ctx context.Context, label string, work func(ctx context.Context) (T, error)) (T, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs run_detached")
+	var zero T
+	type outcome struct {
+		value T
+		err   error
+	}
+	done := make(chan outcome, 1)
+	// The work outlives the request: it keeps the request's values, not its
+	// cancellation.
+	workCtx := context.WithoutCancel(ctx)
+	go func() {
+		var result outcome
+		defer func() {
+			// A panicking task is the join error Rust's `.context(label)`
+			// reports, not a crashed daemon.
+			if recovered := recover(); recovered != nil {
+				slog.Error("daemon HTTP operation panicked", "label", label, "panic", recovered)
+				result = outcome{err: fmt.Errorf("%s: task panicked: %v", label, recovered)}
+			}
+			done <- result
+		}()
+		result.value, result.err = work(workCtx)
+		if result.err != nil {
+			slog.Debug("daemon HTTP operation failed", "label", label, "error", result.err)
+		}
+	}()
+	select {
+	case result := <-done:
+		if result.err != nil {
+			return zero, ApiFailureFromError(result.err)
+		}
+		return result.value, nil
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
 }
 
 // importSession is `POST /api/v1/sessions/import`: the raw body is a session bundle
 // (prepare, then register) that the request's disconnect does not interrupt
 // once acknowledged. Extractors: the streaming request body.
 func importSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs import_session")
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	prepared, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (*preparedImport, error) {
+		return prepareImport(ctx, r.Body)
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Whatever does not reach the registration removes its staged file.
+	defer prepared.discard()
+	admission, err := state.upgradeGate.EnterUnlessDraining("import registration")
+	if err != nil {
+		return nil, ApiFailureHandoff()
+	}
+	registration := admission.Clone()
+	if _, err := runDetached(ctx, "import registration", func(ctx context.Context) (unit, error) {
+		defer registration.Release()
+		if err := prepared.register(); err != nil {
+			return unit{}, err
+		}
+		backend.TerminalRefreshImportedSession(ctx)
+		return unit{}, nil
+	}); err != nil {
+		admission.Release()
+		return nil, err
+	}
+	return importAcknowledgement(admission), nil
 }
 
 // importAcknowledgement is the response that acknowledges an import while the
 // admission keeps the daemon from being replaced under it.
 func importAcknowledgement(admission *core.UpgradeWork) *Response {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs import_acknowledgement")
+	// Hyper drops a 204 body before flushing its headers. On the loopback TCP
+	// listener, the nonempty bytes stay in Hyper's vectored write queue until
+	// they are written or the connection is dropped. Here the response is a
+	// stream, so each write is flushed to the connection and the body is closed
+	// only after the last one: the admission is released then.
+	response := NewResponse(http.StatusOK)
+	response.Header.Set("Content-Type", "application/json")
+	response.Body = &importAcknowledgementBody{Reader: bytes.NewReader([]byte("{}")), admission: admission}
+	response.Stream = true
+	return response
 }
