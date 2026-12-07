@@ -102,7 +102,7 @@ while True:
 type ScriptedSession = (
     mpsc::Sender<CommandRequest>,
     mpsc::Receiver<RuntimeEvent>,
-    tokio::task::JoinHandle<Result<()>>,
+    mj_core::runtime::JoinHandle<Result<()>>,
     mj_transcript::turn_context::TurnContext,
 );
 

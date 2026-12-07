@@ -7177,6 +7177,60 @@ mod tests {
             self.0
         }
     }
+    /// Runs `body` once for every seed, spread over the machine's cores. Each
+    /// seed builds its own repositories in its own temporary directory, so
+    /// seeds share nothing but the `git` binary; a failing seed panics its
+    /// worker and so fails the test.
+    fn for_each_seed(seeds: impl IntoIterator<Item = u64>, body: impl Fn(u64) + Sync) {
+        let seeds: Vec<u64> = seeds.into_iter().collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(seeds.len());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&seed) = seeds.get(index) else {
+                            return;
+                        };
+                        body(seed);
+                    }
+                });
+            }
+        });
+    }
+    /// Whether this Git can `stash push` in a SHA-256 repository. Some
+    /// packaged Git 2.43 builds answer "Cannot save the current status";
+    /// `git stash create` works there, but it cannot represent an untracked
+    /// stash, so the property matrix runs those seeds as SHA-1 instead.
+    fn git_supports_sha256_stash() -> bool {
+        static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            let repo = Repo::new_with_format("sha256");
+            fs::write(repo.checkout.join("file"), "probe\n").unwrap();
+            let supported = FileGit
+                .run(
+                    &repo.checkout,
+                    &GitCommand {
+                        arguments: ["stash", "push", "-m", "probe"]
+                            .into_iter()
+                            .map(OsString::from)
+                            .collect(),
+                        ..Default::default()
+                    },
+                )
+                .is_ok_and(|output| output.status == 0);
+            if !supported {
+                eprintln!(
+                    "this git cannot stash in a SHA-256 repository; running those seeds as SHA-1"
+                );
+            }
+            supported
+        })
+    }
+
     fn generated_commands(root: &Path, paths: &[PathBuf], seed: u64) {
         let mut generator = Generator(seed);
         for step in 0..18 {
@@ -7402,10 +7456,12 @@ mod tests {
     #[test]
     fn seeded_git_round_trip_after_source_deletion_and_raw_immutability() {
         let started = std::time::Instant::now();
-        let seeds = 1..=32;
-        for seed in seeds {
+        for_each_seed(1..=32, |seed| {
             eprintln!("snapshot property seed={seed}");
-            let r = Repo::new_with_format(if seed % 8 == 0 { "sha256" } else { "sha1" });
+            // Some packaged Git 2.43 builds cannot stash in a SHA-256
+            // repository; keep the rest of the matrix running there.
+            let sha256 = seed % 8 == 0 && git_supports_sha256_stash();
+            let r = Repo::new_with_format(if sha256 { "sha256" } else { "sha1" });
             git(&r.checkout, &["fetch", "origin"]);
             git(&r.checkout, &["branch", "user-before-launch"]);
             fs::write(r.checkout.join("file"), "baseline stash\n").unwrap();
@@ -7539,12 +7595,12 @@ mod tests {
                     );
                 }
             }
-        }
+        });
         eprintln!("32 seeds passed in {:?}", started.elapsed());
     }
     #[test]
     fn seeded_fully_pushed_sessions_have_empty_packs() {
-        for seed in 33..=40 {
+        for_each_seed(33..=40, |seed| {
             let r = Repo::new();
             generated_commands(&r.checkout, &[PathBuf::new()], seed);
             git(
@@ -7608,7 +7664,7 @@ mod tests {
                 None,
                 &baseline,
             );
-        }
+        });
     }
     struct HostGit {
         global: PathBuf,
@@ -8500,7 +8556,7 @@ mod tests {
 
     #[test]
     fn seeded_published_submodule_positions_round_trip_after_source_deletion() {
-        for seed in 41..=48 {
+        for_each_seed(41..=48, |seed| {
             eprintln!("snapshot module property seed={seed}");
             let r = Repo::new();
             let module = Repo::new();
@@ -8578,7 +8634,7 @@ mod tests {
                     "literal path initialized an unrelated module"
                 );
             }
-        }
+        });
     }
     #[test]
     fn raw_operation_saves_literal_head_and_refs_without_mutating_the_checkout() {
@@ -9138,7 +9194,7 @@ mod tests {
 
     #[test]
     fn seeded_submodule_failures_are_notices_and_configuration_is_a_declared_loss() {
-        for seed in 49..=56 {
+        for_each_seed(49..=56, |seed| {
             eprintln!("snapshot notice property seed={seed}");
             let r = Repo::new();
             let module = Repo::new();
@@ -9196,7 +9252,7 @@ mod tests {
                 None,
                 &baseline,
             );
-        }
+        });
     }
 
     // Hard-won: 227e874ea: managed origins must survive the complete teardown.

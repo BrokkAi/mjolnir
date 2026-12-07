@@ -56,12 +56,12 @@ pub(super) enum ComposerIoUpdate {
     Remote(remote::ChatRemoteResult),
 }
 
-pub(super) struct RemoteResultForwarder(pub(super) Option<tokio::task::JoinHandle<()>>);
+pub(super) struct RemoteResultForwarder(pub(super) Option<mj_core::runtime::JoinHandle<()>>);
 impl RemoteResultForwarder {
     fn is_finished(&self) -> bool {
         self.0
             .as_ref()
-            .is_none_or(tokio::task::JoinHandle::is_finished)
+            .is_none_or(mj_core::runtime::JoinHandle::is_finished)
     }
 }
 impl Drop for RemoteResultForwarder {

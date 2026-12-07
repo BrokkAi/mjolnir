@@ -1,7 +1,7 @@
 //! One cancellable report reader, replaced when the modal or filters change.
 use super::io::{DashboardIoUpdate, report};
+use mj_core::runtime::AbortOnDropHandle;
 use tokio::sync::mpsc::UnboundedSender;
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Default)]
 pub(super) struct UsageReportLoader {

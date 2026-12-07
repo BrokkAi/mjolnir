@@ -13,7 +13,7 @@ struct ClaudeProbe {
     output: WriteHalf<DuplexStream>,
     commands: mpsc::Sender<CommandRequest>,
     events: mpsc::Receiver<RuntimeEvent>,
-    driver: tokio::task::JoinHandle<Result<Option<SessionRestart>>>,
+    driver: mj_core::runtime::JoinHandle<Result<Option<SessionRestart>>>,
 }
 
 impl Drop for ClaudeProbe {

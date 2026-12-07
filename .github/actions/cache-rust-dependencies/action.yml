@@ -28,6 +28,18 @@ runs:
     # GitHub's 10GB cache quota and never evicts macOS, Windows, or release
     # caches. Shared lanes designate one superset writer (`read-only: false`)
     # on master; every other job restores read-only.
+    #
+    # rust-cache hashes workspace member manifests but not the root
+    # Cargo.toml. A change to `[profile.*]` would therefore restore dependencies
+    # built with the old settings and, because the key still matches, skip the
+    # save; every later build would recompile all dependencies from scratch.
+    # Hash the root profile sections into an environment variable that
+    # rust-cache includes in its environment hash.
+    - name: Hash workspace build profiles into the cache key
+      shell: bash
+      run: |
+        profile_hash=$(awk '/^\[/{in_profile = ($0 ~ /^\[profile/)} in_profile' Cargo.toml | git hash-object --stdin)
+        echo "MJ_RUST_PROFILE_HASH=$profile_hash" >> "$GITHUB_ENV"
     - uses: Swatinem/rust-cache@v2
       with:
         prefix-key: rust-dependencies-v2
@@ -36,6 +48,7 @@ runs:
         workspaces: ${{ inputs.workspaces }}
         cache-targets: ${{ inputs.cache-targets }}
         cache-on-failure: ${{ inputs.cache-on-failure }}
+        env-vars: MJ_RUST_PROFILE_HASH
         # Pull requests, tags, and reader jobs read master's cache without
         # writing duplicate or partial entries that count against the 10GB cap.
         save-if: ${{ inputs.read-only != 'true' && github.ref == 'refs/heads/master' }}

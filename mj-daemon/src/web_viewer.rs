@@ -611,7 +611,7 @@ mod tests {
     fn spawn_viewer(
         options: ServerOptions,
         control: Arc<ViewerControl>,
-    ) -> tokio::task::JoinHandle<Result<()>> {
+    ) -> mj_core::runtime::JoinHandle<Result<()>> {
         mj_core::runtime::spawn(async move {
             let ready = ready(options.bind);
             serve(options, ready, &control, |access| control.publish(access)).await

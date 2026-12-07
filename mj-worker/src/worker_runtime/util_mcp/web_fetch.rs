@@ -425,7 +425,7 @@ mod tests {
 
     async fn serve(
         responses: Vec<(String, Vec<u8>)>,
-    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    ) -> (String, mj_core::runtime::JoinHandle<Vec<String>>) {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());

@@ -113,7 +113,7 @@ pub(super) fn spawn_tailscale_cert_renewer(
     tailscale: TailscaleTls,
     rustls: axum_server::tls_rustls::RustlsConfig,
     termination: tokio_util::sync::CancellationToken,
-) -> tokio::task::JoinHandle<()> {
+) -> mj_core::runtime::JoinHandle<()> {
     mj_core::runtime::spawn(async move {
         let mut interval = tokio::time::interval(TAILSCALE_RENEW_INTERVAL);
         interval.tick().await;
