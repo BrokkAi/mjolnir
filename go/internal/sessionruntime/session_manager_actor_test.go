@@ -1,0 +1,371 @@
+// Port of the `#[cfg(test)]` modules of
+// mj-session-runtime/src/session_manager/actor.rs.
+
+package sessionruntime
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+)
+
+func TestReachabilityClassificationDoesNotBlockForegroundAdmission(t *testing.T) {
+	gate := core.NewRecoveryGate()
+	send := make(chan struct{})
+	running := func(ctx context.Context) (durableOutcome, bool) {
+		<-send
+		return durableOutcome{State: core.SessionStateRunning}, true
+	}
+	classified := make(chan bool, 1)
+	go func() {
+		classified <- reachabilityWarnable(context.Background(), gate, "session", false, running)
+	}()
+	admission, refusal := gate.TryEnterForeground("session", "test foreground", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatalf("classification must not claim the session: %v", refusal.Holders)
+	}
+	close(send)
+	if <-classified {
+		t.Fatal("foreground owner is observed")
+	}
+	if !reachabilityWarnable(context.Background(), gate, "session", true, func(context.Context) (durableOutcome, bool) {
+		return durableOutcome{State: core.SessionStateRunning}, true
+	}) {
+		t.Fatal("integrity failures remain warnings under a lifecycle owner")
+	}
+	admission.Release()
+	quota, refusal := gate.TryStart("session", core.BackgroundWorkQuotaScheduling)
+	if refusal != nil {
+		t.Fatalf("quota scheduling was refused: %v", refusal.Holders)
+	}
+	state := func(state core.SessionState) func(context.Context) (durableOutcome, bool) {
+		return func(context.Context) (durableOutcome, bool) { return durableOutcome{State: state}, true }
+	}
+	if !reachabilityWarnable(context.Background(), gate, "session", false, state(core.SessionStateRunning)) {
+		t.Fatal("quota scheduling does not own the worker")
+	}
+	quota.Release()
+	replacement, refusal := gate.TryStart("session", core.BackgroundWorkWorkerReplacement)
+	if refusal != nil {
+		t.Fatalf("worker replacement was refused: %v", refusal.Holders)
+	}
+	if reachabilityWarnable(context.Background(), gate, "session", false, state(core.SessionStateRunning)) {
+		t.Fatal("worker replacement owns the worker")
+	}
+	replacement.Release()
+	if reachabilityWarnable(context.Background(), gate, "session", false, state(core.SessionStateError)) {
+		t.Fatal("terminal errors have already been reported")
+	}
+}
+
+// Hard-won: 39b578023: a watch wake could consume a plan update without releasing storage wait.
+func TestWatchedPlanIsAppliedOnceEvenWhenTheWakeWasMarkedSeen(t *testing.T) {
+	ctx := context.Background()
+	plan := smRecoveryPlan()
+	plan.SourceTarget = core.TargetLocatorLocalBare{WorkerRoot: "/test-worker"}
+	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"dead"}))
+	target := sessiontypes.RelaySessionTarget{
+		SessionID:      "session",
+		Spec:           core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
+		WorkerRecovery: plan,
+	}
+	clone := func(plan *sessiontypes.WorkerRecoveryPlan) *sessiontypes.WorkerRecoveryPlan {
+		copied := *plan
+		return &copied
+	}
+	sender, receiver := NewWatch(clone(plan))
+	host := "host"
+	storageWait := &host
+	probe := time.Now()
+	lastRecoveryProbe := probe
+	schedule := syncScheduleImmediately()
+	schedule.after(60 * time.Second)
+	deadline := schedule.deadline
+	viewTx, _ := NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	apply := func() bool {
+		return applyWorkerRecoveryUpdate(receiver, &target, &storageWait, &lastRecoveryProbe, &schedule, viewTx, updates)
+	}
+
+	sender.SendReplace(clone(plan))
+	if err := receiver.Changed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if apply() {
+		t.Fatal("an identical plan is not an update")
+	}
+	if storageWait == nil || *storageWait != "host" {
+		t.Fatalf("storage wait = %v, want host", storageWait)
+	}
+	if !lastRecoveryProbe.Equal(probe) {
+		t.Fatal("the recovery probe was cleared")
+	}
+	if !schedule.deadline.Equal(deadline) {
+		t.Fatal("the schedule moved")
+	}
+
+	revised := clone(plan)
+	revised.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"starting"}))
+	sender.SendReplace(clone(revised))
+	if err := receiver.Changed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := receiver.HasChanged(); err != nil || changed {
+		t.Fatalf("the wake marked the plan seen: changed=%v err=%v", changed, err)
+	}
+	if !apply() {
+		t.Fatal("a revised plan is an update")
+	}
+	if !core.ValueEqual(target.WorkerRecovery, revised) {
+		t.Fatal("the target did not take the revised plan")
+	}
+	if storageWait != nil {
+		t.Fatal("storage wait survived a new plan")
+	}
+	if !lastRecoveryProbe.IsZero() {
+		t.Fatal("the recovery probe survived a new plan")
+	}
+	if !schedule.deadline.Before(deadline) {
+		t.Fatal("the schedule did not come forward")
+	}
+
+	lastRecoveryProbe = probe
+	schedule.after(60 * time.Second)
+	deadline = schedule.deadline
+	corrected := clone(target.WorkerRecovery)
+	corrected.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
+	sender.SendReplace(corrected)
+	if !apply() {
+		t.Fatal("a corrected plan is an update")
+	}
+	if storageWait != nil {
+		t.Fatal("storage wait survived a corrected plan")
+	}
+	if !lastRecoveryProbe.IsZero() {
+		t.Fatal("the recovery probe survived a corrected plan")
+	}
+	if !schedule.deadline.Before(deadline) {
+		t.Fatal("the schedule did not come forward")
+	}
+
+	schedule.after(60 * time.Second)
+	deadline = schedule.deadline
+	healthy := clone(target.WorkerRecovery)
+	healthy.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"dead"}))
+	sender.SendReplace(healthy)
+	if !apply() {
+		t.Fatal("a healthy plan is an update")
+	}
+	if !schedule.deadline.Equal(deadline) {
+		t.Fatal("an update with nothing waiting moved the schedule")
+	}
+}
+
+// liveSyncFakeWorker is Rust's FakeWorker of the live sync tests.
+type liveSyncFakeWorker struct {
+	started   atomic.Int64
+	active    atomic.Int64
+	maxActive atomic.Int64
+	// startedNotify and release hold one permit each, as tokio's
+	// Notify::notify_one does.
+	startedNotify chan struct{}
+	release       chan struct{}
+}
+
+func newLiveSyncFakeWorker() *liveSyncFakeWorker {
+	return &liveSyncFakeWorker{startedNotify: make(chan struct{}, 1), release: make(chan struct{}, 1)}
+}
+
+func (w *liveSyncFakeWorker) sync(guard *core.ProjectMemorySyncGuard) error {
+	defer guard.Release()
+	active := w.active.Add(1)
+	for {
+		seen := w.maxActive.Load()
+		if active <= seen || w.maxActive.CompareAndSwap(seen, active) {
+			break
+		}
+	}
+	w.started.Add(1)
+	select {
+	case w.startedNotify <- struct{}{}:
+	default:
+	}
+	<-w.release
+	w.active.Add(-1)
+	return nil
+}
+
+func liveSyncTarget() sessiontypes.RelaySessionTarget {
+	return sessiontypes.RelaySessionTarget{SessionID: "test", Spec: core.NewCommandSpec("false", nil)}
+}
+
+func TestLiveSyncActorDropKeepsSlotUntilTaskExits(t *testing.T) {
+	slot := &core.ProjectMemorySyncSlot{}
+	target := liveSyncTarget()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	protocol := core.RelayLiveSyncProtocol
+
+	// The actor schedules a sync and stays alive until it is aborted.
+	var task syncTask
+	scheduled := make(chan struct{})
+	actorContext, abortActor := context.WithCancel(context.Background())
+	actorDone := make(chan struct{})
+	go func() {
+		defer close(actorDone)
+		attach := "attach"
+		pending := &attach
+		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol}, slot, &task, &pending, &lastSyncError{},
+			func(_ context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
+				defer guard.Release()
+				blocking := core.SpawnBlocking(func() struct{} {
+					close(started)
+					<-release
+					return struct{}{}
+				})
+				_, err := blocking.Join(context.Background())
+				return err
+			})
+		// Dropping the actor requests cancellation; the task retains the
+		// slot until all already-started blocking filesystem work has
+		// completed.
+		defer task.cancel()
+		close(scheduled)
+		<-actorContext.Done()
+	}()
+	<-scheduled
+	<-started
+	abortActor()
+	<-actorDone
+	if _, _, ok := slot.StartTurn(); ok {
+		t.Fatal("the slot was free while the sync's blocking work ran")
+	}
+	waiter := make(chan *core.ProjectMemorySyncGuard, 1)
+	go func() {
+		guard, err := slot.Checkpoint(context.Background())
+		if err != nil {
+			t.Error(err)
+		}
+		waiter <- guard
+	}()
+	for range 64 {
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-waiter:
+		t.Fatal("the checkpoint took the slot before the task exited")
+	default:
+	}
+	close(release)
+	if _, err := task.task.Join(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	(<-waiter).Release()
+	guard, _, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the slot stayed held")
+	}
+	guard.Release()
+}
+
+func TestLiveSyncCancellationReleasesSlotDuringTransfer(t *testing.T) {
+	slot := &core.ProjectMemorySyncSlot{}
+	guard, cancelled, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the slot was held")
+	}
+	task := core.Spawn(func() struct{} {
+		defer guard.Release()
+		<-cancelled.Done()
+		return struct{}{}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	acquired, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Join(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	acquired.Release()
+	again, _, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the slot stayed held")
+	}
+	again.Release()
+}
+
+func TestLiveSyncCoalescesTriggersAndRejectsOldWorkers(t *testing.T) {
+	ctx := context.Background()
+	target := liveSyncTarget()
+	slot := &core.ProjectMemorySyncSlot{}
+	worker := newLiveSyncFakeWorker()
+	lastErrors := &lastSyncError{}
+	var task syncTask
+	attach := "attach"
+	pending := &attach
+	protocol := core.RelayLiveSyncProtocol
+	start := func(protocol *uint32) {
+		scheduleLiveSync(liveSyncWorker{target: &target, protocol: protocol}, slot, &task, &pending, lastErrors,
+			func(_ context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
+				return worker.sync(guard)
+			})
+	}
+	finish := func() {
+		t.Helper()
+		if _, err := task.task.Join(ctx); err != nil {
+			t.Fatal(err)
+		}
+		task.task = nil
+		task.cancel()
+		task.cancel = nil
+	}
+	started := func() {
+		t.Helper()
+		select {
+		case <-worker.startedNotify:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the sync never started")
+		}
+	}
+	start(&protocol)
+	started()
+	for range 3 {
+		settled := "turn_settled"
+		pending = &settled
+		start(&protocol)
+	}
+	if got := worker.started.Load(); got != 1 {
+		t.Fatalf("started = %d, want 1", got)
+	}
+	worker.release <- struct{}{}
+	finish()
+	start(&protocol)
+	started()
+	if got := worker.started.Load(); got != 2 {
+		t.Fatalf("started = %d, want 2", got)
+	}
+	if got := worker.maxActive.Load(); got != 1 {
+		t.Fatalf("max active = %d, want 1", got)
+	}
+	worker.release <- struct{}{}
+	finish()
+	pending = &attach
+	old := core.RelayLiveSyncProtocol - 1
+	start(&old)
+	if task.task != nil {
+		t.Fatal("an old worker started a sync")
+	}
+	if pending != nil {
+		t.Fatalf("pending = %q, want none", *pending)
+	}
+	if got := worker.started.Load(); got != 2 {
+		t.Fatalf("started = %d, want 2", got)
+	}
+}
