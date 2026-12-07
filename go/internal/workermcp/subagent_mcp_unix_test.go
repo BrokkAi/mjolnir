@@ -92,7 +92,7 @@ func TestSpawnWithOnlyStraightforwardSendsStraightforward(t *testing.T) {
 			return err
 		}
 		spawn, ok := request.Action.(core.SubagentToolActionSpawn)
-		if !ok || spawn.TaskType != core.SubagentTaskTypeStraightforward || !spawn.NoGithubCredentials {
+		if !ok || spawn.SpawnWorktree == nil || spawn.TaskType != core.SubagentTaskTypeStraightforward || !spawn.NoGithubCredentials {
 			return fmt.Errorf("sent %#v", request.Action)
 		}
 		_, err := conn.Write([]byte(`{"result":{"child_session_id":"child"}}` + "\n"))

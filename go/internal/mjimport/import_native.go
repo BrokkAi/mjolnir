@@ -261,7 +261,7 @@ func LocateNativeSession(
 	switch harness {
 	case core.HarnessKindMcode:
 		return LocatedNativeSession{}, errors.New("MiniMax Code native session import is unsupported")
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		root, err := checkpoint.MuseSessionsRoot(home)
 		if err != nil {
 			return LocatedNativeSession{}, err
@@ -353,7 +353,7 @@ func ReadNativeTranscript(harness core.HarnessKind, sourcePath string) (ClaudeTr
 	switch harness {
 	case core.HarnessKindMcode:
 		return ClaudeTranscript{}, errors.New("MiniMax Code native session import is unsupported")
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return readMuseTranscript(sourcePath, sourcePath)
 	case core.HarnessKindCodex:
 		return ReadCodexTranscript(sourcePath)
@@ -431,7 +431,7 @@ func ScanNativeSessions(
 	switch harness {
 	case core.HarnessKindMcode:
 		return nil
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		root, err := checkpoint.MuseSessionsRoot(home)
 		if err != nil {
 			return err

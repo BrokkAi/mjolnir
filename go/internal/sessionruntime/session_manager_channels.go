@@ -11,10 +11,25 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// SyncInputs is what a session's live sync captures: its repositories and the
+// report directories.
+type SyncInputs struct {
+	Repositories      []core.SyncRepository
+	ReportDirectories []string
+}
+
+// SyncInputsFromRepositories is Rust's `From<Vec<SyncRepository>>`: the
+// repositories with no report directories.
+func SyncInputsFromRepositories(repositories []core.SyncRepository) SyncInputs {
+	return SyncInputs{Repositories: repositories, ReportDirectories: []string{}}
+}
+
 // SyncRepositoryProvider answers which repositories a session's live sync
 // captures, and where and with what policy: the daemon installs one on the
-// session manager.
-type SyncRepositoryProvider func(sessionID string) ([]core.SyncRepository, error)
+// session manager. A nil repositories argument (Rust's None) resolves them
+// through the provider; a non-nil one uses exactly the supplied list,
+// including an empty list for native-only capture.
+type SyncRepositoryProvider func(sessionID string, repositories *[]core.SyncRepository) (SyncInputs, error)
 
 // SessionManagerUpdate is one session's latest view.
 type SessionManagerUpdate struct {
