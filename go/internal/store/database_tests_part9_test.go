@@ -87,6 +87,9 @@ func TestMetadataStateSavesPreserveCompleteSubagentLaunchIntent(t *testing.T) {
 	var launch core.SubagentRecord
 	dtOK(t, json.Unmarshal([]byte(stored), &launch))
 	launch.Kind = core.SubagentKindReviewer
+	launch.TaskType = dtPtr("subtle")
+	spawn := core.UnavailableSpawnWorktree("fixture capture")
+	launch.SpawnWorktree = &spawn
 	launch.InitialPrompt = strings.Repeat("private durable launch 🙂\n", 10_000)
 	launch.ReviewerLaunch = &core.ReviewerLaunchConfig{
 		Role:                core.ReviewChildRoleReviewer,
@@ -401,6 +404,7 @@ func TestQuotaRecoveryMigrationAdvancesTheBreakingFloorAndPreservesCache(t *test
 	restoreReviewStateSchema(t, raw, 43)
 	restoreGithubV166Schema(t, raw)
 	restorePre153TranscriptLayout(t, raw)
+	restorePre185MaterializedSessions(t, raw)
 	dtExec(t, raw, `DROP TABLE quota_reset_cache;
         DELETE FROM schema_migrations WHERE version >= 44;
         UPDATE schema_compatibility SET minimum_compatible_version = 43;

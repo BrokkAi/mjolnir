@@ -15,9 +15,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -513,7 +515,7 @@ func TestWriterRefusesAProjectionWriteAfterTheStoreMoves(t *testing.T) {
 	mutation := core.MaterializedSessionMutation{LastActivityAtMs: dtPtr(int64(105))}
 	digest := EventDigest(1)
 	_, err := DatabaseWriterExecute(writer, "apply_projection_event", func(connection *Connection) (core.ProjectionApplyOutcome, error) {
-		return applyProjectionPageWith(connection, "session-1", func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+		return applyProjectionPageWithTest(connection, "session-1", func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
 			return page.Apply(1, core.RelayEventGenesisDigest, digest, &mutation)
 		})
 	})
@@ -578,19 +580,82 @@ func TestCompatibleMigrationPreservesNewDataThroughExistingSessionWrites(t *test
          INSERT INTO future_feature VALUES ('keep');`)
 	advanceTestSchema(t, database, schemaVersion+1, schemaVersion)
 
+	// The real generic upsert, as a writer that knows nothing of the log runs
+	// it: an older daemon, or this build against a newer store.
+	upsert := func(label string, record core.SessionRecord) {
+		t.Helper()
+		dtOK(t, dtWrite(owner.writer, label, func(connection *Connection) error {
+			tx, err := connection.Begin()
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if err := insertSession(tx, &record, configuredSessionsRoot()); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}))
+	}
+	logged := func() map[NativeConversationKey]int64 {
+		t.Helper()
+		return dtMust(sessionNativeConversationsWith(raw))[record.ID]
+	}
+	loggedPairs := func() []NativeConversationKey {
+		pairs := slices.Collect(maps.Keys(logged()))
+		slices.SortFunc(pairs, func(a, b NativeConversationKey) int {
+			if order := strings.Compare(a.Harness.ID(), b.Harness.ID()); order != 0 {
+				return order
+			}
+			return strings.Compare(a.NativeSessionID, b.NativeSessionID)
+		})
+		return pairs
+	}
+	pairs := func(entries ...NativeConversationKey) []NativeConversationKey {
+		slices.SortFunc(entries, func(a, b NativeConversationKey) int {
+			if order := strings.Compare(a.Harness.ID(), b.Harness.ID()); order != 0 {
+				return order
+			}
+			return strings.Compare(a.NativeSessionID, b.NativeSessionID)
+		})
+		return entries
+	}
+	releasedSeq := func(harness core.HarnessKind, nativeSessionID string) int64 {
+		t.Helper()
+		seq, ok := logged()[NativeConversationKey{Harness: harness, NativeSessionID: nativeSessionID}]
+		dtTrue(t, ok, "the conversation is logged")
+		return seq
+	}
+
+	// Setting the session's first identity logged nothing, and rewriting that
+	// same identity adds nothing.
 	record.Title = "updated by older build"
-	updated := record
-	dtOK(t, dtWrite(owner.writer, "save session", func(connection *Connection) error {
-		tx, err := connection.Begin()
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if err := insertSession(tx, &updated, configuredSessionsRoot()); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}))
+	upsert("save session", record)
+	dtTrue(t, len(logged()) == 0, "an unchanged rewrite logs nothing")
+
+	// As the backfill leaves every row that already named a conversation, the
+	// log holds the identity the row still carries. Replacing it must succeed
+	// even though the value it replaces is logged: an upsert's ABORT policy
+	// overrides OR IGNORE inside a trigger.
+	dtExec(t, raw, `INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
+         VALUES (?1, ?2, ?3, 0)`, record.ID, core.HarnessKindCodex.ID(), "native-1")
+	nativeTwo := "native-2"
+	record.NativeSessionID = &nativeTwo
+	upsert("replace native session", record)
+	dtEqual(t, loggedPairs(), pairs(NativeConversationKey{core.HarnessKindCodex, "native-1"}),
+		"replacing an already-logged identity succeeds and logs it once")
+	dtTrue(t, releasedSeq(core.HarnessKindCodex, "native-1") > 0,
+		"a backfilled entry that is released moves above the sequence it was backfilled at")
+
+	// An upsert that replaces the harness as well logs the old pair under the
+	// harness it ran under.
+	record.HarnessKind = core.HarnessKindClaude
+	nativeThree := "native-3"
+	record.NativeSessionID = &nativeThree
+	upsert("replace harness and native session", record)
+	dtEqual(t, loggedPairs(), pairs(
+		NativeConversationKey{core.HarnessKindCodex, "native-1"},
+		NativeConversationKey{core.HarnessKindCodex, "native-2"},
+	), "the replaced pair is logged under the harness it ran under")
 	dtOK(t, owner.Shutdown())
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).Title, record.Title)
 	// The ordinary path-taking writer reopens the future store too.
@@ -599,6 +664,38 @@ func TestCompatibleMigrationPreservesNewDataThroughExistingSessionWrites(t *test
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).Title, record.Title)
 	dtEqual(t, dtQuery[string](t, raw, "SELECT future_note FROM sessions WHERE session_id = 'session-1'"), "new feature data")
 	dtEqual(t, dtQuery[string](t, raw, "SELECT value FROM future_feature"), "keep")
+	dtEqual(t, loggedPairs(), pairs(
+		NativeConversationKey{core.HarnessKindCodex, "native-1"},
+		NativeConversationKey{core.HarnessKindCodex, "native-2"},
+	), "an upsert that leaves the identity alone logs nothing new")
+
+	// The real resume writer sets the harness in one statement and the
+	// identity in another, so a cross-harness in-place Move has to be logged
+	// from the first of them: a trigger that watched only the identity would
+	// see the destination harness already in place and log the source
+	// conversation under it, leaving the source conversation with no owner.
+	record.HarnessKind = core.HarnessKindCodex
+	record.NativeSessionID = nil
+	dtOK(t, saveResumedSessionTo(database, &record, nil))
+	dtEqual(t, loggedPairs(), pairs(
+		NativeConversationKey{core.HarnessKindCodex, "native-1"},
+		NativeConversationKey{core.HarnessKindCodex, "native-2"},
+		NativeConversationKey{core.HarnessKindClaude, "native-3"},
+		NativeConversationKey{core.HarnessKindCodex, "native-3"},
+	), "the source pair is logged under the source harness; the pair the second statement adds names an identity no other harness owns")
+
+	// A conversation released a second time moves to the newest sequence, so
+	// the session that most recently held it stays its owner. The row holds no
+	// identity after the resume above, so adopting one logs nothing; releasing
+	// it again bumps the entry that is already there.
+	before := releasedSeq(core.HarnessKindCodex, "native-2")
+	record.NativeSessionID = &nativeTwo
+	dtOK(t, SaveSessionTo(database, &record))
+	nativeFour := "native-4"
+	record.NativeSessionID = &nativeFour
+	dtOK(t, SaveSessionTo(database, &record))
+	dtTrue(t, releasedSeq(core.HarnessKindCodex, "native-2") > before,
+		"releasing a conversation again raises its sequence")
 	dtEqual(t, dtQuery[int64](t, raw, "PRAGMA user_version"), schemaVersion+1)
 	dtEqual(t, dtQuery[int64](t, raw, "SELECT max(version) FROM schema_migrations"), schemaVersion+1)
 }
@@ -823,6 +920,7 @@ func TestRemovingRuntimeIdentityUpgradesExistingSessionsAndPreservesReceiptHisto
 	restoreReviewStateSchema(t, connection, 65)
 	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions ADD COLUMN expected_runtime_identity TEXT;
         UPDATE sessions SET expected_runtime_identity = 'mj-runtime-v1:saved';
         ALTER TABLE sessions DROP COLUMN project_json;
@@ -870,6 +968,7 @@ func TestExactCheckoutMigrationPreservesHistoryAndLifecycleUpdatesPreserveSelect
 	restoreReviewStateSchema(t, connection, 53)
 	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN checkout_json;
         ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic;
         DELETE FROM schema_migrations WHERE version >= 54;
@@ -945,6 +1044,7 @@ func TestClonePublicationEvidenceRoundTripsAndMigrationPreservesOldRows(t *testi
 	restoreReviewStateSchema(t, connection, 46)
 	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN publication_json;
          ALTER TABLE sessions DROP COLUMN launch_branch;
          DELETE FROM schema_migrations WHERE version >= 47;

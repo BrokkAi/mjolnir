@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -38,6 +41,575 @@ func mailboxTestState(t *testing.T, conn Queryer, sessionID, key string) Mailbox
 	return state
 }
 
+// Hard-won: #1765: uncertain accepted mail must prevent suspend.
+func TestMailboxSuspendAdmissionTracksPendingAndUncertainRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("session", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	pending := func() bool {
+		t.Helper()
+		found, err := sessionHasUndeliveredMailboxEventsWith(connection, "session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	if pending() {
+		t.Fatal("an empty mailbox has nothing undelivered")
+	}
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at) VALUES ('event', 'session', '{}', 1, 0, 'now')")
+	if !pending() {
+		t.Fatal("an unaccepted event is undelivered")
+	}
+	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure='failed' WHERE event_key='event'")
+	if pending() {
+		t.Fatal("a failed event is not undelivered")
+	}
+	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure=NULL, accepted_at='now' WHERE event_key='event'")
+	if pending() {
+		t.Fatal("an accepted event is not undelivered")
+	}
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_attempts(event_key, attempt_id, command_id, uncertain_reason) VALUES ('event', 'attempt', 'command', 'unknown')")
+	if !pending() {
+		t.Fatal("an uncertain acceptance is undelivered")
+	}
+	other, err := sessionHasUndeliveredMailboxEventsWith(connection, "other")
+	if err != nil || other {
+		t.Fatalf("other session = %v, %v", other, err)
+	}
+}
+
+// Hard-won: #1765: suspend intent and queued work must serialize in SQLite.
+func TestSuspendIntentAtomicallyChecksMailboxAndStartup(t *testing.T) {
+	const child = "MJ_TEST_ATOMIC_SUSPEND_QUEUES"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("database::mailbox::tests",
+			"TestSuspendIntentAtomicallyChecksMailboxAndStartup")).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "atomic-suspend-queues").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	_ = InstallIsolatedTestWriter()
+	record := session("target", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	parent := session("parent", "project")
+	if err := SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	relation := testSubagent("parent", "target")
+	relation.ResumeWithParent = true
+	encoded, err := json.Marshal(relation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('target','parent','key',?1)", string(encoded))
+	resume := func() bool {
+		t.Helper()
+		var value *bool
+		if err := connection.QueryRow("SELECT json_extract(record_json, '$.resume_with_parent') FROM subagent_sessions WHERE child_session_id='target'").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value != nil && *value
+	}
+	closing := record
+	closing.State = core.SessionStateClosing
+	save := func(required bool) error {
+		keep := false
+		return SaveSuspensionIntentWithOrigins(&closing, nil, nil, nil, required, &keep)
+	}
+	state := func() core.SessionState {
+		t.Helper()
+		current, found, err := LoadSessionState("target")
+		if err != nil || !found {
+			t.Fatalf("session state = %v, %v, %v", current, found, err)
+		}
+		return current
+	}
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('event','target','{}',1,0,'now')")
+	if save(true) == nil {
+		t.Fatal("an undelivered mailbox event must refuse the suspend")
+	}
+	if state() != core.SessionStateRunning {
+		t.Fatalf("state = %v", state())
+	}
+	if !resume() {
+		t.Fatal("a refused suspend must not clear the resume flag")
+	}
+	mailboxTestExec(t, connection, "DELETE FROM mailbox_outbox")
+	mailboxTestExec(t, connection, "INSERT INTO startup_steps(session_id,command_id,step_json,phase,group_id) VALUES ('target','cmd','{}','pending','group')")
+	if save(true) == nil {
+		t.Fatal("a queued startup prompt must refuse the suspend")
+	}
+	if state() != core.SessionStateRunning {
+		t.Fatalf("state = %v", state())
+	}
+	if !resume() {
+		t.Fatal("a refused suspend must not clear the resume flag")
+	}
+	mailboxTestExec(t, connection, "DELETE FROM startup_steps")
+	if err := save(true); err != nil {
+		t.Fatal(err)
+	}
+	if resume() {
+		t.Fatal("an accepted suspend must set the resume flag it was given")
+	}
+	if state() != core.SessionStateClosing {
+		t.Fatalf("state = %v", state())
+	}
+}
+
+// Hard-won: #1765: closing and mailbox admission must share the writer transaction.
+func TestMailboxClosingRefusesNewMessagesButPreservesRetries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("target", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	message := func(key string, body core.MailboxEventBody) core.MailboxEvent {
+		return core.MailboxEvent{Key: key, Source: "sender", Wake: true, CreatedAtMs: 1, Body: body}
+	}
+	body := func() core.MailboxEventBody {
+		return core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "sender", Title: "sender"},
+			Text: "hello",
+		}
+	}
+	enqueue := func(event core.MailboxEvent) (Enqueued, error) {
+		return EnqueueMailboxEventWith(connection, event.Key, record.ID, mailboxTestEventJSON(t, event), true, false)
+	}
+	first := message("first", body())
+	if inserted, err := enqueue(first); err != nil || inserted != (EnqueuedInserted{}) {
+		t.Fatalf("first = %#v, %v", inserted, err)
+	}
+	mailboxTestExec(t, connection, "UPDATE sessions SET state='closing' WHERE session_id='target'")
+	if retried, err := enqueue(first); err != nil || retried != (EnqueuedAlreadyQueued{}) {
+		t.Fatalf("retry = %#v, %v", retried, err)
+	}
+	for _, event := range []core.MailboxEvent{
+		message("new", body()),
+		message("parent", core.MailboxEventBodyParentMessage{Text: "hello"}),
+	} {
+		if _, err := enqueue(event); err == nil {
+			t.Fatalf("%s: a closing target accepted a new message", event.Key)
+		}
+		var exists bool
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", event.Key).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if exists {
+			t.Fatalf("%s: a refused message was queued", event.Key)
+		}
+	}
+	notification := message("notification", core.MailboxEventBodyOperatorAway{Request: "away"})
+	if inserted, err := enqueue(notification); err != nil || inserted != (EnqueuedInserted{}) {
+		t.Fatalf("notification = %#v, %v", inserted, err)
+	}
+	operation := moveTestOperation(&record)
+	if err := saveMoveOperationWith(connection, &operation); err != nil {
+		t.Fatal(err)
+	}
+	if inserted, err := enqueue(message("during-move", body())); err != nil || inserted != (EnqueuedInserted{}) {
+		t.Fatalf("during move = %#v, %v", inserted, err)
+	}
+}
+
+func TestStoppedChildPruningPreservesOutstandingAttemptForReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("child", "project")
+	record.State = core.SessionStateStopped
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	for _, key := range []string{"subagent-message-pending", "subagent-message-attempt"} {
+		event := core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
+		if _, err := EnqueueMailboxEventWith(connection, key, record.ID, mailboxTestEventJSON(t, event), true, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if started, err := beginMailboxAttemptWith(connection, "subagent-message-attempt", "command", "attempt"); err != nil || !started {
+		t.Fatalf("begin attempt = %v, %v", started, err)
+	}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := pruneStoppedChildrenWith(tx); err != nil || removed != 1 {
+		t.Fatalf("removed = %d, %v", removed, err)
+	}
+	if row, err := readOutboxRow(tx, "subagent-message-pending"); err != nil || row != nil {
+		t.Fatalf("pending row = %+v, %v", row, err)
+	}
+	if _, uncertainty, err := mailboxDeliveryStateAndUncertaintyWith(tx, record.ID, "subagent-message-attempt"); err != nil || uncertainty == nil {
+		t.Fatalf("uncertainty = %v, %v", uncertainty, err)
+	}
+	if err := applyRowEvent(tx, "subagent-message-attempt", core.RowEventAccepted{CommandID: "command", Ordinal: 1, AttemptID: "attempt"}); err != nil {
+		t.Fatal(err)
+	}
+	if state := mailboxTestState(t, tx, record.ID, "subagent-message-attempt"); state != (MailboxDeliveryStateAccepted{Value: 1}) {
+		t.Fatalf("state = %#v", state)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartupCleanupSkipsInvalidRowsAndSettlesValidParentMail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("child", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	for _, key := range []string{"settled-invalid", "pending-invalid", "valid"} {
+		event := core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
+		if _, err := EnqueueMailboxEventWith(connection, key, record.ID, mailboxTestEventJSON(t, event), true, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := recordTestReceipt(connection, "settled-invalid", "receipt", 1); err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET event_json='not json' WHERE event_key IN ('settled-invalid','pending-invalid')")
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestExec(t, tx, "UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=?1", record.ID)
+	if err := settleFailedParentMessagesWith(tx, &record); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, failed := mailboxTestState(t, connection, record.ID, "valid").(MailboxDeliveryStateFailed); !failed {
+		t.Fatal("the valid parent message must be settled as failed")
+	}
+	if state := mailboxTestState(t, connection, record.ID, "pending-invalid"); state != (MailboxDeliveryStatePending{}) {
+		t.Fatalf("pending-invalid = %#v", state)
+	}
+	if state := mailboxTestState(t, connection, record.ID, "settled-invalid"); state != (MailboxDeliveryStateAccepted{Value: 1}) {
+		t.Fatalf("settled-invalid = %#v", state)
+	}
+}
+
+func TestOutstandingAttemptIsUncertainAndRestoreFencesItsLateReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("child", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	event := core.MailboxEvent{Key: "parent-message", Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
+	if _, err := EnqueueMailboxEventWith(connection, event.Key, record.ID, mailboxTestEventJSON(t, event), true, true); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started, err := beginMailboxAttemptWith(tx, event.Key, "command", "old"); err != nil || !started {
+		t.Fatalf("begin attempt = %v, %v", started, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestExec(t, tx, "UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=?1", record.ID)
+	if err := settleFailedParentMessagesWith(tx, &record); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	state, uncertainty, err := mailboxDeliveryStateAndUncertaintyWith(connection, record.ID, event.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != (MailboxDeliveryStatePending{}) {
+		t.Fatalf("state = %#v", state)
+	}
+	if uncertainty == nil || !strings.Contains(*uncertainty, "startup cancelled") {
+		t.Fatalf("uncertainty = %v", uncertainty)
+	}
+	if err := reofferMirrorMailboxEventsWith(connection, record.ID, map[string]struct{}{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyRowEvent(connection, event.Key, core.RowEventAccepted{CommandID: "command", Ordinal: 1, AttemptID: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if state := mailboxTestState(t, connection, record.ID, event.Key); state != (MailboxDeliveryStatePending{}) {
+		t.Fatalf("after the fenced receipt: %#v", state)
+	}
+	tx, err = connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started, err := beginMailboxAttemptWith(tx, event.Key, "command", "new"); err != nil || !started {
+		t.Fatalf("begin attempt = %v, %v", started, err)
+	}
+	if err := applyRowEvent(tx, event.Key, core.RowEventAccepted{CommandID: "command", Ordinal: 1, AttemptID: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if state := mailboxTestState(t, tx, record.ID, event.Key); state != (MailboxDeliveryStatePending{}) {
+		t.Fatalf("after the stale receipt: %#v", state)
+	}
+	if err := applyRowEvent(tx, event.Key, core.RowEventAccepted{CommandID: "command", Ordinal: 1, AttemptID: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if state := mailboxTestState(t, connection, record.ID, event.Key); state != (MailboxDeliveryStateAccepted{Value: 1}) {
+		t.Fatalf("after the new receipt: %#v", state)
+	}
+}
+
+func TestFinalRefusalDistinguishesWorkerAnswerFromDaemonFinality(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("child", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	attempt := "attempt"
+	for _, refusal := range []struct {
+		key     string
+		attempt *string
+	}{{"before-submit", nil}, {"after-submit", &attempt}} {
+		key := refusal.key
+		mailboxTestEnqueue(t, connection, record.ID, key)
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if started, err := beginMailboxAttemptWith(tx, key, "command", "attempt"); err != nil || !started {
+			t.Fatalf("begin attempt = %v, %v", started, err)
+		}
+		if state, reason, err := mailboxDeliveryStateAndUncertaintyWith(tx, record.ID, key); err != nil || state != (MailboxDeliveryStatePending{}) || reason != nil {
+			t.Fatalf("after begin: %#v, %v, %v", state, reason, err)
+		}
+		if err := applyRowEvent(tx, key, core.RowEventFailed{Reason: "worker refused", AttemptID: refusal.attempt}); err != nil {
+			t.Fatal(err)
+		}
+		state, reason, err := mailboxDeliveryStateAndUncertaintyWith(tx, record.ID, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refusal.attempt != nil {
+			if state != (MailboxDeliveryStateFailed{Value: "worker refused"}) || reason != nil {
+				t.Fatalf("%s: %#v, %v", key, state, reason)
+			}
+		} else {
+			if state != (MailboxDeliveryStatePending{}) || reason == nil || *reason != "worker refused" {
+				t.Fatalf("%s: %#v, %v", key, state, reason)
+			}
+			if err := applyRowEvent(tx, key, core.RowEventAccepted{CommandID: "command", Ordinal: 1, AttemptID: "attempt"}); err != nil {
+				t.Fatal(err)
+			}
+			if state := mailboxTestState(t, tx, record.ID, key); state != (MailboxDeliveryStateAccepted{Value: 1}) {
+				t.Fatalf("%s after receipt: %#v", key, state)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if refusal.attempt != nil {
+			if err := reofferMirrorMailboxEventsWith(connection, record.ID, map[string]struct{}{}, 0); err != nil {
+				t.Fatal(err)
+			}
+			if state := mailboxTestState(t, connection, record.ID, key); state != (MailboxDeliveryStateFailed{Value: "worker refused"}) {
+				t.Fatalf("%s after restore: %#v", key, state)
+			}
+		}
+	}
+}
+
+func TestClearDiscardsUncertainMailAndRejectsLateReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("child", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	mailboxTestEnqueue(t, connection, record.ID, "uncertain")
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started, err := beginMailboxAttemptWith(tx, "uncertain", "command", "attempt"); err != nil || !started {
+		t.Fatalf("begin attempt = %v, %v", started, err)
+	}
+	if err := applyRowEvent(tx, "uncertain", core.RowEventFailed{Reason: "worker refused"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, uncertainty, err := mailboxDeliveryStateAndUncertaintyWith(tx, record.ID, "uncertain"); err != nil || uncertainty == nil {
+		t.Fatalf("uncertainty = %v, %v", uncertainty, err)
+	}
+	if err := clearMailboxWith(tx, record.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyRowEvent(tx, "uncertain", core.RowEventAccepted{CommandID: "command", Ordinal: 1, AttemptID: "attempt"}); err != nil {
+		t.Fatal(err)
+	}
+	if state := mailboxTestState(t, tx, record.ID, "uncertain"); state != (MailboxDeliveryStateDiscarded{}) {
+		t.Fatalf("state = %#v", state)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClearPreservesUncertainMailConsumedInProjection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("child", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	for _, entry := range []struct {
+		key          string
+		carrier      *string
+		acknowledged bool
+	}{
+		{"carrier", mailboxTestPtr("carrier-command"), false},
+		{"ack", nil, true},
+		{"pending", nil, false},
+	} {
+		mailboxTestEnqueue(t, connection, record.ID, entry.key)
+		if started, err := beginMailboxAttemptWith(connection, entry.key, "command", "attempt"); err != nil || !started {
+			t.Fatalf("begin attempt = %v, %v", started, err)
+		}
+		if err := applyRowEvent(connection, entry.key, core.RowEventFailed{Reason: "unavailable"}); err != nil {
+			t.Fatal(err)
+		}
+		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,explicitly_acknowledged,updated_at_ms) VALUES (?1,?2,?3,?4,1)",
+			record.ID, entry.key, entry.carrier, entry.acknowledged)
+	}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clearMailboxWith(tx, record.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"carrier", "ack"} {
+		state, reason, err := mailboxDeliveryStateAndUncertaintyWith(connection, record.ID, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state != (MailboxDeliveryStatePending{}) || reason == nil || *reason != "unavailable" {
+			t.Fatalf("%s: %#v, %v", key, state, reason)
+		}
+		var discarded *string
+		if err := connection.QueryRow("SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", record.ID, key).Scan(&discarded); err != nil {
+			t.Fatal(err)
+		}
+		if discarded != nil {
+			t.Fatalf("%s: discarded %q", key, *discarded)
+		}
+	}
+	if state := mailboxTestState(t, connection, record.ID, "pending"); state != (MailboxDeliveryStateDiscarded{}) {
+		t.Fatalf("pending = %#v", state)
+	}
+}
+
+func mailboxTestPtr(value string) *string { return &value }
+
+func TestMailboxAttemptMigrationFencesPreviousRevisionAndPreservesRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("child", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestEnqueue(t, connection, record.ID, "existing")
+	restorePre185MaterializedSessions(t, connection)
+	mailboxTestExec(t, connection, fmt.Sprintf("DROP TABLE mailbox_delivery_attempts; DELETE FROM schema_migrations WHERE version >= %d; UPDATE schema_compatibility SET minimum_compatible_version=%d WHERE singleton=1; PRAGMA user_version=%d;",
+		mailboxAttemptRevision, historyOnlyIntentRevision, historyOnlyIntentRevision))
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	forgetVerifiedSchema(path)
+	migrated, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	schema, err := readSchemaState(migrated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if schema.revision < mailboxAttemptRevision {
+		t.Fatalf("revision %d", schema.revision)
+	}
+	if schema.minimumCompatible == nil || *schema.minimumCompatible < mailboxAttemptRevision {
+		t.Fatalf("minimum compatible %v", schema.minimumCompatible)
+	}
+	if schema.ensureSupportedBy(historyOnlyIntentRevision) == nil {
+		t.Fatal("a revision-178 build can still open the store")
+	}
+	if state := mailboxTestState(t, migrated, record.ID, "existing"); state != (MailboxDeliveryStatePending{}) {
+		t.Fatalf("existing = %#v", state)
+	}
+}
+
 // Hard-won: b0a5dd7c0: final startup cleanup could mask an already accepted worker message while its receipt write waited.
 func TestWorkerReceiptWinsStartupArchiveInEitherTransactionOrder(t *testing.T) {
 	for _, archiveFirst := range []bool{true, false} {
@@ -61,11 +633,14 @@ func TestWorkerReceiptWinsStartupArchiveInEitherTransactionOrder(t *testing.T) {
 		if _, err := EnqueueMailboxEventWith(connection, event.Key, record.ID, mailboxTestEventJSON(t, event), true, true); err != nil {
 			t.Fatal(err)
 		}
+		if started, err := beginMailboxAttemptWith(connection, event.Key, "worker-receipt", "test-attempt"); err != nil || !started {
+			t.Fatalf("begin attempt = %v, %v", started, err)
+		}
 		// The relay has accepted ordinal 42. Its daemon acknowledgement and
 		// the non-retry cleanup transaction can reach the writer in either
 		// order.
 		if !archiveFirst {
-			if err := markMailboxEventAcceptedWith(connection, event.Key, "worker-receipt", 42); err != nil {
+			if err := recordTestReceipt(connection, event.Key, "worker-receipt", 42); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -81,10 +656,10 @@ func TestWorkerReceiptWinsStartupArchiveInEitherTransactionOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		if archiveFirst {
-			if _, failed := mailboxTestState(t, connection, record.ID, event.Key).(MailboxDeliveryStateFailed); !failed {
-				t.Fatal("cleanup first must fail the pending message")
+			if _, pending := mailboxTestState(t, connection, record.ID, event.Key).(MailboxDeliveryStatePending); !pending {
+				t.Fatal("cleanup first must leave the attempted message pending")
 			}
-			if err := markMailboxEventAcceptedWith(connection, event.Key, "worker-receipt", 42); err != nil {
+			if err := recordTestReceipt(connection, event.Key, "worker-receipt", 42); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -96,7 +671,7 @@ func TestWorkerReceiptWinsStartupArchiveInEitherTransactionOrder(t *testing.T) {
 		if err := settleFailedParentMessagesWith(connection, &record); err != nil {
 			t.Fatal(err)
 		}
-		if err := markMailboxEventAcceptedWith(connection, event.Key, "later-receipt", 99); err != nil {
+		if err := recordTestReceipt(connection, event.Key, "later-receipt", 99); err != nil {
 			t.Fatal(err)
 		}
 		var commandID *string
@@ -149,7 +724,7 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 		"failed",
 	} {
 		mailboxTestEnqueue(t, connection, record.ID, key)
-		if err := markMailboxEventAcceptedWith(connection, key, "receipt", 42); err != nil {
+		if err := recordTestReceipt(connection, key, "receipt", 42); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,7 +776,7 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 	if legacyOrdinal != nil {
 		t.Fatalf("the legacy receipt gained an ordinal %d", *legacyOrdinal)
 	}
-	if err := markMailboxEventAcceptedWith(connection, "after-seed", "new-receipt", 43); err != nil {
+	if err := recordTestReceipt(connection, "after-seed", "new-receipt", 43); err != nil {
 		t.Fatal(err)
 	}
 	if state := mailboxTestState(t, connection, record.ID, "after-seed"); state != (MailboxDeliveryStateAccepted{Value: 43}) {
@@ -261,6 +836,10 @@ func TestStaleChildQuestionsArePrunedButLiveAndAcceptedOnesStay(t *testing.T) {
 	mailboxTestEnqueueQuestion(t, connection, "parent", "stopped-child", "subagent-question-stopped-child-1")
 	mailboxTestEnqueueQuestion(t, connection, "parent", "gone-child", "subagent-question-gone-child-1")
 	mailboxTestEnqueueQuestion(t, connection, "parent", "stopped-child", "subagent-question-stopped-child-2")
+	mailboxTestEnqueueQuestion(t, connection, "parent", "stopped-child", "subagent-question-stopped-child-attempt")
+	if started, err := beginMailboxAttemptWith(connection, "subagent-question-stopped-child-attempt", "command", "attempt"); err != nil || !started {
+		t.Fatalf("begin attempt = %v, %v", started, err)
+	}
 	// Accepted delivery history is not pruned.
 	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET accepted_at='now' WHERE event_key='subagent-question-stopped-child-2'")
 	// The child row disappearing entirely is terminal too. The deletion
@@ -283,8 +862,11 @@ func TestStaleChildQuestionsArePrunedButLiveAndAcceptedOnesStay(t *testing.T) {
 	if got := remaining("subagent-question-running-child-%"); got != 1 {
 		t.Fatalf("running child questions = %d", got)
 	}
-	if got := remaining("subagent-question-stopped-child-%"); got != 1 {
+	if got := remaining("subagent-question-stopped-child-%"); got != 2 {
 		t.Fatalf("stopped child questions = %d", got)
+	}
+	if _, uncertainty, err := mailboxDeliveryStateAndUncertaintyWith(connection, "parent", "subagent-question-stopped-child-attempt"); err != nil || uncertainty == nil {
+		t.Fatalf("uncertainty = %v, %v", uncertainty, err)
 	}
 	if got := remaining("subagent-question-gone-child-%"); got != 0 {
 		t.Fatalf("gone child questions = %d", got)
@@ -321,7 +903,7 @@ func mailboxCompleteClear(path string, fail bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = applyProjectionPageTo(path, "cleared", func(page *ProjectionPage) (struct{}, error) {
+	_, err = applyProjectionPageTest(path, "cleared", func(page *ProjectionPage) (struct{}, error) {
 		if _, err := page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &projected.Mutation); err != nil {
 			return struct{}{}, err
 		}
@@ -443,9 +1025,12 @@ func TestClearMailboxCommitsWithProjectionAndReplayPreservesNewerEvents(t *testi
 		t.Fatal(err)
 	}
 	mailboxTestEnqueue(t, connection, "cleared", "before")
+	if started, err := beginMailboxAttemptWith(connection, "before", "late-ack", "test-attempt"); err != nil || !started {
+		t.Fatalf("begin attempt = %v, %v", started, err)
+	}
 	mailboxTestEnqueue(t, connection, "cleared", "during")
 	mailboxTestEnqueue(t, connection, "cleared", "accepted-before-clear")
-	if err := markMailboxEventAcceptedWith(connection, "accepted-before-clear", "delivery", 1); err != nil {
+	if err := recordTestReceipt(connection, "accepted-before-clear", "delivery", 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ('cleared','accepted-before-clear',1,1)"); err != nil {
@@ -480,7 +1065,7 @@ func TestClearMailboxCommitsWithProjectionAndReplayPreservesNewerEvents(t *testi
 		}
 	}
 	// A late acknowledgement cannot overwrite the terminal discard.
-	if err := markMailboxEventAcceptedWith(connection, "before", "late-ack", 99); err != nil {
+	if err := recordTestReceipt(connection, "before", "late-ack", 99); err != nil {
 		t.Fatal(err)
 	}
 	if state := mailboxTestState(t, connection, "cleared", "before"); state != (MailboxDeliveryStateDiscarded{}) {
@@ -516,4 +1101,13 @@ func TestClearMailboxCommitsWithProjectionAndReplayPreservesNewerEvents(t *testi
 	if state := mailboxTestState(t, connection, "cleared", "before"); state != (MailboxDeliveryStateDiscarded{}) {
 		t.Fatalf("before re-enqueued: %#v", state)
 	}
+}
+
+// recordTestReceipt is Rust's record_test_receipt: the attempt that precedes
+// a receipt, then the receipt.
+func recordTestReceipt(connection Queryer, key, command string, ordinal uint64) error {
+	if _, err := beginMailboxAttemptWith(connection, key, command, "test-attempt"); err != nil {
+		return err
+	}
+	return applyRowEvent(connection, key, core.RowEventAccepted{CommandID: command, Ordinal: ordinal, AttemptID: "test-attempt"})
 }

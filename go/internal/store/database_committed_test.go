@@ -182,6 +182,54 @@ func TestSessionMirrorPublicationUpdatesRecoveryFact(t *testing.T) {
 	}
 }
 
+func TestLifecycleGenerationIntentUpdatesCommittedSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	record := session("mirror", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	owner := committedTestWriter(t, path)
+	pinned := func(state *core.StateState) bool {
+		t.Helper()
+		record, ok := state.Sessions.Get("mirror")
+		if !ok {
+			t.Fatal("the session is missing from the state")
+		}
+		return record.LifecycleGenerationPinned
+	}
+	if pinned(&committedSnapshot(t, owner.writer).State) {
+		t.Fatal("a session with no generation intent must not report one")
+	}
+	if err := committedExecute(owner.writer, "pin generation", func(connection *Connection) error {
+		_, err := connection.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('mirror', 1)")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !pinned(&committedSnapshot(t, owner.writer).State) {
+		t.Fatal("the intent must update the committed session")
+	}
+	loaded, err := LoadStateFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pinned(&loaded) {
+		t.Fatal("the stored state must report the pinned generation")
+	}
+	if err := committedExecute(owner.writer, "clear generation", func(connection *Connection) error {
+		_, err := connection.Exec("DELETE FROM session_suspend_generations WHERE session_id='mirror'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if pinned(&committedSnapshot(t, owner.writer).State) {
+		t.Fatal("clearing the intent must clear the committed fact")
+	}
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	committedSaveSessions(t, path, "first", "second")
@@ -197,6 +245,57 @@ func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 	if committedSnapshot(t, owner.writer) != before {
 		t.Fatal("transcript updates do not change compact wait facts")
 	}
+	result := core.CommandResultWorker("clear", core.RelayCommandKindClearContext, core.CommandResultKindSucceeded, nil, nil)
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedResult := result
+	if err := committedExecute(owner.writer, "insert command result", func(connection *Connection) error {
+		_, err := connection.Exec("UPDATE materialized_sessions SET last_command_result_json=?1 WHERE session_id='first'", string(resultJSON))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inserted := committedSnapshot(t, owner.writer)
+	if !reflect.DeepEqual(inserted.Turns.Index("first").LastCommandResult, &expectedResult) {
+		t.Fatalf("last command result = %+v", inserted.Turns.Index("first").LastCommandResult)
+	}
+	if !reflect.DeepEqual(inserted.Turns.Index("first").State, before.Turns.Index("first").State) {
+		t.Fatal("a command result must leave the turn state alone")
+	}
+	if !reflect.DeepEqual(inserted.Turns.Index("first").QueuedCommandIDs, before.Turns.Index("first").QueuedCommandIDs) {
+		t.Fatal("a command result must leave the queue alone")
+	}
+	if reflect.DeepEqual(inserted.WaitRevisions.GetShared("first"), before.WaitRevisions.GetShared("first")) {
+		t.Fatal("a command result must advance the session's wait revision")
+	}
+	if !reflect.DeepEqual(inserted.WaitRevisions.GetShared("second"), before.WaitRevisions.GetShared("second")) {
+		t.Fatal("the other session's wait revision must not move")
+	}
+	if err := committedExecute(owner.writer, "delete command result", func(connection *Connection) error {
+		_, err := connection.Exec("UPDATE materialized_sessions SET last_command_result_json=NULL WHERE session_id='first'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deleted := committedSnapshot(t, owner.writer)
+	if deleted.Turns.Index("first").LastCommandResult != nil {
+		t.Fatalf("last command result = %+v", deleted.Turns.Index("first").LastCommandResult)
+	}
+	if !reflect.DeepEqual(deleted.Turns.Index("first").State, before.Turns.Index("first").State) {
+		t.Fatal("clearing a command result must leave the turn state alone")
+	}
+	if !reflect.DeepEqual(deleted.Turns.Index("first").QueuedCommandIDs, before.Turns.Index("first").QueuedCommandIDs) {
+		t.Fatal("clearing a command result must leave the queue alone")
+	}
+	if reflect.DeepEqual(deleted.WaitRevisions.GetShared("first"), inserted.WaitRevisions.GetShared("first")) {
+		t.Fatal("clearing a command result must advance the session's wait revision")
+	}
+	if !reflect.DeepEqual(deleted.WaitRevisions.GetShared("second"), inserted.WaitRevisions.GetShared("second")) {
+		t.Fatal("the other session's wait revision must not move")
+	}
+	before = deleted
 	rollback := committedExecute(owner.writer, "rollback turn", func(connection *Connection) error {
 		transaction, err := connection.Begin()
 		if err != nil {

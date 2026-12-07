@@ -60,7 +60,7 @@ func usageClearedTurn() **core.MaterializedTurn {
 // 1, 2, ..., chained by their digests.
 func usageApplyEvents(t testing.TB, path, sessionID string, events []core.MaterializedSessionMutation) {
 	t.Helper()
-	if _, err := applyProjectionPageTo(path, sessionID, func(page *ProjectionPage) (struct{}, error) {
+	if _, err := applyProjectionPageTest(path, sessionID, func(page *ProjectionPage) (struct{}, error) {
 		for i := range events {
 			if _, err := page.Apply(uint64(i)+1, fmt.Sprintf("%064x", i), fmt.Sprintf("%064x", i+1), &events[i]); err != nil {
 				return struct{}{}, err
@@ -179,6 +179,7 @@ func TestSemanticTurnMigrationPreservesAllBilledTurnsAndExactLastTurns(t *testin
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 81)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	_, err = connection.Exec("DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_turn_selections DROP COLUMN profile; DELETE FROM schema_migrations WHERE version>=82; UPDATE schema_compatibility SET minimum_compatible_version=81; PRAGMA user_version=81;")
 	usageMust(t, err)
 	usageMust(t, connection.Close())
@@ -517,7 +518,7 @@ func TestUsageSurvivesReopeningAndReplayWithHonestCoverage(t *testing.T) {
 		turns = append(turns, turn)
 	}
 	for range 2 {
-		if _, err := applyProjectionPageTo(path, "usage", func(page *ProjectionPage) (struct{}, error) {
+		if _, err := applyProjectionPageTest(path, "usage", func(page *ProjectionPage) (struct{}, error) {
 			for i := range turns {
 				turn := turns[i]
 				prior := core.RelayEventGenesisDigest
@@ -1005,5 +1006,180 @@ func TestHourlyRoleDemandBucketsRecoverProfilesAndLeaveGhostsUnattributed(t *tes
 	}
 	if !reflect.DeepEqual(buckets, expected) {
 		t.Fatalf("buckets = %+v\nwant %+v", buckets, expected)
+	}
+}
+
+// recordTurnSelection is Rust's cfg(test) record_turn_selection: a selection
+// with no recorded start.
+func recordTurnSelection(connection Queryer, session, command string, configuration *core.SessionConfiguration) error {
+	return recordTurnSelectionAt(connection, session, command, configuration, nil)
+}
+
+// Hard-won: #1763: legacy wakes must be reconciled without scanning on new turns.
+func TestLegacySelectionReconciliationAndNewTurnFastPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reconcile.sqlite")
+	record := session("root", "project")
+	usageMust(t, SaveSessionTo(path, &record))
+	connection, err := open(path)
+	usageMust(t, err)
+	defer connection.Close()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := connection.Exec(query, args...)
+		usageMust(t, err)
+	}
+	exec("INSERT INTO session_turn_selections(session_id,command_id,started_at_ms) VALUES ('root','new',123)")
+	invalidEvent := `{"type":"turn_started","data":{"turn":{"steered_into":"receiver","command_id":null}}}`
+	exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,?1)", invalidEvent)
+	summary, err := sessionSummary(connection, "root")
+	usageMust(t, err)
+	if summary.Coverage.UnfinishedTurns != 1 {
+		t.Fatalf("unfinished turns = %d, want 1", summary.Coverage.UnfinishedTurns)
+	}
+	exec("DELETE FROM api_events")
+	for _, turn := range []struct {
+		id       string
+		receiver *string
+		time     int64
+	}{{"old", nil, 10}, {"wake", usageText("old"), 20}} {
+		exec("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',?1)", turn.id)
+		event, err := json.Marshal(map[string]any{"type": "turn_started", "data": map[string]any{"turn": map[string]any{
+			"command_id": turn.id, "turn_start_position": turn.time, "started_at_ms": turn.time, "steered_into": turn.receiver,
+		}}})
+		usageMust(t, err)
+		exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',?1,?2)", turn.time, string(event))
+	}
+	firstPage, err := nextLegacyTurnSelectionSessionWith(connection, "", nil, 1)
+	usageMust(t, err)
+	if want := (LegacyTurnSelectionScanContinue{SessionAfter: "root", CommandAfter: "new"}); firstPage != want {
+		t.Fatalf("first page = %#v, want %#v", firstPage, want)
+	}
+	found, err := nextLegacyTurnSelectionSessionWith(connection, "root", usageText("new"), 1)
+	usageMust(t, err)
+	if hit, ok := found.(LegacyTurnSelectionScanFound); !ok || hit.SessionID != "root" || hit.Frontier <= 0 {
+		t.Fatalf("found = %#v", found)
+	}
+	cursor, err := reconcileLegacyTurnSelectionsWith(connection, "root", 0, math.MaxInt64)
+	usageMust(t, err)
+	if cursor == nil {
+		t.Fatal("the first page held events")
+	}
+	if next, err := reconcileLegacyTurnSelectionsWith(connection, "root", *cursor, math.MaxInt64); err != nil || next != nil {
+		t.Fatalf("second page = %v, %v", next, err)
+	}
+	done, err := nextLegacyTurnSelectionSessionWith(connection, "", nil, 10)
+	usageMust(t, err)
+	if done != (LegacyTurnSelectionScanDone{}) {
+		t.Fatalf("scan = %#v, want done", done)
+	}
+	var old *int64
+	usageMust(t, connection.QueryRow("SELECT started_at_ms FROM session_turn_selections WHERE session_id='root' AND command_id='old'").Scan(&old))
+	if old == nil || *old != 10 {
+		t.Fatalf("old started_at_ms = %v", old)
+	}
+	var wake bool
+	usageMust(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_turn_selections WHERE session_id='root' AND command_id='wake')").Scan(&wake))
+	if wake {
+		t.Fatal("a steered wake kept its selection")
+	}
+	summary, err = sessionSummary(connection, "root")
+	usageMust(t, err)
+	if summary.Coverage.UnfinishedTurns != 2 {
+		t.Fatalf("unfinished turns = %d, want 2", summary.Coverage.UnfinishedTurns)
+	}
+}
+
+func usageText(value string) *string { return &value }
+
+// Hard-won: #1763: steered wakes left coverage permanently unfinished.
+func TestSteeredWakesDoNotCreateUnfinishedTurns(t *testing.T) {
+	for _, ending := range []string{"complete", "cancel", "interrupt"} {
+		path := filepath.Join(t.TempDir(), "steering.sqlite")
+		record := session("root", "project")
+		usageMust(t, SaveSessionTo(path, &record))
+		turn := func(id string, receiver *string, ordinal uint64) *core.MaterializedTurn {
+			return &core.MaterializedTurn{CommandID: id, TurnStartPosition: ordinal, StartedAtMs: int64(ordinal), SteeredInto: receiver}
+		}
+		apply := func(ordinal uint64, mutation core.MaterializedSessionMutation) {
+			t.Helper()
+			_, err := applyProjectionEventTest(path, "root", ordinal, fmt.Sprintf("%064x", ordinal-1), fmt.Sprintf("%064x", ordinal), &mutation)
+			usageMust(t, err)
+		}
+		unfinished := func() uint64 {
+			t.Helper()
+			page, err := loadSessionUsageFrom(path, "root", 0, 100)
+			usageMust(t, err)
+			if page == nil {
+				t.Fatal("the session has no usage")
+			}
+			return page.Coverage.UnfinishedTurns
+		}
+		for _, start := range []struct {
+			ordinal  uint64
+			id       string
+			receiver *string
+		}{{1, "T0", nil}, {2, "W1", usageText("T0")}, {3, "W2", usageText("T0")}} {
+			active := turn(start.id, start.receiver, start.ordinal)
+			apply(start.ordinal, core.MaterializedSessionMutation{ActiveTurn: &active})
+		}
+		if got := unfinished(); got != 1 {
+			t.Fatalf("%s: unfinished turns after the wakes = %d, want 1", ending, got)
+		}
+		outcome := usageCompleted(t, "T0", 4, 42)
+		switch ending {
+		case "cancel":
+			outcome.Usage = nil
+			outcome.Outcome = core.TurnOutcomeKindCompleted{StopReason: "Cancelled"}
+		case "interrupt":
+			outcome.Usage = nil
+			outcome.Outcome = core.TurnOutcomeKindInterrupted{Message: "interrupted"}
+		}
+		apply(4, core.MaterializedSessionMutation{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &outcome})
+		if got := unfinished(); got != 0 {
+			t.Fatalf("%s: unfinished turns after the turn ended = %d, want 0", ending, got)
+		}
+		next := turn("T1", nil, 5)
+		apply(5, core.MaterializedSessionMutation{ActiveTurn: &next})
+		if got := unfinished(); got != 1 {
+			t.Fatalf("%s: unfinished turns after a new turn = %d, want 1", ending, got)
+		}
+	}
+}
+
+// Hard-won: #1763: retained legacy wake selections have no usage row.
+func TestHistoricalSteeredSelectionsAreExcludedFromSessionAndTree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "historical-steering.sqlite")
+	record := session("root", "project")
+	usageMust(t, SaveSessionTo(path, &record))
+	connection, err := open(path)
+	usageMust(t, err)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := connection.Exec(query, args...)
+		usageMust(t, err)
+	}
+	for _, id := range []string{"W1", "W2"} {
+		exec("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',?1)", id)
+		body, err := json.Marshal(map[string]any{"type": "turn_started", "data": map[string]any{"turn": map[string]any{
+			"command_id": id, "turn_start_position": 1, "started_at_ms": 1, "steered_into": "T0",
+		}}})
+		usageMust(t, err)
+		exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,?1)", string(body))
+	}
+	exec("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','T0')")
+	outcome := usageCompleted(t, "T0", 4, 42)
+	body, err := serializeTurnOutcome(&outcome)
+	usageMust(t, err)
+	exec("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','T0',4,?1)", body)
+	usageMust(t, connection.Close())
+	page, err := loadSessionUsageFrom(path, "root", 0, 100)
+	usageMust(t, err)
+	if page == nil || page.Coverage.UnfinishedTurns != 0 {
+		t.Fatalf("session usage = %+v", page)
+	}
+	tree, err := loadUsageTreeFrom(path, "root")
+	usageMust(t, err)
+	if tree == nil || tree.Summary.Coverage.UnfinishedTurns != 0 {
+		t.Fatalf("usage tree = %+v", tree)
 	}
 }

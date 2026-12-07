@@ -440,7 +440,7 @@ func TestARelayTitleCommitsAndRollsBackWithItsProjectionPage(t *testing.T) {
 	empty := core.MaterializedSessionEmpty("session-1")
 	dtOK(t, SaveMaterializedSessionTo(path, &empty))
 
-	_, rejected := applyProjectionPageTo(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
+	_, rejected := applyProjectionPageTest(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
 		if err := page.SetResolvedTitle(dtPtr("Rejected title")); err != nil {
 			return struct{}{}, err
 		}
@@ -449,7 +449,7 @@ func TestARelayTitleCommitsAndRollsBackWithItsProjectionPage(t *testing.T) {
 	dtTrue(t, rejected != nil)
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), "session-1").ACPSessionTitle, record.ACPSessionTitle)
 
-	dtMust(applyProjectionPageTo(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
+	dtMust(applyProjectionPageTest(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
 		if _, err := page.Apply(1, core.RelayEventGenesisDigest, EventDigest(1), &core.MaterializedSessionMutation{}); err != nil {
 			return struct{}{}, err
 		}
@@ -472,9 +472,9 @@ func TestADelayedRelayTitleCannotReplaceTheTitleOfANewerProjection(t *testing.T)
 	dtOK(t, SaveMaterializedSessionTo(path, &materialized))
 
 	connection := dtOpen(t, path)
-	dtOK(t, setSessionACPTitleAtProjectionWith(connection, "session-1", 2, currentDigest, dtPtr("New title")))
-	dtOK(t, setSessionACPTitleAtProjectionWith(connection, "session-1", 1, previousDigest, dtPtr("Old title")))
-	dtOK(t, setSessionACPTitleAtProjectionWith(connection, "session-1", 2, previousDigest, nil))
+	dtOK(t, setSessionACPTitleAtProjectionTest(connection, "session-1", 2, currentDigest, dtPtr("New title")))
+	dtOK(t, setSessionACPTitleAtProjectionTest(connection, "session-1", 1, previousDigest, dtPtr("Old title")))
+	dtOK(t, setSessionACPTitleAtProjectionTest(connection, "session-1", 2, previousDigest, nil))
 	stored := dtMust(LoadStateFrom(path))
 	dtEqual(t, dtSessionOf(stored, "session-1").ACPSessionTitle, dtPtr("New title"))
 }

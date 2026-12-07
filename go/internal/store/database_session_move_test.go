@@ -147,6 +147,32 @@ func TestRequestMoveCancellationCoversAFencedFailedMove(t *testing.T) {
 	dtOK(t, RequestMoveCancellation(record.ID))
 	dtTrue(t, cancellationRequested(record.ID))
 
+	// Upgrade-era active phases remain cancellable, while unknown or
+	// non-string phases must not cause an unrelated row to be changed.
+	for _, entry := range []struct {
+		phase    string
+		expected bool
+	}{
+		{`"preparing"`, true},
+		{`"starting_queue"`, true},
+		{`"future_phase"`, false},
+		{"42", false},
+	} {
+		pending := moveTestOperation(&record)
+		pending.OperationID = "move-persisted-phase"
+		dtOK(t, SaveMoveOperation(&pending))
+		connection := dtOpenReader(t, DatabasePath())
+		dtMust(connection.Exec("UPDATE session_moves SET operation_json=json_set(operation_json, '$.phase', json(?2), '$.cancellation_requested', json('false')) WHERE session_id=?1",
+			record.ID, entry.phase))
+		dtOK(t, RequestMoveCancellationForOperation(record.ID, pending.OperationID))
+		var cancelled bool
+		dtOK(t, connection.QueryRow("SELECT json_extract(operation_json, '$.cancellation_requested') FROM session_moves WHERE session_id=?1", record.ID).Scan(&cancelled))
+		dtEqual(t, cancelled, entry.expected, "phase "+entry.phase)
+	}
+
+	// Restore the session's fenced row for the isolation checks below.
+	dtOK(t, SaveMoveOperation(&fencedSession))
+
 	// A cancel for session A never reaches a fenced failure stored for a
 	// different session, in either form.
 	other := session("fenced-other", "project")
@@ -203,6 +229,7 @@ func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
 	writer := InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	record := session("scoped-move", "project")
+	record.State = core.SessionStateRunning
 	dtOK(t, SaveSession(&record))
 	first := moveTestOperation(&record)
 	first.OperationID = "move-first"
@@ -239,6 +266,54 @@ func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
 		t.Fatal("called unwrap on a None value")
 	}
 	dtTrue(t, saved.CancellationRequested)
+
+	closing := record
+	closing.State = core.SessionStateClosing
+	dtOK(t, SaveSuspensionIntentWithOrigins(&closing, nil, &core.SuspendConsent{},
+		map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}, false, nil))
+	dtTrue(t, dtMust(MoveHasCloseRequest(record.ID, "move-second")))
+	dtOK(t, RollbackSuspensionAcceptance(&record, false))
+	rolledBack := dtMust(LoadSessionRecord(record.ID))
+	if rolledBack == nil {
+		t.Fatal("called unwrap on a None value")
+	}
+	dtEqual(t, rolledBack.State, core.SessionStateRunning)
+	dtTrue(t, dtMust(LoadClosingConsent(record.ID)) == nil)
+	dtTrue(t, !dtMust(MoveHasCloseRequest(record.ID, "move-second")))
+}
+
+func TestMoveQueueAdmissionReleasesGenerationWithDiscard(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	record := session("queue-boundary", "project")
+	dtOK(t, saveNewSessionTo(path, &record, nil, false, false))
+	connection := moveTestOpen(t, path)
+	dtMust(connection.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES (?1, 1)", record.ID))
+	queued := core.MaterializedQueuedPrompt{
+		CommandID:       "queued",
+		Kind:            core.QueuedCommandKindPrompt{},
+		Content:         []any{map[string]any{"type": "text", "text": "hello"}},
+		QueuedAtMs:      1,
+		AcceptedOrdinal: nil,
+	}
+	tx, err := connection.Begin()
+	dtOK(t, err)
+	dtOK(t, replaceMaterializedQueue(tx, record.ID, []core.MaterializedQueuedPrompt{queued}))
+	dtOK(t, tx.Commit())
+	intent := moveTestOperation(&record)
+	intent.Queue = core.ResumeQueueDispositionDiscard
+	intent.QueueAdmissionFinished = true
+	dtOK(t, finishMoveQueueAdmissionWith(connection, &intent))
+	remaining, err := readMaterializedQueuedPrompts(connection, record.ID)
+	dtOK(t, err)
+	dtEqual(t, len(remaining), 0)
+	var exists bool
+	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=?1)", record.ID).Scan(&exists))
+	dtTrue(t, !exists)
+	saved := moveTestLoad(t, connection, record.ID)
+	if saved == nil {
+		t.Fatal("called unwrap on a None value")
+	}
+	dtTrue(t, saved.QueueAdmissionFinished)
 }
 
 func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {

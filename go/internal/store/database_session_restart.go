@@ -439,6 +439,9 @@ func RecoverCancelledSessionRestart(sessionID, operationID string) error {
 			if _, err := tx.Exec("DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID); err != nil {
 				return struct{}{}, err
 			}
+			if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionID); err != nil {
+				return struct{}{}, err
+			}
 		}
 		return struct{}{}, tx.Commit()
 	})
@@ -447,8 +450,45 @@ func RecoverCancelledSessionRestart(sessionID, operationID string) error {
 
 func FinishSessionRestart(sessionID, operationID string) error {
 	_, err := submitDatabaseWrite("finish_session_restart", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID)
-		return struct{}{}, err
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		removed, err := changedRows(tx.Exec("DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID))
+		if err != nil {
+			return struct{}{}, err
+		}
+		if removed == 1 {
+			if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, tx.Commit()
+	})
+	return err
+}
+
+// CompleteSessionRestart finishes the in-place restore and releases its
+// final generation together.
+func CompleteSessionRestart(sessionID, operationID string) error {
+	_, err := submitDatabaseWrite("complete session restart", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		removed, err := changedRows(tx.Exec("DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID))
+		if err != nil {
+			return struct{}{}, err
+		}
+		if removed != 1 {
+			return struct{}{}, errors.New("Restart intent changed before completion")
+		}
+		if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionID); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
 	})
 	return err
 }
