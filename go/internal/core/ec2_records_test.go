@@ -59,7 +59,7 @@ func TestAwsEc2LocatorNamesItsOwnInstanceWithoutReadingRecords(t *testing.T) {
 		SSH: ec2RecordsSSH(), Workspace: "/w",
 	}
 	found, ok := LookupEc2HostForLocatorIn(locator, "/nonexistent")
-	if !ok || !reflect.DeepEqual(found, Ec2InstanceRef{InstanceID: "i-own", Region: "us-west-2", AwsProfile: nil}) {
+	if !ok || !reflect.DeepEqual(found, Ec2InstanceRef{InstanceID: "i-own", Region: "us-west-2", Account: nil, AwsProfile: nil}) {
 		t.Fatalf("%+v %v", found, ok)
 	}
 }
@@ -67,7 +67,7 @@ func TestAwsEc2LocatorNamesItsOwnInstanceWithoutReadingRecords(t *testing.T) {
 func TestContainerAndBareTargetsResolveThroughTheManagedIdentityKey(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "ec2")
 	key := ec2WriteRecord(t, root, ec2RecordsOperation, ec2Record(t, ec2RecordsOperation, ec2Ptr("active"), ec2Ptr("i-1")))
-	expected := Ec2InstanceRef{InstanceID: "i-1", Region: "eu-west-1", AwsProfile: ec2Ptr("team")}
+	expected := Ec2InstanceRef{InstanceID: "i-1", Region: "eu-west-1", Account: ec2Ptr("123"), AwsProfile: ec2Ptr("team")}
 	for _, locator := range []*TargetsTargetLocator{
 		ec2RecordsPodman("-i", key),
 		ec2RecordsPodman("-i" + key),

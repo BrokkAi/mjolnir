@@ -29,6 +29,9 @@ func Ec2RecordsDir() string {
 type Ec2InstanceRef struct {
 	InstanceID string
 	Region     string
+	// Account is the AWS account the record names, nil for a locator that
+	// names none.
+	Account    *string
 	AwsProfile *string
 }
 
@@ -45,6 +48,7 @@ const (
 type ec2StoredRecord struct {
 	operation  string
 	region     string
+	account    *string
 	awsProfile *string
 	instanceID *string
 	state      ec2StoredState
@@ -56,7 +60,7 @@ type ec2StoredRecord struct {
 func decodeEc2StoredRecord(data []byte) (ec2StoredRecord, bool) {
 	// serde refuses a field given twice; a repeated unknown member is
 	// ignored.
-	members, err := serdeObjectMembers(data, []string{"operation", "region", "aws_profile", "instance_id", "state"})
+	members, err := serdeObjectMembers(data, []string{"operation", "region", "account", "aws_profile", "instance_id", "state"})
 	if err != nil || members == nil {
 		return ec2StoredRecord{}, false
 	}
@@ -85,6 +89,9 @@ func decodeEc2StoredRecord(data []byte) (ec2StoredRecord, bool) {
 		return ec2StoredRecord{}, false
 	}
 	if record.region, ok = required("region"); !ok {
+		return ec2StoredRecord{}, false
+	}
+	if record.account, ok = optional("account"); !ok {
 		return ec2StoredRecord{}, false
 	}
 	if record.awsProfile, ok = optional("aws_profile"); !ok {
@@ -184,7 +191,7 @@ func ec2RecordForIdentity(identity, recordsRoot string) (Ec2InstanceRef, bool) {
 	if record.instanceID == nil || *record.instanceID == "" {
 		return Ec2InstanceRef{}, false
 	}
-	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, AwsProfile: record.awsProfile}, true
+	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, Account: record.account, AwsProfile: record.awsProfile}, true
 }
 
 // ec2ComponentsPath is the path whose Path::components are components (the
