@@ -74,9 +74,7 @@ impl Controller {
             let mut relay = if live {
                 let record = self.state.sessions.get_mut(session_id).unwrap();
                 apply_close_checkpoint_started(record, now());
-                if let Err(error) =
-                    crate::database::save_lifecycle_session_with_close_kind(record, close_kind)
-                {
+                if let Err(error) = crate::database::save_lifecycle_session(record) {
                     return Err(self.restore_prior_session_after_persistence_failure(
                         session_id,
                         &previous,

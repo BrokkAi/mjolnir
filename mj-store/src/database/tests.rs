@@ -12318,7 +12318,11 @@ fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
         record_permanent_child_close_intent(id).unwrap();
         let expected_kind = if matches!(
             initial,
-            SessionState::Disconnected | SessionState::Checkpointing | SessionState::Error
+            SessionState::Disconnected
+                | SessionState::Checkpointing
+                | SessionState::Error
+                | SessionState::Closing
+                | SessionState::Parked
         ) {
             None
         } else {

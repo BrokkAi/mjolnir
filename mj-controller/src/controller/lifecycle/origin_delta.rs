@@ -1997,6 +1997,7 @@ if [ "$asked" -ge "$(cat "$root/dead_after")" ]; then echo dead; else echo alive
                     false,
                     None,
                     false,
+                    crate::controller::lifecycle::SuspendSettlement::Suspend,
                     false,
                     super::super::super::checkpoint::LatchExclusivity::Quota,
                     &mut sealed

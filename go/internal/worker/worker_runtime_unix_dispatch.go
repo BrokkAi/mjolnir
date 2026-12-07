@@ -111,20 +111,30 @@ func (s *harnessStartup) observeEvent(restarting bool, phase *startupPhase, read
 }
 
 // runRelayCoordinatorWithShells runs the coordinator of a started harness,
-// with the completed-turn classifier this worker resolves for itself.
-func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, capture *WorkObserver, startup harnessStartup, antigravityRefresh *antigravityRefreshChannel, subagents *SubagentEndpoint) error {
+// with the completed-turn classifier this worker resolves for itself. It
+// returns the suspend request a quiescence accepted, if one did.
+func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events *runtimeEventReceiver, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, capture *WorkObserver, startup harnessStartup, antigravityRefresh *antigravityRefreshChannel, subagents *SubagentEndpoint, quiesce *quiesceQueue, acpExited *cancellationToken) (*core.SuspendRequest, error) {
 	verdict := verdictClientResolve(ctx, nil)
-	return runRelayCoordinator(ctx, relay, events, dispatchWakes, commands, userShells,
-		monitors, verdict, capture, &startup, antigravityRefresh, subagents)
+	return runRelayCoordinatorWithQuiesce(ctx, relay, events, dispatchWakes, commands, userShells,
+		monitors, verdict, capture, &startup, antigravityRefresh, subagents, quiesce, acpExited)
 }
 
 // runRelayCoordinatorWithVerdict runs the coordinator with the given
 // classifier and no startup deadline (Rust: cfg(test)). The coordinator owns
 // one handle to each thing it serves; a struct of them would only rename the
 // arguments.
-func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, kimiTasks *KimiTaskMonitor, verdict *VerdictClient, capture *WorkObserver) error {
-	return runRelayCoordinator(ctx, relay, events, dispatchWakes, commands, userShells,
-		&taskMonitors{kimi: kimiTasks}, verdict, capture, nil, nil, nil)
+func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, events *runtimeEventReceiver, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, kimiTasks *KimiTaskMonitor, verdict *VerdictClient, capture *WorkObserver) error {
+	_, err := runRelayCoordinatorWithQuiesce(ctx, relay, events, dispatchWakes, commands, userShells,
+		&taskMonitors{kimi: kimiTasks}, verdict, capture, nil, nil, nil, nil, newCancellationToken())
+	return err
+}
+
+// runRelayCoordinator runs the coordinator without a quiescence request
+// source (Rust: cfg(test)).
+func runRelayCoordinator(ctx context.Context, relay *RelayCell, events *runtimeEventReceiver, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, verdict *VerdictClient, capture *WorkObserver, startup *harnessStartup, antigravityRefresh *antigravityRefreshChannel, subagents *SubagentEndpoint) error {
+	_, err := runRelayCoordinatorWithQuiesce(ctx, relay, events, dispatchWakes, commands, userShells,
+		monitors, verdict, capture, startup, antigravityRefresh, subagents, nil, newCancellationToken())
+	return err
 }
 
 // refMonitor serializes cheap Git ref probes and coalesces tool completions
@@ -442,10 +452,14 @@ func coordinatorTimerAt(at time.Time) (<-chan time.Time, func()) {
 	return timer.C, func() { timer.Stop() }
 }
 
-// runRelayCoordinator records runtime events and dispatches commands until
-// the ACP runtime stops, the harness fails to start, or ctx is cancelled
-// (Rust: the task is aborted).
-func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, verdict *VerdictClient, capture *WorkObserver, startup *harnessStartup, antigravityRefresh *antigravityRefreshChannel, subagents *SubagentEndpoint) error {
+// runRelayCoordinatorWithQuiesce records runtime events and dispatches
+// commands until the ACP runtime stops, the harness fails to start, or ctx is
+// cancelled (Rust: the task is aborted). It also serves quiesce requests from
+// quiesce: a request that stops the worker ends the coordinator with the
+// suspend request it left durable. acpExited is cancelled once the ACP
+// runtime has stopped, so the coordinator records the events that are left.
+func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, events *runtimeEventReceiver, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, verdict *VerdictClient, capture *WorkObserver, startup *harnessStartup, antigravityRefresh *antigravityRefreshChannel, subagents *SubagentEndpoint, quiesce *quiesceQueue, acpExited *cancellationToken) (*core.SuspendRequest, error) {
+	mutationGate := relay.mutationGate
 	// The coordinator owns the receiving side of the dispatch wakes: once it
 	// stops, a sender sees the closed channel.
 	defer dispatchWakes.closeReceiver()
@@ -575,7 +589,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		}(*initialLoginPath, initialRevision)
 	}
 	if err := recoverAuthentication(relay); err != nil {
-		return err
+		return nil, err
 	}
 	// The highest relay ordinal whose preceding runtime events have already
 	// been drained into the relay. It is kept monotonic across coordinator
@@ -585,8 +599,11 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 	// A dispatch wake consumed during work capture, kept so the wake arm
 	// still runs and advances checkpointWatermark.
 	var wakePending bool
-	if err := dispatchPendingAsync(&checkpointWatermark, events, relay, commands, inFlight, configuration.isReady(), userShells); err != nil {
-		return err
+	// acceptedStop is the suspend request a quiescence left durable; the
+	// coordinator ends with it.
+	var acceptedStop *core.SuspendRequest
+	if err := dispatchPendingAsync(&checkpointWatermark, events.receiver(), relay, commands, inFlight, configuration.isReady(), userShells); err != nil {
+		return nil, err
 	}
 	capturing := func() *DispatchCapture {
 		if capture == nil {
@@ -595,7 +612,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		return &DispatchCapture{observer: capture, wakes: dispatchWakes, wakePending: &wakePending}
 	}
 	dispatch := func() error {
-		return dispatchPendingAsync(&checkpointWatermark, events, relay, commands, inFlight, configuration.isReady(), userShells)
+		return dispatchPendingAsync(&checkpointWatermark, events.receiver(), relay, commands, inFlight, configuration.isReady(), userShells)
 	}
 	// A monotonic deadline keeps unrelated events and wall-clock changes from
 	// restarting the wait. Only the persisted wall deadline crosses restarts.
@@ -630,17 +647,17 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			if pendingSettle {
 				stopped, err := settleAntigravityTurn(ctx, relay, inFlight, events, &configuration, userShells, monitors, capturing(), startup, subagents)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if stopped {
 					shutdownVerdicts()
-					return nil
+					return nil, nil
 				}
 				if err := recoverAuthentication(relay); err != nil {
-					return err
+					return nil, err
 				}
 				if err := dispatch(); err != nil {
-					return err
+					return nil, err
 				}
 				continue
 			}
@@ -652,7 +669,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				}
 				return nil
 			}); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if verdictGeneration != nil {
@@ -736,7 +753,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 					session = guard.TurnContext().SessionID()
 				})
 				if err != nil {
-					return err
+					return nil, err
 				}
 				slog.Info("Jev classification skipped", "target", "mj_jev", "generation", generation,
 					"phase", "replied", "outcome", "skipped", "session", session,
@@ -825,7 +842,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			// Already received readiness precedes an uncommitted expiry.
 			// Bound the prefix by the actual queue so fresh chatter cannot
 			// starve the startup decision.
-			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, len(events), capturing(), startup, subagents)
+			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, events.len(), capturing(), startup, subagents)
 			if err != nil || stopped {
 				return stopped, err
 			}
@@ -884,7 +901,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			// the queued event count so a later BeginCheckpoint submitted after
 			// newer events arrive cannot reuse this wake's drained prefix.
 			wakeWatermark := RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.LatestOrdinal() })
-			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, len(events), capturing(), startup, subagents)
+			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, events.len(), capturing(), startup, subagents)
 			if err != nil || stopped {
 				return stopped, err
 			}
@@ -938,7 +955,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			var admitted bool
 			var err error
 			relay.Write(func(guard *DurableRelay) {
-				admitted, err = guard.SubmitDueCapacityRetry(max(core.EpochMillis(), capacityDeadline))
+				admitted, err = guard.SubmitDueCapacityRetry(capacityDeadline, core.EpochMillis())
 			})
 			if err != nil {
 				return false, err
@@ -1083,10 +1100,156 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			return false, err
 		}
 
-		// Rust's select is biased: the startup deadline, then wakes, then an
-		// expired text flush, then events come first when several are ready.
+		// The ACP runtime has stopped: record what it left and end.
+		onACPExited := func() (bool, error) {
+			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, events.len(), capturing(), startup, subagents)
+			if err != nil {
+				return false, err
+			}
+			if !stopped {
+				if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		}
+		// A quiesce request: drain the runtime events that are queued, then
+		// ask the relay writer to accept the request, and repeat while events
+		// or mutations are still in flight. Runtime-event admission stays
+		// paused between rounds.
+		onQuiesce := func(request *quiesceRequest) (bool, error) {
+			// A request dropped without an answer tells its connection the
+			// coordinator stopped.
+			defer request.reply.abandon()
+			if request.reply.isClosed() {
+				return false, nil
+			}
+			gate := events.gate
+			if gate == nil {
+				panic("quiescence requires a tracked runtime-event channel")
+			}
+			drain := newRuntimeEventDrainGuard(gate)
+			defer drain.release()
+			for {
+				stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, events.len(), capturing(), startup, subagents)
+				if err != nil {
+					return false, err
+				}
+				if stopped {
+					return true, nil
+				}
+				if request.reply.isClosed() || acpExited.isCancelled() {
+					return false, nil
+				}
+				changed := gate.changedCh()
+				mutationChanged := mutationGate.changedCh()
+				shutdown := relay.quiesceShutdown
+				type admission struct {
+					attempt *quiesceAttempt
+					guard   *quiesceReplyGuard
+				}
+				outcome := RelayWriteValue(relay, func(guard *DurableRelay) admission {
+					if request.reply.isClosed() || acpExited.isCancelled() {
+						return admission{}
+					}
+					replyGuard := shutdown.tryBeginReply()
+					if replyGuard == nil {
+						attempt := quiesceAttempt{answer: compactionError(core.RelayErrorCodeInvalidState, "worker is shutting down")}
+						return admission{attempt: &attempt}
+					}
+					attempt := tryAcceptQuiesceBounded(guard, drain, mutationGate, request.request)
+					if !attempt.drainMore && attempt.accepted != nil {
+						shutdown.recordAccepted(*attempt.accepted)
+					}
+					return admission{attempt: &attempt, guard: replyGuard}
+				})
+				switch {
+				case outcome.attempt == nil:
+					return false, nil
+				case !outcome.attempt.drainMore:
+					request.reply.send(quiesceAnswer{body: outcome.attempt.answer, guard: outcome.guard})
+					if outcome.attempt.accepted != nil {
+						acceptedStop = outcome.attempt.accepted
+						return true, nil
+					}
+					return false, nil
+				}
+				releaseQuiesceReply(outcome.guard)
+				// Wait for the next thing that can change the decision, in
+				// Rust's biased order.
+				select {
+				case <-acpExited.cancelled():
+					return false, nil
+				case <-request.reply.receiverGone():
+					return false, nil
+				default:
+				}
+				select {
+				case <-acpExited.cancelled():
+					return false, nil
+				case <-request.reply.receiverGone():
+					return false, nil
+				case reply := <-antigravityRefreshes:
+					// A ready cut already holds dispatch; a reservation
+					// waiting on this coordinator cannot start another scan.
+					reply <- nil
+				case event, open := <-events.receiver():
+					if open {
+						stopped, err := recordOneRuntimeEvent(ctx, relay, inFlight, event, events, &configuration, userShells, monitors, capturing(), startup, subagents)
+						if err != nil {
+							return false, err
+						}
+						if stopped {
+							return true, nil
+						}
+						continue
+					}
+					select {
+					case <-acpExited.cancelled():
+						return false, nil
+					case <-request.reply.receiverGone():
+						return false, nil
+					case <-changed:
+					case <-mutationChanged:
+					case <-ctx.Done():
+						return false, ctx.Err()
+					}
+				case <-changed:
+				case <-mutationChanged:
+				case <-ctx.Done():
+					return false, ctx.Err()
+				}
+			}
+		}
+
+		// Rust's select is biased: the ACP exit and quiesce requests, then
+		// the startup deadline, then wakes, then an expired text flush, then
+		// events come first when several are ready.
 		var action func() (bool, error)
-		if startupC != nil {
+		select {
+		case <-acpExited.cancelled():
+			action = onACPExited
+		default:
+		}
+		var quiesceReady <-chan struct{}
+		if quiesce != nil && !acpExited.isCancelled() {
+			quiesceReady = quiesce.ready()
+		}
+		takeQuiesce := func() (bool, error) {
+			request, ok := quiesce.tryReceive()
+			if !ok {
+				return false, nil
+			}
+			return onQuiesce(request)
+		}
+		if action == nil && quiesceReady != nil {
+			select {
+			case <-quiesceReady:
+				action = takeQuiesce
+			default:
+			}
+		}
+		if action == nil && startupC != nil {
 			select {
 			case <-startupC:
 				action = onStartup
@@ -1112,7 +1275,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		}
 		if action == nil {
 			select {
-			case event, open := <-events:
+			case event, open := <-events.receiver():
 				action = func() (bool, error) { return onEvent(event, open) }
 			default:
 			}
@@ -1121,11 +1284,15 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			select {
 			case <-ctx.Done():
 				action = func() (bool, error) { return false, ctx.Err() }
+			case <-acpExited.cancelled():
+				action = onACPExited
+			case <-quiesceReady:
+				action = takeQuiesce
 			case <-startupC:
 				action = onStartup
 			case <-dispatchWakes.receive():
 				action = onWake
-			case event, open := <-events:
+			case event, open := <-events.receiver():
 				action = func() (bool, error) { return onEvent(event, open) }
 			case <-textC:
 				action = onPendingText
@@ -1158,11 +1325,11 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		}
 		exit, err := action()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if exit {
 			shutdownVerdicts()
-			return nil
+			return acceptedStop, nil
 		}
 	}
 }
@@ -1298,7 +1465,7 @@ type DispatchCapture struct {
 // belong after the outcome, and are kept, in order, in deferred. Wakes
 // consumed here need no replay: the caller dispatches pending commands once
 // the outcome is recorded.
-func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *RelayCell, events <-chan core.RuntimeEvent, deferred *[]core.RuntimeEvent) core.WorkFacts {
+func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *RelayCell, events *runtimeEventReceiver, deferred *[]core.RuntimeEvent) core.WorkFacts {
 	// The relay is asked on entry and on every wake, never only on a wake:
 	// the wake of a command accepted just before this prompt's event was
 	// drained is already consumed, and the command is still waiting for this
@@ -1333,7 +1500,7 @@ func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *Rela
 			if endsForCommand() {
 				return core.WorkFactsUnavailable(commandAccepted)
 			}
-		case event, open := <-events:
+		case event, open := <-events.receiver():
 			if !open {
 				return core.WorkFactsUnavailable("the harness exited while the turn's observation was being taken")
 			}
@@ -1353,7 +1520,7 @@ func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *Rela
 // recordOneRuntimeEvent prepares, observes (for a sub-agent's finishing
 // prompt) and records one runtime event, then the events that arrived while
 // it was observed.
-func recordOneRuntimeEvent(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, events <-chan core.RuntimeEvent, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
+func recordOneRuntimeEvent(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, events *runtimeEventReceiver, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
 	return recordEventsInOrder(ctx, relay, inFlight, []core.RuntimeEvent{event}, events, sessionConfiguration, userShells, monitors, capture, startup, subagents)
 }
 
@@ -1361,12 +1528,13 @@ func recordOneRuntimeEvent(ctx context.Context, relay *RelayCell, inFlight map[s
 // is observed belongs after it, and is itself a later event of the same
 // kind: it is judged by the same rule, so an autonomous turn that ends
 // inside an observation is observed too.
-func recordEventsInOrder(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, queue []core.RuntimeEvent, events <-chan core.RuntimeEvent, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
+func recordEventsInOrder(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, queue []core.RuntimeEvent, events *runtimeEventReceiver, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
 	for len(queue) > 0 {
 		event := queue[0]
 		queue = queue[1:]
 		var deferred []core.RuntimeEvent
 		stopped, err := observeAndRecord(ctx, relay, inFlight, event, events, &deferred, sessionConfiguration, userShells, monitors, capture, startup, subagents)
+		events.applied()
 		if err != nil {
 			return false, err
 		}
@@ -1383,8 +1551,8 @@ func recordEventsInOrder(ctx context.Context, relay *RelayCell, inFlight map[str
 // own. Such an event is observed before it is recorded.
 // settleAntigravityTurn records the queued ACP output ahead of the Stop's
 // durable turn boundary, then settles the turn the Stop ended.
-func settleAntigravityTurn(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, events <-chan core.RuntimeEvent, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
-	stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, sessionConfiguration, userShells, monitors, len(events), capture, startup, subagents)
+func settleAntigravityTurn(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, events *runtimeEventReceiver, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
+	stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, sessionConfiguration, userShells, monitors, events.len(), capture, startup, subagents)
 	if err != nil || stopped {
 		return stopped, err
 	}
@@ -1424,7 +1592,7 @@ func settleAntigravityTurn(ctx context.Context, relay *RelayCell, inFlight map[s
 	return recordEventsInOrder(ctx, relay, inFlight, deferred, events, sessionConfiguration, userShells, monitors, capture, startup, subagents)
 }
 
-func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, events <-chan core.RuntimeEvent, deferred *[]core.RuntimeEvent, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
+func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, events *runtimeEventReceiver, deferred *[]core.RuntimeEvent, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
 	if toolCallFinished(event) && monitors.refMonitor != nil {
 		monitors.refMonitor.toolFinished()
 	}
@@ -1757,6 +1925,7 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 	case core.RuntimeEventSessionConfigured:
 		configured = true
 	}
+	_, promptFinished := event.(core.RuntimeEventPromptFinished)
 	var milestone *startupPhase
 	switch event := event.(type) {
 	case core.RuntimeEventConnected:
@@ -1816,7 +1985,7 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 			return recordedRuntimeEvent{}, err
 		}
 		*sessionConfiguration = sessionConfigurationReady
-	} else if restarting && sessionConfiguration.isReady() {
+	} else if (restarting || (promptFinished && !relay.isAcpReady())) && sessionConfiguration.isReady() {
 		// Allow dispatch again only after the fresh bridge configures
 		// itself. Its failure is no longer a failure to open this worker's
 		// session.
@@ -1837,21 +2006,21 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 // ACP runtime before admitting a checkpoint barrier. A command event may
 // itself materialize several durable observations, and queued notification
 // events belong to the cut ahead of any waiting barrier.
-func recordRuntimeEventBatch(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, first core.RuntimeEvent, events <-chan core.RuntimeEvent, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
+func recordRuntimeEventBatch(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, first core.RuntimeEvent, events *runtimeEventReceiver, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
 	stopped, err := recordOneRuntimeEvent(ctx, relay, inFlight, first, events, sessionConfiguration, userShells, monitors, capture, startup, subagents)
 	if err != nil || stopped {
 		return stopped, err
 	}
-	return recordQueuedRuntimeEvents(ctx, relay, inFlight, events, sessionConfiguration, userShells, monitors, len(events), capture, startup, subagents)
+	return recordQueuedRuntimeEvents(ctx, relay, inFlight, events, sessionConfiguration, userShells, monitors, events.len(), capture, startup, subagents)
 }
 
 // recordQueuedRuntimeEvents records at most maximum events already queued,
 // without waiting for more. A closed event channel interrupts the commands
 // in flight and stops the coordinator.
-func recordQueuedRuntimeEvents(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, events <-chan core.RuntimeEvent, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, maximum int, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
+func recordQueuedRuntimeEvents(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, events *runtimeEventReceiver, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, maximum int, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
 	for recorded := 0; recorded < maximum; recorded++ {
 		select {
-		case event, open := <-events:
+		case event, open := <-events.receiver():
 			if !open {
 				if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
 					return false, err
@@ -1989,7 +2158,9 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 	case core.RuntimeEventNativeAgent:
 		return observe(core.RelayObservationNativeAgent{Event: event.Event})
 	case core.RuntimeEventNativeGoalResumeSent:
-		relay.nativeGoalResumeSent(event.ResumeID, event.Goal)
+		if err := relay.nativeGoalResumeSent(event.ResumeID, event.Goal); err != nil {
+			return err
+		}
 		event.Applied.Acknowledge()
 	case core.RuntimeEventNativeGoalResumeRejected:
 		relay.nativeGoalResumeRejected(event.ResumeID)
@@ -2023,6 +2194,12 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			PermissionDecision: event.PermissionDecision,
 		})
 	case core.RuntimeEventPromptFinished:
+		if relay.operatorAway.takeRestartAfterPrompt(event.RequestID) {
+			relay.ClearAcpReadiness()
+			if event.Diagnostic != nil && event.Diagnostic.Code != nil && *event.Diagnostic.Code == "local_session_busy" {
+				relay.recordMcodeStaleTurn(event.RequestID)
+			}
+		}
 		delete(inFlight, event.RequestID)
 		return complete(event.RequestID, core.RelayCommandOutcomePrompt{
 			StopReason: event.StopReason,
@@ -2624,6 +2801,8 @@ func checkpointChange(request core.RelayRequest) CheckpointChange {
 	switch request := request.(type) {
 	case core.RelayRequestReserveIdle:
 		return CheckpointChangeBegin{Value: request.CommandID}
+	case core.RelayRequestReserveSuspendIdle:
+		return CheckpointChangeBegin{Value: request.CommandID}
 	case core.RelayRequestSubmit:
 		switch command := request.Command.(type) {
 		case core.RelayCommandBeginCheckpoint:
@@ -2688,7 +2867,9 @@ func releaseCheckpointBarriers(relay *RelayCell, dispatchWake *dispatchWakeChann
 func wakeDispatch(relay *RelayCell, dispatchWake *dispatchWakeChannel) error {
 	checkpointOnly, err := func() (bool, error) {
 		return RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
-
+			if guard.isQuiesced() {
+				return true, nil
+			}
 			if guard.OperationalState().CheckpointOnly {
 				return true, guard.DispatchCheckpointOnly()
 			}

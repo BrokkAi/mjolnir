@@ -262,7 +262,15 @@ The current Rust reference is a read-only git worktree at `/home/ryansvihla/.cac
 
 ## Plan of Work
 
-Milestone 1 is the next and only authorised work: write `tests/e2e/go_port_scenarios.py` (modelled on the existing scripts in `tests/e2e/`, which take `--mj <binary> --instance <name>`), make it pass on the all-Rust control, then make it pass with the Go worker by fixing the Go code, each fix through the gates. In parallel, fix the audit's high-severity test gaps in the worker and core through the reviewer gate. Report to the owner per scenario, then stop for the owner's decision.
+Current work (2026-12-07, owner: "do it all ... then build the rest of the code needed .. skipping reviews .. then one big comparison at the end"):
+
+1. Net diff to Rust master 1087a9799: done by eight parallel agents (core in two halves, then worker in two halves, store, cli, checkpoint/buildcache/transcript, and the smaller packages); an integration pass makes every package build and pass, then `replayed-through` is set to 1087a9799.
+2. The crates with no Go port, in dependency order, each as a Go package under `go/internal/` with the core-brief rules: mj-session-runtime (1.8 MB of Rust; session_manager, worker_client, the rest), then mj-controller (4.6 MB), mj-server (2.3 MB with `web`) and mj-review-host (0.5 MB), then mj-setup (0.4 MB), then mj-daemon (4.7 MB; daemon, server_runtime, pollers). For each crate one agent first writes every declaration (types, constants, function signatures with `panic("unported: ...")` bodies) so its dependents compile; then several agents fill the bodies and port the tests in parallel by module, at most about six at once because builds share 8 cores and 15 GB. Last, the `panic("unported")` bodies left in ported packages (cli 284, sessionwiki 144, profilecatalog 38, brokksessionwiki 38, workerlaunch 18, daemon 7, sessionruntime 4).
+3. One comparison of the Go build against Rust at the end: the e2e scenario suite against both, and the Go binaries in place of the Rust ones.
+
+The older plan below (Milestone 1) is kept for its history:
+
+Milestone 1 was the next and only authorised work at the time: write `tests/e2e/go_port_scenarios.py` (modelled on the existing scripts in `tests/e2e/`, which take `--mj <binary> --instance <name>`), make it pass on the all-Rust control, then make it pass with the Go worker by fixing the Go code, each fix through the gates. In parallel, fix the audit's high-severity test gaps in the worker and core through the reviewer gate. Report to the owner per scenario, then stop for the owner's decision.
 
 
 ## Concrete Steps

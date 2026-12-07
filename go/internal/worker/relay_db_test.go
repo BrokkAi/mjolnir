@@ -107,7 +107,7 @@ func dbExec(conn relayDBExecer, query string, args ...any) {
 // dbPersist is the transaction around persist_snapshot_diff.
 func dbPersist(conn *relayDBConnection, prev *core.RelaySnapshot, next *core.RelaySnapshot) {
 	tx := dbMust(conn.begin(false))
-	dbNoErr(relayDBPersistSnapshotDiff(tx, prev, next))
+	dbMust(relayDBPersistSnapshotDiff(tx, prev, next))
 	dbNoErr(tx.Commit())
 }
 
@@ -837,7 +837,7 @@ func TestChangingOneKeyedColumnDoesNotSerializeTheOther(t *testing.T) {
 	oldB := map[string]int{"key": 1}
 	newB := map[string]int{"key": 2}
 	tx := dbMust(conn.begin(false))
-	dbNoErr(relayDBSyncPairs(tx, relayDBKeyedTable{"commands", "command_id", "handled_json", "dispatch_json"},
+	dbMust(relayDBSyncPairs(tx, relayDBKeyedTable{"commands", "command_id", "handled_json", "dispatch_json"},
 		unchanged, unchanged, oldB, newB))
 	dbNoErr(tx.Commit())
 	var handled, dispatch string

@@ -65,7 +65,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 	}()
 	home := profile
 	if harness.NestedHome() {
-		home = filepath.Join(profile, harness.ID())
+		home = filepath.Join(profile, harness.ProductLeaf())
 	}
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return "", err
@@ -129,7 +129,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 				return "", err
 			}
 		}
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		if err := reviewerStageJSON(source, home, "settings.json", "hooks", "permissions"); err != nil {
 			return "", err
 		}

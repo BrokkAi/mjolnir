@@ -21,7 +21,7 @@ func TestClearBridgeRetirementReleasesResumesBeforeSuccessOrRollback(t *testing.
 			rtWithRelayLock(cell, func(state *DurableRelay) {
 				submitRelay(state, "clear-request", core.RelayCommandClearContext{})
 				rtEqual(t, len(rtMust(state.ClaimPendingCommands(true))), 1)
-				state.nativeGoalResumeSent(1, nil)
+				rtNoErr(state.nativeGoalResumeSent(1, nil))
 			})
 			var cut *LiveBaselineReceiver
 			rtWithRelayLock(cell, func(state *DurableRelay) { cut = state.ReserveLiveBaseline() })
@@ -36,7 +36,7 @@ func TestClearBridgeRetirementReleasesResumesBeforeSuccessOrRollback(t *testing.
 			// Retiring the old bridge must not retire a later bridge's work
 			// when either outcome of the clear is subsequently applied.
 			if replacementHasResume {
-				rtWithRelayLock(cell, func(state *DurableRelay) { state.nativeGoalResumeSent(2, nil) })
+				rtWithRelayLock(cell, func(state *DurableRelay) { rtNoErr(state.nativeGoalResumeSent(2, nil)) })
 			}
 			rtNoCut(t, cut)
 			var outcome core.RuntimeEvent = core.RuntimeEventCommandRejected{

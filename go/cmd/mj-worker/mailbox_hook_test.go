@@ -380,6 +380,7 @@ func TestALostDrainResponseKeepsMailboxEventsForARestartedWorker(t *testing.T) {
 		t.Fatalf("drain during a live lease %#v", stillLeased.Body)
 	}
 	_ = listener.Close()
+	relay.Shutdown() // drop(relay): the restarted worker takes the root's lock.
 
 	if err := os.Remove(fixture.socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
@@ -451,6 +452,7 @@ func TestAnUnacknowledgedHookOutputCanBeDeliveredAgainAfterRestart(t *testing.T)
 		t.Fatal("an unacknowledged output was journaled as delivered")
 	}
 	_ = listener.Close()
+	relay.Shutdown() // drop(relay): the restarted worker takes the root's lock.
 
 	if err := os.Remove(fixture.socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)

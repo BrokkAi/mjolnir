@@ -257,6 +257,9 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		standInMust(err, "record the configured session")
 		s.configured = true
 	}
+	if standInExists(filepath.Join(root, "test-native-not-ready")) {
+		relay.setAcpReady(false)
+	}
 	if standInSubmits[core.RelayCommandBeginCheckpoint](request.Request) {
 		state := relay.OperationalState()
 		if !checkpointOnly && !state.NativeSessionIsReady() {
@@ -500,6 +503,14 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		response.ProtocolVersion = min(maxProtocol, core.RelayProtocolVersion)
 	}
 	disconnected := core.WriteRelayFrame(writer, response) != nil
+	bufferedTurn := filepath.Join(root, "idle-suspend-buffered-turn")
+	if reservation, ok := response.Body.(core.RelayResponseBodyOk); ok && standInExists(bufferedTurn) {
+		if suspend, ok := reservation.Payload.(core.RelayResponsePayloadSuspendReservation); ok && suspend.Ordinal != nil {
+			standInMust(os.Remove(bufferedTurn), "remove the buffered turn marker")
+			_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()})
+			standInMust(err, "record a harness turn")
+		}
+	}
 	if checkpointOnly {
 		standInMust(relay.DispatchCheckpointOnly(), "dispatch the checkpoint-only relay")
 	}
@@ -1396,6 +1407,9 @@ func openLeasedRelay(root string) *DurableRelay {
 	standInJournalOwner = lock
 	relay, err := DurableRelayOpen(root, core.LeasedRelaySession, "1.0.0")
 	standInMust(err, "open the test relay journal")
+	if standInExists(filepath.Join(root, "report-acp-ready")) {
+		relay.setAcpReady(true)
+	}
 	if _, ok := os.LookupEnv(core.ClearMailboxControl); ok {
 		relay.SetTurnVerdictHarness(core.HarnessKindCodex)
 		if relay.OperationalState().NativeSessionID == nil {
@@ -1440,6 +1454,32 @@ func policyTestOptions() []acpschema.SessionConfigOption {
 			Options:      choices,
 		},
 	}}
+}
+
+// SeedContextClear seeds a completed context clear in a stand-in worker's real
+// relay journal.
+func SeedContextClear(root, old, new string) {
+	relay, err := DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	standInMust(err, "open the stand-in relay")
+	defer relay.Shutdown()
+	_, err = relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: old})
+	standInMust(err, "record the opened session")
+	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	relay.setAcpReady(true)
+	commandID, err := core.NewCommandID("clear")
+	standInMust(err, "make the clear command id")
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "clear-request",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestSubmit{CommandID: commandID, Command: core.RelayCommandClearContext{}},
+	})
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		panic(fmt.Sprintf("%+v", response))
+	}
+	_, err = relay.ClaimPendingCommands(true)
+	standInMust(err, "claim the clear")
+	_, err = relay.RecordCommandCompleted(commandID, core.RelayCommandOutcomeContextCleared{NativeSessionID: new})
+	standInMust(err, "complete the clear")
 }
 
 // SeedSourceRelay is the source relay journal an in-place move starts from.

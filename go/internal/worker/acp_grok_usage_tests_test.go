@@ -258,7 +258,7 @@ func TestGrokLiveUsageReachesRuntimeCompletion(t *testing.T) {
 	events := eventsQueue.receiver()
 	shutdown, stop := context.WithCancel(context.Background())
 	driver := make(chan error, 1)
-	go func() { driver <- RunWithShutdown(shutdown, launch, requests, eventsQueue) }()
+	go func() { driver <- RunWithShutdown(shutdown, launch, requests, RuntimeEventSenderFrom(eventsQueue)) }()
 	requests <- CommandRequestPrompt{
 		RequestID: "live-usage",
 		Prompt:    []schema.ContentBlock{acpFeaturesText("Reply with exactly OK. Do not use tools.")},
