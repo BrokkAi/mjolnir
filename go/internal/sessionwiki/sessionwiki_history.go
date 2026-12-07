@@ -158,14 +158,20 @@ func historyRunBounded[T any](ctx context.Context, permits chan struct{}, timeou
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		defer func() { <-permits }()
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				done <- outcome{err: fmt.Errorf("history query task failed: panic: %v", recovered)}
-			}
+		var result outcome
+		func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					result = outcome{err: fmt.Errorf("history query task failed: panic: %v", recovered)}
+				}
+			}()
+			value, err := work(historyQueryBudget{ctx: budgetContext, deadline: deadline})
+			result = outcome{value: value, err: err}
 		}()
-		value, err := work(historyQueryBudget{ctx: budgetContext, deadline: deadline})
-		done <- outcome{value: value, err: err}
+		// The permit goes back the moment work returns, before the waiting
+		// caller hears of it.
+		<-permits
+		done <- result
 	}()
 	backstop := time.NewTimer(timeout + historyBackstop)
 	defer backstop.Stop()
