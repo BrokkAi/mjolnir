@@ -38,7 +38,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -73,52 +72,6 @@ func groupDPaused(t *testing.T, test string, body func(t *testing.T)) {
 		return
 	}
 	synctest.Test(t, body)
-}
-
-// groupDNewFakeManager is newFakeManager for the tests that ask the process
-// gate whether anything holds daemon handoff admission. Rust's `new` ends
-// with its `updates` receiver dropped, so a session update published later
-// finds the feed closed and holds no admission; newFakeManager keeps the feed
-// open, and every later publication leaves a "session update" admission in
-// the process gate for nobody to drain. This is that function with the drop
-// written out.
-func groupDNewFakeManager(t *testing.T, session string) *fakeManager {
-	t.Helper()
-	channels, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
-	if err != nil {
-		t.Fatalf("remote manager: %v", err)
-	}
-	// The target is never dialled: this manager forwards every request to the
-	// test instead of to a worker.
-	channels.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{
-		SessionID: session,
-		Spec:      core.NewCommandSpec("true", nil),
-	}})
-	manager := &fakeManager{
-		t:         t,
-		session:   session,
-		control:   channels.Control,
-		requests:  channels.Requests,
-		publisher: channels.Publisher,
-		shutdown:  channels.Shutdown,
-		targets:   channels.Targets,
-	}
-	t.Cleanup(channels.Shutdown.Close)
-	ctx := testContext(t)
-	if err := manager.publisher.Publish(ctx, session, view(t, session, core.MaterializedExecutionStateIdle{})); err != nil {
-		t.Fatalf("publish the first view: %v", err)
-	}
-	if _, err := manager.control.WaitForSession(ctx, session, testWait); err != nil {
-		t.Fatalf("the fake manager manages the session: %v", err)
-	}
-	// Consume the initial publication like the daemon, then drop the feed.
-	for {
-		if _, ok := channels.Updates.TryRecv(); !ok {
-			break
-		}
-	}
-	channels.Updates.Wake.Close()
-	return manager
 }
 
 // groupDShutdown is `host.shutdown().await.unwrap()`.
@@ -718,7 +671,7 @@ func TestPushRecordingDoesNotBlockDaemonHandoff(t *testing.T) {
 		return
 	}
 	session := testSessionID("recording-handoff")
-	manager := groupDNewFakeManager(t, session)
+	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	host := SpawnIn(manager.control, pushConfig(), environment)
 	child := openPush(t, manager, host, environment)
@@ -759,7 +712,7 @@ func TestPushStateChangesDoNotBlockDaemonHandoff(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		session := testSessionID("state-handoff")
-		manager := groupDNewFakeManager(t, session)
+		manager := newFakeManager(t, session)
 		environment := newFakeEnvironment()
 		pendingPushFindings(environment)
 		host := SpawnIn(manager.control, pushConfig(), environment)
