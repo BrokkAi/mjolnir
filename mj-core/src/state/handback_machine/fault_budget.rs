@@ -18,6 +18,12 @@ pub(super) enum Fault {
     SnapshotRead,
     LocalHandback,
     FollowUp,
+    MarkerOriginalCommit,
+    MarkerFailedCommit,
+    MarkerReconcile,
+    MarkerFailedQuery,
+    MarkerOriginalQuery,
+    MarkerRecoveryQuery,
 }
 impl Fault {
     pub(super) fn bit(self) -> u64 {

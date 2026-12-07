@@ -255,7 +255,14 @@ fn fault_property(fault: Fault) -> Property<HandbackModel> {
                 s.faults.fired(Fault::LocalHandback)
             })
         }
-        Fault::SnapshotRead | Fault::FollowUp => {
+        Fault::SnapshotRead
+        | Fault::FollowUp
+        | Fault::MarkerOriginalCommit
+        | Fault::MarkerFailedCommit
+        | Fault::MarkerReconcile
+        | Fault::MarkerFailedQuery
+        | Fault::MarkerOriginalQuery
+        | Fault::MarkerRecoveryQuery => {
             unreachable!("this scenario does not use that request")
         }
     }
