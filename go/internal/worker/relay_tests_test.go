@@ -370,7 +370,7 @@ func TestRelayTimingPersistenceCountersTrackMailboxChunksAndAcknowledgements(t *
 	_, count, _ := requestMailboxDrainForTest(t, relay, "empty")
 	rtEqual(t, count, 0)
 	rtEqual(t, relay.timing.drainMailboxPersists, before.drainMailboxPersists)
-	rtNoErr(relay.RecordSessionUpdate(agentTextChunk("chunk")))
+	rtMust(relay.RecordSessionUpdate(agentTextChunk("chunk")))
 	rtEqual(t, relay.timing.agentMessageChunkAppends, before.agentMessageChunkAppends+1)
 	submitRelay(relay, "timing-deliver-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("timing", false)})
 	_, count, lease := requestMailboxDrainForTest(t, relay, "drain")

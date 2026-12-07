@@ -663,8 +663,8 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	if !reflect.DeepEqual(openai.ProfileUsage, hourly.ProfileUsage) {
 		t.Fatalf("openai profile usage %+v, want %+v", openai.ProfileUsage, hourly.ProfileUsage)
 	}
-	codex2Profile := "codex2"
-	openaiCodex2 := onProvider(&codex2Profile)
+	codex2Choice := "codex2"
+	openaiCodex2 := onProvider(&codex2Choice)
 	if !reflect.DeepEqual(openaiCodex2.Sessions, codex2.Sessions) {
 		t.Fatalf("openai codex2 sessions %+v, want %+v", openaiCodex2.Sessions, codex2.Sessions)
 	}
