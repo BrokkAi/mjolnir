@@ -373,8 +373,7 @@ func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core
 	if hint, ok := preparation.RecoveryHint(); ok {
 		wizard.preparing = false
 		wizard.preparation = nil
-		failure := hint
-		wizard.preparationError = &failure
+		wizard.preparationError = PreparationIssueRecoveryHint(hint)
 		return true
 	}
 	if preview := preparation.ContainerUpgrade; preview != nil {
@@ -409,8 +408,7 @@ func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID ui
 	wizard.preparing = false
 	wizard.preparation = nil
 	wizard.preparationRequestID = nil
-	failure := message
-	wizard.preparationError = &failure
+	wizard.preparationError = PreparationIssueFailed(message)
 	wizard.form.Focus(WizardControlSubmit)
 	return true
 }

@@ -773,7 +773,7 @@ type ReviewWizardView struct {
 	submitLabel        string
 	moving             bool
 	preparing          bool
-	preparationError   *string
+	preparationError   PreparationIssue
 	submitEnabled      bool
 	activeInterruption bool
 	// inPlaceMove is true when the prepared move keeps the environment and
@@ -917,9 +917,16 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		if view.preparing {
 			lines = append(lines, blank, chat.StyledLine("Checking move destination…", mutedForeground))
 		} else if view.preparationError != nil {
+			var message string
+			switch issue := view.preparationError.(type) {
+			case PreparationIssueFailed:
+				message = "Move preparation failed: " + string(issue)
+			case PreparationIssueRecoveryHint:
+				message = string(issue)
+			}
 			lines = append(lines,
 				blank,
-				chat.StyledLine(*view.preparationError, errorStyle),
+				chat.StyledLine(message, errorStyle),
 				blank,
 				chat.StyledLine("Press Retry to check the destination again.", mutedForeground),
 			)

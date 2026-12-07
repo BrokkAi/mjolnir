@@ -774,7 +774,10 @@ func (w *ResumeWizard) RememberContainerSize() (bool, bool) {
 }
 
 func (w *ResumeWizard) LaunchError() (string, bool) {
-	for _, failure := range []*string{w.preparationError, w.preflightError, w.mounts.error} {
+	if w.preparationError != nil {
+		return w.preparationError.Text(), true
+	}
+	for _, failure := range []*string{w.preflightError, w.mounts.error} {
 		if failure != nil {
 			return *failure, true
 		}
