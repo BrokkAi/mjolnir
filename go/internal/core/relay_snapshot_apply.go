@@ -6,6 +6,7 @@ package core
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -382,6 +383,24 @@ func ApplyRelayEvent(snapshot *RelaySnapshot, event *RelayEvent) error {
 	return nil
 }
 
+// agentCapabilitiesAsRead is capabilities as a reader of their serialized form
+// has them. Rust holds each capability group of AgentCapabilities by value, so
+// a group the agent left out is the default group. acp-go holds them by
+// pointer, writes a nil one as the default group and reads it back as a
+// non-nil one. The snapshot keeps the read-back form, so that a snapshot
+// reloaded from the database equals the one that was committed.
+func agentCapabilitiesAsRead(capabilities acpschema.AgentCapabilities) (acpschema.AgentCapabilities, error) {
+	encoded, err := json.Marshal(capabilities)
+	if err != nil {
+		return acpschema.AgentCapabilities{}, err
+	}
+	var read acpschema.AgentCapabilities
+	if err := json.Unmarshal(encoded, &read); err != nil {
+		return acpschema.AgentCapabilities{}, err
+	}
+	return read, nil
+}
+
 func applyObservation(snapshot *RelaySnapshot, event *RelayEvent) error {
 	switch observation := event.Observation.(type) {
 	case RelayObservationManagedSubagentConfigured:
@@ -416,7 +435,10 @@ func applyObservation(snapshot *RelaySnapshot, event *RelayEvent) error {
 			snapshot.Steering = &steering
 		}
 	case RelayObservationAgentInitialized:
-		capabilities := observation.Capabilities
+		capabilities, err := agentCapabilitiesAsRead(observation.Capabilities)
+		if err != nil {
+			return fmt.Errorf("agent capabilities: %w", err)
+		}
 		snapshot.AgentCapabilities = &capabilities
 		snapshot.AgentInfo = observation.AgentInfo
 		snapshot.Runtime = nil
