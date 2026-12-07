@@ -240,6 +240,10 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
   Rationale: the owner's choice. Building once per batch removed the build time that made the earlier Sonnet batches slow, and the Opus review still checks every batch against Rust.
   Date/Author: 2026-12-04, agent with the owner.
 
+- Decision (2026-12-07, owner): stop the per-batch reviews from batch 50 on, to finish the replay as soon as possible. Writers stay on Claude Sonnet 5.5 at xhigh effort; each batch still has its one build-and-test run, and the coordinator still runs worker and store whole in the background (no model cost). Findings already queued from reviews 47 to 49 wait for a cleanup batch after the replay reaches master.
+  Rationale: the owner's choice, after the replay settled at two to three times Rust's commit rate.
+  Date/Author: 2026-12-07, agent with the owner.
+
 ## Outcomes & Retrospective
 
 As of 2026-11-24: about 590k of 925k Rust lines are translated and their ported tests pass, but no Go part has yet been shown to work in a real system, and the first attempt to do so failed. Spent so far: about 28M agent tokens in the workflows that completed and reported totals (mj-core 8.4M, layer 1 4.8M, layer 2 7.8M, audit 6.8M), plus the layers 1 to 5 run, the sync and several fix agents, which were stopped before reporting and are not measured; the true total is well above that. Lessons are encoded in "How to work": validate against the real system from the first slice, go top-down from what users run, gate every merge, keep one Rust baseline, report by working scenarios.
