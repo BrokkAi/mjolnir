@@ -304,6 +304,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes musl-tools
 
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-worker-x64
+
       - name: Build static worker
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
@@ -351,6 +355,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes musl-tools
 
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-worker-arm64
+
       - name: Build static worker
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
@@ -397,6 +405,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes libasound2-dev
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-linux-x64-${{ hashFiles('scripts/setup-linux-cli-toolchain.sh') }}
+          workspaces: |
+            . -> target/release-cli
+            .
 
       - name: Install pinned Linux CLI toolchain
         run: bash scripts/setup-linux-cli-toolchain.sh
@@ -505,6 +520,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes libasound2-dev
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-linux-arm64-${{ hashFiles('scripts/setup-linux-cli-toolchain.sh') }}
+          workspaces: |
+            . -> target/release-cli
+            .
 
       - name: Install pinned Linux CLI toolchain
         run: bash scripts/setup-linux-cli-toolchain.sh
@@ -617,6 +639,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: ${{ matrix.target }}
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-macos-${{ matrix.target }}
 
       - name: Build native binaries
         run: cargo build --release --locked -p brokk-mjolnir -p brokk-mj-worker -p brokk-mj-voice-worker --target "$TARGET"
@@ -790,6 +816,10 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: x86_64-pc-windows-msvc
+
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: release-windows-x64
 
       - name: Build controller
         run: cargo build --release --locked -p brokk-mjolnir --target x86_64-pc-windows-msvc
