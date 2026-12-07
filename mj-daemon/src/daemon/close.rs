@@ -824,15 +824,14 @@ impl RuntimeState {
         self: &Arc<Self>,
         parent_session_id: &str,
     ) -> Result<()> {
-        // One controller snapshot names the children to probe and supplies
-        // their titles. What is stopped, and what the parent's notice says was
-        // stopped, is one set: the children the durable walk below finds. A
-        // child that registered after the snapshot is in that set too, with
-        // its liveness unknown because it was not probed.
-        let controller = blocking(Controller::load).await?;
-        let children = controller.state.active_borrowers(parent_session_id);
-        // Whether a child is still waiting on processes it started is the
-        // worker's to say, so it is read from the live sessions.
+        // The probes only observe. The daemon's in-memory view says whom to
+        // probe; whether a child is still waiting on processes it started is
+        // the worker's to say.
+        let children = self
+            .owner()
+            .controller()
+            .state
+            .active_borrowers(parent_session_id);
         let mut liveness = std::collections::BTreeMap::new();
         for child_id in &children {
             liveness.insert(child_id.clone(), self.work_liveness(child_id).await);
@@ -840,6 +839,12 @@ impl RuntimeState {
         let (stopped, children) = blocking({
             let parent_session_id = parent_session_id.to_owned();
             move || {
+                // One durable view, loaded after the probes, decides both whom
+                // this stops and whom the parent's notice names; liveness is
+                // looked up in the probe map and is Unknown for a child that
+                // was not probed. A child registered during the probes is
+                // stopped and named; one that stopped itself is neither.
+                let controller = Controller::load()?;
                 let peers =
                     mj_controller::database::bound_environment_member_ids(&parent_session_id)?;
                 let liveness_of = |child_id: &str| {
