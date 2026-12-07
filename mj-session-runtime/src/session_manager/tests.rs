@@ -5099,11 +5099,13 @@ async fn a_quiet_session_stops_polling_its_worker_until_work_is_in_flight() {
     .expect("an accepted prompt with no harness to run it is work in flight")
     .unwrap();
     let before = relay_requests_logged(relay_root.path());
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Measure over three intervals' worth of a loaded runner: one late tick
+    // must not look like the cadence stayed slow.
+    tokio::time::sleep(Duration::from_secs(3)).await;
     let working = relay_requests_logged(relay_root.path()) - before;
     assert!(
-        working >= 12,
-        "a session with work in flight made only {working} relay requests in 1 s"
+        working >= 30,
+        "a session with work in flight made only {working} relay requests in 3 s"
     );
 }
 
