@@ -4,6 +4,9 @@
 //! park or unpark. The work itself is in `mj_controller::controller::subagent_park`.
 
 use super::*;
+use mj_core::state::child_park_machine::{
+    self, ChildLife, StartupRejection, StartupRejectionInput, StartupSettlement,
+};
 
 /// How long a whole park may run: an idle reservation, one stop, one write.
 const PARK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -11,27 +14,17 @@ const PARK_TIMEOUT: Duration = Duration::from_secs(120);
 /// Preparation may download a harness; it holds no daemon handoff admission.
 const UNPARK_TIMEOUT: Duration = Duration::from_secs(600);
 
-pub(super) fn startup_worker_is_terminal(state: Option<SessionState>) -> bool {
-    matches!(
-        state,
-        None | Some(
-            SessionState::Error
-                | SessionState::Lost
-                | SessionState::Stopped
-                | SessionState::DestroyedWithDataLoss
-        )
-    )
-}
+pub(super) use mj_core::state::child_park_machine::startup_worker_is_terminal;
 
 async fn startup_worker_stopped(session_id: &str) -> Result<bool> {
     let id = session_id.to_owned();
     let record =
         blocking(move || mj_controller::database::read_durable_session_record(&id)).await?;
-    Ok(record.is_none_or(|record| {
-        // A readiness failure can record Error while the worker still holds its target.
-        startup_worker_is_terminal(Some(record.state))
-            && (record.state != SessionState::Error || record.target.is_none())
-    }))
+    Ok(
+        child_park_machine::startup_rejection(&StartupRejectionInput {
+            record: record.map(|record| (record.state, record.target.is_some())),
+        }) == StartupRejection::AlreadyStopped,
+    )
 }
 
 impl RuntimeState {
@@ -156,7 +149,7 @@ impl RuntimeState {
     pub async fn park_subagent(
         self: &Arc<Self>,
         child_session_id: String,
-    ) -> Result<mj_controller::controller::ParkOutcome> {
+    ) -> Result<child_park_machine::ParkOutcome> {
         self.stop_idle_subagent(child_session_id, None).await
     }
 
@@ -168,8 +161,6 @@ impl RuntimeState {
         group_id: &str,
         cause: &str,
     ) -> Result<bool> {
-        use mj_controller::controller::ParkOutcome;
-
         let (parent_session_id, is_reviewer) = self
             .owner()
             .controller()
@@ -184,19 +175,19 @@ impl RuntimeState {
             })
             .unwrap_or((None, false));
         if !startup_worker_stopped(child_session_id).await? {
-            match self
+            let outcome = self
                 .stop_idle_subagent(child_session_id.to_owned(), Some(cause.to_owned()))
-                .await?
-            {
-                ParkOutcome::Parked => {}
-                ParkOutcome::Busy => {
+                .await?;
+            match child_park_machine::startup_settlement(outcome) {
+                StartupSettlement::PublishFailure => {}
+                StartupSettlement::LeaveRunning => {
                     tracing::info!(
                         session_id = child_session_id,
                         "child worker took work before startup rejection settled"
                     );
                     return Ok(false);
                 }
-                ParkOutcome::NotRunning => ensure!(
+                StartupSettlement::ConfirmStopped => ensure!(
                     startup_worker_stopped(child_session_id).await?,
                     "child worker termination is still unconfirmed"
                 ),
@@ -229,28 +220,30 @@ impl RuntimeState {
         self: &Arc<Self>,
         child_session_id: String,
         failure: Option<String>,
-    ) -> Result<mj_controller::controller::ParkOutcome> {
+    ) -> Result<child_park_machine::ParkOutcome> {
         let housekeeping = failure.is_none();
         let work = move |state: Arc<Self>, session_id: String, _cancelled, session_admission| async move {
             // A park is short and not cancellable: a close that asks for
             // the child waits for it instead, so it never finds a worker
             // stopped under a record that still says running.
-            if state.close_is_requested(&session_id) {
-                return Ok(DaemonLifecycleResult::Park(
-                    mj_controller::controller::ParkOutcome::NotRunning,
-                ));
-            }
             // The parent may have answered the child while its turn was
             // ending; the message is in the outbox before the worker has
             // it, so the park decision, serialized here, sees it. A
             // failed start has no task to lose.
-            if failure.is_none() && {
+            let undelivered_mail = failure.is_none() && {
                 let child = session_id.clone();
                 blocking(move || mj_controller::database::child_has_undelivered_mail(&child))
                     .await?
-            } {
+            };
+            if let Some(decision) = child_park_machine::park_precheck(
+                state.close_is_requested(&session_id),
+                failure.is_some(),
+                undelivered_mail,
+            ) {
                 return Ok(DaemonLifecycleResult::Park(
-                    mj_controller::controller::ParkOutcome::Busy,
+                    decision
+                        .outcome()
+                        .expect("a precheck decision is an outcome"),
                 ));
             }
             // The park refuses while the harness tracks background
@@ -305,7 +298,7 @@ impl RuntimeState {
                     session_id = child_session_id,
                     "parking deferred while worker lifecycle is busy"
                 );
-                return Ok(mj_controller::controller::ParkOutcome::Busy);
+                return Ok(child_park_machine::ParkOutcome::Busy);
             }
             result => result?,
         };
@@ -325,7 +318,7 @@ impl RuntimeState {
         self.wait_for_subagent_park(&child_session_id).await;
         let parked = self
             .session_state(&child_session_id)
-            .is_some_and(|state| state == SessionState::Parked);
+            .is_some_and(|state| ChildLife::of(state, false, false) == ChildLife::Parked);
         if parked {
             self.run_lifecycle(
                 child_session_id.clone(),

@@ -604,7 +604,12 @@ async fn deliver_mailbox_event_with_machine(
     use mj_core::mailbox::delivery_machine::{self, DeliveryEffect, DeliveryEvent};
     let observation = DeliveryEvent::RecipientObserved {
         moving,
-        parked: record.state == mj_core::state::SessionState::Parked,
+        parked: mj_core::state::child_park_machine::ChildLife::of(
+            record.state,
+            state.subagent_park_running(session_id),
+            false,
+        )
+        .wants_wake(),
         unpark: unpark_parked,
     };
     let (record, wake) = match delivery_machine::step(machine, observation).as_slice() {

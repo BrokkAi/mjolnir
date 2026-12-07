@@ -762,7 +762,7 @@ impl ApiBackend {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 continue;
             }
-            if record.state == SessionState::Parked || self.exports.subagent_park_running(child) {
+            if self.child_life(&record).wants_wake() {
                 match self.unpark_child(child).await {
                     Err(error)
                         if mj_core::refusal::Refusal::of(&error).is_some_and(|refusal| {
@@ -898,8 +898,7 @@ impl ApiBackend {
                     if self
                         .exports
                         .session_record(child)
-                        .is_some_and(|r| r.state == SessionState::Parked)
-                        || self.exports.subagent_park_running(child)
+                        .is_some_and(|record| self.child_life(&record).wants_wake())
                     {
                         // The existing park admission explicitly refused the
                         // command. Re-enter readiness with the same identity.

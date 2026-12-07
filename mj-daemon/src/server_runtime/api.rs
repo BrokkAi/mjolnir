@@ -17,6 +17,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
+use mj_core::state::child_park_machine::ChildLife;
 use mj_core::state::{MaterializedExecutionState, SessionState};
 use mj_core::subagent::{ReportState, bounded_report};
 
@@ -2433,6 +2434,19 @@ impl ApiBackend {
         }
     }
 
+    /// The one answer to "is this child parked or parking": the record and
+    /// the lifecycle registry's park, read together by the caller's record.
+    fn child_life(
+        &self,
+        record: &mj_core::state::SessionRecord,
+    ) -> mj_core::state::child_park_machine::ChildLife {
+        mj_core::state::child_park_machine::ChildLife::of(
+            record.state,
+            self.exports.subagent_park_running(&record.id),
+            false,
+        )
+    }
+
     /// Start a parked child's worker again and wait until its session can
     /// take a prompt. Returns whether there was a park to wait for or undo; a
     /// running child with no park in progress needs nothing and returns
@@ -2441,8 +2455,7 @@ impl ApiBackend {
         let parked = self
             .exports
             .session_record(child_id)
-            .is_some_and(|record| record.state == SessionState::Parked)
-            || self.exports.subagent_park_running(child_id);
+            .is_some_and(|record| self.child_life(&record).wants_wake());
         if !parked {
             return Ok(false);
         }
@@ -2680,11 +2693,10 @@ impl ApiBackend {
             },
         ) in children.iter_mut().zip(observations)
         {
-            if parking
-                && record
-                    .as_ref()
-                    .is_some_and(|record| record.state == SessionState::Parked)
-            {
+            if record.as_ref().is_some_and(|record| {
+                record.state == SessionState::Parked
+                    && ChildLife::of(record.state, parking, false) == ChildLife::Parking
+            }) {
                 progress.state = ChildState::WaitingForWorker;
                 continue;
             }
