@@ -66,6 +66,32 @@ pub(super) async fn suspend_after_acceptance_test_hook() {
     }
 }
 
+#[cfg(unix)]
+static CHILD_CLOSE_BEFORE_COMMIT_HOOK: std::sync::Mutex<
+    Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+> = std::sync::Mutex::new(None);
+#[cfg(unix)]
+static CHILD_CLOSE_AFTER_COMMIT_HOOK: std::sync::Mutex<
+    Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+pub(super) async fn child_close_before_commit_test_hook() {
+    let hook = CHILD_CLOSE_BEFORE_COMMIT_HOOK.lock().unwrap().clone();
+    if let Some((reached, resume)) = hook {
+        reached.notify_one();
+        resume.notified().await;
+    }
+}
+#[cfg(unix)]
+pub(super) async fn child_close_after_commit_test_hook() {
+    let hook = CHILD_CLOSE_AFTER_COMMIT_HOOK.lock().unwrap().clone();
+    if let Some((reached, resume)) = hook {
+        reached.notify_one();
+        resume.notified().await;
+    }
+}
+
 #[test]
 fn newer_daemon_protocol_requires_updating_the_client() {
     let metadata = |protocol_version| DaemonMetadata {
@@ -13035,6 +13061,79 @@ async fn parked_borrower_close_commits_before_acceptance_and_respects_cancellati
     resume.notify_one();
     let _ = RuntimeState::wait_lifecycle_result(started.result).await;
     *SUSPEND_AFTER_ACCEPTANCE_HOOK.lock().unwrap() = None;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn parked_child_close_request_arbitrates_cancellation_before_destroying() {
+    const NAME: &str = "parked_child_close_request_arbitrates_cancellation_before_destroying";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Child close arbitration").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let parent_id = "11111111111111111111111111111111";
+    let mut parent = runtime_test_session(parent_id, &workspace.id, SessionState::Running);
+    parent.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: root.path().join(parent_id),
+    }));
+    mj_controller::database::save_session(&parent).unwrap();
+    let cancelled_id = "22222222222222222222222222222222";
+    let committed_id = "33333333333333333333333333333333";
+    parked_child(root.path(), cancelled_id, parent_id, &workspace.id);
+    parked_child(root.path(), committed_id, parent_id, &workspace.id);
+    let state = test_runtime_state_loading_the_store();
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *CHILD_CLOSE_BEFORE_COMMIT_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+    let task = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move {
+            state
+                .close_subagent_request(cancelled_id.into(), parent_id.into(), "cancelled".into())
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .unwrap();
+    let control = state.owner().lifecycle[cancelled_id].control.clone();
+    assert!(control.request_cancel("test cancellation"));
+    resume.notify_one();
+    let error = task.await.unwrap().unwrap_err();
+    assert!(format!("{error:#}").contains("operation cancelled before the session began to stop"));
+    let snapshot = mj_controller::database::actor_submission_check(cancelled_id, None).unwrap();
+    assert_eq!(snapshot.state, Some(SessionState::Parked));
+    assert_eq!(snapshot.close_kind, None);
+    *CHILD_CLOSE_BEFORE_COMMIT_HOOK.lock().unwrap() = None;
+
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *CHILD_CLOSE_AFTER_COMMIT_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+    let task = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move {
+            state
+                .close_subagent_request(committed_id.into(), parent_id.into(), "committed".into())
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .unwrap();
+    let control = state.owner().lifecycle[committed_id].control.clone();
+    assert!(control.is_committed());
+    assert!(!control.request_cancel("late cancellation"));
+    let snapshot = mj_controller::database::actor_submission_check(committed_id, None).unwrap();
+    assert_eq!(snapshot.state, Some(SessionState::Destroying));
+    assert_eq!(
+        snapshot.close_kind,
+        Some(mj_core::state::move_machine::CloseKind::Close)
+    );
+    resume.notify_one();
+    let _ = task.await.unwrap();
+    *CHILD_CLOSE_AFTER_COMMIT_HOOK.lock().unwrap() = None;
 }
 
 #[cfg(unix)]

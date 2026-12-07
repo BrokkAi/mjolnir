@@ -1207,10 +1207,9 @@ fn save_resumed_session_in_environment_to(
         )?;
     }
     update_lifecycle_fields(&tx, session)?;
-    tx.execute(
-        "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
-        [&session.id],
-    )?;
+    if session.state == SessionState::Stopped {
+        settle_close_kind(&tx, &session.id)?;
+    }
     if let Some(requests) = requests {
         super::state_io::update_container_requests(
             &tx,
@@ -1426,7 +1425,7 @@ fn install_adopted_session_with(
             expected_generation.unwrap_or(0),
         )?;
     }
-    tx.execute("UPDATE sessions SET state='disconnected', native_session_id=NULL, updated_at=?2, last_error=NULL WHERE session_id=?1", params![expected.id, updated_at])?;
+    tx.execute("UPDATE sessions SET state='disconnected', close_kind=NULL, native_session_id=NULL, updated_at=?2, last_error=NULL WHERE session_id=?1", params![expected.id, updated_at])?;
     let current = super::state_io::load_session_with(&tx, &expected.id, sessions_root)?
         .context("adopted session disappeared")?;
     tx.commit()?;
@@ -1541,7 +1540,7 @@ fn refuse_adoption_with(
     });
     current.updated_at = updated_at.to_owned();
     tx.execute(
-        "UPDATE sessions SET state=?2, last_error=?3, updated_at=?4 WHERE session_id=?1",
+        "UPDATE sessions SET state=?2, close_kind=NULL, last_error=?3, updated_at=?4 WHERE session_id=?1",
         params![
             current.id,
             current.state.as_str(),
@@ -1798,6 +1797,13 @@ pub fn save_suspension_intent_with_origins(
 
 /// Record a child's permanent close without changing its live lifecycle state.
 pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
+    record_permanent_child_close_intent_with_commit(session_id, || Ok(())).map(drop)
+}
+
+pub fn record_permanent_child_close_intent_with_commit(
+    session_id: &str,
+    commit: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<SessionRecord> {
     let session_id = session_id.to_owned();
     submit_database_write("record permanent child close intent", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1807,12 +1813,14 @@ pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
             &super::state_io::configured_sessions_root(),
         )?
         .with_context(|| format!("unknown session {session_id}"))?;
+        let previous = record.clone();
         if record.state == SessionState::Parked {
             let owns: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM environment_bindings b JOIN environments e USING (environment_id) WHERE b.session_id=?1 AND e.owner_session_id=?1)",
                 [&session_id], |row| row.get(0),
             )?;
             let next = if !owns {
+                commit()?;
                 Some(SessionState::Destroying)
             } else if record.target.is_some() {
                 Some(SessionState::Closing)
@@ -1841,7 +1849,7 @@ pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
             set_subagent_resume_with_parent_with(&tx, &session_id, false)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(previous)
     })
 }
 

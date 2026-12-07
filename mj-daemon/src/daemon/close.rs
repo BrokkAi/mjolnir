@@ -1282,11 +1282,23 @@ impl RuntimeState {
                 None,
                 true,
                 move |state, session_id, _cancelled, session_admission| async move {
+                    ensure!(
+                        !control.cancelled.load(Ordering::Acquire),
+                        "operation cancelled before the session began to stop"
+                    );
+                    #[cfg(all(test, unix))]
+                    super::tests::child_close_before_commit_test_hook().await;
                     let id = session_id.clone();
-                    blocking(move || {
-                        mj_controller::database::record_permanent_child_close_intent(&id)
+                    let commit_control = control.clone();
+                    let previous = blocking(move || {
+                        mj_controller::database::record_permanent_child_close_intent_with_commit(
+                            &id,
+                            move || Self::commit_close(&commit_control),
+                        )
                     })
                     .await?;
+                    #[cfg(all(test, unix))]
+                    super::tests::child_close_after_commit_test_hook().await;
                     state.reload_controller().await?;
                     state.publish_revision();
                     state
@@ -1295,7 +1307,7 @@ impl RuntimeState {
                             session_id,
                             control,
                             mj_core::suspend_consent::SuspendConsent::default(),
-                            None,
+                            (previous.state == SessionState::Parked).then_some(previous),
                             false,
                             None,
                             mj_core::state::move_machine::CloseKind::Close,
