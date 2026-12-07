@@ -700,3 +700,53 @@ func TestAtomicSuspendWireAndProtocolVersion(t *testing.T) {
 		t.Fatalf("refused %#v", reservation.Refused)
 	}
 }
+
+// Not a Rust test: serde writes AcceptedOrigin adjacently tagged (type, url)
+// and SyncRepository skips the default, and the retained capture is a
+// "retained" variant carrying the checkout.
+func TestAcceptedOriginAndRetainedCaptureWireForms(t *testing.T) {
+	for _, origin := range []struct {
+		value AcceptedOrigin
+		wire  string
+	}{
+		{AcceptedOrigin{}, `{"type":"not_accepted"}`},
+		{AcceptedOrigin{Kind: AcceptedOriginKindURL, URL: "https://example.test/repo"}, `{"type":"url","url":"https://example.test/repo"}`},
+		{AcceptedOrigin{Kind: AcceptedOriginKindNoOrigin}, `{"type":"no_origin"}`},
+		{AcceptedOrigin{Kind: AcceptedOriginKindPresentURLUnknown}, `{"type":"present_url_unknown"}`},
+	} {
+		encoded, err := json.Marshal(origin.value)
+		if err != nil || string(encoded) != origin.wire {
+			t.Fatalf("wrote %s (%v), want %s", encoded, err, origin.wire)
+		}
+		var decoded AcceptedOrigin
+		if err := json.Unmarshal([]byte(origin.wire), &decoded); err != nil || decoded != origin.value {
+			t.Fatalf("%s decoded as %#v (%v)", origin.wire, decoded, err)
+		}
+	}
+	for _, refused := range []string{`{"type":"url"}`, `{"type":"url","url":null}`, `{"type":"no_origin","url":"x"}`, `{"type":"other"}`, `null`} {
+		var decoded AcceptedOrigin
+		if err := json.Unmarshal([]byte(refused), &decoded); err == nil {
+			t.Fatalf("%s decoded as %#v", refused, decoded)
+		}
+	}
+	encoded, err := json.Marshal(SyncRepository{ID: "r", Checkout: "/r", AcceptedOrigin: AcceptedOrigin{Kind: AcceptedOriginKindNoOrigin}})
+	const wantRepository = `{"id":"r","checkout":"/r","primary":false,"origin_override":null,"accepted_origin":{"type":"no_origin"},"cutoff":null}`
+	if err != nil || string(encoded) != wantRepository {
+		t.Fatalf("wrote %s (%v), want %s", encoded, err, wantRepository)
+	}
+	var withNull SyncRepository
+	if err := json.Unmarshal([]byte(`{"id":"r","checkout":"/r","primary":false,"origin_override":null,"accepted_origin":null,"cutoff":null}`), &withNull); err == nil {
+		t.Fatal("a null accepted_origin decoded")
+	}
+
+	retained := RepositoryGitCapture{ID: "a", Capture: GitCaptureRetained{Checkout: "/retained"}}
+	encoded, err = json.Marshal(retained)
+	const wantCapture = `{"id":"a","capture":{"type":"retained","checkout":"/retained"}}`
+	if err != nil || string(encoded) != wantCapture {
+		t.Fatalf("wrote %s (%v), want %s", encoded, err, wantCapture)
+	}
+	var decodedCapture RepositoryGitCapture
+	if err := json.Unmarshal(encoded, &decodedCapture); err != nil || !reflect.DeepEqual(decodedCapture, retained) {
+		t.Fatalf("decoded %#v (%v)", decodedCapture, err)
+	}
+}
