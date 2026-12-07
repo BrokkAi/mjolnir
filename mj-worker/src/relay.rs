@@ -3275,6 +3275,7 @@ pub(crate) mod test_support {
         relay.operational_state().checkpoint_ready.unwrap()
     }
 
+    #[cfg(unix)]
     pub(crate) fn consume_test_claude_stop(relay: &mut DurableRelay, session_id: &str) -> bool {
         let update = serde_json::from_value(serde_json::json!({
             "sessionUpdate": "agent_message_chunk",
@@ -3675,7 +3676,7 @@ pub(crate) enum MonitorFinishOutcome {
     Retry,
 }
 
-#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 impl DurableRelay {
     pub(crate) fn register_monitor(
         &mut self,
