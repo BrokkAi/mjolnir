@@ -3789,7 +3789,7 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 func TestGoldenDashboardLayoutRender(t *testing.T) {
 	var output strings.Builder
 	notifications := publishedDashboard()
-	renderAppendDashboardGolden(&output, "older important card before a newer question", 120, 44, notifications)
+	renderAppendDashboardGolden(&output, "older important card with full-width actions above the conversation", 80, 44, notifications)
 	notifications.notificationSkip()
 	for _, character := range "I'll investigate." {
 		notifications.HandleKey(key(character))

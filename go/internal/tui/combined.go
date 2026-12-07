@@ -680,7 +680,13 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	// The Sessions pane is as wide as the sidebar; its rows are laid out
 	// once, for both the sizes asked here and the draw below.
 	sessionsLayout := newSessionsLayout(dashboard, max(sidebarArea.Dx()-2, 0))
-	notificationWidth := contentArea.Dx()
+	// Targets, Profiles and Notifications use the full terminal width when
+	// the conversation column is too narrow for the support panes.
+	supportsAdjacent := !narrow && supportPanesFit(contentArea.Dx(), dashboard)
+	notificationWidth := area.Dx()
+	if supportsAdjacent {
+		notificationWidth = contentArea.Dx()
+	}
 	notificationEntries := dashboard.notificationEntries()
 	var firstEntry *NotificationEntry
 	if len(notificationEntries) > 0 {
@@ -760,12 +766,9 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		full := compact + workspaceTarget
 		sessions = PaneBand{minimum: compact + paneMinimum, full: full, cap: full}
 	}
-	// Keep Targets and Quota stacked together, beside Sessions if they fit.
-	supportsAdjacent := !narrow && supportPanesFit(contentArea.Dx(), dashboard)
 	upper := UpperNeeds{desiredPrompt: desiredPrompt}
-	// Wide but with the support panes below the sidebar: the sidebar is
-	// only as tall as Notifications and the conversation, and keeps the
-	// workspace pane and one Sessions row (see `sessionsFloor` below).
+	// With full-width support panes, the sidebar is as tall as the
+	// conversation and keeps the workspace pane and one Sessions row.
 	if !narrow && !supportsAdjacent {
 		upper.sidebarFloor = sidebarMinimum
 	}
@@ -807,10 +810,14 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	if narrow {
 		stackedSessionsHeight = heights.sessions
 	}
+	notificationsX := area.Min.X
+	if supportsAdjacent {
+		notificationsX = contentArea.Min.X
+	}
 	notificationsArea := uv.Rect(
-		contentArea.Min.X,
+		notificationsX,
 		contentArea.Min.Y+stackedSessionsHeight,
-		contentArea.Dx(),
+		notificationWidth,
 		heights.notifications,
 	)
 	// The whole conversation band, before it is divided into a transcript
@@ -822,14 +829,14 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		contentArea.Dx(),
 		heights.transcript+heights.prompt,
 	)
-	var sidebarHeight int
+	var sidebarTop, sidebarHeight int
 	switch {
 	case narrow:
-		sidebarHeight = stackedSessionsHeight
+		sidebarTop, sidebarHeight = sidebarArea.Min.Y, stackedSessionsHeight
 	case supportsAdjacent:
-		sidebarHeight = sidebarArea.Dy()
+		sidebarTop, sidebarHeight = sidebarArea.Min.Y, sidebarArea.Dy()
 	default:
-		sidebarHeight = max(conversationArea.Max.Y-sidebarArea.Min.Y, 0)
+		sidebarTop, sidebarHeight = conversationArea.Min.Y, conversationArea.Dy()
 	}
 	var workspaceHeight int
 	if narrow {
@@ -845,10 +852,10 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			max(sidebarHeight-paneMinimum, 0),
 		)
 	}
-	workspaceArea := uv.Rect(sidebarArea.Min.X, sidebarArea.Min.Y, sidebarArea.Dx(), workspaceHeight)
+	workspaceArea := uv.Rect(sidebarArea.Min.X, sidebarTop, sidebarArea.Dx(), workspaceHeight)
 	sessionsArea := uv.Rect(
 		sidebarArea.Min.X,
-		sidebarArea.Min.Y+workspaceHeight,
+		workspaceArea.Max.Y,
 		sidebarArea.Dx(),
 		max(sidebarHeight-workspaceHeight, 0),
 	)
@@ -881,14 +888,10 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			prompt:     band.prompt,
 		})
 	}
-	supportX, supportWidth := area.Min.X, area.Dx()
-	if supportsAdjacent {
-		supportX, supportWidth = contentArea.Min.X, contentArea.Dx()
-	}
 	supportArea := uv.Rect(
-		supportX,
+		notificationsArea.Min.X,
 		conversationArea.Max.Y,
-		supportWidth,
+		notificationsArea.Dx(),
 		heights.targets+heights.quota,
 	)
 	supportRows := chat.VerticalLayout(

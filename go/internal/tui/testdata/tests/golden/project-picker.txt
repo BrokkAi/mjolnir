@@ -1,29 +1,29 @@
 action: None
 === recent_mount_list_filters_attached_sources_and_scrolls (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │ Target: podman (local Podman)                                                    │                 │
-│Create new work  │                                                                                  │  ───────────────╯
-│                 │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │  ───────────────╮
-│                 │                                                                                  │                 │
-│                 │ Choose or type a directory on the controller.                                    │                 │
+│Create new work  │                                                                                  │                 │
+│                 │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │                 │
 │                 │                                                                                  │  ───────────────╯
-│                 │ Source:                                                                          │  ──────── ▁   ▄ ╮
+│                 │ Choose or type a directory on the controller.                                    │  ────── ◇   ⋯───╮
 │                 │                                                                                  │                 │
-│                 │ Destinatio                                                                       │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
-│                 │ Access:   ro · read-only ▾                                                       │                 │
+│                 │ Source:                                                                          │                 │
 │                 │                                                                                  │                 │
+│                 │ Destinatio                                                                       │                 │
+│                 │                                                                                  │                 │
+│                 │ Access:   ro · read-only ▾                                                       │  ───────────────╯
+│                 │                                                                                  │  ───────────────╮
 │                 │ Recent on this host:                                                             │                 │
 │                 │ /opt/recent-3                                                                    │                 │
 │                 │ /opt/recent-4                                                                    │  ───────────────╯
 │                 │ /opt/recent-5                                                                    │  ──────── ▁   ▄ ╮
 │                 │ /opt/recent-6                                                                    │                 │
-│                 │ /opt/recent-7                                                                    │                 │
-│                 │                                                                                  │                 │
+│                 │ /opt/recent-7                                                                    │  ───────────────╯
+│                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
 │                 │   Cancel     Back     Add directory                                              │                 │
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
@@ -61,30 +61,30 @@ action: None
 project request: Github { query: "" }
 action: None
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│Create new work  │ hel       BrokkAi/hel                                                   Remove   │  ───────────────╯
-│                 │                                                                                  │  ───────────────╮
-│                 │ bifrost2 · 2 repositories                                                        │                 │
+│Create new work  │ hel       BrokkAi/hel                                                   Remove   │                 │
 │                 │                                                                                  │                 │
-│                 │   BrokkAi/bifrost-dev  (primary)                                                 │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
+│                 │ bifrost2 · 2 repositories                                                        │  ───────────────╯
+│                 │                                                                                  │  ────── ◇   ⋯───╮
+│                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
+│                 │                                                                                  │                 │
 │                 │   /tmp/claude-1000/-home-jonathan-Projects-hel/b295cc91-b89b-4bf0-9d             │                 │
-│                 │ 1a-0123456789ab/bifrost                                                          │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
+│                 │ 1a-0123456789ab/bifrost                                                          │                 │
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ───────────────╮
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
 │                 │   Cancel     Back     Next                                                       │                 │
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
@@ -92,30 +92,30 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│Create new work  │ hel       BrokkAi/hel                                                   Remove   │  ───────────────╯
-│                 │                                                                                  │  ───────────────╮
-│                 │ bifrost2 · 2 repositories                                                        │                 │
+│Create new work  │ hel       BrokkAi/hel                                                   Remove   │                 │
 │                 │                                                                                  │                 │
-│                 │   BrokkAi/bifrost-dev  (primary)                                                 │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
+│                 │ bifrost2 · 2 repositories                                                        │  ───────────────╯
+│                 │                                                                                  │  ────── ◇   ⋯───╮
+│                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
+│                 │                                                                                  │                 │
 │                 │   /tmp/claude-1000/-home-jonathan-Projects-hel/b295cc91-b89b-4bf0-9d             │                 │
-│                 │ 1a-0123456789ab/bifrost                                                          │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
+│                 │ 1a-0123456789ab/bifrost                                                          │                 │
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ───────────────╮
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
 │                 │   Cancel     Back     Next                                                       │                 │
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
@@ -123,30 +123,30 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│Create new work  │ hel       BrokkAi/hel                                                   Remove   │  ───────────────╯
-│                 │                                                                                  │  ───────────────╮
-│                 │ bifrost2 · 2 repositories                                                        │                 │
+│Create new work  │ hel       BrokkAi/hel                                                   Remove   │                 │
 │                 │                                                                                  │                 │
-│                 │   BrokkAi/bifrost-dev  (primary)                                                 │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
+│                 │ bifrost2 · 2 repositories                                                        │  ───────────────╯
+│                 │                                                                                  │  ────── ◇   ⋯───╮
+│                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
+│                 │                                                                                  │                 │
 │                 │   /tmp/claude-1000/-home-jonathan-Projects-hel/b295cc91-b89b-4bf0-9d             │                 │
-│                 │ 1a-0123456789ab/bifrost                                                          │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
+│                 │ 1a-0123456789ab/bifrost                                                          │                 │
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ───────────────╮
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
 │                 │   Cancel     Back     Next                                                       │                 │
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
@@ -154,30 +154,30 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │   ●Recent     GitHub     URL or Path                                             │                 │
-│Create new work  │                                                                                  │  ───────────────╯
-│                 │ Pick up a recent project, or find another on GitHub or by URL or path.           │  ───────────────╮
-│                 │                                                                                  │                 │
-│                 │ No recent projects yet. Choose GitHub or URL or path above to get started.       │                 │
+│Create new work  │                                                                                  │                 │
+│                 │ Pick up a recent project, or find another on GitHub or by URL or path.           │                 │
 │                 │                                                                                  │  ───────────────╯
-│                 │ ☐ Use several repositories together                                              │  ──────── ▁   ▄ ╮
+│                 │ No recent projects yet. Choose GitHub or URL or path above to get started.       │  ────── ◇   ⋯───╮
+│                 │                                                                                  │                 │
+│                 │ ☐ Use several repositories together                                              │                 │
+│                 │                                                                                  │                 │
+│                 │                                                                                  │                 │
+│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ───────────────╮
+│                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │   Cancel     Back     Use project                                                │                 │
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
@@ -185,30 +185,30 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                                                                                              │
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│Create new work  │ hel       BrokkAi/hel                                                   Remove   │  ───────────────╯
-│                 │                                                                                  │  ───────────────╮
-│                 │ bifrost2 · 2 repositories                                                        │                 │
+│Create new work  │ hel       BrokkAi/hel                                                   Remove   │                 │
 │                 │                                                                                  │                 │
-│                 │   BrokkAi/bifrost-dev  (primary)                                                 │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
+│                 │ bifrost2 · 2 repositories                                                        │  ───────────────╯
+│                 │                                                                                  │  ────── ◇   ⋯───╮
+│                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
+│                 │                                                                                  │                 │
 │                 │   /tmp/claude-1000/-home-jonathan-Projects-hel/b295cc91-b89b-4bf0-9d             │                 │
-│                 │ 1a-0123456789ab/bifrost                                                          │  ───────────────╯
-│                 │                                                                                  │  ──────── ▁   ▄ ╮
+│                 │ 1a-0123456789ab/bifrost                                                          │                 │
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ───────────────╮
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │                                                                                  │  ──────── ▁   ▄ ╮
 │                 │                                                                                  │                 │
 │                 │   Cancel     Back     Next                                                       │                 │
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
@@ -219,97 +219,97 @@ action: None
 action: CreateBundle { sources: ["owner/only"] }
 action: None
 === project_picker_url_enter_creates_one_repository_and_advances_to_review (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │ Profile: claude-1                                                                │       │
-│Creat  │ Project: hel                                                                     │  ─────╯
-│       │ Target: podman (local Podman)                                                    │  ─────╮
-│       │ Compute: 4 CPU / 8.0G                                                            │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │ Profile: claude-1                                                                │       │
+│       │ Project: hel                                                                     │       │
+│       │ Target: podman (local Podman)                                                    │       │
+╰─────  │ Compute: 4 CPU / 8.0G                                                            │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │ Attached directories: 0                                                          │       │
+╰─────  │                                                                                  │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ Sub-agents Native ▾                                                              │       │
+│No se  │ Set up Mjolnir sub-agents in Settings -> Sub-agents                              │       │
+│Creat  │                                                                                  │  ─────╯
+│       │                                                                                  │  ─────╮
+│       │                                                                                  │       │
 │       │                                                                                  │  d    │
-╰─────  │ Attached directories: 0                                                          │  ─────╯
+╰─────  │                                                                                  │  ─────╯
 ╭ Targ  │                                                                                  │     ▄ ╮
 │  Hos  │                                                                                  │       │
-╰─────  │ Sub-agents Native ▾                                                              │  ─────╯
-╭ Prof  │ Set up Mjolnir sub-agents in Settings -> Sub-agents                              │     ▄ ╮
-│ANTHR  │                                                                                  │       │
-│ + re  │                                                                                  │       │
-│OPENA  │                                                                                  │       │
-│ + 2   │                                                                                  │       │
 ╰─────  │                                                                                  │  ─────╯
-╭ Noti  │                                                                                  │     ▄ ╮
-│Nothi  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │   Cancel     Back     Add directory…     Create                                  │       │
-│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
-│                                                                                                  │
+╭ Prof  │                                                                                  │     ▄ ╮
+│ANTHR  │                                                                                  │       │
+│ + re  │   Cancel     Back     Add directory…     Create                                  │       │
+│OPENA  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
 Selected project hel.
 action: None
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │   Recent     GitHub     ●URL or Path                                             │       │
-│Creat  │                                                                                  │  ─────╯
-│       │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │  ─────╮
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │       │                                                                                  │       │
+│       │   Recent     GitHub     ●URL or Path                                             │       │
+│       │                                                                                  │       │
+│       │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │ ☒ Use several repositories together                                              │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ Main  owner/main                                                                 │       │
+│No se  │ Also  owner/remove                                                               │       │
+│Creat  │ Also  owner/shared                                                               │  ─────╯
+│       │                                                                                  │  ─────╮
+│       │   Add repository     Make main     Remove                                        │       │
 │       │                                                                                  │  d    │
 ╰─────  │                                                                                  │  ─────╯
-╭ Targ  │ ☒ Use several repositories together                                              │     ▄ ╮
+╭ Targ  │                                                                                  │     ▄ ╮
 │  Hos  │                                                                                  │       │
-╰─────  │ Main  owner/main                                                                 │  ─────╯
-╭ Prof  │ Also  owner/remove                                                               │     ▄ ╮
-│ANTHR  │ Also  owner/shared                                                               │       │
-│ + re  │                                                                                  │       │
-│OPENA  │   Add repository     Make main     Remove                                        │       │
-│ + 2   │                                                                                  │       │
 ╰─────  │                                                                                  │  ─────╯
-╭ Noti  │                                                                                  │     ▄ ╮
-│Nothi  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │   Cancel     Back     Use 3 repositories                                         │       │
-│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
-│                                                                                                  │
+╭ Prof  │                                                                                  │     ▄ ╮
+│ANTHR  │                                                                                  │       │
+│ + re  │   Cancel     Back     Use 3 repositories                                         │       │
+│OPENA  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │   Recent     GitHub     ●URL or Path                                             │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │   Recent     GitHub     ●URL or Path                                             │       │
+│       │                                                                                  │       │
+│       │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │ ☒ Use several repositories together                                              │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ Main  owner/main                                                                 │       │
+│No se  │ Also  owner/shared                                                               │       │
 │Creat  │                                                                                  │  ─────╯
-│       │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │  ─────╮
+│       │   Add repository     Make main     Remove                                        │  ─────╮
 │       │                                                                                  │       │
 │       │                                                                                  │  d    │
 ╰─────  │                                                                                  │  ─────╯
-╭ Targ  │ ☒ Use several repositories together                                              │     ▄ ╮
+╭ Targ  │                                                                                  │     ▄ ╮
 │  Hos  │                                                                                  │       │
-╰─────  │ Main  owner/main                                                                 │  ─────╯
-╭ Prof  │ Also  owner/shared                                                               │     ▄ ╮
-│ANTHR  │                                                                                  │       │
-│ + re  │   Add repository     Make main     Remove                                        │       │
-│OPENA  │                                                                                  │       │
-│ + 2   │                                                                                  │       │
 ╰─────  │                                                                                  │  ─────╯
-╭ Noti  │                                                                                  │     ▄ ╮
-│Nothi  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │   Cancel     Back     Use 2 repositories                                         │       │
-│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
-│                                                                                                  │
+╭ Prof  │                                                                                  │     ▄ ╮
+│ANTHR  │                                                                                  │       │
+│ + re  │   Cancel     Back     Use 2 repositories                                         │       │
+│OPENA  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: CreateBundle { sources: ["owner/main", "owner/shared"] }
@@ -347,65 +347,65 @@ action: CreateBundle { sources: ["owner/app"] }
 action: None
 project request: Github { query: "" }
 === project_picker_multiple_discovery_selection_toggles_members_and_can_change_primary (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │   Recent     ●GitHub     URL or Path                                             │       │
-│Creat  │                                                                                  │  ─────╯
-│       │ Your GitHub repositories. Search by name or owner/repository.                    │  ─────╮
-│       │                                                                                  │       │
-│       │                                                                                  │  d    │
-╰─────  │                                                                                  │  ─────╯
-╭ Targ  │   Search                                                                         │     ▄ ╮
-│  Hos  │                                                                                  │       │
-╰─────  │ ✓ app  owner/app                                                                 │  ─────╯
-╭ Prof  │   shared  owner/shared                                                           │     ▄ ╮
-│ANTHR  │                                                                                  │       │
-│ + re  │ ☒ Use several repositories together                                              │       │
-│OPENA  │                                                                                  │       │
-│ + 2   │ Main  owner/app                                                                  │       │
-╰─────  │                                                                                  │  ─────╯
-╭ Noti  │   Add repository     Make main     Remove                                        │     ▄ ╮
-│Nothi  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │   Cancel     Back     Use 1 repository                                           │       │
-│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
 │                                                                                                  │
+│       ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │   Recent     ●GitHub     URL or Path                                             │       │
+│       │                                                                                  │       │
+│       │ Your GitHub repositories. Search by name or owner/repository.                    │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │   Search                                                                         │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ ✓ app  owner/app                                                                 │       │
+│No se  │   shared  owner/shared                                                           │       │
+│Creat  │                                                                                  │  ─────╯
+│       │ ☒ Use several repositories together                                              │  ─────╮
+│       │                                                                                  │       │
+│       │ Main  owner/app                                                                  │  d    │
+╰─────  │                                                                                  │  ─────╯
+╭ Targ  │   Add repository     Make main     Remove                                        │     ▄ ╮
+│  Hos  │                                                                                  │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Prof  │                                                                                  │     ▄ ╮
+│ANTHR  │                                                                                  │       │
+│ + re  │   Cancel     Back     Use 1 repository                                           │       │
+│OPENA  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === project_picker_multiple_discovery_selection_toggles_members_and_can_change_primary (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │   Recent     ●GitHub     URL or Path                                             │       │
-│Creat  │                                                                                  │  ─────╯
-│       │ Your GitHub repositories. Search by name or owner/repository.                    │  ─────╮
-│       │                                                                                  │       │
-│       │                                                                                  │  d    │
-╰─────  │                                                                                  │  ─────╯
-╭ Targ  │   Search                                                                         │     ▄ ╮
-│  Hos  │                                                                                  │       │
-╰─────  │ ✓ app  owner/app                                                                 │  ─────╯
-╭ Prof  │ ✓ shared  owner/shared                                                           │     ▄ ╮
-│ANTHR  │                                                                                  │       │
-│ + re  │ ☒ Use several repositories together                                              │       │
-│OPENA  │                                                                                  │       │
-│ + 2   │ Main  owner/shared                                                               │       │
-╰─────  │ Also  owner/app                                                                  │  ─────╯
-╭ Noti  │                                                                                  │     ▄ ╮
-│Nothi  │   Add repository     Make main     Remove                                        │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │   Cancel     Back     Use 2 repositories                                         │       │
-│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
 │                                                                                                  │
+│       ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │   Recent     ●GitHub     URL or Path                                             │       │
+│       │                                                                                  │       │
+│       │ Your GitHub repositories. Search by name or owner/repository.                    │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │   Search                                                                         │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ ✓ app  owner/app                                                                 │       │
+│No se  │ ✓ shared  owner/shared                                                           │       │
+│Creat  │                                                                                  │  ─────╯
+│       │ ☒ Use several repositories together                                              │  ─────╮
+│       │                                                                                  │       │
+│       │ Main  owner/shared                                                               │  d    │
+╰─────  │ Also  owner/app                                                                  │  ─────╯
+╭ Targ  │                                                                                  │     ▄ ╮
+│  Hos  │   Add repository     Make main     Remove                                        │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Prof  │                                                                                  │     ▄ ╮
+│ANTHR  │                                                                                  │       │
+│ + re  │   Cancel     Back     Use 2 repositories                                         │       │
+│OPENA  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: CreateBundle { sources: ["owner/shared", "owner/app"] }
@@ -1438,189 +1438,189 @@ action: None
 
 action: None
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │ Target: podman (local Podman)                                                    │       │
-│Creat  │                                                                                  │  ─────╯
-│       │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │  ─────╮
-│       │                                                                                  │       │
-│       │ Source:   /opt/                                                                  │  d    │
-╰─────  │           ╭ matches ─────────────────────────────────────────────────────────╮   │  ─────╯
-╭ Targ  │ Destinatio│/opt/directory-0/                                                 │   │     ▄ ╮
-│  Hos  │           │/opt/directory-1/                                                 │   │       │
-╰─────  │ Access:   │/opt/directory-2/                                                 │   │  ─────╯
-╭ Prof  │           │/opt/directory-3/                                                 │   │     ▄ ╮
-│ANTHR  │           │/opt/directory-4/                                                 │   │       │
-│ + re  │           │/opt/directory-5/                                                 │   │       │
-│OPENA  │           │/opt/directory-6/                                                 │   │       │
-│ + 2   │           │/opt/directory-7/                                                 │   │       │
-╰─────  │           ╰──────────────────────────────────────────────────────────────────╯   │  ─────╯
-╭ Noti  │                                                                                  │     ▄ ╮
-│Nothi  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │   Cancel     Back     Add directory                                              │       │
-│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
 │                                                                                                  │
+│       ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │                                                                                  │       │
+│       │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │ Source:   /opt/                                                                  │   ⋯───╮
+│ defa  │           ╭ matches ─────────────────────────────────────────────────────────╮   │       │
+╰─────  │ Destinatio│/opt/directory-0/                                                 │   │       │
+╭ Sess  │           │/opt/directory-1/                                                 │   │       │
+│ Crea  │ Access:   │/opt/directory-2/                                                 │   │       │
+│No se  │           │/opt/directory-3/                                                 │   │       │
+│Creat  │           │/opt/directory-4/                                                 │   │  ─────╯
+│       │           │/opt/directory-5/                                                 │   │  ─────╮
+│       │           │/opt/directory-6/                                                 │   │       │
+│       │           │/opt/directory-7/                                                 │   │  d    │
+╰─────  │           ╰──────────────────────────────────────────────────────────────────╯   │  ─────╯
+╭ Targ  │                                                                                  │     ▄ ╮
+│  Hos  │                                                                                  │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Prof  │                                                                                  │     ▄ ╮
+│ANTHR  │                                                                                  │       │
+│ + re  │   Cancel     Back     Add directory                                              │       │
+│OPENA  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │ Target: podman (local Podman)                                                    │       │
-│Creat  │                                                                                  │  ─────╯
-│       │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │  ─────╮
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
 │       │                                                                                  │       │
-│       │ Source:   /opt/directory-1/                                                      │  d    │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │                                                                                  │       │
+│       │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
 ╰─────  │                                                                                  │  ─────╯
-╭ Targ  │ Destinatio                                                                       │     ▄ ╮
+╭ Work  │ Source:   /opt/directory-1/                                                      │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │ Destinatio                                                                       │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ Access:   ro · read-only ▾                                                       │       │
+│No se  │                                                                                  │       │
+│Creat  │                                                                                  │  ─────╯
+│       │                                                                                  │  ─────╮
+│       │                                                                                  │       │
+│       │                                                                                  │  d    │
+╰─────  │                                                                                  │  ─────╯
+╭ Targ  │                                                                                  │     ▄ ╮
 │  Hos  │                                                                                  │       │
-╰─────  │ Access:   ro · read-only ▾                                                       │  ─────╯
+╰─────  │                                                                                  │  ─────╯
 ╭ Prof  │                                                                                  │     ▄ ╮
 │ANTHR  │                                                                                  │       │
-│ + re  │                                                                                  │       │
-│OPENA  │                                                                                  │       │
-│ + 2   │                                                                                  │       │
-╰─────  │                                                                                  │  ─────╯
-╭ Noti  │                                                                                  │     ▄ ╮
-│Nothi  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │   Cancel     Back     Add directory                                              │       │
-│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
-│                                                                                                  │
+│ + re  │   Cancel     Back     Add directory                                              │       │
+│OPENA  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: None
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default                                  ≡ ││                                                                                            │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                                  ≡ ││Nothing needs you                                                                           │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                      ✦  M J O L N I R                                      │
+│No sessions yet                             ││                                                                                            │
 │Create new work or open a                                                                                                                 │
 │                                                                                                                                          │
 │                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
-│                           │ Absolute project directory on this machine:                                      │                           │
+│                           │                                                                                  │  ─────────────────────────╯
+│                           │ Absolute project directory on this machine:                                      │  ──────────────── ◇   ⋯───╮
 │                           │                                                                                  │                           │
 │                           │ /work/newer                                                                      │                           │
 │                           │                                                                                  │                           │
 │                           │ Error: previous path was invalid                                                 │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │ Recent on this host:                                                             │  ─────────────────────────╮
+│                           │                                                                                  │                           │
+│                           │ Recent on this host:                                                             │                           │
 │                           │                                                                                  │                           │
 │                           │ › /work/newer                                                                    │                           │
-│                           │   /work/older                                                                    │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
+│                           │   /work/older                                                                    │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
-│                           │   Cancel     Back     Next                                                       │                           │
+│                           │                                                                                  │  ─────────────────────────╮
+│                           │                                                                                  │                           │
+│                           │                                                                                  │                           │
+│                           │                                                                                  │  ─────────────────────────╯
+│                           │   Cancel     Back     Next                                                       │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯                           │
-│                                                                                                                                          │
-│                                                                                                                                          │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│                                                                                                                 ─────────────────────────╯
+│                                                                                                                 ────────────────── ▁   ▄ ╮
+│                                            ││ANTHROPIC                                                                                   │
+│                                            ││ + refreshing…                                                                              │
+│                                            ││OPENAI                                                                                      │
+│                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default                                  ≡ ││                                                                                            │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                                  ≡ ││Nothing needs you                                                                           │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                      ✦  M J O L N I R                                      │
+│No sessions yet                             ││                                                                                            │
 │Create new work or open a                                                                                                                 │
 │                                                                                                                                          │
 │                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
-│                           │ Absolute project directory on this machine:                                      │                           │
+│                           │                                                                                  │  ─────────────────────────╯
+│                           │ Absolute project directory on this machine:                                      │  ──────────────── ◇   ⋯───╮
 │                           │                                                                                  │                           │
 │                           │ /work/newer                                                                      │                           │
 │                           │                                                                                  │                           │
 │                           │ Error: previous path was invalid                                                 │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │ Recent on this host:                                                             │  ─────────────────────────╮
+│                           │                                                                                  │                           │
+│                           │ Recent on this host:                                                             │                           │
 │                           │                                                                                  │                           │
 │                           │ › /work/newer                                                                    │                           │
-│                           │   /work/older                                                                    │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
+│                           │   /work/older                                                                    │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
-│                           │   Cancel     Back     Next                                                       │                           │
+│                           │                                                                                  │  ─────────────────────────╮
+│                           │                                                                                  │                           │
+│                           │                                                                                  │                           │
+│                           │                                                                                  │  ─────────────────────────╯
+│                           │   Cancel     Back     Next                                                       │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯                           │
-│                                                                                                                                          │
-│                                                                                                                                          │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│                                                                                                                 ─────────────────────────╯
+│                                                                                                                 ────────────────── ▁   ▄ ╮
+│                                            ││ANTHROPIC                                                                                   │
+│                                            ││ + refreshing…                                                                              │
+│                                            ││OPENAI                                                                                      │
+│                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default                                  ≡ ││                                                                                            │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                                  ≡ ││Nothing needs you                                                                           │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                      ✦  M J O L N I R                                      │
+│No sessions yet                             ││                                                                                            │
 │Create new work or open a                                                                                                                 │
 │                                                                                                                                          │
 │                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
-│                           │ Absolute project directory on this machine:                                      │                           │
+│                           │                                                                                  │  ─────────────────────────╯
+│                           │ Absolute project directory on this machine:                                      │  ──────────────── ◇   ⋯───╮
 │                           │                                                                                  │                           │
 │                           │ /work/older                                                                      │                           │
 │                           │                                                                                  │                           │
 │                           │ Recent on this host:                                                             │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │   /work/newer                                                                    │  ─────────────────────────╮
+│                           │                                                                                  │                           │
+│                           │   /work/newer                                                                    │                           │
 │                           │ › /work/older                                                                    │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
 │                           │                                                                                  │                           │
-│                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
+│                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │                                                                                  │  ────────────────── ▁   ▄ ╮
-│                           │   Cancel     Back     Next                                                       │                           │
+│                           │                                                                                  │  ─────────────────────────╮
+│                           │                                                                                  │                           │
+│                           │                                                                                  │                           │
+│                           │                                                                                  │  ─────────────────────────╯
+│                           │   Cancel     Back     Next                                                       │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯                           │
-│                                                                                                                                          │
-│                                                                                                                                          │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│                                                                                                                 ─────────────────────────╯
+│                                                                                                                 ────────────────── ▁   ▄ ╮
+│                                            ││ANTHROPIC                                                                                   │
+│                                            ││ + refreshing…                                                                              │
+│                                            ││OPENAI                                                                                      │
+│                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 action: ValidateProjectDirectory { target_template_id: "localhost", directory: "/work/older" }
