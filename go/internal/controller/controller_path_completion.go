@@ -44,6 +44,8 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 			return core.PathCompletion{}, err
 		}
 		cacheHost = resolved
+	default:
+		return core.PathCompletion{}, fmt.Errorf("unknown completion host %T", host)
 	}
 	var home *string
 	needsHome, err := core.NeedsHome(prefix)

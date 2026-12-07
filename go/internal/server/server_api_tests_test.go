@@ -105,7 +105,6 @@ func TestOptionsListWhatACallerMayLaunchWithoutLeakingConfiguration(t *testing.T
 
 // Hard-won: ba563efa: options said Docker was ready while doctor and the dashboard found no engine.
 func TestOptionsPublishTheDaemonVerdictsWithoutClassifyingHostCapacity(t *testing.T) {
-	defer skipIfUnported(t)
 	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		snapshot.Profiles[0].Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Codex is not installed here."}
 		podman := &snapshot.Targets[0]
@@ -286,7 +285,6 @@ func TestProfileConfigWithDisabledDiscoversProfilesTheSnapshotOmits(t *testing.T
 }
 
 func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *testing.T) {
-	defer skipIfUnported(t)
 	failure := client.RefusedLoginMessage("claude")
 	app, _ := apiApp(t, &FakeBackend{loginErrors: map[string]string{"claude": failure}}, func(snapshot *ViewerSnapshot) {
 		ids := slices.Collect(snapshot.Sessions.Rows.Keys())

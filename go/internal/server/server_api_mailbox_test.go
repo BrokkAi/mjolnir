@@ -110,7 +110,6 @@ func TestAuthenticatedMessageRoutePassesSenderAndTargetToDaemonOperation(t *test
 // this route.
 // Hard-won: #1556: a prompt the worker could take was refused as an unexplained 413
 func TestEveryPromptTheRelayTakesReachesTheValidatorAndRefusalsNameTheirLimits(t *testing.T) {
-	defer skipIfUnported(t)
 	backend := &FakeBackend{}
 	view := liveView(t, "flash", []string{"high"})
 	backend.liveView = &view
@@ -160,13 +159,13 @@ func TestEveryPromptTheRelayTakesReachesTheValidatorAndRefusalsNameTheirLimits(t
 	}
 	accepted(body)
 	emoji := largest("\U0001F600")
-	body = `{"request_id":"escaped","text":"` + strings.Repeat(`😀`, emoji) + `"}`
+	body = `{"request_id":"escaped","text":"` + strings.Repeat(`\ud83d\ude00`, emoji) + `"}`
 	if len(body) <= 3*core.RelayCommandByteBudget-1024 {
 		t.Fatalf("the emoji body is only %d bytes", len(body))
 	}
 	accepted(body)
 	letters := largest("a")
-	body = `{"request_id":"letters","text":"` + strings.Repeat(`a`, letters) + `"}`
+	body = `{"request_id":"letters","text":"` + strings.Repeat(`\u0061`, letters) + `"}`
 	if len(body) <= 6*core.RelayCommandByteBudget-1024 {
 		t.Fatalf("the letters body is only %d bytes", len(body))
 	}
@@ -220,7 +219,6 @@ func TestEveryPromptTheRelayTakesReachesTheValidatorAndRefusalsNameTheirLimits(t
 // ambiguous reply names the same command and the worker answers the same
 // turn.
 func TestAMessageWithoutASenderIsSubmittedAsTheUsersPrompt(t *testing.T) {
-	defer skipIfUnported(t)
 	backend := &FakeBackend{}
 	view := liveView(t, "flash", []string{"high"})
 	backend.liveView = &view

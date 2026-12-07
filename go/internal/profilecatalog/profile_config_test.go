@@ -1,0 +1,1112 @@
+// Port of the tests in mj-profile-catalog/src/profile_config.rs.
+
+package profilecatalog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// resolveCached is the `#[cfg(test)]` wrapper of resolveCachedDiscovery:
+// serve current cached choices, or probe. An out-of-date entry is still
+// served when the probe fails, so an offline or signed-out provider keeps
+// its last known choices instead of losing them. Production discovery uses
+// resolveCachedDiscovery, which also reports whether the harness ran; this
+// wrapper remains for its unit tests.
+func resolveCached(refresh bool, current func(choices *core.ProfileConfig) bool, load func() (*core.ProfileConfig, error), probe func() (core.ProfileConfig, error), save func(choices *core.ProfileConfig) error) (core.ProfileConfig, error) {
+	discovery, err := resolveCachedDiscovery(refresh, current, load, probe, save)
+	if err != nil {
+		return core.ProfileConfig{}, err
+	}
+	return discovery.Choices, nil
+}
+
+func configStringPointer(value string) *string { return &value }
+
+// configChoice is the tests' `choice` closure: a choice named by its value.
+func configChoice(value string) core.SessionConfigChoice {
+	return core.SessionConfigChoice{Value: value, Name: value}
+}
+
+func configChoiceValues(choices []core.SessionConfigChoice) []string {
+	values := make([]string, len(choices))
+	for index, choice := range choices {
+		values[index] = choice.Value
+	}
+	return values
+}
+
+// configRefusal is Rust's `Refusal::of(&error).unwrap()`.
+func configRefusal(t *testing.T, err error) core.Refusal {
+	t.Helper()
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("not a refusal: %v", err)
+	}
+	return refusal
+}
+
+// configRefusalCode is `Refusal::of(&error).unwrap().code()`.
+func configRefusalCode(t *testing.T, err error) (string, bool) {
+	t.Helper()
+	return configRefusal(t, err).Code()
+}
+
+// configProfile is the profile the tests build as `HarnessProfile { enabled:
+// true, environment: Default::default(), ..., ..HarnessProfile::new(kind,
+// home) }`: every optional setting stated unset.
+func configProfile(kind core.HarnessKind, home string) core.HarnessProfile {
+	profile := core.NewHarnessProfile(kind, home)
+	profile.Enabled = true
+	profile.Environment = core.Environment{}
+	profile.ContextWindowBytes = nil
+	profile.GuardianReviewModel = nil
+	profile.CodexProfile = nil
+	profile.LegacyMuseAutoReview = nil
+	profile.LoadBalancingMayConsumeCredits = false
+	profile.ClaudePermissionMode = nil
+	profile.MjolnirGuardian = true
+	profile.AWS = nil
+	profile.Models = nil
+	profile.LegacySubagents = nil
+	return profile
+}
+
+// configMjolnirPolicy is `SubagentPolicy::Mjolnir { orchestrators: false,
+// straightforward, subtle }`.
+func configMjolnirPolicy(straightforward *core.SubagentChoice, subtle *core.SubagentChoice) *core.SubagentPolicy {
+	return &core.SubagentPolicy{
+		Mode:            core.SubagentPolicyMjolnir,
+		Orchestrators:   false,
+		Straightforward: straightforward,
+		Subtle:          subtle,
+	}
+}
+
+// Hard-won: #1534 review: a first-listed older alias hid the newer profile during admission.
+// Hard-won: a35beec20: Move hid an offered model after probing its effort.
+func TestSubagentOptionsPreserveVersionsSharingTheSameLaunchAlias(t *testing.T) {
+	config := TestConfig([]ProfileCandidate{
+		{ID: "a-stale", Kind: core.HarnessKindClaude},
+		{ID: "newer", Kind: core.HarnessKindClaude},
+	})
+	// The fixture is mj-core's tests/fixtures/claude-antigravity-models.json,
+	// which core's Go tests carry byte for byte.
+	data, err := os.ReadFile(filepath.Join("..", "core", "testdata", "profile_capabilities", "claude-antigravity-models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded map[string][]core.SessionConfigChoice
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	type call struct {
+		id    string
+		model *string
+	}
+	var mu sync.Mutex
+	calls := []call{}
+	options, err := SubagentOptionsWith(context.Background(), &config, "newer", configStringPointer("claude-sonnet-5-5"),
+		func(_ context.Context, id string, model *string) (core.ProfileConfig, error) {
+			mu.Lock()
+			calls = append(calls, call{id: id, model: model})
+			mu.Unlock()
+			models := slices.Clone(recorded["claude"])
+			if id == "a-stale" {
+				models[1].Name = "Sonnet 5"
+			}
+			effort := core.SessionConfigChoice{Value: "high", Name: "High"}
+			selected := model != nil
+			if model != nil {
+				if id != "newer" || *model != "sonnet" {
+					t.Errorf("selected-model probe (%q, %q), want (\"newer\", \"sonnet\")", id, *model)
+				}
+				// A selected-model probe may return just the settings it
+				// discovered after selection, without the default list.
+				models = []core.SessionConfigChoice{}
+			}
+			current := model
+			if current == nil {
+				current = configStringPointer("opus")
+			}
+			efforts := []core.SessionConfigChoice{}
+			if selected {
+				efforts = []core.SessionConfigChoice{effort}
+			}
+			return core.ProfileConfig{Model: current, Models: models, Efforts: efforts, ObservedAt: 0}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := options.Validate(&core.SubagentChoice{Model: "claude-sonnet-5-5", Effort: configStringPointer("high")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := core.ModelID(options.Models, "sonnet"); got != "claude-sonnet-5-5" {
+		t.Fatalf("model id %q, want claude-sonnet-5-5", got)
+	}
+	selected := 0
+	for _, call := range calls {
+		if call.model != nil {
+			selected++
+		}
+	}
+	if selected != 1 {
+		t.Fatalf("%d selected-model probes, want 1", selected)
+	}
+}
+
+// A profile's `models` list hides a model from delegation as well as from
+// pickers: session creation must not accept a sub-agent model that later
+// selection cannot find.
+func TestSubagentOptionsOfferOnlyModelsTheProfileListAllows(t *testing.T) {
+	config := TestConfig([]ProfileCandidate{{ID: "gateway", Kind: core.HarnessKindCodex}})
+	gateway := config.Profiles["gateway"]
+	gateway.Models = []string{"allowed"}
+	config.Profiles["gateway"] = gateway
+	probe := func(_ context.Context, _ string, model *string) (core.ProfileConfig, error) {
+		current := "default"
+		if model != nil {
+			current = *model
+		}
+		return core.ProfileConfig{
+			Model:      &current,
+			Models:     []core.SessionConfigChoice{configChoice("default"), configChoice("allowed"), configChoice("hidden")},
+			Efforts:    []core.SessionConfigChoice{configChoice("high")},
+			ObservedAt: 0,
+		}, nil
+	}
+
+	hidden, err := SubagentOptionsWith(context.Background(), &config, "gateway", configStringPointer("hidden"), probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configChoiceValues(hidden.Models); !slices.Equal(got, []string{"default", "allowed"}) {
+		t.Fatalf("models %v, want [default allowed]", got)
+	}
+	if len(hidden.Efforts) != 0 {
+		t.Fatal("a hidden model offers no efforts")
+	}
+
+	allowed, err := SubagentOptionsWith(context.Background(), &config, "gateway", configStringPointer("allowed"), probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configChoiceValues(allowed.Models); !slices.Equal(got, []string{"default", "allowed"}) {
+		t.Fatalf("models %v, want [default allowed]", got)
+	}
+	if len(allowed.Efforts) != 1 {
+		t.Fatalf("efforts %v, want one", allowed.Efforts)
+	}
+}
+
+// Rust: #[ignore = "requires MJ_ANTIGRAVITY_TEST_HOME with a copied Google
+// login and MJ_WORKER_BINARY pointing to the current mj-worker build"].
+func TestLiveAntigravityProfileDiscoveryReadsBaseModelsAndEfforts(t *testing.T) {
+	if os.Getenv(targets.IncludeIgnoredEnv) != "1" {
+		t.Skip("requires MJ_ANTIGRAVITY_TEST_HOME with a copied Google login and MJ_WORKER_BINARY pointing to the current mj-worker build")
+	}
+	home, ok := os.LookupEnv("MJ_ANTIGRAVITY_TEST_HOME")
+	if !ok {
+		t.Fatal("set copied Google login home")
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindAntigravity, home)
+	choices, err := probeProfile("antigravity-discovery-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(configChoiceValues(choices.Models), "gemini-3.8-flash") {
+		t.Fatalf("models %v lack gemini-3.8-flash", configChoiceValues(choices.Models))
+	}
+	if !slices.Contains(configChoiceValues(choices.Efforts), "low") {
+		t.Fatalf("efforts %v lack low", configChoiceValues(choices.Efforts))
+	}
+	if slices.Contains(configChoiceValues(choices.Models), "gemini-4-carbon-high") {
+		t.Fatalf("models %v offer gemini-4-carbon-high", configChoiceValues(choices.Models))
+	}
+}
+
+// Hard-won: #1284: discovery staged Muse credentials outside its XDG home.
+//
+// Rust: #[ignore = "requires MJ_MUSE_TEST_HOME with a Muse login and
+// MJ_WORKER_BINARY pointing to the current mj-worker build; discovers models
+// without a provider turn"].
+func TestLiveMuseProfileDiscoveryReadsStagedLoginAndCatalog(t *testing.T) {
+	if os.Getenv(targets.IncludeIgnoredEnv) != "1" {
+		t.Skip("requires MJ_MUSE_TEST_HOME with a Muse login and MJ_WORKER_BINARY pointing to the current mj-worker build; discovers models without a provider turn")
+	}
+	account, ok := os.LookupEnv("MJ_MUSE_TEST_HOME")
+	if !ok {
+		t.Fatal("set authenticated Muse home")
+	}
+	isolated := t.TempDir()
+	home := filepath.Join(isolated, "muse")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	// Rust's std::fs::copy: the contents and the permission bits.
+	source := filepath.Join(account, "auth.json")
+	login, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, info.Mode().Perm()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"),
+		[]byte(`{"schema_version":1,"provider":"meta","model":"muse-spark-1.3"}`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// The source home is isolated too: refreshing a staged login must
+	// never change the person's own credentials or session data.
+	credentials, err := os.ReadFile(filepath.Join(home, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindMuse, home)
+	profile.LegacySubagents = nil
+	choices, err := probeProfile("muse-discovery-1284-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choices.Model == nil || *choices.Model != "muse-spark-1.3" {
+		t.Fatalf("model %v, want muse-spark-1.3", choices.Model)
+	}
+	if !slices.Contains(configChoiceValues(choices.Models), "muse-spark-1.3") {
+		t.Fatalf("models %v lack muse-spark-1.3", configChoiceValues(choices.Models))
+	}
+	if len(choices.Efforts) == 0 {
+		t.Fatal("no efforts discovered")
+	}
+	after, err := os.ReadFile(filepath.Join(home, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(credentials) {
+		t.Fatal("discovery changed the staged login")
+	}
+}
+
+// Discovery offers the providers of an OpenCode 2 login stored in its
+// database, and of an OpenCode 1 login in `auth.json` that no OpenCode 2 has
+// taken over, both through the pinned OpenCode's own import.
+//
+// Rust: #[ignore = "requires MJ_OPENCODE_TEST_BINARY naming an OpenCode 2
+// executable and MJ_WORKER_BINARY pointing to the current mj-worker build;
+// discovers models without a provider turn"].
+func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
+	if os.Getenv(targets.IncludeIgnoredEnv) != "1" {
+		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming an OpenCode 2 executable and MJ_WORKER_BINARY pointing to the current mj-worker build; discovers models without a provider turn")
+	}
+	opencode, ok := os.LookupEnv("MJ_OPENCODE_TEST_BINARY")
+	if !ok {
+		t.Fatal("set an OpenCode 2 executable")
+	}
+	isolated := t.TempDir()
+	stored := filepath.Join(isolated, "stored", "opencode")
+	if err := os.MkdirAll(stored, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	// OpenCode itself writes the login, so the read meets its own schema.
+	export := filepath.Join(isolated, "export.json")
+	if err := os.WriteFile(export,
+		[]byte(`[{"id":"cred_mjolnir_live_test","integrationID":"deepseek","label":"DeepSeek","active":true,"value":{"type":"key","key":"sk-mjolnir-live-test"}}]`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// Status only, as Rust's Command::status: the child inherits this
+	// process's standard streams, so no pipe is read.
+	command := exec.Command(opencode, "auth", "import", "--standalone", export)
+	command.Env = append(os.Environ(),
+		"XDG_CONFIG_HOME="+filepath.Join(isolated, "stored"),
+		"XDG_DATA_HOME="+filepath.Join(stored, ".data"),
+		"OPENCODE_DISABLE_AUTOUPDATE=1")
+	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("seed the OpenCode login: %v", err)
+	}
+	legacy := filepath.Join(isolated, "legacy", "opencode")
+	if err := os.MkdirAll(filepath.Join(legacy, ".data", "opencode"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, ".data", "opencode", "auth.json"),
+		[]byte(`{"deepseek":{"type":"api","key":"sk-mjolnir-live-legacy"}}`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{stored, legacy} {
+		profile := core.NewHarnessProfile(core.HarnessKindOpenCode, home)
+		profile.LegacySubagents = nil
+		choices, err := probeProfile("opencode-database-login-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(choices.Models, func(choice core.SessionConfigChoice) bool {
+			return strings.HasPrefix(choice.Value, "deepseek/")
+		}) {
+			t.Fatalf("%s: discovered models: %v", home, choices.Models)
+		}
+	}
+}
+
+func TestUnpinnedSessionSubagentsSkipCatalogProbesForUnavailableGlobalChoices(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["parent"] = core.NewHarnessProfile(core.HarnessKindCodex, "/fixture/parent")
+	// Muse requires live discovery, so admission must not reach its probe.
+	config.Profiles["muse"] = core.NewHarnessProfile(core.HarnessKindMuse, "/fixture/muse")
+	unavailable := core.SubagentChoice{Model: "unavailable-model", Effort: nil}
+	config.Subagents.Straightforward = []core.SubagentChoice{unavailable}
+	config.Subagents.Subtle = []core.SubagentChoice{unavailable}
+	catalog := NewProfileCatalogWithProbe(func(string) ProbeRun {
+		panic("unpinned admission must not probe the catalog")
+	})
+	if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent",
+		configMjolnirPolicy(nil, nil), "localhost"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnsavedProfileDiscoveryReadsTheOwnedCacheWithoutSavingSettings(t *testing.T) {
+	const child = "MJ_TEST_UNSAVED_PROFILE_DISCOVERY"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_profile_catalog::profile_config::tests", "TestUnsavedProfileDiscoveryReadsTheOwnedCacheWithoutSavingSettings")).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "unsaved-profile-discovery-test").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	ctx := context.Background()
+	if err := core.DefaultConfig().Save(); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	profile.LegacySubagents = nil
+	key := fingerprint(&profile)
+	catalog := core.ProfileConfig{
+		Model:      configStringPointer("chosen"),
+		Models:     []core.SessionConfigChoice{configChoice("chosen")},
+		Efforts:    []core.SessionConfigChoice{configChoice("high")},
+		ObservedAt: time.Now().Unix(),
+	}
+	storeChoices("unsaved", key, nil, &catalog)
+	storeChoices("unsaved", key, catalog.Model, &catalog)
+	draft := core.DefaultConfig()
+	draft.Profiles["unsaved"] = profile
+	if draft.Subagents.IsConfigured() {
+		t.Fatal("a default configuration configures sub-agents")
+	}
+	// Even when an override requires admission, unrelated global choices
+	// remain deferred until a child is spawned.
+	draft.Subagents.Straightforward = []core.SubagentChoice{{Model: "unavailable-global-model", Effort: configStringPointer("high")}}
+	for _, test := range []struct {
+		model     string
+		effort    *string
+		available bool
+	}{
+		{"chosen", configStringPointer("high"), true},
+		{"chosen", nil, true},
+		{"missing", nil, false},
+		{"chosen", configStringPointer("missing"), false},
+		{"chosen", configStringPointer("adaptive"), false},
+	} {
+		policy := configMjolnirPolicy(nil, &core.SubagentChoice{Model: test.model, Effort: test.effort})
+		err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved", policy, "localhost")
+		if test.available {
+			if err != nil {
+				t.Fatalf("%s %v: %v", test.model, test.effort, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("%s %v was accepted", test.model, test.effort)
+		}
+		if code, ok := configRefusalCode(t, err); !ok || code != core.ChoiceUnavailableCode {
+			t.Fatalf("%s %v: code %q (%v), want %q", test.model, test.effort, code, ok, core.ChoiceUnavailableCode)
+		}
+	}
+	if err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved",
+		configMjolnirPolicy(nil, &core.SubagentChoice{Model: "chosen", Effort: nil}), "localhost"); err != nil {
+		t.Fatal(err)
+	}
+	// Subtle is optional: the straightforward choice alone is enough.
+	if err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved",
+		configMjolnirPolicy(nil, nil), "localhost"); err != nil {
+		t.Fatal(err)
+	}
+	pinnedUnavailable := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved",
+		configMjolnirPolicy(&core.SubagentChoice{Model: "unavailable-model", Effort: nil}, nil), "localhost")
+	if pinnedUnavailable == nil {
+		t.Fatal("a pinned unavailable straightforward choice was accepted")
+	}
+	refusal := configRefusal(t, pinnedUnavailable)
+	if code, ok := refusal.Code(); !ok || code != core.ChoiceUnavailableCode {
+		t.Fatalf("code %q (%v), want %q", code, ok, core.ChoiceUnavailableCode)
+	}
+	if !strings.HasPrefix(refusal.Message(), "[subagents.straightforward]:") {
+		t.Fatalf("message %q lacks the [subagents.straightforward]: prefix", refusal.Message())
+	}
+	if !strings.Contains(refusal.Message(), "unavailable-model") {
+		t.Fatalf("message %q lacks unavailable-model", refusal.Message())
+	}
+	draft.Subagents.Straightforward = nil
+	missing := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &draft, "unsaved",
+		configMjolnirPolicy(nil, &core.SubagentChoice{Model: "chosen", Effort: nil}), "localhost")
+	if missing == nil {
+		t.Fatal("subtle alone was accepted")
+	}
+	if code, ok := configRefusalCode(t, missing); !ok || code != core.ChoiceUnavailableCode {
+		t.Fatalf("code %q (%v), want %q", code, ok, core.ChoiceUnavailableCode)
+	}
+	if !strings.Contains(missing.Error(), "[subagents.straightforward]") {
+		t.Fatalf("subtle alone is never enough: %v", missing)
+	}
+	options, err := NewProfileCatalog(context.Background()).OptionsFor(ctx, &draft, "unsaved", configStringPointer("chosen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(options.Models, catalog.Models) {
+		t.Fatalf("models %v, want %v", options.Models, catalog.Models)
+	}
+	if !reflect.DeepEqual(options.Efforts, catalog.Efforts) {
+		t.Fatalf("efforts %v, want %v", options.Efforts, catalog.Efforts)
+	}
+	if len(options.Unavailable) != 0 {
+		t.Fatalf("unavailable %v, want none", options.Unavailable)
+	}
+	loaded, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Profiles["unsaved"]; ok {
+		t.Fatal("discovery saved the draft profile")
+	}
+}
+
+func TestDiscoveryFingerprintIgnoresCreationDefaultsAndUnrelatedProfilePreferences(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	original := fingerprint(&profile)
+	for range 2 {
+		window := 42
+		profile.ContextWindowBytes = &window
+		profile.GuardianReviewModel = configStringPointer("session")
+		if fingerprint(&profile) != original {
+			t.Fatal("a creation default or unrelated preference changed the fingerprint")
+		}
+	}
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"PROVIDER": "different"})
+	if fingerprint(&profile) == original {
+		t.Fatal("the environment did not change the fingerprint")
+	}
+}
+
+func TestSetupTokenRotationPreservesConfiguredCapabilities(t *testing.T) {
+	root := t.TempDir()
+	token := filepath.Join(root, "token")
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, root)
+	resolve := func(environment map[string]string) map[string]string {
+		_ = workerstaging.ApplyClaudeSetupToken(environment, profile.Kind, token)
+		return environment
+	}
+	login := fingerprint(&profile)
+	if err := core.WriteClaudeOauthToken(token, []byte("setup-first")); err != nil {
+		t.Fatal(err)
+	}
+	first := resolve(map[string]string{})
+	if got, ok := first[core.ClaudeOauthTokenEnv]; !ok || got != "setup-first" {
+		t.Fatalf("token %q (%v), want setup-first", got, ok)
+	}
+	firstKey := fingerprint(&profile)
+	if login != firstKey {
+		t.Fatalf("a setup token changed the fingerprint: %q then %q", login, firstKey)
+	}
+	if err := core.WriteClaudeOauthToken(token, []byte("setup-second")); err != nil {
+		t.Fatal(err)
+	}
+	if first[core.ClaudeOauthTokenEnv] != "setup-first" {
+		t.Fatalf("an in-flight probe retains its authentication snapshot, got %q", first[core.ClaudeOauthTokenEnv])
+	}
+	if firstKey != fingerprint(&profile) {
+		t.Fatal("a rotated setup token changed the fingerprint")
+	}
+	explicit := map[string]string{core.ClaudeOauthTokenEnv: "explicit"}
+	if got := resolve(maps.Clone(explicit)); !maps.Equal(got, explicit) {
+		t.Fatalf("explicit environment became %v, want %v", got, explicit)
+	}
+	if strings.Contains(firstKey, "setup-first") {
+		t.Fatal("the fingerprint carries the token")
+	}
+}
+
+func TestRetiringADefinitionCancelsProbesAndPreservesItsReplacement(t *testing.T) {
+	cancellation, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	running := make(chan struct{}, 1)
+	first := make(chan error, 1)
+	go func() {
+		_, err := serializedUntil(context.Background(), "retirement-test", cancellation, func(cancelled *atomic.Bool) (struct{}, error) {
+			running <- struct{}{}
+			for !cancelled.Load() {
+				time.Sleep(time.Millisecond)
+			}
+			return struct{}{}, errors.New("running probe cancelled")
+		})
+		first <- err
+	}()
+	<-running
+	var queuedRan atomic.Bool
+	queued := make(chan error, 1)
+	go func() {
+		_, err := serializedUntil(context.Background(), "retirement-test", cancellation, func(*atomic.Bool) (core.ProfileConfig, error) {
+			queuedRan.Store(true)
+			return core.ProfileConfig{
+				Model:      nil,
+				Models:     []core.SessionConfigChoice{},
+				Efforts:    []core.SessionConfigChoice{},
+				ObservedAt: 0,
+			}, nil
+		})
+		queued <- err
+	}()
+	// Rust gives the queued future one turn of the runtime (a biased select
+	// against yield_now); this gives its goroutine a short real time, which
+	// is longer than a turn, to pass the running owner.
+	select {
+	case <-queued:
+		t.Fatal("queued probe passed the running owner")
+	case <-time.After(20 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-queued:
+		if err == nil {
+			t.Fatal("the queued probe succeeded after its definition retired")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the queued probe outlived its definition")
+	}
+	if queuedRan.Load() {
+		t.Fatal("the queued probe's job ran")
+	}
+	select {
+	case err := <-first:
+		if err == nil {
+			t.Fatal("the running probe succeeded after cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the running probe outlived its definition")
+	}
+	replacement := make(chan error, 1)
+	go func() {
+		_, err := serializedUntil(context.Background(), "retirement-test", context.Background(), func(*atomic.Bool) (core.ProfileConfig, error) {
+			return core.ProfileConfig{
+				Model:      nil,
+				Models:     []core.SessionConfigChoice{},
+				Efforts:    []core.SessionConfigChoice{},
+				ObservedAt: 0,
+			}, nil
+		})
+		replacement <- err
+	}()
+	select {
+	case err := <-replacement:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the replacement waited for the retired definition")
+	}
+}
+
+func TestRuntimeShutdownCancelsAProbesBlockingJobEvenIfItsSupervisorIsDropped(t *testing.T) {
+	t.Skip("Rust-only: the test drops a tokio runtime under a running supervisor future, and Rust's CancelOnDrop then sets the job's flag; a Go supervisor goroutine is never dropped, so superviseProbe's deferred cancelled.Store(true) has no exit to guard that its cancellation selects do not already cover")
+}
+
+func TestConcurrentColdLookupsShareTheFirstProbe(t *testing.T) {
+	var mu sync.Mutex
+	var cache *core.ProfileConfig
+	var calls atomic.Int64
+	var tasks sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		tasks.Go(func() {
+			_, err := serialized(context.Background(), "concurrent-cache-test", func(*atomic.Bool) (core.ProfileConfig, error) {
+				return resolveCached(
+					false,
+					func(*core.ProfileConfig) bool { return true },
+					func() (*core.ProfileConfig, error) {
+						mu.Lock()
+						defer mu.Unlock()
+						if cache == nil {
+							return nil, nil
+						}
+						cached := cloneChoices(*cache)
+						return &cached, nil
+					},
+					func() (core.ProfileConfig, error) {
+						calls.Add(1)
+						time.Sleep(20 * time.Millisecond)
+						return core.ProfileConfig{
+							Model:      nil,
+							Models:     []core.SessionConfigChoice{},
+							Efforts:    []core.SessionConfigChoice{},
+							ObservedAt: 1,
+						}, nil
+					},
+					func(value *core.ProfileConfig) error {
+						mu.Lock()
+						defer mu.Unlock()
+						saved := cloneChoices(*value)
+						cache = &saved
+						return nil
+					},
+				)
+			})
+			errs <- err
+		})
+	}
+	tasks.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("%d probes, want 1", got)
+	}
+}
+
+func TestEmptyCacheDiscoversAutomaticallyAndFailedProbesRemainRetryable(t *testing.T) {
+	var cache *core.ProfileConfig
+	calls := 0
+	choices := core.ProfileConfig{
+		Model:      configStringPointer("full/model"),
+		Models:     []core.SessionConfigChoice{},
+		Efforts:    []core.SessionConfigChoice{},
+		ObservedAt: 1,
+	}
+	lookup := func(fail bool) (core.ProfileConfig, error) {
+		return resolveCached(
+			false,
+			func(*core.ProfileConfig) bool { return true },
+			func() (*core.ProfileConfig, error) {
+				if cache == nil {
+					return nil, nil
+				}
+				cached := cloneChoices(*cache)
+				return &cached, nil
+			},
+			func() (core.ProfileConfig, error) {
+				calls++
+				if fail {
+					return core.ProfileConfig{}, errors.New("probe failed")
+				}
+				return cloneChoices(choices), nil
+			},
+			func(value *core.ProfileConfig) error {
+				saved := cloneChoices(*value)
+				cache = &saved
+				return nil
+			},
+		)
+	}
+	if _, err := lookup(true); err == nil {
+		t.Fatal("a failed cold probe succeeded")
+	}
+	if cache != nil {
+		t.Fatal("a failed probe filled the cache")
+	}
+	got, err := lookup(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, choices) {
+		t.Fatalf("lookup %+v, want %+v", got, choices)
+	}
+	got, err = lookup(true)
+	if err != nil {
+		t.Fatalf("a warm cache must not run the failing probe: %v", err)
+	}
+	if !reflect.DeepEqual(got, choices) {
+		t.Fatalf("a warm cache must not run the failing probe: %+v, want %+v", got, choices)
+	}
+	if calls != 2 {
+		t.Fatalf("%d probes, want 2", calls)
+	}
+	refreshed, err := resolveCached(
+		true,
+		func(*core.ProfileConfig) bool { return true },
+		func() (*core.ProfileConfig, error) {
+			if cache == nil {
+				return nil, nil
+			}
+			cached := cloneChoices(*cache)
+			return &cached, nil
+		},
+		func() (core.ProfileConfig, error) {
+			fresh := cloneChoices(choices)
+			fresh.ObservedAt = 2
+			return fresh, nil
+		},
+		func(*core.ProfileConfig) error { return nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.ObservedAt != 2 {
+		t.Fatalf("observed_at %d, want 2", refreshed.ObservedAt)
+	}
+}
+
+func TestChoicesExpireAfterAnHour(t *testing.T) {
+	lifetime := int64(ChoicesLifetime / time.Second)
+	at := func(observedAt int64) *core.ProfileConfig {
+		return &core.ProfileConfig{
+			Model:      nil,
+			Models:     []core.SessionConfigChoice{},
+			Efforts:    []core.SessionConfigChoice{},
+			ObservedAt: observedAt,
+		}
+	}
+	if !isCurrentAt(at(1_000), 1_000+lifetime-1) {
+		t.Fatal("choices expired before their lifetime")
+	}
+	if isCurrentAt(at(1_000), 1_000+lifetime) {
+		t.Fatal("choices outlived their lifetime")
+	}
+}
+
+func TestOutOfDateChoicesAreProbedAgainAndKeptWhenTheProbeFails(t *testing.T) {
+	stale := core.ProfileConfig{
+		Model:      configStringPointer("old"),
+		Models:     []core.SessionConfigChoice{},
+		Efforts:    []core.SessionConfigChoice{},
+		ObservedAt: 1,
+	}
+	fresh := cloneChoices(stale)
+	fresh.Model = configStringPointer("new")
+	fresh.ObservedAt = 2
+	var saved *core.ProfileConfig
+	resolved, err := resolveCached(
+		false,
+		func(choices *core.ProfileConfig) bool { return choices.ObservedAt > 1 },
+		func() (*core.ProfileConfig, error) { cached := cloneChoices(stale); return &cached, nil },
+		func() (core.ProfileConfig, error) { return cloneChoices(fresh), nil },
+		func(choices *core.ProfileConfig) error { copied := cloneChoices(*choices); saved = &copied; return nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(resolved, fresh) {
+		t.Fatalf("resolved %+v, want %+v", resolved, fresh)
+	}
+	if saved == nil || !reflect.DeepEqual(*saved, fresh) {
+		t.Fatalf("saved %+v, want %+v", saved, fresh)
+	}
+	resolved, err = resolveCached(
+		false,
+		func(*core.ProfileConfig) bool { return false },
+		func() (*core.ProfileConfig, error) { cached := cloneChoices(stale); return &cached, nil },
+		func() (core.ProfileConfig, error) { return core.ProfileConfig{}, errors.New("provider offline") },
+		func(*core.ProfileConfig) error { panic("a failed probe saves nothing") },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(resolved, stale) {
+		t.Fatalf("resolved %+v, want %+v", resolved, stale)
+	}
+}
+
+// Hard-won: #1337 review: a cache-served retry recorded the home's
+// current digest as settled, masking an edit for up to the choice
+// lifetime. Only an answer the harness actually read may settle.
+func TestResolveCachedDiscoveryReportsWhetherTheHarnessRan(t *testing.T) {
+	cached := core.ProfileConfig{
+		Model:      configStringPointer("cached"),
+		Models:     []core.SessionConfigChoice{},
+		Efforts:    []core.SessionConfigChoice{},
+		ObservedAt: 1,
+	}
+	probed := cloneChoices(cached)
+	probed.Model = configStringPointer("probed")
+	probed.ObservedAt = 2
+	loadCached := func() (*core.ProfileConfig, error) { copied := cloneChoices(cached); return &copied, nil }
+
+	// A current cache row is served without probing.
+	served, err := resolveCachedDiscovery(
+		false,
+		func(*core.ProfileConfig) bool { return true },
+		loadCached,
+		func() (core.ProfileConfig, error) { panic("a current cache row must not probe") },
+		func(*core.ProfileConfig) error { panic("a cache hit saves nothing") },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(served.Choices, cached) {
+		t.Fatalf("served %+v, want %+v", served.Choices, cached)
+	}
+	if served.Probed {
+		t.Fatal("a cache row answers from an earlier read of the home")
+	}
+
+	// A refresh bypasses the cache and reports the probe ran.
+	var saved *core.ProfileConfig
+	served, err = resolveCachedDiscovery(
+		true,
+		func(*core.ProfileConfig) bool { return true },
+		loadCached,
+		func() (core.ProfileConfig, error) { return cloneChoices(probed), nil },
+		func(choices *core.ProfileConfig) error { copied := cloneChoices(*choices); saved = &copied; return nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(served.Choices, probed) {
+		t.Fatalf("served %+v, want %+v", served.Choices, probed)
+	}
+	if !served.Probed {
+		t.Fatal("a refresh runs the harness")
+	}
+	if saved == nil || !reflect.DeepEqual(*saved, probed) {
+		t.Fatalf("saved %+v, want %+v", saved, probed)
+	}
+
+	// A failed probe falls back to the stale row, also not read now.
+	served, err = resolveCachedDiscovery(
+		false,
+		func(*core.ProfileConfig) bool { return false },
+		loadCached,
+		func() (core.ProfileConfig, error) { return core.ProfileConfig{}, errors.New("provider offline") },
+		func(*core.ProfileConfig) error { panic("a failed probe saves nothing") },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(served.Choices, cached) {
+		t.Fatalf("served %+v, want %+v", served.Choices, cached)
+	}
+	if served.Probed {
+		t.Fatal("a stale row served after a failed probe was not read now")
+	}
+}
+
+// Muse models and efforts change server-side without a managed-pin bump, so
+// caching a worker's observed catalogue hides options people expect. Muse
+// observations must leave the cache untouched while other harnesses keep
+// caching theirs.
+func TestMuseWorkerObservationsAreNeverCached(t *testing.T) {
+	const child = "MJ_TEST_MUSE_OBSERVATIONS_UNCACHED"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_profile_catalog::profile_config::tests", "TestMuseWorkerObservationsAreNeverCached")).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "muse-observations-uncached-test").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	ctx := context.Background()
+	root := t.TempDir()
+	// A Muse home must end in /muse, its XDG configuration directory.
+	home := filepath.Join(root, "muse")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"model":"muse-spark-1.3-contributor"}`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	profile := func(kind core.HarnessKind) core.HarnessProfile {
+		profileHome := root
+		if kind == core.HarnessKindMuse {
+			profileHome = home
+		}
+		return configProfile(kind, profileHome)
+	}
+	config := core.DefaultConfig()
+	config.Profiles["muse"] = profile(core.HarnessKindMuse)
+	config.Profiles["codex"] = profile(core.HarnessKindCodex)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	observed := func() core.RelayOperationalState {
+		version := core.RelayProtocolVersion
+		category := schema.SessionConfigOptionCategoryThoughtLevel
+		return core.RelayOperationalState{
+			ReviewOpen:              false,
+			RecordedHandbacks:       []core.SubagentHandback{},
+			LocallyReportedFinishes: []core.LocalFinishReceipt{},
+			RelayProtocolVersion:    &version,
+			SessionID:               "observed",
+			Execution:               core.RelayExecutionStateIdle,
+			LatestOrdinal:           0,
+			LatestDigest:            core.RelayEventGenesisDigest,
+			AcknowledgedThrough:     0,
+			AcknowledgedDigest:      core.RelayEventGenesisDigest,
+			RecoveryFloorOrdinal:    0,
+			RecoveryFloorDigest:     core.RelayEventGenesisDigest,
+			NativeSessionID:         configStringPointer("observed"),
+			NativeContinuityLost:    false,
+			CheckpointOnly:          false,
+			ConfigOptions: []schema.SessionConfigOption{{
+				Kind:     schema.SessionConfigOptionKindSelect,
+				ID:       schema.SessionConfigId("effort"),
+				Name:     "Effort",
+				Category: &category,
+				Select: &schema.SessionConfigSelect{
+					CurrentValue: schema.SessionConfigValueId("low"),
+					Options: []schema.SessionConfigSelectOption{
+						{Value: schema.SessionConfigValueId("low"), Name: "Low"},
+						{Value: schema.SessionConfigValueId("high"), Name: "High"},
+					},
+				},
+			}},
+			AvailableCommands: []schema.AvailableCommand{},
+			Config:            map[string]string{},
+			QueuedPrompts:     []core.QueuedRelayPrompt{},
+		}
+	}
+
+	// A stale row from before the bypass must survive the observation
+	// byte-identical: nothing may refresh it, and no model-keyed row may
+	// appear beside it.
+	stale := core.ProfileConfig{
+		Model:      configStringPointer("stale-model"),
+		Models:     []core.SessionConfigChoice{},
+		Efforts:    []core.SessionConfigChoice{},
+		ObservedAt: 1,
+	}
+	museProfile, ok := config.EnabledProfile("muse")
+	if !ok {
+		t.Fatal("the muse profile is not enabled")
+	}
+	museFingerprint := fingerprint(&museProfile)
+	storeChoices("muse", museFingerprint, nil, &stale)
+	cachedBefore, hadBefore := loadChoices("muse", nil, museFingerprint)
+
+	stored, err := Observe(ctx, "muse", "", core.NewSharedSnapshot(observed()), ObservationCheckNoProbe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored {
+		t.Fatal("a Muse observation caches nothing")
+	}
+	cachedAfter, hadAfter := loadChoices("muse", nil, museFingerprint)
+	if hadAfter != hadBefore || !reflect.DeepEqual(cachedAfter, cachedBefore) {
+		t.Fatalf("the stale row changed: %+v (%v), want %+v (%v)", cachedAfter, hadAfter, cachedBefore, hadBefore)
+	}
+	if _, ok := loadChoices("muse", configStringPointer("muse-spark-1.3-contributor"), museFingerprint); ok {
+		t.Fatal("a Muse observation stores no model-keyed row either")
+	}
+
+	// Other harnesses still cache worker observations.
+	stored, err = Observe(ctx, "codex", "", core.NewSharedSnapshot(observed()), ObservationCheckNoProbe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored {
+		t.Fatal("a Codex observation cached nothing")
+	}
+	codexProfile, ok := config.EnabledProfile("codex")
+	if !ok {
+		t.Fatal("the codex profile is not enabled")
+	}
+	if _, ok := loadChoices("codex", nil, fingerprint(&codexProfile)); !ok {
+		t.Fatal("the Codex observation is not cached")
+	}
+}
+
+func TestCreateAndMoveMjolnirPolicyRefuseUnconfiguredAndUnsupportedParents(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []core.HarnessKind{
+		core.HarnessKindCodex,
+		core.HarnessKindDsh,
+		core.HarnessKindOpenCode,
+		core.HarnessKindGrok,
+		core.HarnessKindMuse,
+		core.HarnessKindAntigravity,
+	} {
+		config := core.DefaultConfig()
+		config.Profiles["parent"] = configProfile(kind, "/fixture")
+		err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &config, "parent",
+			configMjolnirPolicy(nil, nil), "localhost")
+		if err == nil {
+			t.Fatalf("%s: an unconfigured Mjolnir policy was accepted", kind)
+		}
+		refusal := configRefusal(t, err)
+		if code, ok := refusal.Code(); !ok || code != core.ChoiceUnavailableCode {
+			t.Fatalf("%s: code %q (%v), want %q", kind, code, ok, core.ChoiceUnavailableCode)
+		}
+		if kind.SupportsDelegationTools() {
+			if !strings.Contains(refusal.Message(), "[subagents.straightforward]") {
+				t.Fatalf("%s: %s", kind, refusal.Message())
+			}
+			if !strings.Contains(refusal.Message(), "--subagent-straightforward") {
+				t.Fatalf("%s: %s", kind, refusal.Message())
+			}
+		} else if !strings.Contains(refusal.Message(), "Claude, Codex, DSH, or OpenCode") {
+			t.Fatalf("%s: %s", kind, refusal.Message())
+		}
+		// None asks for no Mjolnir sub-agents at all; every harness
+		// accepts it, including one without delegation tools (#1284).
+		if err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &config, "parent",
+			&core.SubagentPolicy{Mode: core.SubagentPolicyNone}, "localhost"); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		// Native keeps a harness's own sub-agents; Antigravity has none,
+		// so an explicit Native is refused with the two choices it offers.
+		native := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &config, "parent",
+			&core.SubagentPolicy{Mode: core.SubagentPolicyNative}, "localhost")
+		if kind.HasNativeSubagents() {
+			if native != nil {
+				t.Fatalf("%s: %v", kind, native)
+			}
+			continue
+		}
+		if native == nil {
+			t.Fatalf("%s: an explicit Native policy was accepted", kind)
+		}
+		refusal = configRefusal(t, native)
+		if code, ok := refusal.Code(); ok {
+			t.Fatalf("%s: the Settings remedy does not apply, got code %q", kind, code)
+		}
+		if !strings.Contains(refusal.Message(), "choose Mjolnir or None") {
+			t.Fatalf("%s: %s", kind, refusal.Message())
+		}
+		// The default for an omitted policy is accepted.
+		defaultPolicy := core.SubagentPolicyDefaultFor(kind)
+		if err := ValidateSessionSubagentPolicy(ctx, NewProfileCatalog(context.Background()), &config, "parent",
+			&defaultPolicy, "localhost"); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+}
