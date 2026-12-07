@@ -46,8 +46,10 @@ const (
 // StorageFull carry data (the matching fields).
 type WorkerRecoveryOutcome struct {
 	Kind WorkerRecoveryOutcomeKind
-	// AdmissionRefused is the refusal of the AdmissionRefused kind.
-	AdmissionRefused core.Refusal
+	// AdmissionRefused is the gate's refusal of the AdmissionRefused kind
+	// (Rust's recovery_gate::Refusal, which the actor reads the cause and the
+	// holders of).
+	AdmissionRefused *core.RecoveryRefusal
 	// WorkspaceMissing is the missing directory of the WorkspaceMissing kind.
 	WorkspaceMissing string
 	// Host is the host of the StorageFull kind. The target's disk is full.

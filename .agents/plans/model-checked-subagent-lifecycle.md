@@ -18,8 +18,9 @@ A developer sees it working by running `cargo test -p brokk-mj-core child_park_m
 
 - [x] (2026-12-07 18:30Z) Read-only reconnaissance by four child agents: a park/unpark/close/startup-rejection protocol map, a borrower/lease/handback-settlement map, a catalogue of 81 fixed and 8 open defects, and a summary of the existing model conventions. The three substantive reports are committed in `.agents/docs/subagent-lifecycle/`.
 - [x] (2026-12-07 19:10Z) Plan written.
-- [ ] Milestone C1: park and unpark ownership, including startup-rejection stops (started 2026-12-07 19:20Z in `.mj/worktrees/child-park`).
-- [ ] Milestone C1b: fix the defects C1's model confirms that have a local, simplifying fix.
+- [x] (2026-12-07) Milestone C1 implemented in `.mj/worktrees/child-park`: extraction `25d20f121`, model and base properties `b70b6b1a4`, mutants and known defects `696d38a1e`, lost-stop-reply fault `3af02ab3a`. `child_park_machine` 34 passed and 3 ignored; the 7 default model tests take 0.007 to 1.1 s (474 to 82,605 unique states); 18 property mutants and 2 loop mutants caught; #1744 items 1 to 3 reproduced; affected suites passed (daemon `park` 27, `subagent_input` 3, `delegation` 46, `mailbox` 14, `startup` 53; controller `subagent_park` 20; store `worker_restart` 3).
+- [ ] C1 parent review fix in progress: the housekeeping park admission took the memory slot and handoff admission before the gate decision; restore the short-circuit order (Decision Log, 2026-12-07).
+- [ ] Milestone C1b: #1744 item 3 fix, Park refuses cancellation, drop the unused `Waking` from the production API (assigned 2026-12-07).
 - [ ] Milestone C2: handback settlement and "has the parent been told" (started 2026-12-07 19:20Z in `.mj/worktrees/child-handback`).
 - [ ] Milestone C3: borrower registration, idle workspace leases and one idle verdict (started 2026-12-07 19:20Z in `.mj/worktrees/child-borrow`).
 - [ ] Decision point after C3: whether the child-selection part of close and cascade (catalogue rows G5-8 to G5-11) needs its own milestone.
@@ -42,6 +43,11 @@ A developer sees it working by running `cargo test -p brokk-mj-core child_park_m
 - Observation: the settlement transaction `enqueue_subagent_reports_with_locally_reported` (`mj-store/src/database/delegation.rs` around line 415) inserts already-accepted `mailbox_outbox` rows with raw SQL, so outbox row state has a second writer besides `mj-core/src/mailbox/delivery_machine.rs`.
   Evidence: `.agents/docs/subagent-lifecycle/lease-handback-map.md`, sections 3.1 (D5) and 4.
 - Observation: the `wait` tool no longer arms anything; `wait_agents` and `await_children` are decode-only and answer that reports arrive as messages (`mj-daemon/src/server_runtime/api.rs` around line 2288). Past defects about `wait` (catalogue G1-1, G1-2) now apply to the status projection `subagent_status`, not to a wait state.
+- Observation: C1's model confirmed #1744 items 1 to 3 and refuted three of the suspected park defects listed above.
+  Evidence (`.mj/agents/8ffdd6870300719f78a7192180294710/c1-report.md`, summarized): #1744 item 1 counterexample `ReplaceStart, ReplaceCommit, ForegroundEnter`; item 2 `MemoryWrite, ParkRequest, ParkPrecheck, ParkBarrier, ParkStop`; item 3 `BriefAccept, EndTurn, StartupReject{stale}, FailStart, ParkPrecheck, ParkBarrier, ParkStop`. The ignored Park cancel is real but harmless: the person's close waits for the Park result through `CancelAutomaticAndWait`, so it costs only delay. The two-transaction park write is not a safety defect: a crash between the writes leaves `Running` with a dead worker, the same state as a crash after the stop, and the actor restarts the worker. Post-commit Unpark preemption does not orphan its intent, because the destroy waits for the Unpark result and teardown retires the intent (`64701b233`). The stale-clone `Parked` write cannot overwrite a newer record, because every writer serializes through the lifecycle registry.
+- Observation: C1's model found a new defect, now #1807: a child woken for input that never arrives stays `Running` and idle with a live worker, because the coordinator's in-memory `noticed` map skips re-judging a turn it already settled.
+  Evidence: known-defect test in `mj-core/src/state/child_park_machine/model.rs`, 23-step counterexample.
+- Observation: the pending-park marker (`record_park_started`, `ParkFacts`) and the park follow-up that catalogue rows G2-13 and G3-13 describe no longer exist; `a8c9b9f64` removed them. The surviving rule is that a stopped worker under a `Running` record is recovered by the actor, and C1 pins it with the `NoActorRecovery` mutant. G3-13 moved from C2 to C1 during implementation and is unexpressible for the same reason.
 - Observation: in the Move model, `LifecycleRequest::ChildHandback` means the child's Park lifecycle operation (`mj-daemon/src/daemon/lifecycle.rs` around line 110 maps `LifecycleKind::Park` to it), not handback settlement.
 
 
@@ -67,6 +73,18 @@ A developer sees it working by running `cargo test -p brokk-mj-core child_park_m
   Date/Author: 2026-12-07, parent.
 - Decision (2026-12-07, supersedes the C2 property "at most one outbox row per finish identity, plain or correction, never both"): a plain report and its correction may both exist for one finish identity. The property is at most one row per key, with coexistence only after the plain report reached the parent and unanswered parent messages remained, plus a separate property that unanswered messages are never dropped. Where the existing settlement skips a correction because a plain row already exists, the model keeps today's behaviour and, if that loses the correction, records it as a known defect.
   Rationale: the C2 implementer pointed out that catalogue row G3-8 (`af2aa9f25`, `53bd4b283`) deliberately sends a correction with its own key after a plain report delivered by peer, so the earlier wording contradicted intended behaviour. What matters to the parent is that each key is delivered once and no unanswered message is lost.
+  Date/Author: 2026-12-07, parent.
+- Decision (2026-12-07, after C1): move `subagent_status`, `finish_identity` and the state-derivation part of `InputProgress::status` from the daemon into `mj-core`, so the C2 model runs the real status projection; done mechanically in C2 commit `626c3cf6a`.
+  Rationale: catalogue rows G1-1, G1-2, G4-1 to G4-3 are defects in that projection; a model that treated it as an opaque input could not express them.
+  Date/Author: 2026-12-07, parent.
+- Decision (2026-12-07, after C1 review): the housekeeping park admission must take no resource before the decision that needs it: gate first, then the durable intent read, then the project-memory slot, then handoff admission, each only if the earlier ones passed. C1's extraction had evaluated all four before deciding.
+  Rationale: `AGENTS.md` requires acquiring resources after the decision. Holding the memory slot during a park that defers anyway can make a turn-end memory sync find it busy, which widens the gap in #1744 item 2.
+  Date/Author: 2026-12-07, parent.
+- Decision (2026-12-07, after C1): C1b fixes #1744 item 3 and makes the Park refuse cancellation (preferably `lifecycle_starts_committed(Park) = true`), and drops the unused `unpark_running` parameter and `Waking` from the production `ChildLife` API. It does not merge the two park writes into one transaction. The mailbox delivery change in C1's extraction (a park in flight counts as parked) is kept.
+  Rationale: refusing cancellation makes the contract match what already happens (the close waits for the Park), and honouring it would add cancellation plumbing for a delay of at most `PARK_TIMEOUT`. The two-transaction write has no reachable bad state, so merging it is not worth the review cost now. The mailbox change aligns that site with the `send_input` predicate, which is the purpose of the single `ChildLife` predicate.
+  Date/Author: 2026-12-07, parent.
+- Decision (2026-12-07): #1807 (woken child never re-parked) is fixed after C2 lands, on top of C2's extracted coordinator decisions, preferably by removing the coordinator's in-memory `noticed` copy in favour of the durable `noticed_turn`.
+  Rationale: the coordinator is in `mj-daemon/src/daemon/delegation.rs`, which C2 is extracting; a fix now would conflict with C2 and add a third owner of "has this turn been settled" instead of removing one.
   Date/Author: 2026-12-07, parent.
 - Decision: in C3, introduce one idle verdict `idle_for(facts, context, now_ms) -> IdleVerdict` in `mj-core/src/activity.rs`, and derive both `safe_to_replace_for` and `replacement_blockers` from it. The caller passes the instant; the function does not read the clock.
   Rationale: removes the hand-maintained twin and makes the predicate pure so the model can use it. The relay plan's R2 already passes a single instant into its retry gate for the same reason.
@@ -282,3 +300,4 @@ Use existing types (`SessionState`, `ActivityFacts`, `worker_restart_machine::Ph
 
 
 Revision note (2026-12-07): corrected the C2 outbox property after the C2 implementer showed that a correction deliberately coexists with a peer-delivered plain report (Decision Log entry of the same date); recorded the start of C1, C2 and C3.
+Revision note (2026-12-07, later): recorded C1 results, the refuted and confirmed park defects, #1807, the C2 projection move, and the C1 review and C1b decisions.

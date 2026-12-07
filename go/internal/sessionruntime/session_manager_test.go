@@ -1,0 +1,834 @@
+// Port of mj-session-runtime/src/session_manager/tests.rs: the tests of the
+// session actor, its channels and the request order (those that need no
+// worker process; the ones that run a stand-in relay are in
+// session_manager_relay_test.go).
+
+package sessionruntime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// Hard-won: 8bf21ad0: A definite relay refusal must not return as an unconfirmed delivery or leak its error chain.
+func TestAFinalRejectionTellsTheSubmitterOnlyTheRelaysReason(t *testing.T) {
+	rejected := fmt.Errorf("relay 2.20.0 could not perform submit: %w", &RelayRejected{
+		Err: core.NewRelayProtocolError(core.RelayErrorCodeInvalidState, "/clear requires an idle session", false, nil),
+	})
+	failure := SubmitFailureOf(rejected)
+	if failure.Failure.Unconfirmed {
+		t.Fatal("a final rejection is not unconfirmed")
+	}
+	if failure.Code == nil || *failure.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %v, want InvalidState", failure.Code)
+	}
+	if failure.Failure.Message != "/clear requires an idle session" {
+		t.Fatalf("message = %q", failure.Failure.Message)
+	}
+
+	lost := fmt.Errorf("relay 2.20.0 could not perform submit: %w", errors.New("connection reset"))
+	failure = SubmitFailureOf(lost)
+	if !failure.Failure.Unconfirmed {
+		t.Fatal("a lost reply is unconfirmed")
+	}
+	if !strings.Contains(failure.Failure.Message, "connection reset") {
+		t.Fatalf("message = %q", failure.Failure.Message)
+	}
+}
+
+// Hard-won: #1186: A command that never connected to the parked worker must be retryable as definitely unsent.
+func TestASubmitThatNeverReachedTheWorkerIsADefiniteFailure(t *testing.T) {
+	neverSent := fmt.Errorf("%w: %w", NotSent{}, errors.New("connect worker socket: No such file or directory"))
+	if SubmitFailureOf(neverSent).Failure.Unconfirmed {
+		t.Fatal("a command that was never sent is a definite failure")
+	}
+	lostReply := errors.New("relay connection closed while awaiting a reply")
+	if !SubmitFailureOf(lostReply).Failure.Unconfirmed {
+		t.Fatal("a lost reply is unconfirmed")
+	}
+}
+
+// Hard-won: post-create credential sync: aborting an unpolled actor dropped its queued jobs.
+func TestCancellingUnpolledLocalAndRemoteActorsDefersQueuedJobs(t *testing.T) {
+	ctx := context.Background()
+	check := func(what string, result *OneshotReceiver[error]) {
+		t.Helper()
+		err := smMustRecv(t, result, time.Second, what+" answered the job")
+		if err == nil {
+			t.Fatalf("%s accepted the job", what)
+		}
+		if !RelayJobDeferredMarks(err) {
+			t.Fatalf("%s: %v is not a deferred job", what, err)
+		}
+		if err.Error() != RelayJobActorStopped {
+			t.Fatalf("%s: error = %q, want %q", what, err, RelayJobActorStopped)
+		}
+	}
+
+	// Dropping the actor before it ever ran closes and drains its queue.
+	commands, receiver := NewMpsc[ActorCommand](1)
+	job, result := smRelayJobPair(true)
+	if err := commands.Send(ctx, ActorCommandRelayJob{Job: job}); err != nil {
+		t.Fatal(err)
+	}
+	NewActorCommandQueue(receiver, "session-1").Close()
+	check("local queue", result)
+
+	commands, receiver = NewMpsc[ActorCommand](1)
+	job, result = smRelayJobPair(true)
+	if err := commands.Send(ctx, ActorCommandRelayJob{Job: job}); err != nil {
+		t.Fatal(err)
+	}
+	NewActorCommandQueue(receiver, "session-1").Close()
+	check("remote queue", result)
+}
+
+// `/effort` followed by a prompt has to reach the relay that way round, or
+// the prompt runs under the old setting. A bridge that spawns every request
+// concurrently loses that, so the order is pinned here: the first request is
+// held up, and the second must not overtake it.
+//
+// Hard-won: 0db1a867: A prompt must not overtake its preceding /effort update on the same relay.
+func TestOneSessionKeepsItsRequestsInTheOrderTheyWereMade(t *testing.T) {
+	var mu sync.Mutex
+	var observed []string
+	release := make(chan struct{})
+	order := NewSessionRequestOrder()
+
+	for _, commandID := range []string{"first", "second", "third"} {
+		request, _ := smOrderingRequest("session-a", commandID)
+		order.Dispatch(request, func(_ context.Context, request RemoteSessionRequest) {
+			commandID := request.(RemoteSessionRequestSubmit).CommandID
+			// Only the first request waits. If the order were lost, the other
+			// two would finish while it is held.
+			if commandID == "first" {
+				<-release
+			}
+			mu.Lock()
+			observed = append(observed, commandID)
+			mu.Unlock()
+		})
+	}
+
+	// Nothing may run while the first request is held. Yield generously: the
+	// point is that the later requests never get to run, not that they have
+	// not been scheduled yet.
+	for range 64 {
+		runtime.Gosched()
+	}
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	if len(observed) != 0 {
+		t.Fatalf("a later request overtook the one being held: %v", observed)
+	}
+	mu.Unlock()
+
+	close(release)
+	smEventually(t, 5*time.Second, "every request ran", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(observed) == 3
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"first", "second", "third"}; !equalStrings(observed, want) {
+		t.Fatalf("observed = %v, want %v", observed, want)
+	}
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
+// Ordering is per session: one session waiting on a slow relay must not hold
+// up another session's prompt.
+func TestDifferentSessionsStillOverlap(t *testing.T) {
+	var mu sync.Mutex
+	var finished []string
+	release := make(chan struct{})
+	order := NewSessionRequestOrder()
+
+	slow, _ := smOrderingRequest("session-a", "slow")
+	order.Dispatch(slow, func(context.Context, RemoteSessionRequest) {
+		<-release
+		mu.Lock()
+		finished = append(finished, "slow")
+		mu.Unlock()
+	})
+	fast, _ := smOrderingRequest("session-b", "fast")
+	order.Dispatch(fast, func(context.Context, RemoteSessionRequest) {
+		mu.Lock()
+		finished = append(finished, "fast")
+		mu.Unlock()
+	})
+
+	smEventually(t, 5*time.Second, "the other session ran while the first was held", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(finished) > 0
+	})
+	mu.Lock()
+	if !equalStrings(finished, []string{"fast"}) {
+		t.Fatalf("finished = %v, want [fast]", finished)
+	}
+	mu.Unlock()
+
+	close(release)
+	smEventually(t, 5*time.Second, "the held request ran once released", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(finished) == 2
+	})
+}
+
+func TestRequestQueueRefusesOverloadWithoutBlockingAnotherSession(t *testing.T) {
+	order := NewSessionRequestOrder()
+	release := make(chan struct{})
+	first, _ := smOrderingRequest("slow", "first")
+	order.Dispatch(first, func(context.Context, RemoteSessionRequest) { <-release })
+	for range 31 {
+		queued, _ := smOrderingRequest("slow", "queued")
+		order.Dispatch(queued, func(context.Context, RemoteSessionRequest) {})
+	}
+	excess, refused := smOrderingRequest("slow", "excess")
+	order.Dispatch(excess, func(context.Context, RemoteSessionRequest) { panic("refused request ran") })
+	answer := smMustRecv(t, refused, time.Second, "the refusal")
+	if answer.Failure == nil {
+		t.Fatal("the excess request was accepted")
+	}
+	if answer.Failure.Unconfirmed {
+		t.Fatal("a refusal is not unconfirmed")
+	}
+	if !strings.Contains(answer.Failure.Message, "queue is full") {
+		t.Fatalf("message = %q", answer.Failure.Message)
+	}
+	done := make(chan struct{})
+	independent, _ := smOrderingRequest("other", "independent")
+	order.Dispatch(independent, func(context.Context, RemoteSessionRequest) { close(done) })
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the other session was blocked")
+	}
+	close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := order.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDispatcherDrainsAfterDisconnectAndReleasesPanickedStreams(t *testing.T) {
+	order := NewSessionRequestOrder()
+	release := make(chan struct{})
+	panics, _ := smOrderingRequest("one", "panics")
+	order.Dispatch(panics, func(context.Context, RemoteSessionRequest) {
+		<-release
+		panic("request panic fixture")
+	})
+	done := make(chan struct{})
+	following, _ := smOrderingRequest("one", "following")
+	order.Dispatch(following, func(context.Context, RemoteSessionRequest) { close(done) })
+	// Closing the bridge must not abandon already admitted mutations.
+	order.Close()
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request behind a panicked one never ran")
+	}
+}
+
+// Hard-won: be7c009d: A failed worker must back off so reconnect logs cannot flood the live terminal.
+func TestReconnectDelayBacksOffAndStopsAtTheCeiling(t *testing.T) {
+	for _, test := range []struct {
+		failures uint32
+		want     time.Duration
+	}{
+		{1, reconnectInterval},
+		{2, 2 * time.Second},
+		{4, 8 * time.Second},
+		{6, reconnectBackoffCeiling},
+		{^uint32(0), reconnectBackoffCeiling},
+	} {
+		if got := ReconnectDelay(test.failures); got != test.want {
+			t.Errorf("ReconnectDelay(%d) = %v, want %v", test.failures, got, test.want)
+		}
+	}
+}
+
+// Hard-won: #1037: A request-only sub-agent update must reach the drain before the worker socket ceiling.
+func TestANewSubagentRequestPublishesWithoutATranscriptChange(t *testing.T) {
+	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	updatesTx, updatesRx := CoalescedUpdateChannel()
+
+	// Establish a baseline view and drain its first-publish notification.
+	PublishView("session-1", smViewAtOrdinal(7), viewTx, updatesTx)
+	if _, ok := updatesRx.TryRecv(); !ok {
+		t.Fatal("the first view is news")
+	}
+	viewRx.BorrowAndUpdate()
+
+	// A second view identical to the baseline except for a queued sub-agent
+	// request: the exact shape that arrives from the subagents.json poll with
+	// no coincident relay event (e.g. one that survives a daemon restart). It
+	// must still reach the drain, or its `serve_one` waits to the ceiling.
+	withRequest := smViewAtOrdinal(7)
+	withRequest.Snapshot.SubagentRequests = core.NewSharedSnapshot([]core.SubagentToolRequest{smSubagentListRequest("req-1")})
+
+	PublishView("session-1", withRequest, viewTx, updatesTx)
+
+	if changed, err := viewRx.HasChanged(); err != nil || !changed {
+		t.Fatalf("a newly queued sub-agent request is a real change: changed=%v err=%v", changed, err)
+	}
+	update, ok := updatesRx.TryRecv()
+	if !ok {
+		t.Fatal("the new sub-agent request must reach the drain")
+	}
+	if !core.ValueEqual(update.View, withRequest) {
+		t.Fatalf("update view = %+v, want %+v", update.View, withRequest)
+	}
+}
+
+func TestPublishingRelayStateThatMovedWithoutTheFrontierNotifiesWatchers(t *testing.T) {
+	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	updatesTx, updatesRx := CoalescedUpdateChannel()
+	PublishView("session-1", smViewAtOrdinal(7), viewTx, updatesTx)
+	updatesRx.TryRecv()
+	viewRx.BorrowAndUpdate()
+
+	view := smViewAtOrdinal(7)
+	view.Snapshot.Operational.Mut().Execution = core.RelayExecutionStateRunning
+	PublishView("session-1", view, viewTx, updatesTx)
+
+	if changed, err := viewRx.HasChanged(); err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if _, ok := updatesRx.TryRecv(); !ok {
+		t.Fatal("watchers were not notified")
+	}
+}
+
+// A background task settling while nothing runs means the harness will open a
+// turn of its own. A held child's wake waits for that turn, so the observation
+// carries the end of the window in which it can still open; once the window
+// has passed without one, nothing is imminent and the wake may go out.
+func TestASettledBackgroundTaskPublishesTheTurnItCanStillOpen(t *testing.T) {
+	now := core.EpochMillis()
+	view := smViewAtOrdinal(7)
+	view.Snapshot.Operational.Mut().TaskSettledAtMs = &now
+	observation, ok := DelegationObservationFromView(&view)
+	if !ok {
+		t.Fatal("observation")
+	}
+	want := now + core.ImminentTurnWindowMs + 1
+	if observation.TurnImminentUntilMs == nil || *observation.TurnImminentUntilMs != want {
+		t.Fatalf("turn imminent until = %v, want %d", observation.TurnImminentUntilMs, want)
+	}
+
+	settled := now - core.ImminentTurnWindowMs - 2
+	view.Snapshot.Operational.Mut().TaskSettledAtMs = &settled
+	observation, ok = DelegationObservationFromView(&view)
+	if !ok {
+		t.Fatal("observation")
+	}
+	if observation.TurnImminentUntilMs != nil {
+		t.Fatalf("turn imminent until = %d, want none", *observation.TurnImminentUntilMs)
+	}
+}
+
+func TestLosingTheRelayRepublishesTheSameSnapshotAsDisconnected(t *testing.T) {
+	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	updatesTx, updatesRx := CoalescedUpdateChannel()
+	PublishView("session-1", smViewAtOrdinal(7), viewTx, updatesTx)
+	updatesRx.TryRecv()
+	viewRx.BorrowAndUpdate()
+
+	view := smViewAtOrdinal(7)
+	view.Connected = false
+	view.Error = viewUnreachable("relay is unreachable")
+	PublishView("session-1", view, viewTx, updatesTx)
+
+	if changed, err := viewRx.HasChanged(); err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if _, ok := updatesRx.TryRecv(); !ok {
+		t.Fatal("the disconnected view was not published")
+	}
+}
+
+// Hard-won: post-create credential sync: recovery metadata changes must not retire a connected actor.
+func TestRecoveryPlanChangesKeepOnlyTheSameActorIdentity(t *testing.T) {
+	original := smTarget("relay")
+	original.WorkerRecovery = smRecoveryPlan()
+	changed := original
+	plan := *original.WorkerRecovery
+	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
+	changed.WorkerRecovery = &plan
+	if got := ReconcileActionFor(&original, &changed); got != ReconcileActionKeep {
+		t.Fatalf("ReconcileActionFor = %v, want Keep", got)
+	}
+	var variants []sessiontypes.RelaySessionTarget
+	spec := original
+	spec.Spec = core.NewCommandSpec("different-relay", []string{"argument"})
+	variants = append(variants, spec)
+	memory := original
+	memory.ProjectMemory = &sessiontypes.ProjectMemorySyncTarget{
+		CanonicalRoot: "/different",
+		Relay:         core.NewCommandSpec("memory-relay", []string{"argument"}),
+	}
+	variants = append(variants, memory)
+	noRecovery := original
+	noRecovery.WorkerRecovery = nil
+	variants = append(variants, noRecovery)
+	source := original
+	sourcePlan := *original.WorkerRecovery
+	sourcePlan.SourceTarget = core.TargetLocatorLocalBare{WorkerRoot: "/different"}
+	source.WorkerRecovery = &sourcePlan
+	variants = append(variants, source)
+	for _, variant := range variants {
+		if got := ReconcileActionFor(&original, &variant); got != ReconcileActionRetire {
+			t.Errorf("ReconcileActionFor(original, variant) = %v, want Retire", got)
+		}
+		if got := ReconcileActionFor(&variant, &original); got != ReconcileActionRetire {
+			t.Errorf("ReconcileActionFor(variant, original) = %v, want Retire", got)
+		}
+	}
+}
+
+func TestLeasedActorDefersReplacementAndUsesLatestQueuedTarget(t *testing.T) {
+	original := smTarget("relay-v1")
+	intermediate := smTarget("relay-v2")
+	latest := smTarget("relay-v3")
+	var lifecycle ActorLifecycle
+	lifecycle.ActivateLease(7, store.RelayAdmission("session-1"))
+
+	if got := ReconcileActionFor(&original, &intermediate); got != ReconcileActionRetire {
+		t.Fatalf("action = %v, want Retire", got)
+	}
+	lifecycle.SetRetirementRequested(true)
+	if lifecycle.AcceptsNewWork() {
+		t.Fatal("a retiring actor accepts no new work")
+	}
+	if lifecycle.ShouldStop() {
+		t.Fatal("a leased actor does not stop")
+	}
+
+	if got := ReconcileActionFor(&original, &latest); got != ReconcileActionRetire {
+		t.Fatalf("action = %v, want Retire", got)
+	}
+	if !lifecycle.ReturnLease(7) {
+		t.Fatal("the lease did not return")
+	}
+	if !lifecycle.ShouldStop() {
+		t.Fatal("the returned actor stops")
+	}
+
+	if got := ReconcileActionFor(nil, &latest); got != ReconcileActionSpawn {
+		t.Fatalf("action = %v, want Spawn", got)
+	}
+}
+
+func TestLeasedActorDefersRemovalUntilItsConnectionReturns(t *testing.T) {
+	original := smTarget("relay-v1")
+	var lifecycle ActorLifecycle
+	lifecycle.ActivateLease(11, store.RelayAdmission("session-1"))
+
+	if got := ReconcileActionFor(&original, nil); got != ReconcileActionRetire {
+		t.Fatalf("action = %v, want Retire", got)
+	}
+	lifecycle.SetRetirementRequested(true)
+	if lifecycle.ShouldStop() {
+		t.Fatal("a leased actor does not stop")
+	}
+	if lifecycle.ReturnLease(10) {
+		t.Fatal("another lease's return was accepted")
+	}
+	if lifecycle.ShouldStop() {
+		t.Fatal("a leased actor does not stop")
+	}
+	if !lifecycle.ReturnLease(11) {
+		t.Fatal("the lease did not return")
+	}
+	if !lifecycle.ShouldStop() {
+		t.Fatal("the returned actor stops")
+	}
+	if got := ReconcileActionFor(nil, nil); got != ReconcileActionIdle {
+		t.Fatalf("action = %v, want Idle", got)
+	}
+}
+
+func TestQueuedChangeBackToCurrentTargetCancelsRetirement(t *testing.T) {
+	original := smTarget("relay-v1")
+	replacement := smTarget("relay-v2")
+	var lifecycle ActorLifecycle
+	lifecycle.ActivateLease(3, store.RelayAdmission("session-1"))
+
+	if got := ReconcileActionFor(&original, &replacement); got != ReconcileActionRetire {
+		t.Fatalf("action = %v, want Retire", got)
+	}
+	lifecycle.SetRetirementRequested(true)
+	if got := ReconcileActionFor(&original, &original); got != ReconcileActionKeep {
+		t.Fatalf("action = %v, want Keep", got)
+	}
+	lifecycle.SetRetirementRequested(false)
+
+	if !lifecycle.ReturnLease(3) {
+		t.Fatal("the lease did not return")
+	}
+	if lifecycle.ShouldStop() {
+		t.Fatal("the actor keeps running")
+	}
+	if !lifecycle.AcceptsNewWork() {
+		t.Fatal("the actor accepts new work")
+	}
+}
+
+func TestStoppedActorIsReplacedWithoutLateCompletionRemovingReplacement(t *testing.T) {
+	ctx := context.Background()
+	desired := smTarget("sh")
+	desiredTargets := TargetMap([]sessiontypes.RelaySessionTarget{desired})
+	actors := map[string]ActorRegistration{}
+	tasks := NewJoinSet[string]()
+	commands, commandsRx := NewMpsc[ActorCommand](1)
+	commandsRx.Close()
+	releases := core.NewUnbounded[ReturnedConnection]()
+	retirement, _ := NewWatch(false)
+	_, view := NewWatch(client.ManagedSessionView{})
+	oldAbort := tasks.Spawn(ctx, func(context.Context) string { return "session-1" })
+	oldTaskID := oldAbort.ID()
+	workerRecovery, _ := NewWatch(desired.WorkerRecovery)
+	registered := desired
+	actors["session-1"] = ActorRegistration{
+		Target:         &registered,
+		WorkerRecovery: workerRecovery,
+		Commands:       commands,
+		Releases:       releases,
+		Retirement:     retirement,
+		View:           view,
+		Abort:          oldAbort,
+	}
+	updates, _ := CoalescedUpdateChannel()
+
+	ReconcileActors(ctx, desiredTargets, actors, tasks, updates)
+
+	replacementTaskID := actors["session-1"].Abort.ID()
+	if replacementTaskID == oldTaskID {
+		t.Fatal("the stopped actor was not replaced")
+	}
+	if actors["session-1"].Commands.IsClosed() {
+		t.Fatal("the replacement's queue is closed")
+	}
+	if removed, ok := RemoveActorTask(actors, oldTaskID); ok {
+		t.Fatalf("the old completion removed %q", removed)
+	}
+	if got := actors["session-1"].Abort.ID(); got != replacementTaskID {
+		t.Fatalf("replacement task id = %d, want %d", got, replacementTaskID)
+	}
+	tasks.AbortAll()
+}
+
+func TestDashboardUpdatesKeepOnlyTheLatestViewPerSession(t *testing.T) {
+	sender, receiver := CoalescedUpdateChannel()
+	for revision := range 1000 {
+		update := SessionManagerUpdate{
+			SessionID: "session-1",
+			View:      client.ManagedSessionView{Error: viewUnreachable("revision-" + strconv.Itoa(revision))},
+		}
+		if revision == 0 {
+			relay := core.NewRelaySnapshot("session-1")
+			observation := core.NewSharedSnapshot(relay.OperationalState())
+			update.RawObservation = &observation
+		}
+		sender.Send(update)
+	}
+	sender.Send(SessionManagerUpdate{
+		SessionID: "session-2",
+		View:      client.ManagedSessionView{Error: viewUnreachable("other")},
+	})
+
+	sender.Mailbox.Mu.Lock()
+	pending := len(sender.Mailbox.Pending)
+	sender.Mailbox.Mu.Unlock()
+	if pending != 2 {
+		t.Fatalf("pending = %d, want 2", pending)
+	}
+	updates := map[string]string{}
+	for range 2 {
+		update, ok := receiver.TryRecv()
+		if !ok {
+			t.Fatal("missing update")
+		}
+		if got, want := update.RawObservation != nil, update.SessionID == "session-1"; got != want {
+			t.Errorf("%s: raw observation present = %v, want %v: coalescing must retain a pending raw observation", update.SessionID, got, want)
+		}
+		updates[update.SessionID] = update.View.Error.Detail()
+	}
+	if updates["session-1"] != "revision-999" || updates["session-2"] != "other" {
+		t.Fatalf("updates = %v", updates)
+	}
+	if _, ok := receiver.TryRecv(); ok {
+		t.Fatal("an update was left over")
+	}
+}
+
+// Hard-won: 130c551f: A hot low-ID session must not overtake sessions already waiting in the dashboard queue.
+func TestDashboardUpdatesDeliverSessionsInFirstPendingOrderWithTheLatestView(t *testing.T) {
+	sender, receiver := CoalescedUpdateChannel()
+	for _, update := range []struct {
+		sessionID string
+		ordinal   uint64
+	}{{"z-first", 1}, {"a-second", 2}, {"z-first", 3}, {"m-third", 4}} {
+		sender.Send(SessionManagerUpdate{SessionID: update.sessionID, View: smViewAtOrdinal(update.ordinal)})
+	}
+	// All publications share one wake notification, and pending views must
+	// still drain after the last sender closes.
+	receiver.Wake.Close()
+	ctx := context.Background()
+	for _, want := range []struct {
+		sessionID string
+		ordinal   uint64
+	}{{"z-first", 3}, {"a-second", 2}, {"m-third", 4}} {
+		update, ok := receiver.Recv(ctx)
+		if !ok {
+			t.Fatal("the feed ended early")
+		}
+		if update.SessionID != want.sessionID {
+			t.Fatalf("session = %s, want %s", update.SessionID, want.sessionID)
+		}
+		if !core.ValueEqual(update.View, smViewAtOrdinal(want.ordinal)) {
+			t.Fatalf("%s: wrong view", want.sessionID)
+		}
+	}
+	if _, ok := receiver.Recv(ctx); ok {
+		t.Fatal("the feed has more updates")
+	}
+}
+
+// Hard-won: 130c551f: A hot producer must not starve other sessions by republishing before their turn.
+func TestDashboardUpdatesDeliverWaitingSessionsBeforeARepublishingHotSession(t *testing.T) {
+	sender, receiver := CoalescedUpdateChannel()
+	for _, sessionID := range []string{"a-hot", "z-waiting", "m-waiting"} {
+		sender.Send(SessionManagerUpdate{SessionID: sessionID, View: smViewAtOrdinal(1)})
+	}
+	if update, _ := receiver.TryRecv(); update.SessionID != "a-hot" {
+		t.Fatalf("first = %s, want a-hot", update.SessionID)
+	}
+	for _, expected := range []string{"z-waiting", "m-waiting"} {
+		for ordinal := uint64(2); ordinal < 200; ordinal++ {
+			sender.Send(SessionManagerUpdate{SessionID: "a-hot", View: smViewAtOrdinal(ordinal)})
+		}
+		if update, _ := receiver.TryRecv(); update.SessionID != expected {
+			t.Fatalf("next = %s, want %s", update.SessionID, expected)
+		}
+	}
+	receiver.Wake.Close()
+	hot, ok := receiver.TryRecv()
+	if !ok || hot.SessionID != "a-hot" {
+		t.Fatalf("hot = %q (ok %v)", hot.SessionID, ok)
+	}
+	if !core.ValueEqual(hot.View, smViewAtOrdinal(199)) {
+		t.Fatal("the hot session's latest view was not delivered")
+	}
+	// The wake the senders left is consumed first (Empty), then the closed
+	// feed reports Disconnected.
+	if _, ok, closed := receiver.TryRecvDetailed(); ok || closed {
+		t.Fatalf("first drained read: ok=%v closed=%v, want empty and open", ok, closed)
+	}
+	if _, ok, closed := receiver.TryRecvDetailed(); ok || !closed {
+		t.Fatalf("second drained read: ok=%v closed=%v, want closed", ok, closed)
+	}
+}
+
+// Hard-won: 130c551f: Replacing a queued actor must not let its new snapshot jump ahead of waiting sessions.
+func TestDashboardUpdatesPutAReplacementActorAfterSessionsAlreadyWaiting(t *testing.T) {
+	sender, receiver := CoalescedUpdateChannel()
+	old := sender.ForActor("a-replaced")
+	old.Send(SessionManagerUpdate{SessionID: "a-replaced", View: smViewAtOrdinal(1)})
+	for _, sessionID := range []string{"z-waiting", "m-waiting"} {
+		sender.Send(SessionManagerUpdate{SessionID: sessionID, View: smViewAtOrdinal(2)})
+	}
+	current := sender.ForActor("a-replaced")
+	current.Send(SessionManagerUpdate{SessionID: "a-replaced", View: smViewAtOrdinal(3)})
+	old.Send(SessionManagerUpdate{SessionID: "a-replaced", View: smViewAtOrdinal(4)})
+	old.Release()
+	current.Release()
+	receiver.Wake.Close()
+	for _, want := range []struct {
+		sessionID string
+		ordinal   uint64
+	}{{"z-waiting", 2}, {"m-waiting", 2}, {"a-replaced", 3}} {
+		update, ok := receiver.TryRecv()
+		if !ok {
+			t.Fatalf("missing update for %s", want.sessionID)
+		}
+		if update.SessionID != want.sessionID {
+			t.Fatalf("session = %s, want %s", update.SessionID, want.sessionID)
+		}
+		if !core.ValueEqual(update.View, smViewAtOrdinal(want.ordinal)) {
+			t.Fatalf("%s: wrong view", want.sessionID)
+		}
+	}
+	if _, ok := receiver.TryRecv(); ok {
+		t.Fatal("an update was left over")
+	}
+}
+
+func TestDelegationBypassesAnUnconsumedDashboardAndObservesRequestOnlyChanges(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	feed, observations := DelegationChannel()
+	updates, _ := CoalescedUpdateChannel()
+	updates.Observer = feed.Register("parent")
+	view := smViewAtOrdinal(1)
+	watch, _ := NewWatch(client.ManagedSessionView{})
+	PublishView("parent", view, watch, updates)
+	_, observation, ok := observations.Recv(ctx)
+	if !ok || observation == nil {
+		t.Fatalf("no observation: ok=%v observation=%v", ok, observation)
+	}
+	if len(*observation.Requests.Get()) != 0 {
+		t.Fatalf("requests = %v, want none", *observation.Requests.Get())
+	}
+	// The published view keeps its own snapshot, as Rust's clone does.
+	snapshot := *view.Snapshot
+	snapshot.SubagentRequests = core.NewSharedSnapshot([]core.SubagentToolRequest{smSubagentListRequest("spawn")})
+	view.Snapshot = &snapshot
+	PublishView("parent", view, watch, updates)
+	_, observation, ok = observations.Recv(ctx)
+	if !ok || observation == nil {
+		t.Fatalf("no observation: ok=%v observation=%v", ok, observation)
+	}
+	if got := (*observation.Requests.Get())[0].RequestID; got != "spawn" {
+		t.Fatalf("request = %q, want spawn", got)
+	}
+}
+
+func TestDelegationCoalescesFairlyAndIgnoresReplacedActorPublications(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	feed, observations := DelegationChannel()
+	early := feed.Register("a")
+	old := feed.Register("z")
+	view := smViewAtOrdinal(1)
+	early.Publish(&view)
+	old.Publish(&view)
+	if id, _, _ := observations.Recv(ctx); id != "a" {
+		t.Fatalf("first = %s, want a", id)
+	}
+	for n := uint64(2); n < 200; n++ {
+		view := smViewAtOrdinal(n)
+		view.Snapshot.SubagentRequests = core.NewSharedSnapshot([]core.SubagentToolRequest{smSubagentListRequest(strconv.FormatUint(n, 10))})
+		early.Publish(&view)
+	}
+	if id, _, _ := observations.Recv(ctx); id != "z" {
+		t.Fatalf("second = %s, want z", id)
+	}
+	_, observation, _ := observations.Recv(ctx)
+	if got := (*observation.Requests.Get())[0].RequestID; got != "199" {
+		t.Fatalf("request = %q, want 199", got)
+	}
+	replacement := feed.Register("z")
+	newView := smViewAtOrdinal(2)
+	newView.Snapshot.SubagentRequests = core.NewSharedSnapshot([]core.SubagentToolRequest{smSubagentListRequest("new-actor")})
+	replacement.Publish(&newView)
+	stale := smViewAtOrdinal(3)
+	old.Publish(&stale)
+	old.Close()
+	_, observation, _ = observations.Recv(ctx)
+	if got := (*observation.Requests.Get())[0].RequestID; got != "new-actor" {
+		t.Fatalf("request = %q, want new-actor", got)
+	}
+	replacement.Close()
+	if _, observation, _ := observations.Recv(ctx); observation != nil {
+		t.Fatal("a closed publisher's session did not end")
+	}
+}
+
+func TestReplacedActorsCannotPublishOrLeaveAQueuedObservation(t *testing.T) {
+	sender, receiver := CoalescedUpdateChannel()
+	old := sender.ForActor("session-1")
+	update := func(detail string) SessionManagerUpdate {
+		return SessionManagerUpdate{SessionID: "session-1", View: client.ManagedSessionView{Error: viewUnreachable(detail)}}
+	}
+	old.Send(update("queued old view"))
+	current := sender.ForActor("session-1")
+	if _, ok := receiver.TryRecv(); ok {
+		t.Fatal("a replaced actor's queued view survived")
+	}
+	old.Send(update("late old view"))
+	if _, ok := receiver.TryRecv(); ok {
+		t.Fatal("a replaced actor published")
+	}
+	old.Release()
+	current.Send(update("current view"))
+	if got, _ := receiver.TryRecv(); got.View.Error == nil || got.View.Error.Detail() != "current view" {
+		t.Fatalf("view = %+v, want current view", got.View.Error)
+	}
+	// A final observation survives normal actor completion until consumed.
+	current.Send(update("completed view"))
+	current.Release()
+	if got, _ := receiver.TryRecv(); got.View.Error == nil || got.View.Error.Detail() != "completed view" {
+		t.Fatalf("view = %+v, want completed view", got.View.Error)
+	}
+}
+
+func TestReplacingADelegationActorRevokesItsQueuedObservation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	feed, receiver := DelegationChannel()
+	old := feed.Register("parent")
+	first := smViewAtOrdinal(1)
+	old.Publish(&first)
+	current := feed.Register("parent")
+	id, observation, _ := receiver.Recv(ctx)
+	if id != "parent" || observation != nil {
+		t.Fatalf("got %s %v, want parent revoked", id, observation)
+	}
+	second, third := smViewAtOrdinal(2), smViewAtOrdinal(3)
+	old.Publish(&second)
+	current.Publish(&third)
+	if _, observation, _ := receiver.Recv(ctx); observation == nil {
+		t.Fatal("the replacement's observation was lost")
+	}
+}
+
+func TestRetiredCpuProducersCannotEraseOrOverwriteTheirReplacement(t *testing.T) {
+	updates, _ := CoalescedUpdateChannel()
+	old := updates.ForActor("session")
+	old.PublishCPU("session", &client.SessionCpuView{State: client.SessionCpuViewUnavailable, Reason: "old"})
+	current := updates.ForActor("session")
+	expected := client.SessionCpuView{State: client.SessionCpuViewUnavailable, Reason: "current"}
+	current.PublishCPU("session", &expected)
+	old.PublishCPU("session", nil)
+	old.Release()
+	table := updates.CPU.Borrow()
+	if got, ok := table.Get("session"); !ok || got != expected {
+		t.Fatalf("cpu = %+v (present %v), want %+v", got, ok, expected)
+	}
+	current.Release()
+	table = updates.CPU.Borrow()
+	if !table.IsEmpty() {
+		t.Fatalf("cpu table = %d entries, want none", table.Len())
+	}
+}
