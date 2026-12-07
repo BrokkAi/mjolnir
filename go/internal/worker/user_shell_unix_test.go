@@ -34,7 +34,7 @@ func TestUserShellRestoresGithubWrapperAfterLoginProfile(t *testing.T) {
 	}
 	eventsQueue := newRuntimeEventQueue(16)
 	events := eventsQueue.receiver()
-	shells := NewUserShellRegistry(cwd, environment, eventsQueue)
+	shells := NewUserShellRegistry(cwd, environment, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start(
 		"shell-github-path",
@@ -67,7 +67,7 @@ func TestUserShellRunsCommandTextThroughShWhenPathLacksBash(t *testing.T) {
 	}
 	eventsQueue := newRuntimeEventQueue(16)
 	events := eventsQueue.receiver()
-	shells := NewUserShellRegistry(cwd, map[string]string{"PATH": bin}, eventsQueue)
+	shells := NewUserShellRegistry(cwd, map[string]string{"PATH": bin}, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start("shell-ls", "ls -a"); err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestCancellationStillOwnsPipesAfterTheShellLeaderExits(t *testing.T) {
 	cwd := t.TempDir()
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.receiver()
-	shells := NewUserShellRegistry(cwd, map[string]string{}, eventsQueue)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start(
 		"inherited-pipes",
@@ -121,7 +121,7 @@ func TestCancellationStillOwnsPipesAfterTheShellLeaderExits(t *testing.T) {
 func TestCoordinatorDropRetainsShellCleanupUntilProcessesStop(t *testing.T) {
 	cwd := t.TempDir()
 	eventsQueue := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, eventsQueue)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	completion := shells.completionTracker()
 	if err := shells.Start("coordinator-drop", "sleep 60 & wait"); err != nil {
 		t.Fatal(err)

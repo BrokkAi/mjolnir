@@ -171,7 +171,24 @@ func relayDBEncodeField(value any) ([]byte, error) {
 	return encoded[1 : len(encoded)-1], nil
 }
 
-func relayDBWritePart(tx relayDBExecer, part *relayDBPart, snapshot *core.RelaySnapshot) error {
+// relaySnapshotDiff is what a snapshot diff wrote.
+type relaySnapshotDiff struct {
+	// frontierOnly: only latest_ordinal/latest_digest/acknowledged_through/
+	// acknowledged_digest and pure deletions of deletedCommands in commands
+	// changed. Otherwise at least one other snapshot field, state part, or
+	// collection entry changed.
+	frontierOnly    bool
+	deletedCommands []string
+}
+
+// relayPairSyncResult is what syncing a keyed table of pairs wrote.
+type relayPairSyncResult struct {
+	upserted bool
+	deleted  []string
+}
+
+func relayDBWritePart(tx relayDBExecer, part *relayDBPart, snapshot *core.RelaySnapshot, onlyFrontier *bool) error {
+	*onlyFrontier = false
 	var payload strings.Builder
 	payload.WriteByte('{')
 	for index, field := range part.fields {
@@ -191,7 +208,14 @@ func relayDBWritePart(tx relayDBExecer, part *relayDBPart, snapshot *core.RelayS
 
 // relayDBPersistSnapshotDiff writes what differs between prev (nil for an
 // empty database) and next.
-func relayDBPersistSnapshotDiff(tx relayDBExecer, prev *core.RelaySnapshot, next *core.RelaySnapshot) error {
+func relayDBPersistSnapshotDiff(tx relayDBExecer, prev *core.RelaySnapshot, next *core.RelaySnapshot) (relaySnapshotDiff, error) {
+	onlyFrontier := prev != nil
+	if prev != nil && (!core.ValueEqual(prev.StoreID, next.StoreID) ||
+		prev.SessionID != next.SessionID ||
+		prev.RecoveryFloorOrdinal != next.RecoveryFloorOrdinal ||
+		prev.RecoveryFloorDigest != next.RecoveryFloorDigest) {
+		onlyFrontier = false
+	}
 	if prev == nil || !core.ValueEqual(prev.StoreID, next.StoreID) ||
 		prev.SessionID != next.SessionID ||
 		prev.LatestOrdinal != next.LatestOrdinal ||
@@ -203,7 +227,7 @@ func relayDBPersistSnapshotDiff(tx relayDBExecer, prev *core.RelaySnapshot, next
 		if _, err := tx.Exec("UPDATE meta SET store_id=?1, session_id=?2, latest_ordinal=?3, latest_digest=?4, acknowledged_through=?5, acknowledged_digest=?6, recovery_floor_ordinal=?7, recovery_floor_digest=?8 WHERE id=1",
 			next.StoreID, next.SessionID, next.LatestOrdinal, next.LatestDigest, next.AcknowledgedThrough,
 			next.AcknowledgedDigest, next.RecoveryFloorOrdinal, next.RecoveryFloorDigest); err != nil {
-			return err
+			return relaySnapshotDiff{}, err
 		}
 	}
 	for index := range relayDBParts {
@@ -216,8 +240,8 @@ func relayDBPersistSnapshotDiff(tx relayDBExecer, prev *core.RelaySnapshot, next
 			changed = !core.ValueEqual(field.value(prev), field.value(next))
 		}
 		if changed {
-			if err := relayDBWritePart(tx, part, next); err != nil {
-				return err
+			if err := relayDBWritePart(tx, part, next, &onlyFrontier); err != nil {
+				return relaySnapshotDiff{}, err
 			}
 		}
 	}
@@ -232,9 +256,13 @@ func relayDBPersistSnapshotDiff(tx relayDBExecer, prev *core.RelaySnapshot, next
 		oldAgents, oldReplay = prev.NativeAgents, prev.NativeAgentReplay
 		oldElicitations, oldDelivered = prev.PendingElicitations, prev.DeliveredMailboxEventKeys
 	}
-	if err := relayDBSyncPairs(tx, relayDBKeyedTable{"commands", "command_id", "handled_json", "dispatch_json"},
-		oldCommands, next.HandledCommands, oldDispatches, next.Dispatches); err != nil {
-		return err
+	commands, err := relayDBSyncPairs(tx, relayDBKeyedTable{"commands", "command_id", "handled_json", "dispatch_json"},
+		oldCommands, next.HandledCommands, oldDispatches, next.Dispatches)
+	if err != nil {
+		return relaySnapshotDiff{}, err
+	}
+	if commands.upserted {
+		onlyFrontier = false
 	}
 	var replay map[string]core.NativeAgent
 	if next.NativeAgentReplay != nil {
@@ -244,14 +272,32 @@ func relayDBPersistSnapshotDiff(tx relayDBExecer, prev *core.RelaySnapshot, next
 	if oldReplay != nil {
 		oldReplayMap = *oldReplay
 	}
-	if err := relayDBSyncPairs(tx, relayDBKeyedTable{"native_agents", "agent_id", "agent_json", "replay_json"},
-		oldAgents, next.NativeAgents, oldReplayMap, replay); err != nil {
-		return err
+	agents, err := relayDBSyncPairs(tx, relayDBKeyedTable{"native_agents", "agent_id", "agent_json", "replay_json"},
+		oldAgents, next.NativeAgents, oldReplayMap, replay)
+	if err != nil {
+		return relaySnapshotDiff{}, err
 	}
-	if err := relayDBSyncElicitations(tx, oldElicitations, next.PendingElicitations); err != nil {
-		return err
+	if agents.upserted || len(agents.deleted) != 0 {
+		onlyFrontier = false
 	}
-	return relayDBSyncDelivered(tx, oldDelivered, next.DeliveredMailboxEventKeys)
+	elicitationsChanged, err := relayDBSyncElicitations(tx, oldElicitations, next.PendingElicitations)
+	if err != nil {
+		return relaySnapshotDiff{}, err
+	}
+	if elicitationsChanged {
+		onlyFrontier = false
+	}
+	deliveredChanged, err := relayDBSyncDelivered(tx, oldDelivered, next.DeliveredMailboxEventKeys)
+	if err != nil {
+		return relaySnapshotDiff{}, err
+	}
+	if deliveredChanged {
+		onlyFrontier = false
+	}
+	if onlyFrontier {
+		return relaySnapshotDiff{frontierOnly: true, deletedCommands: commands.deleted}, nil
+	}
+	return relaySnapshotDiff{}, nil
 }
 
 // relayDBKeyedTable names a table of rows keyed by an ID, with two JSON
@@ -306,7 +352,8 @@ func relayDBChanged[T any](old, next map[string]T, key string) bool {
 
 // relayDBSyncPairs brings the table's rows to the new maps, writing only the
 // column whose value changed so the other is never serialized.
-func relayDBSyncPairs[A, B any](tx relayDBExecer, table relayDBKeyedTable, oldA, newA map[string]A, oldB, newB map[string]B) error {
+func relayDBSyncPairs[A, B any](tx relayDBExecer, table relayDBKeyedTable, oldA, newA map[string]A, oldB, newB map[string]B) (relayPairSyncResult, error) {
+	var result relayPairSyncResult
 	for _, key := range relayDBSortedKeys[A, B](oldA, oldB, newA, newB) {
 		_, hasA := newA[key]
 		_, hasB := newB[key]
@@ -320,62 +367,69 @@ func relayDBSyncPairs[A, B any](tx relayDBExecer, table relayDBKeyedTable, oldA,
 		switch {
 		case !hasA && !hasB:
 			if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE %s=?1", table.table, table.keyColumn), key); err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
+			result.deleted = append(result.deleted, key)
 		case !hadA && !hadB:
+			result.upserted = true
 			a, err := relayDBEncodeOptional(newA, key)
 			if err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 			b, err := relayDBEncodeOptional(newB, key)
 			if err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 			if _, err := tx.Exec(fmt.Sprintf("INSERT INTO %s(%s,%s,%s) VALUES(?1,?2,?3)", table.table, table.keyColumn, table.aColumn, table.bColumn), key, a, b); err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 		case !changedA:
+			result.upserted = true
 			b, err := relayDBEncodeOptional(newB, key)
 			if err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 			if _, err := tx.Exec(fmt.Sprintf("UPDATE %s SET %s=?2 WHERE %s=?1", table.table, table.bColumn, table.keyColumn), key, b); err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 		case !changedB:
+			result.upserted = true
 			a, err := relayDBEncodeOptional(newA, key)
 			if err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 			if _, err := tx.Exec(fmt.Sprintf("UPDATE %s SET %s=?2 WHERE %s=?1", table.table, table.aColumn, table.keyColumn), key, a); err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 		default:
+			result.upserted = true
 			a, err := relayDBEncodeOptional(newA, key)
 			if err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 			b, err := relayDBEncodeOptional(newB, key)
 			if err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 			if _, err := tx.Exec(fmt.Sprintf("INSERT OR REPLACE INTO %s(%s,%s,%s) VALUES(?1,?2,?3)", table.table, table.keyColumn, table.aColumn, table.bColumn), key, a, b); err != nil {
-				return err
+				return relayPairSyncResult{}, err
 			}
 		}
 	}
-	return nil
+	return result, nil
 }
 
-func relayDBSyncElicitations(tx relayDBExecer, old, next map[string]*core.ElicitationRequest) error {
+func relayDBSyncElicitations(tx relayDBExecer, old, next map[string]*core.ElicitationRequest) (bool, error) {
+	changed := false
 	for _, key := range relayDBSortedKeys[*core.ElicitationRequest, *core.ElicitationRequest](old, next) {
 		if !relayDBChanged(old, next, key) {
 			continue
 		}
+		changed = true
 		value, present := next[key]
 		if !present {
 			if _, err := tx.Exec("DELETE FROM elicitations WHERE elicitation_id=?1", key); err != nil {
-				return err
+				return false, err
 			}
 			continue
 		}
@@ -383,36 +437,38 @@ func relayDBSyncElicitations(tx relayDBExecer, old, next map[string]*core.Elicit
 		if value != nil {
 			encoded, err := core.SerdeJSON(value)
 			if err != nil {
-				return err
+				return false, err
 			}
 			text := string(encoded)
 			request = &text
 		}
 		if _, err := tx.Exec("INSERT OR REPLACE INTO elicitations(elicitation_id,request_json) VALUES(?1,?2)", key, request); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return changed, nil
 }
 
-func relayDBSyncDelivered(tx relayDBExecer, old, next map[string]uint64) error {
+func relayDBSyncDelivered(tx relayDBExecer, old, next map[string]uint64) (bool, error) {
+	changed := false
 	for _, key := range relayDBSortedKeys[uint64, uint64](old, next) {
 		oldValue, hadOld := old[key]
 		value, present := next[key]
 		if hadOld == present && oldValue == value {
 			continue
 		}
+		changed = true
 		if !present {
 			if _, err := tx.Exec("DELETE FROM mailbox_delivered WHERE event_key=?1", key); err != nil {
-				return err
+				return false, err
 			}
 			continue
 		}
 		if _, err := tx.Exec("INSERT OR REPLACE INTO mailbox_delivered(event_key,delivered_ordinal) VALUES(?1,?2)", key, value); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return changed, nil
 }
 
 // relayDBLoadSnapshot rebuilds the snapshot a database holds.

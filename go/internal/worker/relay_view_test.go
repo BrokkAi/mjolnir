@@ -86,6 +86,20 @@ func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 	if !drainNeedsLock(relay.publishedDrainGate(), "PostToolBatch", nil) {
 		t.Fatal("an Antigravity relay's drain needs the lock")
 	}
+	unquiesced := relay.publishedDrainGate()
+	if unquiesced.quiesced {
+		t.Fatal("a relay that was not quiesced published a quiesced gate")
+	}
+	relay.Write(func(guard *DurableRelay) {
+		operation := "suspend"
+		guard.setQuiescedOperation(&operation)
+	})
+	if !relay.publishedDrainGate().quiesced {
+		t.Fatal("quiescing the relay must publish a quiesced gate")
+	}
+	if relay.publishedDrainGate() == unquiesced {
+		t.Fatal("quiescing the relay must publish a new gate")
+	}
 }
 
 func TestSpoilingALiveCheckpointCutPublishesTheDrainGate(t *testing.T) {

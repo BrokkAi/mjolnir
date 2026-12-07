@@ -1972,6 +1972,23 @@ func (g *subagentHandbackGate) lock(ctx context.Context) (func(), error) {
 	}
 }
 
+// requestSlot is the sender queue's state of one request, for the delivery
+// machine's claims.
+func (s *queueState) requestSlot(id string) core.RequestSlot {
+	_, queued := s.requests[id]
+	_, peerInFlight := s.peerSendInFlight[id]
+	_, peerAccepted := s.peerAcceptedRequests[id]
+	_, daemonClaimed := s.claimedRequests[id]
+	_, peerMailboxRouted := s.peerMailboxRoutedRequests[id]
+	return core.RequestSlot{
+		Queued:            queued,
+		PeerInFlight:      peerInFlight,
+		PeerAccepted:      peerAccepted,
+		DaemonClaimed:     daemonClaimed,
+		PeerMailboxRouted: peerMailboxRouted,
+	}
+}
+
 // SubagentEndpoint is the worker side of the sub-agent queue. Copies share
 // the queue, as Rust's Clone does.
 type SubagentEndpoint struct {
@@ -2005,6 +2022,45 @@ type SubagentEndpoint struct {
 func (e *SubagentEndpoint) clone() *SubagentEndpoint {
 	copied := *e
 	return &copied
+}
+
+// tryEnterQuiesceMutation admits a mutation of the queue under the relay's
+// quiescence gate. An endpoint without a relay admits everything and holds
+// nothing.
+func (e *SubagentEndpoint) tryEnterQuiesceMutation() (*requestMutationGuard, error) {
+	if e.relay == nil {
+		return nil, nil
+	}
+	guard := e.relay.enterArchivedMutation()
+	if guard == nil {
+		return nil, errors.New("relay session is quiescing")
+	}
+	return guard, nil
+}
+
+// beginUnavailableMutation admits the outage recovery of a passive wait.
+// Passive waits hold no admission: re-enter before outage recovery and
+// serialize the cut change before taking the sub-agent queue lock.
+func (e *SubagentEndpoint) beginUnavailableMutation() (*requestMutationGuard, error) {
+	guard, err := e.tryEnterQuiesceMutation()
+	if err != nil {
+		return nil, err
+	}
+	if e.relay != nil {
+		held := retainRequestMutation(guard)
+		_, err := RelayWriteResult(e.relay, func(owner *DurableRelay) (struct{}, error) {
+			defer releaseRequestMutation(held)
+			if owner.isQuiesced() {
+				return struct{}{}, errors.New("relay session is quiescing")
+			}
+			return struct{}{}, owner.spoilCheckpointCut()
+		})
+		if err != nil {
+			releaseRequestMutation(guard)
+			return nil, err
+		}
+	}
+	return guard, nil
 }
 
 // SubagentEndpointOpen opens the queue in a worker root, importing results
@@ -2041,7 +2097,7 @@ func SubagentEndpointOpen(root string) (*SubagentEndpoint, error) {
 // judged unfinished.
 const subagentsHandbackBounced = "Not delivered yet: an automatic check judged that your assigned task may still have unfinished work. Compare your report with the assignment. If a required item is still undone and needs no new decision, do it, then hand back. Running low on context is not a reason to stop: your context is compacted automatically, so keep your progress in files and continue. A long wait is not a reason either: when the assignment needs the result of a command that is still running, wait for it to finish. If you were told you could stop here, you need instructions or a decision from the parent, or the task is done, call handback again with your report unchanged (put any question in it); it will be delivered without another check."
 
-func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.SubagentToolRequest) (*core.SubagentToolResult, error) {
+func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.SubagentToolRequest, mutationGuard *requestMutationGuard) (*core.SubagentToolResult, error) {
 	handback, ok := request.Action.(core.SubagentToolActionHandback)
 	if !ok {
 		return nil, nil
@@ -2072,7 +2128,15 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 		prepared *preparedCheck
 		origin   *string
 	}
+	held := retainRequestMutation(mutationGuard)
 	preparedOrigin, err := RelayWriteResult(e.relay, func(owner *DurableRelay) (preparation, error) {
+		defer releaseRequestMutation(held)
+		if owner.isQuiesced() {
+			return preparation{}, errors.New("relay session is quiescing")
+		}
+		if err := owner.spoilCheckpointCut(); err != nil {
+			return preparation{}, err
+		}
 		if owner.usesClaudeHarnessTurns() {
 			if err := owner.openHarnessTurnIfAllowed(); err != nil {
 				return preparation{}, err
@@ -2167,7 +2231,7 @@ func (e *SubagentEndpoint) plainBorrowedWorker() bool {
 // A nil handled result means the worker must take the daemon route, either
 // before running the classifier gate (checked false) or after it (checked
 // true, so the caller must not run it again).
-func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.SubagentToolRequest) (localHandbackOutcome, error) {
+func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.SubagentToolRequest, mutationGuard *requestMutationGuard) (localHandbackOutcome, error) {
 	handback, ok := request.Action.(core.SubagentToolActionHandback)
 	if !ok {
 		return localHandbackOutcome{}, nil
@@ -2205,7 +2269,15 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 		id      string
 		running bool
 	}
+	held := retainRequestMutation(mutationGuard)
 	turn, err := RelayWriteResult(relay, func(owner *DurableRelay) (originatingTurn, error) {
+		defer releaseRequestMutation(held)
+		if owner.isQuiesced() {
+			return originatingTurn{}, errors.New("relay session is quiescing")
+		}
+		if err := owner.spoilCheckpointCut(); err != nil {
+			return originatingTurn{}, err
+		}
 		if owner.usesClaudeHarnessTurns() {
 			if err := owner.openHarnessTurnIfAllowed(); err != nil {
 				return originatingTurn{}, err
@@ -2229,7 +2301,7 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 		result := localHandbackResult(request.RequestID, true, err.Error())
 		return localHandbackOutcome{handled: &result}, nil
 	}
-	bounce, err := e.checkHandback(ctx, request)
+	bounce, err := e.checkHandback(ctx, request, mutationGuard)
 	if err != nil {
 		return localHandbackOutcome{}, err
 	}
@@ -2245,6 +2317,9 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 	// lock, so a review cannot open between the check and the record. The
 	// queue lock is taken second, matching the global order.
 	queue := e.state
+	recordGuard := retainRequestMutation(mutationGuard)
+	releaseRecordGuard := sync.OnceFunc(func() { releaseRequestMutation(recordGuard) })
+	defer releaseRecordGuard()
 	record, err := relay.recordLocalHandback(
 		"local-handback-"+request.RequestID,
 		core.SubagentHandback{
@@ -2253,6 +2328,7 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 			RecordedAtMs: core.EpochMillis(),
 		},
 		func() bool {
+			defer releaseRecordGuard()
 			queue.mu.Lock()
 			defer queue.mu.Unlock()
 			return len(queue.state.pendingLocalReviewRequests) != 0
@@ -2346,8 +2422,13 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 		afterEventKeys = append(afterEventKeys, order[len(order)-1][1])
 	}
 	e.state.mu.Unlock()
+	guard, err := e.tryEnterQuiesceMutation()
+	if err != nil {
+		return
+	}
 	endpoint := e.clone()
 	core.Spawn(func() struct{} {
+		defer releaseRequestMutation(guard)
 		outcome := submitPeerMailboxToParent(context.Background(), local, &event, afterEventKeys)
 		accepted, ok := outcome.(peerSubmitAccepted)
 		if !ok {
@@ -2566,6 +2647,9 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRe
 			// The relay writer is the one owner that selects the originating
 			// turn and keeps it selected until the request is durable.
 			outcome, err = RelayWriteResult(e.relay, func(relay *DurableRelay) (enqueueInnerOutcome, error) {
+				if relay.isQuiesced() {
+					return enqueueInnerOutcome{}, errors.New("relay session is quiescing")
+				}
 				return e.enqueueMarkedAtOriginInner(relay, request, capturedOrigin, incomingPeerSend, existingPeerSend)
 			})
 		} else {
@@ -2648,13 +2732,17 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 	// A repeated request ID stays bound to the original queued operation,
 	// never to a different target or action carried by the incoming call.
 	peerSend := incomingPeerSend
-	if existing, queued := state.requests[requestID]; queued &&
-		(!core.ValueEqual(existing.Action, request.Action) || existing.CreatedAtMs != request.CreatedAtMs) {
-		if existingPeerSend == nil || !core.ValueEqual(existingPeerSend.action, existing.Action) || existingPeerSend.createdAtMs != existing.CreatedAtMs {
-			queuedRequest := existing
-			return enqueueInnerOutcome{prepareExisting: &queuedRequest}, nil
-		}
+	existing, existed := state.requests[requestID]
+	incomingMatches := existed && core.ValueEqual(existing.Action, request.Action) && existing.CreatedAtMs == request.CreatedAtMs
+	preparedMatches := existed && existingPeerSend != nil &&
+		core.ValueEqual(existing.Action, existingPeerSend.action) && existing.CreatedAtMs == existingPeerSend.createdAtMs
+	switch core.BindRequest(existed, incomingMatches, preparedMatches) {
+	case core.RequestBindingIncoming:
+	case core.RequestBindingPreparedOriginal:
 		peerSend = existingPeerSend.prepared
+	case core.RequestBindingPrepareOriginal:
+		queuedRequest := existing
+		return enqueueInnerOutcome{prepareExisting: &queuedRequest}, nil
 	}
 	next := state.clone()
 	changed := false
@@ -2714,17 +2802,18 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 	}
 	var plan *peerSendPlan
 	if peerSend != nil {
-		if _, accepted := next.peerAcceptedRequests[requestID]; accepted {
+		switch core.ClaimPeer(next.requestSlot(requestID)) {
+		case core.PeerClaimAlreadyAccepted:
 			// A target already accepted this request. A retry returns that
 			// same answer and must not add a second ordering entry or send
 			// the event again. An outcome-unknown request is deliberately
 			// not in this set: its retry must resubmit.
 			plan = &peerSendPlan{send: *peerSend, afterEventKeys: []string{}, alreadyAccepted: true}
-		} else if _, claimed := next.claimedRequests[requestID]; claimed {
+		case core.PeerClaimDaemonClaimed:
 			// The daemon owns this request now; it must execute through the
 			// mailbox route the worker published, never beside a peer
 			// submission.
-		} else {
+		default:
 			targetID := peerSend.target.peer.SessionID
 			// Record the send in FIFO order before claiming it, so the claim
 			// reads the one predecessor immediately before it.
@@ -2748,6 +2837,11 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 			}
 		}
 	}
+	if (changed || (plan != nil && !plan.alreadyAccepted)) && relay != nil {
+		if err := relay.spoilCheckpointCut(); err != nil {
+			return enqueueInnerOutcome{}, err
+		}
+	}
 	if changed {
 		if err := e.persist(&next); err != nil {
 			return enqueueInnerOutcome{}, err
@@ -2766,19 +2860,19 @@ func (e *SubagentEndpoint) peerSendGuard(requestID string) *peerSendInFlightGuar
 // claimPeerSendLocked claims the one peer-send slot for requestID. The caller
 // holds the queue lock; state is the queue it decides on.
 func (e *SubagentEndpoint) claimPeerSendLocked(state *queueState, requestID, targetID string) (peerSendClaim, []string) {
-	if _, accepted := state.peerAcceptedRequests[requestID]; accepted {
+	switch core.ClaimPeer(state.requestSlot(requestID)) {
+	case core.PeerClaimAlreadyAccepted:
 		return peerSendClaimAlreadyAccepted, nil
-	}
-	if _, claimed := state.claimedRequests[requestID]; claimed {
+	case core.PeerClaimDaemonClaimed:
 		return peerSendClaimDaemonClaimed, nil
-	}
-	if _, busy := state.peerSendInFlight[requestID]; busy {
+	case core.PeerClaimBusy:
 		return peerSendClaimBusy, nil
+	case core.PeerClaimAcquire:
+		if state.peerSendInFlight == nil {
+			state.peerSendInFlight = map[string]struct{}{}
+		}
+		state.peerSendInFlight[requestID] = struct{}{}
 	}
-	if state.peerSendInFlight == nil {
-		state.peerSendInFlight = map[string]struct{}{}
-	}
-	state.peerSendInFlight[requestID] = struct{}{}
 	// The single newest predecessor. FIFO delivery means a target holding
 	// it also holds every earlier entry, so one key is enough.
 	afterEventKeys := []string{}
@@ -2809,7 +2903,8 @@ func (e *SubagentEndpoint) reclaimPeerSend(requestID string, send *preparedPeerS
 	}
 	// A sibling caller may have withdrawn this request while we waited on
 	// the peer slot; never deliver a withdrawn send.
-	if _, queued := state.requests[requestID]; !queued {
+	_, queued := state.requests[requestID]
+	if !core.ReclaimWithdrawnRequest(queued) {
 		return peerSendReclaim{withdrawn: true}, nil
 	}
 	claim, afterEventKeys := e.claimPeerSendLocked(state, requestID, send.target.peer.SessionID)
@@ -2838,7 +2933,7 @@ func (e *SubagentEndpoint) claimRequests(requestIDs []string) (claimedSubagentRe
 	state := &e.state.state
 	var inFlight []string
 	for _, id := range requestIDs {
-		if _, busy := state.peerSendInFlight[id]; busy {
+		if core.ClaimDaemon(state.requestSlot(id)).Kind == core.DaemonClaimKindRetry {
 			inFlight = append(inFlight, id)
 		}
 	}
@@ -2848,18 +2943,14 @@ func (e *SubagentEndpoint) claimRequests(requestIDs []string) (claimedSubagentRe
 	next := state.clone()
 	claimed := []string{}
 	for _, id := range requestIDs {
-		_, queued := next.requests[id]
-		_, already := next.claimedRequests[id]
-		if queued || already {
+		if core.ClaimDaemon(next.requestSlot(id)).Kind == core.DaemonClaimKindClaim {
 			next.claimedRequests[id] = struct{}{}
 			claimed = append(claimed, id)
 		}
 	}
 	peerAccepted := []string{}
 	for _, id := range claimed {
-		_, accepted := next.peerAcceptedRequests[id]
-		_, routed := next.peerMailboxRoutedRequests[id]
-		if accepted || routed {
+		if claim := core.ClaimDaemon(next.requestSlot(id)); claim.Kind == core.DaemonClaimKindClaim && claim.Mailbox {
 			peerAccepted = append(peerAccepted, id)
 		}
 	}
@@ -3124,7 +3215,11 @@ func (e *SubagentEndpoint) preparePeerSend(request *core.SubagentToolRequest) *p
 // runPeerSend tries the colocated accelerator, waiting for any concurrent
 // call that already owns this request instead of submitting or withdrawing
 // beside it.
-func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, plan *peerSendPlan, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, error) {
+func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, plan *peerSendPlan, mutationGuard *requestMutationGuard, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, error) {
+	// The admission is dropped at the points Rust drops it, and with the
+	// call on every other return.
+	releaseMutation := sync.OnceFunc(func() { releaseRequestMutation(mutationGuard) })
+	defer releaseMutation()
 	for {
 		guard, afterEventKeys := plan.guard, plan.afterEventKeys
 		plan.guard = nil
@@ -3150,6 +3245,7 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 				waiter.finish()
 				return subagentAnswer{accepted: true, result: acceleratedSendResult(&plan.send, requestID, nil)}, nil
 			case reclaim.claim == peerSendClaimDaemonClaimed:
+				releaseMutation()
 				return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
 			case reclaim.withdrawn:
 				waiter.finish()
@@ -3171,6 +3267,7 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			slog.Warn("could not commit a colocated peer mailbox route; falling back to the daemon",
 				"request_id", requestID, "error", err.Error())
 			guard.release()
+			releaseMutation()
 			return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
 		}
 		switch outcome := outcome.(type) {
@@ -3188,6 +3285,7 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			// Otherwise connect or hello failed before commit: ordinary
 			// fallback.
 			guard.release()
+			releaseMutation()
 			return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
 		default:
 			// The durable route and uncertainty were persisted before the
@@ -3195,6 +3293,7 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			// claim and complete this request through the mailbox route
 			// while this call passively waits.
 			guard.release()
+			releaseMutation()
 			return e.waitAfterLostPeerAck(ctx, &attempt, toolName, deadline, waiter)
 		}
 	}
@@ -3334,90 +3433,117 @@ func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, attempt *pe
 		if !interrupted {
 			return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: result != nil}, nil
 		}
-		action, answer, err := e.lostAckDecision(requestID, presence, waiter)
+		// The queue link went unavailable: recover the outage under an
+		// admission of its own, which the passive wait did not hold.
+		quiesceGuard, err := e.beginUnavailableMutation()
 		if err != nil {
+			waiter.finish()
 			return subagentAnswer{}, err
 		}
-		switch action {
-		case lostAckAnswered:
-			return *answer, nil
-		case lostAckContinue:
-			continue
-		case lostAckAccepted:
-			waiter.finish()
-			return e.unavailablePeerAcceptedReply(requestID, toolName, presence), nil
-		case lostAckWithdrawn:
-			waiter.finish()
-			return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, presence.queueUnavailableSeconds())}, nil
-		case lostAckUnknown:
-			answer, err := e.finishUnknownOutcome(requestID, toolName, presence, waiter)
-			if err != nil {
-				return subagentAnswer{}, err
-			}
-			if answer != nil {
-				return *answer, nil
-			}
-			continue
-		case lostAckWaitRelease:
-			released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
-			if err != nil {
-				return subagentAnswer{}, err
-			}
-			if !released {
-				return e.finishAtDeadline(waiter)
-			}
-			continue
-		}
-
-		// Re-check and take the slot only after the queue lock is released;
-		// another caller may have settled it meanwhile.
-		reclaim, err := e.reclaimPeerSend(requestID, attempt.send)
-		if err != nil {
-			return subagentAnswer{}, err
-		}
-		switch {
-		case reclaim.completed != nil:
-			waiter.finish()
-			return subagentAnswer{accepted: true, result: reclaim.completed, acknowledgmentRequired: true}, nil
-		case reclaim.withdrawn:
-			waiter.finish()
-			return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, presence.queueUnavailableSeconds())}, nil
-		case reclaim.claim == peerSendClaimBusy:
-			released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
-			if err != nil {
-				return subagentAnswer{}, err
-			}
-			if !released {
-				return e.finishAtDeadline(waiter)
-			}
-			continue
-		case reclaim.claim == peerSendClaimDaemonClaimed:
-			answer, err := e.finishUnknownOutcome(requestID, toolName, presence, waiter)
-			if err != nil {
-				return subagentAnswer{}, err
-			}
-			if answer != nil {
-				return *answer, nil
-			}
-			continue
-		case reclaim.claim == peerSendClaimAlreadyAccepted:
-			waiter.finish()
-			return e.unavailablePeerAcceptedReply(requestID, toolName, presence), nil
-		}
-		resubmitted, done, err := e.resubmitAfterLostAck(ctx, attempt, reclaim, toolName, deadline, waiter)
+		answer, done, err := e.recoverLostPeerAck(ctx, attempt, toolName, deadline, waiter, quiesceGuard)
 		if err != nil {
 			return subagentAnswer{}, err
 		}
 		if done {
-			return resubmitted, nil
+			return answer, nil
 		}
 	}
+}
+
+// recoverLostPeerAck is one round of the lost-ACK wait after the queue link
+// went unavailable; done is false when the wait goes on. It owns
+// quiesceGuard: the admission ends with the round, or before the call waits
+// for another caller's peer send.
+func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peerSendAttempt, toolName string, deadline time.Time, waiter *liveWaiter, quiesceGuard *requestMutationGuard) (answer subagentAnswer, done bool, err error) {
+	releaseQuiesce := sync.OnceFunc(func() { releaseRequestMutation(quiesceGuard) })
+	defer releaseQuiesce()
+	requestID := attempt.requestID
+	presence := e.presence
+	action, decided, err := e.lostAckDecision(requestID, presence, waiter)
+	if err != nil {
+		return subagentAnswer{}, false, err
+	}
+	switch action {
+	case lostAckAnswered:
+		return *decided, true, nil
+	case lostAckContinue:
+		return subagentAnswer{}, false, nil
+	case lostAckAccepted:
+		waiter.finish()
+		return e.unavailablePeerAcceptedReply(requestID, toolName, presence), true, nil
+	case lostAckWithdrawn:
+		waiter.finish()
+		return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, presence.queueUnavailableSeconds())}, true, nil
+	case lostAckUnknown:
+		unknown, err := e.finishUnknownOutcome(requestID, toolName, presence, waiter)
+		if err != nil {
+			return subagentAnswer{}, false, err
+		}
+		if unknown != nil {
+			return *unknown, true, nil
+		}
+		return subagentAnswer{}, false, nil
+	case lostAckWaitRelease:
+		releaseQuiesce()
+		released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
+		if err != nil {
+			return subagentAnswer{}, false, err
+		}
+		if !released {
+			answer, err := e.finishAtDeadline(waiter)
+			return answer, true, err
+		}
+		return subagentAnswer{}, false, nil
+	}
+
+	// Re-check and take the slot only after the queue lock is released;
+	// another caller may have settled it meanwhile.
+	reclaim, err := e.reclaimPeerSend(requestID, attempt.send)
+	if err != nil {
+		return subagentAnswer{}, false, err
+	}
+	switch {
+	case reclaim.completed != nil:
+		waiter.finish()
+		return subagentAnswer{accepted: true, result: reclaim.completed, acknowledgmentRequired: true}, true, nil
+	case reclaim.withdrawn:
+		waiter.finish()
+		return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, presence.queueUnavailableSeconds())}, true, nil
+	case reclaim.claim == peerSendClaimBusy:
+		releaseQuiesce()
+		released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
+		if err != nil {
+			return subagentAnswer{}, false, err
+		}
+		if !released {
+			answer, err := e.finishAtDeadline(waiter)
+			return answer, true, err
+		}
+		return subagentAnswer{}, false, nil
+	case reclaim.claim == peerSendClaimDaemonClaimed:
+		unknown, err := e.finishUnknownOutcome(requestID, toolName, presence, waiter)
+		if err != nil {
+			return subagentAnswer{}, false, err
+		}
+		if unknown != nil {
+			return *unknown, true, nil
+		}
+		return subagentAnswer{}, false, nil
+	case reclaim.claim == peerSendClaimAlreadyAccepted:
+		waiter.finish()
+		return e.unavailablePeerAcceptedReply(requestID, toolName, presence), true, nil
+	}
+	resubmitted, resubmitDone, err := e.resubmitAfterLostAck(ctx, attempt, reclaim, toolName, deadline, waiter, releaseQuiesce)
+	if err != nil {
+		return subagentAnswer{}, false, err
+	}
+	return resubmitted, resubmitDone, nil
 }
 
 // resubmitAfterLostAck makes the one idempotent resubmit while holding the
 // reclaimed peer-send guard, releasing it on every return. It reports false
 // when the caller should keep waiting.
-func (e *SubagentEndpoint) resubmitAfterLostAck(ctx context.Context, attempt *peerSendAttempt, reclaim peerSendReclaim, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, bool, error) {
+func (e *SubagentEndpoint) resubmitAfterLostAck(ctx context.Context, attempt *peerSendAttempt, reclaim peerSendReclaim, toolName string, deadline time.Time, waiter *liveWaiter, releaseQuiesce func()) (subagentAnswer, bool, error) {
 	guard := reclaim.guard
 	defer guard.release()
 	requestID := attempt.requestID
@@ -3441,7 +3567,12 @@ func (e *SubagentEndpoint) resubmitAfterLostAck(ctx context.Context, attempt *pe
 					return subagentAnswer{}, true, err
 				}
 				switch reply := reply.(type) {
-				case unavailableReplyStillConnected, unavailableReplyPeerSendInFlight:
+				case unavailableReplyStillConnected:
+					releaseQuiesce()
+					answer, err := e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
+					return answer, true, err
+				case unavailableReplyPeerSendInFlight:
+					releaseQuiesce()
 					// The decision runs while this call holds the guard, so
 					// it cannot report our own claim.
 					answer, err := e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
@@ -3593,38 +3724,62 @@ func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, t
 		if !interrupted {
 			return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: result != nil}, nil
 		}
-		reply, err := e.answerUnavailable(requestID, toolName, presence)
+		quiesceGuard, err := e.beginUnavailableMutation()
+		if err != nil {
+			waiter.finish()
+			return subagentAnswer{}, err
+		}
+		answer, done, err := e.answerDaemonUnavailable(ctx, requestID, toolName, deadline, waiter, presence, quiesceGuard)
 		if err != nil {
 			return subagentAnswer{}, err
 		}
-		switch reply := reply.(type) {
-		case unavailableReplyStillConnected:
-			// A poll reconnected before the queue lock was taken; keep the
-			// ordinary wait.
-			continue
-		case unavailableReplyPeerSendInFlight:
-			released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
-			if err != nil {
-				return subagentAnswer{}, err
-			}
-			if !released {
-				return e.finishAtDeadline(waiter)
-			}
-			continue
-		case unavailableReplyPeerAccepted:
-			waiter.finish()
-			return e.unavailablePeerAcceptedReply(requestID, toolName, presence), nil
-		case unavailableReplyCompleted:
-			waiter.finish()
-			return subagentAnswer{accepted: true, result: reply.result, acknowledgmentRequired: true}, nil
-		case unavailableReplyWithdrawn:
-			waiter.finish()
-			return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, reply.seconds)}, nil
-		case unavailableReplyOutcomeUnknown:
-			waiter.finish()
-			return subagentAnswer{accepted: true, result: daemonUnavailableOutcomeUnknownResult(requestID, toolName, reply.seconds)}, nil
+		if done {
+			return answer, nil
 		}
 	}
+}
+
+// answerDaemonUnavailable is one round of the daemon wait after the queue
+// link went unavailable; done is false when the wait goes on. It owns
+// quiesceGuard: the admission ends with the round, or before the call waits
+// for another caller's peer send.
+func (e *SubagentEndpoint) answerDaemonUnavailable(ctx context.Context, requestID, toolName string, deadline time.Time, waiter *liveWaiter, presence *DaemonPresence, quiesceGuard *requestMutationGuard) (subagentAnswer, bool, error) {
+	releaseQuiesce := sync.OnceFunc(func() { releaseRequestMutation(quiesceGuard) })
+	defer releaseQuiesce()
+	reply, err := e.answerUnavailable(requestID, toolName, presence)
+	if err != nil {
+		return subagentAnswer{}, false, err
+	}
+	switch reply := reply.(type) {
+	case unavailableReplyStillConnected:
+		// A poll reconnected before the queue lock was taken; keep the
+		// ordinary wait.
+		return subagentAnswer{}, false, nil
+	case unavailableReplyPeerSendInFlight:
+		releaseQuiesce()
+		released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
+		if err != nil {
+			return subagentAnswer{}, false, err
+		}
+		if !released {
+			answer, err := e.finishAtDeadline(waiter)
+			return answer, true, err
+		}
+		return subagentAnswer{}, false, nil
+	case unavailableReplyPeerAccepted:
+		waiter.finish()
+		return e.unavailablePeerAcceptedReply(requestID, toolName, presence), true, nil
+	case unavailableReplyCompleted:
+		waiter.finish()
+		return subagentAnswer{accepted: true, result: reply.result, acknowledgmentRequired: true}, true, nil
+	case unavailableReplyWithdrawn:
+		waiter.finish()
+		return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, reply.seconds)}, true, nil
+	case unavailableReplyOutcomeUnknown:
+		waiter.finish()
+		return subagentAnswer{accepted: true, result: daemonUnavailableOutcomeUnknownResult(requestID, toolName, reply.seconds)}, true, nil
+	}
+	return subagentAnswer{}, false, nil
 }
 
 // Complete records the daemon's result for a request; it reports whether a
@@ -3709,6 +3864,11 @@ func (e *SubagentEndpoint) storeResultWith(state *queueState, result core.Subage
 }
 
 func (e *SubagentEndpoint) persist(state *queueState) error {
+	guard, err := e.tryEnterQuiesceMutation()
+	if err != nil {
+		return err
+	}
+	defer releaseRequestMutation(guard)
 	body, err := workerRuntimeMarshalPretty(state)
 	if err != nil {
 		return err
@@ -3835,15 +3995,11 @@ func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.Sub
 func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoint) (*subagentSocketGuard, error) {
 	path := filepath.Join(root, SubagentSocket)
 	_ = os.Remove(path)
-	listener, err := core.BindUnixListener(path)
+	listener, socket, err := core.BindOwnedUnixListener(path)
 	if err != nil {
 		return nil, fmt.Errorf("bind sub-agent socket %s: %w", path, err)
 	}
 	listener.SetUnlinkOnClose(false)
-	if err := os.Chmod(path, 0o600); err != nil {
-		listener.Close()
-		return nil, err
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	service := endpoint.clone()
 	task := core.Spawn(func() struct{} {
@@ -3885,8 +4041,7 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 			})
 		}
 	})
-	guard := socketGuard(path)
-	return &subagentSocketGuard{cancel: cancel, task: task, socket: &guard}, nil
+	return &subagentSocketGuard{cancel: cancel, task: task, socket: socket}, nil
 }
 
 // subagentSocketGuard stops the socket's accept loop and removes the socket
@@ -3894,14 +4049,14 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 type subagentSocketGuard struct {
 	cancel context.CancelFunc
 	task   *core.JoinHandle[struct{}]
-	socket *socketGuard
+	socket *core.SocketGuard
 }
 
 // Release is Rust's Drop: it aborts the accept loop and removes the socket.
 func (g *subagentSocketGuard) Release() {
 	g.cancel()
 	if g.socket != nil {
-		g.socket.Close()
+		g.socket.Drop()
 		g.socket = nil
 	}
 }
@@ -3963,6 +4118,13 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 // to its answer: the socket server serves its callers with it, and so does
 // the worker's own utility service for gh_subscribe.
 func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
+	// Enqueue and direct peer delivery share one admission with the cut.
+	// Even read-only tools persist a request in the daemon queue.
+	mutationGuard, err := endpoint.tryEnterQuiesceMutation()
+	if err != nil {
+		return socketReply{}, err
+	}
+	defer func() { releaseRequestMutation(mutationGuard) }()
 	// Origin attribution belongs to this worker, never to the socket caller.
 	request.OriginatingCommandID = nil
 	lane := endpoint.admission.control
@@ -4033,7 +4195,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	// colocated sibling, and the report is durable in this worker's relay.
 	handbackChecked := false
 	if _, handback := request.Action.(core.SubagentToolActionHandback); handback {
-		outcome, err := endpoint.tryLocalHandback(ctx, &request)
+		outcome, err := endpoint.tryLocalHandback(ctx, &request, mutationGuard)
 		if err != nil {
 			return socketReply{}, err
 		}
@@ -4052,7 +4214,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	}
 	// The optional classifier fails open after five seconds.
 	if !handbackChecked {
-		bounced, err := endpoint.checkHandback(ctx, &request)
+		bounced, err := endpoint.checkHandback(ctx, &request, mutationGuard)
 		if err != nil {
 			return socketReply{}, err
 		}
@@ -4104,11 +4266,16 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 		waiter.finish()
 		answer = subagentAnswer{accepted: true, result: acceleratedSendResult(&peerPlan.send, requestID, nil)}
 	case peerPlan != nil:
-		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, toolName, started.Add(deadlineBudget), waiter)
+		// The peer send owns the admission from here.
+		peerGuard := mutationGuard
+		mutationGuard = nil
+		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, peerGuard, toolName, started.Add(deadlineBudget), waiter)
 		if err != nil {
 			return socketReply{}, err
 		}
 	default:
+		releaseRequestMutation(mutationGuard)
+		mutationGuard = nil
 		answer, err = endpoint.waitForDaemonResult(ctx, requestID, toolName, started.Add(deadlineBudget), waiter)
 		if err != nil {
 			return socketReply{}, err

@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,90 @@ type promptAnswer = acpunstable.PromptResponse
 // acpUnstableContentBlock is a prompt block as the attachment store reads
 // it.
 type acpUnstableContentBlock = acpunstable.ContentBlock
+
+// mcodePromptNeedsRestart: only an explicitly retryable stale turn, or an
+// upstream runtime failure, warrants replacing MiniMax's bridge after its
+// prompt has returned.
+func mcodePromptNeedsRestart(harness core.HarnessKind, rpc *acp.RPCError, hasPendingElicitations bool, cancelling bool) bool {
+	if harness != core.HarnessKindMcode || hasPendingElicitations || cancelling {
+		return false
+	}
+	diagnostic := core.TurnDiagnosticFromACP(rpc)
+	raw := acpErrorText(rpc)
+	diagnostic.Message = raw
+	if rpc.Code == acp.ErrorCodeAuthRequired || rpc.Code == rpcCodeRequestCancelled ||
+		diagnostic.IsUsageLimit() ||
+		core.TurnDiagnosticReportsAuthFailure(&diagnostic) ||
+		core.AuthFailureSignature(harness, raw) {
+		return false
+	}
+	if code, ok := mcodeErrorDataString(rpc, "code"); ok && code == "local_session_busy" {
+		return mcodeStaleTurnTimeout(rpc)
+	}
+	return rpc.Code == rpcCodeInternalError &&
+		strings.Contains(raw, "MiniMax Code Runtime failed:") &&
+		strings.Contains(raw, "upstream error:")
+}
+
+// mcodeErrorDataString is the string member key of an error's data object.
+func mcodeErrorDataString(rpc *acp.RPCError, key string) (string, bool) {
+	value, ok := mcodeErrorData(rpc, key)
+	if !ok {
+		return "", false
+	}
+	text, ok := value.(string)
+	return text, ok
+}
+
+func mcodeErrorData(rpc *acp.RPCError, key string) (any, bool) {
+	data := bytes.TrimSpace(rpc.Data)
+	if len(data) == 0 {
+		return nil, false
+	}
+	parsed, err := jsonvalue.Parse(data)
+	if err != nil {
+		return nil, false
+	}
+	object, ok := parsed.(jsonvalue.Object)
+	if !ok {
+		return nil, false
+	}
+	return object.Get(key)
+}
+
+// mcodeStaleTurnTimeout is whether the error is MiniMax's retryable report
+// that its runtime kept a turn busy past the wait.
+func mcodeStaleTurnTimeout(rpc *acp.RPCError) bool {
+	code, ok := mcodeErrorDataString(rpc, "code")
+	if !ok || code != "local_session_busy" {
+		return false
+	}
+	retryable, ok := mcodeErrorData(rpc, "retryable")
+	if !ok || retryable != true {
+		return false
+	}
+	reason, ok := mcodeErrorDataString(rpc, "reason")
+	return ok && reason == "turn-wait-timeout"
+}
+
+// mcodeRestartAfterPrompt decides whether a prompt's answer replaces
+// MiniMax's bridge, and remembers a stale-turn replacement so two in a row do
+// not loop.
+func mcodeRestartAfterPrompt(harness core.HarnessKind, response asyncResult[promptAnswer], pending bool, cancelling bool, alreadyRestarted *bool) bool {
+	var rpc *acp.RPCError
+	if response.err != nil {
+		rpc = acpRPCError(response.err)
+	}
+	stale := rpc != nil && mcodeStaleTurnTimeout(rpc)
+	restart := rpc != nil && mcodePromptNeedsRestart(harness, rpc, pending, cancelling) &&
+		!(stale && *alreadyRestarted)
+	if !stale {
+		*alreadyRestarted = false
+	} else if restart {
+		*alreadyRestarted = true
+	}
+	return restart
+}
 
 // foldAntigravitySegment folds the usage one prompt segment of an
 // Antigravity turn reported into the turn's accumulated usage. Prompt
@@ -209,7 +294,7 @@ const clientName = "brokk-mj-worker"
 
 // recordPromptUse records possible native history only when the prompt is
 // ready to be sent.
-func recordPromptUse(ctx context.Context, opened *Shared[*OpenedSession], events *runtimeEventQueue) error {
+func recordPromptUse(ctx context.Context, opened *Shared[*OpenedSession], events *RuntimeEventSender) error {
 	// Mark before sending: even a failed reply cannot prove the agent did
 	// not receive and persist this prompt.
 	firstUse := false
@@ -248,7 +333,7 @@ func acceptLiveHistory(liveHistoryEnabled *atomic.Bool) {
 // callback is its only writer for `session/load`. A failed load decides
 // nothing: the caller owns that error path. boundary is the connection's
 // transport tap, which runs the callback in that order (responseTap).
-func loadAtReplayBoundary(ctx context.Context, connection *acp.Connection, request schema.LoadSessionRequest, events *runtimeEventQueue, nativeChildren bool, liveHistoryEnabled *atomic.Bool, boundary *responseTap) (schema.LoadSessionResponse, error) {
+func loadAtReplayBoundary(ctx context.Context, connection *acp.Connection, request schema.LoadSessionRequest, events *RuntimeEventSender, nativeChildren bool, liveHistoryEnabled *atomic.Bool, boundary *responseTap) (schema.LoadSessionResponse, error) {
 	decided := make(chan error, 1)
 	boundary.expect("session/load", func(success bool) {
 		if success {
@@ -404,7 +489,7 @@ type servedSession struct {
 	connection        *acp.Connection
 	spec              *LaunchSpec
 	requests          <-chan CommandRequest
-	events            *runtimeEventQueue
+	events            *RuntimeEventSender
 	terminals         *TerminalRegistry
 	pending           *PendingElicitations
 	planSlot          *PlanImplementationSlot
@@ -429,6 +514,9 @@ type servedSession struct {
 	goalQuestion          *Question
 	goalControls          *PendingControls
 	configRecovery        *CommandLoopQuestion
+	// mcodeStaleTurnRestarted is the runtime's note that the last prompt's
+	// stale turn already replaced the bridge once.
+	mcodeStaleTurnRestarted *bool
 }
 
 func (s *servedSession) emit(event core.RuntimeEvent) error {
@@ -447,7 +535,7 @@ func (s *servedSession) sessionModesConfigured() error {
 	return s.emit(core.RuntimeEventSessionModesConfigured{Modes: cloneModes(s.modes)})
 }
 
-func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
 	emit := func(event core.RuntimeEvent) error { return emitRuntimeEvent(ctx, events, event) }
 	harness := spec.Harness
 	meta := jsonvalue.Object{
@@ -794,6 +882,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	if configOptions == nil {
 		configOptions = []schema.SessionConfigOption{}
 	}
+	if err := normalizeConfigOptions(spec.Harness, &configOptions); err != nil {
+		return nil, err
+	}
 	// Model selection can replace the effort catalogue. Both must be restored
 	// before SessionConfigured releases queued prompts. They are restored
 	// before the execution mode, because a harness judges a mode against the
@@ -898,12 +989,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	if refusal != nil {
 		// A session the harness refuses the mode for stays usable rather than
 		// failing the worker, which left a resumed session suspended on every
-		// retry (R8-2). Claude takes its default mode, new or reloaded, so a
-		// restored mode such as bypassPermissions never survives. Another
-		// harness keeps its own mode for a new session that refused the
-		// request; a reloaded one fails, since it opened in this mode before,
-		// and so does one whose bridge does not offer the mode at all (a Muse
-		// listing only allowAll would run without approvals).
+		// retry (R8-2). Select a known protective alternative when available.
+		// Otherwise a new session may keep its mode after a request refusal;
+		// a reloaded session or an unoffered policy mode fails visibly.
 		message, ok, err := takeSafeMode(ctx, connection, sessionID, harness, enforcement, &configOptions, modes, refusal)
 		if err != nil {
 			return nil, err
@@ -990,28 +1078,29 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		unlock()
 	}
 	session := &servedSession{
-		ctx:                   ctx,
-		connection:            connection,
-		spec:                  spec,
-		requests:              requests,
-		events:                events,
-		terminals:             terminals,
-		pending:               pendingElicitations,
-		planSlot:              planImplementationSlot,
-		opened:                opened,
-		agentOutputCount:      agentOutputCount,
-		lastAgentMessage:      lastAgentMessage,
-		grokUsage:             grokUsage,
-		sessionID:             sessionID,
-		configOptions:         configOptions,
-		modes:                 modes,
-		enforcement:           enforcement,
-		steeringSupported:     steeringSupported,
-		usePromptSteering:     usePromptSteering,
-		opencodeWholeTurns:    opencodeWholeTurns,
-		antigravityWholeTurns: antigravityWholeTurns,
-		firstPromptNotBefore:  firstPromptNotBefore,
-		goalControls:          &PendingControls{},
+		ctx:                     ctx,
+		connection:              connection,
+		spec:                    spec,
+		requests:                requests,
+		events:                  events,
+		terminals:               terminals,
+		pending:                 pendingElicitations,
+		planSlot:                planImplementationSlot,
+		opened:                  opened,
+		agentOutputCount:        agentOutputCount,
+		lastAgentMessage:        lastAgentMessage,
+		grokUsage:               grokUsage,
+		sessionID:               sessionID,
+		configOptions:           configOptions,
+		modes:                   modes,
+		enforcement:             enforcement,
+		steeringSupported:       steeringSupported,
+		usePromptSteering:       usePromptSteering,
+		opencodeWholeTurns:      opencodeWholeTurns,
+		antigravityWholeTurns:   antigravityWholeTurns,
+		firstPromptNotBefore:    firstPromptNotBefore,
+		goalControls:            &PendingControls{},
+		mcodeStaleTurnRestarted: sessionOpen.mcodeStaleTurnRestarted,
 	}
 	defer func() {
 		// The open questions this loop owns end with it (Rust drops them).
@@ -1448,6 +1537,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	ctx := s.ctx
 	connection := s.connection
 	harness := spec.Harness
+	if _, generated := core.GeneratedPromptOf(requestID); !generated {
+		*s.mcodeStaleTurnRestarted = false
+	}
 	if len(prompt) == 0 {
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, requestID, "ACP prompt has no content blocks")
 	}
@@ -1812,6 +1904,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				return nil, true, err
 			}
 			stopTimer(&steeringDeadline)
+			restartingHarness := mcodeRestartAfterPrompt(harness, answer, !s.pending.isEmpty(),
+				cancelDeadline != nil, s.mcodeStaleTurnRestarted)
 			// A rejected prompt fails the turn, not the worker: the bridge can
 			// still serve later prompts. A JSON-RPC error stays on this
 			// connection; a dead transport is recovered by runBridge via child
@@ -1820,11 +1914,17 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if err != nil {
 				return nil, true, err
 			}
-			// An acknowledged cancel leaves the bridge in place; the next
-			// prompt goes to the same session.
+			if restartingHarness {
+				spec.OperatorAway.restartAfterPrompt(requestID)
+			}
 			if err := s.emit(finished); err != nil {
 				return nil, true, err
 			}
+			if restartingHarness {
+				return SessionRestartResume{Value: string(s.sessionID)}, true, nil
+			}
+			// An acknowledged cancel leaves the bridge in place; the next
+			// prompt goes to the same session.
 			return nil, false, nil
 		case turnStallCheck:
 			if stalled == nil {
@@ -2233,7 +2333,7 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 				}
 			}
 		}
-		if harness == core.HarnessKindMuse && usage != nil {
+		if harness.IsMuse() && usage != nil {
 			attached := MuseUsageAttachProviderDetails(*usage, usageMeta)
 			usage = &attached
 		}

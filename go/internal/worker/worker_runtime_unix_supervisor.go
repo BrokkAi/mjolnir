@@ -44,17 +44,52 @@ func stopPeerAndReturn(peer *core.JoinHandle[error], shutdown context.CancelFunc
 	return fmt.Errorf("%s: %w", contextMessage, err)
 }
 
+// coordinatorResult is how the relay coordinator ended: the suspend request
+// a quiescence accepted (Rust: Ok(Some(request))), or its failure.
+type coordinatorResult struct {
+	accepted *core.SuspendRequest
+	err      error
+}
+
+// cancellationToken is tokio_util's CancellationToken: a Go context that is
+// observed, with the function that cancels it.
+type cancellationToken struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newCancellationToken() *cancellationToken {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &cancellationToken{ctx: ctx, cancel: cancel}
+}
+
+// cancelled is closed once the token is cancelled.
+func (t *cancellationToken) cancelled() <-chan struct{} { return t.ctx.Done() }
+
+func (t *cancellationToken) isCancelled() bool { return t.ctx.Err() != nil }
+
 // stopFailedCoordinator aborts the relay coordinator (through abort, the
 // cancel function of its context) and waits for it.
-func stopFailedCoordinator(abort context.CancelFunc, peer *core.JoinHandle[error]) {
+func stopFailedCoordinator(abort context.CancelFunc, peer *core.JoinHandle[coordinatorResult]) {
 	abort()
 	result, joinErr := peer.Join(context.Background())
 	switch {
 	case joinErr != nil:
 		slog.Warn("relay coordinator task failed during shutdown", "error", joinErr)
-	case result != nil && !errors.Is(result, context.Canceled):
-		slog.Warn("relay coordinator failed during shutdown", "error", result)
+	case result.err != nil && !errors.Is(result.err, context.Canceled):
+		slog.Warn("relay coordinator failed during shutdown", "error", result.err)
 	}
+}
+
+// awaitCoordinatorAfterACP tells the coordinator the ACP runtime has exited,
+// so it records the events that are left, and returns how it ended.
+func awaitCoordinatorAfterACP(peer *core.JoinHandle[coordinatorResult], acpExited *cancellationToken) (*core.SuspendRequest, error) {
+	acpExited.cancel()
+	result, joinErr := peer.Join(context.Background())
+	if joinErr != nil {
+		return nil, fmt.Errorf("relay event task stopped: %w", joinErr)
+	}
+	return result.accepted, result.err
 }
 
 // readBoundedLine reads one relay request line of at most maximumBytes;

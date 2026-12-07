@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -91,7 +92,7 @@ model = 'default'
 def options():
     return [
       {'id':'model_id','name':'Model','category':'model','type':'select', 'currentValue':model,
-       'options':[{'value':x,'name':x} for x in ['default','chosen']]},
+       'options':[{'value':'default','name':'chosen'},{'value':'chosen','name':'Chosen Model'}]},
       {'id':'thinking','name':'Thinking','category':'thought_level','type':'select',
        'currentValue':'high' if model == 'chosen' else 'low',
        'options':[{'value':x,'name':x} for x in (['high','max'] if model == 'chosen' else ['low'])]}]
@@ -151,6 +152,20 @@ func TestDiscoveryReadsModelSpecificEffortsWithoutSendingAPrompt(t *testing.T) {
 	}
 	if !slices.Equal(efforts, []string{"high", "max"}) {
 		t.Fatalf("efforts = %q", efforts)
+	}
+	// A display name resolves as sub-agent spawning resolves it.
+	fresh := launch.Clone()
+	fresh.AcceptedConfig = NewShared(core.AcceptedSessionConfig{})
+	namedModel := "chosen model"
+	named, err := discoveryProbe(ctx, fresh, &namedModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named.Model == nil || *named.Model != "chosen" {
+		t.Fatalf("model = %v", named.Model)
+	}
+	if !reflect.DeepEqual(named.Efforts, chosen.Efforts) {
+		t.Fatalf("efforts = %v, want %v", named.Efforts, chosen.Efforts)
 	}
 	hanging := launch.Clone()
 	hanging.AcceptedConfig = NewShared(core.AcceptedSessionConfig{})

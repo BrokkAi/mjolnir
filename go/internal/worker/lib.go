@@ -13,7 +13,7 @@
 //
 // Rust's `crate::acp::RuntimeEvent` is a re-export of mj-core's; this package
 // uses core.RuntimeEvent directly. A bounded tokio mpsc sender of runtime
-// events is `*runtimeEventQueue`.
+// events is `*RuntimeEventSender`.
 package worker
 
 import (

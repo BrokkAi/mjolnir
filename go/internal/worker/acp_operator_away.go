@@ -54,8 +54,9 @@ type OperatorAwayState struct {
 	// withdrawnTurns are the bridges whose current turn's tool permission
 	// requests were withdrawn. A request that arrives later in that turn is
 	// answered `cancelled` too, until the turn ends.
-	withdrawnTurns map[uint64]struct{}
-	changed        *core.Watch[struct{}]
+	withdrawnTurns     map[uint64]struct{}
+	restartAfterPrompt *string
+	changed            *core.Watch[struct{}]
 }
 
 type PendingReview struct {
@@ -171,6 +172,26 @@ type AwayRequestTool struct{ Value string }
 func (AwayRequestQuestion) isAwayRequest() {}
 func (AwayRequestPlan) isAwayRequest()     {}
 func (AwayRequestTool) isAwayRequest()     {}
+
+// restartAfterPrompt marks the prompt after which the ACP session must be
+// reopened.
+func (o *OperatorAway) restartAfterPrompt(requestID string) {
+	state := o.lockState()
+	defer o.mu.Unlock()
+	state.restartAfterPrompt = &requestID
+}
+
+// takeRestartAfterPrompt clears the restart mark and reports whether it was
+// set for requestID.
+func (o *OperatorAway) takeRestartAfterPrompt(requestID string) bool {
+	state := o.lockState()
+	defer o.mu.Unlock()
+	if state.restartAfterPrompt != nil && *state.restartAfterPrompt == requestID {
+		state.restartAfterPrompt = nil
+		return true
+	}
+	return false
+}
 
 // keepFixtureQuestionLive registers question on a bridge of its own and
 // returns what keeps it live: the bridge and its answer receiver (Rust

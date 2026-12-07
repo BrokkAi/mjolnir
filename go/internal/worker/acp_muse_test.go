@@ -25,7 +25,7 @@ func museRuntime(spec LaunchSpec) (chan CommandRequest, <-chan core.RuntimeEvent
 	eventsQueue := newRuntimeEventQueue(128)
 	events := eventsQueue.receiver()
 	result := make(chan error, 1)
-	go func() { result <- Run(spec, commands, eventsQueue) }()
+	go func() { result <- Run(spec, commands, RuntimeEventSenderFrom(eventsQueue)) }()
 	return commands, events, result
 }
 

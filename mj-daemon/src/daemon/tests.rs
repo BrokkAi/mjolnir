@@ -52,6 +52,46 @@ pub(super) async fn suspend_after_closing_test_hook() {
     }
 }
 
+#[cfg(unix)]
+static SUSPEND_AFTER_ACCEPTANCE_HOOK: std::sync::Mutex<
+    Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+pub(super) async fn suspend_after_acceptance_test_hook() {
+    let hook = SUSPEND_AFTER_ACCEPTANCE_HOOK.lock().unwrap().clone();
+    if let Some((reached, resume)) = hook {
+        reached.notify_one();
+        resume.notified().await;
+    }
+}
+
+#[cfg(unix)]
+static CHILD_CLOSE_BEFORE_COMMIT_HOOK: std::sync::Mutex<
+    Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+> = std::sync::Mutex::new(None);
+#[cfg(unix)]
+static CHILD_CLOSE_AFTER_COMMIT_HOOK: std::sync::Mutex<
+    Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+pub(super) async fn child_close_before_commit_test_hook() {
+    let hook = CHILD_CLOSE_BEFORE_COMMIT_HOOK.lock().unwrap().clone();
+    if let Some((reached, resume)) = hook {
+        reached.notify_one();
+        resume.notified().await;
+    }
+}
+#[cfg(unix)]
+pub(super) async fn child_close_after_commit_test_hook() {
+    let hook = CHILD_CLOSE_AFTER_COMMIT_HOOK.lock().unwrap().clone();
+    if let Some((reached, resume)) = hook {
+        reached.notify_one();
+        resume.notified().await;
+    }
+}
+
 #[test]
 fn newer_daemon_protocol_requires_updating_the_client() {
     let metadata = |protocol_version| DaemonMetadata {
@@ -13100,6 +13140,223 @@ fn parked_child(root: &Path, child_id: &str, parent_id: &str, workspace_id: &str
     child
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn parked_borrower_close_commits_before_acceptance_and_respects_cancellation() {
+    const NAME: &str = "parked_borrower_close_commits_before_acceptance_and_respects_cancellation";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Parked close").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let parent_id = "11111111111111111111111111111111";
+    let mut parent = runtime_test_session(parent_id, &workspace.id, SessionState::Running);
+    parent.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: root.path().join(parent_id),
+    }));
+    mj_controller::database::save_session(&parent).unwrap();
+    let cancelled_id = "22222222222222222222222222222222";
+    let accepted_id = "33333333333333333333333333333333";
+    parked_child(root.path(), cancelled_id, parent_id, &workspace.id);
+    parked_child(root.path(), accepted_id, parent_id, &workspace.id);
+    let state = test_runtime_state_loading_the_store();
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+    let control = LifecycleControl::default();
+    let started = state
+        .start_suspend_session_controlled(cancelled_id.into(), Default::default(), control.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .unwrap();
+    assert!(control.request_cancel("test cancellation"));
+    resume.notify_one();
+    let error = RuntimeState::wait_lifecycle_result(started.result)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("operation cancelled before the session began to stop"));
+    assert!(!matches!(*started.acceptance.borrow(), Some(Ok(()))));
+    let snapshot = mj_controller::database::actor_submission_check(cancelled_id, None).unwrap();
+    assert_eq!(snapshot.state, Some(SessionState::Parked));
+    assert_eq!(snapshot.close_kind, None);
+    *SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap() = None;
+
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *SUSPEND_AFTER_ACCEPTANCE_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+    let control = LifecycleControl::default();
+    let started = state
+        .start_suspend_session_controlled(accepted_id.into(), Default::default(), control.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .unwrap();
+    assert!(matches!(*started.acceptance.borrow(), Some(Ok(()))));
+    assert!(control.is_committed());
+    assert!(!control.request_cancel("late cancellation"));
+    let snapshot = mj_controller::database::actor_submission_check(accepted_id, None).unwrap();
+    assert_eq!(snapshot.state, Some(SessionState::Destroying));
+    assert_eq!(
+        snapshot.close_kind,
+        Some(mj_core::state::move_machine::CloseKind::Close)
+    );
+    assert!(!snapshot.resume_with_parent);
+    resume.notify_one();
+    let _ = RuntimeState::wait_lifecycle_result(started.result).await;
+    *SUSPEND_AFTER_ACCEPTANCE_HOOK.lock().unwrap() = None;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn parked_child_close_request_arbitrates_cancellation_before_destroying() {
+    const NAME: &str = "parked_child_close_request_arbitrates_cancellation_before_destroying";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Child close arbitration").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let parent_id = "11111111111111111111111111111111";
+    let mut parent = runtime_test_session(parent_id, &workspace.id, SessionState::Running);
+    parent.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: root.path().join(parent_id),
+    }));
+    mj_controller::database::save_session(&parent).unwrap();
+    let cancelled_id = "22222222222222222222222222222222";
+    let committed_id = "33333333333333333333333333333333";
+    parked_child(root.path(), cancelled_id, parent_id, &workspace.id);
+    parked_child(root.path(), committed_id, parent_id, &workspace.id);
+    let state = test_runtime_state_loading_the_store();
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *CHILD_CLOSE_BEFORE_COMMIT_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+    let task = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move {
+            state
+                .close_subagent_request(cancelled_id.into(), parent_id.into(), "cancelled".into())
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .unwrap();
+    let control = state.owner().lifecycle[cancelled_id].control.clone();
+    assert!(control.request_cancel("test cancellation"));
+    resume.notify_one();
+    let error = task.await.unwrap().unwrap_err();
+    assert!(format!("{error:#}").contains("operation cancelled before the session began to stop"));
+    let snapshot = mj_controller::database::actor_submission_check(cancelled_id, None).unwrap();
+    assert_eq!(snapshot.state, Some(SessionState::Parked));
+    assert_eq!(snapshot.close_kind, None);
+    *CHILD_CLOSE_BEFORE_COMMIT_HOOK.lock().unwrap() = None;
+
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *CHILD_CLOSE_AFTER_COMMIT_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+    let task = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move {
+            state
+                .close_subagent_request(committed_id.into(), parent_id.into(), "committed".into())
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .unwrap();
+    let control = state.owner().lifecycle[committed_id].control.clone();
+    assert!(control.is_committed());
+    assert!(!control.request_cancel("late cancellation"));
+    let snapshot = mj_controller::database::actor_submission_check(committed_id, None).unwrap();
+    assert_eq!(snapshot.state, Some(SessionState::Destroying));
+    assert_eq!(
+        snapshot.close_kind,
+        Some(mj_core::state::move_machine::CloseKind::Close)
+    );
+    resume.notify_one();
+    let _ = task.await.unwrap();
+    *CHILD_CLOSE_AFTER_COMMIT_HOOK.lock().unwrap() = None;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn permanent_close_replay_joins_recovery() {
+    const NAME: &str = "permanent_close_replay_joins_recovery";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Recovery close").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let parent_id = "11111111111111111111111111111111";
+    let mut parent = runtime_test_session(parent_id, &workspace.id, SessionState::Running);
+    parent.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: root.path().join(parent_id),
+    }));
+    mj_controller::database::save_session(&parent).unwrap();
+    for (id, initial) in [
+        ("22222222222222222222222222222222", SessionState::Destroying),
+        ("33333333333333333333333333333333", SessionState::Closing),
+    ] {
+        let mut child = parked_child(root.path(), id, parent_id, &workspace.id);
+        child.state = initial;
+        if initial == SessionState::Destroying {
+            mj_controller::database::save_lifecycle_session_with_close_kind(
+                &child,
+                mj_core::state::move_machine::CloseKind::Close,
+            )
+            .unwrap();
+        } else {
+            mj_controller::database::save_lifecycle_session(&child).unwrap();
+        }
+        let snapshot = mj_controller::database::actor_submission_check(id, None).unwrap();
+        assert_eq!(
+            snapshot.close_kind,
+            (initial == SessionState::Destroying)
+                .then_some(mj_core::state::move_machine::CloseKind::Close)
+        );
+        assert!(!snapshot.resume_with_parent);
+        let state = test_runtime_state_loading_the_store();
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        *SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+        let recovery = state
+            .start_suspend_session_origin(
+                id.into(),
+                Default::default(),
+                LifecycleControl::default(),
+                super::close::SuspendInvocation::Recovery,
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), reached.notified())
+            .await
+            .unwrap();
+        assert!(state.owner().lifecycle[id].permanent_close);
+        let replay = state
+            .admit_permanent_close_lifecycle(
+                id.into(),
+                LifecycleKind::Suspend,
+                super::lifecycle::LifecycleStart::request("replay".into(), None, None).automatic(),
+                None,
+                true,
+                |_, _, _, _| async { panic!("replay must join recovery") },
+            )
+            .await
+            .unwrap();
+        assert_eq!(recovery.receipt.operation_id, replay.receipt.operation_id);
+        resume.notify_one();
+        let _ = RuntimeState::wait_lifecycle_result(recovery.result).await;
+        let _ = RuntimeState::wait_lifecycle_result(replay.result).await;
+        *SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap() = None;
+    }
+}
+
 /// #1161: a parent's suspend ends its parked children the way it ends live
 /// ones, without starting them first, and counts them as handed back, since
 /// a child is parked only after its parent was told its turn ended.
@@ -21146,7 +21403,7 @@ async fn suspend_dead_borrower_recovery() {
 async fn suspend_recovery_preserves_durable_suspend() {
     dead_borrower_suspend_case(
         "suspend_recovery_preserves_durable_suspend",
-        SessionState::Closing,
+        SessionState::Destroying,
         true,
     )
     .await;

@@ -121,7 +121,7 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 	}
 
 	started := time.Now()
-	registry.Shutdown(context.Background(), reportsQueue)
+	registry.Shutdown(context.Background(), RuntimeEventSenderFrom(reportsQueue))
 	elapsed := time.Since(started)
 
 	if elapsed >= terminalReapTimeout*2 {

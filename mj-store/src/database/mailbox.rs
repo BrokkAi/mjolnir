@@ -1025,6 +1025,57 @@ mod tests {
         assert!(!session_has_undelivered_mailbox_events_with(&connection, "other").unwrap());
     }
 
+    #[test]
+    fn permanent_child_close_survives_parent_suspend_intent() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_PERMANENT_CHILD_SUSPEND";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "permanent_child_close_survives_parent_suspend_intent",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        save_session(&super::super::tests::session("parent", "project")).unwrap();
+        let mut child = super::super::tests::session("child", "project");
+        child.state = SessionState::Closing;
+        save_session(&child).unwrap();
+        let connection = open(&database_path()).unwrap();
+        let mut relation = super::super::tests::test_subagent("parent", "child");
+        relation.resume_with_parent = true;
+        connection.execute("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", [serde_json::to_string(&relation).unwrap()]).unwrap();
+        for state in [SessionState::Destroying] {
+            child.state = state;
+            save_lifecycle_session_with_close_kind(&child, CloseKind::Close).unwrap();
+            assert!(
+                !actor_submission_check("child", None)
+                    .unwrap()
+                    .resume_with_parent
+            );
+            for resume in [Some(true), None] {
+                save_suspension_intent_with_origins(
+                    &child,
+                    None,
+                    None,
+                    Default::default(),
+                    false,
+                    resume,
+                    CloseKind::Suspend,
+                )
+                .unwrap();
+                let snapshot = actor_submission_check("child", None).unwrap();
+                assert_eq!(snapshot.close_kind, Some(CloseKind::Close));
+                assert!(!snapshot.resume_with_parent);
+            }
+        }
+    }
+
     // Hard-won: #1765: suspend intent and queued work must serialize in SQLite.
     #[test]
     fn suspend_intent_atomically_checks_mailbox_and_startup() {
@@ -1094,17 +1145,14 @@ mod tests {
             SessionState::Closing
         );
         set_subagent_resume_with_parent("target", true).unwrap();
-        connection
-            .execute(
-                "UPDATE sessions SET close_kind='suspend' WHERE session_id='target'",
-                [],
-            )
-            .unwrap();
-        // Routine checkpoint-backed Suspend transitions Closing -> Destroying -> Stopped
-        // and must preserve durable suspend intent rather than promoting it to close.
+        // Durable intent begins with the post-commit Destroying transition.
         let mut destroying = session.clone();
         destroying.state = SessionState::Destroying;
-        save_lifecycle_session(&destroying).unwrap();
+        save_lifecycle_session_with_close_kind(
+            &destroying,
+            mj_core::state::move_machine::CloseKind::Suspend,
+        )
+        .unwrap();
         let kind: Option<String> = connection
             .query_row(
                 "SELECT close_kind FROM sessions WHERE session_id='target'",
@@ -1150,6 +1198,97 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kind, None);
+    }
+
+    #[test]
+    fn owning_close_kind_is_persisted_only_after_commit() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_OWNING_CLOSE_KIND_SETTLEMENT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "owning_close_kind_is_persisted_only_after_commit",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        for (id, kind) in [("suspend", CloseKind::Suspend), ("close", CloseKind::Close)] {
+            let mut session = super::super::tests::session(id, "project");
+            session.state = SessionState::Error;
+            session.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+                worker_root: std::path::PathBuf::from(format!("/worker/{id}")),
+            }));
+            save_session(&session).unwrap();
+            session.state = SessionState::Closing;
+            save_lifecycle_session(&session).unwrap();
+            assert_eq!(actor_submission_check(id, None).unwrap().close_kind, None);
+            session.state = SessionState::Destroying;
+            save_closed_session_with_close_kind(&session, kind).unwrap();
+            assert_eq!(
+                actor_submission_check(id, None).unwrap().close_kind,
+                Some(kind)
+            );
+            session.state = SessionState::Stopped;
+            save_closed_session_with_close_kind(&session, kind).unwrap();
+            assert_eq!(
+                actor_submission_check(id, None).unwrap().close_kind,
+                Some(kind)
+            );
+        }
+    }
+
+    #[test]
+    fn parked_borrower_mailbox_refusal_precedes_close_commit() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        const CHILD: &str = "MJ_TEST_PARKED_MAIL_BEFORE_COMMIT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "parked_borrower_mailbox_refusal_precedes_close_commit",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        save_session(&super::super::tests::session("parent", "project")).unwrap();
+        let mut child = super::super::tests::session("child", "project");
+        child.state = SessionState::Parked;
+        save_session(&child).unwrap();
+        let connection = open(&database_path()).unwrap();
+        connection.execute("UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id='child'", []).unwrap();
+        connection.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('pending','child','{}',1,0,'now')", []).unwrap();
+        let committed = Arc::new(AtomicBool::new(false));
+        let flag = committed.clone();
+        let result = save_suspension_intent_with_origins_with_commit(
+            &child,
+            None,
+            None,
+            Default::default(),
+            true,
+            None,
+            mj_core::state::move_machine::CloseKind::Close,
+            move || {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!committed.load(Ordering::SeqCst));
+        let snapshot = actor_submission_check("child", None).unwrap();
+        assert_eq!(snapshot.state, Some(SessionState::Parked));
+        assert_eq!(snapshot.close_kind, None);
     }
 
     // Hard-won: #1765: closing and mailbox admission must share the writer transaction.

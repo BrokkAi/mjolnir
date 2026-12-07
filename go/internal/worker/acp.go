@@ -771,19 +771,19 @@ func (a ActivePlanImplementation) release() {
 }
 
 // Run runs the ACP runtime until it stops, without a shutdown signal.
-func Run(spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue) error {
+func Run(spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender) error {
 	return RunWithShutdown(context.Background(), spec, requests, events)
 }
 
 // RunWithShutdown stops protocol work cooperatively when ctx ends, while
 // retaining bridge process cleanup.
-func RunWithShutdown(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue) error {
+func RunWithShutdown(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender) error {
 	return runWithGuardian(ctx, spec, requests, events, nil)
 }
 
 // runWithGuardian is RunWithShutdown whose guardian reviews through the
 // worker's daemon guardian endpoint; a nil endpoint reviews over ACP only.
-func runWithGuardian(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, guardianEndpoint *GuardianEndpoint) error {
+func runWithGuardian(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, guardianEndpoint *GuardianEndpoint) error {
 	result := runInner(ctx, spec, requests, events, guardianEndpoint)
 	// The final reports go out after shutdown too.
 	reporting := context.WithoutCancel(ctx)
@@ -797,6 +797,119 @@ func runWithGuardian(ctx context.Context, spec LaunchSpec, requests <-chan Comma
 		return err
 	}
 	return result
+}
+
+// nameMcodeModelVariants: MiniMax Code lists a model once per variant: a
+// plain entry ("M4") without an effort option, and "M4 · thinking", which
+// carries one. Name the thinking entry after the model so "m4" with an effort
+// resolves to it, as MiniMax Code's own /model does, and keep the plain entry
+// as "M4 · default". Every value stays offered. Normalize on receipt so every
+// consumer sees the same names; the values sent to MiniMax Code are
+// unchanged.
+func nameMcodeModelVariants(options any) {
+	list, ok := options.([]any)
+	if !ok {
+		return
+	}
+	// base is the model a choice's value names for the variant suffix.
+	base := func(choice any, variant string) (string, bool) {
+		object, ok := choice.(jsonvalue.Object)
+		if !ok {
+			return "", false
+		}
+		raw, ok := object.Get("value")
+		if !ok {
+			return "", false
+		}
+		value, ok := raw.(string)
+		if !ok {
+			return "", false
+		}
+		trimmed, ok := strings.CutPrefix(value, "m:")
+		if !ok {
+			return "", false
+		}
+		return strings.CutSuffix(trimmed, variant)
+	}
+	for _, option := range list {
+		object, ok := option.(jsonvalue.Object)
+		if !ok {
+			continue
+		}
+		if category, _ := object.Get("category"); category != "model" {
+			continue
+		}
+		rawChoices, _ := object.Get("options")
+		choices, ok := rawChoices.([]any)
+		if !ok {
+			continue
+		}
+		thinking := map[string]struct{}{}
+		for _, choice := range choices {
+			if name, ok := base(choice, ":v:thinking"); ok {
+				thinking[name] = struct{}{}
+			}
+		}
+		plainNames := map[string]string{}
+		for _, choice := range choices {
+			name, ok := base(choice, ":v:")
+			if !ok {
+				continue
+			}
+			if _, offered := thinking[name]; !offered {
+				continue
+			}
+			object := choice.(jsonvalue.Object)
+			if raw, ok := object.Get("name"); ok {
+				if text, ok := raw.(string); ok {
+					plainNames[name] = text
+				}
+			}
+		}
+		for index, choice := range choices {
+			object := choice.(jsonvalue.Object)
+			if model, ok := base(choice, ":v:"); ok {
+				if name, ok := plainNames[model]; ok {
+					object.Set("name", name+" · default")
+					choices[index] = object
+					continue
+				}
+			}
+			if model, ok := base(choice, ":v:thinking"); ok {
+				if name, ok := plainNames[model]; ok {
+					object.Set("name", name)
+					choices[index] = object
+				}
+			}
+		}
+	}
+}
+
+// normalizeConfigOptions normalizes the current bridge's options at every ACP
+// ingress.
+func normalizeConfigOptions(harness core.HarnessKind, options *[]schema.SessionConfigOption) error {
+	if harness != core.HarnessKindMcode {
+		return nil
+	}
+	encoded, err := json.Marshal(*options)
+	if err != nil {
+		return err
+	}
+	value, err := jsonvalue.Parse(encoded)
+	if err != nil {
+		return err
+	}
+	nameMcodeModelVariants(value)
+	encoded, err = jsonvalue.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var normalized []schema.SessionConfigOption
+	if err := json.Unmarshal(encoded, &normalized); err != nil {
+		return err
+	}
+	*options = normalized
+	return nil
 }
 
 // OpenedSession is the native session a bridge opened.
@@ -935,6 +1048,10 @@ type BridgeSessionOpen struct {
 	replaceUnusedCodexThread           bool
 	firstReplacedUnusedNativeSessionID **string
 	pendingReloadAck                   **reloadAck
+	// mcodeStaleTurnRestarted: the bridge was already replaced once for a
+	// stale turn, so another stale-turn failure in a row does not replace it
+	// again.
+	mcodeStaleTurnRestarted *bool
 }
 
 // takePendingReloadAck is Rust's `pending_reload_ack.take()`: the waiting
@@ -956,7 +1073,7 @@ type clearRollback struct {
 	goal     *Shared[core.GoalRecoveryContext]
 }
 
-func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, guardianEndpoint *GuardianEndpoint) error {
+func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, guardianEndpoint *GuardianEndpoint) error {
 	environment, err := harnessinstall.WithOverrides(ctx, spec.Environment)
 	if err != nil {
 		return err
@@ -972,6 +1089,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 	// Within this worker, restore readiness can first see any replacement.
 	var firstReplacedUnusedNativeSessionID *string
 	var pendingReloadAck *reloadAck
+	mcodeStaleTurnRestarted := false
 	var pendingReloadTransition *HarnessReloadTransition
 	var activeReloadLeases ReloadLeases
 	defer func() { releaseReloadLeases(activeReloadLeases) }()
@@ -1059,6 +1177,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			replaceUnusedCodexThread:           replaceUnusedCodexThread,
 			firstReplacedUnusedNativeSessionID: &firstReplacedUnusedNativeSessionID,
 			pendingReloadAck:                   &pendingReloadAck,
+			mcodeStaleTurnRestarted:            &mcodeStaleTurnRestarted,
 		}, guardianEndpoint)
 		session, unlock := opened.Lock()
 		openedSession := *session
@@ -1333,7 +1452,7 @@ func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io
 // runBridge runs one ACP bridge process. A restart means reopen the native
 // session on a fresh bridge: a cancel that never acked, or a dead ACP child.
 // ctx is the runtime's shutdown signal.
-func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
+func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
 	launch := spec.Clone()
 	if launch.Harness.KeepsLoginsInDatabase() {
 		imported, err := importedLoginsPrepare(launch.Environment)
@@ -1770,8 +1889,8 @@ var errRelayEventCoordinatorStopped = errors.New("relay event coordinator stoppe
 // emitRuntimeEvent sends event to the relay's event coordinator, waiting for
 // room as Rust's bounded channel does, and fails once ctx ends or the
 // coordinator closed the channel.
-func emitRuntimeEvent(ctx context.Context, events *runtimeEventQueue, event core.RuntimeEvent) error {
-	if events.send(ctx, event) != nil {
+func emitRuntimeEvent(ctx context.Context, events *RuntimeEventSender, event core.RuntimeEvent) error {
+	if events.Send(ctx, event) != nil {
 		return errRelayEventCoordinatorStopped
 	}
 	return nil
@@ -1788,7 +1907,7 @@ func emitRuntimeEvent(ctx context.Context, events *runtimeEventQueue, event core
 // and the live answers keep their order across the echo.
 func emitElicitationResolution(
 	ctx context.Context,
-	events *runtimeEventQueue,
+	events *RuntimeEventSender,
 	turnContext *transcript.TurnContext,
 	form *core.ElicitationRequest,
 	action string,
@@ -1813,11 +1932,11 @@ func emitElicitationResolution(
 		Answers:            answers,
 		PermissionDecision: permissionDecision,
 	}
-	permit, err := events.reserve(ctx)
+	permit, err := events.Reserve(ctx)
 	if err != nil {
 		return errRelayEventCoordinatorStopped
 	}
-	publish := func() { permit.send(event) }
+	publish := func() { permit.Send(event) }
 	if human {
 		turnContext.RecordPendingTrustedUserInput(form.ID, input, publish)
 	} else {
@@ -1833,7 +1952,7 @@ func emitElicitationResolution(
 // `session/close`, so it has no session state to release and the worker
 // tears its runtime down after this either way. Treat that answer as
 // applied; rejecting it leaves the session stuck in "closing" forever.
-func emitCloseOutcome(ctx context.Context, events *runtimeEventQueue, requestID string, outcome error) error {
+func emitCloseOutcome(ctx context.Context, events *RuntimeEventSender, requestID string, outcome error) error {
 	if outcome == nil {
 		return emitRuntimeEvent(ctx, events, core.RuntimeEventCloseApplied{RequestID: requestID})
 	}

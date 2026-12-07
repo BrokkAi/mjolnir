@@ -1120,6 +1120,7 @@ pub fn accept_resumed_session(
             None,
             Some(&requests),
             None,
+            None,
         )
     })
 }
@@ -1129,7 +1130,7 @@ pub(super) fn save_resumed_session_to(
     session: &SessionRecord,
     container_size: Option<(&str, HostContainerSize)>,
 ) -> Result<()> {
-    save_resumed_session_in_environment_to(path, session, container_size, None, None, None)
+    save_resumed_session_in_environment_to(path, session, container_size, None, None, None, None)
 }
 
 pub fn restore_resumed_session(session: &SessionRecord, environment_id: &str) -> Result<()> {
@@ -1141,6 +1142,7 @@ pub fn restore_resumed_session(session: &SessionRecord, environment_id: &str) ->
             &session,
             None,
             Some(&environment_id),
+            None,
             None,
             None,
         )
@@ -1155,6 +1157,32 @@ pub fn settle_superseded_move_source(
     operation_id: &str,
     suspended: bool,
 ) -> Result<()> {
+    settle_superseded_move_source_inner(session, environment_id, operation_id, suspended, None)
+}
+
+pub fn settle_superseded_move_source_with_close_kind(
+    session: &SessionRecord,
+    environment_id: Option<&str>,
+    operation_id: &str,
+    suspended: bool,
+    close_kind: mj_core::state::move_machine::CloseKind,
+) -> Result<()> {
+    settle_superseded_move_source_inner(
+        session,
+        environment_id,
+        operation_id,
+        suspended,
+        Some(close_kind),
+    )
+}
+
+fn settle_superseded_move_source_inner(
+    session: &SessionRecord,
+    environment_id: Option<&str>,
+    operation_id: &str,
+    suspended: bool,
+    close_kind: Option<mj_core::state::move_machine::CloseKind>,
+) -> Result<()> {
     let session = session.clone();
     let environment_id = environment_id.map(str::to_owned);
     let operation_id = operation_id.to_owned();
@@ -1166,6 +1194,7 @@ pub fn settle_superseded_move_source(
             environment_id.as_deref(),
             None,
             Some((&operation_id, suspended)),
+            close_kind,
         )
     })
 }
@@ -1177,6 +1206,7 @@ fn save_resumed_session_in_environment_to(
     environment_id: Option<&str>,
     requests: Option<&SessionResumeOptions>,
     close_move: Option<(&str, bool)>,
+    close_kind: Option<mj_core::state::move_machine::CloseKind>,
 ) -> Result<()> {
     validate_session_record(session)?;
     let mut connection = open(path)?;
@@ -1207,10 +1237,9 @@ fn save_resumed_session_in_environment_to(
         )?;
     }
     update_lifecycle_fields(&tx, session)?;
-    tx.execute(
-        "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
-        [&session.id],
-    )?;
+    if session.state == SessionState::Stopped {
+        settle_close_kind_with(&tx, &session.id, close_kind)?;
+    }
     if let Some(requests) = requests {
         super::state_io::update_container_requests(
             &tx,
@@ -1287,7 +1316,7 @@ pub fn save_lifecycle_session_with_close_kind(
     );
     ensure!(
         persists_close_kind(session.state),
-        "cannot persist close kind outside closing, destroying, or stopped state"
+        "cannot persist close kind outside destroying or stopped state"
     );
     let session = session.clone();
     submit_database_write(
@@ -1297,7 +1326,9 @@ pub fn save_lifecycle_session_with_close_kind(
             let tx =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             update_lifecycle_fields(&tx, &session)?;
-            combine_close_kind(&tx, &session.id, close_kind)?;
+            if combine_close_kind(&tx, &session.id, close_kind)? == CloseKind::Close {
+                clear_subagent_resume_with_parent(&tx, &session.id)?;
+            }
             tx.commit()?;
             Ok(())
         },
@@ -1305,10 +1336,7 @@ pub fn save_lifecycle_session_with_close_kind(
 }
 
 fn persists_close_kind(state: SessionState) -> bool {
-    matches!(
-        state,
-        SessionState::Closing | SessionState::Destroying | SessionState::Stopped
-    )
+    matches!(state, SessionState::Destroying | SessionState::Stopped)
 }
 
 /// Publish a source rollback and release its final generation atomically.
@@ -1424,7 +1452,7 @@ fn install_adopted_session_with(
             expected_generation.unwrap_or(0),
         )?;
     }
-    tx.execute("UPDATE sessions SET state='disconnected', native_session_id=NULL, updated_at=?2, last_error=NULL WHERE session_id=?1", params![expected.id, updated_at])?;
+    tx.execute("UPDATE sessions SET state='disconnected', close_kind=NULL, native_session_id=NULL, updated_at=?2, last_error=NULL WHERE session_id=?1", params![expected.id, updated_at])?;
     let current = super::state_io::load_session_with(&tx, &expected.id, sessions_root)?
         .context("adopted session disappeared")?;
     tx.commit()?;
@@ -1539,7 +1567,7 @@ fn refuse_adoption_with(
     });
     current.updated_at = updated_at.to_owned();
     tx.execute(
-        "UPDATE sessions SET state=?2, last_error=?3, updated_at=?4 WHERE session_id=?1",
+        "UPDATE sessions SET state=?2, close_kind=NULL, last_error=?3, updated_at=?4 WHERE session_id=?1",
         params![
             current.id,
             current.state.as_str(),
@@ -1718,12 +1746,40 @@ pub fn save_suspension_intent_with_origins(
     resume_with_parent: Option<bool>,
     close_kind: mj_core::state::move_machine::CloseKind,
 ) -> Result<()> {
+    save_suspension_intent_with_origins_with_commit(
+        session,
+        ready_move,
+        consent,
+        accepted_origins,
+        require_idle_queues,
+        resume_with_parent,
+        close_kind,
+        || Ok(()),
+    )
+    .map(drop)
+}
+
+#[allow(clippy::too_many_arguments)] // The commit callback shares the admission transaction.
+pub fn save_suspension_intent_with_origins_with_commit(
+    session: &SessionRecord,
+    ready_move: Option<&mj_core::state::MoveOperation>,
+    consent: Option<&mj_core::suspend_consent::SuspendConsent>,
+    accepted_origins: std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>,
+    require_idle_queues: bool,
+    resume_with_parent: Option<bool>,
+    close_kind: mj_core::state::move_machine::CloseKind,
+    commit: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<SessionRecord> {
     ensure!(
         close_kind != mj_core::state::move_machine::CloseKind::Restart,
         "restart is not a durable close kind"
     );
-    let mut session = session.clone();
+    let session_id = session.id.clone();
     let ready_move = ready_move.cloned();
+    let allow_owner_closing = consent.map_or(
+        close_kind == mj_core::state::move_machine::CloseKind::Close,
+        |c| !c.without_checkpoint,
+    );
     if let Some(consent) = consent {
         consent.validate()?;
     }
@@ -1738,12 +1794,31 @@ pub fn save_suspension_intent_with_origins(
     submit_database_write("save suspension intent", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if require_idle_queues {
-            if super::startup::has_pending_startup_delivery_with(&tx, &session.id)? {
+            if super::startup::has_pending_startup_delivery_with(&tx, &session_id)? {
                 return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
             }
-            if super::mailbox::session_has_undelivered_mailbox_events_with(&tx, &session.id)? {
+            if super::mailbox::session_has_undelivered_mailbox_events_with(&tx, &session_id)? {
                 return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
             }
+        }
+        let mut session = super::state_io::load_session_with(
+            &tx,
+            &session_id,
+            &super::state_io::configured_sessions_root(),
+        )?
+        .with_context(|| format!("unknown session {session_id}"))?;
+        let previous = session.clone();
+        if matches!(
+            session.state,
+            SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing
+        ) {
+            session.state = SessionState::Closing;
+            session.last_error = None;
+            session.updated_at = chrono::Utc::now().to_rfc3339();
+        } else if session.state == SessionState::Parked {
+            transition_parked_for_close_with(&tx, &mut session, allow_owner_closing, commit)?;
+        } else if session.public_error().is_some() {
+            session.last_error = None;
         }
         let mut operation = super::session_move::load_move_operation_with(&tx, &session.id)?;
         if let Some(operation) = operation.as_mut() {
@@ -1770,23 +1845,68 @@ pub fn save_suspension_intent_with_origins(
         }
         validate_session_record(&session)?;
         update_lifecycle_fields(&tx, &session)?;
-        if persists_close_kind(session.state) {
-            combine_close_kind(&tx, &session.id, close_kind)?;
-        }
+        let effective_close_kind = if persists_close_kind(session.state) {
+            combine_close_kind(&tx, &session.id, close_kind)?
+        } else {
+            close_kind
+        };
         if let Some(resume_with_parent) = resume_with_parent {
-            set_subagent_resume_with_parent_with(&tx, &session.id, resume_with_parent)?;
+            set_subagent_resume_with_parent_with(
+                &tx,
+                &session.id,
+                resume_with_parent
+                    && effective_close_kind != mj_core::state::move_machine::CloseKind::Close,
+            )?;
+        } else if effective_close_kind == mj_core::state::move_machine::CloseKind::Close {
+            clear_subagent_resume_with_parent(&tx, &session_id)?;
         }
         tx.execute(
             "UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1",
             params![session.id, consent_json],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(previous)
     })
+}
+
+fn transition_parked_for_close_with(
+    tx: &Transaction<'_>,
+    record: &mut SessionRecord,
+    allow_owner_closing: bool,
+    commit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if record.state != SessionState::Parked {
+        return Ok(());
+    }
+    let owns: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM environment_bindings b JOIN environments e USING (environment_id) WHERE b.session_id=?1 AND e.owner_session_id=?1)",
+        [&record.id], |row| row.get(0),
+    )?;
+    let next = if !owns {
+        commit()?;
+        Some(SessionState::Destroying)
+    } else if allow_owner_closing && record.target.is_some() {
+        Some(SessionState::Closing)
+    } else {
+        None
+    };
+    if let Some(next) = next {
+        record.state = next;
+        record.last_error = None;
+        record.updated_at = chrono::Utc::now().to_rfc3339();
+    }
+    Ok(())
 }
 
 /// Record a child's permanent close without changing its live lifecycle state.
 pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
+    record_permanent_child_close_intent_with_commit(session_id, || Ok(())).map(drop)
+}
+
+pub fn record_permanent_child_close_intent_with_commit(
+    session_id: &str,
+    commit: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<SessionRecord> {
     let session_id = session_id.to_owned();
     submit_database_write("record permanent child close intent", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1796,24 +1916,11 @@ pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
             &super::state_io::configured_sessions_root(),
         )?
         .with_context(|| format!("unknown session {session_id}"))?;
-        if record.state == SessionState::Parked {
-            let owns: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM environment_bindings b JOIN environments e USING (environment_id) WHERE b.session_id=?1 AND e.owner_session_id=?1)",
-                [&session_id], |row| row.get(0),
-            )?;
-            let next = if !owns {
-                Some(SessionState::Destroying)
-            } else if record.target.is_some() {
-                Some(SessionState::Closing)
-            } else {
-                None
-            };
-            if let Some(next) = next {
-                record.state = next;
-                record.last_error = None;
-                record.updated_at = chrono::Utc::now().to_rfc3339();
-                update_lifecycle_fields(&tx, &record)?;
-            }
+        let previous = record.clone();
+        let was_parked = record.state == SessionState::Parked;
+        transition_parked_for_close_with(&tx, &mut record, true, commit)?;
+        if was_parked {
+            update_lifecycle_fields(&tx, &record)?;
         }
         if persists_close_kind(record.state) {
             combine_close_kind(
@@ -1830,7 +1937,7 @@ pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
             set_subagent_resume_with_parent_with(&tx, &session_id, false)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(previous)
     })
 }
 
@@ -1971,7 +2078,7 @@ pub fn promote_durable_close_kind_if_closing(session_id: &str) -> Result<bool> {
     submit_database_write("mark permanent close", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed = tx.execute(
-            "UPDATE sessions SET close_kind='close' WHERE session_id=?1 AND state IN ('closing','stopped','destroying')",
+            "UPDATE sessions SET close_kind='close' WHERE session_id=?1 AND state IN ('destroying','stopped')",
             [&session_id],
         )?;
         if changed == 1 {
@@ -1991,7 +2098,7 @@ pub fn promote_durable_close_kind_if_closing(session_id: &str) -> Result<bool> {
 pub fn promote_durable_close_kind(session_id: &str) -> Result<()> {
     ensure!(
         promote_durable_close_kind_if_closing(session_id)?,
-        "session {session_id} is not closing, stopped, or destroying"
+        "session {session_id} is not destroying or stopped"
     );
     Ok(())
 }
@@ -2000,7 +2107,7 @@ fn combine_close_kind(
     tx: &Transaction<'_>,
     session_id: &str,
     requested: mj_core::state::move_machine::CloseKind,
-) -> Result<()> {
+) -> Result<mj_core::state::move_machine::CloseKind> {
     use mj_core::state::move_machine::{CloseKind, request_close_kind};
     let existing: Option<String> = tx.query_row(
         "SELECT close_kind FROM sessions WHERE session_id=?1",
@@ -2015,6 +2122,11 @@ fn combine_close_kind(
         "UPDATE sessions SET close_kind=?2 WHERE session_id=?1",
         params![session_id, kind.as_str()],
     )?;
+    Ok(kind)
+}
+
+fn clear_subagent_resume_with_parent(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
+    tx.execute("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.resume_with_parent') WHERE child_session_id=?1", [session_id])?;
     Ok(())
 }
 
@@ -2041,20 +2153,57 @@ fn settle_close_kind(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
         } else {
             CloseKind::Suspend
         },
-    )
+    )?;
+    Ok(())
+}
+
+fn settle_close_kind_with(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    kind: Option<mj_core::state::move_machine::CloseKind>,
+) -> Result<()> {
+    if let Some(kind) = kind {
+        ensure!(
+            kind != mj_core::state::move_machine::CloseKind::Restart,
+            "restart is not a durable close kind"
+        );
+        if combine_close_kind(tx, session_id, kind)?
+            == mj_core::state::move_machine::CloseKind::Close
+        {
+            clear_subagent_resume_with_parent(tx, session_id)?;
+        }
+        Ok(())
+    } else {
+        settle_close_kind(tx, session_id)
+    }
 }
 
 /// A verified close of a restored destination also ends its cancelled Move.
 /// Check the old placement before publishing the terminal lifecycle state.
 pub fn save_closed_session(session: &SessionRecord) -> Result<()> {
-    save_closed_session_with(session, true)
+    save_closed_session_with(session, true, None)
+}
+
+pub fn save_closed_session_with_close_kind(
+    session: &SessionRecord,
+    kind: mj_core::state::move_machine::CloseKind,
+) -> Result<()> {
+    save_closed_session_with(session, true, Some(kind))
 }
 
 pub fn save_temporary_close(session: &SessionRecord) -> Result<()> {
-    save_closed_session_with(session, false)
+    save_closed_session_with(
+        session,
+        false,
+        Some(mj_core::state::move_machine::CloseKind::Suspend),
+    )
 }
 
-fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<()> {
+fn save_closed_session_with(
+    session: &SessionRecord,
+    suspended: bool,
+    close_kind: Option<mj_core::state::move_machine::CloseKind>,
+) -> Result<()> {
     let session = session.clone();
     submit_database_write("save closed session", move |connection| {
         validate_session_record(&session)?;
@@ -2106,8 +2255,8 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
             }
         }
         update_lifecycle_fields(&tx, &session)?;
-        if session.state == SessionState::Stopped {
-            settle_close_kind(&tx, &session.id)?;
+        if persists_close_kind(session.state) {
+            settle_close_kind_with(&tx, &session.id, close_kind)?;
         }
         if let Some(operation) = ready_move {
             super::session_move::resolve_cancelled_move_for_close_with(
@@ -2136,6 +2285,20 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
 
 /// Settle an explicit suspend without a fresh checkpoint.
 pub fn save_suspended_session(session: &SessionRecord) -> Result<()> {
+    save_suspended_session_with(session, None)
+}
+
+pub fn save_suspended_session_with_close_kind(
+    session: &SessionRecord,
+    kind: mj_core::state::move_machine::CloseKind,
+) -> Result<()> {
+    save_suspended_session_with(session, Some(kind))
+}
+
+fn save_suspended_session_with(
+    session: &SessionRecord,
+    close_kind: Option<mj_core::state::move_machine::CloseKind>,
+) -> Result<()> {
     validate_session_record(session)?;
     ensure!(
         session.state == SessionState::Stopped,
@@ -2145,7 +2308,7 @@ pub fn save_suspended_session(session: &SessionRecord) -> Result<()> {
     submit_database_write("settle suspend", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         update_lifecycle_fields(&tx, &session)?;
-        settle_close_kind(&tx, &session.id)?;
+        settle_close_kind_with(&tx, &session.id, close_kind)?;
         tx.execute(
             "DELETE FROM session_suspend_generations WHERE session_id=?1",
             [&session.id],

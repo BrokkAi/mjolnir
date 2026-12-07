@@ -29,13 +29,13 @@ func TestAStoppedEventCoordinatorRefusesNewReservations(t *testing.T) {
 	events := newRuntimeEventQueue(1)
 	setup := &preparedAcpSetup{
 		commandsTx: newCommandChannel(1),
-		eventsTx:   events,
-		eventsRx:   events.receiver(),
-		userShells: NewUserShellRegistry(temp, map[string]string{}, newRuntimeEventQueue(1)),
+		eventsTx:   RuntimeEventSenderFrom(events),
+		eventsRx:   runtimeEventReceiverFrom(events),
+		userShells: NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(newRuntimeEventQueue(1))),
 	}
 	endpoint := &GuardianEndpoint{}
 	d, spec := guardianReservationDriver(t, endpoint, events)
-	task, abort := spawnEventCoordinator(setup, relay, newDispatchWakeChannel(), &taskMonitors{}, nil, nil)
+	task, abort := spawnEventCoordinator(setup, relay, newDispatchWakeChannel(), &taskMonitors{}, nil, nil, newQuiesceQueue(), newCancellationToken())
 
 	done := startGuardianReservationReview(d)
 	request := guardianWaitForRequest(t, endpoint)

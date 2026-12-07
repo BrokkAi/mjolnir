@@ -70,6 +70,9 @@ type RepliedVerdictState struct {
 	// restarted worker asks once more about a turn it has not asked about
 	// itself.
 	askedTurn *TurnAssessmentIdentity
+	// mcodeStaleTurn is typed ACP evidence that belongs to this worker and
+	// is never journaled.
+	mcodeStaleTurn *string
 }
 
 // blocked names the foreground fact that keeps a completed-turn decision from
@@ -137,6 +140,10 @@ func glideAttention(glide *core.Probabilities, action core.AssessmentAction) *co
 		return &important
 	}
 	return nil
+}
+
+func (r *DurableRelay) recordMcodeStaleTurn(commandID string) {
+	r.repliedVerdict.mcodeStaleTurn = &commandID
 }
 
 func (r *DurableRelay) classifiesTurns() bool {
@@ -507,6 +514,28 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 		panic(fmt.Sprintf("typed probabilities serialize: %v", err))
 	}
 	action := core.Action(answers)
+	// Only typed evidence from this worker's ACP response permits recovery; a
+	// replay without that evidence retains the normal Jev decision.
+	busyDiagnostic := a.Completion.Diagnostic != nil && a.Completion.Diagnostic.Code != nil &&
+		*a.Completion.Diagnostic.Code == "local_session_busy"
+	staleTurnRecorded := r.repliedVerdict.mcodeStaleTurn != nil && *r.repliedVerdict.mcodeStaleTurn == a.TurnID
+	mcode := r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindMcode
+	if mcode &&
+		action == core.AssessmentActionAwaitInput &&
+		staleTurnRecorded &&
+		busyDiagnostic &&
+		glide.Failure.Probabilities.Other >= core.FailureFloor &&
+		glide.Input.Probabilities.None >= core.SafeInputNone &&
+		glide.Input.Probabilities.Required < core.RequiredInput {
+		action = core.AssessmentActionRetryProvider
+	} else if mcode &&
+		action == core.AssessmentActionRetryProvider &&
+		busyDiagnostic &&
+		!staleTurnRecorded {
+		// The bridge was not restarted for this failure, so another provider
+		// retry cannot make progress on the local runtime turn.
+		action = core.AssessmentActionAwaitInput
+	}
 	// The quiet judgment is separate from the action: it only ever says
 	// whether the listed leftover processes still matter, and only when the
 	// request listed some.
