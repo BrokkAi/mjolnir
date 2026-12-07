@@ -1901,12 +1901,14 @@ pub fn save_suspension_intent_with_origins_with_commit(
         } else if effective_close_kind == mj_core::state::move_machine::CloseKind::Close {
             clear_subagent_resume_with_parent(&tx, &session_id)?;
         }
-        super::mailbox::settle_recipient_mailbox_with(
-            &tx,
-            &session.id,
-            "recipient closed before delivery was confirmed",
-            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
-        )?;
+        if persists_close_kind(session.state) {
+            super::mailbox::settle_recipient_mailbox_with(
+                &tx,
+                &session.id,
+                "recipient closed before delivery was confirmed",
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+            )?;
+        }
         tx.execute(
             "UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1",
             params![session.id, consent_json],

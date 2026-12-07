@@ -376,10 +376,9 @@ impl ApiBackend {
         // A peer message sent while startup is still running joins that queue.
         // Mailing it immediately would land before the first prompt, and
         // refusing it makes the sender retry until the message is lost (#1553).
-        // A message a colocated target worker already accepted is different:
-        // its mailbox row is the delivery, and startup queueing would only
-        // delay it (or drop it while the parent has no actor during recovery).
-        if !peer_bypass
+        // A committed peer mailbox route bypasses startup queueing so the
+        // message keeps its mailbox route and deterministic command ID.
+        if !peer_accepted.mailbox
             && let Some(queued) = self
                 .queue_session_message_until_startup(
                     &target_session_id,

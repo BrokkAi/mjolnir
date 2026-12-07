@@ -4795,6 +4795,44 @@ async fn send_message_catch_up_accepts_an_accelerated_delivery_without_duplicati
 }
 
 #[tokio::test]
+async fn peer_refusal_keeps_committed_mailbox_route_without_target_actor() {
+    if !isolated_parked_test("peer_refusal_keeps_committed_mailbox_route_without_target_actor") {
+        return;
+    }
+    use mj_core::mailbox::delivery_machine::PeerEvidence;
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    mj_controller::database::save_session(&parent_record("peer-1", "peer")).unwrap();
+    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
+    let (backend, _) = parking_backend(exports, &[], Arc::new(|| {}));
+
+    let delivery = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "message".into(),
+            "peer-refused-route".into(),
+            1,
+            PeerEvidence {
+                mailbox: true,
+                may_have_delivered: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(delivery.via, "mailbox");
+    assert!(
+        mj_controller::database::mailbox_event_exists("session-message-peer-refused-route")
+            .unwrap()
+    );
+    assert!(
+        mj_controller::database::next_startup_delivery("peer-1")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn subagent_input_peer_refusal_never_bypasses_stopped_recipients() {
     if !isolated_parked_test("subagent_input_peer_refusal_never_bypasses_stopped_recipients") {
         return;
