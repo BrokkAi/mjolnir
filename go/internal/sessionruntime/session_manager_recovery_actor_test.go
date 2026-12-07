@@ -378,3 +378,57 @@ func TestManagerUpdatesRecoveryPlanWithoutReplacingConnectedActor(t *testing.T) 
 		t.Fatal(err)
 	}
 }
+
+// A fresh actor whose first exchange is still in flight across a handoff must
+// not fail the worker: the readiness clock starts only after a successful
+// sync.
+//
+// Rust advances a paused clock by twice the harness startup allowance
+// (NATIVE_SESSION_STARTUP_TIMEOUT, 300 s). The worker here is a live process
+// the actor is blocked on, which a virtual clock cannot move past, so this
+// runs on the real clock for a few seconds: it proves the actor holds the
+// session across the connect and its retries, not that it holds it for twice
+// the allowance.
+//
+// Hard-won: 07d2 handoff: a recent unrelated record write armed the readiness timer and a fresh daemon failed a live session
+func TestAFreshActorCannotFailAWorkerBeforeItsFirstSync(t *testing.T) {
+	const child = "MJ_TEST_UNSYNCED_READINESS_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestAFreshActorCannotFailAWorkerBeforeItsFirstSync")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	record, err := store.LoadSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil {
+		t.Fatalf("record: %v %v", record, err)
+	}
+	record.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	// A live worker whose first exchange is still in flight across handoff.
+	// No protocol bytes arrive until the actor is retired.
+	started := filepath.Join(root, "started")
+	target := smTarget("sh")
+	target.SessionID = core.LeasedRelaySession
+	target.Spec = core.NewCommandSpec("sh", []string{"-c", `touch "$STARTED"; exec sleep 1000`})
+	target.Spec.Env["STARTED"] = started
+	actor := smStartActor(t, target)
+	smEventually(t, 10*time.Second, "the live worker must be waiting on its first sync", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	time.Sleep(3 * time.Second)
+	after, err := store.LoadSessionRecord(core.LeasedRelaySession)
+	if err != nil || after == nil {
+		t.Fatalf("record: %v %v", after, err)
+	}
+	if after.State != core.SessionStateRunning {
+		t.Fatalf("state = %v, want Running", after.State)
+	}
+	actor.retirement.SendReplace(true)
+	<-actor.done
+}
