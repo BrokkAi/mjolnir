@@ -7,9 +7,11 @@ package sessionruntime
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
 const HarnessReadinessTimeout = core.NativeSessionStartupTimeout
@@ -22,7 +24,7 @@ type HarnessStartupFailure struct {
 }
 
 func (f HarnessStartupFailure) CauseText() string {
-	panic("unported: mj-session-runtime/src/session_manager/readiness.rs HarnessStartupFailure::cause")
+	return f.Cause
 }
 
 // HarnessFailureHandler is installed by the daemon on the session manager and
@@ -54,17 +56,36 @@ type HarnessStartupWatch struct {
 // daemon clock is used only when the negotiated worker version has no such
 // decision. It returns the failure cause, if one is due.
 func (w *HarnessStartupWatch) ObserveWorker(now time.Time, protocol uint32, operational *core.RelayOperationalState) (string, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/readiness.rs HarnessStartupWatch::observe_worker")
+	if _, applied := w.waiting.(harnessStartupWaitApplied); applied {
+		return "", false
+	}
+	if operational != nil {
+		if failed, ok := operational.HarnessPreparation.(core.HarnessPreparationFailed); ok {
+			return sessiontypes.HarnessPreparationFailure{Step: failed.Step, ErrorText: failed.Error}.Error(), true
+		}
+	}
+	if protocol >= core.RelayWorkerStartupDeadlineProtocol {
+		w.waiting = nil
+		return "", false
+	}
+	waited, due := w.observe(now, operational)
+	if !due {
+		return "", false
+	}
+	return fmt.Sprintf(
+		"the daemon did not observe a usable harness within %ds after hearing from the legacy worker; use Restart agent to retry in the existing environment",
+		int64(waited/time.Second),
+	), true
 }
 
 func (w *HarnessStartupWatch) LostContact() {
-	panic("unported: mj-session-runtime/src/session_manager/readiness.rs HarnessStartupWatch::lost_contact")
+	w.waiting = nil
 }
 
 // Applied is called only after the guarded write was accepted inside the
 // actor loop.
 func (w *HarnessStartupWatch) Applied() {
-	panic("unported: mj-session-runtime/src/session_manager/readiness.rs HarnessStartupWatch::applied")
+	w.waiting = harnessStartupWaitApplied{}
 }
 
 // observe: only the owning actor calls this after successful hello/sync,
@@ -72,5 +93,38 @@ func (w *HarnessStartupWatch) Applied() {
 // independently of the delayed display status. Never run a clock decision on
 // a cached view. It returns how long until the legacy deadline, if one runs.
 func (w *HarnessStartupWatch) observe(now time.Time, operational *core.RelayOperationalState) (time.Duration, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/readiness.rs HarnessStartupWatch::observe")
+	if operational == nil {
+		w.waiting = nil
+		return 0, false
+	}
+	_, preparing := operational.HarnessPreparation.(core.HarnessPreparationPreparing)
+	if operational.NativeSessionIsReady() || preparing {
+		w.waiting = nil
+		return 0, false
+	}
+	if w.waiting == nil {
+		w.waiting = harnessStartupWaitLegacy{waiting{since: now}}
+	}
+	// Match the launch path: an observed harness start gets its own full
+	// allowance, rather than spending the worker's earlier legacy wait.
+	if _, started := operational.HarnessPreparation.(core.HarnessPreparationStarted); started {
+		if _, legacy := w.waiting.(harnessStartupWaitLegacy); legacy {
+			w.waiting = harnessStartupWaitStarted{waiting{since: now}}
+		}
+	}
+	var timer waiting
+	switch state := w.waiting.(type) {
+	case harnessStartupWaitLegacy:
+		timer = state.waiting
+	case harnessStartupWaitStarted:
+		timer = state.waiting
+	default:
+		// Applied.
+		return 0, false
+	}
+	waited := max(now.Sub(timer.since), 0)
+	if waited < HarnessReadinessTimeout {
+		return 0, false
+	}
+	return waited, true
 }

@@ -37,7 +37,15 @@ type RepositoriesOperations interface {
 //	/projects/resume/replace-origin => POST replace_resume_repository_origin
 //	/archives/space-preview => POST archive_space_preview
 func repositoriesRoutes() *Router {
-	panic("unported: mj-server/src/server/api/terminal_operations/repositories.rs routes")
+	return NewRouter().
+		Route(http.MethodPost, "/projects/remotes/preflight", newSessionRemoteRepairs).
+		Route(http.MethodPost, "/projects/remotes/repair", repairRepositoryRemotes).
+		Route(http.MethodPost, "/projects/session-source", sessionProjectSource).
+		Route(http.MethodPost, "/recovery/scan", scanRecovery).
+		Route(http.MethodPost, "/recovery/destroy", destroyRecovery).
+		Route(http.MethodPost, "/projects/resume/preflight", resumeRepositoryPreflight).
+		Route(http.MethodPost, "/projects/resume/replace-origin", replaceResumeRepositoryOrigin).
+		Route(http.MethodPost, "/archives/space-preview", archiveSpacePreview)
 }
 
 // Each handler is `Json<Request>` in, `Json<Reply>` out.
