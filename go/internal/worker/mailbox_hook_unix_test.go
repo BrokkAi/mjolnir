@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,6 +19,200 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// mailboxHookServe answers one request per payload on listener, in order, as
+// a worker's control socket would, and reports the first failure.
+func mailboxHookServe(listener net.Listener, payloads ...core.RelayResponsePayload) <-chan error {
+	served := make(chan error, 1)
+	go func() {
+		served <- func() error {
+			for _, payload := range payloads {
+				if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					return err
+				}
+				stream, err := listener.Accept()
+				if err != nil {
+					return err
+				}
+				err = func() error {
+					defer stream.Close()
+					if err := stream.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+						return err
+					}
+					line, err := bufio.NewReader(stream).ReadBytes('\n')
+					if err != nil {
+						return err
+					}
+					var request core.RelayRequestEnvelope
+					if err := json.Unmarshal(line, &request); err != nil {
+						return err
+					}
+					response, err := json.Marshal(core.RelayResponseEnvelope{
+						RequestID:       request.RequestID,
+						ProtocolVersion: request.ProtocolVersion,
+						Body:            core.RelayResponseBodyOk{Payload: payload},
+					})
+					if err != nil {
+						return err
+					}
+					_, err = stream.Write(append(response, '\n'))
+					return err
+				}()
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+	}()
+	return served
+}
+
+// mailboxHookTimingRecord is the one record the hook wrote beside socket.
+func mailboxHookTimingRecord(t *testing.T, root string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, "mailbox-hook-timing.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func TestMailboxHookTimingDeadlineAndJSONOutput(t *testing.T) {
+	root := t.TempDir()
+	socket := filepath.Join(root, "control.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	served := mailboxHookServe(listener, core.RelayResponsePayloadMailboxDrained{})
+	var output bytes.Buffer
+	if err := mailboxHookRun(socket, "PostToolBatch", HookOutputFormatStandard, strings.NewReader("{}"), &output); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != "{}\n" {
+		t.Fatalf("output = %q", output.String())
+	}
+	record := mailboxHookTimingRecord(t, root)
+	if record["outcome"] != "empty" {
+		t.Fatalf("outcome %v", record["outcome"])
+	}
+	if record["stdin_eof_us"].(float64) > record["total_us"].(float64) {
+		t.Fatalf("stdin_eof_us %v after total_us %v", record["stdin_eof_us"], record["total_us"])
+	}
+	for _, name := range []string{"drain_connect_us", "drain_rpc_us", "stdout_flush_us"} {
+		if _, ok := record[name].(float64); !ok {
+			t.Fatalf("%s = %v", name, record[name])
+		}
+	}
+	if record["ack_connect_us"] != nil {
+		t.Fatalf("ack_connect_us = %v", record["ack_connect_us"])
+	}
+	if _, err := mailboxHookRemaining(time.Now().Add(-time.Second)); err == nil {
+		t.Fatal("a deadline in the past has no time remaining")
+	}
+	if remaining, err := mailboxHookRemaining(time.Now().Add(time.Second)); err != nil || remaining > time.Second {
+		t.Fatalf("remaining %v, %v", remaining, err)
+	}
+}
+
+func TestMailboxHookTimingDeliveredAndAcknowledged(t *testing.T) {
+	root := t.TempDir()
+	socket := filepath.Join(root, "control.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	lease, text := "lease", "message"
+	served := mailboxHookServe(listener,
+		core.RelayResponsePayloadMailboxDrained{LeaseID: &lease, Text: &text, Count: 1},
+		core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: true},
+	)
+	var output bytes.Buffer
+	if err := mailboxHookRun(socket, "PostToolBatch", HookOutputFormatStandard, strings.NewReader("{}"), &output); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	var written map[string]any
+	if err := json.Unmarshal(output.Bytes(), &written); err != nil {
+		t.Fatal(err)
+	}
+	if got := written["hookSpecificOutput"].(map[string]any)["additionalContext"]; got != "message" {
+		t.Fatalf("additionalContext = %v", got)
+	}
+	if _, present := written["total_us"]; present {
+		t.Fatal("the timing record leaked into the hook's output")
+	}
+	record := mailboxHookTimingRecord(t, root)
+	if record["outcome"] != "delivered" {
+		t.Fatalf("outcome %v", record["outcome"])
+	}
+	if record["delivered_count"] != float64(1) {
+		t.Fatalf("delivered_count %v", record["delivered_count"])
+	}
+	if record["leased"] != true {
+		t.Fatalf("leased %v", record["leased"])
+	}
+	for _, name := range []string{"ack_connect_us", "ack_rpc_us"} {
+		if _, ok := record[name].(float64); !ok {
+			t.Fatalf("%s = %v", name, record[name])
+		}
+	}
+}
+
+// slowInput holds back its first read for longer than the hook's timeout.
+type slowInput struct {
+	read  int
+	delay time.Duration
+}
+
+func (s *slowInput) Read(buffer []byte) (int, error) {
+	if s.read == 0 {
+		time.Sleep(s.delay + 10*time.Millisecond)
+	}
+	count := min(len(buffer), 2-s.read)
+	copy(buffer[:count], "{}"[s.read:s.read+count])
+	s.read += count
+	if count == 0 {
+		return 0, io.EOF
+	}
+	return count, nil
+}
+
+func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
+	root := t.TempDir()
+	socket := filepath.Join(root, "control.sock")
+	var output bytes.Buffer
+	timeout := 20 * time.Millisecond
+	if err := mailboxHookRunWithTimeout(socket, "PostToolBatch", HookOutputFormatStandard,
+		&slowInput{delay: timeout}, &output, timeout); err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != "{}\n" {
+		t.Fatalf("output = %q", output.String())
+	}
+	record := mailboxHookTimingRecord(t, root)
+	if record["outcome"] != "timeout" {
+		t.Fatalf("outcome %v", record["outcome"])
+	}
+	if record["drain_connect_us"] != nil {
+		t.Fatalf("drain_connect_us = %v", record["drain_connect_us"])
+	}
+	if record["total_us"].(float64) < float64(timeout.Microseconds()) {
+		t.Fatalf("total_us %v below the timeout", record["total_us"])
+	}
+}
 
 // Hard-won: eab4bed08: macOS inherited nonblocking mode on the fake Stop socket.
 func TestMailboxHookAntigravityStopObservesMainConversationAndStaysPassive(t *testing.T) {

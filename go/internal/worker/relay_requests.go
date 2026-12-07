@@ -55,6 +55,8 @@ func (r *DurableRelay) Handle(envelope core.RelayRequestEnvelope) core.RelayResp
 // completed read can report that the row did not exist (a nil inner
 // pointer).
 func (r *DurableRelay) handleWithAntigravityStopBaseline(envelope core.RelayRequestEnvelope, observedBaselineDigest **[32]byte) core.RelayResponseEnvelope {
+	before := r.timing
+	method := core.RelayRequestMethodName(envelope.Request)
 	requestID := envelope.RequestID
 	body, err := r.handleInner(&envelope, observedBaselineDigest)
 	if err != nil {
@@ -70,6 +72,15 @@ func (r *DurableRelay) handleWithAntigravityStopBaseline(envelope core.RelayRequ
 	if err := r.settleHeldWrites(); err != nil {
 		slog.Error(fmt.Sprintf("could not journal writes held behind a checkpoint barrier: %v", err),
 			"session_id", r.snapshot.SessionID)
+	}
+	syncs := r.timing.journalSyncs - before.journalSyncs + r.timing.snapshotSyncs - before.snapshotSyncs
+	switch method {
+	case "drain_mailbox":
+		r.timing.drainMailboxSyncs += syncs
+	case "ack_mailbox":
+		r.timing.ackMailboxSyncs += syncs
+	case "acknowledge":
+		r.timing.acknowledgeSnapshotSyncs += r.timing.snapshotSyncs - before.snapshotSyncs
 	}
 	protocolVersion := envelope.ProtocolVersion
 	if ok, isOk := body.(core.RelayResponseBodyOk); isOk {

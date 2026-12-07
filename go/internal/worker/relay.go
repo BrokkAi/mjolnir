@@ -392,6 +392,9 @@ type KimiNativeAgentEntry struct {
 // Operation-owned command receipts survive separately until their consumers
 // finish.
 type DurableRelay struct {
+	// timing is process-local measurements; relay mutations are serialized
+	// by RelayCell.
+	timing relayTiming
 	// initialCommands is immutable input supplied when this worker was
 	// created; execution and completion live exclusively in the ordinary
 	// durable command queue.
@@ -627,6 +630,21 @@ type DurableRelay struct {
 	// transcript appends were amortized, so both policies can be timed in one
 	// process.
 	stageSnapshotEveryAppend bool
+}
+
+// relayTiming is the relay's process-local measurements, in microseconds
+// and counts. Rust's RelayTiming.
+type relayTiming struct {
+	stageCloneUs             uint64
+	budgetSerializeUs        uint64
+	journalSyncUs            uint64
+	snapshotPersistUs        uint64
+	journalSyncs             uint64
+	snapshotSyncs            uint64
+	acknowledgeSnapshotSyncs uint64
+	drainMailboxSyncs        uint64
+	ackMailboxSyncs          uint64
+	agentMessageChunkSyncs   uint64
 }
 
 // ReserveLiveBaseline reserves a live recovery cut. The connection owns this

@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -164,13 +165,74 @@ func releaseLiveSyncRequest(request core.RelayRequestReleaseSync, active **prepa
 // captures a plan under the lock and does its reading on a blocking
 // goroutine with the lock released.
 func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation) (core.RelayResponseEnvelope, error) {
+	started := time.Now()
+	method := core.RelayRequestMethodName(envelope.Request)
+	var lockWaitUs, replans uint64
+	var counters relayTiming
+	// logDeferred is the timing line of a request answered off the lock: its
+	// persistence counters are those read when the lock was last held, and
+	// the span fields are zero.
+	logDeferred := func(failed bool) {
+		totalUs := uint64(time.Since(started).Microseconds())
+		attributes := []any{
+			"method", method,
+			"total_us", totalUs,
+			"lock_wait_us", lockWaitUs,
+			"replans", replans,
+			"error", failed,
+			"stage_clone_us", uint64(0),
+			"budget_serialize_us", uint64(0),
+			"journal_sync_us", uint64(0),
+			"snapshot_persist_us", uint64(0),
+			"journal_syncs", counters.journalSyncs,
+			"snapshot_syncs", counters.snapshotSyncs,
+			"acknowledge_snapshot_syncs", counters.acknowledgeSnapshotSyncs,
+			"drain_mailbox_syncs", counters.drainMailboxSyncs,
+			"ack_mailbox_syncs", counters.ackMailboxSyncs,
+			"agent_message_chunk_syncs", counters.agentMessageChunkSyncs,
+		}
+		if totalUs >= 100_000 || failed {
+			slog.Info("relay request timing", attributes...)
+		} else {
+			slog.Debug("relay request timing", attributes...)
+		}
+	}
 	deferred, response, handled := func() (*DeferredRelayAttach, core.RelayResponseEnvelope, bool) {
+		lockStarted := time.Now()
 		guard := relay.Lock()
 		defer guard.Unlock()
+		lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
+		counters = guard.timing
 		if deferred := guard.TakeDeferredAttach(&envelope); deferred != nil {
 			return deferred, core.RelayResponseEnvelope{}, false
 		}
-		return nil, guard.Handle(envelope), true
+		before := guard.timing
+		response := guard.Handle(envelope)
+		after := guard.timing
+		totalUs := uint64(time.Since(started).Microseconds())
+		_, failed := response.Body.(core.RelayResponseBodyError)
+		attributes := []any{
+			"method", method,
+			"total_us", totalUs,
+			"lock_wait_us", lockWaitUs,
+			"stage_clone_us", after.stageCloneUs - before.stageCloneUs,
+			"budget_serialize_us", after.budgetSerializeUs - before.budgetSerializeUs,
+			"journal_sync_us", after.journalSyncUs - before.journalSyncUs,
+			"snapshot_persist_us", after.snapshotPersistUs - before.snapshotPersistUs,
+			"journal_syncs", after.journalSyncs,
+			"snapshot_syncs", after.snapshotSyncs,
+			"acknowledge_snapshot_syncs", after.acknowledgeSnapshotSyncs,
+			"drain_mailbox_syncs", after.drainMailboxSyncs,
+			"ack_mailbox_syncs", after.ackMailboxSyncs,
+			"agent_message_chunk_syncs", after.agentMessageChunkSyncs,
+			"error", failed,
+		}
+		if totalUs >= 100_000 || failed {
+			slog.Info("relay request timing", attributes...)
+		} else {
+			slog.Debug("relay request timing", attributes...)
+		}
+		return nil, response, true
 	}()
 	if handled {
 		return response, nil
@@ -183,21 +245,30 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 			return finishing.Finish()
 		}).Join(ctx)
 		if err != nil {
+			logDeferred(true)
 			return core.RelayResponseEnvelope{}, fmt.Errorf("assemble relay replay page: %w", err)
 		}
 		if _, failed := response.Body.(core.RelayResponseBodyError); !failed {
+			lockStarted := time.Now()
 			guard := relay.Lock()
+			lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
+			counters = guard.timing
 			if guard.JournalGeneration() == generation {
 				guard.RememberReplayCursor(&response)
 			}
+			logDeferred(false)
 			guard.Unlock()
 			return response, nil
 		}
 		next, unmoved := func() (*DeferredRelayAttach, bool) {
+			lockStarted := time.Now()
 			guard := relay.Lock()
 			defer guard.Unlock()
+			lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
+			counters = guard.timing
 			if guard.JournalGeneration() == generation {
 				// The journal never moved, so this really is the answer.
+				logDeferred(true)
 				return nil, true
 			}
 			return guard.TakeDeferredAttach(&envelope), false
@@ -208,8 +279,10 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 		if next == nil {
 			break
 		}
+		replans++
 		deferred = next
 	}
+	logDeferred(true)
 	return DeferredRelayAttachStaleJournalResponse(envelope.RequestID, envelope.ProtocolVersion), nil
 }
 

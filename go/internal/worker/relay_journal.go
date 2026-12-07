@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -840,13 +841,17 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	stageSnapshot := r.stagesSnapshot(event.Observation)
 	var staged *core.RelaySnapshot
 	if stageSnapshot {
+		started := time.Now()
 		nextSnapshot := r.snapshot.Clone()
 		if err := core.ApplyRelayEvent(&nextSnapshot, &event); err != nil {
 			return 0, err
 		}
+		r.timing.stageCloneUs += uint64(time.Since(started).Microseconds())
+		started = time.Now()
 		if err := core.EnsureSerializedBudget(nextSnapshot.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
 			return 0, err
 		}
+		r.timing.budgetSerializeUs += uint64(time.Since(started).Microseconds())
 		staged = &nextSnapshot
 	}
 	if err := r.sealActiveSegmentIfNeeded(); err != nil {
@@ -854,8 +859,15 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	}
 	journal := filepath.Join(r.root, core.RelayJournalDir)
 	path := filepath.Join(journal, core.RelayActiveSegment)
-	if err := r.commitJournalAppend(journal, path, ordinal, encoded); err != nil {
-		return 0, err
+	started := time.Now()
+	committed := r.commitJournalAppend(journal, path, ordinal, encoded)
+	r.timing.journalSyncUs += uint64(time.Since(started).Microseconds())
+	if committed != nil {
+		return 0, committed
+	}
+	r.timing.journalSyncs++
+	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok && update.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk {
+		r.timing.agentMessageChunkSyncs++
 	}
 	if err := core.ReachTestHook("journal_append_before_snapshot_publication"); err != nil {
 		return 0, err
@@ -1172,9 +1184,13 @@ func (r *DurableRelay) stagesSnapshot(observation core.RelayObservation) bool {
 }
 
 func (r *DurableRelay) persistSnapshot() error {
-	if err := persistRelaySnapshot(r.root, &r.snapshot); err != nil {
+	started := time.Now()
+	err := persistRelaySnapshot(r.root, &r.snapshot)
+	r.timing.snapshotPersistUs += uint64(time.Since(started).Microseconds())
+	if err != nil {
 		return err
 	}
+	r.timing.snapshotSyncs++
 	r.unpersistedJournalBytes = 0
 	return nil
 }
@@ -1194,9 +1210,13 @@ func (r *DurableRelay) commitSnapshot(nextSnapshot core.RelaySnapshot) error {
 	cutChanged := r.snapshot.CheckpointReadyThrough != nil &&
 		(!reflect.DeepEqual(contextText(r.snapshot.PendingPromptContext), contextText(nextSnapshot.PendingPromptContext)) ||
 			!reflect.DeepEqual(r.snapshot.NativeUseEvidence, nextSnapshot.NativeUseEvidence))
-	if err := persistRelaySnapshot(r.root, &nextSnapshot); err != nil {
+	started := time.Now()
+	err := persistRelaySnapshot(r.root, &nextSnapshot)
+	r.timing.snapshotPersistUs += uint64(time.Since(started).Microseconds())
+	if err != nil {
 		return err
 	}
+	r.timing.snapshotSyncs++
 	r.snapshot = nextSnapshot
 	r.checkpointMailboxText = nil
 	r.unpersistedJournalBytes = 0
