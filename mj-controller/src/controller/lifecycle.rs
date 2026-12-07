@@ -702,13 +702,15 @@ impl Controller {
         }
         let attempt = origin_delta.as_ref();
         ensure!(attempt.is_some(), "final suspend sync requires quiescence");
-        if let Err(error) = self.check_origin_delta_preflight(
-            session_id,
-            consent,
-            move_keep,
-            Some(accepted_origins),
-            executor,
-        ) {
+        if let Err(error) = mj_core::runtime::off_async_worker(|| {
+            self.check_origin_delta_preflight(
+                session_id,
+                consent,
+                move_keep,
+                Some(accepted_origins),
+                executor,
+            )
+        }) {
             return Err(self
                 .rollback_final_capture(
                     admission, session_id, executor, manager, attempt, previous, held_relay, error,
@@ -2247,13 +2249,15 @@ impl Controller {
                     } else {
                         crate::database::load_closing_accepted_origins(session_id)?
                     };
-                    self.check_origin_delta_preflight(
-                        session_id,
-                        consent,
-                        capture_consent.move_keep.as_ref(),
-                        (!accepted_origins.is_empty()).then_some(&accepted_origins),
-                        executor,
-                    )?;
+                    mj_core::runtime::off_async_worker(|| {
+                        self.check_origin_delta_preflight(
+                            session_id,
+                            consent,
+                            capture_consent.move_keep.as_ref(),
+                            (!accepted_origins.is_empty()).then_some(&accepted_origins),
+                            executor,
+                        )
+                    })?;
                 }
                 Ok(capture_consent)
             })();

@@ -7,9 +7,9 @@ use anyhow::Result;
 
 use crate::controller::test_support::{
     FIXTURE_FETCH_URL, IsolatedTest, RefusingExecutor, checkout_with_network_remote,
-    checkpoint_test_session, committed_repository, local_bundle, managed_worktree_session,
-    network_remote_for, raw_session_on, resume_compatibility_config, test_name,
-    write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
+    checkpoint_test_session, committed_repository, local_bundle, managed_clone_session,
+    managed_worktree_session, network_remote_for, raw_session_on, resume_compatibility_config,
+    test_name, write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
 };
 #[cfg(unix)]
 use crate::controller::test_support::{FixtureRemoteExecutor, test_git};
@@ -197,6 +197,170 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         )
         .is_err()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_file_origin_probes_the_path_git_clones() {
+    let source = committed_repository();
+    let session = managed_clone_session(source.path(), "file-origin-probe");
+    let worktree = session.managed_worktree.as_deref().unwrap();
+    let head = test_git(source.path(), &["rev-parse", "HEAD"]);
+    let outer = tempfile::tempdir().unwrap();
+    let nested = outer.path().join("nested");
+    let elsewhere = nested.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    // URL parsing drops `session/..` and would name this decoy repository.
+    // Git follows the symlink to `nested/elsewhere`, so `session/..` is
+    // `nested` and the clone comes from `nested/origin.git`.
+    let decoy = outer.path().join("origin.git");
+    let output = Command::new("git")
+        .args(["init", "--bare"])
+        .arg(&decoy)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    test_git(
+        source.path(),
+        &["push", decoy.to_str().unwrap(), "HEAD:refs/heads/master"],
+    );
+    std::os::unix::fs::symlink(&elsewhere, outer.path().join("session")).unwrap();
+    let url = format!("file://{}/session/../origin.git", outer.path().display());
+    let error = validate_snapshot_origin(
+        SnapshotOrigin::Configured(&url),
+        std::slice::from_ref(&head),
+        Some(worktree),
+        Some(&worktree.target),
+        &ProcessExecutor,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("unavailable"), "{error:#}");
+
+    let real = nested.join("origin.git");
+    let output = Command::new("git")
+        .args(["init", "--bare"])
+        .arg(&real)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    test_git(
+        source.path(),
+        &["push", real.to_str().unwrap(), "HEAD:refs/heads/master"],
+    );
+    validate_snapshot_origin(
+        SnapshotOrigin::Configured(&url),
+        &[head],
+        Some(worktree),
+        Some(&worktree.target),
+        &ProcessExecutor,
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn local_origin_replaced_by_a_plain_directory_refuses() {
+    let source = committed_repository();
+    let session = managed_clone_session(source.path(), "plain-origin");
+    let worktree = session.managed_worktree.as_deref().unwrap();
+    let head = test_git(source.path(), &["rev-parse", "HEAD"]);
+    let plain = source.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let error = validate_snapshot_origin(
+        SnapshotOrigin::Configured(plain.to_str().unwrap()),
+        &[head],
+        Some(worktree),
+        Some(&worktree.target),
+        &ProcessExecutor,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("unavailable"), "{error:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn local_origin_prerequisites_use_one_batch_probe() {
+    #[derive(Default)]
+    struct RecordingProcessExecutor {
+        commands: Mutex<Vec<CommandSpec>>,
+    }
+
+    impl CommandExecutor for RecordingProcessExecutor {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> Result<CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            self.commands.lock().unwrap().push(command.clone());
+            ProcessExecutor.execute(command)
+        }
+    }
+
+    let source = committed_repository();
+    let session = managed_clone_session(source.path(), "batched-prerequisites");
+    let worktree = session.managed_worktree.as_deref().unwrap();
+    let head = test_git(source.path(), &["rev-parse", "HEAD"]);
+    let tree = test_git(source.path(), &["rev-parse", "HEAD^{tree}"]);
+    let executor = RecordingProcessExecutor::default();
+    validate_snapshot_origin(
+        SnapshotOrigin::Configured(source.path().to_str().unwrap()),
+        &[head, tree],
+        Some(worktree),
+        Some(&worktree.target),
+        &executor,
+    )
+    .unwrap();
+    let commands = executor.commands.lock().unwrap();
+    let probes = commands
+        .iter()
+        .filter(|command| command.args.iter().any(|arg| arg == "cat-file"))
+        .collect::<Vec<_>>();
+    assert_eq!(probes.len(), 1, "{commands:?}");
+    assert_eq!(
+        probes[0]
+            .args
+            .iter()
+            .filter(|arg| *arg == "--batch-check=%(objectname) %(objecttype)")
+            .count(),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_origin_missing_a_prerequisite_refuses_with_its_name() {
+    let source = committed_repository();
+    let session = managed_clone_session(source.path(), "missing-prerequisite");
+    let worktree = session.managed_worktree.as_deref().unwrap();
+    let head = test_git(source.path(), &["rev-parse", "HEAD"]);
+    let missing = "0000000000000000000000000000000000000001".to_owned();
+    let error = validate_snapshot_origin(
+        SnapshotOrigin::Configured(source.path().to_str().unwrap()),
+        &[head, missing.clone()],
+        Some(worktree),
+        Some(&worktree.target),
+        &ProcessExecutor,
+    )
+    .unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("missing required Git objects"), "{text}");
+    assert!(text.contains(&missing), "{text}");
 }
 
 fn isolated_restore_source_test(name: &str) -> bool {
