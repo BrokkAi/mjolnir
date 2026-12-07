@@ -2196,27 +2196,12 @@ impl DurableRelay {
 
         let removed_command_ids = match &command {
             RelayCommand::RecordLocalHandback { handback } => {
-                if let Some(assessment) = self.snapshot.assessment.as_ref()
-                    && handback.answers(&assessment.turn_id)
-                {
-                    let move_retry = self.snapshot.in_place_move_hold.as_ref().map(|hold| {
-                        mj_core::continuation::GeneratedPrompt::QuotaRetry
-                            .command_id(&hold.operation_id)
-                    });
-                    self.snapshot
-                        .queued_prompts
-                        .iter()
-                        .filter(|queued| {
-                            mj_core::continuation::GeneratedPrompt::QuotaRetry
-                                .retry_ordinal(&queued.command_id)
-                                == Some(assessment.completed_ordinal)
-                                || move_retry.as_deref() == Some(queued.command_id.as_str())
-                        })
-                        .map(|queued| queued.command_id.clone())
-                        .collect()
-                } else {
-                    Vec::new()
-                }
+                mj_core::state::handback_machine::record_local_handback(
+                    &self.snapshot,
+                    handback,
+                    false,
+                )
+                .withdraw
             }
             RelayCommand::RemoveQueuedPrompt { queued_command_id } => {
                 if self

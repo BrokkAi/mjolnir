@@ -2122,10 +2122,9 @@ impl SubagentEndpoint {
             .handback_message
             .clone()
             .or_else(|| reportable.last_assistant_message.clone());
-        let report_source = if reportable.handback_message.is_some() {
-            "handback"
-        } else {
-            "last_message"
+        let report_source = match reportable.source {
+            mj_core::state::handback_machine::FinishSource::Handback => "handback",
+            mj_core::state::handback_machine::FinishSource::LastMessage => "last_message",
         };
         let task_name = info.task_name.as_deref().unwrap_or(&info.session_id);
         let report = mj_core::subagent::build_completed_worker_report(
@@ -2170,11 +2169,23 @@ impl SubagentEndpoint {
                 &after_event_keys,
             )
             .await;
-            let super::peer_client::PeerSubmitOutcome::Accepted { ordinal, .. } = outcome else {
-                // A refusal or an unreachable parent means the daemon still
-                // owes this report.
+            use mj_core::state::handback_machine::{
+                PeerEffect, PeerFinishState, PeerOutcome, peer_finish_step,
+            };
+            let outcome = match outcome {
+                super::peer_client::PeerSubmitOutcome::Accepted { ordinal, .. } => {
+                    PeerOutcome::Accepted(ordinal)
+                }
+                super::peer_client::PeerSubmitOutcome::ExplicitFallback { .. } => {
+                    PeerOutcome::Refused
+                }
+                super::peer_client::PeerSubmitOutcome::LostAck => PeerOutcome::LostAck,
+            };
+            let (_, effects) = peer_finish_step(&PeerFinishState::Submitted, outcome);
+            let [PeerEffect::RecordReceipt(ordinal)] = effects.as_slice() else {
                 return;
             };
+            let ordinal = *ordinal;
             endpoint.confirm_parent_predecessors(&parent_id, &after_event_keys);
             if let Some(relay) = &endpoint.relay
                 && let Err(error) = relay
@@ -9058,6 +9069,7 @@ mod local_report_tests {
 
     fn reportable() -> crate::relay::ReportableLocalFinish {
         crate::relay::ReportableLocalFinish {
+            source: mj_core::state::handback_machine::FinishSource::Handback,
             start_position: 3,
             completed_ordinal: 7,
             command_id: "turn-1-prompt".into(),

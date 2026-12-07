@@ -208,9 +208,8 @@ pub(super) fn settle_handback_quota(
     snapshot: &mut RelaySnapshot,
     handback: &crate::subagent::SubagentHandback,
 ) {
-    if let Some(recovery) = snapshot.continuation.quota_recovery.as_mut()
-        && recovery.retry_at_ms.is_some()
-        && handback.answers(&recovery.completed_command_id)
+    if crate::state::handback_machine::record_local_handback(snapshot, handback, false).clear_quota
+        && let Some(recovery) = snapshot.continuation.quota_recovery.as_mut()
     {
         recovery.reset_at_ms = None;
         recovery.retry_at_ms = None;
@@ -557,9 +556,10 @@ impl RelaySnapshot {
         match command {
             RelayCommand::SetReviewOpen { open } => snapshot.review_open = *open,
             RelayCommand::RecordLocalHandback { handback } => {
-                if !snapshot.recorded_handbacks.iter().any(|old| {
-                    crate::subagent::report_answers(&old.command_id, &handback.command_id)
-                }) {
+                if crate::state::handback_machine::record_local_handback(snapshot, handback, false)
+                    .admission
+                    == crate::state::handback_machine::HandbackAdmission::Record
+                {
                     snapshot.recorded_handbacks.push(handback.clone());
                     if snapshot.recorded_handbacks.len() > 32 {
                         snapshot.recorded_handbacks.remove(0);

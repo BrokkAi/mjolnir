@@ -321,9 +321,7 @@ impl DurableRelay {
         work_facts: Option<mj_core::work_facts::WorkFacts>,
     ) -> Option<ReportableLocalFinish> {
         use mj_core::state::PromptCompletion;
-        // Nothing may be running, queued or waiting: a promoted turn owns the
-        // session now, and the daemon judges it.
-        if self.snapshot.execution != RelayExecutionState::Idle
+        let busy = self.snapshot.execution != RelayExecutionState::Idle
             || !self.snapshot.queued_prompts.is_empty()
             || self.snapshot.active_prompt.is_some()
             || self.snapshot.mailbox_hook_lease.is_some()
@@ -334,18 +332,9 @@ impl DurableRelay {
                 .iter()
                 .any(|event| event.wake)
             || self.snapshot.goal.running()
-            || self.close_pending()
-        {
-            return None;
-        }
-        // A review open on the worker means the turn is waiting for a verdict,
-        // not finished; the daemon settles it after the review.
-        if self.snapshot.review_open {
-            return None;
-        }
-        // Only a clean, normal end of turn is a completed report. A retry or
-        // continuation that is already armed owns what happens next.
-        if mj_core::state::classify_prompt_completion(stop_reason) != PromptCompletion::Finished
+            || self.close_pending();
+        let unfinished = mj_core::state::classify_prompt_completion(stop_reason)
+            != PromptCompletion::Finished
             || diagnostic.is_some()
             || self
                 .snapshot
@@ -359,12 +348,7 @@ impl DurableRelay {
                 .quota_recovery
                 .as_ref()
                 .is_some_and(|recovery| !recovery.submitted)
-            // Kimi is about to open a notification turn answering a settled
-            // task; the session is not finished yet.
-            || !self.kimi_task_settlements_pending.is_empty()
-        {
-            return None;
-        }
+            || !self.kimi_task_settlements_pending.is_empty();
         let handback_message = self
             .snapshot
             .recorded_handbacks
@@ -377,26 +361,24 @@ impl DurableRelay {
                     })
             })
             .map(|handback| handback.message.clone());
-        if self.handback_tool && handback_message.is_none() {
-            // The daemon owes this turn a reminder (and maybe a hold follow-up).
-            return None;
-        }
-        if handback_message.is_none() && self.local_turn.resumed_message_id {
-            // The transcript's canonical item resumed, so this segment is a
-            // suffix of it. The daemon reports the materialized message; a
-            // recorded handback does not use `last_message()` and still
-            // reports locally above.
-            return None;
-        }
         let last_assistant_message = self.local_turn.last_message();
-        if mj_core::continuation::carries_mailbox_wake(command_id)
-            && handback_message.is_none()
-            && last_assistant_message.is_none()
-        {
-            // An empty wake turn defers so the daemon reports `mailbox_unanswered`.
+        let facts = mj_core::state::handback_machine::LocalTurnFacts {
+            busy,
+            review_open: self.snapshot.review_open,
+            unfinished,
+            handback_required: self.handback_tool,
+            has_handback: handback_message.is_some(),
+            resumed_message: self.local_turn.resumed_message_id,
+            empty_mailbox_wake: mj_core::continuation::carries_mailbox_wake(command_id)
+                && last_assistant_message.is_none(),
+        };
+        let mj_core::state::handback_machine::LocalFinish::Report { source } =
+            mj_core::state::handback_machine::local_finish_decision(&facts)
+        else {
             return None;
-        }
+        };
         Some(ReportableLocalFinish {
+            source,
             start_position,
             completed_ordinal,
             command_id: command_id.to_owned(),
@@ -449,13 +431,19 @@ impl RelayCell {
     ) -> Result<LocalHandbackRecord> {
         let command_id = command_id.to_owned();
         self.write(move |relay| {
-            if relay.snapshot.review_open || pending_review_requests() {
-                return Ok(LocalHandbackRecord::ReviewOpen);
-            }
-            if relay.snapshot.recorded_handbacks.iter().any(|existing| {
-                mj_core::subagent::report_answers(&existing.command_id, &handback.command_id)
-            }) {
-                return Ok(LocalHandbackRecord::AlreadyDelivered);
+            use mj_core::state::handback_machine::{
+                HandbackAdmission as Decision, record_local_handback,
+            };
+            match record_local_handback(
+                &relay.snapshot,
+                &handback,
+                relay.snapshot.review_open || pending_review_requests(),
+            )
+            .admission
+            {
+                Decision::ReviewOpen => return Ok(LocalHandbackRecord::ReviewOpen),
+                Decision::AlreadyDelivered => return Ok(LocalHandbackRecord::AlreadyDelivered),
+                Decision::Record => {}
             }
             relay
                 .submit_command(
