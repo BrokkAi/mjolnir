@@ -1,20 +1,20 @@
 === single_profile_and_raw_target_create_from_project_without_confirm (100x30) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothi                                                                                             │
-│                                                                                                  │
-│       ╭ × New session · 1/1 local project ───────────────────────────────────────────────╮       │
-│       │                                                                                  │       │
-│       │ Absolute project directory on this machine:                                      │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-╰─────  │                                                                                  │  ─────╯
-╭ Work  │                                                                                  │   ⋯───╮
-│ defa  │                                                                                  │       │
-╰─────  │                                                                                  │       │
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
+╭ Work                                                                                         ⋯───╮
+│ defa                                                                                             │
+╰─────  ╭ × New session · 1/1 local project ───────────────────────────────────────────────╮       │
 ╭ Sess  │                                                                                  │       │
-│ Crea  │                                                                                  │       │
+│ Crea  │ Absolute project directory on this machine:                                      │       │
 │No se  │                                                                                  │       │
 │Creat  │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │  ─────╯
 │       │                                                                                  │  ─────╮
@@ -31,22 +31,22 @@
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: ValidateProjectDirectory { target_template_id: "local", directory: "/work/project" }
 === single_profile_and_raw_target_create_from_project_without_confirm (100x30) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothi                                                                                             │
-│                                                                                                  │
-│       ╭ × Creating session ──────────────────────────────────────────────────────────────╮       │
-│       │                                                                                  │       │
-│       │ Checking prerequisites…                                                          │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-╰─────  │                                                                                  │  ─────╯
-╭ Work  │                                                                                  │   ⋯───╮
-│ defa  │                                                                                  │       │
-╰─────  │                                                                                  │       │
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
+╭ Work                                                                                         ⋯───╮
+│ defa                                                                                             │
+╰─────  ╭ × Creating session ──────────────────────────────────────────────────────────────╮       │
 ╭ Sess  │                                                                                  │       │
-│ Crea  │                                                                                  │       │
+│ Crea  │ Checking prerequisites…                                                          │       │
 │No se  │                                                                                  │       │
 │Creat  │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │  ─────╯
 │       │                                                                                  │  ─────╮
@@ -63,16 +63,16 @@ action: ValidateProjectDirectory { target_template_id: "local", directory: "/wor
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: CreateSession with managed worktree enabled
 === single_profile_keeps_container_sizing_and_confirm (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 1/3 target ──────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                 │
 │Create new work  │   podman  local Podman  4       8                                                │                 │
 │                 │ ☐ Save as default sizing                                                         │                 │
-│                 │ Host totals unavailable; resource limits cannot be checked.                      │  ───────────────╯
-│                 │                                                                                  │  ────── ◇   ⋯───╮
+│                 │ Host totals unavailable; resource limits cannot be checked.                      │                 │
+│                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -95,16 +95,16 @@ action: CreateSession with managed worktree enabled
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 action: None
 === single_profile_keeps_container_sizing_and_confirm (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 2/3 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │ hel  BrokkAi/hel                                                        Add…     │                 │
 │Create new work  │                                                                         Remove   │                 │
 │                 │ hel · 1 repository                                                               │                 │
-│                 │                                                                                  │  ───────────────╯
-│                 │   BrokkAi/hel                                                                    │  ────── ◇   ⋯───╮
+│                 │                                                                                  │                 │
+│                 │   BrokkAi/hel                                                                    │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -126,16 +126,16 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === single_profile_keeps_container_sizing_and_confirm (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                              │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/3 review ──────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │No sessions yet  │ Profile: claude-1                                                                │                 │
 │Create new work  │ Project: hel                                                                     │                 │
 │                 │ Target: podman (local Podman)                                                    │                 │
-│                 │ Compute: 4 CPU / 8.0G                                                            │  ───────────────╯
-│                 │                                                                                  │  ────── ◇   ⋯───╮
+│                 │ Compute: 4 CPU / 8.0G                                                            │                 │
+│                 │                                                                                  │                 │
 │                 │ Attached directories: 0                                                          │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -158,25 +158,25 @@ action: None
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 action: PreflightResumeRepositories
 === single_profile_raw_resume_starts_checks_without_confirm (100x30) ===
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothi                                                                                             │
-│                                                                                                  │
-│       ╭ × Opening session ───────────────────────────────────────────────────────────────╮       │
-│       │                                                                                  │       │
-│       │ Checking prerequisites…                                                          │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-╰─────  │                                                                                  │  ─────╯
-╭ Work  │                                                                                  │   ⋯───╮
-│ defa  │                                                                                  │       │
-╰─────  │                                                                                  │       │
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
+╭ Work                                                                                         ⋯───╮
+│ defa                                                                                             │
+╰─────  ╭ × Opening session ───────────────────────────────────────────────────────────────╮       │
 ╭ Sess  │                                                                                  │       │
-│ Crea  │                                                                                  │       │
+│ Crea  │ Checking prerequisites…                                                          │       │
 │proje  │                                                                                  │       │
 │› ■ A  │                                                                                  │       │
 │  Sto  │                                                                                  │       │
-│  │ N  │                                                                                  │  ─────╯
-│  │    │                                                                                  │  ─────╮
+│  │ N  │                                                                                  │       │
+│  │    │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │  ─────╯
+│       │                                                                                  │  ─────╮
 │       │                                                                                  │       │
 │       │                                                                                  │  .    │
 ╰─────  │                                                                                  │  ─────╯

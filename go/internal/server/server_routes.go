@@ -56,7 +56,7 @@ type serverState struct {
 // long request the shutdown ends answers so that its client follows the next
 // daemon.
 func (s *serverState) handingOff() bool {
-	panic("unported: mj-server/src/server/routes.rs ServerState::handing_off")
+	return !s.upgradeGate.IsOpen()
 }
 
 // codeGuardState is the online-guessing defence for the deliberately small viewer
@@ -74,24 +74,87 @@ type codeGuardState struct {
 }
 
 func (g *codeGuardState) lockedAt(now time.Time) bool {
-	panic("unported: mj-server/src/server/routes.rs codeGuardState::locked_at")
+	if g.lockedUntil == nil {
+		return false
+	}
+	if now.Before(*g.lockedUntil) {
+		return true
+	}
+	// The wait is served: allow a fresh run of attempts, but keep the
+	// escalation history that makes the next wait longer.
+	g.lockedUntil = nil
+	g.failures = 0
+	return false
 }
 
 func (g *codeGuardState) recordFailureAt(now time.Time) {
-	panic("unported: mj-server/src/server/routes.rs codeGuardState::record_failure_at")
+	if g.failures < ^uint32(0) {
+		g.failures++
+	}
+	if g.failures < maxCodeFailures {
+		return
+	}
+	g.failures = 0
+	if g.lockouts < ^uint32(0) {
+		g.lockouts++
+	}
+	until := now.Add(codeLockout(g.lockouts))
+	g.lockedUntil = &until
 }
 
 // codeLockout is the doubling backoff, capped so the owner of a locked-out
 // server is never shut out for longer than it takes to notice.
 func codeLockout(lockouts uint32) time.Duration {
-	panic("unported: mj-server/src/server/routes.rs code_lockout")
+	shift := uint32(0)
+	if lockouts > 0 {
+		shift = lockouts - 1
+	}
+	// `1_u32.checked_shl(shift)` is None from a shift of 32, and the
+	// multiplier is then u32::MAX.
+	multiplier := uint64(^uint32(0))
+	if shift < 32 {
+		multiplier = uint64(1) << shift
+	}
+	// The product saturates at the cap: base * multiplier is at least the cap
+	// from a multiplier of cap / base.
+	if multiplier >= uint64(codeLockoutCap/codeLockoutBase) {
+		return codeLockoutCap
+	}
+	return codeLockoutBase * time.Duration(multiplier)
+}
+
+// newServerState is the state a router reads, taken from the options.
+func newServerState(options ServerOptions) *serverState {
+	return &serverState{
+		snapshotRx:        options.SnapshotRx,
+		browser:           options.browser,
+		conversationRx:    options.ConversationRx,
+		actionTx:          options.ActionTx,
+		shutdown:          options.Shutdown,
+		imageBuilds:       options.ImageBuilds,
+		viewerCode:        options.viewerCode,
+		loginToken:        options.loginToken,
+		cookieKey:         options.cookieKey,
+		viewerRevocations: options.viewerRevocations,
+		sessionTTL:        options.SessionTTL,
+		secureCookie:      options.SecureCookie,
+		codeGuard:         options.codeGuard,
+		apiToken:          options.apiToken,
+		loopbackToken:     options.loopbackToken,
+		subagent:          options.subagent,
+		preferencesPath:   options.preferencesPath,
+		workerSourceCheck: options.workerSourceCheck,
+		heldPrompts:       options.heldPrompts,
+		upgradeGate:       options.upgradeGate,
+	}
 }
 
 // routesRouter builds the viewer's router: the static and sign-in routes, with
 // the `/api/v1` router nested under them, wrapped in (innermost first)
 // namedBodyLimit(maxBodyBytes), a fastest-level response compression layer,
 // finalizeStaticETag, securityHeaders and upgradeAdmission, as Rust's
-// `Router::layer` calls order them.
+// `Router::layer` calls order them. It returns the http.Handler and the state
+// its handlers read.
 //
 // The routes, exactly as Rust's `Router` declares them (path => METHOD handler [layers]);
 // the Go handler is the camelCase of the Rust name (a handler renamed to avoid a collision says so in its doc):
@@ -110,25 +173,69 @@ func codeLockout(lockouts uint32) time.Duration {
 //	/auth/session => GET session_status, POST create_session, DELETE clear_session
 //	/auth/login => GET create_session_from_query
 func routesRouter(options ServerOptions) http.Handler {
-	panic("unported: mj-server/src/server/routes.rs router")
+	state := newServerState(options)
+	return routesRoutes(state).Serve(state)
+}
+
+// routesRoutes is the route table routesRouter serves, so a test can serve it
+// with a state of its own.
+func routesRoutes(state *serverState) *Router {
+	return NewRouter().
+		Route(http.MethodGet, "/", viewer).
+		Route(http.MethodGet, "/login", viewer).
+		Route(http.MethodGet, "/assets/{*path}", hashedAsset).
+		Route(http.MethodGet, "/push-sync.js", pushSyncJS).
+		Route(http.MethodGet, "/manifest.webmanifest", manifest).
+		Route(http.MethodGet, "/service-worker.js", serviceWorker).
+		Route(http.MethodGet, "/icon.svg", icon).
+		Route(http.MethodGet, "/icon-192.png", icon192).
+		Route(http.MethodGet, "/icon-512.png", icon512).
+		Route(http.MethodGet, "/maskable-512.png", maskable512).
+		Route(http.MethodGet, "/apple-touch-icon.png", appleTouchIcon).
+		Route(http.MethodGet, "/auth/session", sessionStatus).
+		Route(http.MethodPost, "/auth/session", createSession).
+		Route(http.MethodDelete, "/auth/session", clearSession).
+		Route(http.MethodGet, "/auth/login", createSessionFromQuery).
+		Nest("/api/v1", router(state)).
+		Layer(namedBodyLimit(maxBodyBytes)).
+		Layer(compressionLayer).
+		Layer(finalizeStaticETag).
+		Layer(securityHeaders).
+		Layer(upgradeAdmission(state.upgradeGate))
 }
 
 // upgradeAdmission rejects new HTTP work after handoff admission closes. An
 // open request or unread response does not own the daemon; accepted
 // operations hold their own upgrade permits in the server runtime.
 func upgradeAdmission(gate *core.Gate) Middleware {
-	panic("unported: mj-server/src/server/routes.rs upgrade_admission")
+	return func(_ *serverState, r *http.Request, next Next) (*Response, error) {
+		if !gate.IsOpen() {
+			return upgradePendingResponse(), nil
+		}
+		return next(r), nil
+	}
 }
 
 // upgradePendingResponse is the refusal a viewer request gets when handoff
 // admission is closed. The browser keeps the request and sends it again to the
 // next daemon.
 func upgradePendingResponse() *Response {
-	panic("unported: mj-server/src/server/routes.rs upgrade_pending_response")
+	response := TextResponse(http.StatusServiceUnavailable, "Mjolnir is completing an upgrade")
+	response.Header.Set("Retry-After", "1")
+	response.Header.Set(UpgradeHeader, "pending")
+	return response
 }
 
 // requireSession refuses a request that carries no valid viewer cookie, and
 // renews the cookie on the response of one that does.
 func requireSession(state *serverState, r *http.Request, next Next) (*Response, error) {
-	panic("unported: mj-server/src/server/routes.rs require_session")
+	cookie, err := authenticatedViewer(state, r.Header)
+	if err != nil {
+		return nil, err
+	}
+	response := next(r)
+	if err := renewViewerResponse(state, &cookie, response); err != nil {
+		return nil, err
+	}
+	return response, nil
 }
