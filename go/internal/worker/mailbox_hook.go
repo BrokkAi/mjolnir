@@ -163,23 +163,44 @@ type mailboxHookDeadlineStream struct {
 	deadline time.Time
 }
 
-func (s mailboxHookDeadlineStream) Read(buffer []byte) (int, error) {
+// armReadTimeout arms the read deadline with what is left. macOS XNU
+// refuses to arm a socket timeout (setsockopt returns EINVAL) once the peer
+// has closed, even while reply bytes remain buffered; the read then returns
+// them, or EOF, at once, so that refusal is not an error. Go arms its
+// deadline in the runtime poller, where that refusal cannot happen, but the
+// stream keeps Rust's tolerance for the same state.
+func (s mailboxHookDeadlineStream) armReadTimeout() error {
 	remaining, err := mailboxHookRemaining(s.deadline)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if err := s.conn.SetReadDeadline(time.Now().Add(remaining)); err != nil {
+	if err := s.conn.SetReadDeadline(time.Now().Add(remaining)); err != nil && !errors.Is(err, syscall.EINVAL) {
+		return err
+	}
+	return nil
+}
+
+// armWriteTimeout is armReadTimeout for the write deadline.
+func (s mailboxHookDeadlineStream) armWriteTimeout() error {
+	remaining, err := mailboxHookRemaining(s.deadline)
+	if err != nil {
+		return err
+	}
+	if err := s.conn.SetWriteDeadline(time.Now().Add(remaining)); err != nil && !errors.Is(err, syscall.EINVAL) {
+		return err
+	}
+	return nil
+}
+
+func (s mailboxHookDeadlineStream) Read(buffer []byte) (int, error) {
+	if err := s.armReadTimeout(); err != nil {
 		return 0, err
 	}
 	return s.conn.Read(buffer)
 }
 
 func (s mailboxHookDeadlineStream) Write(buffer []byte) (int, error) {
-	remaining, err := mailboxHookRemaining(s.deadline)
-	if err != nil {
-		return 0, err
-	}
-	if err := s.conn.SetWriteDeadline(time.Now().Add(remaining)); err != nil {
+	if err := s.armWriteTimeout(); err != nil {
 		return 0, err
 	}
 	return s.conn.Write(buffer)
@@ -398,6 +419,14 @@ func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline t
 	rpc := time.Now()
 	payload, err := func() (core.RelayResponsePayload, error) {
 		limited := mailboxHookDeadlineStream{conn: stream, deadline: deadline}
+		// Both timeouts are armed right after connect(), before the request
+		// is sent.
+		if err := limited.armWriteTimeout(); err != nil {
+			return nil, err
+		}
+		if err := limited.armReadTimeout(); err != nil {
+			return nil, err
+		}
 		envelope, err := json.Marshal(core.RelayRequestEnvelope{
 			RequestID:       requestID,
 			ProtocolVersion: core.RelayProtocolVersion,

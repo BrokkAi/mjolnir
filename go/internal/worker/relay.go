@@ -1191,6 +1191,45 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 	return snapshot, nil
 }
 
+// ensureStoreID assigns a durable 128-bit hex store identity if the snapshot
+// has none, and reports whether it assigned one.
+func ensureStoreID(snapshot *core.RelaySnapshot) (bool, error) {
+	if snapshot.StoreID != nil {
+		return false, nil
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return false, fmt.Errorf("generate worker store identity: %w", err)
+	}
+	// Rust formats u128::from_le_bytes(random) as 32 hex digits.
+	slices.Reverse(random[:])
+	storeID := hex.EncodeToString(random[:])
+	snapshot.StoreID = &storeID
+	return true, nil
+}
+
+// migrateLegacyRetryAssessment converts a shipped command-bound retry record
+// into the turn-owned assessment state machine once, at upgrade or import
+// time, and reports whether it did.
+func migrateLegacyRetryAssessment(snapshot *core.RelaySnapshot) bool {
+	migrated := snapshot.Assessment == nil && snapshot.RetryAssessment != nil
+	if migrated {
+		old := snapshot.RetryAssessment
+		snapshot.RetryAssessment = nil
+		var completion core.CompletionEvidence
+		if old.Evidence.Completion != nil {
+			completion = *old.Evidence.Completion
+		} else {
+			completion = core.CompletionEvidenceBounded("legacy_completed_turn", nil)
+		}
+		assessment := core.TurnAssessmentPending(old.CommandID, old.Ordinal, core.EpochMillis(), completion)
+		evidence := old.Evidence
+		assessment.Evidence = &evidence
+		snapshot.Assessment = &assessment
+	}
+	return migrated
+}
+
 // upgradeRelaySnapshot upgrades an older snapshot in place. The stored
 // frontier digests stay valid: each is recomputed with the formula matching
 // the record's format. Newly owned state is seeded before the schema marker
@@ -1313,16 +1352,9 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if err != nil {
 		return nil, err
 	}
-	assignedStoreID := snapshot.StoreID == nil
-	if assignedStoreID {
-		var random [16]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return nil, fmt.Errorf("generate worker store identity: %w", err)
-		}
-		// Rust formats u128::from_le_bytes(random) as 32 hex digits.
-		slices.Reverse(random[:])
-		storeID := hex.EncodeToString(random[:])
-		snapshot.StoreID = &storeID
+	assignedStoreID, err := ensureStoreID(&snapshot)
+	if err != nil {
+		return nil, err
 	}
 	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
 		return nil, err
@@ -1359,21 +1391,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	}
 	// Shipped retry records were command-bound. Read them forward once; all
 	// new transitions use the turn-owned assessment state machine.
-	migratedAssessment := snapshot.Assessment == nil && snapshot.RetryAssessment != nil
-	if migratedAssessment {
-		old := snapshot.RetryAssessment
-		snapshot.RetryAssessment = nil
-		var completion core.CompletionEvidence
-		if old.Evidence.Completion != nil {
-			completion = *old.Evidence.Completion
-		} else {
-			completion = core.CompletionEvidenceBounded("legacy_completed_turn", nil)
-		}
-		assessment := core.TurnAssessmentPending(old.CommandID, old.Ordinal, core.EpochMillis(), completion)
-		evidence := old.Evidence
-		assessment.Evidence = &evidence
-		snapshot.Assessment = &assessment
-	}
+	migratedAssessment := migrateLegacyRetryAssessment(&snapshot)
 	if err := core.EnsureSerializedBudget(snapshot.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
 		return nil, err
 	}

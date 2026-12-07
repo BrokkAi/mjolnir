@@ -6,6 +6,7 @@ package accounts
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,95 +14,51 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BrokkAi/acp-go/jsonvalue"
-
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 const minimaxURL = "https://www.minimax.io/v1/token_plan/remains"
 
-// minimaxModelRemain is one row of the response's `model_remains`: every
-// member is optional, as Rust's derived struct has it.
+// minimaxResponse, minimaxBaseResponse and minimaxModelRemain are Rust's
+// Response, BaseResponse and ModelRemain. Each decodes through
+// core.SerdeDecodeStruct, so a missing member, a member given twice and null
+// where serde wants a value fail as serde's derived Deserialize does; every
+// member of a ModelRemain is optional (a pointer here).
+type minimaxResponse struct {
+	BaseResp     minimaxBaseResponse  `json:"base_resp"`
+	ModelRemains []minimaxModelRemain `json:"model_remains"`
+}
+
+type minimaxBaseResponse struct {
+	StatusCode int64 `json:"status_code"`
+}
+
 type minimaxModelRemain struct {
-	modelName                      *string
-	currentIntervalStatus          *int64
-	currentIntervalRemainingPct    *uint8
-	startTime, endTime             *int64
-	currentWeeklyStatus            *int64
-	currentWeeklyRemainingPct      *uint8
-	weeklyStartTime, weeklyEndTime *int64
+	ModelName                   *string `json:"model_name"`
+	CurrentIntervalStatus       *int64  `json:"current_interval_status"`
+	CurrentIntervalRemainingPct *uint8  `json:"current_interval_remaining_percent"`
+	StartTime                   *int64  `json:"start_time"`
+	EndTime                     *int64  `json:"end_time"`
+	CurrentWeeklyStatus         *int64  `json:"current_weekly_status"`
+	CurrentWeeklyRemainingPct   *uint8  `json:"current_weekly_remaining_percent"`
+	WeeklyStartTime             *int64  `json:"weekly_start_time"`
+	WeeklyEndTime               *int64  `json:"weekly_end_time"`
 }
 
-// minimaxOptional reads a member as Rust's Option<T> does: absent and null
-// are None, and a value of another type is an error.
-func minimaxOptional[T any](object jsonvalue.Object, name string, read func(any) (T, bool)) (*T, error) {
-	value, ok := object.Get(name)
-	if !ok || value == nil {
-		return nil, nil
-	}
-	decoded, ok := read(value)
-	if !ok {
-		return nil, fmt.Errorf("invalid type for field `%s`", name)
-	}
-	return &decoded, nil
+func (r *minimaxResponse) UnmarshalJSON(data []byte) error {
+	type plain minimaxResponse
+	return core.SerdeDecodeStruct(data, (*plain)(r), false)
 }
 
-// minimaxInt64 is serde_json's `Value::as_i64`: an integer that fits i64.
-func minimaxInt64(value any) (int64, bool) {
-	number, ok := value.(int64)
-	return number, ok
+func (r *minimaxBaseResponse) UnmarshalJSON(data []byte) error {
+	type plain minimaxBaseResponse
+	return core.SerdeDecodeStruct(data, (*plain)(r), false)
 }
 
-func minimaxUint8(value any) (uint8, bool) {
-	number, ok := value.(int64)
-	if !ok || number < 0 || number > 255 {
-		return 0, false
-	}
-	return uint8(number), true
-}
-
-func minimaxString(value any) (string, bool) {
-	text, ok := value.(string)
-	return text, ok
-}
-
-// decodeMinimaxRemain decodes a row as serde's derived Deserialize does: a
-// JSON object, members matched by exact name, unknown members ignored.
-func decodeMinimaxRemain(value any) (minimaxModelRemain, error) {
-	object, ok := value.(jsonvalue.Object)
-	if !ok {
-		return minimaxModelRemain{}, errors.New("invalid type: expected struct ModelRemain")
-	}
-	var row minimaxModelRemain
-	var err error
-	if row.modelName, err = minimaxOptional(object, "model_name", minimaxString); err != nil {
-		return row, err
-	}
-	if row.currentIntervalStatus, err = minimaxOptional(object, "current_interval_status", minimaxInt64); err != nil {
-		return row, err
-	}
-	if row.currentIntervalRemainingPct, err = minimaxOptional(object, "current_interval_remaining_percent", minimaxUint8); err != nil {
-		return row, err
-	}
-	if row.startTime, err = minimaxOptional(object, "start_time", minimaxInt64); err != nil {
-		return row, err
-	}
-	if row.endTime, err = minimaxOptional(object, "end_time", minimaxInt64); err != nil {
-		return row, err
-	}
-	if row.currentWeeklyStatus, err = minimaxOptional(object, "current_weekly_status", minimaxInt64); err != nil {
-		return row, err
-	}
-	if row.currentWeeklyRemainingPct, err = minimaxOptional(object, "current_weekly_remaining_percent", minimaxUint8); err != nil {
-		return row, err
-	}
-	if row.weeklyStartTime, err = minimaxOptional(object, "weekly_start_time", minimaxInt64); err != nil {
-		return row, err
-	}
-	if row.weeklyEndTime, err = minimaxOptional(object, "weekly_end_time", minimaxInt64); err != nil {
-		return row, err
-	}
-	return row, nil
+func (r *minimaxModelRemain) UnmarshalJSON(data []byte) error {
+	type plain minimaxModelRemain
+	return core.SerdeDecodeStruct(data, (*plain)(r), false)
 }
 
 // MinimaxUsageQuery asks the M Plan usage endpoint for the windows of the
@@ -151,53 +108,18 @@ func MinimaxUsageQuery(ctx context.Context, environment map[string]string) ([]cl
 // parseMinimaxWindows reads the response's windows: the weekly one, and the
 // five-hour one scoped to the models that count toward it.
 func parseMinimaxWindows(body []byte) ([]client.QuotaWindow, error) {
-	value, err := jsonvalue.Parse(body)
-	if err != nil {
+	var response minimaxResponse
+	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("decode MiniMax quota response: %w", err)
 	}
-	object, ok := value.(jsonvalue.Object)
-	if !ok {
-		return nil, errors.New("decode MiniMax quota response: invalid type: expected struct Response")
+	if response.BaseResp.StatusCode != 0 {
+		return nil, fmt.Errorf("MiniMax quota service rejected the request (code %d)", response.BaseResp.StatusCode)
 	}
-	base, present := object.Get("base_resp")
-	if !present {
-		return nil, errors.New("decode MiniMax quota response: missing field `base_resp`")
-	}
-	baseObject, ok := base.(jsonvalue.Object)
-	if !ok {
-		return nil, errors.New("decode MiniMax quota response: invalid type: expected struct BaseResponse")
-	}
-	statusValue, present := baseObject.Get("status_code")
-	if !present {
-		return nil, errors.New("decode MiniMax quota response: missing field `status_code`")
-	}
-	statusCode, ok := minimaxInt64(statusValue)
-	if !ok {
-		return nil, errors.New("decode MiniMax quota response: invalid type for field `status_code`")
-	}
-	remainsValue, present := object.Get("model_remains")
-	if !present {
-		return nil, errors.New("decode MiniMax quota response: missing field `model_remains`")
-	}
-	remainsList, ok := remainsValue.([]any)
-	if !ok {
-		return nil, errors.New("decode MiniMax quota response: invalid type: expected a sequence")
-	}
-	remains := make([]minimaxModelRemain, 0, len(remainsList))
-	for _, entry := range remainsList {
-		row, err := decodeMinimaxRemain(entry)
-		if err != nil {
-			return nil, fmt.Errorf("decode MiniMax quota response: %w", err)
-		}
-		remains = append(remains, row)
-	}
-	if statusCode != 0 {
-		return nil, fmt.Errorf("MiniMax quota service rejected the request (code %d)", statusCode)
-	}
+	remains := response.ModelRemains
 	// Prefer the shared general allowance if the API returns per-model rows too.
 	var row *minimaxModelRemain
 	for index := range remains {
-		if remains[index].modelName != nil && *remains[index].modelName == "general" {
+		if remains[index].ModelName != nil && *remains[index].ModelName == "general" {
 			row = &remains[index]
 			break
 		}
@@ -219,8 +141,8 @@ func parseMinimaxWindows(body []byte) ([]client.QuotaWindow, error) {
 	}{
 		// MiniMax's usage rules: M4 (and image and video models) count only
 		// toward the weekly limit; every other model counts toward both.
-		{"5H", minimaxScope("minimax,!m4"), row.currentIntervalStatus, row.currentIntervalRemainingPct, row.startTime, row.endTime},
-		{"Week", nil, row.currentWeeklyStatus, row.currentWeeklyRemainingPct, row.weeklyStartTime, row.weeklyEndTime},
+		{"5H", minimaxScope("minimax,!m4"), row.CurrentIntervalStatus, row.CurrentIntervalRemainingPct, row.StartTime, row.EndTime},
+		{"Week", nil, row.CurrentWeeklyStatus, row.CurrentWeeklyRemainingPct, row.WeeklyStartTime, row.WeeklyEndTime},
 	} {
 		if window.status == nil || *window.status == 3 {
 			continue
