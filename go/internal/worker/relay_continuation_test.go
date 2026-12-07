@@ -153,6 +153,7 @@ func TestQuotaScheduleReplaysItsOriginalAcceptanceBeforeStaleEvidenceChecks(t *t
 	command := continuationQuotaSchedule(t, relay, nil)
 	first := continuationAccepted(t, relay, "quota-schedule-3", command)
 	accepted := relay.snapshot.HandledCommands["quota-schedule-3"].AcceptedOrdinal
+	relay.Shutdown() // drop(relay): the reopened relay takes the root's lock.
 	relay, err := DurableRelayOpen(root, session, "test")
 	if err != nil {
 		t.Fatal(err)
