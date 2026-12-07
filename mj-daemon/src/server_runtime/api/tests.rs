@@ -11306,7 +11306,7 @@ async fn handback_remains_authoritative_when_closing_turn_hits_quota() {
             &mut children,
             vec![ChildObservation {
                 record: Some(record.clone()),
-                parking: false,
+                life: None,
                 active: false,
                 view: Some(view),
             }],

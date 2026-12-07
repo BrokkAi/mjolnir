@@ -581,9 +581,6 @@ async fn deliver_mailbox_event_with_machine(
     machine: &mut mj_core::mailbox::delivery_machine::RecipientDelivery,
     (command_id, attempt_id): (&str, &str),
 ) -> Result<MailboxEventDelivery> {
-    let Some(record) = state.session_record(session_id) else {
-        return Ok(pending("the daemon has no record of the session"));
-    };
     let moving = if matches!(
         event.body,
         mj_core::mailbox::MailboxEventBody::SessionMessage { .. }
@@ -602,9 +599,14 @@ async fn deliver_mailbox_event_with_machine(
         false
     };
     use mj_core::mailbox::delivery_machine::{self, DeliveryEffect, DeliveryEvent};
+    // Classified after the Move lookup, in one owner read, so a park that
+    // finished meanwhile is not mistaken for a running child.
+    let Some((record, life)) = state.child_park_snapshot(session_id) else {
+        return Ok(pending("the daemon has no record of the session"));
+    };
     let observation = DeliveryEvent::RecipientObserved {
         moving,
-        parked: record.state == mj_core::state::SessionState::Parked,
+        parked: life.wants_wake(),
         unpark: unpark_parked,
     };
     let (record, wake) = match delivery_machine::step(machine, observation).as_slice() {

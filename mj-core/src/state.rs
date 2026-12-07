@@ -24,6 +24,7 @@ use crate::targets::{AdditionalMount, validate_additional_mounts};
 pub const STATE_VERSION: u32 = 1;
 
 pub mod borrow_machine;
+pub mod child_park_machine;
 pub mod source_cut_machine;
 pub mod worker_restart_machine;
 

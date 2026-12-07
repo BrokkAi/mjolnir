@@ -742,9 +742,9 @@ impl ApiBackend {
                 !self.exports.close_is_requested(child),
                 "child session is closing; queued message was not delivered"
             );
-            let record = self
+            let (record, life) = self
                 .exports
-                .session_record(child)
+                .child_park_snapshot(child)
                 .context("child session no longer exists")?;
             // A child whose startup failed is recorded as failed too; the
             // startup's own cause is the answer either way.
@@ -767,7 +767,7 @@ impl ApiBackend {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 continue;
             }
-            if record.state == SessionState::Parked || self.exports.subagent_park_running(child) {
+            if life.wants_wake() {
                 match self.unpark_child(child).await {
                     Err(error)
                         if mj_core::refusal::Refusal::of(&error).is_some_and(|refusal| {
@@ -902,9 +902,8 @@ impl ApiBackend {
                 Err(error) => {
                     if self
                         .exports
-                        .session_record(child)
-                        .is_some_and(|r| r.state == SessionState::Parked)
-                        || self.exports.subagent_park_running(child)
+                        .child_park_snapshot(child)
+                        .is_some_and(|(_, life)| life.wants_wake())
                     {
                         // The existing park admission explicitly refused the
                         // command. Re-enter readiness with the same identity.
