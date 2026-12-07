@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -518,6 +519,70 @@ func TrimMiddle(text string) string {
 		text[:headEnd], tailStart-headEnd, trimMiddleMarkerSuffix, text[tailStart:])
 }
 
+func appendTrimmed(existing *string, delta string) {
+	if delta == "" {
+		return
+	}
+	const markerStart = "\n[... "
+	// trim_middle freezes the head at its last character boundary before
+	// MessageHeadBytes and only produces strings longer than
+	// MessageHeadBytes + MessageTailBytes with a tail of at most
+	// MessageTailBytes. In the resulting string byte 4096 may be inside the
+	// ASCII marker, so inspect the (at most three) earlier boundaries.
+	headEnd := -1
+	if len(*existing) > MessageHeadBytes+MessageTailBytes {
+		for offset := MessageHeadBytes; offset >= MessageHeadBytes-3; offset-- {
+			if transcriptIsCharBoundary(*existing, offset) && strings.HasPrefix((*existing)[offset:], markerStart) {
+				headEnd = offset
+				break
+			}
+		}
+	}
+	if headEnd >= 0 {
+		countStart := headEnd + len(markerStart)
+		suffixOffset := strings.Index((*existing)[countStart:], trimMiddleMarkerSuffix)
+		if suffixOffset < 0 {
+			appendUnmarked(existing, delta)
+			return
+		}
+		countEnd := countStart + suffixOffset
+		countText := (*existing)[countStart:countEnd]
+		tailStart := countEnd + len(trimMiddleMarkerSuffix)
+		if countText != "" && assessmentAllASCIIDigits(countText) && len(*existing)-tailStart <= MessageTailBytes {
+			if previousOmitted, err := strconv.ParseUint(countText, 10, 64); err == nil {
+				tailBuffer := (*existing)[tailStart:] + delta
+				tailLimit := len(tailBuffer) - MessageTailBytes
+				if tailLimit < 0 {
+					tailLimit = 0
+				}
+				dropBytes := agentCeilCharBoundary(tailBuffer, tailLimit)
+				newOmitted := SaturatingAddUint64(previousOmitted, uint64(dropBytes))
+				*existing = fmt.Sprintf("%s\n[... %d%s%s",
+					(*existing)[:headEnd], newOmitted, trimMiddleMarkerSuffix, tailBuffer[dropBytes:])
+				return
+			}
+		}
+	}
+	appendUnmarked(existing, delta)
+}
+
+func appendUnmarked(existing *string, delta string) {
+	*existing += delta
+	if len(*existing) > MessageHeadBytes+MessageTailBytes {
+		*existing = TrimMiddle(*existing)
+	}
+}
+
+// assessmentAllASCIIDigits is `bytes().all(is_ascii_digit)`.
+func assessmentAllASCIIDigits(text string) bool {
+	for index := 0; index < len(text); index++ {
+		if text[index] < '0' || text[index] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *ContextHistory) userBytes() int {
 	total := 0
 	for _, m := range h.Messages {
@@ -744,10 +809,7 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 		lastIndex >= 0 && lastIndex >= fence &&
 		h.Messages[lastIndex].Role == "assistant" && h.Messages[lastIndex].ID == resolved {
 		last := &h.Messages[lastIndex]
-		last.Text += text
-		if len(last.Text) > MessageHeadBytes+MessageTailBytes {
-			last.Text = TrimMiddle(last.Text)
-		}
+		appendTrimmed(&last.Text, text)
 	} else {
 		h.FinalReplyOmitted = false
 		h.Messages = append(h.Messages, EvidenceMessage{ID: resolved, Role: "assistant", Text: TrimMiddle(text)})

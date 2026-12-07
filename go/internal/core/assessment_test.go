@@ -23,6 +23,66 @@ func assessmentJSON(t *testing.T, text string) any {
 	return value
 }
 
+func appendInChunks(text string, chunkBytes []int) string {
+	result := ""
+	offset := 0
+	chunkIndex := 0
+	for offset < len(text) {
+		requestedEnd := offset + chunkBytes[chunkIndex%len(chunkBytes)]
+		if requestedEnd > len(text) {
+			requestedEnd = len(text)
+		}
+		end := agentCeilCharBoundary(text, requestedEnd)
+		appendTrimmed(&result, text[offset:end])
+		offset = end
+		chunkIndex++
+	}
+	return result
+}
+
+func TestIncrementalTrimIsInvariantUnderASCIIChunking(t *testing.T) {
+	input := strings.Repeat("a", 6145) + strings.Repeat("b", 10)
+	expected := TrimMiddle(input)
+	output := appendInChunks(input, []int{6145, 10})
+	if output != expected {
+		t.Fatalf("output = %q, want %q", output, expected)
+	}
+	if !strings.Contains(output, "\n[... 11"+trimMiddleMarkerSuffix) {
+		t.Fatalf("output lacks the omitted count: %q", output)
+	}
+}
+
+func TestIncrementalTrimIsInvariantForMultibyteBoundariesAndChunks(t *testing.T) {
+	pattern := []rune("é界🙂")
+	input := make([]rune, 0, 3000)
+	for index := 0; index < 3000; index++ {
+		input = append(input, pattern[index%len(pattern)])
+	}
+	text := string(input)
+	expected := TrimMiddle(text)
+	for _, chunks := range [][]int{{1}, {7}, {100}, {4097}, {6145, 10}} {
+		if output := appendInChunks(text, chunks); output != expected {
+			t.Fatalf("chunks=%v: output = %q, want %q", chunks, output, expected)
+		}
+	}
+}
+
+func TestAppendingToPersistedTrimmedTextDoesNotCountItsMarker(t *testing.T) {
+	original := strings.Repeat("a", 6145) + strings.Repeat("b", 10)
+	persisted := TrimMiddle(original)
+	delta := strings.Repeat("c", 25)
+	appendTrimmed(&persisted, delta)
+	if want := TrimMiddle(original + delta); persisted != want {
+		t.Fatalf("persisted = %q, want %q", persisted, want)
+	}
+
+	short := "short text"
+	appendTrimmed(&short, "")
+	if short != "short text" {
+		t.Fatalf("short = %q", short)
+	}
+}
+
 func TestHandbackGlideDistributionBoundaryAndMalformedAnswers(t *testing.T) {
 	parse := func(value map[string]any) (HandbackProbabilities, error) {
 		return HandbackProbabilitiesParse(value)
