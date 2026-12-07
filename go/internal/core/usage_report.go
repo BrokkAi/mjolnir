@@ -48,6 +48,9 @@ func GraphStartMs(nowMs int64) int64 {
 // graph still sends period, and the report it gets back is the graph's 24
 // hours.
 type SessionUsageQuery struct {
+	// Provider counts only turns on profiles attributed to this provider
+	// display name.
+	Provider *string `json:"provider,omitempty" serde:"default"`
 	// Profile counts only turns recorded on this profile, anywhere in a
 	// parent's sub-agent tree; nil counts every turn. Rows remain whole
 	// parents.
@@ -114,6 +117,23 @@ func (h *UsageHours) UnmarshalJSON(data []byte) error {
 	}
 	*h = hours
 	return nil
+}
+
+// IncludesProfile reports whether a turn recorded on profile is in the
+// query: it is on the query's profile, if there is one, and on a profile
+// attributed to the query's provider in providers, if there is one.
+func (q *SessionUsageQuery) IncludesProfile(profile *string, providers map[string]string) bool {
+	if q.Profile != nil && (profile == nil || *profile != *q.Profile) {
+		return false
+	}
+	if q.Provider != nil {
+		if profile == nil {
+			return false
+		}
+		name, ok := providers[*profile]
+		return ok && name == *q.Provider
+	}
+	return true
 }
 
 // SelectedIntervals is the inclusive selected intervals, clipped to now.

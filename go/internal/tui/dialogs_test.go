@@ -1250,19 +1250,6 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	usage := dashboardWithSession(runningSession())
 	usage.beginSupportPaneMenu(SupportPaneQuota)
 	appendDialogRender(&output, "Profiles menu with usage report", 120, 36, drawn(usage, 120, 36))
-	usageConfig := usage.config.Mut()
-	usageProfiles := maps.Clone(usageConfig.Profiles)
-	claudeProfile := usageProfiles["claude-1"]
-	codexProfile := usageProfiles["codex-1"]
-	usageProfiles["claude"] = claudeProfile
-	usageProfiles["codex"] = codexProfile
-	usageProfiles["claude-idle"] = claudeProfile
-	for id, profile := range usageProfiles {
-		profile.Enabled = id == "claude" || id == "claude-idle" || id == "codex"
-		usageProfiles[id] = profile
-	}
-	usageConfig.Profiles = usageProfiles
-	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
 	usage.HandleKey(key('3'))
 	appendDialogRender(&output, "Usage Dashboard loading", 120, 36, drawn(usage, 120, 36))
 	first, query, ok := usage.SessionUsageRequest()
@@ -1279,7 +1266,12 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		CostUsdTicks:    core.KnownCost(0),
 	}
 	report := core.SessionUsageReport{
-		Profiles:     []string{"claude", "codex"},
+		Profiles: []string{"claude", "codex"},
+		ProfileProviders: map[string]string{
+			"claude":      "Anthropic",
+			"claude-idle": "Anthropic",
+			"codex":       "OpenAI",
+		},
 		CostUsdTicks: core.CostUsdTicks{Unknown: true},
 		Sessions: []core.SessionUsageEstimate{
 			{
@@ -1405,11 +1397,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		core.ProfileUsageEstimate{Profile: &retiredName, CostUsdTicks: core.KnownCost(5_000_000_000)},
 		core.ProfileUsageEstimate{Profile: nil, CostUsdTicks: core.CostUsdTicks{Unknown: true}},
 	)
-	usage.quotaProviders = ProviderDiscovery{}
 	usage.ApplySessionUsageResult(first, retained, nil)
-	appendDialogRender(&output, "Usage unresolved and retained provider labels", 120, 36, drawn(usage, 120, 36))
-	appendDialogRender(&output, "Usage unresolved and retained providers", 70, 17, drawn(usage, 70, 17))
-	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
+	appendDialogRender(&output, "Usage unattributed and retained provider labels", 120, 36, drawn(usage, 120, 36))
+	appendDialogRender(&output, "Usage unattributed and retained providers", 70, 17, drawn(usage, 70, 17))
 	now := int64(core.EpochSeconds())
 	forecastReport := report
 	resets, exhausts := now+54*3600+30, now+28*3600+30
@@ -1503,21 +1493,33 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage narrow last session", 70, 22, drawn(usage, 70, 22))
 	usage.HandleKey(key(tea.KeyHome))
 	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
-		mode.form.Focus(UsageControlProfile)
+		mode.form.Focus(UsageControlProvider)
 	}
 	drawn(usage, 120, 36)
 	usage.HandleKey(key(tea.KeyEnter))
+	appendDialogRender(&output, "Usage provider dropdown", 120, 36, drawn(usage, 120, 36))
+	usage.HandleKey(key(tea.KeyEnd))
+	usage.HandleKey(key(tea.KeyEnter))
+	providerRequest, query, _ := usage.SessionUsageRequest()
+	if query.Provider == nil || *query.Provider != "OpenAI" {
+		t.Fatalf("provider %v", query.Provider)
+	}
+	if query.Profile != nil {
+		t.Fatalf("profile %v", query.Profile)
+	}
+	if providerRequest == first {
+		t.Fatal("choosing a provider asks under a new request")
+	}
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyTab))
+	usage.HandleKey(key(tea.KeyEnter))
 	appendDialogRender(&output, "Usage profile dropdown", 120, 36, drawn(usage, 120, 36))
-	usageMode, ok := usage.mode.(ModeSessionUsageReport)
-	if !ok {
-		t.Fatalf("usage dialog closed, got %T", usage.mode)
-	}
-	codexIndex := slices.Index(usageMode.profiles, "codex") + 1
-	for range codexIndex {
-		usage.HandleKey(key(tea.KeyDown))
-	}
+	usage.HandleKey(key(tea.KeyDown))
 	usage.HandleKey(key(tea.KeyEnter))
 	profileRequest, query, _ := usage.SessionUsageRequest()
+	if query.Provider == nil || *query.Provider != "OpenAI" {
+		t.Fatalf("provider %v", query.Provider)
+	}
 	if query.Profile == nil || *query.Profile != "codex" {
 		t.Fatalf("profile %v", query.Profile)
 	}
@@ -1808,6 +1810,22 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage short terminal", 70, 17, drawn(usage, 70, 17))
 	usage.ApplySessionUsageResult(weeklyRequest, core.SessionUsageReport{}, errors.New("test store unavailable"))
 	appendDialogRender(&output, "Usage report failure", 120, 36, drawn(usage, 120, 36))
+	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
+		mode.form.Focus(UsageControlProvider)
+	}
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyEnter))
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyUp))
+	usage.HandleKey(key(tea.KeyEnter))
+	_, query, _ = usage.SessionUsageRequest()
+	if query.Provider == nil || *query.Provider != "Anthropic" {
+		t.Fatalf("provider %v", query.Provider)
+	}
+	if query.Profile != nil {
+		t.Fatalf("profile %v", query.Profile)
+	}
+	drawn(usage, 120, 36)
 	usage.HandleKey(key(tea.KeyEscape))
 	if _, _, ok := usage.SessionUsageRequest(); ok {
 		t.Fatal("closing the report ends its request")
@@ -2393,14 +2411,6 @@ func TestSuspendHistoryOnlyRequiresSecondConfirmationAndBackReturnsToBlockers(t 
 
 func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	usage := dashboardWithSession(runningSession())
-	timelineConfig := usage.config.Mut()
-	timelineProfiles := maps.Clone(timelineConfig.Profiles)
-	codexProfile := timelineProfiles["codex-1"]
-	timelineProfiles["codex"] = codexProfile
-	timelineProfiles["payg-codex"] = codexProfile
-	timelineConfig.Profiles = timelineProfiles
-	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
-	usage.quotaProviders.settle()
 	usage.beginSessionUsageReport(nil)
 	first, _, ok := usage.SessionUsageRequest()
 	if !ok {
@@ -2420,6 +2430,10 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 		SinceMs: hours[0].StartMs,
 		UntilMs: hours[23].StartMs + core.HourMs,
 		Hours:   slices.Clone(hours),
+		ProfileProviders: map[string]string{
+			"codex":      "OpenAI",
+			"payg-codex": "OpenAI",
+		},
 		QuotaUsage: []core.ProfileQuotaUsage{{
 			Profile:             "codex",
 			ConsumedBasisPoints: u64(2000),
@@ -2734,6 +2748,10 @@ func TestUsageDryForecastAtASafePaceIsStyledAsAWarning(t *testing.T) {
 	u32 := func(value uint32) *uint32 { return &value }
 	resets := now + 3*86_400
 	report := core.SessionUsageReport{
+		ProfileProviders: map[string]string{
+			"claude": "Anthropic",
+			"codex":  "OpenAI",
+		},
 		QuotaUsage: []core.ProfileQuotaUsage{
 			// Anthropic sorts ahead of OpenAI so OpenAI is not the selected
 			// row (row 0) whose selection highlight overrides cell

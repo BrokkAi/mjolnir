@@ -115,14 +115,14 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
 	usageMust(t, state.ensureSupportedBy(schemaVersion))
 
 	read := func() ([]string, int32) {
-		return usageReportVMSteps(t, path, reportTurnsSQL, 1, usageReportInt(1_000), usageReportInt(2_000), nil)
+		return usageReportVMSteps(t, path, reportTurnsSQL, 1, usageReportInt(1_000), usageReportInt(2_000))
 	}
 	before, stepsBefore := read()
 	if !slices.Equal(before, []string{body}) {
 		t.Fatalf("window rows = %v", before)
 	}
 	readActive := func() ([]string, int32) {
-		return usageReportVMSteps(t, path, reportActiveSQL, 0, usageReportInt(2_000), nil)
+		return usageReportVMSteps(t, path, reportActiveSQL, 0, usageReportInt(2_000))
 	}
 	activeBefore, activeStepsBefore := readActive()
 	// Previous writers still use the same columns. SQLite maintains the
@@ -641,6 +641,41 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 		t.Fatalf("codex profile groups %+v", codex.ProfileUsage)
 	}
 
+	onProvider := func(profile *string) core.SessionUsageReport {
+		t.Helper()
+		provider := "OpenAI"
+		query := core.SessionUsageQuery{Provider: &provider, Profile: profile, IncludeSuspended: true}
+		report, err := loadWith(path, &query, now, core.ModelCatalogs{}, map[string]string{
+			"codex":  "OpenAI",
+			"codex2": "OpenAI",
+			"claude": "Anthropic",
+		})
+		usageMust(t, err)
+		return report
+	}
+	openai := onProvider(nil)
+	if !reflect.DeepEqual(openai.Sessions, hourly.Sessions) {
+		t.Fatalf("openai sessions %+v, want %+v", openai.Sessions, hourly.Sessions)
+	}
+	if !reflect.DeepEqual(openai.Hours, hourly.Hours) {
+		t.Fatalf("openai hours %+v, want %+v", openai.Hours, hourly.Hours)
+	}
+	if !reflect.DeepEqual(openai.ProfileUsage, hourly.ProfileUsage) {
+		t.Fatalf("openai profile usage %+v, want %+v", openai.ProfileUsage, hourly.ProfileUsage)
+	}
+	codex2Profile := "codex2"
+	openaiCodex2 := onProvider(&codex2Profile)
+	if !reflect.DeepEqual(openaiCodex2.Sessions, codex2.Sessions) {
+		t.Fatalf("openai codex2 sessions %+v, want %+v", openaiCodex2.Sessions, codex2.Sessions)
+	}
+	if !reflect.DeepEqual(openaiCodex2.Hours, codex2.Hours) {
+		t.Fatalf("openai codex2 hours %+v, want %+v", openaiCodex2.Hours, codex2.Hours)
+	}
+	claudeProfile := "claude"
+	if sessions := onProvider(&claudeProfile).Sessions; len(sessions) != 0 {
+		t.Fatalf("claude on OpenAI sessions %+v", sessions)
+	}
+
 	// The default span is the graph's 24 clock hours; its first hour starts
 	// inclusively, and an older or later turn stays out.
 	if hourly.SinceMs != now-23*core.HourMs || hourly.UntilMs != now {
@@ -1039,7 +1074,7 @@ func TestUsageReportPricesClaudeAliasesThroughTheProfileCatalog(t *testing.T) {
 	}
 	usageMust(t, connection.Close())
 
-	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs)
+	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs, map[string]string{})
 	usageMust(t, err)
 	if len(report.Sessions) != 2 {
 		t.Fatalf("expected two sessions: %+v", report.Sessions)
@@ -1250,7 +1285,7 @@ func TestUsageReportPricesUnreportedAliasTurnsAsTheCatalogModel(t *testing.T) {
                 {"value":"sonnet","name":"Sonnet 5.5","description":null}]`), &choices))
 	catalogs := core.ModelCatalogs{"claude4": choices}
 
-	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs)
+	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs, map[string]string{})
 	usageMust(t, err)
 	if len(report.Sessions) != 1 {
 		t.Fatalf("expected one root session: %+v", report.Sessions)

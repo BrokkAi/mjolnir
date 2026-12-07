@@ -78,7 +78,7 @@ func renderModal(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	case ModeSessionCpuReport:
 		renderSessionCpuReport(frame, area, dashboard, mode.SessionCpuReportDialog, &surfaces)
 	case ModeSessionUsageReport:
-		sessionUsageReportRender(frame, area, dashboard, mode.SessionUsageDialog, &surfaces)
+		sessionUsageReportRender(frame, area, mode.SessionUsageDialog, &surfaces)
 	case ModeNoticeLog:
 		renderNoticeLog(frame, area, dashboard, mode.NoticeLogDialog, &surfaces)
 	case ModeEditContainer:
