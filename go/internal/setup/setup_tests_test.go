@@ -91,10 +91,13 @@ func (e *succeedingExecutor) seen() []core.CommandSpec {
 }
 
 // ioNotFound is Rust's `io::Error::from(io::ErrorKind::NotFound)`.
-type ioNotFound struct{}
+type ioNotFound struct{ message string }
 
-func (ioNotFound) Error() string        { return "entity not found" }
+func (e ioNotFound) Error() string      { return e.message }
 func (ioNotFound) Is(target error) bool { return target == fs.ErrNotExist }
+
+// ioNotFoundWith is Rust's `io::Error::new(io::ErrorKind::NotFound, message)`.
+func ioNotFoundWith(message string) error { return ioNotFound{message: message} }
 
 func podmanInfo(t *testing.T, rootless bool) core.CommandOutput {
 	t.Helper()
@@ -625,7 +628,7 @@ func TestSupportedMacosSetupObservesAppleContainerWithoutStartingIt(t *testing.T
 	}
 
 	missing := newRuntimeProbeExecutor(output(`{"ServerVersion":"29.0.1","OSType":"linux"}`))
-	missing.outputs = append(missing.outputs, respondErr(ioNotFound{}))
+	missing.outputs = append(missing.outputs, respondErr(ioNotFoundWith("entity not found")))
 	runtimes = ProbeLocalRuntimes(missing, &platform)
 	apple = findRuntime(t, runtimes, RuntimeKindAppleContainer)
 	if apple.Status != CheckStatusFixable {

@@ -213,7 +213,7 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	results = append(results, podman...)
 	results = append(results, docker...)
 	results = append(results, localBareGithubChecks(config, executor)...)
-	results = append(results, checks(config, executor)...)
+	results = append(results, sshdChecks(config, executor)...)
 	results = append(results, sshBareChecks(config, executor)...)
 	results = append(results, sshPodmanChecks(config, executor, options.Smoke)...)
 	results = append(results, sshDockerChecks(config, executor, options.Smoke)...)
