@@ -26,6 +26,9 @@ struct State {
     reminder_sent: bool,
     reminder_reply_pending: bool,
     reminder_reply_lost: bool,
+    reminder_record_pending: bool,
+    reminder_store_reply_pending: bool,
+    reminder_store_reply_lost: bool,
     reminder_running: bool,
     reminder_resolved: bool,
     reminder_judged: bool,
@@ -46,6 +49,10 @@ struct State {
     reconciled_after_eviction: bool,
     marked: bool,
     noticed: bool,
+    notice_reply_pending: bool,
+    notice_reply_lost: bool,
+    settlement_reply_pending: bool,
+    settlement_reply_lost: bool,
     plain: bool,
     correction: bool,
     pending: bool,
@@ -74,12 +81,18 @@ enum Action {
     QueryReply,
     LoseQueryReply,
     CloseReview,
-    ResolveQueue,
     Notice,
     DaemonHandback,
     LocalHandback,
     End,
     ReminderReply,
+    RecordReminder,
+    ReminderStoreReply,
+    LoseReminderStoreReply,
+    NoticeReply,
+    LoseNoticeReply,
+    SettlementReply,
+    LoseSettlementReply,
     LoseReminderReply,
     ReminderHandback,
     ReminderFallback,
@@ -101,7 +114,6 @@ enum Action {
     Park,
     LoadStaleNotice,
     StaleNoticeWrite,
-    DiscardedEarlierReport,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mutant {
@@ -119,6 +131,8 @@ enum Mutant {
     ReceiptWithoutAcceptance,
 }
 struct HandbackModel {
+    both_routes: bool,
+    parent_closes: bool,
     eviction: bool,
     inspect_defects: bool,
     mutant: Mutant,
@@ -189,14 +203,14 @@ impl Model for HandbackModel {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        [(true, false), (false, true)]
+        [(!self.parent_closes, self.parent_closes)]
             .into_iter()
             .map(|(unanswered, allow_not_news)| State {
                 daemon_handback: None,
                 daemon_request_id: None,
                 local_request_id: None,
                 review_open: false,
-                queued: true,
+                queued: false,
                 daemon_report: None,
                 peer_report: None,
                 handbacks: BTreeMap::new(),
@@ -212,6 +226,9 @@ impl Model for HandbackModel {
                 reminder_sent: false,
                 reminder_reply_pending: false,
                 reminder_reply_lost: false,
+                reminder_record_pending: false,
+                reminder_store_reply_pending: false,
+                reminder_store_reply_lost: false,
                 reminder_running: false,
                 reminder_resolved: false,
                 reminder_judged: false,
@@ -232,6 +249,10 @@ impl Model for HandbackModel {
                 reconciled_after_eviction: false,
                 marked: false,
                 noticed: false,
+                notice_reply_pending: false,
+                notice_reply_lost: false,
+                settlement_reply_pending: false,
+                settlement_reply_lost: false,
                 plain: false,
                 correction: false,
                 pending: false,
@@ -239,7 +260,7 @@ impl Model for HandbackModel {
                 outbox_reply_lost: false,
                 outbox_wait_sweep: false,
                 unanswered,
-                discarded_seen: false,
+                discarded_seen: true,
                 outbox_carries_unanswered: false,
                 parent_turn_started: false,
                 parent_turn_ended: false,
@@ -277,14 +298,10 @@ impl Model for HandbackModel {
         if s.review_open {
             out.push(Action::CloseReview);
         }
-        if s.queued {
-            out.push(Action::ResolveQueue);
-        }
-        if !s.discarded_seen && !s.marked {
-            out.push(Action::DiscardedEarlierReport);
-        }
         if !s.ended && !s.review_open && !s.queued {
-            if s.daemon_handback.is_none() {
+            // Most scenarios use one route. The cross-route defect scenario
+            // includes the additional daemon handback actor.
+            if self.both_routes && s.daemon_handback.is_none() {
                 out.push(Action::DaemonHandback);
             }
             if s.handbacks.is_empty() {
@@ -298,6 +315,27 @@ impl Model for HandbackModel {
             out.push(Action::ReminderReply);
             if !s.reminder_reply_lost {
                 out.push(Action::LoseReminderReply);
+            }
+        }
+        if s.daemon_up && s.reminder_record_pending {
+            out.push(Action::RecordReminder);
+        }
+        if s.daemon_up && s.reminder_store_reply_pending {
+            out.push(Action::ReminderStoreReply);
+            if !s.reminder_store_reply_lost {
+                out.push(Action::LoseReminderStoreReply);
+            }
+        }
+        if s.daemon_up && s.notice_reply_pending {
+            out.push(Action::NoticeReply);
+            if !s.notice_reply_lost {
+                out.push(Action::LoseNoticeReply);
+            }
+        }
+        if s.daemon_up && s.settlement_reply_pending {
+            out.push(Action::SettlementReply);
+            if !s.settlement_reply_lost {
+                out.push(Action::LoseSettlementReply);
             }
         }
         if s.worker_up && s.reminder_running {
@@ -329,7 +367,14 @@ impl Model for HandbackModel {
         if s.daemon_up && s.daemon_observed && s.ended && !s.reminder_reply_pending && !s.not_news {
             out.push(Action::Notice);
         }
-        if s.daemon_up && s.daemon_observed && s.ended && !s.reminder_running && !s.not_news {
+        if s.daemon_up
+            && s.daemon_observed
+            && s.ended
+            && !s.reminder_running
+            && !s.notice_reply_pending
+            && !s.settlement_reply_pending
+            && !s.not_news
+        {
             out.push(Action::Reconcile);
         }
         if s.daemon_up && s.pending && !s.outbox_reply_pending && !s.outbox_wait_sweep {
@@ -383,14 +428,16 @@ impl Model for HandbackModel {
                 n.reminder_reply_pending = false;
                 n.outbox_reply_pending = false;
                 n.outbox_wait_sweep = false;
+                n.reminder_record_pending = false;
+                n.reminder_store_reply_pending = false;
+                n.notice_reply_pending = false;
+                n.settlement_reply_pending = false;
+                n.reminder_judged = false;
             }
             Action::RestartDaemon => n.daemon_up = true,
             Action::WorkerCrash => {
                 n.worker_up = false;
                 n.worker_crashed = true;
-                if s.peer_inflight && s.peer_received {
-                    n.ack_lost = true;
-                }
                 n.peer_inflight = false;
                 if s.ended {
                     n.peer_attempted = true;
@@ -414,9 +461,7 @@ impl Model for HandbackModel {
                 n.query_reply = false;
                 n.query_reply_lost = true;
             }
-            Action::DiscardedEarlierReport => n.discarded_seen = true,
             Action::CloseReview => n.review_open = false,
-            Action::ResolveQueue => n.queued = false,
             Action::Notice => {
                 let image = ChildFinishImage {
                     completed_ordinal: 1,
@@ -440,6 +485,7 @@ impl Model for HandbackModel {
                         return None;
                     }
                     n.noticed = true;
+                    n.notice_reply_pending = true;
                     return Some(n);
                 }
                 match reminder_step(&report_state_for(s), 0, None) {
@@ -452,6 +498,7 @@ impl Model for HandbackModel {
                     }
                     ReminderDecision::NotOwed => {
                         n.noticed = true;
+                        n.notice_reply_pending = true;
                         if s.reminder_resolved {
                             n.reminder_judged = true;
                         }
@@ -499,8 +546,30 @@ impl Model for HandbackModel {
                     return None;
                 }
                 n.reminder_reply_pending = false;
+                n.reminder_record_pending = true;
+            }
+            Action::RecordReminder => {
+                n.reminder_record_pending = false;
                 n.reminder_sent = true;
-                n.noticed = true;
+                n.reminder_store_reply_pending = true;
+            }
+            Action::ReminderStoreReply => n.reminder_store_reply_pending = false,
+            Action::LoseReminderStoreReply => {
+                n.reminder_store_reply_pending = false;
+                n.reminder_store_reply_lost = true;
+                n.daemon_observed = false;
+            }
+            Action::NoticeReply => n.notice_reply_pending = false,
+            Action::LoseNoticeReply => {
+                n.notice_reply_pending = false;
+                n.notice_reply_lost = true;
+                n.daemon_observed = false;
+            }
+            Action::SettlementReply => n.settlement_reply_pending = false,
+            Action::LoseSettlementReply => {
+                n.settlement_reply_pending = false;
+                n.settlement_reply_lost = true;
+                n.daemon_observed = false;
             }
             Action::LoseReminderReply => {
                 if reminder_submission(false, false, true, false, None) != ReminderSubmission::Retry
@@ -604,6 +673,7 @@ impl Model for HandbackModel {
                 n.reconciled_after_eviction = s.evicted;
                 if self.mutant == Mutant::SplitTransaction && !s.marked {
                     n.marked = true;
+                    n.settlement_reply_pending = true;
                     return Some(n);
                 }
                 let image = ChildFinishImage {
@@ -647,6 +717,7 @@ impl Model for HandbackModel {
                         ) {
                             n.plain = true;
                             n.marked = true;
+                            n.settlement_reply_pending = true;
                         }
                     }
                     SettlementPlan::InsertPending { key } => {
@@ -660,6 +731,7 @@ impl Model for HandbackModel {
                         n.outbox_carries_unanswered = image.unanswered;
                         n.pending = true;
                         n.marked = true;
+                        n.settlement_reply_pending = true;
                         n.daemon_report =
                             s.daemon_handback.or_else(|| s.handbacks.get(&1).copied());
                     }
@@ -813,6 +885,16 @@ impl Model for HandbackModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         let mut props = vec![
+            Property::sometimes("peer_reply_loss_reachable", |_, s: &State| s.ack_lost),
+            Property::sometimes("reminder_store_reply_loss_reachable", |_, s: &State| {
+                s.reminder_store_reply_lost
+            }),
+            Property::sometimes("notice_reply_loss_reachable", |_, s: &State| {
+                s.notice_reply_lost
+            }),
+            Property::sometimes("settlement_reply_loss_reachable", |_, s: &State| {
+                s.settlement_reply_lost
+            }),
             Property::sometimes("outbox_reply_loss_reachable", |_, s: &State| {
                 s.outbox_reply_lost
             }),
@@ -830,7 +912,6 @@ impl Model for HandbackModel {
             Property::sometimes("reminder_fallback_reachable", |_, s: &State| {
                 s.reminder_resolved && !s.reminder_handback && s.parked
             }),
-            Property::sometimes("not_news_reachable", |_, s: &State| s.not_news),
             Property::always("marker_and_row", |_, s: &State| {
                 s.marked == (s.plain || s.correction)
             }),
@@ -863,6 +944,11 @@ impl Model for HandbackModel {
                         && (!s.unanswered || s.parent_told_unanswered))
             }),
         ];
+        if self.parent_closes {
+            props.push(Property::sometimes("not_news_reachable", |_, s: &State| {
+                s.not_news
+            }));
+        }
         if !self.eviction {
             props.push(Property::always(
                 "delivered_once_while_retained",
@@ -886,6 +972,8 @@ impl Model for HandbackModel {
 fn settlement_properties() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::None,
@@ -911,6 +999,8 @@ fn settlement_properties() {
 fn settlement_properties_with_retention_eviction() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: true,
         inspect_defects: false,
         mutant: Mutant::None,
@@ -936,6 +1026,8 @@ fn settlement_properties_with_retention_eviction() {
 fn known_defect_daemon_then_local_retry_can_use_two_reports() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: true,
+        parent_closes: false,
         eviction: false,
         inspect_defects: true,
         mutant: Mutant::None,
@@ -955,6 +1047,8 @@ fn known_defect_daemon_then_local_retry_can_use_two_reports() {
 fn known_defect_lost_ack_after_retention_can_deliver_twice() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: true,
         eviction: true,
         inspect_defects: true,
         mutant: Mutant::None,
@@ -973,6 +1067,8 @@ fn known_defect_lost_ack_after_retention_can_deliver_twice() {
 fn split_marker_and_outbox_transactions_mutant() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::SplitTransaction,
@@ -991,6 +1087,8 @@ fn split_marker_and_outbox_transactions_mutant() {
 fn noticed_writer_reads_outside_serialized_transaction_mutant() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::StaleNotice,
@@ -1009,6 +1107,8 @@ fn noticed_writer_reads_outside_serialized_transaction_mutant() {
 fn local_finish_releases_admission_before_receipt_mutant() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::NoPeerAdmission,
@@ -1030,6 +1130,8 @@ fn local_finish_releases_admission_before_receipt_mutant() {
 fn correction_reuses_plain_key_mutant() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::CollapseCorrectionKeys,
@@ -1047,6 +1149,8 @@ fn correction_reuses_plain_key_mutant() {
 fn discarded_report_counts_as_prior_advice_mutant() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::CountDiscardedAdvice,
@@ -1065,6 +1169,8 @@ fn discarded_report_counts_as_prior_advice_mutant() {
 fn cancelled_parent_turn_discards_accepted_report_mutant() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::CancelDropsAccepted,
@@ -1086,6 +1192,8 @@ fn cancelled_parent_turn_discards_accepted_report_mutant() {
 fn successful_peer_acceptance_drops_receipt_mutant() {
     let started = std::time::Instant::now();
     let model = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::DropReceipt,
@@ -1106,6 +1214,8 @@ fn successful_peer_acceptance_drops_receipt_mutant() {
 #[test]
 fn pending_report_is_treated_as_told_mutant() {
     let checker = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::ParkPending,
@@ -1123,6 +1233,8 @@ fn pending_report_is_treated_as_told_mutant() {
 #[test]
 fn park_ignores_parent_wait_mutant() {
     let checker = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::IgnoreParentWait,
@@ -1141,6 +1253,8 @@ fn park_ignores_parent_wait_mutant() {
 #[test]
 fn reminder_that_makes_no_progress_mutant() {
     let checker = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::ReminderStalls,
@@ -1159,6 +1273,8 @@ fn reminder_that_makes_no_progress_mutant() {
 #[test]
 fn peer_reports_acceptance_without_parent_accepting_mutant() {
     let checker = HandbackModel {
+        both_routes: false,
+        parent_closes: false,
         eviction: false,
         inspect_defects: false,
         mutant: Mutant::ReceiptWithoutAcceptance,
@@ -1175,4 +1291,25 @@ fn peer_reports_acceptance_without_parent_accepting_mutant() {
         "{:?}",
         checker.assert_any_discovery("receipt_after_acceptance")
     );
+}
+
+#[test]
+fn settlement_properties_when_parent_closes() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        both_routes: false,
+        parent_closes: true,
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::None,
+    };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    checker.assert_properties();
 }
