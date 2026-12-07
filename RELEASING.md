@@ -24,17 +24,17 @@ packages. Runtime guides live in the controller crate that embeds them.
 ## Preflight without publishing
 
 A preparation merge that must not publish carries `[release-preflight]` in its
-merge-commit subject. The daemon image workflow keeps the merge from moving
-`ghcr.io/brokkai/mjolnir/daemon:latest`, and the scheduled Nightly workflow
-leaves the commit for the release phase instead of tagging it. Pushes to a
-topic branch do not match the image, Nightly, or documentation publication
-triggers.
+merge-commit subject. The daemon image, session-base image, documentation, and
+Nightly workflows all use that marker to keep the merge from publishing. Pushes
+to a topic branch do not match those master publication triggers.
 
-After the preparation merge, dispatch the release workflow at the exact release
-commit with the proposed tag:
+After the preparation merge, dispatch the release workflow with both the
+proposed tag and the exact merged commit:
 
 ```sh
-gh workflow run release.yml --ref master -f preflight_tag=vX.Y.Z
+gh workflow run release.yml --ref master \
+  -f preflight_tag=vX.Y.Z \
+  -f preflight_commit=<prepared-commit>
 ```
 
 A `preflight_tag` run executes CI, every platform build and archive assembly,
@@ -45,6 +45,22 @@ exact commit. It does not create a tag or GitHub Release, push a container tag,
 dispatch registry publishing, or send the Discord announcement. Re-run this
 mode after any change to release inputs; the tag-triggered release below remains
 the only publication trigger.
+
+Exercise the production GitHub OIDC identities without uploading anything:
+
+```sh
+gh workflow run publish.yml --ref master \
+  -f release_tag=vX.Y.Z -f release_commit=<prepared-commit> \
+  -f publish=false -f authorization_only=true
+gh workflow run publish-npm.yml --ref master \
+  -f release_tag=vX.Y.Z -f release_commit=<prepared-commit> \
+  -f publish=false -f authorization_only=true
+```
+
+The crates.io job exchanges GitHub OIDC for a temporary token and lists every
+crate's trusted-publisher configuration. The npm job performs npm's per-package
+OIDC token exchanges. Both artifacts identify the exact commit and record
+`publication: false`; neither job packages or publishes a release.
 
 Every platform archive contains `release-manifest.json`, which names the tag,
 workspace version, exact Git commit, target triple, payload paths, SHA-256

@@ -117,6 +117,7 @@ test('a release publishes its version image and leaves :latest to master', () =>
 // publication steps remain unreachable from its dispatch input.
 test('preflight packages every deliverable without dispatching publication', () => {
   assert.match(release, /preflight_tag:/);
+  assert.match(release, /if: inputs\.preflight_tag != '' \|\| needs\.verify-version\.outputs\.publish_release == 'true'/);
   assert.match(release, /publish: \$\{\{ inputs\.preflight_tag && 'false' \|\| 'true' \}\}/);
   assert.match(release, /name: Package crates preflight/);
   assert.match(release, /name: Package npm preflight/);
@@ -463,3 +464,37 @@ ${curlBody}`, { mode: 0o755 });
     assert.ok(files.includes('brokkai-mjolnir-linux-arm64-gnu-1.2.3.ready'));
   });
 }
+
+const docsWorkflow = readFileSync(join(root, '.github/workflows/docs.yml'), 'utf8');
+const sessionBaseWorkflow = readFileSync(join(root, '.github/workflows/publish-session-base-image.yml'), 'utf8');
+test('a preparation merge cannot deploy docs or publish the session-base image', () => {
+  for (const workflow of [docsWorkflow, sessionBaseWorkflow]) {
+    assert.match(workflow, /!contains\(github\.event\.head_commit\.message \|\| '', '\[release-preflight\]'\)/);
+  }
+});
+
+test('release preflight pins every CI consumer to the exact merged commit', () => {
+  assert.match(release, /preflight_commit:/);
+  assert.match(release, /inputs\.preflight_commit \|\| github\.sha/);
+  assert.match(release, /commit: \$\{\{ needs\.verify-version\.outputs\.commit \}\}/);
+  const ci = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
+  assert.match(ci, /commit:\n[\s\S]*type: string/);
+  assert.equal((ci.match(/ref: \$\{\{ env\.CI_COMMIT \}\}/g) || []).length, 10);
+});
+
+test('trusted-publisher preflight uses the production identities without publishing', () => {
+  const crates = readFileSync(join(root, '.github/workflows/publish.yml'), 'utf8');
+  const npm = readFileSync(join(root, '.github/workflows/publish-npm.yml'), 'utf8');
+  const cratesAuthorize = crates.split('  authorize:\n')[1].split(/\n  [\w-]+:\n/)[0];
+  const npmAuthorize = npm.split('  authorize:\n')[1].split(/\n  [\w-]+:\n/)[0];
+  assert.match(crates, /if: \$\{\{ !inputs\.authorization_only \}\}/);
+  assert.match(cratesAuthorize, /environment: crates-io/);
+  assert.match(cratesAuthorize, /id-token: write/);
+  assert.match(cratesAuthorize, /verify-trusted-publishing\.mjs crates/);
+  assert.doesNotMatch(cratesAuthorize, /cargo publish/);
+  assert.match(npm, /!inputs\.authorization_only &&/);
+  assert.match(npmAuthorize, /environment: npm-publish/);
+  assert.match(npmAuthorize, /id-token: write/);
+  assert.match(npmAuthorize, /verify-trusted-publishing\.mjs npm/);
+  assert.doesNotMatch(npmAuthorize, /npm publish/);
+});
