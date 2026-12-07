@@ -126,8 +126,20 @@ fn acp_supervisor_drains_large_reply_after_bridge_exits() {
 
 #[test]
 fn acp_supervisor_reports_nonzero_bridge_exit() {
-    let (status, _) = supervised_bridge("exit 42");
+    let (status, output) = supervised_bridge(concat!(
+        "$bytes = New-Object byte[] 32768; ",
+        "for ($i=0; $i -lt $bytes.Length; $i++) { $bytes[$i] = $i % 251 }; ",
+        "$s=[Console]::OpenStandardOutput(); ",
+        "$s.Write($bytes,0,$bytes.Length); $s.Flush(); exit 42",
+    ));
     assert!(!status.success());
+    assert_eq!(output.len(), 32 * 1024);
+    assert!(
+        output
+            .iter()
+            .enumerate()
+            .all(|(i, byte)| *byte == (i % 251) as u8)
+    );
 }
 
 #[test]

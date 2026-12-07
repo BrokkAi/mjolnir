@@ -286,15 +286,21 @@ pub async fn run_acp_supervisor(spec: AcpSupervisorSpec) -> Result<()> {
             output.flush()
         })();
         if let Err(Err(error)) = done_tx.send(result) {
-            tracing::warn!(%error, "write ACP supervisor stdout");
+            tracing::debug!(%error, "write ACP supervisor stdout after retirement");
         }
     });
-    run_acp_supervisor_with_streams(spec, stdin, stdout).await?;
-    tokio::time::timeout(std::time::Duration::from_secs(2), done_rx)
-        .await
-        .context("timed out flushing ACP supervisor output")?
-        .context("ACP supervisor output thread stopped")?
-        .context("write ACP supervisor output")
+    let (result, flush_deadline) =
+        run_acp_supervisor_with_streams_outcome(spec, stdin, stdout).await;
+    let flush_result = if let Some(deadline) = flush_deadline {
+        match tokio::time::timeout_at(deadline, done_rx).await {
+            Ok(Ok(result)) => result.context("write ACP supervisor output"),
+            Ok(Err(error)) => Err(error).context("ACP supervisor output thread stopped"),
+            Err(_) => Err(anyhow::anyhow!("timed out flushing ACP supervisor output")),
+        }
+    } else {
+        Ok(())
+    };
+    result.and(flush_result)
 }
 
 struct SupervisedBridgeTree {
@@ -402,11 +408,40 @@ impl SupervisedBridgeTree {
     }
 }
 
+#[cfg(any(unix, test))]
 pub(crate) async fn run_acp_supervisor_with_streams<R, W>(
+    spec: AcpSupervisorSpec,
+    parent_stdin: R,
+    parent_stdout: W,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_acp_supervisor_with_streams_outcome(spec, parent_stdin, parent_stdout)
+        .await
+        .0
+}
+
+async fn run_acp_supervisor_with_streams_outcome<R, W>(
+    spec: AcpSupervisorSpec,
+    parent_stdin: R,
+    parent_stdout: W,
+) -> (Result<()>, Option<tokio::time::Instant>)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_acp_supervisor_with_streams_inner(spec, parent_stdin, parent_stdout)
+        .await
+        .unwrap_or_else(|error| (Err(error), None))
+}
+
+async fn run_acp_supervisor_with_streams_inner<R, W>(
     spec: AcpSupervisorSpec,
     mut parent_stdin: R,
     mut parent_stdout: W,
-) -> Result<()>
+) -> Result<(Result<()>, Option<tokio::time::Instant>)>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -525,19 +560,22 @@ where
     if let Some(tree) = tree.take() {
         tree.finish_cleanup().await?;
     }
-    if let Some(error) = forwarding_error {
-        return Err(error);
-    }
-    if bridge_ended
+    let flush_deadline = (bridge_ended && drain_timeout_error.is_none()).then_some(deadline);
+    let result = if let Some(error) = forwarding_error {
+        Err(error)
+    } else if bridge_ended
         && let Some(status) = status
         && !status.success()
     {
-        bail!("supervised ACP bridge exited with {status}");
-    }
-    if let Some(error) = drain_timeout_error {
-        return Err(error);
-    }
-    Ok(())
+        Err(anyhow::anyhow!(
+            "supervised ACP bridge exited with {status}"
+        ))
+    } else if let Some(error) = drain_timeout_error {
+        Err(error)
+    } else {
+        Ok(())
+    };
+    Ok((result, flush_deadline))
 }
 
 // SIGKILL delivery is asynchronous. Only a vanished group acknowledges that
