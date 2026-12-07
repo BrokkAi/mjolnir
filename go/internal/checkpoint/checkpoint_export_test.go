@@ -170,11 +170,13 @@ func TestAPlainProjectDirectoryIsRecordedButNeverCapturedOrRestored(t *testing.T
 		Git:                 core.GitCaptureCaptured{},
 		GitOrdinal:          nil,
 		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
 		GitCaptureTimes:     &map[string]string{},
+		HistoryOnly:         false,
 		GitNotices:          []string{},
 	}
 	synthesized := checkpointMust(SynthesizeMirrorArchive(temp, &mirror, spec.CanonicalSession, spec.Session,
-		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository.Metadata}, temp))(t)
+		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository.Metadata}, nil, temp))(t)
 	synthesizedArchive := checkpointMust(ReadArchiveVerified(synthesized.Path))(t)
 	if !core.ValueEqual(synthesizedArchive.Manifest.Repositories[0].Metadata, repository.Metadata) {
 		t.Fatalf("synthesized metadata = %+v, want %+v", synthesizedArchive.Manifest.Repositories[0].Metadata, repository.Metadata)

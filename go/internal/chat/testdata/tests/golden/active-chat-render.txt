@@ -1770,7 +1770,7 @@ prompt rect=Rect { x: 3, y: 17, width: 75, height: 3 }
 │                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-Tab pane · PgUp/PgDn transcript │ ctrl+b then b panes · q detach · : / ? palette
+Tab pane · ↑/↓ scroll · PgUp/PgDn page │ ctrl+b then q detach · : / ? palette
 
 cursor=Ok(Position { x: 0, y: 0 })
 
@@ -1798,5 +1798,32 @@ cursor=Ok(Position { x: 0, y: 0 })
 │                                                                              │
 ╰─────────────────────────────────────────────────── Enter  send   /  commands ╯
 Tab pane · Ctrl-V paste · Enter send │ ctrl+b then q detach · : / ? palette
+
+cursor=Ok(Position { x: 3, y: 17 })
+
+=== transcript with keyboard focus (80x24) ===
+╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ No messages yet — send a prompt to begin.                                   ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭  mic ────────────────────────────────────────────────────────────────────────╮
+│> What would you like to build?                                               │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Tab pane · ↑/↓ scroll · PgUp/PgDn page │ ctrl+b then q detach · : / ? palette
 
 cursor=Ok(Position { x: 3, y: 17 })

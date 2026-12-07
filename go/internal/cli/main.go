@@ -661,6 +661,19 @@ const (
 	setupPlatformMacos setupPlatform = "macos"
 )
 
+// daemonRunArgs are the arguments of the hidden `mj daemon-run`.
+type daemonRunArgs struct {
+	// launchID is the ID of the launch that started this daemon, hidden.
+	launchID *string
+}
+
+// bind declares the daemon-run options on cmd.
+func (args *daemonRunArgs) bind(cmd *cobra.Command, run func() error) {
+	meta := clapOf(cmd)
+	meta.option("launch_id", "", storeOptional(&args.launchID), hidden())
+	leaf(cmd, run)
+}
+
 // runMain is the part of Rust's main that runs once the command line is
 // parsed: a removed command's notice (exit 2, clap's usage status), the
 // daemon-wait-exit helper before anything else starts, the open file limit,
@@ -721,7 +734,13 @@ func runMain(parsed cli) error {
 			return err
 		}
 	}
-	result := runLoggingPanics(parsed)
+	var logFile *string
+	if log != nil {
+		if name, ok := log.FileName(); ok {
+			logFile = &name
+		}
+	}
+	result := runLoggingPanics(parsed, logFile)
 	if result != nil {
 		var exit *exitStatus
 		if !errors.As(result, &exit) {
@@ -738,19 +757,24 @@ func runMain(parsed cli) error {
 		_, _ = io.WriteString(os.Stderr, core.MainErrorReport(result))
 		return &exitStatus{code: int(core.StoreOwnedExitCode)}
 	}
+	var superseded core.SupersededDaemonLaunch
+	if daemonRun && result != nil && errors.As(result, &superseded) {
+		_, _ = io.WriteString(os.Stderr, core.MainErrorReport(result))
+		return &exitStatus{code: int(core.SupersededLaunchExitCode)}
+	}
 	return result
 }
 
 // runLoggingPanics is run with a panic's report sent to the log, as Rust's
 // panic hook does, before the panic goes on.
-func runLoggingPanics(parsed cli) error {
+func runLoggingPanics(parsed cli, logFile *string) error {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			logPanic(recovered)
 			panic(recovered)
 		}
 	}()
-	return run(parsed)
+	return run(parsed, logFile)
 }
 
 // maxRuntimeThreads is the cap Rust puts on Tokio's worker threads: the
@@ -762,11 +786,11 @@ const maxRuntimeThreads = 16
 // run runs the parsed command and the bounded shutdown that follows. The
 // dashboard's startup update check and its detach notice run with the
 // dashboard, which is not ported.
-func run(parsed cli) error {
+func run(parsed cli, logFile *string) error {
 	runtime := core.CurrentRuntime()
 	ctx := context.Background()
 	_, daemon := parsed.command.(commandDaemonRun)
-	result := runCommand(ctx, parsed.command, parsed.workspace, parsed.noSplash)
+	result := runCommand(ctx, parsed.command, parsed.workspace, parsed.noSplash, logFile)
 	if daemon {
 		shutdownDaemonRuntime(runtime)
 	} else {
@@ -1170,7 +1194,7 @@ func stdinAndStdoutAreTerminals() bool {
 // DashboardExit and takes the startup update notice (mj-controller's
 // StartupUpdateNotice); both belong to the dashboard, which is not ported, so
 // the Go declaration returns only the error until dashboard.rs is.
-func runCommand(ctx context.Context, parsed command, requestedWorkspace *string, noSplash bool) error {
+func runCommand(ctx context.Context, parsed command, requestedWorkspace *string, noSplash bool, logFile *string) error {
 	// The dashboard, `go` and `simple` first ask a computer that never ran a
 	// daemon where it runs; the question belongs to the dashboard and runs
 	// with it.
@@ -1199,6 +1223,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandDaemon:
 		return runDaemonCommand(ctx, parsed.args)
 	case commandDaemonRun:
+		// daemon::run_daemon_process(parsed.args.launchID, logFile) is the
+		// daemon, which this build does not have.
 		return fmt.Errorf("mj daemon-run: %w", errNotPorted)
 	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin:
 		panic("internal command runs before anything else starts")

@@ -202,6 +202,7 @@ func (r LifecycleFailureReason) String() string {
 func (r LifecycleFailureReason) Error() string { return r.String() }
 
 type RegisterSubagentRequest struct {
+	SpawnWorktree       *core.SpawnWorktree
 	NoGithubCredentials bool
 	Kind                core.SubagentKind
 	Orchestrator        bool

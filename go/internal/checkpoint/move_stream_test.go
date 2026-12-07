@@ -110,6 +110,31 @@ func TestStreamsOver128KiBThroughRealPipeWithSkipAndSHA256(t *testing.T) {
 	if checkpointExists(filepath.Join(dstKeep, "skip-me.txt")) {
 		t.Fatal("skipped path must not be extracted")
 	}
+
+	// The legacy stream framing also carries keep data with an empty archive
+	// section when the real archive comes from a live mirror.
+	empty := filepath.Join(dir, "empty")
+	receivedEmpty := filepath.Join(dir, "received-empty")
+	secondKeep := filepath.Join(dir, "second-keep")
+	if err := os.WriteFile(empty, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	var framed bytes.Buffer
+	if _, err := WriteMoveStream(&framed, empty, &srcKeep, []string{"skip-me.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReceiveMoveStream(&framed, receivedEmpty, moveStreamSHA(nil), &secondKeep); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(receivedEmpty); err != nil || len(got) != 0 {
+		t.Fatalf("received empty archive: %d bytes, %v", len(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(secondKeep, "nested/big.bin")); err != nil || !bytes.Equal(got, keepBig) {
+		t.Fatalf("second keep big differs: %v", err)
+	}
+	if checkpointExists(filepath.Join(secondKeep, "skip-me.txt")) {
+		t.Fatal("skipped path must not be extracted")
+	}
 }
 
 func TestRejectsSHA256MismatchAndTruncatedStream(t *testing.T) {

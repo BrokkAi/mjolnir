@@ -3,9 +3,9 @@ use super::DashboardContext;
 use anyhow::{Context, Result};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use mj_client::daemon::login_terminal::{TerminalInput, TerminalOutput};
+use mj_core::runtime::AbortOnDropHandle;
 use mj_tui::login_terminal::LoginPane;
 use tokio::sync::mpsc;
-use tokio_util::task::AbortOnDropHandle;
 
 pub(super) enum Update {
     Ready,

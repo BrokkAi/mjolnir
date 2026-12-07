@@ -273,6 +273,7 @@ func isSubscriptionOwner(state *core.StateState, session *core.SessionRecord) bo
 // `stop` CancellationToken). Poll progress lives only in the database; a
 // replacement daemon can resume from the same repo cursors and event keys.
 func Run(ctx context.Context, host GithubWatchHost) error {
+	failures := map[ownerRepo]feedFailure{}
 	for {
 		delay := configRecheckInterval
 		if snapshot := host.GithubWatchSnapshot(); snapshot.Enabled {
@@ -280,6 +281,8 @@ func Run(ctx context.Context, host GithubWatchHost) error {
 			// where Rust's Duration::from_secs does not.
 			seconds := min(snapshot.Config.IntervalSeconds, uint64(maxInterval/time.Second))
 			delay = max(time.Duration(seconds)*time.Second, minInterval)
+		} else {
+			clear(failures)
 		}
 		timer := time.NewTimer(delay)
 		select {
@@ -293,9 +296,10 @@ func Run(ctx context.Context, host GithubWatchHost) error {
 		}
 		snapshot := host.GithubWatchSnapshot()
 		if !snapshot.Enabled {
+			clear(failures)
 			continue
 		}
-		err := pollCycle(ctx, host, snapshot)
+		err := pollCycleWithBackoff(ctx, host, snapshot, failures)
 		// Ending ctx abandons the cycle, as dropping Rust's future does.
 		if ctx.Err() != nil {
 			return nil
@@ -349,7 +353,21 @@ func bufferUnordered[T, R any](items []T, limit int, work func(T) R) []R {
 	return results
 }
 
-func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot) error {
+// feedFailure is a repository feed's backoff after consecutive failures: the
+// count, when the feed may be polled again, and the configuration it failed
+// under.
+type feedFailure struct {
+	count    uint32
+	deadline time.Time
+	config   core.GithubWatchConfig
+}
+
+// feedFailureCeiling is the longest a failing feed waits: a quarter-hour
+// ceiling limits post-recovery staleness while cutting failing requests
+// about 15x relative to the default polling interval.
+const feedFailureCeiling = 15 * time.Minute
+
+func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot, failures map[ownerRepo]feedFailure) error {
 	config, state := snapshot.Config, &snapshot.State
 	repos := sessionsByGithubRepo(state)
 	activeWorkersByOwner := map[string][]string{}
@@ -372,41 +390,71 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 	}
 	control := newPollControl(host.GithubEventsEnabled)
 	// Each stage completes before the next so a tool can see the feed acquired above.
-	keys := slices.SortedFunc(maps.Keys(repos), compareOwnerRepo)
-	results := bufferUnordered(keys, repositoryConcurrency, func(key ownerRepo) error {
-		owner, repo := key.Owner, key.Repo
-		token, err := host.GithubTokenForRepository(ctx, owner, repo, repos[key][0].ID)
-		if err != nil {
-			return err
+	maps.DeleteFunc(failures, func(key ownerRepo, failure feedFailure) bool {
+		_, live := repos[key]
+		return !live || failure.config != config
+	})
+	eligible := slices.DeleteFunc(slices.SortedFunc(maps.Keys(repos), compareOwnerRepo), func(key ownerRepo) bool {
+		failure, failed := failures[key]
+		return failed && failure.deadline.After(time.Now())
+	})
+	type feedResult struct {
+		key      ownerRepo
+		previous *feedFailure
+		err      error
+	}
+	results := bufferUnordered(eligible, repositoryConcurrency, func(key ownerRepo) feedResult {
+		var previous *feedFailure
+		if failure, failed := failures[key]; failed {
+			previous = &failure
 		}
-		api, err := newGithubAPIWithControl(config.APIBase, token, control)
-		if err != nil {
-			return err
-		}
-		cursor, err := blockingDB(func() (store.GithubRepoCursor, error) {
-			return store.GithubRepoCursorFor(owner, repo)
-		})
-		if err != nil {
-			return err
-		}
-		if err := recordRepository(ctx, owner, repo, &cursor, api); err != nil {
-			return err
-		}
-		if err := reconcileRepository(ctx, owner, repo, api, time.Now().UTC()); err != nil {
-			if isGithubEventsDisabled(err) {
+		return feedResult{key, previous, func() error {
+			owner, repo := key.Owner, key.Repo
+			token, err := host.GithubTokenForRepository(ctx, owner, repo, repos[key][0].ID)
+			if err != nil {
 				return err
 			}
-			slog.Warn("GitHub reconciliation failed", "error", err.Error())
-		}
-		return nil
+			api, err := newGithubAPIWithControl(config.APIBase, token, control)
+			if err != nil {
+				return err
+			}
+			cursor, err := blockingDB(func() (store.GithubRepoCursor, error) {
+				return store.GithubRepoCursorFor(owner, repo)
+			})
+			if err != nil {
+				return err
+			}
+			if err := recordRepository(ctx, owner, repo, &cursor, api); err != nil {
+				return err
+			}
+			if err := reconcileRepository(ctx, owner, repo, api, time.Now().UTC()); err != nil {
+				if isGithubEventsDisabled(err) {
+					return err
+				}
+				slog.Warn("GitHub reconciliation failed", "error", err.Error())
+			}
+			return nil
+		}()}
 	})
-	for _, err := range results {
+	for _, result := range results {
 		switch {
-		case err == nil:
-		case isGithubEventsDisabled(err):
-			return err
+		case result.err == nil:
+			delete(failures, result.key)
+		case isGithubEventsDisabled(result.err):
+			return result.err
 		default:
-			slog.Warn("GitHub feed failed", "error", err.Error())
+			var count uint32
+			if result.previous != nil {
+				count = result.previous.count
+			}
+			count = saturatingAddUint32(count, 1)
+			// The interval is clamped to [minInterval, maxInterval] first,
+			// so the seconds below cannot overflow where a Duration would.
+			seconds := max(min(config.IntervalSeconds, uint64(maxInterval/time.Second)), uint64(minInterval/time.Second))
+			delay := time.Duration(min(seconds*uint64(count), uint64(feedFailureCeiling/time.Second))) * time.Second
+			failures[result.key] = feedFailure{count: count, deadline: time.Now().Add(delay), config: config}
+			slog.Warn("GitHub feed failed", "owner", result.key.Owner, "repo", result.key.Repo,
+				"error", result.err.Error(), "retry_seconds", uint64(delay/time.Second))
 		}
 	}
 	for actor := range state.Sessions.Values() {
@@ -1525,6 +1573,18 @@ var githubCredentials = struct {
 // credentialState is the shared state of token's credential; nil is
 // anonymous access.
 func credentialState(token *string) *githubCredentialState {
+	key := credentialKey(token)
+	githubCredentials.Lock()
+	defer githubCredentials.Unlock()
+	state, ok := githubCredentials.states[key]
+	if !ok {
+		state = newGithubCredentialState()
+		githubCredentials.states[key] = state
+	}
+	return state
+}
+
+func credentialKey(token *string) [32]byte {
 	digest := sha256.New()
 	if token != nil {
 		digest.Write([]byte("token\x00"))
@@ -1534,14 +1594,7 @@ func credentialState(token *string) *githubCredentialState {
 	}
 	var key [32]byte
 	copy(key[:], digest.Sum(nil))
-	githubCredentials.Lock()
-	defer githubCredentials.Unlock()
-	state, ok := githubCredentials.states[key]
-	if !ok {
-		state = newGithubCredentialState()
-		githubCredentials.states[key] = state
-	}
-	return state
+	return key
 }
 
 // isLoopbackHost: host is the URL's host as url::Url::host_str gives it, so
@@ -1576,8 +1629,9 @@ type queryParam struct {
 }
 
 // newGithubAPIWithControl is GithubApi::new_with_control: HTTPS, or plain
-// HTTP to a loopback host; no redirects; requests time out after
-// apiTimeout.
+// HTTP to a loopback host; a redirect is followed only within the base URL's
+// origin, for api.github.com or a loopback host, from a `/repos/` request;
+// requests time out after apiTimeout.
 func newGithubAPIWithControl(base string, token *string, control pollControl) (*githubAPI, error) {
 	parsed, err := url.Parse(base)
 	if err != nil {
@@ -1601,6 +1655,7 @@ func newGithubAPIWithControl(base string, token *string, control pollControl) (*
 	headers.Set("Accept", "application/vnd.github+json")
 	headers.Set("User-Agent", "mjolnir/"+core.PackageVersion)
 	targets.InstallRustlsCryptoProvider()
+	allowedHost := asciiEqualFold(host, "api.github.com") || isLoopbackHost(host)
 	if token != nil {
 		value := "Bearer " + *token
 		if !headerValueVisible(value) {
@@ -1612,14 +1667,47 @@ func newGithubAPIWithControl(base string, token *string, control pollControl) (*
 		base: strings.TrimRight(base, "/"),
 		client: &http.Client{
 			Timeout: apiTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
+			CheckRedirect: func(attempt *http.Request, previous []*http.Request) error {
+				if allowedHost && sameOrigin(attempt.URL, parsed) &&
+					len(previous) > 0 && strings.HasPrefix(previous[0].URL.EscapedPath(), "/repos/") {
+					if slices.ContainsFunc(previous, func(request *http.Request) bool { return request.URL.String() == attempt.URL.String() }) {
+						return errors.New("GitHub redirect loop")
+					}
+					return nil
+				}
+				return fmt.Errorf("refused GitHub redirect to %s", attempt.URL)
 			},
 		},
 		headers:    headers,
 		credential: credential,
 		control:    control,
 	}, nil
+}
+
+// sameOrigin is `url::Url::origin` equality for two http(s) URLs: scheme,
+// host and port, with the scheme's default port filled in.
+func sameOrigin(left, right *url.URL) bool {
+	return strings.EqualFold(left.Scheme, right.Scheme) &&
+		originHost(left) == originHost(right) &&
+		originPort(left) == originPort(right)
+}
+
+func originHost(parsed *url.URL) string {
+	host := parsed.Hostname()
+	if address, err := netip.ParseAddr(host); err == nil {
+		return address.String()
+	}
+	return strings.ToLower(host)
+}
+
+func originPort(parsed *url.URL) string {
+	if port := parsed.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(parsed.Scheme, "https") {
+		return "443"
+	}
+	return "80"
 }
 
 // urlHostString is url::Url::host_str: an IPv6 address keeps its brackets.
@@ -1784,15 +1872,17 @@ func (a *githubAPI) get(ctx context.Context, path string, query []queryParam) (g
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return githubResponse{}, fmt.Errorf("request GitHub REST API: %w", err)
+		return githubResponse{}, fmt.Errorf("build GitHub REST API request: %w", err)
 	}
 	request.Header = a.headers.Clone()
+	original := request.URL.String()
 	response, err := a.client.Do(request)
 	if err != nil {
 		return githubResponse{}, fmt.Errorf("request GitHub REST API: %w", err)
 	}
 	defer response.Body.Close()
 	a.recordRateLimit(response)
+	destination := response.Request.URL
 	observed := time.Now()
 	if date := response.Header.Get("Date"); date != "" && headerValueVisible(date) {
 		if parsed, ok := core.ParseChronoRFC2822(date); ok {
@@ -1822,7 +1912,87 @@ func (a *githubAPI) get(ctx context.Context, path string, query []queryParam) (g
 	if err != nil {
 		return githubResponse{}, fmt.Errorf("decode GitHub REST API response: %w", err)
 	}
+	if destination.String() != original {
+		reportRepositoryRedirect(request.URL, destination, value)
+	}
 	return githubResponse{value: value, notModified: false, observedAt: observedAt}, nil
+}
+
+// urlPathSegments is `url::Url::path_segments`: the percent-encoded path
+// after its leading slash, split at slashes.
+func urlPathSegments(parsed *url.URL) []string {
+	path := parsed.EscapedPath()
+	if path == "" {
+		return []string{""}
+	}
+	return strings.Split(strings.TrimPrefix(path, "/"), "/")
+}
+
+// repositoryRedirectIdentity is the old `owner/repo`, the numeric repository
+// ID and the canonical name of a repository that a `/repos/` request was
+// redirected away from; false when the redirect is not one.
+func repositoryRedirectIdentity(original, destination *url.URL, value any) (old, id, name string, ok bool) {
+	oldSegments := urlPathSegments(original)
+	newSegments := urlPathSegments(destination)
+	if len(oldSegments) < 3 || oldSegments[0] != "repos" || len(newSegments) < 2 || newSegments[0] != "repositories" || newSegments[1] == "" {
+		return "", "", "", false
+	}
+	for i := 0; i < len(newSegments[1]); i++ {
+		if newSegments[1][i] < '0' || newSegments[1][i] > '9' {
+			return "", "", "", false
+		}
+	}
+	item := value
+	if items, isArray := jsonArray(value); isArray && len(items) > 0 {
+		item = items[0]
+	}
+	if fullName, isString := jsonStr(jsonIndex(jsonIndex(item, "repository"), "full_name")); isString {
+		name = fullName
+	} else if canonical, found := canonicalRepositoryName(jsonIndex(item, "repository_url")); found {
+		name = canonical
+	} else {
+		name = "repository ID " + newSegments[1]
+	}
+	return oldSegments[1] + "/" + oldSegments[2], newSegments[1], name, true
+}
+
+// canonicalRepositoryName is `owner/repo` from a `repository_url` on
+// api.github.com.
+func canonicalRepositoryName(value any) (string, bool) {
+	text, isString := jsonStr(value)
+	if !isString {
+		return "", false
+	}
+	parsed, err := url.Parse(text)
+	if err != nil || parsed.Scheme != "https" || strings.ToLower(parsed.Hostname()) != "api.github.com" {
+		return "", false
+	}
+	path := urlPathSegments(parsed)
+	if len(path) == 3 && path[0] == "repos" {
+		return path[1] + "/" + path[2], true
+	}
+	return "", false
+}
+
+// reportedRedirects are the renames already warned about, once each (Rust's
+// `static REPORTED`).
+var reportedRedirects = struct {
+	sync.Mutex
+	seen map[[2]string]struct{}
+}{seen: map[[2]string]struct{}{}}
+
+func reportRepositoryRedirect(original, destination *url.URL, value any) {
+	old, id, canonical, ok := repositoryRedirectIdentity(original, destination, value)
+	if !ok {
+		return
+	}
+	reportedRedirects.Lock()
+	_, reported := reportedRedirects.seen[[2]string{old, id}]
+	reportedRedirects.seen[[2]string{old, id}] = struct{}{}
+	reportedRedirects.Unlock()
+	if !reported {
+		slog.Warn("GitHub repository renamed; update its remote", "old", old, "canonical", canonical)
+	}
 }
 
 func (a *githubAPI) waitForRateLimit(ctx context.Context) error {
@@ -1960,6 +2130,14 @@ func jsonArray(value any) ([]any, bool) {
 }
 
 // asciiLowercase is Rust's str::to_ascii_lowercase.
+// saturatingAddUint32 is u32::saturating_add.
+func saturatingAddUint32(left, right uint32) uint32 {
+	if sum := left + right; sum >= left {
+		return sum
+	}
+	return math.MaxUint32
+}
+
 func asciiLowercase(text string) string {
 	lowered := []byte(text)
 	for i, b := range lowered {

@@ -21,6 +21,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// acceptedWaiterService is the accepted outcome of a waiter service launch,
+// failing the test for any other.
+func acceptedWaiterService(t *testing.T, outcome waiterServiceOutcome) waiterServiceAccepted {
+	t.Helper()
+	accepted, ok := outcome.(waiterServiceAccepted)
+	if !ok {
+		t.Fatalf("expected an accepted service, got %#v", outcome)
+	}
+	return accepted
+}
+
 func TestDetachedDaemonCanLaunchAfterItsClientBinaryIsRemoved(t *testing.T) {
 	const stage = "MJ_TEST_REMOVED_DAEMON_EXECUTABLE"
 	if directory, ok := os.LookupEnv(stage); ok {
@@ -245,7 +256,7 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	// so the service still receives the login values and unsets nothing.
 	environment["MJ_SESSION_ID"] = "login-session"
 	environment["MJ_DAEMON_TOKEN"] = "login-token"
-	waiter, err := hostDaemonCommandWithScope(maps.Clone(environment), true, &daemonScope{systemdRun: systemdRun, runtimeDir: directory}, systemdOomSupport{scope: true, service: true})
+	waiter, err := hostDaemonCommandWithScope(maps.Clone(environment), true, &daemonScope{systemdRun: systemdRun, runtimeDir: directory}, systemdOomSupport{scope: true, service: true}, nil)
 	check(t, err)
 	if !slices.Contains(waiter.Args[1:], "--scope") {
 		t.Fatalf("waiter args %q", waiter.Args)
@@ -264,10 +275,12 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	waiter.Env = setCommandEnv(waiter.Env, "XDG_RUNTIME_DIR", "waiter-runtime-conflict")
 	waiter.Env = setCommandEnv(waiter.Env, "DBUS_SESSION_BUS_ADDRESS", "waiter-bus-conflict")
 	log := filepath.Join(directory, "daemon.log")
-	pid, _, controlEnvironment, launched, err := launchWaiterService(waiter, environment, true, systemdRun, directory, log, true)
+	outcome, err := launchWaiterService(waiter, environment, true, systemdRun, directory, log, true, nil)
 	check(t, err)
-	if !launched || pid == nil || *pid != 123 {
-		t.Fatalf("launched %v, PID %v", launched, pid)
+	accepted := acceptedWaiterService(t, outcome)
+	pid, controlEnvironment := accepted.pid, accepted.environment
+	if pid == nil || *pid != 123 {
+		t.Fatalf("PID %v", pid)
 	}
 	if controlEnvironment["XDG_RUNTIME_DIR"] != directory || controlEnvironment["DBUS_SESSION_BUS_ADDRESS"] != selectedBus {
 		t.Fatalf("control environment %v", controlEnvironment)
@@ -291,6 +304,18 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 		if !slices.Contains(args, want) {
 			t.Fatalf("missing argument %q in %q", want, args)
 		}
+	}
+	cleanEnvironment := 0
+	for _, arg := range args {
+		if arg == "--clean-environment" {
+			cleanEnvironment++
+		}
+	}
+	if cleanEnvironment != 1 {
+		t.Fatalf("--clean-environment appears %d times in %q", cleanEnvironment, args)
+	}
+	if !slices.Contains(args, "--keep-env=MJ_TEST_SECRET") {
+		t.Fatalf("missing --keep-env=MJ_TEST_SECRET in %q", args)
 	}
 	if strings.Contains(string(captured), "secret value") {
 		t.Fatal("a value reached the arguments")
@@ -328,10 +353,11 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 		t.Fatalf("environment arguments %q\nwant %q", got, wantEnvironment)
 	}
 	check(t, os.WriteFile(systemctl, []byte("#!/bin/sh\nprintf '0\\n'\n"), 0o755))
-	pid, _, _, launched, err = launchWaiterService(waiter, environment, true, systemdRun, directory, log, false)
+	outcome, err = launchWaiterService(waiter, environment, true, systemdRun, directory, log, false, nil)
 	check(t, err)
-	if !launched || pid == nil || *pid != 0 {
-		t.Fatalf("an exited service reports MainPID zero: launched %v, PID %v", launched, pid)
+	pid = acceptedWaiterService(t, outcome).pid
+	if pid == nil || *pid != 0 {
+		t.Fatalf("an exited service reports MainPID zero: PID %v", pid)
 	}
 	captured, err = os.ReadFile(capture)
 	check(t, err)
@@ -355,7 +381,7 @@ func TestAmbiguousSystemdStartOnlyFallsBackForInactiveOrMissingUnit(t *testing.T
 		check(t, os.Chmod(path, 0o755))
 	}
 	env := map[string]string{"PATH": dir, "MJ_TEST_UNIT_STATE": state}
-	waiter, err := hostDaemonCommandWithScope(maps.Clone(env), true, &daemonScope{systemdRun: run, runtimeDir: dir}, systemdOomSupport{})
+	waiter, err := hostDaemonCommandWithScope(maps.Clone(env), true, &daemonScope{systemdRun: run, runtimeDir: dir}, systemdOomSupport{}, nil)
 	check(t, err)
 	if slices.Contains(waiter.Args[1:], "OOMPolicy=continue") {
 		t.Fatalf("waiter args %q", waiter.Args)
@@ -374,45 +400,48 @@ func TestAmbiguousSystemdStartOnlyFallsBackForInactiveOrMissingUnit(t *testing.T
 		{"unparseable\n", true},
 	} {
 		check(t, os.WriteFile(state, []byte(entry.reply), 0o644))
-		pid, _, _, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false)
+		result, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false, nil)
 		check(t, err)
-		if launched != entry.accepted {
-			t.Fatalf("%q: launched %v", entry.reply, launched)
+		_, unknown := result.(waiterServiceUnknown)
+		if unknown != entry.accepted {
+			t.Fatalf("%q: %#v", entry.reply, result)
 		}
-		if launched && pid != nil {
-			t.Fatalf("%q: PID %d", entry.reply, *pid)
+		if !entry.accepted {
+			if _, rejected := result.(waiterServiceRejected); !rejected {
+				t.Fatalf("%q: %#v", entry.reply, result)
+			}
+		}
+	}
+	unknown := func(message string) {
+		t.Helper()
+		result, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false, nil)
+		check(t, err)
+		if _, ok := result.(waiterServiceUnknown); !ok {
+			t.Fatalf("%s: %#v", message, result)
 		}
 	}
 	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\ncase \"$*\" in *show-environment*) exit 0;; *) exit 1;; esac\n"), 0o755))
-	_, _, _, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false)
-	check(t, err)
-	if !launched {
-		t.Fatal("query failure with reachable manager stays ambiguous")
-	}
+	unknown("query failure with reachable manager stays ambiguous")
 	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\ncase \"$*\" in *show-environment*) exit 0;; *) echo 'Failed to connect to user scope bus via local transport: No such file or directory' >&2; exit 1;; esac\n"), 0o755))
-	_, _, _, launched, err = launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false)
-	check(t, err)
-	if launched {
-		t.Fatal("connection failure must fall back even if the bus recovers")
-	}
+	unknown("connection failure must fall back even if the bus recovers")
 	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexit 1\n"), 0o755))
-	_, _, _, launched, err = launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false)
-	check(t, err)
-	if launched {
-		t.Fatal("unreachable manager must fall back")
-	}
+	unknown("unreachable manager must fall back")
 	check(t, os.Remove(ctl))
-	_, _, _, launched, err = launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false)
-	check(t, err)
-	if !launched {
-		t.Fatal("query spawn failure must stay accepted")
-	}
+	unknown("query spawn failure must stay accepted")
 }
 
 func TestOomPolicySupportRequiresBothClientAndManagerVersions(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_SYSTEMD_OOM_VERSIONS") {
+		return
+	}
 	dir := t.TempDir()
 	ctl := filepath.Join(dir, "systemctl")
 	run := filepath.Join(dir, "systemd-run")
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nprintf '%s\\n' \"$MJ_TEST_MANAGER_VERSION\"\n"), 0o644))
+	check(t, os.WriteFile(run, []byte("#!/bin/sh\nprintf '%s\\n' \"$MJ_TEST_CLIENT_VERSION\"\n"), 0o644))
+	for _, file := range []string{ctl, run} {
+		check(t, os.Chmod(file, 0o755))
+	}
 	env := map[string]string{"PATH": dir}
 	for _, entry := range []struct {
 		manager, client string
@@ -427,11 +456,8 @@ func TestOomPolicySupportRequiresBothClientAndManagerVersions(t *testing.T) {
 		{"invalid", "systemd 253", false, false},
 		{"253", "invalid", false, false},
 	} {
-		check(t, os.WriteFile(ctl, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s'\n", entry.manager)), 0o644))
-		check(t, os.WriteFile(run, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s'\n", entry.client)), 0o644))
-		for _, file := range []string{ctl, run} {
-			check(t, os.Chmod(file, 0o755))
-		}
+		env["MJ_TEST_MANAGER_VERSION"] = entry.manager
+		env["MJ_TEST_CLIENT_VERSION"] = entry.client
 		if got, want := probeSystemdOomSupport(run, env), (systemdOomSupport{service: entry.service, scope: entry.scope}); got != want {
 			t.Fatalf("%q/%q: %+v, want %+v", entry.manager, entry.client, got, want)
 		}
@@ -497,16 +523,13 @@ func TestManagerProbeDetectsDisconnectionAndBoundsWait(t *testing.T) {
 // buffer so a serialized drain would deadlock.
 func TestBoundedCommandDrainsPipesAndKillsAStalledClient(t *testing.T) {
 	dir := t.TempDir()
-	script := filepath.Join(dir, "stall")
 	pidFile := filepath.Join(dir, "pid")
-	check(t, os.WriteFile(script, []byte(fmt.Sprintf("#!/bin/sh\n"+
-		"printf '%%s' \"$$\" > \"%s\"\n"+
+	command := exec.Command("/bin/sh", "-c", fmt.Sprintf("printf '%%s' \"$$\" > \"%s\"\n"+
 		"head -c 131072 /dev/zero\n"+
 		"head -c 131072 /dev/zero >&2\n"+
-		"exec /bin/sleep 30\n", pidFile)), 0o755))
-	check(t, os.Chmod(script, 0o755))
+		"exec /bin/sleep 30\n", pidFile))
 	started := time.Now()
-	output, err := core.RunWithDeadline(exec.Command(script), 2*time.Second, "systemd command")
+	output, err := core.RunWithDeadline(command, 2*time.Second, "systemd command")
 	check(t, err)
 	if time.Since(started) >= 5*time.Second {
 		t.Fatal("the deadline bounds the wait")
@@ -526,9 +549,8 @@ func TestBoundedCommandDrainsPipesAndKillsAStalledClient(t *testing.T) {
 	}
 }
 
-// A timed-out systemd acknowledgement is ambiguous: unless systemd proves
-// the unit is absent, launch waits for the instance owner instead of
-// starting a second detached waiter.
+// A timed-out systemd acknowledgement remains ambiguous even if the unit
+// is not yet visible to a query.
 func TestTimedOutSystemdQueriesKeepTheStartAmbiguous(t *testing.T) {
 	dir := t.TempDir()
 	run := filepath.Join(dir, "systemd-run")
@@ -539,20 +561,25 @@ func TestTimedOutSystemdQueriesKeepTheStartAmbiguous(t *testing.T) {
 		check(t, os.Chmod(path, 0o755))
 	}
 	environment := map[string]string{"PATH": dir}
-	waiter, err := hostDaemonCommandWithScope(maps.Clone(environment), true, &daemonScope{systemdRun: run, runtimeDir: dir}, systemdOomSupport{})
+	waiter, err := hostDaemonCommandWithScope(maps.Clone(environment), true, &daemonScope{systemdRun: run, runtimeDir: dir}, systemdOomSupport{}, nil)
 	check(t, err)
 	timeout := 300 * time.Millisecond
+	settings := waiterServiceSettings{oomPolicy: false, startTimeout: timeout, queryTimeout: timeout}
 	started := time.Now()
-	pid, _, _, launched, err := launchWaiterServiceWithTimeouts(waiter, environment, true, run, dir, filepath.Join(dir, "log"), false, timeout, timeout)
+	outcome, err := launchWaiterServiceWithTimeouts(waiter, environment, true, run, dir, filepath.Join(dir, "log"), settings, nil)
 	check(t, err)
-	if !launched {
-		t.Fatal("a timed-out start must stay ambiguous")
-	}
-	if pid != nil {
-		t.Fatalf("PID %d", *pid)
+	if _, ok := outcome.(waiterServiceUnknown); !ok {
+		t.Fatalf("outcome %#v", outcome)
 	}
 	if time.Since(started) >= 5*time.Second {
 		t.Fatal("the start wait is bounded")
+	}
+
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nprintf 'LoadState=not-found\\nActiveState=inactive\\nJob=\\n'\n"), 0o755))
+	outcome, err = launchWaiterServiceWithTimeouts(waiter, environment, true, run, dir, filepath.Join(dir, "log"), settings, nil)
+	check(t, err)
+	if _, ok := outcome.(waiterServiceUnknown); !ok {
+		t.Fatalf("outcome %#v", outcome)
 	}
 
 	// A successful start whose MainPID query stalls has an unknown PID,
@@ -560,13 +587,10 @@ func TestTimedOutSystemdQueriesKeepTheStartAmbiguous(t *testing.T) {
 	check(t, os.WriteFile(run, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o755))
 	started = time.Now()
-	pid, _, _, launched, err = launchWaiterServiceWithTimeouts(waiter, environment, true, run, dir, filepath.Join(dir, "log"), false, timeout, timeout)
+	outcome, err = launchWaiterServiceWithTimeouts(waiter, environment, true, run, dir, filepath.Join(dir, "log"), settings, nil)
 	check(t, err)
-	if !launched {
-		t.Fatal("an accepted start must still be followed")
-	}
-	if pid != nil {
-		t.Fatalf("PID %d", *pid)
+	if accepted := acceptedWaiterService(t, outcome); accepted.pid != nil {
+		t.Fatalf("PID %d", *accepted.pid)
 	}
 	if time.Since(started) >= 5*time.Second {
 		t.Fatal("the MainPID wait is bounded")
@@ -586,8 +610,10 @@ func TestUnknownWaiterRechecksUnitOnEachLivenessPoll(t *testing.T) {
 		logOffset:         0,
 		container:         nil,
 		serviceUnit:       &daemonServiceUnit{unit: "mj-daemon-test", runtimeDir: dir, environment: environment},
-		racingOwner:       false,
 		servicePIDUnknown: true,
+		startedAt:         nil,
+		priorDaemonLogs:   map[string]struct{}{},
+		launchID:          nil,
 	}
 	check(t, os.WriteFile(state, []byte("LoadState=loaded\nActiveState=active\nJob=\n"), 0o644))
 	if !launched.isAlive(context.Background()) {
@@ -619,8 +645,10 @@ func TestFailedWaiterStopsOnlyAStillLoadedService(t *testing.T) {
 		logOffset:         0,
 		container:         nil,
 		serviceUnit:       &daemonServiceUnit{unit: "mj-daemon-test", runtimeDir: dir, environment: environment},
-		racingOwner:       false,
 		servicePIDUnknown: true,
+		startedAt:         nil,
+		priorDaemonLogs:   map[string]struct{}{},
+		launchID:          nil,
 	}
 	check(t, os.WriteFile(state, []byte("not-found\n"), 0o644))
 	launched.stopFailedService(context.Background())
@@ -631,6 +659,44 @@ func TestFailedWaiterStopsOnlyAStillLoadedService(t *testing.T) {
 	launched.stopFailedService(context.Background())
 	if !pathExists(stopped) {
 		t.Fatal("a loaded unit is stopped")
+	}
+}
+
+func TestFailedWaiterServiceCleanupBoundsShowAndStop(t *testing.T) {
+	dir := t.TempDir()
+	ctl := filepath.Join(dir, "systemctl")
+	check(t, os.WriteFile(ctl, []byte(""), 0o755))
+	marker := filepath.Join(dir, "reached")
+	environment := map[string]string{"PATH": dir, "MJ_TEST_REACHED": marker}
+	launched := &launchedDaemon{
+		pid:               0,
+		logOffset:         0,
+		container:         nil,
+		serviceUnit:       &daemonServiceUnit{unit: "mj-daemon-test", runtimeDir: dir, environment: environment},
+		servicePIDUnknown: true,
+		startedAt:         nil,
+		priorDaemonLogs:   map[string]struct{}{},
+		launchID:          nil,
+	}
+	for _, script := range []string{
+		"#!/bin/sh\n: > \"$MJ_TEST_REACHED\"; exec /bin/sleep 30\n",
+		"#!/bin/sh\ncase \"$*\" in *show*) echo loaded;; *stop*) : > \"$MJ_TEST_REACHED\"; exec /bin/sleep 30;; esac\n",
+	} {
+		check(t, os.WriteFile(ctl, []byte(script), 0o755))
+		finished := make(chan struct{})
+		go func() {
+			launched.stopFailedService(context.Background())
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-time.After(systemdQueryTimeout + 3*time.Second):
+			t.Fatal("service cleanup did not time out")
+		}
+		if !pathExists(marker) {
+			t.Fatal("systemctl did not reach the stalled operation")
+		}
+		check(t, os.Remove(marker))
 	}
 }
 
@@ -661,7 +727,7 @@ func TestUnknownSystemdMainPIDKeepsWaitingWithoutStoppingTheUnit(t *testing.T) {
 	check(t, os.WriteFile(run, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	check(t, os.Chmod(run, 0o755))
 	env := map[string]string{"PATH": dir}
-	waiter, err := hostDaemonCommandWithScope(maps.Clone(env), true, &daemonScope{systemdRun: run, runtimeDir: dir}, systemdOomSupport{})
+	waiter, err := hostDaemonCommandWithScope(maps.Clone(env), true, &daemonScope{systemdRun: run, runtimeDir: dir}, systemdOomSupport{}, nil)
 	check(t, err)
 	for _, script := range []*string{
 		pointer("#!/bin/sh\nprintf 'invalid\\n'\n"),
@@ -674,18 +740,21 @@ func TestUnknownSystemdMainPIDKeepsWaitingWithoutStoppingTheUnit(t *testing.T) {
 		} else {
 			check(t, os.Remove(ctl))
 		}
-		pid, unit, environment, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false)
+		outcome, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false, nil)
 		check(t, err)
-		if !launched || pid != nil {
-			t.Fatalf("launched %v, PID %v", launched, pid)
+		accepted := acceptedWaiterService(t, outcome)
+		if accepted.pid != nil {
+			t.Fatalf("PID %v", accepted.pid)
 		}
 		launchedDaemon := &launchedDaemon{
 			pid:               0,
 			logOffset:         0,
 			container:         nil,
-			serviceUnit:       &daemonServiceUnit{unit: unit, runtimeDir: dir, environment: environment},
-			racingOwner:       false,
+			serviceUnit:       &daemonServiceUnit{unit: accepted.unit, runtimeDir: dir, environment: accepted.environment},
 			servicePIDUnknown: true,
+			startedAt:         nil,
+			priorDaemonLogs:   map[string]struct{}{},
+			launchID:          nil,
 		}
 		if !launchedDaemon.isAlive(context.Background()) {
 			t.Fatal("an unknown service PID keeps waiting")
@@ -708,12 +777,161 @@ func TestWaiterServiceEscapesLiteralDataDirectoryArguments(t *testing.T) {
 	env := map[string]string{"PATH": dir, "MJ_TEST_CAPTURE": capture, "MJ_DATA_DIR": data}
 	waiter := exec.Command("/bin/true", "daemon-wait-exit", "--exit-dir", filepath.Join(data, "daemon-exits"))
 	waiter.Dir = dir
-	_, _, _, _, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false)
+	_, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"), false, nil)
 	check(t, err)
 	captured, err := os.ReadFile(capture)
 	check(t, err)
 	want := strings.ReplaceAll(strings.ReplaceAll(filepath.Join(data, "daemon-exits"), "$", "$$"), "%", "%%")
 	if !slices.Contains(strings.Split(string(captured), "\n"), want) {
 		t.Fatalf("missing escaped argument %q in %q", want, captured)
+	}
+}
+
+func TestFailedServiceFallsBackOnlyIfWaiterLaunchIsUnclaimed(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_SERVICE_LAUNCH_CLAIM") {
+		return
+	}
+	dir := t.TempDir()
+	run := filepath.Join(dir, "systemd-run")
+	ctl := filepath.Join(dir, "systemctl")
+	state := filepath.Join(dir, "state")
+	lock := filepath.Join(dir, "waiter.lock")
+	check(t, os.WriteFile(run, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\n/bin/cat \"$MJ_TEST_UNIT_STATE\"\n"), 0o755))
+	for _, path := range []string{run, ctl} {
+		check(t, os.Chmod(path, 0o755))
+	}
+	environment := map[string]string{"PATH": dir, "MJ_TEST_UNIT_STATE": state}
+	waiter := exec.Command("/bin/true")
+	waiter.Dir = dir
+	launch := func() waiterServiceOutcome {
+		t.Helper()
+		outcome, err := launchWaiterServiceWithTimeouts(waiter, environment, true, run, dir, filepath.Join(dir, "log"),
+			waiterServiceSettings{oomPolicy: false, startTimeout: 2 * time.Second, queryTimeout: 2 * time.Second}, &lock)
+		check(t, err)
+		return outcome
+	}
+	for _, reply := range []string{
+		"LoadState=loaded\nActiveState=inactive\nJob=\n",
+		"LoadState=not-found\nActiveState=inactive\nJob=\n",
+	} {
+		check(t, os.WriteFile(state, []byte(reply), 0o644))
+		check(t, os.WriteFile(lock, []byte(""), 0o644))
+		if outcome := launch(); !isRejectedWaiterService(outcome) {
+			t.Fatalf("an unclaimed launch is rejected: %#v", outcome)
+		}
+		held, err := core.AcquireFileLockBlocking(lock)
+		check(t, err)
+		if outcome := launch(); !isUnknownWaiterService(outcome) {
+			t.Fatalf("a locked launch stays ambiguous: %#v", outcome)
+		}
+		dropFileLock(held)
+		check(t, os.WriteFile(lock, []byte("123\n"), 0o644))
+		if outcome := launch(); !isUnknownWaiterService(outcome) {
+			t.Fatalf("a claimed launch stays ambiguous: %#v", outcome)
+		}
+		check(t, os.Remove(lock))
+		if outcome := launch(); !isUnknownWaiterService(outcome) {
+			t.Fatalf("a missing launch lock stays ambiguous: %#v", outcome)
+		}
+	}
+}
+
+func isRejectedWaiterService(outcome waiterServiceOutcome) bool {
+	_, ok := outcome.(waiterServiceRejected)
+	return ok
+}
+
+func isUnknownWaiterService(outcome waiterServiceOutcome) bool {
+	_, ok := outcome.(waiterServiceUnknown)
+	return ok
+}
+
+func TestRejectedServiceFallbackRechecksUserManager(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_FALLBACK_REPROBES_MANAGER") {
+		return
+	}
+	dir := t.TempDir()
+	ctl := filepath.Join(dir, "systemctl")
+	run := filepath.Join(dir, "systemd-run")
+	live := filepath.Join(dir, "live")
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nif [ \"$2\" = show-environment ]; then test -f \"$MJ_TEST_MANAGER\"; else echo 255; fi\n"), 0o755))
+	check(t, os.WriteFile(run, []byte("#!/bin/sh\necho 'systemd 255'\n"), 0o755))
+	for _, path := range []string{ctl, run} {
+		check(t, os.Chmod(path, 0o755))
+	}
+	environment := map[string]string{
+		"PATH":            dir,
+		"MJ_TEST_MANAGER": live,
+		"MJ_DAEMON_TOKEN": "discard me",
+	}
+	scope := &daemonScope{systemdRun: run, runtimeDir: dir}
+	id := strings.Repeat("a", 64)
+	check(t, os.WriteFile(live, []byte(""), 0o644))
+	if scopeWithLiveManager(environment, true, scope) == nil {
+		t.Fatal("a live manager keeps the scope")
+	}
+	check(t, os.Remove(live))
+	direct, err := buildDetachedFallbackCommand(maps.Clone(environment), true, scope, id)
+	check(t, err)
+	args := direct.Args[1:]
+	if slices.Contains(args, "--scope") {
+		t.Fatalf("the scope survived a dead manager: %q", args)
+	}
+	if !hasAdjacentArguments(args, "--launch-id", id) {
+		t.Fatalf("no launch ID in %q", args)
+	}
+	if args[len(args)-1] != "daemon-run" {
+		t.Fatalf("last argument %q", args[len(args)-1])
+	}
+	for _, entry := range direct.Env {
+		if strings.HasPrefix(entry, "MJ_DAEMON_TOKEN=") {
+			t.Fatalf("launcher environment %q survived", entry)
+		}
+	}
+
+	check(t, os.WriteFile(live, []byte(""), 0o644))
+	scoped, err := buildDetachedFallbackCommand(maps.Clone(environment), true, scope, id)
+	check(t, err)
+	args = scoped.Args[1:]
+	if !slices.Contains(args, "--scope") {
+		t.Fatalf("a live manager keeps the scope: %q", args)
+	}
+	if !slices.Contains(args, run) {
+		t.Fatalf("the launcher %q is missing in %q", run, args)
+	}
+	if !hasAdjacentArguments(args, "--launch-id", id) {
+		t.Fatalf("no launch ID in %q", args)
+	}
+	for _, entry := range scoped.Env {
+		if strings.HasPrefix(entry, "MJ_DAEMON_TOKEN=") {
+			t.Fatalf("launcher environment %q survived", entry)
+		}
+	}
+}
+
+func TestRejectedServiceWithFailedFallbackReportsExitPromptly(t *testing.T) {
+	launched := &launchedDaemon{
+		pid:               0,
+		logOffset:         0,
+		container:         nil,
+		serviceUnit:       nil,
+		servicePIDUnknown: false,
+		startedAt:         nil,
+		priorDaemonLogs:   map[string]struct{}{},
+		launchID:          nil,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	outcome := waitForReadyDaemon(ctx,
+		launched.isAlive,
+		func(context.Context) (struct{}, error) { return struct{}{}, errors.New("not ready") },
+		func(time.Duration) {},
+	)
+	if ctx.Err() != nil {
+		t.Fatal("a rejected service must not wait for the readiness deadline")
+	}
+	if outcome.kind != startupOutcomeExited {
+		t.Fatalf("outcome = %+v", outcome)
 	}
 }

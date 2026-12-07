@@ -197,7 +197,7 @@ mod tests {
     struct Server {
         url: String,
         stop: CancellationToken,
-        task: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+        task: Option<mj_core::runtime::JoinHandle<std::io::Result<()>>>,
     }
     impl Server {
         async fn start(source: Arc<Source>) -> Self {

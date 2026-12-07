@@ -115,8 +115,8 @@ pub fn spawn_gc_on(
     runtime: &tokio::runtime::Handle,
     root: PathBuf,
     harness: HarnessKind,
-) -> tokio::task::JoinHandle<()> {
-    runtime.spawn(async move {
+) -> mj_core::runtime::JoinHandle<()> {
+    mj_core::runtime::spawn_on(runtime, async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
         interval.tick().await;
         loop {

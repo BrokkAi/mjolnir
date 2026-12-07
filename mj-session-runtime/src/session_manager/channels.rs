@@ -133,7 +133,7 @@ type RequestBudgets = Arc<Mutex<std::collections::HashMap<SessionRequestStream, 
 pub struct SessionRequestOrder {
     sender: mpsc::Sender<OrderedRequest>,
     budgets: RequestBudgets,
-    supervisor: tokio::task::JoinHandle<()>,
+    supervisor: mj_core::runtime::JoinHandle<()>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -308,7 +308,7 @@ async fn supervise_requests(mut requests: mpsc::Receiver<OrderedRequest>) {
 /// and early-return paths that cannot await.
 pub struct SessionManagerShutdown {
     pub signal: Option<oneshot::Sender<()>>,
-    pub task: Option<tokio::task::JoinHandle<()>>,
+    pub task: Option<mj_core::runtime::JoinHandle<()>>,
 }
 
 impl SessionManagerShutdown {

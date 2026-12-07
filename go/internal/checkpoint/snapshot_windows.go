@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"syscall"
 )
 
@@ -24,5 +25,22 @@ func hashFileIdentity(identity io.Writer, metadata fs.FileInfo) error {
 	}
 	intervals := int64(attributes.CreationTime.HighDateTime)<<32 | int64(attributes.CreationTime.LowDateTime)
 	fmt.Fprintf(identity, "SystemTime { intervals: %d }", intervals)
+	return nil
+}
+
+// openUntrackedFile opens path for reading.
+func openUntrackedFile(path string) (*os.File, error) {
+	return os.Open(path)
+}
+
+// hashOpenedFileMode hashes the open file's attributes, as Rust's
+// MetadataExt::file_attributes gives them.
+func hashOpenedFileMode(identity io.Writer, opened fs.FileInfo) error {
+	attributes, ok := opened.Sys().(*syscall.Win32FileAttributeData)
+	if !ok {
+		return errors.New("file metadata has no attributes")
+	}
+	mode := attributes.FileAttributes
+	identity.Write([]byte{byte(mode >> 24), byte(mode >> 16), byte(mode >> 8), byte(mode)})
 	return nil
 }

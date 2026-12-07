@@ -24,7 +24,7 @@ func toolName(kind core.HarnessKind) string {
 		return "kimi-code"
 	case core.HarnessKindGrok:
 		return "grok-build"
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return "muse"
 	case core.HarnessKindOpenCode:
 		return "opencode"

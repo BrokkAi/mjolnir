@@ -13,12 +13,24 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+// ArchiveRecoveryRefusal is the refusal code for an archive that must retain
+// its recovery data.
+const ArchiveRecoveryRefusal = "archive_recovery_unavailable"
+
+// IsArchiveRecoveryRefusal reports whether error is the archive refusal that
+// kept the session and its recovery data.
+func IsArchiveRecoveryRefusal(error string) bool {
+	return strings.HasPrefix(error, "Archive kept this session and its recovery data because")
+}
 
 // ControllerStoreGuard is the machine-wide advisory lock for one controller
 // data store. This prevents a dashboard, server, or CLI lifecycle command
@@ -64,6 +76,38 @@ func controllerStoreGuardAcquireAt(directory string) (*ControllerStoreGuard, err
 // holds the store.
 func ControllerStoreGuardTryAcquire() (*ControllerStoreGuard, error) {
 	return controllerStoreGuardTryAcquireAt(core.CurrentDataLayout().Root())
+}
+
+// ControllerStoreGuardLockIsFree probes the existing store lock without
+// creating or validating identity.
+func ControllerStoreGuardLockIsFree() (bool, error) {
+	return controllerStoreGuardLockIsFreeAt(core.CurrentDataLayout().Root())
+}
+
+func controllerStoreGuardLockIsFreeAt(directory string) (bool, error) {
+	path := core.DataLayoutAt(directory).ControllerLock()
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("open controller lock %s: %w", path, err)
+	}
+	locked, err := core.TryLockFile(file, false)
+	if err != nil {
+		file.Close()
+		return false, fmt.Errorf("probe controller lock %s: %w", path, err)
+	}
+	if !locked {
+		file.Close()
+		return false, nil
+	}
+	if err := core.NewFileLock(file).Release(); err != nil {
+		file.Close()
+		return false, err
+	}
+	file.Close()
+	return true, nil
 }
 
 func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, error) {

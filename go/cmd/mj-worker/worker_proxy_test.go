@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net"
@@ -44,7 +45,9 @@ func startReaped(t *testing.T, command *exec.Cmd) *reapedChild {
 }
 
 // acceptWithin accepts one connection, failing after wait, or as soon as
-// child has exited when it is not nil.
+// child has exited when it is not nil. Every fake-worker read and write on
+// the accepted connection fails the test instead of hanging it when the proxy
+// stops moving bytes: both deadlines are wait from the accept.
 func acceptWithin(t *testing.T, listener *net.UnixListener, wait time.Duration, child *reapedChild, failure string) *net.UnixConn {
 	t.Helper()
 	deadline := time.Now().Add(wait)
@@ -54,6 +57,12 @@ func acceptWithin(t *testing.T, listener *net.UnixListener, wait time.Duration, 
 		}
 		connection, err := listener.AcceptUnix()
 		if err == nil {
+			if err := connection.SetReadDeadline(time.Now().Add(wait)); err != nil {
+				t.Fatalf("bound the fake worker reads: %v", err)
+			}
+			if err := connection.SetWriteDeadline(time.Now().Add(wait)); err != nil {
+				t.Fatalf("bound the fake worker writes: %v", err)
+			}
 			return connection
 		}
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
@@ -108,9 +117,6 @@ func TestAProxyExitsWhenItsWorkerDiesWhileItsClientHoldsStdinOpen(t *testing.T) 
 	proxy := startReaped(t, command)
 
 	worker := acceptWithin(t, listener, acceptWait, nil, "relay proxy never connected to control.sock")
-	if err := worker.SetReadDeadline(time.Now().Add(acceptWait)); err != nil {
-		t.Fatal(err)
-	}
 	// The proxy forwards nothing until its client speaks first.
 	if _, err := clientStdin.Write([]byte("hello\n")); err != nil {
 		t.Fatalf("send the first request: %v", err)
@@ -137,6 +143,81 @@ func TestAProxyExitsWhenItsWorkerDiesWhileItsClientHoldsStdinOpen(t *testing.T) 
 		t.Fatal("relay proxy stayed alive after its worker closed the control socket")
 	}
 	_ = clientStdin.Close()
+}
+
+// A proxy whose client closes its stdin half-closes the worker's socket
+// rather than closing it, so a reply written after that point still reaches
+// the client whole.
+func TestProxyStdinEofHalfClosesWorkerSocket(t *testing.T) {
+	const acceptWait = 10 * time.Second
+	const exitWait = 10 * time.Second
+	root := t.TempDir()
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(root, "control.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	command := exec.Command(workerExecutable, "worker", "proxy", "--root", root)
+	command.Env = append(os.Environ(),
+		"MJ_DATA_DIR="+filepath.Join(root, "data"),
+		"MJ_CONFIG_DIR="+filepath.Join(root, "config"))
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The proxy's stdout is read to its end after the proxy exits, so it is
+	// not an exec pipe, which Wait closes under the reader.
+	stdout, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	command.Stdout = stdoutWriter
+	startReaped(t, command)
+	_ = stdoutWriter.Close()
+	type result struct {
+		bytes []byte
+		err   error
+	}
+	output := make(chan result, 1)
+	go func() {
+		bytes, err := io.ReadAll(stdout)
+		output <- result{bytes, err}
+	}()
+	worker := acceptWithin(t, listener, acceptWait, nil, "relay proxy never connected to control.sock")
+	if _, err := stdin.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	request := make([]byte, 7)
+	if _, err := io.ReadFull(worker, request); err != nil {
+		t.Fatal(err)
+	}
+	_ = stdin.Close()
+	var one [1]byte
+	if count, err := worker.Read(one[:]); count != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("read %d bytes, %v; the worker socket was not half-closed", count, err)
+	}
+	// A half-close, not a full close: the reply written after EOF still
+	// reaches the client whole, across more than one 64 KiB pipe buffer.
+	reply := make([]byte, 256*1024)
+	for index := range reply {
+		reply[index] = byte(index % 251)
+	}
+	if _, err := worker.Write(reply); err != nil {
+		t.Fatal(err)
+	}
+	_ = worker.Close()
+	select {
+	case received := <-output:
+		if received.err != nil {
+			t.Fatal(received.err)
+		}
+		if !bytes.Equal(received.bytes, reply) {
+			t.Fatalf("received %d of %d reply bytes", len(received.bytes), len(reply))
+		}
+	case <-time.After(exitWait):
+		t.Fatal("the proxy closes stdout after its worker closes")
+	}
 }
 
 // A relay proxy must reach a worker whose root is longer than `sun_path`.

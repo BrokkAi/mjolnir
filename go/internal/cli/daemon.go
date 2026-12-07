@@ -20,6 +20,7 @@ package cli
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -81,6 +82,7 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 	if hasInstance {
 		instancePointer = &instance
 	}
+	var discoveryError error
 	if slices.Equal(args, []string{"daemon", "status"}) {
 		fmt.Printf("Daemon host: %s\n", host)
 		if hasInstance {
@@ -93,13 +95,15 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		fmt.Printf("Client build: %s\n", this.Published())
 		endpoint, err := client.Discover(ctx, placement, instancePointer, client.DiscoveryIntentExisting)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Daemon build unavailable: %s\n", err)
+			discoveryError = err
 		} else {
 			remote, err := client.BuildIdentityParse(endpoint.BuildVersion)
 			if err != nil {
 				return false, err
 			}
 			fmt.Printf("Daemon build: %s\n", remote.Published())
+			fmt.Printf("Daemon protocol: %d\n", endpoint.ProtocolVersion)
+			fmt.Printf("Client protocol: %d\n", client.ProtocolVersion)
 			fmt.Printf("same_source: %t\n", this.SameSource(remote))
 		}
 	}
@@ -122,7 +126,7 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		}
 	}
 	if status.ExitCode() == 127 {
-		fmt.Fprintf(os.Stderr, "[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release)\n",
+		fmt.Fprintf(os.Stderr, "[daemon] remote_command %s was not found on %s; install mj on that host through its own installation channel\n",
 			core.RustDebugString(placement.RemoteCommandOrDefault()), host)
 	}
 	if !status.Success() {
@@ -131,6 +135,9 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 			code = 1
 		}
 		os.Exit(code)
+	}
+	if discoveryError != nil {
+		fmt.Fprintf(os.Stderr, "Daemon build unavailable: %s\n", discoveryError)
 	}
 	return true, nil
 }
@@ -366,6 +373,85 @@ func releaseStartLock(lock **core.FileLock) {
 	_ = file.Close()
 }
 
+// errDaemonRestartCancelled is how cancelled work ends.
+var errDaemonRestartCancelled = errors.New("daemon restart cancelled")
+
+// runCancellable runs work, which ends with errDaemonRestartCancelled as
+// soon as the caller sets cancelled (nil: it never ends that way). The flag
+// is polled every client.RetryDelay, as Rust's wrapper polls it.
+//
+// Rust drops the abandoned future at its next await point. Go ends the
+// context work was given and joins the work before returning, so an
+// abandoned step can never finish later and hold a lock or a connection
+// nobody owns: what it did finish is released.
+func runCancellable[T any](ctx context.Context, cancelled *atomic.Bool, work func(ctx context.Context) (T, error)) (T, error) {
+	var zero T
+	if cancelled == nil {
+		return work(ctx)
+	}
+	if cancelled.Load() {
+		return zero, errDaemonRestartCancelled
+	}
+	type outcome struct {
+		value T
+		err   error
+	}
+	running, cancel := context.WithCancel(ctx)
+	defer cancel()
+	finished := make(chan outcome, 1)
+	go func() {
+		value, err := work(running)
+		finished <- outcome{value, err}
+	}()
+	poll := time.NewTicker(client.RetryDelay)
+	defer poll.Stop()
+	for {
+		select {
+		case result := <-finished:
+			return result.value, result.err
+		case <-poll.C:
+			if !cancelled.Load() {
+				continue
+			}
+			cancel()
+			if result := <-finished; result.err == nil {
+				dropAbandoned(result.value)
+			}
+			return zero, errDaemonRestartCancelled
+		}
+	}
+}
+
+// runCancellableStep is runCancellable for work with no result.
+func runCancellableStep(ctx context.Context, cancelled *atomic.Bool, work func(ctx context.Context) error) error {
+	_, err := runCancellable(ctx, cancelled, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, work(ctx)
+	})
+	return err
+}
+
+// checkCancelled is Rust's `run_cancellable(cancelled, async { Ok(()) })`:
+// a point where cancellation takes effect.
+func checkCancelled(cancelled *atomic.Bool) error {
+	if cancelled != nil && cancelled.Load() {
+		return errDaemonRestartCancelled
+	}
+	return nil
+}
+
+// dropAbandoned releases a result nobody took: a connection is closed, a
+// held startup lock released.
+func dropAbandoned(value any) {
+	switch held := value.(type) {
+	case existingDaemonUse:
+		held.daemon.Close()
+	case interface{ Close() }:
+		held.Close()
+	case interface{ release() }:
+		held.release()
+	}
+}
+
 func acquireStartGuard(ctx context.Context, path string) (*daemonStartGuard, error) {
 	lock, err := acquireStartLock(ctx, path, false)
 	if err != nil {
@@ -537,21 +623,24 @@ func connectOrStartLocal(ctx context.Context) (*client.DaemonClient, error) {
 // again. The guard is taken only so the requirement is visible at every call
 // site.
 func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*client.DaemonClient, error) {
-	return connectOrStartPrepared(ctx, heldStartLock(startup), &preparedDaemonLaunch{})
+	return connectOrStartPrepared(ctx, heldStartLock(startup), &preparedDaemonLaunch{}, nil)
 }
 
 // connectOrStartWithHeldStartLock is for the migration receiver, which holds
 // this instance's exclusive start lock across publication and this call. The
 // lock is owned by the receiver, not this guard.
 func connectOrStartWithHeldStartLock(ctx context.Context) (*client.DaemonClient, error) {
-	return connectOrStartPrepared(ctx, startLockAlreadyHeld(), &preparedDaemonLaunch{})
+	return connectOrStartPrepared(ctx, startLockAlreadyHeld(), &preparedDaemonLaunch{}, nil)
 }
 
-func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *preparedDaemonLaunch) (*client.DaemonClient, error) {
-	if err := maybeReplaceStaleDevelopmentDaemon(ctx, startup, launch); err != nil {
+func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *preparedDaemonLaunch, cancelled *atomic.Bool) (*client.DaemonClient, error) {
+	if err := checkCancelled(cancelled); err != nil {
 		return nil, err
 	}
-	prepared, err := prepareExistingDaemon(ctx, startup, launch)
+	if err := maybeReplaceStaleDevelopmentDaemon(ctx, startup, launch, &cancelled); err != nil {
+		return nil, err
+	}
+	prepared, err := prepareExistingDaemon(ctx, startup, launch, &cancelled)
 	if err != nil {
 		return nil, err
 	}
@@ -564,51 +653,92 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 	// not launch a child that can only fail to acquire that lock. A
 	// container daemon owns a store in its volume, so the host guard is not
 	// about it at all.
-	configuredContainer := daemonConfiguredForContainer(ctx)
-	if !configuredContainer {
+	if err := runCancellableStep(ctx, cancelled, func(ctx context.Context) error {
+		return launch.resolve(ctx, hostDaemonLoginEnvironment)
+	}); err != nil {
+		return nil, err
+	}
+	hostLaunch := false
+	if launch.placement != nil {
+		_, hostLaunch = launch.placement.placement.(configuredPlacementHost)
+	}
+	if hostLaunch {
 		// A fenced store must not get a daemon. The fence is read under the
 		// start lock that `mj daemon fence` holds while it writes the row,
 		// so a client that waited for the fence sees it here instead of
 		// spawning.
-		if err := ensureStoreNotFenced(); err != nil {
+		if err := runCancellableStep(ctx, cancelled, func(context.Context) error { return ensureStoreNotFenced() }); err != nil {
 			return nil, err
 		}
-		released := time.Now()
-		handoffDeadline := released.Add(client.StopTimeout)
+		deadline := time.Now().Add(client.StopTimeout)
 		for {
-			guard, err := controller.ControllerStoreGuardTryAcquire()
-			if err != nil {
-				return nil, err
-			}
-			if guard != nil {
-				guard.Drop()
-				if waited := time.Since(released); waited >= loggedPhase {
-					slog.Info("waited for the previous daemon to release the store", "waited_ms", waited.Milliseconds())
-				}
-				break
-			}
-			// A daemon started outside this client's startup lock may be
-			// becoming ready.
-			prepared, err := prepareExistingDaemon(ctx, startup, launch)
+			prepared, err := prepareExistingDaemon(ctx, startup, launch, &cancelled)
 			if err != nil {
 				return nil, err
 			}
 			if prepared.ready != nil {
-				return prepared.ready, nil
+				switch core.LaunchPreflight(core.PreflightObservationReady) {
+				case core.PreflightDecisionUseReady:
+					return prepared.ready, nil
+				default:
+					panic("unreachable")
+				}
 			}
 			priorUnpublished = prepared.priorUnpublished
-			if !time.Now().Before(handoffDeadline) {
-				return nil, fmt.Errorf("controller store is still owned by another process after %ds; daemon startup was not attempted",
-					int64(client.StopTimeout/time.Second))
-			}
-			if err := sleepContext(ctx, client.RetryDelay); err != nil {
+			if err := cleanupLaunchFiles(); err != nil {
 				return nil, err
 			}
+			free, err := runCancellable(ctx, cancelled, func(context.Context) (bool, error) { return fencedStoreIsFree() })
+			if err != nil {
+				return nil, err
+			}
+			observation := core.PreflightObservationStoreBusy
+			if free {
+				observation = core.PreflightObservationStoreFree
+			}
+			switch core.LaunchPreflight(observation) {
+			case core.PreflightDecisionLaunch:
+			case core.PreflightDecisionWait:
+				if !time.Now().Before(deadline) {
+					switch core.LaunchReadiness(core.ReadinessDeadlineExpired) {
+					case core.ReadinessDecisionFailed:
+						return nil, fmt.Errorf("controller store is still owned by another process after %ds; daemon startup was not attempted",
+							int64(client.StopTimeout/time.Second))
+					default:
+						panic("unreachable")
+					}
+				}
+				if err := runCancellableStep(ctx, cancelled, func(ctx context.Context) error {
+					return sleepContext(ctx, client.RetryDelay)
+				}); err != nil {
+					return nil, err
+				}
+				continue
+			default:
+				panic("unreachable")
+			}
+			break
 		}
 	}
 
+	// A timed-out launch can still be starting, as with ordinary daemon
+	// start; releasing admission fences contenders that have not acquired
+	// the store yet.
+	if err := checkCancelled(cancelled); err != nil {
+		return nil, err
+	}
+	var admission *launchAdmission
+	var admissionID *string
+	if hostLaunch {
+		admission, err = createLaunchAdmission()
+		if err != nil {
+			return nil, err
+		}
+		defer admission.drop()
+		admissionID = &admission.id
+	}
 	logPath := core.CurrentDataLayout().DaemonLog()
-	launched, err := launchDaemon(ctx, logPath, priorUnpublished, launch)
+	launched, err := launchDaemon(ctx, logPath, priorUnpublished, launch, admissionID)
 	if err != nil {
 		return nil, err
 	}
@@ -649,6 +779,14 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 			startupNotice(fmt.Sprintf("Mjolnir daemon %s has been starting for %ds; still waiting.", label, int64(waited/time.Second)))
 		},
 	)
+	if admission != nil {
+		if err := admission.clear(); err != nil {
+			if outcome.kind == startupOutcomeReady {
+				outcome.ready.Close()
+			}
+			return nil, err
+		}
+	}
 	var reason string
 	switch outcome.kind {
 	case startupOutcomeReady:
@@ -965,7 +1103,11 @@ func sessionIndicators(id, bashEnv bool, worker func() bool) bool {
 // hostDaemonLoginEnvironment restores the account environment beneath a
 // session's profile and shell overlay (found false outside a session).
 func hostDaemonLoginEnvironment() (environment map[string]string, found bool, err error) {
-	if clientInSession() {
+	_, id := os.LookupEnv("MJ_SESSION_ID")
+	_, bashEnv := os.LookupEnv("MJ_SESSION_BASH_ENV")
+	_, configDir := os.LookupEnv("MJ_CONFIG_DIR")
+	_, dataDir := os.LookupEnv("MJ_DATA_DIR")
+	if restoreDaemonLogin(id || bashEnv, configDir || dataDir, clientInSession) {
 		environment, err := harnessinstall.Discover()
 		if err != nil {
 			return nil, false, fmt.Errorf("restore account login environment for the daemon: %w", err)
@@ -973,6 +1115,14 @@ func hostDaemonLoginEnvironment() (environment map[string]string, found bool, er
 		return environment, true, nil
 	}
 	return nil, false, nil
+}
+
+// restoreDaemonLogin is whether the daemon gets the account's login
+// environment: a session's own markers say so, and otherwise so does being
+// in a session unless the client runs in an isolated configuration or data
+// directory, whose daemon must not discover the account's real profiles.
+func restoreDaemonLogin(markers, isolated bool, inSession func() bool) bool {
+	return markers || (!isolated && inSession())
 }
 
 func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[string]string, found bool) error {
@@ -1033,7 +1183,7 @@ func removeCommandEnv(environment []string, name string) []string {
 // detached process on this computer, or a process in this instance's daemon
 // container. Either way the caller follows the launched process until the
 // daemon answers.
-func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.ContainerDaemonRecord, prepared *preparedDaemonLaunch) (*launchedDaemon, error) {
+func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.ContainerDaemonRecord, prepared *preparedDaemonLaunch, launchIDArg *string) (*launchedDaemon, error) {
 	retireLegacyNode()
 	// An unreadable file is the daemon's to report: it refuses to start and
 	// says why, which is the answer this launch then shows.
@@ -1061,17 +1211,23 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 		}
 		slog.Info("launched the daemon in its container",
 			"container", launched.containerName, "port", launched.metadata.Address.Port())
-		return &launchedDaemon{pid: 0, logOffset: 0, container: launched, serviceUnit: nil, racingOwner: false}, nil
+		return &launchedDaemon{pid: 0, logOffset: 0, container: launched, serviceUnit: nil}, nil
 	}
 	if priorUnpublished != nil {
 		if err := clearContainerOwner(priorUnpublished); err != nil {
 			return nil, err
 		}
 	}
+	if launchIDArg == nil {
+		return nil, errors.New("host launch has no admission lock")
+	}
+	launchID := *launchIDArg
 	if prepared.loginEnvironment == nil {
 		panic("host environment prepared")
 	}
 	login := *prepared.loginEnvironment
+	startedAt := time.Now().UTC()
+	priorDaemonLogs := client.ExistingDaemonLogNames(filepath.Dir(logPath))
 	// Everything the daemon writes from here on belongs to this launch.
 	var logOffset uint64
 	if info, err := os.Stat(logPath); err == nil {
@@ -1094,51 +1250,89 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 	if runtime.GOOS == "linux" && scope != nil {
 		oomSupport = probeSystemdOomSupport(scope.systemdRun, serviceEnvironment(login.environment, login.found, scope.runtimeDir))
 	}
-	command, err := hostDaemonCommandWithScope(maps.Clone(login.environment), login.found, scope, oomSupport)
+	command, err := hostDaemonCommandWithScope(maps.Clone(login.environment), login.found, scope, oomSupport, &launchID)
 	if err != nil {
 		return nil, err
 	}
 	stripLauncherEnvironment(command)
+	launched := func(pid uint32, serviceUnit *daemonServiceUnit, servicePIDUnknown bool) *launchedDaemon {
+		return &launchedDaemon{
+			pid:               pid,
+			logOffset:         logOffset,
+			serviceUnit:       serviceUnit,
+			servicePIDUnknown: servicePIDUnknown,
+			startedAt:         &startedAt,
+			priorDaemonLogs:   priorDaemonLogs,
+			launchID:          &launchID,
+		}
+	}
 	if service != nil {
-		pid, unit, environment, launched, err := launchWaiterService(command, login.environment, login.found, service.systemdRun, service.runtimeDir, logPath, oomSupport.service)
+		waiterLock := core.CurrentDataLayout().DaemonLaunchWaiterLock(launchID)
+		outcome, err := launchWaiterService(command, login.environment, login.found, service.systemdRun, service.runtimeDir, logPath, oomSupport.service, &waiterLock)
 		if err != nil {
 			return nil, err
 		}
-		if launched {
-			var known uint32
-			if pid != nil {
-				known = *pid
+		var observation core.ServiceOutcome
+		switch outcome.(type) {
+		case waiterServiceAccepted:
+			observation = core.ServiceOutcomeAccepted
+		case waiterServiceUnknown:
+			observation = core.ServiceOutcomeUnknown
+		case waiterServiceRejected:
+			observation = core.ServiceOutcomeRejected
+		}
+		switch core.LaunchAfterService(observation) {
+		case core.LaunchDecisionWaitForService:
+			switch outcome := outcome.(type) {
+			case waiterServiceAccepted:
+				var known uint32
+				if outcome.pid != nil {
+					known = *outcome.pid
+				}
+				return launched(known, &daemonServiceUnit{unit: outcome.unit, runtimeDir: service.runtimeDir, environment: outcome.environment}, outcome.pid == nil), nil
+			case waiterServiceUnknown:
+				return launched(0, &daemonServiceUnit{unit: outcome.unit, runtimeDir: service.runtimeDir, environment: outcome.environment}, true), nil
+			default:
+				panic("rejected service has no unit")
 			}
-			return &launchedDaemon{
-				pid:               known,
-				logOffset:         logOffset,
-				serviceUnit:       &daemonServiceUnit{unit: unit, runtimeDir: service.runtimeDir, environment: environment},
-				servicePIDUnknown: pid == nil,
-			}, nil
+		case core.LaunchDecisionStartDetached:
+			if rejected, ok := outcome.(waiterServiceRejected); ok {
+				slog.Debug("using detached launch after rejection", "reason", rejected.reason)
+			}
+			fallbackScope := daemonScopeLauncher(login.environment, login.found)
+			fallback, err := buildDetachedFallbackCommand(maps.Clone(login.environment), login.found, fallbackScope, launchID)
+			if err != nil {
+				return nil, err
+			}
+			fallbackPID, err := core.SpawnDetached(fallback, logPath)
+			if err != nil {
+				return nil, err
+			}
+			return launched(fallbackPID, nil, false), nil
 		}
-		// systemd may have accepted the unit before the reply was lost.
-		// The instance store lock chooses the sole daemon owner.
-		fallbackScope := scopeWithLiveManager(login.environment, login.found, daemonScopeLauncher(login.environment, login.found))
-		var fallbackOomSupport systemdOomSupport
-		if fallbackScope != nil {
-			fallbackOomSupport = probeSystemdOomSupport(fallbackScope.systemdRun, serviceEnvironment(login.environment, login.found, fallbackScope.runtimeDir))
-		}
-		fallback, err := hostDaemonCommandWithScope(maps.Clone(login.environment), login.found, fallbackScope, fallbackOomSupport)
-		if err != nil {
-			return nil, err
-		}
-		stripLauncherEnvironment(fallback)
-		fallbackPID, err := core.SpawnDetached(fallback, logPath)
-		if err != nil {
-			return nil, err
-		}
-		return &launchedDaemon{pid: fallbackPID, logOffset: logOffset, racingOwner: true}, nil
 	}
 	pid, err := core.SpawnDetached(command, logPath)
 	if err != nil {
 		return nil, err
 	}
-	return &launchedDaemon{pid: pid, logOffset: logOffset}, nil
+	return launched(pid, nil, false), nil
+}
+
+// buildDetachedFallbackCommand is the waiter command for a detached launch
+// after the waiter service was rejected. The user manager is asked again:
+// it may have come up or gone away since the service launch.
+func buildDetachedFallbackCommand(loginEnvironment map[string]string, found bool, scope *daemonScope, launchID string) (*exec.Cmd, error) {
+	scope = scopeWithLiveManager(loginEnvironment, found, scope)
+	var oomSupport systemdOomSupport
+	if scope != nil {
+		oomSupport = probeSystemdOomSupport(scope.systemdRun, serviceEnvironment(loginEnvironment, found, scope.runtimeDir))
+	}
+	command, err := hostDaemonCommandWithScope(loginEnvironment, found, scope, oomSupport, &launchID)
+	if err != nil {
+		return nil, err
+	}
+	stripLauncherEnvironment(command)
+	return command, nil
 }
 
 // daemonLauncherEnvironment belongs to the invoking client or a container
@@ -1185,7 +1379,7 @@ type systemdOomSupport struct {
 	service bool
 }
 
-func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, scope *daemonScope, oomSupport systemdOomSupport) (*exec.Cmd, error) {
+func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, scope *daemonScope, oomSupport systemdOomSupport, launchID *string) (*exec.Cmd, error) {
 	executable, err := daemonLaunchExecutable()
 	if err != nil {
 		return nil, err
@@ -1194,7 +1388,11 @@ func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, 
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"daemon-wait-exit", "--exit-dir", exitDir, "--"}
+	args := []string{"daemon-wait-exit", "--exit-dir", exitDir}
+	if launchID != nil {
+		args = append(args, "--launch-id", *launchID)
+	}
+	args = append(args, "--")
 
 	command := exec.Command(executable)
 	if err := configureHostDaemonEnvironment(command, loginEnvironment, found); err != nil {
@@ -1461,17 +1659,75 @@ func prepareDaemonLog(path string) error {
 	return nil
 }
 
-// launchWaiterService starts waiter as a transient user service. launched
-// is false only when systemd confirms it holds no such unit or its manager
-// cannot be reached, so the caller falls back to a detached launch. pid is
-// nil when the service's main PID is unknown; a collected unit may have
-// already exited, with PID zero. control is the environment that controls
-// the launched service.
-func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, oomPolicy bool) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
-	return launchWaiterServiceWithTimeouts(waiter, loginEnvironment, found, systemdRun, runtimeDir, logPath, oomPolicy, systemdStartTimeout, systemdQueryTimeout)
+// waiterServiceOutcome is how starting the waiter as a transient user
+// service ended: waiterServiceAccepted, waiterServiceRejected or
+// waiterServiceUnknown.
+type waiterServiceOutcome interface{ isWaiterServiceOutcome() }
+
+// waiterServiceAccepted: systemd runs the service. pid is nil when its main
+// PID is unknown; a collected unit may have already exited, with PID zero.
+// environment controls the launched service.
+type waiterServiceAccepted struct {
+	unit        string
+	pid         *uint32
+	environment map[string]string
 }
 
-func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, oomPolicy bool, startTimeout, queryTimeout time.Duration) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
+// waiterServiceRejected: systemd confirms it holds no such unit, and no
+// waiter claimed the launch, so the caller may start a detached launch.
+type waiterServiceRejected struct{ reason string }
+
+// waiterServiceUnknown: systemd may have accepted the unit, or its manager
+// cannot be reached; the instance store lock chooses the sole daemon owner.
+type waiterServiceUnknown struct {
+	unit        string
+	environment map[string]string
+}
+
+func (waiterServiceAccepted) isWaiterServiceOutcome() {}
+func (waiterServiceRejected) isWaiterServiceOutcome() {}
+func (waiterServiceUnknown) isWaiterServiceOutcome()  {}
+
+// waiterLaunchIsUnclaimed is whether no waiter has locked or written the
+// launch's waiter lock file: a service that failed to start while this
+// holds left no waiter behind.
+func waiterLaunchIsUnclaimed(path string) bool {
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	if locked, err := core.TryLockFile(file, false); err != nil || !locked {
+		return false
+	}
+	info, err := file.Stat()
+	unclaimed := err == nil && info.Size() == 0
+	_ = core.NewFileLock(file).Release()
+	return unclaimed
+}
+
+// waiterServiceSettings are the systemd options and time bounds of a
+// waiter service launch.
+type waiterServiceSettings struct {
+	oomPolicy    bool
+	startTimeout time.Duration
+	queryTimeout time.Duration
+}
+
+// launchWaiterService starts waiter as a transient user service. The
+// outcome is waiterServiceRejected only when systemd confirms it holds no
+// such unit and no waiter claimed the launch through waiterLock, the
+// launch's waiter lock file (nil: nothing to check).
+func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, oomPolicy bool, waiterLock *string) (waiterServiceOutcome, error) {
+	return launchWaiterServiceWithTimeouts(waiter, loginEnvironment, found, systemdRun, runtimeDir, logPath, waiterServiceSettings{
+		oomPolicy:    oomPolicy,
+		startTimeout: systemdStartTimeout,
+		queryTimeout: systemdQueryTimeout,
+	}, waiterLock)
+}
+
+func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, settings waiterServiceSettings, waiterLock *string) (waiterServiceOutcome, error) {
+	startTimeout, queryTimeout := settings.startTimeout, settings.queryTimeout
 	environment := serviceEnvironment(loginEnvironment, found, runtimeDir)
 	// The waiter's settings and removals as Rust's Command::get_envs reports
 	// them. With a login environment configureHostDaemonEnvironment cleared
@@ -1509,9 +1765,9 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 	}
 	token, err := randomToken()
 	if err != nil {
-		return nil, "", nil, false, err
+		return nil, err
 	}
-	unit = "mj-daemon-" + token
+	unit := "mj-daemon-" + token
 	slog.Info("launching daemon waiter service", "unit", unit)
 	instance, ok := core.InstanceName()
 	if !ok {
@@ -1526,7 +1782,7 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 		"--unit=" + unit,
 		"--description=Mjolnir daemon waiter (" + instance + ")",
 		"-p", "KillMode=process", "-p", "Type=exec"}
-	if oomPolicy {
+	if settings.oomPolicy {
 		args = append(args, "-p", "OOMPolicy=continue")
 	}
 	// The service also receives the user manager's environment. Pass values
@@ -1538,51 +1794,68 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 		args = append(args, "-p", "UnsetEnvironment="+name)
 	}
 	if waiter.Dir == "" {
-		return nil, "", nil, false, errors.New("daemon waiter has no working directory")
+		return nil, errors.New("daemon waiter has no working directory")
 	}
 	args = append(args, "--working-directory="+waiter.Dir)
 	absoluteLog, err := core.AbsolutePath(logPath)
 	if err != nil {
-		return nil, "", nil, false, err
+		return nil, err
 	}
 	for _, name := range []string{"StandardOutput=append:", "StandardError=append:"} {
 		args = append(args, "-p", name+absoluteLog)
 	}
 	args = append(args, "--", fmt.Sprintf("/proc/%d/exe", os.Getpid()))
+	addedEnvironment := false
 	for _, argument := range waiter.Args[1:] {
+		if argument == "--" && !addedEnvironment {
+			// A user service also inherits the manager's environment. Give
+			// the waiter the complete set of names authorized for its
+			// child.
+			args = append(args, "--clean-environment")
+			for _, name := range names {
+				args = append(args, "--keep-env="+escapeSystemdArgument(name))
+			}
+			addedEnvironment = true
+		}
 		args = append(args, escapeSystemdArgument(argument))
 	}
 	command := exec.Command(systemdRun, args...)
 	command.Env = commandEnvironment
 	if err := prepareDaemonLog(absoluteLog); err != nil {
-		return nil, "", nil, false, err
+		return nil, err
 	}
 	result, err := runSystemdCommand(command, startTimeout, "systemd command")
 	if err != nil {
-		return nil, "", nil, false, err
+		return nil, err
 	}
 	if result.Status == nil {
 		slog.Warn("daemon waiter service start timed out", "timeout", startTimeout)
+		return waiterServiceUnknown{unit: unit, environment: serviceControlEnvironment(environment)}, nil
 	}
-	if result.Status == nil || !result.Status.Success() {
+	if !result.Status.Success() {
 		state, unreachable := queryServiceStateWithTimeout(environment, unit, queryTimeout)
 		if unreachable != nil {
 			// A bus outage can hide a live accepted unit. The instance lock
 			// selects one owner, and the daemon reports unsafe worker
 			// ancestry.
-			slog.Warn("user manager could not be reached; trying detached launch", "reason", unreachable, "stderr", core.LossyUTF8(result.Stderr))
-			return nil, "", nil, false, nil
+			slog.Warn("user manager could not be reached; waiting for daemon", "reason", unreachable, "stderr", core.LossyUTF8(result.Stderr))
+			return waiterServiceUnknown{unit: unit, environment: serviceControlEnvironment(environment)}, nil
+		}
+		if state != nil && !*state && (waiterLock == nil || waiterLaunchIsUnclaimed(*waiterLock)) {
+			reason := core.LossyUTF8(result.Stderr)
+			slog.Warn("daemon waiter service was not accepted; trying detached launch", "reason", reason)
+			return waiterServiceRejected{reason: reason}, nil
 		}
 		if state != nil && !*state {
-			slog.Warn("daemon waiter service was not accepted; trying detached launch", "stderr", core.LossyUTF8(result.Stderr))
-			return nil, "", nil, false, nil
+			slog.Warn("daemon waiter service already claimed or cannot verify its launch; waiting for its outcome", "unit", unit)
 		}
-		// A failed, timed-out, or ambiguous acknowledgement cannot prove
-		// that systemd did not accept the launch. Keep waiting without
-		// racing an adopted waiter.
+		// A failed or ambiguous acknowledgement cannot prove that systemd
+		// did not accept the launch. Keep waiting without racing an adopted
+		// waiter.
 		slog.Warn("daemon waiter service start was ambiguous; waiting for the instance owner", "stderr", core.LossyUTF8(result.Stderr))
-		return nil, unit, serviceControlEnvironment(environment), true, nil
+		return waiterServiceUnknown{unit: unit, environment: serviceControlEnvironment(environment)}, nil
 	}
+	var pid *uint32
 	output, err := runSystemdCommand(userSystemctl(environment, "--user", "show", "--value", "--property=MainPID", unit), queryTimeout, "systemd command")
 	switch {
 	case err != nil:
@@ -1600,7 +1873,7 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 			pid = &known
 		}
 	}
-	return pid, unit, serviceControlEnvironment(environment), true, nil
+	return waiterServiceAccepted{unit: unit, pid: pid, environment: serviceControlEnvironment(environment)}, nil
 }
 
 // userSystemctl is `systemctl args` with exactly environment. As Rust's
@@ -2138,11 +2411,11 @@ type preparedDaemon struct {
 // report that none is running yet. A recorded daemon that does not answer is
 // waited for until it answers or provably exits; starting another beside it
 // could leave two daemons serving one instance.
-func prepareExistingDaemon(ctx context.Context, startup startLockHeld, prepared *preparedDaemonLaunch) (preparedDaemon, error) {
+func prepareExistingDaemon(ctx context.Context, startup startLockHeld, prepared *preparedDaemonLaunch, cancelled **atomic.Bool) (preparedDaemon, error) {
 	asked := time.Now()
 	noticeAt := asked.Add(startNoticeDelay)
 	for {
-		existing, err := decideExistingDaemon(ctx)
+		existing, err := runCancellable(ctx, *cancelled, decideExistingDaemon)
 		if err != nil {
 			return preparedDaemon{}, err
 		}
@@ -2156,7 +2429,9 @@ func prepareExistingDaemon(ctx context.Context, startup startLockHeld, prepared 
 				return preparedDaemon{}, err
 			}
 		case existingDaemonPendingContainer:
-			adoption, err := adoptContainerDaemon(ctx, &existing.record)
+			adoption, err := runCancellable(ctx, *cancelled, func(ctx context.Context) (containerAdoption, error) {
+				return adoptContainerDaemon(ctx, &existing.record)
+			})
 			if err != nil {
 				return preparedDaemon{}, err
 			}
@@ -2174,6 +2449,10 @@ func prepareExistingDaemon(ctx context.Context, startup startLockHeld, prepared 
 					"client_protocol", client.ProtocolVersion,
 					"daemon_build", existing.metadata.BuildVersion)
 			}
+			if err := checkCancelled(*cancelled); err != nil {
+				return preparedDaemon{}, err
+			}
+			*cancelled = nil
 			if err := replaceDaemon(ctx, startup, &existing.metadata, &existing.placement, prepared); err != nil {
 				return preparedDaemon{}, err
 			}
@@ -2188,7 +2467,9 @@ func prepareExistingDaemon(ctx context.Context, startup startLockHeld, prepared 
 					existing.metadata.Address, waited))
 				noticeAt = time.Now().Add(startupNoticeInterval())
 			}
-			if err := sleepContext(ctx, client.RetryDelay); err != nil {
+			if err := runCancellableStep(ctx, *cancelled, func(ctx context.Context) error {
+				return sleepContext(ctx, client.RetryDelay)
+			}); err != nil {
 				return preparedDaemon{}, err
 			}
 		}
@@ -2357,35 +2638,303 @@ func stopInstanceHolding(ctx context.Context, guard *daemonStartGuard, force boo
 	if force {
 		fallback = stopFallbackForce
 	}
+	if err := cleanupLaunchFiles(); err != nil {
+		return false, err
+	}
+	var absentDeadline *time.Time
+	stoppedAny := false
 	var stopped bool
-	metadata, err := client.ReadMetadataAny()
-	switch {
-	case err == nil:
-		if stopped, err = stopDaemon(ctx, startup, &metadata, fallback); err != nil {
+stopping:
+	for {
+		metadata, err := client.ReadMetadataAny()
+		switch {
+		case err == nil:
+			absentDeadline = nil
+			switch core.StopAfterProbe(core.StopProbeObservationMetadataAvailable) {
+			case core.StopProbeDecisionContactDaemon:
+			default:
+				panic("unreachable")
+			}
+			stoppedNow, err := stopDaemon(ctx, startup, &metadata, fallback, nil)
+			if err != nil {
+				return false, err
+			}
+			stoppedAny = stoppedAny || stoppedNow
+			if current, err := client.ReadMetadataAny(); err == nil && !sameDaemonEndpoint(&current, &metadata) {
+				continue
+			}
+			if metadata.Pid == 0 {
+				stopped = stoppedAny
+				break stopping
+			}
+			if err := clearExitedDaemon(&metadata); err != nil {
+				return false, err
+			}
+		case isDaemonNotRunning(err):
+			if absentDeadline == nil {
+				deadline := time.Now().Add(client.StopTimeout)
+				absentDeadline = &deadline
+			}
+			deadline := *absentDeadline
+			record, ownerErr := client.ReadContainerOwner()
+			switch {
+			case ownerErr == nil && record != nil:
+				stoppedNow, err := stopPendingContainer(ctx, startup, record, force)
+				if err != nil {
+					return false, err
+				}
+				stopped = stoppedNow || stoppedAny
+				break stopping
+			case ownerErr != nil && force:
+				if err := clearUnreadableContainerOwner(); err != nil {
+					return false, err
+				}
+				stopped = true
+				break stopping
+			case ownerErr != nil:
+				return false, fmt.Errorf("%s: %w", unreadableContainerOwnerRecovery, ownerErr)
+			}
+			free, err := fencedStoreIsFree()
+			if err != nil {
+				return false, err
+			}
+			observation := core.StopProbeObservationStoreBusy
+			switch {
+			case free:
+				observation = core.StopProbeObservationStoreFree
+			case !time.Now().Before(deadline):
+				observation = core.StopProbeObservationStoreBusyTimedOut
+			}
+			switch core.StopAfterProbe(observation) {
+			case core.StopProbeDecisionReportAbsent:
+				stopped = stoppedAny
+				break stopping
+			case core.StopProbeDecisionWait:
+				if err := sleepContext(ctx, client.RetryDelay); err != nil {
+					return false, err
+				}
+			case core.StopProbeDecisionReportStillRunning:
+				return false, errors.New("daemon store is still owned after the stop deadline")
+			default:
+				panic("unreachable")
+			}
+		default:
 			return false, err
 		}
-	case isDaemonNotRunning(err):
-		record, ownerErr := client.ReadContainerOwner()
-		switch {
-		case ownerErr == nil && record != nil:
-			if stopped, err = stopPendingContainer(ctx, startup, record, force); err != nil {
-				return false, err
-			}
-		case ownerErr == nil:
-			stopped = false
-		case force:
-			if err := clearUnreadableContainerOwner(); err != nil {
-				return false, err
-			}
-			stopped = true
-		default:
-			return false, fmt.Errorf("%s: %w", unreadableContainerOwnerRecovery, ownerErr)
-		}
-	default:
-		return false, err
 	}
 	retireLegacyNode()
 	return stopped, nil
+}
+
+// cleanupLaunchFiles removes the admission and waiter files earlier launches
+// left behind.
+func cleanupLaunchFiles() error {
+	directory := core.CurrentDataLayout().DaemonLaunchesDir()
+	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
+		return err
+	}
+	// Admission files are never locked by cleanup: doing so could make a
+	// stale daemon mistake cleanup for its live launch client. Waiter
+	// files are removed only while locked, so live waiters remain visible.
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		name := entry.Name()
+		path := filepath.Join(directory, name)
+		if !utf8.ValidString(name) || !strings.HasPrefix(name, "launch-") || !strings.HasSuffix(name, ".lock") {
+			continue
+		}
+		if strings.HasSuffix(name, ".waiter.lock") {
+			file, err := os.OpenFile(path, os.O_RDWR, 0)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("open old daemon waiter lock: %w", err)
+			}
+			locked, err := core.TryLockFile(file, false)
+			if err != nil {
+				_ = file.Close()
+				return fmt.Errorf("lock old daemon waiter: %w", err)
+			}
+			if !locked {
+				_ = file.Close()
+				continue
+			}
+			lock := core.NewFileLock(file)
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				slog.Warn("could not remove old daemon waiter lock", "error", err, "path", path)
+			}
+			if err := releaseFileLock(lock); err != nil {
+				return err
+			}
+		} else if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove stale daemon admission %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// releaseFileLock releases lock and closes its file, reporting an unlock
+// failure; Rust's FileLock::release drops the file after unlocking it.
+func releaseFileLock(lock *core.FileLock) error {
+	file := lock.File()
+	err := lock.Release()
+	_ = file.Close()
+	return err
+}
+
+// dropFileLock is Rust's drop of a FileLock: the lock is released, an
+// unlock failure logged, and the file closed.
+func dropFileLock(lock *core.FileLock) {
+	file := lock.File()
+	lock.Drop()
+	_ = file.Close()
+}
+
+// fencedStoreIsFree probes whether no daemon owns the store. It never
+// waits: a fence another process holds means the store is not free.
+func fencedStoreIsFree() (bool, error) {
+	layout := core.CurrentDataLayout()
+	if err := core.CreateOwnerOnlyDirectory(layout.Root()); err != nil {
+		return false, err
+	}
+	fence, acquired, err := core.TryAcquireFileLock(layout.DaemonStoreFenceLock())
+	if err != nil {
+		return false, err
+	}
+	if !acquired {
+		return false, nil
+	}
+	defer dropFileLock(fence)
+	return controller.ControllerStoreGuardLockIsFree()
+}
+
+// launchAdmission is held by the one client that launches a daemon: its
+// unique admission lock. The startup lock remains held for this guard's
+// lifetime, through readiness or failure.
+type launchAdmission struct {
+	id   string
+	path string
+	lock *core.FileLock
+}
+
+func createLaunchAdmission() (*launchAdmission, error) {
+	layout := core.CurrentDataLayout()
+	directory := layout.DaemonLaunchesDir()
+	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
+		return nil, err
+	}
+	if err := cleanupLaunchFiles(); err != nil {
+		return nil, err
+	}
+	id, err := randomToken()
+	if err != nil {
+		return nil, err
+	}
+	path := layout.DaemonLaunchLock(id)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create daemon launch lock: %w", err)
+	}
+	locked, err := core.TryLockFile(file, false)
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("lock daemon launch admission: %w", err)
+	}
+	if !locked {
+		_ = file.Close()
+		return nil, errors.New("lock daemon launch admission: try_lock failed because the operation would block")
+	}
+	lock := core.NewFileLock(file)
+	waiter, err := os.OpenFile(layout.DaemonLaunchWaiterLock(id), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		dropFileLock(lock)
+		return nil, fmt.Errorf("create daemon launch waiter lock: %w", err)
+	}
+	_ = waiter.Close()
+	return &launchAdmission{id: id, path: path, lock: lock}, nil
+}
+
+// clear gives up the admission lock and removes its file.
+func (a *launchAdmission) clear() error {
+	lock := a.lock
+	a.lock = nil
+	if err := releaseFileLock(lock); err != nil {
+		return err
+	}
+	if err := os.Remove(a.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove daemon launch lock: %w", err)
+	}
+	return nil
+}
+
+// drop is Rust's Drop: an admission nobody cleared is released and removed.
+func (a *launchAdmission) drop() {
+	lock := a.lock
+	if lock == nil {
+		return
+	}
+	a.lock = nil
+	dropFileLock(lock)
+	if err := os.Remove(a.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("could not remove daemon launch lock", "error", err, "path", a.path)
+	}
+}
+
+// waitForExitWaiter waits for the exit waiter of launch id to finish.
+// Older waiters never locked this file, so they retain the previous stop
+// behavior.
+func waitForExitWaiter(ctx context.Context, id string, callerCancelled *atomic.Bool) error {
+	path := core.CurrentDataLayout().DaemonLaunchWaiterLock(id)
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		file = nil
+	} else if err != nil {
+		return fmt.Errorf("open daemon exit waiter lock: %w", err)
+	}
+	observation := core.StopObservationExitedWaiterGone
+	if file != nil {
+		locked, err := core.TryLockFile(file, false)
+		switch {
+		case err != nil:
+			_ = file.Close()
+			return fmt.Errorf("lock daemon exit waiter: %w", err)
+		case locked:
+			if err := releaseFileLock(core.NewFileLock(file)); err != nil {
+				return fmt.Errorf("unlock daemon exit waiter: %w", err)
+			}
+			file = nil
+		default:
+			observation = core.StopObservationExitedWaiterAlive
+		}
+	}
+	switch core.StopAfterSignal(observation) {
+	case core.StopDecisionReportStopped:
+		return nil
+	case core.StopDecisionWaitForWaiter:
+	default:
+		panic("waiter observation")
+	}
+	pid, _ := os.ReadFile(path)
+	if waiter := strings.TrimSpace(core.LossyUTF8(pid)); waiter == "" {
+		fmt.Fprintln(os.Stderr, "waiting for the daemon exit waiter to finish")
+	} else {
+		fmt.Fprintf(os.Stderr, "waiting for the daemon exit waiter (pid %s) to finish\n", waiter)
+	}
+	lock, err := core.AcquireFileLockCancellable(file, func() bool {
+		return ctx.Err() != nil || callerCancelled != nil && callerCancelled.Load()
+	})
+	if err != nil {
+		_ = file.Close()
+		return err
+	}
+	return releaseFileLock(lock)
 }
 
 // isDaemonNotRunning is Rust's `daemon_not_running(&error).is_some()`.
@@ -2429,7 +2978,7 @@ func stopPendingContainer(ctx context.Context, startup startLockHeld, record *cl
 		return false, errors.New(status.reason)
 	}
 	metadata := pendingContainerMetadata(record)
-	return stopDaemon(ctx, startup, &metadata, stopFallbackGraceful)
+	return stopDaemon(ctx, startup, &metadata, stopFallbackGraceful, nil)
 }
 
 // RestartDaemon stops the running Mjolnir daemon and starts one from this
@@ -2442,6 +2991,17 @@ func stopPendingContainer(ctx context.Context, startup startLockHeld, record *cl
 // that, an attached client running an older build wins the gap and the
 // restart reports someone else's daemon as the one it was asked for.
 func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
+	return restartDaemonCancellable(ctx, &atomic.Bool{})
+}
+
+// restartDaemonCancellable is RestartDaemon that ends with
+// errDaemonRestartCancelled once the caller sets cancelled, until the
+// replacement is launched.
+func restartDaemonCancellable(ctx context.Context, cancelled *atomic.Bool) (RestartedDaemon, error) {
+	return restartDaemonCancellableWith(ctx, cancelled, hostDaemonLoginEnvironment)
+}
+
+func restartDaemonCancellableWith(ctx context.Context, cancelled *atomic.Bool, discover hostLoginDiscovery) (RestartedDaemon, error) {
 	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "restart the Mjolnir daemon"); err != nil {
 		return RestartedDaemon{}, err
 	}
@@ -2450,7 +3010,9 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 	if err := ensureConfigLoads(core.ConfigPath(), "restarted"); err != nil {
 		return RestartedDaemon{}, err
 	}
-	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
+	startup, err := runCancellable(ctx, cancelled, func(ctx context.Context) (*daemonStartGuard, error) {
+		return acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
+	})
 	if err != nil {
 		return RestartedDaemon{}, err
 	}
@@ -2458,7 +3020,10 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 	held := heldStartLock(startup)
 	prepared := &preparedDaemonLaunch{}
 	for attempt := 1; attempt <= restartAttempts; attempt++ {
-		if err := prepared.resolve(ctx, hostDaemonLoginEnvironment); err != nil {
+		stoppedExisting := false
+		if err := runCancellableStep(ctx, cancelled, func(ctx context.Context) error {
+			return prepared.resolve(ctx, discover)
+		}); err != nil {
 			return RestartedDaemon{}, err
 		}
 		if _, err := client.ReadMetadataAny(); err != nil && isDaemonNotRunning(err) {
@@ -2467,7 +3032,10 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 				return RestartedDaemon{}, err
 			}
 			if record != nil {
-				if _, err := adoptContainerDaemon(ctx, record); err != nil {
+				if err := runCancellableStep(ctx, cancelled, func(ctx context.Context) error {
+					_, err := adoptContainerDaemon(ctx, record)
+					return err
+				}); err != nil {
 					return RestartedDaemon{}, err
 				}
 			}
@@ -2476,7 +3044,12 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 			// An explicit restart may replace a build it cannot order, but
 			// never a newer one: that is a downgrade, which `mj daemon stop`
 			// makes deliberate.
-			identity := daemonIdentityOrLegacy(ctx, &metadata)
+			identity, err := runCancellable(ctx, cancelled, func(ctx context.Context) (client.DaemonIdentity, error) {
+				return daemonIdentityOrLegacy(ctx, &metadata), nil
+			})
+			if err != nil {
+				return RestartedDaemon{}, err
+			}
 			build, err := daemonBuildOf(&metadata, &identity.Placement)
 			if err != nil {
 				return RestartedDaemon{}, err
@@ -2487,17 +3060,27 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 						"restart` from the daemon's build, or run `mj daemon stop` first to "+
 						"start this older build instead."))
 			}
-			if err := ensureContainerOwnerRecorded(ctx, held, &metadata, &identity.Placement); err != nil {
+			if err := runCancellableStep(ctx, cancelled, func(ctx context.Context) error {
+				return ensureContainerOwnerRecorded(ctx, held, &metadata, &identity.Placement)
+			}); err != nil {
+				return RestartedDaemon{}, err
+			}
+			if err := checkCancelled(cancelled); err != nil {
 				return RestartedDaemon{}, err
 			}
 			// Keep restart's ability to stop an unresponsive tracked daemon.
 			// Clearing an untracked container record requires explicit stop
 			// --force.
-			if _, err := stopDaemon(ctx, held, &metadata, stopFallbackRestart); err != nil {
+			if _, err := stopDaemon(ctx, held, &metadata, stopFallbackRestart, cancelled); err != nil {
 				return RestartedDaemon{}, err
 			}
+			stoppedExisting = true
 		}
-		daemon, err := connectOrStartPrepared(ctx, held, prepared)
+		var launchCancelled *atomic.Bool
+		if !stoppedExisting {
+			launchCancelled = cancelled
+		}
+		daemon, err := connectOrStartPrepared(ctx, held, prepared, launchCancelled)
 		if err != nil {
 			return RestartedDaemon{}, err
 		}
@@ -2637,6 +3220,11 @@ func waitForReadyDaemon[T any](
 				}
 				return
 			}
+			switch core.LaunchReadiness(core.ReadinessPending) {
+			case core.ReadinessDecisionWait:
+			default:
+				panic("pending readiness")
+			}
 			if sleepContext(waiting, time.Second) != nil {
 				return
 			}
@@ -2647,23 +3235,39 @@ func waitForReadyDaemon[T any](
 	timeout := time.NewTimer(startTimeout)
 	defer timeout.Stop()
 	noticed := false
+	// The outcomes go through the readiness machine, which owns what each
+	// observation decides.
+	ended := func(observation core.Readiness, want core.ReadinessDecision) {
+		if core.LaunchReadiness(observation) != want {
+			panic("unreachable")
+		}
+	}
+	readyOutcome := func(value T) startupOutcome[T] {
+		ended(core.ReadinessReady, core.ReadinessDecisionReady)
+		return startupOutcome[T]{kind: startupOutcomeReady, ready: value}
+	}
+	exitedOutcome := func() startupOutcome[T] {
+		ended(core.ReadinessWaiterExited, core.ReadinessDecisionFailed)
+		return startupOutcome[T]{kind: startupOutcomeExited}
+	}
 	stillStarting := func() startupOutcome[T] {
 		state.Lock()
 		state.decided = true
 		outcome := startupOutcome[T]{kind: startupOutcomeStillStarting, lastError: state.lastError, probePending: state.pending}
 		state.Unlock()
+		ended(core.ReadinessDeadlineExpired, core.ReadinessDecisionFailed)
 		return outcome
 	}
 	for {
 		// biased: a ready answer wins over an exit, an exit over the clocks.
 		select {
 		case value := <-ready:
-			return startupOutcome[T]{kind: startupOutcomeReady, ready: value}
+			return readyOutcome(value)
 		default:
 		}
 		select {
 		case <-exited:
-			return startupOutcome[T]{kind: startupOutcomeExited}
+			return exitedOutcome()
 		default:
 		}
 		if !noticed {
@@ -2686,9 +3290,9 @@ func waitForReadyDaemon[T any](
 		}
 		select {
 		case value := <-ready:
-			return startupOutcome[T]{kind: startupOutcomeReady, ready: value}
+			return readyOutcome(value)
 		case <-exited:
-			return startupOutcome[T]{kind: startupOutcomeExited}
+			return exitedOutcome()
 		case <-noticeChannel:
 			noticed = true
 			notice(time.Since(started))
@@ -2697,9 +3301,9 @@ func waitForReadyDaemon[T any](
 			// answered at the bound still wins.
 			select {
 			case value := <-ready:
-				return startupOutcome[T]{kind: startupOutcomeReady, ready: value}
+				return readyOutcome(value)
 			case <-exited:
-				return startupOutcome[T]{kind: startupOutcomeExited}
+				return exitedOutcome()
 			default:
 			}
 			return stillStarting()
@@ -2724,12 +3328,17 @@ type launchedDaemon struct {
 	logOffset   uint64
 	container   *containerLaunch
 	serviceUnit *daemonServiceUnit
-	// racingOwner: a detached fallback raced a waiter service whose launch
-	// systemd may have accepted; the instance store lock picks the owner.
-	racingOwner bool
 	// servicePIDUnknown: systemd may run the waiter service, but its main
 	// PID is unknown, so readiness keeps waiting.
 	servicePIDUnknown bool
+	// launchID names this launch's admission, waiter lock and exit record;
+	// nil for a container daemon.
+	launchID *string
+	// startedAt is when the launch began; nil for a container daemon.
+	startedAt *time.Time
+	// priorDaemonLogs are the daemon logs that existed before the launch,
+	// which never belong to it.
+	priorDaemonLogs map[string]struct{}
 }
 
 // daemonServiceUnit is the transient user service that runs a session
@@ -2780,22 +3389,7 @@ func (d *launchedDaemon) isAlive(ctx context.Context) bool {
 		}
 		return true
 	}
-	if client.ProcessIsAlive(d.pid) {
-		return true
-	}
-	if !d.racingOwner {
-		return false
-	}
-	guard, err := controller.ControllerStoreGuardTryAcquire()
-	if err != nil {
-		slog.Warn("could not check daemon store ownership", "error", err)
-		return false
-	}
-	if guard == nil {
-		return true
-	}
-	guard.Drop()
-	return false
+	return client.ProcessIsAlive(d.pid)
 }
 
 func (d *launchedDaemon) stopFailedService(ctx context.Context) {
@@ -2804,9 +3398,12 @@ func (d *launchedDaemon) stopFailedService(ctx context.Context) {
 	}
 	unit, environment := d.serviceUnit.unit, maps.Clone(d.serviceUnit.environment)
 	err, joinErr := core.SpawnBlocking(func() error {
-		state, err := core.RunWithInput(userSystemctl(environment, "--user", "show", "--value", "--property=LoadState", unit), []byte{})
+		state, err := runSystemdCommand(userSystemctl(environment, "--user", "show", "--value", "--property=LoadState", unit), systemdQueryTimeout, "systemd command")
 		if err != nil {
 			return err
+		}
+		if state.Status == nil {
+			return errors.New("query service load state timed out")
 		}
 		if !state.Status.Success() {
 			return fmt.Errorf("query service load state: %s", core.LossyUTF8(state.Stderr))
@@ -2818,9 +3415,12 @@ func (d *launchedDaemon) stopFailedService(ctx context.Context) {
 		default:
 			return fmt.Errorf("unknown service load state %q", loadState)
 		}
-		output, err := core.RunWithInput(userSystemctl(environment, "--user", "stop", unit), []byte{})
+		output, err := runSystemdCommand(userSystemctl(environment, "--user", "stop", unit), systemdQueryTimeout, "systemd command")
 		if err != nil {
 			return err
+		}
+		if output.Status == nil {
+			return errors.New("stop service timed out")
 		}
 		if !output.Status.Success() {
 			return fmt.Errorf("stop service: %s", core.LossyUTF8(output.Stderr))
@@ -2852,7 +3452,7 @@ func (d *launchedDaemon) outputSinceLaunch(ctx context.Context, logPath string) 
 		if directory == logPath {
 			return "", "", errors.New("daemon stderr path has no parent")
 		}
-		diagnostics, exit, err := launchDiagnostics(directory, d.pid)
+		diagnostics, exit, err := launchDiagnostics(directory, d.launchID, d.pid, d.startedAt, d.priorDaemonLogs)
 		if err != nil {
 			return "", "", err
 		}
@@ -2904,46 +3504,91 @@ func (d *launchedDaemon) failure(reason, output, logPath string) error {
 }
 
 // launchDiagnostics finds the launched daemon's diagnostic log (nil when it
-// has none yet) and, for a daemon that already exited, its exit record.
-func launchDiagnostics(directory string, pid uint32) (*string, *core.DaemonExitRecord, error) {
-	path, found, err := client.DaemonLogPath(directory, pid)
-	if err != nil {
-		return nil, nil, err
+// has none yet) and, for a daemon that already exited, its exit record. A
+// launch with an ID owns its exit record, launch sidecar and the log they
+// name; only logs written since startedAt and not in priorDaemonLogs can
+// belong to a launch that has to be found by PID.
+func launchDiagnostics(directory string, launchID *string, pid uint32, startedAt *time.Time, priorDaemonLogs map[string]struct{}) (*string, *core.DaemonExitRecord, error) {
+	daemonLogPath := func(directory string, pid uint32) (*string, error) {
+		path, found, err := client.DaemonLogPathSince(directory, pid, startedAt, priorDaemonLogs)
+		if err != nil || !found {
+			return nil, err
+		}
+		return &path, nil
 	}
-	if found {
-		return &path, nil, nil
+	recordedLog := func(name *string, pid uint32) (*string, error) {
+		if name == nil {
+			return daemonLogPath(directory, pid)
+		}
+		if path, found := client.NamedDaemonLog(directory, *name); found {
+			return &path, nil
+		}
+		return nil, nil
 	}
-	// Failed children have already been reaped by the waiter. Their record
-	// links the launch PID to the PID used in the daemon's log filename.
-	if entries, err := os.ReadDir(core.DaemonExitsDir(directory)); err == nil {
-		for _, entry := range entries {
-			name := entry.Name()
-			if filepath.Ext(name) != ".json" || strings.HasPrefix(name, ".") || !entry.Type().IsRegular() {
-				continue
-			}
-			record, err := core.ReadDaemonExitRecord(filepath.Join(core.DaemonExitsDir(directory), name))
-			if err != nil || record.WaiterPid == nil || *record.WaiterPid != pid {
-				continue
-			}
-			logPath, found, err := client.DaemonLogPath(directory, record.Pid)
+
+	if launchID != nil {
+		id := *launchID
+		path, err := core.DaemonLaunchExitRecordPath(core.DaemonExitsDir(directory), id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if record, err := core.ReadDaemonExitRecord(path); err == nil && record.LaunchID != nil && *record.LaunchID == id {
+			log, err := recordedLog(record.LogFile, record.Pid)
 			if err != nil {
 				return nil, nil, err
 			}
-			if !found {
-				return nil, &record, nil
+			return log, &record, nil
+		}
+		if bytes, err := os.ReadFile(core.DataLayoutAt(directory).DaemonLaunchSidecar()); err == nil {
+			var launch core.DaemonLaunch
+			if err := json.Unmarshal(bytes, &launch); err == nil && launch.LaunchID == id {
+				log, err := recordedLog(launch.LogFile, launch.Pid)
+				if err != nil {
+					return nil, nil, err
+				}
+				return log, nil, nil
 			}
-			return &logPath, &record, nil
+		}
+	}
+	if pid == 0 {
+		return nil, nil, nil
+	}
+	if launchID == nil {
+		path, err := daemonLogPath(directory, pid)
+		if err != nil {
+			return nil, nil, err
+		}
+		if path != nil {
+			return path, nil, nil
+		}
+		// Legacy records link the waiter PID to the daemon's log filename.
+		if entries, err := os.ReadDir(core.DaemonExitsDir(directory)); err == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				if filepath.Ext(name) != ".json" || strings.HasPrefix(name, ".") || !entry.Type().IsRegular() {
+					continue
+				}
+				record, err := core.ReadDaemonExitRecord(filepath.Join(core.DaemonExitsDir(directory), name))
+				if err != nil || record.WaiterPid == nil || *record.WaiterPid != pid {
+					continue
+				}
+				log, err := recordedLog(record.LogFile, record.Pid)
+				if err != nil {
+					return nil, nil, err
+				}
+				return log, &record, nil
+			}
 		}
 	}
 	// A launch that is still starting has a child process and no exit
 	// record.
 	for _, child := range childProcessIDs(pid) {
-		path, found, err := client.DaemonLogPath(directory, child)
+		path, err := daemonLogPath(directory, child)
 		if err != nil {
 			return nil, nil, err
 		}
-		if found {
-			return &path, nil, nil
+		if path != nil {
+			return path, nil, nil
 		}
 	}
 	return nil, nil, nil
@@ -3032,7 +3677,7 @@ func developmentWorkersChangedSince(
 	return false, nil
 }
 
-func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup startLockHeld, prepared *preparedDaemonLaunch) error {
+func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup startLockHeld, prepared *preparedDaemonLaunch, cancelled **atomic.Bool) error {
 	if _, set := os.LookupEnv(devRestartStaleDaemonEnv); !set {
 		return nil
 	}
@@ -3054,7 +3699,12 @@ func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup startLockHe
 		}
 		// The variable makes this client authoritative over stale builds,
 		// not over newer ones. Ordinary startup explains the kept daemon.
-		identity := daemonIdentityOrLegacy(ctx, &metadata)
+		identity, err := runCancellable(ctx, *cancelled, func(ctx context.Context) (client.DaemonIdentity, error) {
+			return daemonIdentityOrLegacy(ctx, &metadata), nil
+		})
+		if err != nil {
+			return err
+		}
 		build, err := daemonBuildOf(&metadata, &identity.Placement)
 		if err != nil {
 			return err
@@ -3066,20 +3716,27 @@ func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup startLockHe
 		if err != nil {
 			return fmt.Errorf("parse development daemon start time: %w", err)
 		}
-		runs, err := daemonRunsThisBuild(&identity)
+		stale, err := runCancellable(ctx, *cancelled, func(context.Context) (bool, error) {
+			runs, err := daemonRunsThisBuild(&identity)
+			if err != nil {
+				return false, err
+			}
+			if runs != nil && !*runs {
+				return true, nil
+			}
+			return developmentWorkersChangedSince(started, workerstaging.WorkerBinaryPrerequisiteForArch)
+		})
 		if err != nil {
 			return err
-		}
-		stale := runs != nil && !*runs
-		if !stale {
-			if stale, err = developmentWorkersChangedSince(started, workerstaging.WorkerBinaryPrerequisiteForArch); err != nil {
-				return err
-			}
 		}
 		if !stale {
 			return nil
 		}
 		startupNotice(fmt.Sprintf("Mjolnir daemon %d is using an older development build; restarting it.", metadata.Pid))
+		if err := checkCancelled(*cancelled); err != nil {
+			return err
+		}
+		*cancelled = nil
 		return replaceDaemon(ctx, startup, &metadata, &identity.Placement, prepared)
 	}()
 	if err != nil {
@@ -3626,7 +4283,94 @@ func unfenceStore(ctx context.Context) (*store.StoreFenceRecord, error) {
 	return store.UnfenceConfiguredStore()
 }
 
-func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.DaemonMetadata, fallback stopFallback) (bool, error) {
+func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.DaemonMetadata, fallback stopFallback, cancelled *atomic.Bool) (bool, error) {
+	if err := checkCancelled(cancelled); err != nil {
+		return false, err
+	}
+	if metadata.Pid == 0 {
+		return stopDaemonInner(ctx, startup, metadata, fallback)
+	}
+	launch, err := runCancellable(ctx, cancelled, func(ctx context.Context) (launchIdentityAnswer, error) {
+		return askLaunchIdentity(ctx, metadata), nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if err := checkCancelled(cancelled); err != nil {
+		return false, err
+	}
+	stopped, result := stopDaemonInner(ctx, startup, metadata, fallback)
+	if fallback == stopFallbackGraceful && result != nil {
+		return stopped, result
+	}
+	if result == nil {
+		waiting, cancelWaiting := context.WithTimeout(ctx, client.StopTimeout)
+		for hostPIDOf(metadata.Pid) != hostPIDNotDaemon && sleepContext(waiting, client.RetryDelay) == nil {
+		}
+		cancelWaiting()
+	}
+	if hostPIDOf(metadata.Pid) != hostPIDNotDaemon {
+		switch core.StopAfterSignal(core.StopObservationStillRunning) {
+		case core.StopDecisionReportStillRunning:
+			message := fmt.Sprintf("daemon process %d is still running", metadata.Pid)
+			if result != nil {
+				return false, fmt.Errorf("%s: %w", message, result)
+			}
+			return false, errors.New(message)
+		default:
+			panic("unreachable")
+		}
+	}
+	if result != nil {
+		return false, result
+	}
+	if launch.answered && launch.id != nil {
+		if err := waitForExitWaiter(ctx, *launch.id, cancelled); err != nil {
+			return false, err
+		}
+	} else if stopped {
+		observation := core.StopObservationExitedWaiterGone
+		if !launch.answered {
+			observation = core.StopObservationExitedWithoutLaunch
+		}
+		switch core.StopAfterSignal(observation) {
+		case core.StopDecisionReportStoppedUnconfirmed:
+			fmt.Fprintln(os.Stderr, "daemon stopped; its exit waiter could not be confirmed")
+		case core.StopDecisionReportStopped:
+		default:
+			panic("daemon exit observation")
+		}
+	}
+	return stopped, nil
+}
+
+// launchIdentityAnswer is a daemon's answer to LaunchIdentity: not answered
+// at all (Rust `None`), or answered with its launch ID or none (`Some`).
+type launchIdentityAnswer struct {
+	answered bool
+	id       *string
+}
+
+// askLaunchIdentity asks the daemon for the launch ID of its exit waiter.
+// An older daemon may close the connection on this unknown request, so the
+// stop connects again; an invalid ID counts as no answer.
+func askLaunchIdentity(ctx context.Context, metadata *client.DaemonMetadata) launchIdentityAnswer {
+	daemon, err := client.DaemonClientConnect(ctx, *metadata)
+	if err != nil {
+		return launchIdentityAnswer{}
+	}
+	management := client.NewManagementClient(daemon)
+	defer management.Close()
+	reading, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	id, err := management.LaunchIdentity(reading)
+	if err != nil || id != nil && !core.ValidLaunchID(*id) {
+		return launchIdentityAnswer{}
+	}
+	return launchIdentityAnswer{answered: true, id: id}
+}
+
+func stopDaemonInner(ctx context.Context, startup startLockHeld, metadata *client.DaemonMetadata, fallback stopFallback) (bool, error) {
 	answering := false
 	attempt := func() error {
 		daemon, err := client.DaemonClientConnect(ctx, *metadata)
@@ -3661,11 +4405,24 @@ func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.Dae
 	if errors.As(err, &aborted) {
 		return false, aborted.err
 	}
-	if err == nil {
+	requestObservation := core.StopRequestAccepted
+	switch {
+	case err == nil:
+	case fallback == stopFallbackGraceful:
+		requestObservation = core.StopRequestFailedGraceful
+	default:
+		requestObservation = core.StopRequestFailedForce
+	}
+	decision := core.StopAfterRequest(requestObservation)
+	switch {
+	case decision == core.StopRequestDecisionDrain && err == nil:
 		if err := waitForDaemonRelease(ctx, metadata, client.StopDrainTimeout); err != nil {
 			return false, fmt.Errorf("the daemon accepted the stop but its release could not be verified: %w", err)
 		}
 		return true, nil
+	case (decision == core.StopRequestDecisionForce || decision == core.StopRequestDecisionFail) && err != nil:
+	default:
+		panic("stop request observation")
 	}
 	release, probeErr := probeDaemonRelease(ctx, metadata)
 	if probeErr != nil {
@@ -3678,9 +4435,9 @@ func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.Dae
 		}
 		return false, nil
 	case daemonReleaseReplaced:
-		return false, errors.New("The Mjolnir daemon was replaced while stopping it. Run the stop command again.")
+		return true, nil
 	case daemonReleaseStillOwned:
-		if fallback != stopFallbackGraceful {
+		if decision == core.StopRequestDecisionForce {
 			if err := signalDaemon(ctx, metadata); err != nil {
 				return false, err
 			}

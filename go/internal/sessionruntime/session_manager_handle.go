@@ -3,9 +3,15 @@
 
 package sessionruntime
 
+import "github.com/BrokkAi/mjolnir/go/internal/core"
+
 // FinalSyncReceipt is what a final live sync reports: the mirror generation it
 // published, the worker's fields ordinal and when the publication happened.
+// SyncExclusion is the project-memory sync slot the sync held; the receipt's
+// holder releases it (Rust's Drop of the guard), so no turn sync or checkpoint
+// capture runs between the sync and what the receipt gates.
 type FinalSyncReceipt struct {
+	SyncExclusion       *core.ProjectMemorySyncGuard
 	Generation          int64
 	WorkerFieldsOrdinal uint64
 	PublishedAtMs       int64

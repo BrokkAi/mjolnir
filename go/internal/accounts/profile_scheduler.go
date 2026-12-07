@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -433,7 +432,9 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			subscriptionProfiles[candidate.ProfileID] = true
 		}
 	}
+	// Draw units are assigned by position, so fix the order first.
 	scored := prepareScoredPools(*candidates, ctx)
+	sortScoredPools(scored)
 	sub5h, subWeekly, availableSubs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	subCrossRoleReserved := map[string]bool{}
 	for _, pool := range scored {
@@ -456,7 +457,6 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			exhausted++
 		}
 	}
-	scored, standby := collapseGooglePools(scored, ctx)
 	// The failing window with the least margin among the unsafe
 	// subscriptions; the first minimum wins, as Iterator::min_by keeps it.
 	type profileFailure struct {
@@ -542,11 +542,10 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			decision.BindingProfile, decision.BindingWindow, decision.BindingRemainingPct = &profile, &kind, &remaining
 		}
 	}
-	ordered := make([]T, 0, len(keyed)+len(standby))
+	ordered := make([]T, 0, len(keyed))
 	for _, entry := range keyed {
 		ordered = append(ordered, entry.pool.item)
 	}
-	ordered = append(ordered, standby...)
 	*candidates = ordered
 	return decision
 }
@@ -563,13 +562,12 @@ func paidCostOrInfinity(cost *float64) float64 {
 // orders surviving pools by tier, descending weight, `ranking_anchor`, and
 // `profile_id`.
 func RankScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *SchedulingContext) {
-	scored, standby := collapseGooglePools(prepareScoredPools(*candidates, ctx), ctx)
+	scored := prepareScoredPools(*candidates, ctx)
 	sortScoredPools(scored)
-	ordered := make([]T, 0, len(scored)+len(standby))
+	ordered := make([]T, 0, len(scored))
 	for _, pool := range scored {
 		ordered = append(ordered, pool.item)
 	}
-	ordered = append(ordered, standby...)
 	*candidates = ordered
 }
 
@@ -1261,306 +1259,11 @@ func sortScoredPools[T ScheduledCandidateRef](scored []scoredPool[T]) {
 	slices.SortStableFunc(scored, compareScoredPools[T])
 }
 
-// googleAccountKey is the physical account key for one Google profile,
-// matching the reserve plan's account grouping when present and falling
-// back to `profile_id`.
-func googleAccountKey(profileID string, reserves *CrossRoleReservePlan) string {
-	// Rust's find_map over the BTreeMap takes the first match in
-	// `(profile_id, scope)` order: no scope first, then scopes ascending.
-	var found *ProfilePoolKey
-	for key := range reserves.ProfileToPool {
-		if key.ProfileID != profileID {
-			continue
-		}
-		if found == nil || cmp.Or(
-			telemetryCompareBool(key.HasModelScope, found.HasModelScope),
-			strings.Compare(key.ModelScope, found.ModelScope),
-		) < 0 {
-			candidate := key
-			found = &candidate
-		}
-	}
-	if found == nil {
-		return profileID
-	}
-	return reserves.ProfileToPool[*found].AccountKey
-}
-
 // PrimaryWeeklyAtFloor is true when the report's primary weekly allowance
 // is at or below ReserveFloorPct with its reset still ahead (or unknown),
 // meaning a load-balancing preference on this profile should expire.
 func PrimaryWeeklyAtFloor(report *client.ProfileQuota, nowSeconds int64) bool {
 	return report.PrimaryWeeklyAtFloor(nowSeconds)
-}
-
-// googlePoolAtFloor is true when the subscription has no usable headroom
-// above ReserveFloorPct on its applying long window (or short window when no
-// long window applies).
-func googlePoolAtFloor(candidate *ScheduledCandidate, nowSeconds int64) bool {
-	if candidate.Quota.Kind != CandidateQuotaSubscription {
-		return false
-	}
-	evals := evaluateApplyingWindows(candidate.Quota.Windows, candidate.Model, nowSeconds)
-	hasLong := slices.ContainsFunc(evals, func(eval windowEval) bool { return eval.kind == WindowKindLong })
-	return slices.ContainsFunc(evals, func(eval windowEval) bool {
-		return eval.hW <= 0.0 && (!hasLong || eval.kind == WindowKindLong)
-	})
-}
-
-// googleColdStartKey is Rust's `(i64, bool, i64, String)` cold-start
-// drain key.
-type googleColdStartKey struct {
-	minRemMilli   int64
-	unknown       bool
-	earliestReset int64
-	profileID     string
-}
-
-func (k googleColdStartKey) compare(other googleColdStartKey) int {
-	return cmp.Or(
-		cmp.Compare(k.minRemMilli, other.minRemMilli),
-		telemetryCompareBool(k.unknown, other.unknown),
-		cmp.Compare(k.earliestReset, other.earliestReset),
-		strings.Compare(k.profileID, other.profileID),
-	)
-}
-
-// googleColdStartKeyFor is the cold-start drain key when
-// QuotaTelemetrySnapshot.ActiveGoogleProfile is unset (e.g. after daemon
-// restart): finish the most-drained subscription first, preferring known
-// quota over unknown, then earliest reset and `profile_id`.
-func googleColdStartKeyFor(candidate *ScheduledCandidate, nowSeconds int64) googleColdStartKey {
-	minRem := 100.0
-	earliestReset := int64(math.MaxInt64)
-	if candidate.Quota.Kind == CandidateQuotaSubscription {
-		for index := range candidate.Quota.Windows {
-			window := &candidate.Quota.Windows[index]
-			if WindowKindFromWindow(window) != WindowKindLong {
-				continue
-			}
-			elapsed := window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= nowSeconds
-			rem := 100.0
-			if !elapsed {
-				if value, ok := windowRemainingPct(window); ok {
-					rem = value
-				}
-			}
-			minRem = schedulerMin(minRem, rem)
-			if !elapsed && window.ResetsAtEpochSeconds != nil {
-				earliestReset = min(earliestReset, *window.ResetsAtEpochSeconds)
-			}
-		}
-	}
-	return googleColdStartKey{
-		// minRem lies in [0, 100], so the `as i64` cast cannot saturate.
-		minRemMilli:   int64(math.Round(float64(minRem * 1000.0))),
-		unknown:       candidate.Quota.Kind == CandidateQuotaUnknown,
-		earliestReset: earliestReset,
-		profileID:     candidate.ProfileID,
-	}
-}
-
-// collapseGooglePools consumes one Google (Antigravity) subscription at a
-// time until it is gone, while folding the same-tier weight of standby
-// Google subscriptions onto the active one so Google keeps its total pool
-// priority against other providers.
-//
-// Cautious interpretation of Google's TOS against load balancing across
-// multiple subscriptions; hopefully temporary if Google's TOS clarifies.
-//
-// Returns `(active_scored, standby_items)` where active_scored holds at most
-// one Google profile and preserves the deterministic pre-draw order, and
-// standby_items are appended after active_scored only as launch-retry
-// fallbacks.
-func collapseGooglePools[T ScheduledCandidateRef](scored []scoredPool[T], ctx *SchedulingContext) ([]scoredPool[T], []T) {
-	other := make([]scoredPool[T], 0, len(scored))
-	var googleLive, googleSpent []scoredPool[T]
-	for _, pool := range scored {
-		isGoogleSub := pool.item.AsScheduledCandidate().Harness == core.HarnessKindAntigravity && pool.tier != 2
-		switch {
-		case !isGoogleSub:
-			other = append(other, pool)
-		case pool.tier == 4 && googlePoolAtFloor(pool.item.AsScheduledCandidate(), ctx.NowSeconds):
-			// At/below the 1% reserve floor: no usable headroom left, so
-			// another live Google sub can take over. Subscriptions demoted
-			// to Tier 4 only by weekly-runway pacing or cross-role reserves
-			// still have quota left and stay in `live` so we never open a
-			// second Google sub while the first is not gone.
-			googleSpent = append(googleSpent, pool)
-		default:
-			googleLive = append(googleLive, pool)
-		}
-	}
-
-	var standby []T
-	var activeGoogle []scoredPool[T]
-	if len(googleLive) > 0 {
-		activeGoogle = collapseGoogleGroup(googleLive, ctx, &standby)
-		sortScoredPools(googleSpent)
-		for _, pool := range googleSpent {
-			standby = append(standby, pool.item)
-		}
-	} else {
-		activeGoogle = collapseGoogleGroup(googleSpent, ctx, &standby)
-	}
-	other = append(other, activeGoogle...)
-	sortScoredPools(other)
-	return other, standby
-}
-
-func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *SchedulingContext, standby *[]T) []scoredPool[T] {
-	if len(group) <= 1 {
-		return group
-	}
-	reserves := ctx.Telemetry.weeklyReservePlan()
-	accounts := make([]string, len(group))
-	for index, pool := range group {
-		accounts[index] = googleAccountKey(pool.item.AsScheduledCandidate().ProfileID, reserves)
-	}
-
-	// 1. Prefer a pinned account only when it shares the best available tier
-	//    in this group so an unknown-quota (tier 1) or 5h-limited (tier 3)
-	//    pin never displaces a healthy tier-0 Google subscription.
-	// 2. Follow the in-memory store-latched active Google account while it
-	//    remains in this group (resolving through the current reserve plan
-	//    so refreshes never drift keys).
-	// 3. Across a daemon restart (when ActiveGoogleProfile is unset),
-	//    reconstruct the active account from the most recent durable
-	//    placement in Telemetry.RecentPlacements (rebuilt from SQLite on
-	//    startup).
-	// 4. Otherwise fall back to the most-drained account.
-	bestTier := uint8(math.MaxUint8)
-	for _, pool := range group {
-		bestTier = min(bestTier, pool.tier)
-	}
-	activeAccount := ""
-	latched := false
-	for index, pool := range group {
-		if pool.isPreferred && pool.tier == bestTier && (!latched || accounts[index] < activeAccount) {
-			activeAccount, latched = accounts[index], true
-		}
-	}
-	if profileID := ctx.Telemetry.ActiveGoogleProfile; !latched && profileID != nil {
-		if active := googleAccountKey(*profileID, reserves); slices.Contains(accounts, active) {
-			activeAccount, latched = active, true
-		}
-	}
-	if !latched {
-		// Iterator::max_by keeps the last maximum: latest placement first,
-		// then the smallest account key.
-		var bestTs int64
-		for index, pool := range group {
-			placements := ctx.Telemetry.RecentPlacements[pool.item.AsScheduledCandidate().ProfileID]
-			if len(placements) == 0 {
-				continue
-			}
-			latest := placements[0].CreatedAtEpochSeconds
-			for _, placement := range placements[1:] {
-				latest = max(latest, placement.CreatedAtEpochSeconds)
-			}
-			if !latched || cmp.Or(cmp.Compare(latest, bestTs), strings.Compare(activeAccount, accounts[index])) >= 0 {
-				bestTs, activeAccount, latched = latest, accounts[index], true
-			}
-		}
-	}
-	if !latched {
-		// Iterator::min_by_key keeps the first minimum.
-		best := 0
-		bestKey := googleColdStartKeyFor(group[0].item.AsScheduledCandidate(), ctx.NowSeconds)
-		for index := 1; index < len(group); index++ {
-			if key := googleColdStartKeyFor(group[index].item.AsScheduledCandidate(), ctx.NowSeconds); key.compare(bestKey) < 0 {
-				best, bestKey = index, key
-			}
-		}
-		activeAccount = accounts[best]
-	}
-
-	// Within the active physical account, elect one canonical profile so
-	// shared-login aliases also draw from a single profile.
-	// Iterator::min_by_key over (tier, !is_preferred, profile_id): the best
-	// tier, a pinned profile first, then the smallest id.
-	activeProfile := ""
-	activeTier := uint8(0)
-	activePreferred := false
-	found := false
-	for index, pool := range group {
-		if accounts[index] != activeAccount {
-			continue
-		}
-		profileID := pool.item.AsScheduledCandidate().ProfileID
-		if !found || cmp.Or(cmp.Compare(pool.tier, activeTier), telemetryCompareBool(!pool.isPreferred, !activePreferred),
-			strings.Compare(profileID, activeProfile)) < 0 {
-			activeProfile, activeTier, activePreferred, found = profileID, pool.tier, pool.isPreferred, true
-		}
-	}
-
-	// Deduplicate standby weights per `(tier, binding_scope, account_key)`
-	// so shared-login aliases on the same standby account never
-	// double-count.
-	type standbyKey struct {
-		tier    uint8
-		scope   telemetryScope
-		account string
-	}
-	type standbyWeight struct {
-		weight float64
-		model  string
-	}
-	standbyWeights := map[standbyKey]standbyWeight{}
-	var activePools, standbyPools []scoredPool[T]
-	for index, pool := range group {
-		candidate := pool.item.AsScheduledCandidate()
-		if candidate.ProfileID == activeProfile {
-			activePools = append(activePools, pool)
-			continue
-		}
-		if account := accounts[index]; account != activeAccount {
-			key := standbyKey{pool.tier, telemetryScopeOf(bindingWindowScope(candidate)), account}
-			entry, ok := standbyWeights[key]
-			if !ok {
-				entry = standbyWeight{weight: 0.0, model: candidate.Model}
-			}
-			if pool.weight > entry.weight {
-				entry = standbyWeight{weight: pool.weight, model: candidate.Model}
-			}
-			standbyWeights[key] = entry
-		}
-		standbyPools = append(standbyPools, pool)
-	}
-
-	// Fold each standby account's same-tier weight onto the active
-	// profile's matching scope pool (or same-model pool when plans scope the
-	// same model differently), preserving exact Efraimidis–Spirakis
-	// equivalence: max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2). The folds
-	// run in Rust's BTreeMap key order.
-	keys := slices.SortedFunc(maps.Keys(standbyWeights), func(left, right standbyKey) int {
-		return cmp.Or(
-			cmp.Compare(left.tier, right.tier),
-			telemetryCompareBool(left.scope.present, right.scope.present),
-			strings.Compare(left.scope.scope, right.scope.scope),
-			strings.Compare(left.account, right.account),
-		)
-	})
-	for _, key := range keys {
-		entry := standbyWeights[key]
-		target := slices.IndexFunc(activePools, func(pool scoredPool[T]) bool {
-			return pool.tier == key.tier && telemetryScopeOf(bindingWindowScope(pool.item.AsScheduledCandidate())) == key.scope
-		})
-		if target < 0 {
-			target = slices.IndexFunc(activePools, func(pool scoredPool[T]) bool {
-				return pool.tier == key.tier && pool.item.AsScheduledCandidate().Model == entry.model
-			})
-		}
-		if target >= 0 {
-			activePools[target].weight += entry.weight
-		}
-	}
-
-	sortScoredPools(standbyPools)
-	for _, pool := range standbyPools {
-		*standby = append(*standby, pool.item)
-	}
-	return activePools
 }
 
 // subscriptionScoring holds what scoring a subscription pool reads.

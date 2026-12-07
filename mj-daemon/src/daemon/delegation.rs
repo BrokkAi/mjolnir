@@ -184,7 +184,7 @@ pub(crate) fn spawn(
     manager: SessionManagerControl,
     updates: DelegationUpdates,
     cancellation: CancellationToken,
-) -> (Services, tokio::task::JoinHandle<Result<()>>) {
+) -> (Services, mj_core::runtime::JoinHandle<Result<()>>) {
     spawn_with_quota_source_reader(
         state,
         manager,
@@ -200,7 +200,7 @@ fn spawn_with_quota_source_reader(
     updates: DelegationUpdates,
     cancellation: CancellationToken,
     quota_source_reader: QuotaSourceReader,
-) -> (Services, tokio::task::JoinHandle<Result<()>>) {
+) -> (Services, mj_core::runtime::JoinHandle<Result<()>>) {
     let policy = policy::Policy::new(
         state.clone(),
         &manager,

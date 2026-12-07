@@ -1277,7 +1277,7 @@ mod tests {
         axum::http::StatusCode::NOT_FOUND
     }
 
-    async fn test_server(fake: FakeGithub) -> (Url, tokio::task::JoinHandle<()>) {
+    async fn test_server(fake: FakeGithub) -> (Url, mj_core::runtime::JoinHandle<()>) {
         let app = Router::new()
             .route("/repos/{owner}/{repo}/installation", get(installation))
             .route("/orgs/{owner}/installation", get(installation))

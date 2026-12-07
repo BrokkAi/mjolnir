@@ -3209,7 +3209,7 @@ async fn submitting_does_not_catch_the_projection_up_until_asked() {
 fn relay_ack_race_peer(
     relay: Arc<Mutex<mj_worker::relay::DurableRelay>>,
     delay_ack: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
-) -> (RelayClient, tokio::task::JoinHandle<Vec<RelayCursor>>) {
+) -> (RelayClient, mj_core::runtime::JoinHandle<Vec<RelayCursor>>) {
     relay_recording_peer(relay, delay_ack, None)
 }
 
@@ -3218,7 +3218,7 @@ fn relay_recording_peer(
     relay: Arc<Mutex<mj_worker::relay::DurableRelay>>,
     delay_ack: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     calls: Option<Arc<Mutex<Vec<String>>>>,
-) -> (RelayClient, tokio::task::JoinHandle<Vec<RelayCursor>>) {
+) -> (RelayClient, mj_core::runtime::JoinHandle<Vec<RelayCursor>>) {
     use crate::worker_client::test_fixtures::duplex_relay_client;
     use mj_core::relay::{
         RelayRequest, RelayRequestEnvelope, RelayResponseBody, RelayResponseEnvelope,

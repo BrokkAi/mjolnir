@@ -1,6 +1,6 @@
 use super::*;
+use mj_core::runtime::AbortOnDropHandle;
 use mj_tui::NotificationReadRequest;
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ReadKey {

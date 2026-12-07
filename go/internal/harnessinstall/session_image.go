@@ -367,6 +367,13 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 			}
 			command = fmt.Sprintf("chmod 0755 %[1]s/bin/muse && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm install --no-save --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache --prefix %[1]s %[2]s@%[3]s && test -x %[1]s/%[4]s && test -x %[1]s/node_modules/.bin/muse-acp && rm -rf /tmp/mj-npm-cache \"$HOME\"",
 				dir, bridge.Package, bridge.Version, selected.Entrypoint)
+		case core.HarnessKindMuseNative:
+			artifact, err := runtimeArtifact("muse", key)
+			if err != nil {
+				return "", "", "", err
+			}
+			fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s %s/bin/muse\n", artifact.Sha256, artifact.URL, dir)
+			command = fmt.Sprintf("chmod 0755 %s/bin/muse", dir)
 		default:
 			artifact, err := runtimeArtifact(kind.ID(), key)
 			if err != nil {

@@ -451,26 +451,55 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return err
 	}
 	id := owner.SessionID()
+	// launchEffect is the launch machine's decision on the stored intent's
+	// phase (Rust's `worker_restart_machine::launch(worker_restart_phase(id)?,
+	// same_operation, false)`).
+	launchEffect := func(sameOperation bool) (core.WorkerRestartMachineEffect, error) {
+		phase, err := store.WorkerRestartPhaseOf(id)
+		if err != nil {
+			return core.WorkerRestartMachineEffect{}, err
+		}
+		var machinePhase *core.WorkerRestartMachinePhase
+		if phase != nil {
+			value := core.WorkerRestartMachinePhase(*phase)
+			machinePhase = &value
+		}
+		return core.WorkerRestartMachineLaunch(machinePhase, sameOperation, false), nil
+	}
 	intent, err := store.LoadWorkerRestart(id)
 	if err != nil {
 		return err
 	}
-	if intent != nil && intent.OperationID != owner.OperationID() {
-		output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)
+	if intent != nil {
+		effect, err := launchEffect(intent.OperationID == owner.OperationID())
 		if err != nil {
 			return err
 		}
-		if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
-			return errors.New("another worker replacement is still booting")
+		if effect == core.WorkerRestartMachineEffectProbeDeadAndSettle {
+			output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)
+			if err != nil {
+				return err
+			}
+			if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
+				return errors.New("another worker replacement is still booting")
+			}
+			if err := owner.SettleDeadRestart(ctx, target); err != nil {
+				return err
+			}
 		}
-		if err := owner.SettleDeadRestart(ctx, target); err != nil {
+	}
+	existing, err := store.LoadWorkerRestart(id)
+	if err != nil {
+		return err
+	}
+	// With no intent the machine sees no phase, so it asks for one.
+	effect := core.WorkerRestartMachineLaunch(nil, true, false)
+	if existing != nil {
+		if effect, err = launchEffect(true); err != nil {
 			return err
 		}
 	}
-	if intent, err = store.LoadWorkerRestart(id); err != nil {
-		return err
-	}
-	if intent == nil {
+	if effect == core.WorkerRestartMachineEffectWriteIntent {
 		if err := owner.BeginRestart(ctx, target, ""); err != nil {
 			return err
 		}
@@ -484,19 +513,18 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if intent.OperationID != owner.OperationID() {
 		return errors.New("another worker replacement is still pending")
 	}
-	phase, err := store.WorkerRestartPhaseOf(id)
-	if err != nil {
+	if effect, err = launchEffect(true); err != nil {
 		return err
 	}
-	if phase != nil && *phase == store.WorkerRestartPhasePrepared {
-		if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+	if effect == core.WorkerRestartMachineEffectAdvancePhase(core.WorkerRestartMachinePhaseSwapping) {
+		if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(core.WorkerRestartMachinePhaseSwapping)); err != nil {
 			return err
 		}
 	}
-	if phase, err = store.WorkerRestartPhaseOf(id); err != nil {
+	if effect, err = launchEffect(true); err != nil {
 		return err
 	}
-	if phase == nil || *phase != store.WorkerRestartPhaseSwapping {
+	if effect != core.WorkerRestartMachineEffectStartWorker {
 		return errors.New("worker replacement has already launched")
 	}
 	if stagedAwsProfile != nil {
@@ -504,10 +532,14 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			return err
 		}
 	}
-	if err := StartWorker(owner, executor, locator, workerRoot, github); err != nil {
+	before := core.WorkerRestartMachineBeforeStartWorker()
+	if before.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {
+		panic("worker launch returned an unrelated effect")
+	}
+	if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(before.Phase)); err != nil {
 		return err
 	}
-	return store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhaseAwaitingReadiness)
+	return StartWorker(owner, executor, locator, workerRoot, github)
 }
 
 func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {

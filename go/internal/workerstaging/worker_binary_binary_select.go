@@ -321,6 +321,11 @@ func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
 	}
 	digest := strings.ToLower(expectedSHA256)
 	directory := core.CurrentDataLayout().PinnedWorkersDir()
+	shared, err := pinnedCacheUseShared(directory)
+	if err != nil {
+		return "", err
+	}
+	defer shared.drop()
 	destination := pathJoin(directory, digest, "hel")
 	parent, ok := pathParent(destination)
 	if !ok {

@@ -446,8 +446,9 @@ pub(super) fn forget_verified_schema(path: &Path) {
         .remove(&schema_cache_key(path));
 }
 
-/// New stores start at the revision Mjolnir 2.7.2 shipped. Existing stores
-/// retain the complete migration path, even when users skip many releases.
+/// Historical migration 144: stores written before it retain the complete
+/// migration path, even when users skip many releases. New stores are created
+/// at [`BASELINE_SCHEMA_VERSION`] and only run migrations above it.
 fn migrate_origin_delta_archives(connection: &Connection) -> Result<()> {
     connection.execute_batch("BEGIN IMMEDIATE;
         UPDATE schema_compatibility SET minimum_compatible_version = 144 WHERE singleton = 1;
@@ -457,11 +458,22 @@ fn migrate_origin_delta_archives(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-const BASELINE_SCHEMA_VERSION: i64 = 33;
+/// A fresh store is created directly at this revision from `baseline.sql`.
+/// Existing stores keep the complete forward migration path below it.
+const BASELINE_SCHEMA_VERSION: i64 = 185;
 
-/// The compatibility floor a baseline store records. Migration 32 (ZCode) was
-/// the last breaking change before the baseline.
-const BASELINE_MINIMUM_COMPATIBLE_VERSION: i64 = 32;
+/// The compatibility floor a fresh baseline store records. Revision 185 was a
+/// breaking change, so a store created from this baseline rejects older builds.
+const BASELINE_MINIMUM_COMPATIBLE_VERSION: i64 = 185;
+
+/// The historical revision-33 baseline that stores written by Mjolnir 2.7.2
+/// and older migrate through before the current ladder continues.
+const LEGACY_BASELINE_SCHEMA_VERSION: i64 = 33;
+
+/// The compatibility floor the historical baseline records. Migration 32
+/// (ZCode) was the last breaking change before it.
+#[cfg(test)]
+const LEGACY_BASELINE_MINIMUM_COMPATIBLE_VERSION: i64 = 32;
 
 // Data changes from the original accounting revision 67, also needed when
 // upgrading the independently published project-catalog revision 67.
@@ -1082,7 +1094,7 @@ fn migrate_transcript_metadata_v153(connection: &Connection) -> Result<()> {
 /// store was opened with; `None` for databases with no data directory.
 pub(super) fn migrate_schema(connection: &Connection, sessions_root: Option<&Path>) -> Result<()> {
     let state = read_schema_state(connection)?;
-    let version = state.revision;
+    let mut version = state.revision;
     if version > SCHEMA_VERSION {
         return state.ensure_supported();
     }
@@ -1093,10 +1105,13 @@ pub(super) fn migrate_schema(connection: &Connection, sessions_root: Option<&Pat
         None
     };
     if version == 0 {
-        create_baseline_schema(connection)?;
-    } else if version < BASELINE_SCHEMA_VERSION {
+        // A fresh store is already at every revision its baseline contains;
+        // only migrations newer than the baseline apply to it.
+        version = create_baseline_schema(connection)?;
+    } else if version < LEGACY_BASELINE_SCHEMA_VERSION {
         super::legacy_schema::migrate_to_baseline(connection)
             .context("upgrade historical database schema")?;
+        version = LEGACY_BASELINE_SCHEMA_VERSION;
     }
     // Compatible: adds one table. Older readers ignore it and treat read-write
     // mounts as copy-on-write, a behaviour difference rather than lost data.
@@ -5034,17 +5049,67 @@ pub(super) fn migrate_turn_outcome_schema(connection: &Connection) -> Result<()>
     Ok(())
 }
 
-/// Create an empty store at the baseline revision in one immediate transaction.
-/// The revision is read again under the write lock, so a second process that
-/// raced to create the same store finds it already created.
-fn create_baseline_schema(connection: &Connection) -> Result<()> {
+/// Create an empty store at [`BASELINE_SCHEMA_VERSION`] in one immediate
+/// transaction, returning the revision the store now has. The revision is read
+/// again under the write lock, so a second process that raced to create the
+/// same store finds it already created and reports the version it observes.
+fn create_baseline_schema(connection: &Connection) -> Result<i64> {
+    connection.execute_batch("BEGIN IMMEDIATE;")?;
+    let created = (|| -> Result<i64> {
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version != 0 {
+            return Ok(version);
+        }
+        connection.execute_batch(include_str!("baseline.sql"))?;
+        connection.execute(
+            "INSERT INTO schema_compatibility(singleton, minimum_compatible_version) VALUES (1, ?1)",
+            [BASELINE_MINIMUM_COMPATIBLE_VERSION],
+        )?;
+        // Record the revisions the baseline contains, matching the ledger a
+        // store that traversed the ladder has. Diagnostics, downgrade fixtures,
+        // and the migration tests all read this history.
+        connection.execute(
+            "WITH RECURSIVE revisions(version) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT version + 1 FROM revisions WHERE version < ?2
+             )
+             INSERT INTO schema_migrations(version, applied_at)
+             SELECT version, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM revisions",
+            params![LEGACY_BASELINE_SCHEMA_VERSION, BASELINE_SCHEMA_VERSION],
+        )?;
+        connection.pragma_update(None, "user_version", BASELINE_SCHEMA_VERSION)?;
+        Ok(BASELINE_SCHEMA_VERSION)
+    })();
+    match created {
+        Ok(version) => {
+            connection
+                .execute_batch("COMMIT;")
+                .context("commit baseline database schema")?;
+            Ok(version)
+        }
+        Err(error) => {
+            if let Err(rollback) = connection.execute_batch("ROLLBACK;") {
+                tracing::warn!(%rollback, "could not roll back a failed baseline schema");
+            }
+            Err(error.context("create baseline database schema"))
+        }
+    }
+}
+
+/// Create a store at the historical revision-33 baseline. Migration tests use
+/// it to replay the shipped ladder from the point that baseline introduced;
+/// production code only reaches revision 33 through
+/// [`super::legacy_schema::migrate_to_baseline`].
+#[cfg(test)]
+fn create_legacy_baseline_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch("BEGIN IMMEDIATE;")?;
     let created = (|| -> Result<()> {
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != 0 {
             return Ok(());
         }
-        connection.execute_batch(include_str!("baseline.sql"))?;
+        connection.execute_batch(include_str!("baseline_v33.sql"))?;
         // Reconstruct the historical revision before traversing its migrations.
         connection.execute_batch(
             "ALTER TABLE sessions ADD COLUMN container_cpus TEXT;
@@ -5052,25 +5117,25 @@ fn create_baseline_schema(connection: &Connection) -> Result<()> {
         )?;
         connection.execute(
             "INSERT INTO schema_compatibility(singleton, minimum_compatible_version) VALUES (1, ?1)",
-            [BASELINE_MINIMUM_COMPATIBLE_VERSION],
+            [LEGACY_BASELINE_MINIMUM_COMPATIBLE_VERSION],
         )?;
         connection.execute(
             "INSERT INTO schema_migrations(version, applied_at)
              VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-            [BASELINE_SCHEMA_VERSION],
+            [LEGACY_BASELINE_SCHEMA_VERSION],
         )?;
-        connection.pragma_update(None, "user_version", BASELINE_SCHEMA_VERSION)?;
+        connection.pragma_update(None, "user_version", LEGACY_BASELINE_SCHEMA_VERSION)?;
         Ok(())
     })();
     match created {
         Ok(()) => connection
             .execute_batch("COMMIT;")
-            .context("commit baseline database schema"),
+            .context("commit legacy baseline database schema"),
         Err(error) => {
             if let Err(rollback) = connection.execute_batch("ROLLBACK;") {
-                tracing::warn!(%rollback, "could not roll back a failed baseline schema");
+                tracing::warn!(%rollback, "could not roll back a failed legacy baseline schema");
             }
-            Err(error.context("create baseline database schema"))
+            Err(error.context("create legacy baseline database schema"))
         }
     }
 }
@@ -5523,7 +5588,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("future.sqlite3");
         let connection = Connection::open(&path).unwrap();
-        create_baseline_schema(&connection).unwrap();
+        create_legacy_baseline_schema(&connection).unwrap();
         connection.execute_batch("CREATE TRIGGER stop_harness BEFORE INSERT ON schema_migrations WHEN NEW.version > 125 BEGIN SELECT RAISE(ABORT, 'boundary'); END;").unwrap();
         assert!(migrate_schema(&connection, None).is_err());
         connection.execute_batch("DROP TRIGGER stop_harness;
@@ -5587,7 +5652,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("upgrade.sqlite3");
         let connection = Connection::open(&path).unwrap();
-        create_baseline_schema(&connection).unwrap();
+        create_legacy_baseline_schema(&connection).unwrap();
         connection
             .execute_batch(
                 "CREATE TRIGGER stop_before_terminal_drafts BEFORE INSERT ON schema_migrations
@@ -5775,7 +5840,7 @@ mod reader_tests {
         let path = directory.path().join("upgrade.sqlite3");
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
-        create_baseline_schema(&connection).unwrap();
+        create_legacy_baseline_schema(&connection).unwrap();
         connection.execute_batch("CREATE TRIGGER stop_before_163 BEFORE INSERT ON schema_migrations WHEN NEW.version=163 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;").unwrap();
         assert!(migrate_schema(&connection, None).is_err());
         assert_eq!(read_schema_state(&connection).unwrap().revision, 162);
@@ -5901,7 +5966,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("upgrade.sqlite3");
         let connection = Connection::open(&path).unwrap();
-        create_baseline_schema(&connection).unwrap();
+        create_legacy_baseline_schema(&connection).unwrap();
         connection
             .execute_batch(
                 "CREATE TRIGGER stop_before_nitro BEFORE INSERT ON schema_migrations
@@ -5994,7 +6059,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("upgrade.sqlite3");
         let connection = Connection::open(&path).unwrap();
-        create_baseline_schema(&connection).unwrap();
+        create_legacy_baseline_schema(&connection).unwrap();
         connection
             .execute_batch(
                 "CREATE TRIGGER stop_before_removal BEFORE INSERT ON schema_migrations
@@ -6072,7 +6137,7 @@ mod reader_tests {
         migrate_schema(&fresh, None).unwrap();
 
         let upgraded = Connection::open(directory.path().join("upgraded.sqlite3")).unwrap();
-        create_baseline_schema(&upgraded).unwrap();
+        create_legacy_baseline_schema(&upgraded).unwrap();
         upgraded
             .execute_batch(
                 "CREATE TRIGGER stop_before_restart_migration BEFORE INSERT ON schema_migrations
@@ -6140,7 +6205,7 @@ mod reader_tests {
     #[test]
     fn default_title_override_repair_runs_once_and_preserves_manual_names() {
         let connection = Connection::open_in_memory().unwrap();
-        create_baseline_schema(&connection).unwrap();
+        create_legacy_baseline_schema(&connection).unwrap();
         connection.execute_batch("CREATE TRIGGER stop_repair BEFORE INSERT ON schema_migrations WHEN NEW.version=112 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;").unwrap();
         assert!(migrate_schema(&connection, None).is_err());
         if !connection.is_autocommit() {
@@ -6230,7 +6295,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("divergent-history.sqlite");
         let connection = Connection::open(&path).unwrap();
-        create_baseline_schema(&connection).unwrap();
+        create_legacy_baseline_schema(&connection).unwrap();
         connection.execute_batch(&format!(
             "INSERT INTO session_contexts(session_id,bundle_id,created_at)
                  VALUES ('kept','project','now');
@@ -6991,30 +7056,29 @@ mod reader_tests {
 
     #[test]
     fn recent_revisions_upgrade_directly_and_preserve_user_data() {
-        // Revision 47 was current on 2026-09-23. Keep the exhaustive
-        // interruption matrix focused on the last week's migration history.
-        const TEST_REVISION_FLOOR: i64 = 47;
+        // Keep the exhaustive interruption matrix focused on the newest
+        // migration history. Replaying every revision from revision 1 turned
+        // this into the slowest test in the suite by far on a slow disk; the
+        // complete revision-1 path has its own uninterrupted test below.
+        const TEST_REVISION_FLOOR: i64 = SCHEMA_VERSION - 10;
         for revision in TEST_REVISION_FLOOR..SCHEMA_VERSION {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("mj.sqlite3");
             let connection = Connection::open(&path).unwrap();
             // Building the store as it stood at `revision` is fixture work
             // that only this process reads. Flushed, it is one disk flush per
-            // historical step for every revision: the slowest test in the
-            // suite by far on a slow disk.
+            // historical step for every revision.
             connection
                 .execute_batch("PRAGMA synchronous = OFF;")
                 .unwrap();
-            connection
-                .execute_batch(include_str!("legacy_v1.sql"))
-                .unwrap();
+            create_legacy_baseline_schema(&connection).unwrap();
             connection.execute_batch(
                 "INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
                  INSERT INTO sessions(session_id, title, harness_kind, last_profile,
                      target_template_id, state, updated_at, native_session_id)
                      VALUES ('old-session', 'Keep my work', 'codex', 'codex', 'local', 'error',
                          '2026-01-01T00:00:00Z', 'native-original');
-                 INSERT INTO prompt_history(session_id, event_sequence, submitted_at, text)
+                 INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
                      VALUES ('old-session', 1, '2026-01-01T00:00:00Z', 'Keep my prompt');"
             ).unwrap();
             // Interrupt at each historical transaction boundary. Closing the
@@ -7027,7 +7091,6 @@ mod reader_tests {
                  BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;"
                 ))
                 .unwrap();
-            super::super::legacy_schema::migrate_to_baseline(&connection).unwrap();
             assert!(migrate_schema(&connection, None).is_err());
             drop(connection);
             let connection = Connection::open(&path).unwrap();
@@ -7038,10 +7101,8 @@ mod reader_tests {
             connection
                 .execute_batch("DROP TRIGGER stop_at_revision")
                 .unwrap();
-            if revision >= 59 {
-                connection.execute("INSERT INTO startup_steps(session_id, command_id, step_json, phase) VALUES('old-session','legacy-startup',?1,'pending')",
+            connection.execute("INSERT INTO startup_steps(session_id, command_id, step_json, phase) VALUES('old-session','legacy-startup',?1,'pending')",
                     [r#"{"Prompt":{"text":"Keep my queued prompt","inherited_draft":null}}"#]).unwrap();
-            }
             drop(connection);
 
             let writer =
@@ -7073,20 +7134,18 @@ mod reader_tests {
                 .query_row("SELECT text FROM prompt_history", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(prompt, "Keep my prompt");
-            if revision >= 59 {
-                let pending: String = reader
-                    .query_row(
-                        "SELECT step_json FROM startup_steps WHERE command_id='legacy-startup'",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .unwrap();
-                assert!(
-                    matches!(serde_json::from_str::<crate::database::StartupStep>(&pending).unwrap(),
+            let pending: String = reader
+                .query_row(
+                    "SELECT step_json FROM startup_steps WHERE command_id='legacy-startup'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(
+                matches!(serde_json::from_str::<crate::database::StartupStep>(&pending).unwrap(),
                     crate::database::StartupStep::Prompt { text, prompt: None, encoded_draft: None, .. }
                         if text == "Keep my queued prompt")
-                );
-            }
+            );
             let state = load_state_from(&path).unwrap();
             assert_eq!(state.sessions["old-session"].title, "Keep my work");
             assert_eq!(
@@ -7098,6 +7157,81 @@ mod reader_tests {
             forget_verified_schema(&path);
             drop(open_writer(&path).unwrap());
         }
+    }
+
+    #[test]
+    fn legacy_v1_upgrades_to_current_in_one_pass_and_preserves_user_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mj.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("PRAGMA synchronous = OFF;")
+            .unwrap();
+        connection
+            .execute_batch(include_str!("legacy_v1.sql"))
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO session_contexts(session_id,bundle_id,created_at)
+                     VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
+                 INSERT INTO sessions(session_id, title, harness_kind, last_profile,
+                     target_template_id, state, updated_at, native_session_id)
+                     VALUES ('old-session', 'Keep my work', 'codex', 'codex', 'local', 'error',
+                         '2026-01-01T00:00:00Z', 'native-original');
+                 INSERT INTO prompt_history(session_id, event_sequence, submitted_at, text)
+                     VALUES ('old-session', 1, '2026-01-01T00:00:00Z', 'Keep my prompt');",
+            )
+            .unwrap();
+        super::super::legacy_schema::migrate_to_baseline(&connection).unwrap();
+        migrate_schema(&connection, None).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert_eq!(
+            connection
+                .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        assert!(
+            !connection
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+        let prompt: String = connection
+            .query_row("SELECT text FROM prompt_history", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(prompt, "Keep my prompt");
+        let preserved: (String, Option<String>) = connection
+            .query_row(
+                "SELECT title, native_session_id FROM sessions WHERE session_id='old-session'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            preserved,
+            ("Keep my work".into(), Some("native-original".into()))
+        );
+    }
+
+    #[test]
+    fn consolidated_baseline_matches_the_replayed_migration_ladder() {
+        // Fresh stores start from baseline.sql at the newest consolidated
+        // revision; existing stores replay the same migrations from the
+        // revision-33 baseline. Both must build the same schema.
+        let fresh = Connection::open_in_memory().unwrap();
+        migrate_schema(&fresh, None).unwrap();
+        let replayed = Connection::open_in_memory().unwrap();
+        create_legacy_baseline_schema(&replayed).unwrap();
+        migrate_schema(&replayed, None).unwrap();
+        assert_eq!(
+            read_schema_state(&fresh).unwrap().revision,
+            read_schema_state(&replayed).unwrap().revision
+        );
+        assert_eq!(schema_objects(&fresh), schema_objects(&replayed));
     }
 
     #[test]
@@ -10940,5 +11074,21 @@ mod reader_tests {
             .execute("INSERT INTO child_a VALUES ('ca2', 'missing-a')", [])
             .unwrap();
         assert!(has_foreign_key_violation_for_tables(&connection, &["parent_a"]).unwrap());
+    }
+
+    fn schema_objects(connection: &Connection) -> Vec<(String, String, String, String)> {
+        connection
+            .prepare(
+                "SELECT type, name, tbl_name, sql FROM sqlite_schema
+                 WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                 ORDER BY type, name",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
     }
 }

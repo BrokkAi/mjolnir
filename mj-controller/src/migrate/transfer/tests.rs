@@ -411,7 +411,7 @@ fn spawn_receiver(
     config: ReceiverConfig,
     reader: impl AsyncRead + Unpin + Send + 'static,
     writer: impl AsyncWrite + Unpin + Send + 'static,
-) -> tokio::task::JoinHandle<Result<()>> {
+) -> mj_core::runtime::JoinHandle<Result<()>> {
     mj_core::runtime::spawn(run_receiver(config, reader, writer))
 }
 
@@ -910,7 +910,7 @@ async fn publication_failures_leave_the_destination_fenced_and_a_retry_completes
 struct Live {
     writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     responses: tokio::sync::mpsc::UnboundedReceiver<Response>,
-    task: tokio::task::JoinHandle<Result<()>>,
+    task: mj_core::runtime::JoinHandle<Result<()>>,
 }
 
 impl Live {

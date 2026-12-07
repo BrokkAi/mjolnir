@@ -5,9 +5,12 @@
 package buildcache
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -112,7 +115,7 @@ func TestLocalSnapshotHardlinksObjectsButOwnsItsRefs(t *testing.T) {
 	})
 	key := repositoryCacheKey(sshURL)
 	prepare := func(url, snapshot string) error {
-		return prepareRepository(CacheHost{}, cacheRoot, key, url, snapshot, nil, nil, nil, executor)
+		return prepareRepository(CacheHost{}, cacheRoot, "podman", key, url, snapshot, nil, nil, nil, executor)
 	}
 	if err := prepare(sshURL, snapshot); err != nil {
 		t.Fatal(err)
@@ -166,7 +169,7 @@ func TestLocalSnapshotHardlinksObjectsButOwnsItsRefs(t *testing.T) {
 }
 
 // Hard-won: 020257d9f: destinations sharing a remote overwrote each other's cutoff snapshots.
-func TestACutoffSnapshotIsABundleOfTheCutoffHistoryAlone(t *testing.T) {
+func TestACutoffSnapshotContainsTheCutoffHistoryAlone(t *testing.T) {
 	temporary := t.TempDir()
 	source := filepath.Join(temporary, "source")
 	cacheRoot := filepath.Join(temporary, cacheRelativeRoot)
@@ -246,13 +249,14 @@ func TestACutoffSnapshotIsABundleOfTheCutoffHistoryAlone(t *testing.T) {
 	if len(entries) != 3 {
 		t.Fatalf("entries = %v", entries)
 	}
-	for _, check := range []struct{ path, refs string }{
-		{snapshot, head + " refs/mj/head\n" + base + " refs/mj/base"},
-		{other, base + " refs/mj/head"},
-	} {
-		if got := gitIn(t, temporary, "bundle", "list-heads", check.path); got != check.refs {
-			t.Fatalf("got %q, want %q", got, check.refs)
-		}
+	if got := gitIn(t, snapshot, "rev-parse", "refs/mj/head"); got != head {
+		t.Fatalf("got %q, want %q", got, head)
+	}
+	if got := gitIn(t, snapshot, "rev-parse", "refs/mj/base"); got != base {
+		t.Fatalf("got %q, want %q", got, base)
+	}
+	if got := gitIn(t, other, "rev-parse", "refs/mj/head"); got != base {
+		t.Fatalf("got %q, want %q", got, base)
 	}
 	if gitIn(t, full, "rev-parse", "HEAD") != later {
 		t.Fatal("the full snapshot is not at the latest commit")
@@ -262,8 +266,7 @@ func TestACutoffSnapshotIsABundleOfTheCutoffHistoryAlone(t *testing.T) {
 	gitIn(t, mirror, "cat-file", "-e", later)
 
 	checkout := filepath.Join(temporary, "checkout")
-	gitIn(t, temporary, "init", "--quiet", checkout)
-	gitIn(t, checkout, "fetch", "--quiet", "--no-tags", "--", snapshot, head)
+	gitIn(t, temporary, "clone", "--quiet", "--shared", "--no-checkout", snapshot, checkout)
 	present := strings.Split(gitIn(t, checkout, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"), "\n")
 	slices.Sort(present)
 	var reachable []string
@@ -272,7 +275,7 @@ func TestACutoffSnapshotIsABundleOfTheCutoffHistoryAlone(t *testing.T) {
 	}
 	slices.Sort(reachable)
 	reachable = slices.Compact(reachable)
-	// Fetching the head alone stored the whole bundle, base included.
+	// The cutoff repository includes both requested histories.
 	if !slices.Equal(present, reachable) {
 		t.Fatalf("present %q, reachable %q", present, reachable)
 	}
@@ -284,20 +287,57 @@ func TestACutoffSnapshotIsABundleOfTheCutoffHistoryAlone(t *testing.T) {
 	gitIn(t, source, "switch", "--quiet", "--detach")
 	detached := commit("unreferenced detached HEAD")
 	refreshed := filepath.Join(filepath.Dir(full), "detached.git")
-	if err := prepareRepository(CacheHost{}, cacheRoot, key, remote, refreshed, nil, nil, nil, executor); err != nil {
+	if err := prepareRepository(CacheHost{}, cacheRoot, "podman", key, remote, refreshed, nil, nil, nil, executor); err != nil {
 		t.Fatal(err)
 	}
 	if gitIn(t, refreshed, "rev-parse", "HEAD") != detached {
 		t.Fatal("the snapshot missed the detached HEAD")
 	}
 
+	// Cached cutoffs and cutoff commits already in the mirror need no remote.
+	if err := os.Rename(source, source+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	warm := filepath.Join(filepath.Dir(full), "warm.git")
+	originalCutoff := &core.HistoryCutoff{Head: head, Base: &base}
+	if err := prepareRepository(CacheHost{}, cacheRoot, "podman", key, remote, warm, originalCutoff, nil, nil, executor); err != nil {
+		t.Fatal(err)
+	}
+	if gitIn(t, warm, "rev-parse", "HEAD") != head {
+		t.Fatal("the warm cutoff snapshot is not at the cutoff head")
+	}
+	cold := filepath.Join(filepath.Dir(full), "cold.git")
+	reverseCutoff := &core.HistoryCutoff{Head: base, Base: &head}
+	if err := prepareRepository(CacheHost{}, cacheRoot, "podman", key, remote, cold, reverseCutoff, nil, nil, executor); err != nil {
+		t.Fatal(err)
+	}
+	if gitIn(t, cold, "rev-parse", "HEAD") != base {
+		t.Fatal("the cold cutoff snapshot is not at the cutoff head")
+	}
+	if err := collectGarbageWithLimit(CacheHost{}, cacheRoot, "podman", &[]string{"session-12345678"}, 0, executor); err != nil {
+		t.Fatal(err)
+	}
+	cutoffs, err := os.ReadDir(filepath.Join(cacheRoot, "cutoffs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cutoffs) != 0 {
+		t.Fatalf("cutoffs = %v", cutoffs)
+	}
+	if gitIn(t, warm, "rev-parse", "HEAD") != head {
+		t.Fatal("evicting the cutoff cache changed a snapshot")
+	}
+	if gitIn(t, cold, "rev-parse", "HEAD") != base {
+		t.Fatal("evicting the cutoff cache changed a snapshot")
+	}
+
 	// A cutoff the host cannot fetch fails before anything is mounted.
 	missing := &core.HistoryCutoff{Head: strings.Repeat("1", 40)}
-	if err := prepareRepository(CacheHost{}, cacheRoot, key, remote, snapshot, missing, nil, nil, executor); err == nil {
+	if err := prepareRepository(CacheHost{}, cacheRoot, "podman", key, remote, snapshot, missing, nil, nil, executor); err == nil {
 		t.Fatal("an unfetchable cutoff succeeded")
 	}
-	if exists(snapshot) {
-		t.Fatal("a failed cutoff left its snapshot")
+	if !exists(snapshot) {
+		t.Fatal("a failed cutoff removed an existing snapshot")
 	}
 }
 
@@ -349,7 +389,7 @@ exec "$REAL_GIT" "$@"
 		stopped := filepath.Join(cache, "stopped")
 		group := filepath.Join(cache, "group")
 		command := CacheHost{}.gitShellCommand(prepareRepositoryScript, []string{
-			cache, "repository", source, snapshot, tokenFlag, "", "fixture-source", "0", "", "1",
+			cache, "repository", source, snapshot, tokenFlag, "", "fixture-source", "0", "", "1", "", "podman",
 		}, "prepare isolated EOF-watched repository").WithKeepStdinOpen()
 		if hasToken {
 			command = command.WithSensitiveStdin([]byte(token + "\n"))
@@ -456,13 +496,15 @@ func TestTheCloneCacheReachesSshRemotesWithTheControllersSshCommand(t *testing.T
 			filepath.Join(temporary, "cache"),
 			"repository",
 			"ssh://git.example.invalid/repository.git",
-			filepath.Join(temporary, "cache/sessions/one/repository.bundle"),
+			filepath.Join(temporary, "cache/sessions/one/repository.git"),
 			"0",
 			check.sshCommand,
 			"ssh-fixture-source",
 			"0",
 			"",
 			"0",
+			"",
+			"podman",
 		}, "prepare cached Git objects")
 		command.Env = map[string]string{
 			"PATH":         bin + ":" + os.Getenv("PATH"),
@@ -592,10 +634,10 @@ exec "$CACHE_TEST_SLEEP" "$@"
 	}
 	first := gitExecutor(environmentWith(environment, map[string]string{"CACHE_TEST_PAUSE_FETCH": "1"}))
 	second := gitExecutor(environmentWith(environment, map[string]string{"CACHE_TEST_WAITER": "1"}))
-	snapshotA := filepath.Join(cache, "sessions/first/repository.bundle")
-	snapshotB := filepath.Join(cache, "sessions/second/repository.bundle")
+	snapshotA := filepath.Join(cache, "sessions/first/repository.git")
+	snapshotB := filepath.Join(cache, "sessions/second/repository.git")
 	prepare := func(snapshot string, executor core.CommandExecutor) error {
-		return prepareRepository(CacheHost{}, cache, "repository", source, snapshot, cutoff, nil, nil, executor)
+		return prepareRepository(CacheHost{}, cache, "podman", "repository", source, snapshot, cutoff, nil, nil, executor)
 	}
 	waitFor := func(name string) {
 		t.Helper()
@@ -616,11 +658,9 @@ exec "$CACHE_TEST_SLEEP" "$@"
 	go func() { bDone <- prepare(snapshotB, second) }()
 	waitFor("waiter-started")
 	// The old implementation abandons this accepted wait after five seconds.
-	var completed error
-	early := false
 	select {
-	case completed = <-bDone:
-		early = true
+	case err := <-bDone:
+		t.Fatalf("the waiter finished before the refresh was released: %v", err)
 	case <-time.After(6 * time.Second):
 	}
 	if err := os.WriteFile(filepath.Join(root, "release-refresh"), nil, 0o666); err != nil {
@@ -631,26 +671,23 @@ exec "$CACHE_TEST_SLEEP" "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range mounted {
-		if !strings.HasPrefix(entry.Name(), "repository.bundle.cutoff-") {
-			t.Fatalf("a full-history pin entered the mounted session subtree: %v", mounted)
-		}
-	}
-	if !early {
-		select {
-		case completed = <-bDone:
-		case <-time.After(20 * time.Second):
-			t.Fatal("the waiter did not finish")
-		}
+	if len(mounted) != 0 {
+		t.Fatalf("a full-history pin entered the session subtree: %v", mounted)
 	}
 	// A private snapshot must own its files even if the shared mirror is
 	// evicted.
-	if err := collectGarbageWithLimit(CacheHost{}, cache, []string{"first", "second"}, 0, core.ProcessExecutor{}); err != nil {
+	if err := collectGarbageWithLimit(CacheHost{}, cache, "podman", &[]string{"first", "second"}, 0, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 	evicted := !exists(filepath.Join(cache, "mirrors/repository"))
 	if err := os.WriteFile(filepath.Join(root, "release-snapshot"), nil, 0o666); err != nil {
 		t.Fatal(err)
+	}
+	var completed error
+	select {
+	case completed = <-bDone:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the waiter did not finish")
 	}
 	firstResult := <-aDone
 	if completed != nil {
@@ -670,7 +707,7 @@ exec "$CACHE_TEST_SLEEP" "$@"
 		t.Fatalf("mirrors = %v, %v", mirrors, err)
 	}
 	for _, snapshot := range []string{snapshotA, snapshotB} {
-		if got := gitIn(t, root, "bundle", "list-heads", snapshot); got != head+" refs/mj/head" {
+		if got := gitIn(t, snapshot, "rev-parse", "refs/mj/head"); got != head {
 			t.Fatal(got)
 		}
 		checkout := strings.TrimSuffix(snapshot, filepath.Ext(snapshot)) + ".checkout"
@@ -691,8 +728,11 @@ exec "$CACHE_TEST_SLEEP" "$@"
 		}
 	}
 
+	if err := os.RemoveAll(filepath.Join(cache, "cutoffs")); err != nil {
+		t.Fatal(err)
+	}
 	failing := gitExecutor(environmentWith(environment, map[string]string{"CACHE_TEST_FAIL_FETCH": "1"}))
-	failed := filepath.Join(cache, "sessions/failed/repository.bundle")
+	failed := filepath.Join(cache, "sessions/failed/repository.git")
 	err = prepare(failed, failing)
 	if err == nil || !strings.Contains(err.Error(), "injected cutoff failure") {
 		t.Fatalf("error = %v", err)
@@ -703,6 +743,12 @@ exec "$CACHE_TEST_SLEEP" "$@"
 	if exists(filepath.Join(cache, "locks/repository")) {
 		t.Fatal("the failed preparation left its lock")
 	}
+	if locks, err := os.ReadDir(filepath.Join(cache, "locks")); err != nil || len(locks) != 0 {
+		t.Fatalf("locks = %v, %v", locks, err)
+	}
+	if cutoffs, err := os.ReadDir(filepath.Join(cache, "cutoffs")); err != nil || len(cutoffs) != 0 {
+		t.Fatalf("cutoffs = %v, %v", cutoffs, err)
+	}
 	mirrors, err := os.ReadDir(filepath.Join(cache, "mirrors"))
 	if err != nil {
 		t.Fatal(err)
@@ -711,5 +757,118 @@ exec "$CACHE_TEST_SLEEP" "$@"
 		if entry.Name() != "repository" {
 			t.Fatalf("mirror entry %s", entry.Name())
 		}
+	}
+}
+
+func TestAcquireLockWaitsForLiveOwnerPastStaleCapAndTimesOutForStaleLock(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	cache := filepath.Join(root, "cache")
+	wrappers := filepath.Join(root, "bin")
+	mkdirAll(t, source, wrappers)
+	gitIn(t, source, "init", "--quiet", "--initial-branch=main")
+	gitIn(t, source, "config", "user.name", "Hel Test")
+	gitIn(t, source, "config", "user.email", "hel@example.test")
+	if err := os.WriteFile(filepath.Join(source, "README.md"), []byte("hello\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, source, "add", "README.md")
+	gitIn(t, source, "commit", "--quiet", "-m", "initial")
+	head := gitIn(t, source, "rev-parse", "HEAD")
+	cutoff := &core.HistoryCutoff{Head: head}
+
+	// Warm the cutoff cache first.
+	warm := filepath.Join(cache, "sessions/warm/repository.git")
+	if err := prepareRepository(CacheHost{}, cache, "podman", "repository", source, warm, cutoff, nil, nil, core.ProcessExecutor{}); err != nil {
+		t.Fatal(err)
+	}
+
+	digest := sha256.New()
+	digest.Write([]byte("repository"))
+	for _, commit := range cutoff.Commits() {
+		digest.Write([]byte{0})
+		digest.Write([]byte(commit))
+	}
+	cutoffKey := core.LowerHex(digest.Sum(nil))
+	lock := filepath.Join(cache, "locks", "cutoff-"+cutoffKey)
+	counter := filepath.Join(root, "sleep-count")
+	pid := os.Getpid()
+	ps := core.NewCommandSpec("ps", []string{"-o", "lstart=", "-p", strconv.Itoa(pid)})
+	psOutput, err := checked(mustRun(t, ps), &ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lstart := strings.TrimRight(string(psOutput.Stdout), "\n")
+
+	// Hold the cutoff lock with this live test process's PID and start time.
+	// Let our fake sleep release the lock only after 1505 polls (past the
+	// 1500 stale-lock cap) so we prove a live owner never triggers exit 75.
+	// Wrap `ps` so 3,000 loop iterations do not repeatedly scan `/proc`.
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\n%s\n", pid, lstart)), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	core.InstallFakeCommand(wrappers, "ps", "#!/bin/sh\nprintf '%s\\n' \"$CACHE_TEST_LSTART\"\n")
+	core.InstallFakeCommand(wrappers, "sleep", `#!/bin/sh
+set -eu
+count=0
+if [ -f "$CACHE_TEST_COUNTER" ]; then
+    IFS= read -r count < "$CACHE_TEST_COUNTER" || count=0
+fi
+count=$((count + 1))
+printf '%s\n' "$count" > "$CACHE_TEST_COUNTER"
+if [ -n "${CACHE_TEST_RELEASE_AT:-}" ] && [ "$count" -ge "$CACHE_TEST_RELEASE_AT" ]; then
+    rm -f -- "$CACHE_TEST_LOCK"
+fi
+`)
+	baseEnvironment := map[string]string{
+		"PATH":               wrappers + ":" + os.Getenv("PATH"),
+		"CACHE_TEST_COUNTER": counter,
+		"CACHE_TEST_LOCK":    lock,
+		"CACHE_TEST_LSTART":  lstart,
+	}
+	liveEnvironment := environmentWith(baseEnvironment, map[string]string{"CACHE_TEST_RELEASE_AT": "1505"})
+	waiter := filepath.Join(cache, "sessions/waiter/repository.git")
+	if err := prepareRepository(CacheHost{}, cache, "podman", "repository", source, waiter, cutoff, nil, nil, gitExecutor(liveEnvironment)); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(waiter, "HEAD")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the waiter snapshot has no HEAD: %v", err)
+	}
+	polls, err := strconv.ParseUint(strings.TrimSpace(readText(t, counter)), 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if polls < 1505 {
+		t.Fatalf("expected >1500 polls, got %d", polls)
+	}
+
+	// A live PID with a mismatched start time (simulating PID reuse) still
+	// hits the stale-lock timeout instead of hanging forever.
+	if err := os.Remove(counter); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\nThu Jan  1 00:00:00 1970\n", pid)), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	reused := filepath.Join(cache, "sessions/reused/repository.git")
+	err = prepareRepository(CacheHost{}, cache, "podman", "repository", source, reused, cutoff, nil, nil, gitExecutor(baseEnvironment))
+	if err == nil || !strings.Contains(err.Error(), "status 75") {
+		t.Fatalf("error = %v", err)
+	}
+
+	// An unrecorded/empty stale lock still times out with status 75.
+	if err := os.Remove(counter); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(cache, "sessions/stale/repository.git")
+	err = prepareRepository(CacheHost{}, cache, "podman", "repository", source, stale, cutoff, nil, nil, gitExecutor(baseEnvironment))
+	if err == nil || !strings.Contains(err.Error(), "status 75") {
+		t.Fatalf("error = %v", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
 	}
 }

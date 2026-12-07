@@ -141,7 +141,7 @@ func LoginBytes(kind core.HarnessKind, generation int64) []byte {
 			"refresh_token": refresh,
 			"expires_at":    fmt.Sprintf("2026-10-%02dT09:00:00Z", 10+generation),
 		}}
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		login = map[string]any{
 			"schema_version": 1,
 			"providers": map[string]any{"meta": map[string]any{

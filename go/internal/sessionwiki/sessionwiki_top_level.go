@@ -5,7 +5,11 @@
 package sessionwiki
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
@@ -48,9 +52,107 @@ type childPointer struct {
 	parentSessionID string
 }
 
-// topLevelSnapshotFromState is Rust's Snapshot::from_state.
-func topLevelSnapshotFromState(state *core.StateState) topLevelSnapshot {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::from_state")
+// topLevelSnapshotFromState is Rust's Snapshot::from_state: the ownership
+// view of state, widened by every identity each session's row has been
+// overwritten from (logged, by session id, as the store's conversation log
+// holds it). A record's native session id names the identity as of the last
+// lifecycle handoff, so a session that ran `/clear` and has been handed off
+// since owns two conversations, and both belong to it: a clear starts the
+// agent over, it does not give the conversation away. A running session's
+// current post-clear conversation is recognized from its next handoff, which
+// writes the row.
+//
+// Every native id has exactly one owner here, and each map below is derived
+// from that one decision, so the maps cannot disagree about who owns a
+// conversation.
+func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConversations) topLevelSnapshot {
+	childSessionIDs := map[string]struct{}{}
+	for id := range state.Subagents.Keys() {
+		childSessionIDs[id] = struct{}{}
+	}
+	for id := range state.Sessions.Keys() {
+		if state.IsSubagentSession(id) {
+			childSessionIDs[id] = struct{}{}
+		}
+	}
+	topLevelSessionIDs := map[string]struct{}{}
+	for id := range state.Sessions.Keys() {
+		if _, child := childSessionIDs[id]; !child {
+			topLevelSessionIDs[id] = struct{}{}
+		}
+	}
+
+	// One owner per native id, lowercased. Ownership is the session that
+	// holds the conversation now, and otherwise the session that most
+	// recently stopped holding it: the identity a record names beats every
+	// logged claim, and among logged claims the highest released sequence
+	// wins, so a conversation a session imported and then cleared away from
+	// stays that session's rather than flipping back to an earlier holder.
+	// The lowest Mjolnir session id only breaks a tie between equal
+	// sequences, and between current claims, which nothing in the store
+	// keeps unique; either way the owner does not depend on map order.
+	type loggedOwner struct {
+		releasedSeq int64
+		sessionID   string
+	}
+	loggedOwners := map[string]loggedOwner{}
+	for _, sessionID := range slices.Sorted(maps.Keys(logged)) {
+		if !state.Sessions.ContainsKey(sessionID) {
+			continue
+		}
+		conversations := logged[sessionID]
+		for _, key := range slices.SortedFunc(maps.Keys(conversations), func(left, right store.NativeConversationKey) int {
+			return cmp.Or(strings.Compare(string(left.Harness), string(right.Harness)), strings.Compare(left.NativeSessionID, right.NativeSessionID))
+		}) {
+			nativeSessionID := core.ASCIILowercase(key.NativeSessionID)
+			releasedSeq := conversations[key]
+			if existing, held := loggedOwners[nativeSessionID]; !held || releasedSeq > existing.releasedSeq {
+				loggedOwners[nativeSessionID] = loggedOwner{releasedSeq, sessionID}
+			}
+		}
+	}
+	current := map[string]string{}
+	for sessionID, record := range state.Sessions.All() {
+		if record.NativeSessionID == nil {
+			continue
+		}
+		nativeSessionID := core.ASCIILowercase(*record.NativeSessionID)
+		if holder, held := current[nativeSessionID]; !held || sessionID < holder {
+			current[nativeSessionID] = sessionID
+		}
+	}
+	owners := map[string]string{}
+	for nativeSessionID, owner := range loggedOwners {
+		owners[nativeSessionID] = owner.sessionID
+	}
+	for nativeSessionID, sessionID := range current {
+		owners[nativeSessionID] = sessionID
+	}
+
+	childNativeIDs := map[string]struct{}{}
+	childPointers := map[string]childPointer{}
+	nativeToSession := map[string]string{}
+	for nativeSessionID, owner := range owners {
+		if _, child := childSessionIDs[owner]; child {
+			childNativeIDs[nativeSessionID] = struct{}{}
+			if metadata, ok := state.Subagents.Get(owner); ok {
+				childPointers[nativeSessionID] = childPointer{childSessionID: owner, parentSessionID: metadata.ParentSessionID}
+			}
+		} else if _, topLevel := topLevelSessionIDs[owner]; topLevel {
+			nativeToSession[nativeSessionID] = owner
+		}
+	}
+	// A sub-agent relation is also found by the child's Mjolnir id.
+	for id, metadata := range state.Subagents.All() {
+		childPointers[id] = childPointer{childSessionID: id, parentSessionID: metadata.ParentSessionID}
+	}
+	return topLevelSnapshot{
+		childSessionIDs:    childSessionIDs,
+		childNativeIDs:     childNativeIDs,
+		topLevelSessionIDs: topLevelSessionIDs,
+		childPointers:      childPointers,
+		nativeToSession:    nativeToSession,
+	}
 }
 
 // ownsIndexedChild: SessionWiki derives its key from the full path, while
@@ -106,7 +208,11 @@ func currentSnapshot() (topLevelSnapshot, error) {
 	if err != nil {
 		return topLevelSnapshot{}, fmt.Errorf("load session ownership for SessionWiki: %w", err)
 	}
-	return topLevelSnapshotFromState(&state), nil
+	logged, err := store.SessionNativeConversations()
+	if err != nil {
+		return topLevelSnapshot{}, fmt.Errorf("load the native conversation log for SessionWiki: %w", err)
+	}
+	return topLevelSnapshotFromState(&state, logged), nil
 }
 
 // nativeIsChild reports whether a native Claude or Codex transcript is a

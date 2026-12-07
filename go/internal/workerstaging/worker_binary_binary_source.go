@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -371,6 +372,9 @@ func PinWorkerBinarySources() error {
 		return err
 	}
 	slog.Info("worker sources pinned", "elapsed_ms", time.Since(started).Milliseconds())
+	// Before the snapshot is published, so nothing in this daemon can resolve
+	// a path the collection is about to remove.
+	collectPinnedWorkersReporting(snapshot)
 	// The daemon boot path calls this once. If a second caller races it, keep
 	// the first complete snapshot and never replace paths it may already use.
 	PinnedWorkerBinarySources.Set(snapshot)
@@ -398,10 +402,276 @@ func captureWorkerBinarySources() (*WorkerBinarySourceSnapshot, error) {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
 	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
+	shared, err := pinnedCacheUseShared(cacheRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer shared.drop()
 	return WorkerBinarySourceSnapshotCapture(cacheRoot, func(arch string, requirement WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
 		return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile,
 			func(path string) error { return VerifyWorkerBuildIndexed(cacheRoot, path) }, &cacheRoot)
 	}), nil
+}
+
+const (
+	pinnedCacheLock  = ".lock"
+	pinnedCacheIndex = "index"
+)
+
+// pinnedCacheUse is a hold on the pinned worker cache.
+//
+// Every process that reads, copies or downloads into the cache holds it
+// shared; collection holds it exclusively. Collection therefore never runs
+// while another process is choosing or publishing a pin, and a staging file
+// it finds while holding the lock has no writer.
+type pinnedCacheUse struct {
+	lock *core.FileLock
+	file *os.File
+}
+
+func openPinnedCacheLock(cacheRoot string) (*os.File, error) {
+	if err := os.MkdirAll(cacheRoot, 0o777); err != nil {
+		return nil, fmt.Errorf("create pinned worker cache %s: %w", cacheRoot, rustIOError(err))
+	}
+	path := pathJoin(cacheRoot, pinnedCacheLock)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o666)
+	if err != nil {
+		return nil, fmt.Errorf("open pinned worker cache lock %s: %w", path, rustIOError(err))
+	}
+	return file, nil
+}
+
+func pinnedCacheUseShared(cacheRoot string) (*pinnedCacheUse, error) {
+	file, err := openPinnedCacheLock(cacheRoot)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockSharedBlocking(file); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("lock the pinned worker cache for use: %w", rustIOError(err))
+	}
+	return &pinnedCacheUse{lock: core.NewFileLock(file), file: file}, nil
+}
+
+// pinnedCacheUseExclusive is the exclusive hold, or nil while another process
+// uses the cache.
+func pinnedCacheUseExclusive(cacheRoot string) (*pinnedCacheUse, error) {
+	file, err := openPinnedCacheLock(cacheRoot)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := core.TryLockFile(file, false)
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("lock the pinned worker cache for collection: %w", rustIOError(err))
+	}
+	if !locked {
+		file.Close()
+		return nil, nil
+	}
+	return &pinnedCacheUse{lock: core.NewFileLock(file), file: file}, nil
+}
+
+// drop releases the hold (Rust's Drop for the owned FileLock and its file).
+func (u *pinnedCacheUse) drop() {
+	u.lock.Drop()
+	u.file.Close()
+}
+
+func isWorkerDigest(name string) bool {
+	if len(name) != 64 {
+		return false
+	}
+	for index := 0; index < len(name); index++ {
+		if c := name[index]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// snapshotDigests is the cache digests a snapshot uses.
+func snapshotDigests(snapshot *WorkerBinarySourceSnapshot) map[string]struct{} {
+	digests := map[string]struct{}{}
+	for _, entry := range snapshot.Entries {
+		switch availability := entry.Availability.(type) {
+		case WorkerBinaryAvailabilityLocal:
+			directory, ok := pathParent(availability.Path)
+			if !ok {
+				continue
+			}
+			parent, ok := pathParent(directory)
+			if !ok || !slices.Equal(pathComponents(parent), pathComponents(snapshot.cacheRoot)) {
+				continue
+			}
+			if name, ok := pathFileName(directory); ok && utf8.ValidString(name) {
+				digests[name] = struct{}{}
+			}
+		// A remote source is downloaded into the cache under its digest.
+		case WorkerBinaryAvailabilityRemote:
+			digests[core.ASCIILowercase(availability.SHA256)] = struct{}{}
+		}
+	}
+	return digests
+}
+
+func collectPinnedWorkersReporting(snapshot *WorkerBinarySourceSnapshot) {
+	started := time.Now()
+	collected, err := collectPinnedWorkers(snapshot.cacheRoot, snapshotDigests(snapshot))
+	switch {
+	case err != nil:
+		slog.Warn("could not collect unused pinned workers", "error", err.Error())
+	case collected != nil:
+		slog.Info("collected unused pinned workers",
+			"removed", collected.removed,
+			"freed_bytes", collected.freedBytes,
+			"index_entries_removed", collected.indexEntriesRemoved,
+			"elapsed_ms", time.Since(started).Milliseconds())
+	default:
+		slog.Info("another process is using the pinned worker cache; the next daemon start collects it")
+	}
+}
+
+type collectedPins struct {
+	removed             int
+	freedBytes          uint64
+	indexEntriesRemoved int
+}
+
+// collectPinnedWorkers removes every pinned worker that keep does not name,
+// with the index entries that point at them and staging files left by
+// interrupted copies.
+//
+// Pinning happens on every daemon start, so without this the cache grows by a
+// worker per build for as long as the machine runs Mjolnir. The starting
+// daemon is the only process that serves from the cache, and it keeps the
+// pins its snapshot uses; earlier daemons have exited. A process still
+// pinning holds the cache shared, and collection then skips this start
+// rather than wait. Session workers run from their own copies in the worker
+// store, so removing a pin never removes a running worker; a pin hardlinked
+// elsewhere is kept anyway, since removing it frees nothing.
+//
+// The result is nil when another process uses the cache (Rust's `None`).
+func collectPinnedWorkers(cacheRoot string, keep map[string]struct{}) (*collectedPins, error) {
+	if info, err := os.Stat(cacheRoot); err != nil || !info.IsDir() {
+		return &collectedPins{}, nil
+	}
+	exclusive, err := pinnedCacheUseExclusive(cacheRoot)
+	if err != nil {
+		return nil, err
+	}
+	if exclusive == nil {
+		return nil, nil
+	}
+	defer exclusive.drop()
+	collected := &collectedPins{}
+	entries, listErr := os.ReadDir(cacheRoot)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !utf8.ValidString(name) {
+			continue
+		}
+		path := pathJoin(cacheRoot, name)
+		var removal error
+		_, kept := keep[name]
+		if strings.HasPrefix(name, ".tmp") {
+			// A staging file whose writer is gone: every writer holds the
+			// cache shared, and collection holds it exclusively.
+			removal = removePath(path)
+		} else if isWorkerDigest(name) && !kept {
+			size, linked, err := unsharedPinSize(pathJoin(path, "hel"))
+			switch {
+			case err != nil:
+				removal = err
+			case linked:
+			default:
+				if removal = removePath(path); removal == nil {
+					collected.removed++
+					collected.freedBytes += size
+				}
+			}
+		}
+		if removal != nil {
+			slog.Warn("could not remove a pinned worker", "path", path, "error", removal.Error())
+		}
+	}
+	if listErr != nil {
+		return nil, fmt.Errorf("list pinned worker cache %s: %w", cacheRoot, rustIOError(listErr))
+	}
+	collected.indexEntriesRemoved, err = prunePinIndex(pathJoin(cacheRoot, pinnedCacheIndex), cacheRoot)
+	if err != nil {
+		return nil, err
+	}
+	return collected, nil
+}
+
+// unsharedPinSize is the size of a pin that only the cache links; linked is
+// true for one linked elsewhere as well (Rust's `None`). A digest directory
+// without its worker counts as empty.
+func unsharedPinSize(worker string) (size uint64, linked bool, err error) {
+	info, err := os.Lstat(worker)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("stat %s: %w", worker, rustIOError(err))
+	}
+	if linkedElsewhere(info) {
+		return 0, true, nil
+	}
+	return uint64(info.Size()), false, nil
+}
+
+func removePath(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return rustIOError(err)
+	}
+	if info.IsDir() {
+		err = os.RemoveAll(path)
+	} else {
+		err = os.Remove(path)
+	}
+	if err != nil {
+		return fmt.Errorf("remove %s: %w", path, rustIOError(err))
+	}
+	return nil
+}
+
+// prunePinIndex removes index entries whose pinned worker is gone, and
+// staging files.
+func prunePinIndex(index, cacheRoot string) (int, error) {
+	entries, err := os.ReadDir(index)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		path := pathJoin(index, name)
+		live := utf8.ValidString(name) && !strings.HasPrefix(name, ".tmp")
+		if live {
+			content, readErr := os.ReadFile(path)
+			if readErr == nil && utf8.Valid(content) {
+				digest := strings.TrimSpace(string(content))
+				live = isWorkerDigest(digest) && isFile(pathJoin(cacheRoot, digest, "hel"))
+			} else {
+				live = false
+			}
+		}
+		if live {
+			continue
+		}
+		if err := removePath(path); err != nil {
+			slog.Warn("could not remove a pinned worker index entry", "path", path, "error", err.Error())
+		} else {
+			removed++
+		}
+	}
+	if err != nil {
+		return 0, fmt.Errorf("list %s: %w", index, rustIOError(err))
+	}
+	return removed, nil
 }
 
 // buildPinEntry is the index entry that names the pinned worker of one
@@ -424,7 +694,7 @@ func buildPinEntry(cacheRoot, buildID, arch string, requirement WorkerBinaryRequ
 		requirementKey = "darwin"
 	}
 	key.Write([]byte(requirementKey))
-	return pathJoin(cacheRoot, "index", core.LowerHex(key.Sum(nil)))
+	return pathJoin(cacheRoot, pinnedCacheIndex, core.LowerHex(key.Sum(nil)))
 }
 
 // recordBuildPin indexes pinned as this build's worker for arch and
@@ -531,7 +801,7 @@ func indexEntryPath(cacheRoot, source string) (string, bool) {
 	if !indexFileIdentity(key, info) {
 		return "", false
 	}
-	return pathJoin(cacheRoot, "index", core.LowerHex(key.Sum(nil))), true
+	return pathJoin(cacheRoot, pinnedCacheIndex, core.LowerHex(key.Sum(nil))), true
 }
 
 // IndexedPinnedWorker is the pinned copy of source if the index says this
@@ -827,6 +1097,11 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
 	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
+	shared, err := pinnedCacheUseShared(cacheRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer shared.drop()
 	resolved, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, core.VerifyWorkerBuild, &cacheRoot)
 	if err != nil {
 		// Report what the daemon found at startup as well: it may name a

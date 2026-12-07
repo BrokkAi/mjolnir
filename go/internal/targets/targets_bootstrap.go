@@ -263,17 +263,46 @@ func cutoffCheckoutCommands(destination string, url string, repository *core.Rep
 	git := func(arguments ...string) []string {
 		return append([]string{"git", "-C", destination}, arguments...)
 	}
-	// A bundle is fetched from by its ref names, which every Git version
-	// accepts; fetching an object ID it does not advertise is newer. The
-	// network serves the object IDs themselves.
-	var source, head, base string
 	if repository.Reference != nil {
-		source, head, base = *repository.Reference, core.HistoryCutoffBundleHeadRef, core.HistoryCutoffBaseRef
-	} else {
-		source, head = url, cutoff.Head
-		if cutoff.Base != nil {
-			base = *cutoff.Base
+		snapshot := *repository.Reference
+		commands := []cutoffCheckout{
+			{
+				args: []string{
+					"git",
+					"-c",
+					"safe.directory=" + snapshot,
+					"clone",
+					"--quiet",
+					"--no-tags",
+					"--no-checkout",
+					"--shared",
+					"--",
+					snapshot,
+					destination,
+				},
+				purpose: fmt.Sprintf("clone %s history up to %s", repository.Destination, cutoff.Head),
+			},
+			{
+				args:    git("remote", "remove", "origin"),
+				purpose: fmt.Sprintf("remove cache remote for %s", repository.Destination),
+			},
 		}
+		if cutoff.Base != nil {
+			commands = append(commands, cutoffCheckout{
+				args:    git("update-ref", core.HistoryCutoffBaseRef, *cutoff.Base),
+				purpose: fmt.Sprintf("record base commit for %s", repository.Destination),
+			})
+		}
+		return append(commands, cutoffCheckout{
+			args:    git("checkout", "--quiet", "--detach", cutoff.Head),
+			purpose: fmt.Sprintf("check out %s at %s", repository.Destination, cutoff.Head),
+		})
+	}
+	source := url
+	head := cutoff.Head
+	base := ""
+	if cutoff.Base != nil {
+		base = *cutoff.Base
 	}
 	fetch := git("fetch", "--quiet", "--no-tags", "--", source, head)
 	if cutoff.Base != nil {
