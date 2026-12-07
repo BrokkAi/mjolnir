@@ -257,3 +257,33 @@ func TestHistoryQueryDecodingRefusesWhatSerdeRefuses(t *testing.T) {
 		t.Fatalf("limit = %d", got)
 	}
 }
+
+// Go: encoding/json matches a member to a field without regard to case,
+// where serde matches the exact name and ignores any other member.
+func TestSerdeDecodeStructMatchesMemberNamesExactly(t *testing.T) {
+	type row struct {
+		Name  string  `json:"name"`
+		Limit *uint64 `json:"limit"`
+	}
+	var got row
+	if err := SerdeDecodeStruct([]byte(`{"name":"a","LIMIT":7,"Limit":8}`), &got, false); err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "a" || got.Limit != nil {
+		t.Fatalf("an upper-cased member is ignored: %+v", got)
+	}
+	got = row{}
+	if err := SerdeDecodeStruct([]byte(`{"name":"a","limit":3,"LIMIT":7}`), &got, false); err != nil {
+		t.Fatal(err)
+	}
+	if got.Limit == nil || *got.Limit != 3 {
+		t.Fatalf("the exact member wins over one of another case: %+v", got)
+	}
+	err := SerdeDecodeStruct([]byte(`{"NAME":"a"}`), &got, false)
+	if err == nil || !strings.Contains(err.Error(), "missing field `name`") {
+		t.Fatalf("a required member of another case is missing: %v", err)
+	}
+	if err := SerdeDecodeStruct([]byte(`{"name":"a","LIMIT":7}`), &got, true); err == nil || !strings.Contains(err.Error(), "unknown field `LIMIT`") {
+		t.Fatalf("denying unknown members refuses it: %v", err)
+	}
+}

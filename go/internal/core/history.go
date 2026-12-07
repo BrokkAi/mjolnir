@@ -211,7 +211,42 @@ func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) er
 	if err := relayRejectNullFields(members, reflect.TypeOf(v).Elem(), nil); err != nil {
 		return err
 	}
+	if !deny {
+		data, err = serdeExactMembers(data, members, append(known, extraKnown...))
+		if err != nil {
+			return err
+		}
+	}
 	return transcriptStrictDecode(data, v, deny, extraKnown...)
+}
+
+// serdeExactMembers is data without the members encoding/json would take for
+// a field of another case: serde matches a member to its field by exact name
+// and ignores any other, so `{"MODEL_NAME":"x"}` leaves a `model_name` field
+// unset. members are data's members. data is returned as it is when no member
+// differs from a field name only by case (nor is a repeated one dropped), and
+// when data is not an object, which the decode that follows refuses.
+func serdeExactMembers(data []byte, members map[string]json.RawMessage, known []string) ([]byte, error) {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '{' {
+		return data, nil
+	}
+	misrouted := false
+	exact := make(map[string]json.RawMessage, len(members))
+	for name, value := range members {
+		if slices.Contains(known, name) {
+			exact[name] = value
+			continue
+		}
+		for _, field := range known {
+			if strings.EqualFold(name, field) {
+				misrouted = true
+			}
+		}
+	}
+	if !misrouted {
+		return data, nil
+	}
+	return json.Marshal(exact)
 }
 
 // SerdeDecodeStruct decodes a JSON object into the struct v points at as
