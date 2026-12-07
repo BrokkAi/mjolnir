@@ -301,7 +301,8 @@ func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnap
 	}
 	originalOrdinal := snapshot.LatestOrdinal
 	upgradingNative := snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil
-	upgradingQuestions := len(missingLegacyElicitations(&snapshot)) != 0
+	initialMissingQuestions := missingLegacyElicitations(&snapshot)
+	upgradingQuestions := len(initialMissingQuestions) != 0
 	neededFloor := snapshot.RetainedThrough()
 	if upgradingNative || upgradingQuestions {
 		neededFloor = min(snapshot.AcknowledgedThrough, snapshot.RecoveryFloorOrdinal)
@@ -334,8 +335,10 @@ func relayDBReadLegacy(root, sessionID string, tx relayDBExecer) (core.RelaySnap
 		if event.Ordinal == originalOrdinal && event.Digest != snapshot.LatestDigest {
 			return errors.New("snapshot frontier digest conflicts")
 		}
-		if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok {
-			recoveredQuestions[requested.Request.ID] = requested.Request
+		if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok && len(initialMissingQuestions) != 0 {
+			if _, wanted := initialMissingQuestions[requested.Request.ID]; wanted {
+				recoveredQuestions[requested.Request.ID] = requested.Request
+			}
 		}
 		if event.Ordinal > originalOrdinal {
 			if _, isUpdate := event.Observation.(core.RelayObservationSessionUpdate); core.ObservationChangesState(event.Observation) || isUpdate {
@@ -491,26 +494,47 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 	complete := false
 	var storedDigest *string
 	if existing != nil {
-		version, migrationState, digest, present, err := relayDBProbe(existing)
+		// The schema version is checked before any column only schema 1 has is
+		// read, so a newer database that alters `meta` is refused loudly
+		// rather than taken for a corrupt partial import.
+		discard := func(err error) error {
+			if mayReinitialize && !relayDBIsBusy(err) {
+				slog.Warn(fmt.Sprintf("discarding corrupt partial relay database while recovery source exists: %v", err),
+					"session_id", sessionID, "root", root)
+				return nil
+			}
+			existing.Close()
+			return err
+		}
+		version, found, err := relayDBProbeVersion(existing)
+		hasSchemaV1Row := false
 		switch {
-		case err == nil && present:
+		case err != nil:
+			if err := discard(err); err != nil {
+				return nil, core.RelaySnapshot{}, err
+			}
+		case found:
 			if version != 1 {
 				existing.Close()
 				return nil, core.RelaySnapshot{}, fmt.Errorf("unsupported relay database schema %d", version)
 			}
-			if migrationState != "complete" && migrationState != "in_progress" {
-				existing.Close()
-				return nil, core.RelaySnapshot{}, fmt.Errorf("unknown relay database migration state %s", migrationState)
+			hasSchemaV1Row = true
+		}
+		if hasSchemaV1Row {
+			migrationState, digest, present, err := relayDBProbeState(existing)
+			switch {
+			case err != nil:
+				if err := discard(err); err != nil {
+					return nil, core.RelaySnapshot{}, err
+				}
+			case present:
+				if migrationState != "complete" && migrationState != "in_progress" {
+					existing.Close()
+					return nil, core.RelaySnapshot{}, fmt.Errorf("unknown relay database migration state %s", migrationState)
+				}
+				complete = migrationState == "complete"
+				storedDigest = digest
 			}
-			complete = migrationState == "complete"
-			storedDigest = digest
-		case err == nil:
-		case mayReinitialize && !relayDBIsBusy(err):
-			slog.Warn(fmt.Sprintf("discarding corrupt partial relay database while recovery source exists: %v", err),
-				"session_id", sessionID, "root", root)
-		default:
-			existing.Close()
-			return nil, core.RelaySnapshot{}, err
 		}
 	}
 	var sourceHash *string
@@ -688,10 +712,17 @@ func relayDBStageReplacement(root, sessionID, stagingPath string, source relayDB
 	return snapshot, nil
 }
 
-// relayDBProbe reads the database's meta row: its schema version, migration
-// state and import source digest. present is false for a database with no
-// meta row.
-func relayDBProbe(conn *relayDBConnection) (version uint32, state string, digest *string, present bool, err error) {
+// relayDBProbeVersion reads the database's schema version: PRAGMA
+// user_version when it is newer than 1, else the meta row's. found is false
+// for a database with no meta row.
+func relayDBProbeVersion(conn *relayDBConnection) (version uint32, found bool, err error) {
+	var userVersion uint32
+	if err = conn.QueryRow("PRAGMA user_version").Scan(&userVersion); err != nil {
+		return
+	}
+	if userVersion > 1 {
+		return userVersion, true, nil
+	}
 	var hasMeta bool
 	if err = conn.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta')").Scan(&hasMeta); err != nil {
 		return
@@ -699,12 +730,21 @@ func relayDBProbe(conn *relayDBConnection) (version uint32, state string, digest
 	if !hasMeta {
 		return
 	}
-	err = conn.QueryRow("SELECT schema_version,migration_state,import_source_digest FROM meta WHERE id=1").Scan(&version, &state, &digest)
+	err = conn.QueryRow("SELECT schema_version FROM meta WHERE id=1").Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", nil, false, nil
+		return 0, false, nil
 	}
-	present = err == nil
-	return
+	return version, err == nil, err
+}
+
+// relayDBProbeState reads the schema-1 columns of the meta row: its
+// migration state and import source digest. present is false without a row.
+func relayDBProbeState(conn *relayDBConnection) (state string, digest *string, present bool, err error) {
+	err = conn.QueryRow("SELECT migration_state,import_source_digest FROM meta WHERE id=1").Scan(&state, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, false, nil
+	}
+	return state, digest, err == nil, err
 }
 
 // relayDBFinishCleanup removes what the import made redundant and fences

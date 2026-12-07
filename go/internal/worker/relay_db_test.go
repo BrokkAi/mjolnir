@@ -1176,3 +1176,37 @@ func TestLegacyImportRecoversRetainedPendingQuestionDespiteDamagedOlderHistory(t
 		t.Fatalf("genuinely unrecoverable older ID stays marked unavailable: %+v, %v", old, ok)
 	}
 }
+
+func TestNewerDatabaseSchemaWithChangedMetaColumnsIsNotOverwritten(t *testing.T) {
+	// Case 1: newer `meta` table dropped `migration_state` /
+	// `import_source_digest` while keeping `schema_version = 2`, alongside a
+	// legacy `relay-state.json`.
+	root1 := t.TempDir()
+	conn := dbMust(relayDBOpenConnection(root1))
+	dbExec(conn, "CREATE TABLE meta (id INTEGER PRIMARY KEY, schema_version INTEGER NOT NULL); INSERT INTO meta VALUES (1, 2);")
+	dbNoErr(conn.Close())
+	dbNoErr(os.WriteFile(filepath.Join(root1, core.RelayStateFile), dbMust(core.SerdeJSON(core.NewRelaySnapshot("test"))), 0o666))
+	_, _, err := relayDBOpenOrMigrate(root1, "test")
+	if err == nil || !strings.Contains(err.Error(), "unsupported relay database schema 2") {
+		t.Fatalf("newer schema_version must be refused even when schema-1 columns are absent: %v", err)
+	}
+	// Database must remain intact (still schema_version 2, not overwritten).
+	check := dbMust(sql.Open("sqlite", relayDBURI(filepath.Join(root1, core.RelayDBFile), "mode=rwc")))
+	defer check.Close()
+	var version uint32
+	dbNoErr(check.QueryRow("SELECT schema_version FROM meta WHERE id=1").Scan(&version))
+	if version != 2 {
+		t.Fatalf("schema version = %d", version)
+	}
+
+	// Case 2: newer schema sets PRAGMA user_version = 3 and renames `meta`.
+	root2 := t.TempDir()
+	conn2 := dbMust(relayDBOpenConnection(root2))
+	dbExec(conn2, "PRAGMA user_version = 3; CREATE TABLE meta_v3 (id INTEGER PRIMARY KEY);")
+	dbNoErr(conn2.Close())
+	dbNoErr(os.WriteFile(filepath.Join(root2, core.RelayStateFile), dbMust(core.SerdeJSON(core.NewRelaySnapshot("test"))), 0o666))
+	_, _, err = relayDBOpenOrMigrate(root2, "test")
+	if err == nil || !strings.Contains(err.Error(), "unsupported relay database schema 3") {
+		t.Fatalf("newer PRAGMA user_version must be refused even without meta table: %v", err)
+	}
+}

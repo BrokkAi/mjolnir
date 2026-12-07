@@ -160,6 +160,7 @@ func relayDBCreateSchema(conn relayDBExecer) error {
             previous_digest TEXT NOT NULL, digest TEXT NOT NULL,
             recorded_at_ms INTEGER NOT NULL, command_id TEXT, payload BLOB NOT NULL
         );
+        PRAGMA user_version = 1;
     `)
 	return err
 }
