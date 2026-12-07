@@ -1250,11 +1250,12 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 			db.close()
 		}
 	}()
-	recent, err := db.recentOutboxEvents(core.RelayHotEventCapacity)
+	hotEvents, err := db.recentOutboxEvents(core.RelayHotEventCapacity)
 	if err != nil {
-		return nil, err
+		slog.Warn("could not warm relay hot events from outbox; starting with empty turn-context cache",
+			"session_id", sessionID, "error", err.Error())
+		hotEvents = nil
 	}
-	hotEvents := recent
 
 	// Startup pins live until destroy. Upgrade from the lifetime prompt
 	// watermark, which /clear never resets: startup's final brief is the

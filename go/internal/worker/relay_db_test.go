@@ -3,6 +3,8 @@
 package worker
 
 import (
+	"bytes"
+	"compress/gzip"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1778,9 +1780,119 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			t.Fatalf("%s: the damaged outbox warmed", corruption)
 		}
 		relay.Shutdown()
-		if reopened, err := DurableRelayOpen(root, "corrupt-test", "test"); err == nil {
-			reopened.Shutdown()
-			t.Fatalf("%s: the damaged root opened", corruption)
+		// Startup validates outbox rows without letting a damaged warm-cache
+		// row strand an intact committed snapshot: reopen succeeds with an
+		// empty hot-event cache and Attach still reports the recovery cursor.
+		reopened := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
+		if len(reopened.hotEvents) != 0 {
+			t.Fatalf("corrupt outbox rows must never warm turn context: %s", corruption)
 		}
+		reopenedAttach := reopened.Handle(request)
+		failure, isError = reopenedAttach.Body.(core.RelayResponseBodyError)
+		var reopenedDetail core.RelayErrorDetailDesynchronized
+		if isError {
+			reopenedDetail, isDetail = failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
+		}
+		if !isError || failure.Error.Code != core.RelayErrorCodeDesynchronized || !isDetail ||
+			reopenedDetail.EarliestAvailable != expected.Ordinal || reopenedDetail.EarliestDigest != expected.Digest {
+			t.Fatalf("reopened attach must still offer recovery cursor: %s: %#v", corruption, reopenedAttach.Body)
+		}
+		reopened.Shutdown()
+	}
+}
+
+func TestLegacyImportOpensPastDamagedHistoricalSealedSegmentAndAttachRecovers(t *testing.T) {
+	root := t.TempDir()
+	snapshot := core.NewRelaySnapshot("damaged-sealed")
+	var events []core.RelayEvent
+	for index := uint64(1); index <= 6; index++ {
+		event := core.RelayEvent{
+			Ordinal:        index,
+			Format:         core.RelayEventFormatV1,
+			PreviousDigest: snapshot.LatestDigest,
+			RecordedAtMs:   int64(index),
+			Observation:    core.RelayObservationWarning{Message: fmt.Sprintf("event-%d", index)},
+		}
+		event.Digest = dbMust(core.RelayEventDigest(&event))
+		dbNoErr(core.ApplyRelayEvent(&snapshot, &event))
+		events = append(events, event)
+	}
+	// Snapshot covers ordinals 1..=5; ordinal 6 is an unpersisted crash tail.
+	persisted := core.NewRelaySnapshot("damaged-sealed")
+	for index := range events[:5] {
+		dbNoErr(core.ApplyRelayEvent(&persisted, &events[index]))
+	}
+	journal := filepath.Join(root, core.RelayJournalDir)
+	dbNoErr(os.MkdirAll(journal, 0o777))
+	// Corrupt sealed segment 1..=2 entirely before the snapshot frontier.
+	dbNoErr(os.WriteFile(filepath.Join(journal, "segment-00000000000000000001-00000000000000000002.jsonl.gz"), []byte("not a gzip stream"), 0o666))
+	// Intact sealed segment 3..=4 before the snapshot frontier.
+	var compressed bytes.Buffer
+	encoder := gzip.NewWriter(&compressed)
+	for index := range events[2:4] {
+		dbMust(fmt.Fprintf(encoder, "%s\n", dbMust(core.SerdeJSON(&events[2+index]))))
+	}
+	dbNoErr(encoder.Close())
+	dbNoErr(os.WriteFile(filepath.Join(journal, "segment-00000000000000000003-00000000000000000004.jsonl.gz"), compressed.Bytes(), 0o666))
+	// Active segment holds ordinal 5 (boundary) + ordinal 6 (unpersisted crash tail).
+	dbNoErr(os.WriteFile(filepath.Join(journal, core.RelayActiveSegment),
+		[]byte(fmt.Sprintf("%s\n%s\n", dbMust(core.SerdeJSON(&events[4])), dbMust(core.SerdeJSON(&events[5])))), 0o666))
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(&persisted)), 0o666))
+
+	// Opening must migrate cleanly, replay crash tail 6, and serve operational state.
+	relay := dbMust(DurableRelayOpen(root, "damaged-sealed", "1.0.0"))
+	defer relay.Shutdown()
+	if relay.LatestOrdinal() != 6 {
+		t.Fatalf("latest ordinal = %d", relay.LatestOrdinal())
+	}
+	if relay.LatestDigest() != events[5].Digest {
+		t.Fatalf("latest digest = %s", relay.LatestDigest())
+	}
+
+	// Attach from genesis reports Desynchronized pointing to the first readable
+	// event after the corrupt sealed segment (ordinal 3).
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "attach-corrupt",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestAttach{
+			AfterOrdinal: 0,
+			AfterDigest:  core.RelayEventGenesisDigest,
+		},
+	})
+	failure, isError := response.Body.(core.RelayResponseBodyError)
+	if !isError {
+		t.Fatalf("expected Desynchronized, got %#v", response)
+	}
+	if failure.Error.Code != core.RelayErrorCodeDesynchronized {
+		t.Fatalf("code = %v", failure.Error.Code)
+	}
+	detail, isDetail := failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
+	if !isDetail {
+		t.Fatalf("expected Desynchronized detail: %#v", failure.Error)
+	}
+	if detail.EarliestAvailable != 3 || detail.EarliestDigest != events[2].Digest || detail.Latest != 6 {
+		t.Fatalf("recovery cursor = %+v", detail)
+	}
+
+	// Re-attaching at the recovery cursor delivers events 4, 5, and 6 cleanly.
+	recovered := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "attach-recover",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestAttach{
+			AfterOrdinal: detail.EarliestAvailable,
+			AfterDigest:  detail.EarliestDigest,
+		},
+	})
+	ok, isOk := recovered.Body.(core.RelayResponseBodyOk)
+	attached, isAttached := ok.Payload.(core.RelayResponsePayloadAttached)
+	if !isOk || !isAttached {
+		t.Fatalf("expected recovered Attach payload, got %#v", recovered)
+	}
+	var ordinals []uint64
+	for _, event := range attached.Events {
+		ordinals = append(ordinals, event.Ordinal)
+	}
+	if !slices.Equal(ordinals, []uint64{4, 5, 6}) {
+		t.Fatalf("ordinals = %v", ordinals)
 	}
 }
