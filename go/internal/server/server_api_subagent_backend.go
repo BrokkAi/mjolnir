@@ -3,7 +3,10 @@
 // Rust's `SubagentBackend` is a trait with about ninety methods, most of them
 // with default bodies. In Go the interface lists every method; a backend
 // embeds SubagentBackendDefaults for the defaults that need nothing else from
-// the backend, and the eight defaults that call other trait methods are the
+// the backend, and the defaults that call other trait methods
+// (UnrestrictedProfileConfig, ReviewerCandidatesForModel,
+// ReviewerAutoconfigureCandidates, ReviewerReadyCandidates, SubagentHandedBack,
+// ReadContextFile, SetConfig, SubmitHumanPromptWithID, PromptWithID) are the
 // package functions DefaultXxx below, which an implementation calls from its
 // own method (a Go embedded struct cannot dispatch to the embedding type).
 // Every `BoxFuture<'_, T>` method takes a context.Context first. The nested
@@ -13,12 +16,17 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -80,7 +88,7 @@ type SubagentBackend interface {
 	// QuotaTelemetry is the current trailing-60-minute velocity and durable
 	// placement reservations.
 	QuotaTelemetry(ctx context.Context) (accounts.QuotaTelemetrySnapshot, error)
-	QuotaTelemetryStore() accounts.QuotaTelemetryStore
+	QuotaTelemetryStore() *accounts.QuotaTelemetryStore
 	// PowerRanking is the current power-ranking snapshot (compiled baseline or
 	// cached fetch).
 	PowerRanking(ctx context.Context) (accounts.PowerRankingSnapshot, error)
@@ -279,8 +287,15 @@ type SubagentReportRecord struct {
 // SubagentBackendDefaults implements, with Rust's default bodies, the trait
 // methods that need nothing else from the backend: embed it, and override what
 // the backend provides. The defaults that call other trait methods are not
-// here; see the DefaultXxx functions.
+// here: a backend implements those itself, by calling the DefaultXxx function
+// of the same name (a Go embedded struct cannot dispatch to the embedding
+// type).
 type SubagentBackendDefaults struct{}
+
+// controllerUnavailable is `ApiError::controller_unavailable().into()`.
+func controllerUnavailable() *ApiFailure {
+	return apiFailureFromApiError(apiErrorControllerUnavailable())
+}
 
 func (SubagentBackendDefaults) LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (*string, error) {
 	return nil, nil
@@ -289,97 +304,97 @@ func (SubagentBackendDefaults) LiveCheckpointPublishedAt(ctx context.Context, se
 func (SubagentBackendDefaults) DashboardBackend() DashboardBackend { return nil }
 
 func (SubagentBackendDefaults) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::create_bundle")
+	return InnerResult[CreateBundleResponse, BundleFailure]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::preflight_new")
+	return InnerResult[client.PreflightNew, PreflightFailure]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::preflight_resume")
+	return InnerResult[PreflightResume, PreflightFailure]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (InnerResult[core.PathCompletion, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::complete_path")
+	return InnerResult[core.PathCompletion, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (InnerResult[core.ProjectDiscovery, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::discover_projects")
+	return InnerResult[core.ProjectDiscovery, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) ProjectCatalog(ctx context.Context, refresh, retry bool) (InnerResult[core.ProjectCatalogView, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::project_catalog")
+	return InnerResult[core.ProjectCatalogView, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PrepareMove(ctx context.Context, selection core.MoveSelection, direct bool) (InnerResult[core.MovePreparation, *core.Refusal], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::prepare_move")
+	return InnerResult[core.MovePreparation, *core.Refusal]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) MarkConversationRead(ctx context.Context, clientID, sessionID string, through uint64) (InnerResult[unit, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::mark_conversation_read")
+	return InnerResult[unit, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) ClientState(ctx context.Context, clientID, sessionID string) (InnerResult[ViewerClientState, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::client_state")
+	return InnerResult[ViewerClientState, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) SaveDraft(ctx context.Context, clientID, sessionID, draft string) (InnerResult[unit, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::save_draft")
+	return InnerResult[unit, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) MarkWorkspaceRead(ctx context.Context, clientID, workspaceID string) (InnerResult[unit, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::mark_workspace_read")
+	return InnerResult[unit, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PromptHistory(ctx context.Context, sessionID, query, scope string) (InnerResult[ViewerPromptHistory, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::prompt_history")
+	return InnerResult[ViewerPromptHistory, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) SetContainerSettings(ctx context.Context, sessionID string, resourceAllocation *core.SessionResourceAllocation, mounts []core.AdditionalMount) (InnerResult[*core.ContainerUpgradePreview, ActionOutcome], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::set_container_settings")
+	return InnerResult[*core.ContainerUpgradePreview, ActionOutcome]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) ContainerUpgradePreview(ctx context.Context, sessionID string) (InnerResult[core.ContainerUpgradePreview, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::container_upgrade_preview")
+	return InnerResult[core.ContainerUpgradePreview, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::resolve_suspend_blockers")
+	return InnerResult[core.ResolveSuspendBlockersResponse, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (InnerResult[core.SuspendPreflight, string], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::suspend_preflight")
+	return InnerResult[core.SuspendPreflight, string]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::purge_untracked")
+	return InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure]{}, ApiFailureUnavailable("the controller is unavailable")
 }
 
 func (SubagentBackendDefaults) StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::stop_background_task")
+	return InnerResult[unit, BackgroundTaskStopFailure]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PushNotice(sessionID, message string) {}
 
 func (SubagentBackendDefaults) ProfileLoginErrors() (map[string]string, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::profile_login_errors")
+	return map[string]string{}, nil
 }
 
 func (SubagentBackendDefaults) SubagentConfig(ctx context.Context) (core.SubagentConfig, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::subagent_config")
+	return core.SubagentConfig{}, errors.New("sub-agent configuration unavailable")
 }
 
 func (SubagentBackendDefaults) QuotaTelemetry(ctx context.Context) (accounts.QuotaTelemetrySnapshot, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::quota_telemetry")
+	return accounts.QuotaTelemetrySnapshot{}, nil
 }
 
-func (SubagentBackendDefaults) QuotaTelemetryStore() accounts.QuotaTelemetryStore {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::quota_telemetry_store")
+func (SubagentBackendDefaults) QuotaTelemetryStore() *accounts.QuotaTelemetryStore {
+	return accounts.NewQuotaTelemetryStore()
 }
 
 func (SubagentBackendDefaults) PowerRanking(ctx context.Context) (accounts.PowerRankingSnapshot, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::power_ranking")
+	return *accounts.PowerRankingSnapshotBaseline(), nil
 }
 
 func (SubagentBackendDefaults) RecordPlacement(profileID, category string) {}
@@ -387,35 +402,46 @@ func (SubagentBackendDefaults) RecordPlacement(profileID, category string) {}
 func (SubagentBackendDefaults) WaitRevision(sessionID string) (*uint64, error) { return nil, nil }
 
 func (SubagentBackendDefaults) ValidateGithubBundle(ctx context.Context, bundleID string) error {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::validate_github_bundle")
+	return nil
 }
 
 func (SubagentBackendDefaults) GithubToken(ctx context.Context, owner *string, repositories [][2]string) (string, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::github_token")
+	return "", errors.New("GitHub App credentials are not configured; set [github.app] in config.toml")
 }
 
 func (SubagentBackendDefaults) TranscriptHistory(ctx context.Context, sessionID string, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::transcript_history")
+	page, err := store.LoadTranscriptHistory(sessionID, before, 128)
+	if err != nil {
+		return core.TranscriptHistoryPage{}, err
+	}
+	if page == nil {
+		return core.TranscriptHistoryPage{}, errors.New("session history is unavailable")
+	}
+	return *page, nil
 }
 
 func (SubagentBackendDefaults) NativeAgentToolCallDetail(ctx context.Context, owner, child, stableID string) (core.ToolCallDetailResult, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::native_agent_tool_call_detail")
+	return store.LoadNativeAgentToolCallDetail(owner, child, stableID)
 }
 
 func (SubagentBackendDefaults) ToolCallDetail(ctx context.Context, sessionID, stableID string) (core.ToolCallDetailResult, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::tool_call_detail")
+	return sessionruntime.LoadToolCallDetailWithCheckpointFallback(sessionID, stableID)
 }
 
 func (SubagentBackendDefaults) NativeAgentHistory(ctx context.Context, owner, child string, before *NativeAgentHistoryCursor) (core.NativeAgentHistoryPage, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::native_agent_history")
+	var cursor *core.TranscriptCursor
+	if before != nil {
+		cursor = &core.TranscriptCursor{Position: before.Position, StableID: before.ID}
+	}
+	return store.NativeAgentHistory(owner, child, cursor)
 }
 
 func (SubagentBackendDefaults) Events(ctx context.Context, filter core.ApiEventFilter, afterSeq *uint64) (core.ApiEventPage, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::events")
+	return loadEvents(ctx, filter, afterSeq)
 }
 
 func (SubagentBackendDefaults) ProfileConfig(ctx context.Context, profile string, model *string, refresh bool) (core.ProfileConfig, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::profile_config")
+	return profilecatalog.Discover(ctx, profile, model, refresh)
 }
 
 func (SubagentBackendDefaults) WarmProfileCapabilities(config *core.Config) {}
@@ -425,15 +451,11 @@ func (SubagentBackendDefaults) ProfileCapabilitiesSnapshot() *core.ProfileCapabi
 }
 
 func (SubagentBackendDefaults) SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::subagent_candidates")
+	return accounts.SubagentCandidates{}, errors.New("sub-agent profiles are unavailable")
 }
 
 func (SubagentBackendDefaults) ReviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::reviewer_candidates")
-}
-
-func (SubagentBackendDefaults) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::reviewer_autoconfigure_candidates")
+	return accounts.SubagentCandidates{}, errors.New("reviewer profiles are unavailable")
 }
 
 func (SubagentBackendDefaults) CachedModelEfforts(profile, model string) *[]core.SessionConfigChoice {
@@ -441,138 +463,132 @@ func (SubagentBackendDefaults) CachedModelEfforts(profile, model string) *[]core
 }
 
 func (SubagentBackendDefaults) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::session_profile_candidates")
+	return accounts.SubagentCandidates{}, errors.New("session profile selection is unavailable")
 }
 
 func (SubagentBackendDefaults) StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::start_subagent")
+	return core.SubagentRecord{}, errors.New("sub-agent creation is unavailable")
 }
 
 func (SubagentBackendDefaults) ListSubagents(ctx context.Context, parentSessionID string) ([]core.SubagentRecord, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::list_subagents")
+	return store.ListSubagents(parentSessionID)
 }
 
+// SubagentWorkLiveness publishes none: the store does not carry it, so a
+// backend without live sessions has nothing to say.
 func (SubagentBackendDefaults) SubagentWorkLiveness(ctx context.Context, childSessionID string) core.Liveness {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::subagent_work_liveness")
-}
-
-func (SubagentBackendDefaults) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::read_context_file")
+	return core.Liveness{Known: true}
 }
 
 func (SubagentBackendDefaults) ListWorkspaces(ctx context.Context) ([]core.WorkspaceRecord, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::list_workspaces")
+	return store.ListWorkspaces()
 }
 
 func (SubagentBackendDefaults) Workspace(ctx context.Context, id string) (*core.WorkspaceRecord, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::workspace")
+	return store.WorkspaceRecord(id)
 }
 
 func (SubagentBackendDefaults) CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::create_workspace")
+	return store.CreateOrGetWorkspace(name)
 }
 
-func (SubagentBackendDefaults) RefreshWorkspaces(ctx context.Context) error {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::refresh_workspaces")
-}
+func (SubagentBackendDefaults) RefreshWorkspaces(ctx context.Context) error { return nil }
 
 func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::close_workspace")
+	return ApiFailureUnavailable("workspace close is unavailable")
 }
 
 func (SubagentBackendDefaults) CancelWorkspaceClose(id string) error {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::cancel_workspace_close")
+	return ApiFailureUnavailable("workspace close cancellation is unavailable")
 }
 
 func (SubagentBackendDefaults) ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::list_workspace_drafts")
+	return nil, errors.New("terminal drafts are unavailable")
 }
 
 func (SubagentBackendDefaults) RemoveProject(ctx context.Context, id string) error {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::remove_project")
+	return errors.New("project removal is unavailable")
 }
 
-func (SubagentBackendDefaults) CancelStart(ctx context.Context, sessionID string) error {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::cancel_start")
-}
+func (SubagentBackendDefaults) CancelStart(ctx context.Context, sessionID string) error { return nil }
 
 func (SubagentBackendDefaults) ResolveMessageTarget(ctx context.Context, requestedID string) (string, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::resolve_message_target")
+	return "", errors.New("session messaging is unavailable")
 }
 
 func (SubagentBackendDefaults) DeliverMessage(ctx context.Context, senderSessionID, targetSessionID, text, requestID string, createdAtMs int64) (SessionMessageResponse, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::deliver_message")
+	return SessionMessageResponse{}, errors.New("session messaging is unavailable")
 }
 
 func (SubagentBackendDefaults) RecordUserPrompt(ctx context.Context, sessionID, commandID, text string) {
 }
 
 func (SubagentBackendDefaults) SubagentReport(ctx context.Context, sessionID string) (*SubagentReportRecord, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::subagent_report")
+	return nil, nil
 }
 
 func (SubagentBackendDefaults) Usage(ctx context.Context, sessionID string, afterSeq uint64, limit int) (*core.UsagePage, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::usage")
+	return store.LoadSessionUsage(sessionID, afterSeq, limit)
 }
 
 func (SubagentBackendDefaults) FinishedReview(ctx context.Context, sessionID string, reviewID *string) (*store.FinishedReview, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::finished_review")
+	return store.FinishedReviewOf(sessionID, reviewID)
 }
 
 func (SubagentBackendDefaults) UsageTree(ctx context.Context, parent string) (*core.UsageTree, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::usage_tree")
+	return store.LoadUsageTree(parent)
 }
 
 func (SubagentBackendDefaults) GuardianStats(ctx context.Context) (core.GuardianStatsResponse, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::guardian_stats")
+	return core.GuardianStatsResponse{}, nil
 }
 
 func (SubagentBackendDefaults) UsageReport(ctx context.Context, query core.SessionUsageQuery) (core.SessionUsageReport, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::usage_report")
+	return store.LoadSessionUsageReport(&query, profilecatalog.AdvertisedModels(), map[string]string{})
 }
 
 func (SubagentBackendDefaults) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::write_file")
+	return 0, ExportErrorRefused{Message: "file injection is unavailable"}
 }
 
 func (SubagentBackendDefaults) WikiSyncRequest() (client.WikiSyncStatus, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::wiki_sync_request")
+	return client.WikiSyncStatus{}, errors.New("session history sync is unavailable")
 }
 
 func (SubagentBackendDefaults) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::wiki_sync_watch")
+	return client.WikiSyncStatus{}, errors.New("session history sync is unavailable")
 }
 
 func (SubagentBackendDefaults) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::wiki_search")
+	return client.WikiSearchPage{}, errors.New("session history search is unavailable")
 }
 
 func (SubagentBackendDefaults) RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, client.UiRequestRefusal) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::request_ui")
+	return client.UiRequestReceipt{}, client.UiRequestRefusalNoDashboard{}
 }
 
 func (SubagentBackendDefaults) WikiBrief(ctx context.Context, wikiID string, maxChars int) (*string, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::wiki_brief")
+	return nil, errors.New("session history briefings are unavailable")
 }
 
 func (SubagentBackendDefaults) WikiHits(ctx context.Context, wikiID, query string, contextMessages, perMessageChars int) (*client.WikiHitTranscript, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::wiki_hits")
+	return nil, errors.New("session history transcript hits are unavailable")
 }
 
 func (SubagentBackendDefaults) WikiSession(ctx context.Context, wikiID string) (*client.WikiSessionInfo, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::wiki_session")
+	return nil, errors.New("session history lookups are unavailable")
 }
 
 func (SubagentBackendDefaults) SessionWorkingContext(ctx context.Context, sessionID string) (*client.SessionWorkingContext, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::session_working_context")
+	return nil, errors.New("working context probes are unavailable")
 }
 
 func (SubagentBackendDefaults) SessionGitStatus(ctx context.Context, sessionID string) (*core.SessionGitStatus, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::session_git_status")
+	return nil, errors.New("git status probes are unavailable")
 }
 
 func (SubagentBackendDefaults) WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (*client.RegisteredSession, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::wiki_restore")
+	return nil, errors.New("session history restore is unavailable")
 }
 
 // DefaultUnrestrictedProfileConfig is the default of UnrestrictedProfileConfig:
@@ -587,6 +603,12 @@ func DefaultReviewerCandidatesForModel(ctx context.Context, backend SubagentBack
 	return backend.ReviewerCandidates(ctx)
 }
 
+// DefaultReviewerAutoconfigureCandidates is the default of
+// ReviewerAutoconfigureCandidates: ReviewerCandidates.
+func DefaultReviewerAutoconfigureCandidates(ctx context.Context, backend SubagentBackend) (accounts.SubagentCandidates, error) {
+	return backend.ReviewerCandidates(ctx)
+}
+
 // DefaultReviewerReadyCandidates is the default of ReviewerReadyCandidates:
 // ReviewerCandidates.
 func DefaultReviewerReadyCandidates(ctx context.Context, backend SubagentBackend, model string) (accounts.SubagentCandidates, error) {
@@ -597,13 +619,40 @@ func DefaultReviewerReadyCandidates(ctx context.Context, backend SubagentBackend
 // child's liveness from the backend, then asks the store whether the child
 // handed back its report (`store.SubagentHasHandedBack`).
 func DefaultSubagentHandedBack(ctx context.Context, backend SubagentBackend, childSessionID string) (bool, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::subagent_handed_back")
+	liveness := backend.SubagentWorkLiveness(ctx, childSessionID)
+	return store.SubagentHasHandedBack(childSessionID, &liveness)
+}
+
+// DefaultReadContextFile is the default of ReadContextFile: the file's
+// content, read through ReadFile. A directory is refused; the error is an
+// ExportError.
+func DefaultReadContextFile(ctx context.Context, backend SubagentBackend, sessionID, path string) ([]byte, error) {
+	fetched, err := backend.ReadFile(ctx, sessionID, path, checkpoint.FetchModeContent)
+	if err != nil {
+		return nil, err
+	}
+	defer fetched.Close()
+	if fetched.Kind != checkpoint.FetchedKindFile {
+		return nil, ExportErrorRefused{Message: fmt.Sprintf("%s is a directory, not a file", fetched.Path)}
+	}
+	content, err := io.ReadAll(fetched.Reader())
+	if err != nil {
+		return nil, ExportErrorFailed{Err: err}
+	}
+	return content, nil
 }
 
 // DefaultSetConfig is the default of SetConfig: the live actor's handle, or
 // "session has no live actor".
 func DefaultSetConfig(ctx context.Context, backend SubagentBackend, sessionID, key, value string) error {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::set_config")
+	handle, err := backend.SessionHandle(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if handle == nil {
+		return errors.New("session has no live actor")
+	}
+	return handle.SetConfig(ctx, key, value)
 }
 
 // DefaultSubmitHumanPromptWithID is the default of SubmitHumanPromptWithID:
@@ -616,11 +665,25 @@ func DefaultSubmitHumanPromptWithID(ctx context.Context, backend SubagentBackend
 // command id, otherwise the live handle's submit under that id, answering its
 // acceptance ordinal ("session has no live worker" when there is none).
 func DefaultPromptWithID(ctx context.Context, backend SubagentBackend, sessionID, text string, commandID *string) (uint64, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs SubagentBackend::prompt_with_id")
+	if commandID == nil {
+		return backend.Prompt(ctx, sessionID, text)
+	}
+	handle, err := backend.SessionHandle(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if handle == nil {
+		return 0, errors.New("session has no live worker")
+	}
+	block := acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}
+	return handle.Submit(ctx, *commandID, core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{block}})
 }
 
 // backend is the installed SubagentBackend, or a 503 failure when the server
 // has none.
 func backend(state *serverState) (SubagentBackend, error) {
-	panic("unported: mj-server/src/server/api/subagent_backend.rs backend")
+	if state.subagent == nil {
+		return nil, ApiFailureUnavailable("this server has no subagent backend installed")
+	}
+	return state.subagent, nil
 }

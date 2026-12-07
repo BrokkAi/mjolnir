@@ -1,0 +1,327 @@
+// Port of the options, profile configuration and login error tests of
+// mj-server/src/server/api/tests.rs. The tests that go on to start a session
+// run as far as the start route, which another unit fills, and then skip.
+
+package server
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+var sampleSecrets = []string{
+	"/highly/secret/codex",
+	"secret-token",
+	"secret.registry/image",
+	"secret-target",
+	"/private/source/hel",
+	"native-secret-id",
+}
+
+// apiBearer is `bearer`: the API token the test server holds.
+var apiBearer = map[string]string{"Authorization": "Bearer test-api-token"}
+
+// startRequest is `start_request`.
+func startRequest(app http.Handler, body string) *httptest.ResponseRecorder {
+	headers := map[string]string{"Content-Type": "application/json"}
+	for name, value := range apiBearer {
+		headers[name] = value
+	}
+	return request(app, http.MethodPost, "/api/v1/sessions", headers, body)
+}
+
+func TestOptionsListWhatACallerMayLaunchWithoutLeakingConfiguration(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+
+	response := getWith(app, "/api/v1/options", apiBearer)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	if got := response.Header().Get(APIVersionHeader); got != APIVersion {
+		t.Fatalf("%s = %q, want %q", APIVersionHeader, got, APIVersion)
+	}
+	text := response.Body.String()
+	for _, secret := range sampleSecrets {
+		if strings.Contains(text, secret) {
+			t.Fatalf("the launch options published %s", secret)
+		}
+	}
+	body := mustParse(t, text)
+
+	if got := mustMarshal(t, valueMember(body, "revision")); got != "1" {
+		t.Fatalf("revision = %s, want 1", got)
+	}
+	profiles := valueMember(body, "profiles").([]any)
+	if valueMember(profiles[0], "id") != "codex-1" || valueMember(profiles[0], "harness") != "codex" {
+		t.Fatalf("profiles = %v", profiles)
+	}
+	bundles := valueMember(body, "bundles").([]any)
+	if valueMember(bundles[0], "id") != "hel" {
+		t.Fatalf("bundles = %v", bundles)
+	}
+	repositories := valueMember(bundles[0], "repositories").([]any)
+	if valueMember(repositories[0], "github") != "owner/hel" {
+		t.Fatalf("repositories = %v", repositories)
+	}
+
+	var raw any
+	for _, target := range valueMember(body, "targets").([]any) {
+		if valueMember(target, "id") == "raw" {
+			raw = target
+		}
+	}
+	if raw == nil {
+		t.Fatalf("no raw target in %s", text)
+	}
+	if valueMember(raw, "kind") != "local-bare" {
+		t.Fatalf("kind = %v", valueMember(raw, "kind"))
+	}
+	if valueMember(raw, "requires_project_directory") != true {
+		t.Fatal("raw does not require a project directory")
+	}
+	// No host reading covers this target in this test. An unchecked target is
+	// unknown, not unavailable: nothing has said it is broken.
+	if valueMember(raw, "availability") != "unknown" {
+		t.Fatalf("availability = %v, want unknown", valueMember(raw, "availability"))
+	}
+	if valueMember(raw, "host") != nil || valueMember(raw, "unavailable_reason") != nil {
+		t.Fatalf("raw = %v", raw)
+	}
+
+	// Nothing has been saved as this instance's default.
+	if valueMember(body, "default") != nil {
+		t.Fatalf("default = %v", valueMember(body, "default"))
+	}
+}
+
+// Hard-won: ba563efa: options said Docker was ready while doctor and the dashboard found no engine.
+func TestOptionsPublishTheDaemonVerdictsWithoutClassifyingHostCapacity(t *testing.T) {
+	defer skipIfUnported(t)
+	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		snapshot.Profiles[0].Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Codex is not installed here."}
+		podman := &snapshot.Targets[0]
+		podman.Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Start Podman and try again."}
+		docker := *podman
+		docker.ID = "docker"
+		docker.Kind = "local-docker"
+		docker.RuntimeMissing = true
+		docker.Availability = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Docker is not installed on this host"}
+		snapshot.Targets = append(snapshot.Targets, docker)
+		for _, entry := range []struct {
+			id, kind     string
+			availability client.AvailabilityVerdict
+		}{
+			{"apple", "apple-container", client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}},
+			{"remote-apple", "ssh-apple-container", client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}},
+			{"broken-apple", "ssh-apple-container", client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "Apple container check exited with status 64."}},
+		} {
+			apple := snapshot.Targets[0]
+			apple.ID = entry.id
+			apple.Kind = entry.kind
+			apple.Availability = entry.availability
+			snapshot.Targets = append(snapshot.Targets, apple)
+		}
+		one := uint8(20)
+		sampled := uint64(1)
+		snapshot.Capacity = []ViewerTargetCapacity{{
+			ID:                    "local",
+			Label:                 "local",
+			TargetIDs:             []string{"docker", "podman", "raw"},
+			CPUPercent:            &one,
+			SampledAtEpochSeconds: &sampled,
+		}}
+	})
+	response := getWith(app, "/api/v1/options", apiBearer)
+	body := mustParse(t, response.Body.String())
+	targets := valueMember(body, "targets").([]any)
+	target := func(id string) any {
+		for _, candidate := range targets {
+			if valueMember(candidate, "id") == id {
+				return candidate
+			}
+		}
+		t.Fatalf("no target %s", id)
+		return nil
+	}
+
+	if valueMember(target("docker"), "availability") != "unavailable" ||
+		valueMember(target("docker"), "unavailable_reason") != "Docker is not installed on this host" ||
+		valueMember(target("docker"), "runtime_missing") != true {
+		t.Fatalf("docker = %v", target("docker"))
+	}
+	if valueMember(target("podman"), "availability") != "unavailable" ||
+		valueMember(target("podman"), "unavailable_reason") != "Start Podman and try again." {
+		t.Fatalf("podman = %v", target("podman"))
+	}
+	if _, present := target("podman").(jsonvalue.Object).Get("runtime_missing"); present {
+		t.Fatal("podman publishes runtime_missing")
+	}
+	for _, id := range []string{"apple", "remote-apple"} {
+		if valueMember(target(id), "availability") != "ready" || valueMember(target(id), "unavailable_reason") != nil {
+			t.Fatalf("%s = %v", id, target(id))
+		}
+	}
+	if valueMember(target("broken-apple"), "availability") != "unavailable" ||
+		valueMember(target("broken-apple"), "unavailable_reason") != "Apple container check exited with status 64." {
+		t.Fatalf("broken-apple = %v", target("broken-apple"))
+	}
+	if valueMember(target("raw"), "availability") != "unknown" {
+		t.Fatalf("raw = %v", target("raw"))
+	}
+	// The previous CLI strictly decodes each profile in the stable options
+	// response, even when a daemon has probed its availability.
+	var legacy struct {
+		ID      string `json:"id"`
+		Harness string `json:"harness"`
+	}
+	if err := core.SerdeDecodeStruct([]byte(mustMarshal(t, valueMember(body, "profiles").([]any)[0])), &legacy, true); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.ID != "codex-1" || legacy.Harness != "codex" {
+		t.Fatalf("legacy = %+v", legacy)
+	}
+
+	started := startRequest(app, `{"profile_id":"codex-1","target_id":"docker","bundle_id":"hel"}`)
+	if started.Code != http.StatusBadRequest {
+		t.Fatalf("start = %d, want 400", started.Code)
+	}
+	if !strings.Contains(started.Body.String(), "Docker is not installed on this host") {
+		t.Fatalf("start = %s", started.Body.String())
+	}
+}
+
+// A target the daemon has no worker binary for is refused at admission with the
+// reason, before anything is launched (RVE-2); a target it does have one for is
+// admitted.
+// Hard-won: a95e5e66: launch admission accepted targets that could not supply a worker.
+func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
+	defer skipIfUnported(t)
+	snapshot := sampleSnapshot()
+	server := newTestServer(t, snapshot)
+	server.options.SetSubagentBackend(&FakeBackend{})
+	server.options.SetWorkerSourceCheck(func(target string, _ *string) *string {
+		if target != "podman" {
+			return nil
+		}
+		reason := "worker source for aarch64 (Darwin) was unavailable when the daemon started: not built"
+		return &reason
+	})
+	app := serve(server.options)
+	response := startRequest(app, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
+	}
+	body := mustMarshal(t, mustParse(t, response.Body.String()))
+	for _, want := range []string{"podman", "aarch64 (Darwin)", "MJ_WORKER_DIR"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("body %s lacks %s", body, want)
+		}
+	}
+	if _, ok, _ := server.actions.TryRecv(); ok {
+		t.Fatal("nothing was launched")
+	}
+}
+
+func TestOptionsReportTheSavedDefaultAndPublishOnlyItsTwoIdentifiers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "go.json")
+	bundle := "hel"
+	directory := "/private/project"
+	if err := core.GoPreferencesSaveRecipe(path, directory, core.GoRecipe{
+		ProfileID:        "codex-1",
+		TargetID:         "podman",
+		BundleID:         &bundle,
+		ProjectDirectory: &directory,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := sampleSnapshot()
+	server := newTestServer(t, snapshot)
+	server.options.SetSubagentBackend(&FakeBackend{})
+	server.options.SetPreferencesPath(path)
+	app := serve(server.options)
+	response := getWith(app, "/api/v1/options", apiBearer)
+	body := mustParse(t, response.Body.String())
+
+	saved := valueMember(body, "default")
+	if valueMember(saved, "profile_id") != "codex-1" || valueMember(saved, "target_id") != "podman" {
+		t.Fatalf("default = %v", saved)
+	}
+	// A saved recipe also carries a bundle and a project directory. Those are
+	// per-project choices and must not travel as part of the default.
+	if got := len(saved.(jsonvalue.Object)); got != 2 {
+		t.Fatalf("default has %d members, want 2", got)
+	}
+	if strings.Contains(response.Body.String(), "/private/project") {
+		t.Fatal("the saved project directory was published")
+	}
+}
+
+// A disabled profile is not in the served list, but `with_disabled` still
+// discovers it: the read answers what the harness advertises.
+func TestProfileConfigWithDisabledDiscoversProfilesTheSnapshotOmits(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	const path = "/api/v1/profiles/retired/config"
+	refused := getWith(app, path, apiBearer)
+	if refused.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", refused.Code)
+	}
+	answered := getWith(app, path+"?with_disabled=true", apiBearer)
+	if answered.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", answered.Code, answered.Body.String())
+	}
+	if got := valueMember(mustParse(t, answered.Body.String()), "model"); got != "kimi-code/k3" {
+		t.Fatalf("model = %v, want kimi-code/k3", got)
+	}
+}
+
+func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *testing.T) {
+	defer skipIfUnported(t)
+	failure := client.RefusedLoginMessage("claude")
+	app, _ := apiApp(t, &FakeBackend{loginErrors: map[string]string{"claude": failure}}, func(snapshot *ViewerSnapshot) {
+		ids := slices.Collect(snapshot.Sessions.Rows.Keys())
+		for _, id := range ids {
+			snapshot.Sessions.Rows.GetMut(id).ProfileID = "claude"
+		}
+	})
+	const loginErrors = "/api/v1/profiles/login-errors"
+	if denied := getWith(app, loginErrors, nil); denied.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", denied.Code)
+	}
+	for _, path := range []string{loginErrors, "/api/v1/sessions", "/api/v1/sessions/session-1"} {
+		response := getWith(app, path, apiBearer)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s = %d", path, response.Code)
+		}
+		value := mustParse(t, response.Body.String())
+		switch {
+		case strings.HasSuffix(path, "login-errors"):
+			if valueMember(value, "claude") != failure {
+				t.Fatalf("%s = %v", path, value)
+			}
+		default:
+			if sessions, ok := valueMember(value, "sessions").([]any); ok {
+				if len(sessions) == 0 {
+					t.Fatalf("%s lists no sessions", path)
+				}
+				for _, session := range sessions {
+					if valueMember(session, "profile_login_error") != failure {
+						t.Fatalf("%s: %v", path, session)
+					}
+				}
+			} else if valueMember(value, "profile_login_error") != failure {
+				t.Fatalf("%s = %v", path, value)
+			}
+		}
+	}
+}

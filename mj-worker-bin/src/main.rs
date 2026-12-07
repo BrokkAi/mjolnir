@@ -169,6 +169,14 @@ enum WorkerCommand {
         #[arg(long)]
         spec: PathBuf,
     },
+    /// Launch a detached native worker.
+    #[cfg(windows)]
+    Launch {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Own an ACP bridge and durable session event log.
     Run {
         #[arg(long)]
@@ -450,6 +458,7 @@ fn install_stderr_logging() -> Result<()> {
 
 /// Clean the worker itself as well as its harnesses: Git and other target-side
 /// helpers must not inherit controller or build-tool variables either.
+#[cfg(unix)]
 fn bootstrap_login_environment(
     cli: &Cli,
     // The root lock descriptor only crosses the login re-exec, which is a Unix
@@ -589,7 +598,12 @@ fn bootstrap_login_environment(
         Err(error).context("start worker with target login environment")
     }
     #[cfg(not(unix))]
-    anyhow::bail!("target login environment requires a Unix worker")
+    Ok(())
+}
+
+#[cfg(windows)]
+fn bootstrap_login_environment(_: &Cli, _: Option<&WorkerRootOwner>) -> Result<()> {
+    Ok(())
 }
 
 /// `mj-worker microvm ...`: the Nitro Sandbox host engine and guest agent.
@@ -683,6 +697,8 @@ fn main() -> Result<()> {
             let owner = WorkerRootOwner::acquire(root)?;
             #[cfg(unix)]
             owner.prepare_startup(cli.login_environment_ready)?;
+            #[cfg(windows)]
+            owner.clear_startup_records();
             Some(owner)
         }
         _ => None,
@@ -693,23 +709,46 @@ fn main() -> Result<()> {
     // `run_command` and would otherwise leave nothing behind at all.
     if let Some(owner) = &root_owner {
         install_worker_last_words(owner.root(), owner.exit_gate());
-        record_startup_step(owner.root(), "start");
     }
+    #[cfg(windows)]
+    let mut worker_job = None;
+    #[cfg(windows)]
+    let setup = if root_owner.is_some() {
+        let pid = std::process::id();
+        mj_core::subprocess::process_birth_identity(pid)
+            .and_then(|birth| {
+                mj_core::subprocess::OwnedJob::assign_current_process_named(
+                    &mj_core::subprocess::worker_job_name(pid, &birth),
+                )
+            })
+            .map(|job| worker_job = Some(job))
+    } else {
+        Ok(())
+    };
+    #[cfg(not(windows))]
+    let setup: Result<()> = Ok(());
     // The exit record is written before the runtime drops: dropping it closes
     // every control.sock client, and a controller that sees that close then
     // reads this file, so it has to be on disk already. Errors from the worker
     // run itself are recorded by `run_daemon_owned` before it disconnects its
     // clients; this covers the rest, serialized through the same exit gate.
-    let runtime = build_worker_runtime(
-        &cli,
-        root_owner.as_ref().map(WorkerRootOwner::root),
-        root_owner.as_ref(),
-    );
-    let (result, runtime) = match runtime {
-        Ok(runtime) => (
-            runtime.block_on(run_command(cli.command, root_owner.as_ref())),
-            Some(runtime),
-        ),
+    let (result, runtime) = match setup {
+        Ok(()) => {
+            if let Some(owner) = &root_owner {
+                record_startup_step(owner.root(), "start");
+            }
+            match build_worker_runtime(
+                &cli,
+                root_owner.as_ref().map(WorkerRootOwner::root),
+                root_owner.as_ref(),
+            ) {
+                Ok(runtime) => (
+                    runtime.block_on(run_command(cli.command, root_owner.as_ref())),
+                    Some(runtime),
+                ),
+                Err(error) => (Err(error), None),
+            }
+        }
         Err(error) => (Err(error), None),
     };
     if let Some(owner) = &root_owner {
@@ -728,7 +767,18 @@ fn main() -> Result<()> {
         mj_core::diagnostic_stdout!("{refusal}");
         let _ = std::io::Write::flush(&mut std::io::stdout());
         mj_core::diagnostic_stderr!("{refusal}");
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        // The kernel closes the job at process teardown; dropping it here kills this process prematurely.
+        #[cfg(windows)]
+        std::mem::forget(worker_job);
         std::process::exit(EXPORT_REFUSED_EXIT_CODE);
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        // Keep the self-containing job until process teardown so exit records and status survive.
+        std::mem::forget(worker_job);
     }
     result
 }
@@ -763,10 +813,15 @@ fn build_worker_runtime(
     exit_root: Option<&Path>,
     owner: Option<&WorkerRootOwner>,
 ) -> Result<tokio::runtime::Runtime> {
+    #[cfg(windows)]
+    let _ = exit_root;
+    #[cfg(unix)]
     if let Some(root) = exit_root {
         record_startup_step(root, mj_core::relay::WORKER_STARTUP_STEP_LOGIN_ENVIRONMENT);
     }
+    #[cfg(unix)]
     let Command::Worker(args) = &cli.command;
+    #[cfg(unix)]
     if let WorkerCommand::Run { root, .. } = &args.command {
         mj_worker::worker_runtime::reload_commit::roll_forward_pending_reload_if_any(root)
             .map_err(|error| {
@@ -794,6 +849,24 @@ fn build_worker_runtime(
 async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Result<()> {
     let Command::Worker(args) = command;
     match args.command {
+        #[cfg(windows)]
+        WorkerCommand::Launch { root, config } => {
+            let log = root.join(format!(
+                "worker-launch-{}.log",
+                mj_core::state::new_session_id()?
+            ));
+            let mut command = std::process::Command::new(std::env::current_exe()?);
+            command
+                .arg("worker")
+                .arg("run")
+                .arg("--root")
+                .arg(&root)
+                .arg("--config")
+                .arg(&config);
+            let pid = mj_core::subprocess::spawn_detached_worker_windows(&mut command, &log)?;
+            println!("{pid}");
+            Ok(())
+        }
         WorkerCommand::InspectRoot { .. } => {
             unreachable!("inspection is handled before runtime startup")
         }
@@ -844,7 +917,18 @@ async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Resul
             }
         }
         WorkerCommand::AcpSupervisor { spec } => {
-            run_acp_supervisor(AcpSupervisorSpec::read(&spec)?).await
+            let result = run_acp_supervisor(AcpSupervisorSpec::read(&spec)?).await;
+            #[cfg(windows)]
+            {
+                // Tokio stdin uses a blocking reader which can outlive a child that exited first.
+                if let Err(error) = result {
+                    tracing::error!(%error, "ACP supervisor failed");
+                    std::process::exit(1);
+                }
+                std::process::exit(0);
+            }
+            #[cfg(unix)]
+            result
         }
         WorkerCommand::AuthorizedKeys(args) => match args.command {
             AuthorizedKeysCommand::Install {

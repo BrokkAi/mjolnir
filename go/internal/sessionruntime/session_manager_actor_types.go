@@ -221,7 +221,33 @@ func (q *ActorCommandQueue) CloseAndDrain() {
 			}
 		case ActorCommandRelayJob:
 			command.Job.Refuse(&RelayJobDeferred{Reason: RelayJobActorStopped})
+		default:
+			// Every other command is dropped unanswered: its reply closes, so
+			// its sender sees the actor gone, and a lease releases the
+			// admission it brought.
+			dropActorCommand(command)
 		}
+	}
+}
+
+// dropActorCommand is Rust dropping a command unanswered.
+func dropActorCommand(command ActorCommand) {
+	switch command := command.(type) {
+	case ActorCommandSync:
+		command.Reply.Drop()
+	case ActorCommandFinalLiveSync:
+		command.Reply.Drop()
+	case ActorCommandRespondElicitation:
+		command.Reply.Drop()
+	case ActorCommandStopBackgroundTask:
+		command.Reply.Drop()
+	case ActorCommandInstallPromptContext:
+		command.Reply.Drop()
+	case ActorCommandReviewer:
+		command.Reply.Drop()
+	case ActorCommandLease:
+		command.Reply.Drop()
+		command.Admission.Release()
 	}
 }
 
@@ -332,6 +358,8 @@ func ActorCommandReject(command ActorCommand, sessionID string, message string) 
 		rejected(command.Reply.Send(Result[client.ReviewerOutcome]{Err: errors.New(message)}), "reviewer", "reviewer")
 	case ActorCommandLease:
 		rejected(command.Reply.Send(Result[*ManagedSessionLease]{Err: errors.New(message)}), "lease", "lease")
+		// The command ends here, so the admission it brought ends with it.
+		command.Admission.Release()
 	case ActorCommandRelayJob:
 		command.Job.Refuse(errors.New(message))
 	}
@@ -395,7 +423,10 @@ func (l *ActorLifecycle) ReturnLease(leaseID uint64) bool {
 	if l.ActiveLease == nil || l.ActiveLease.ID != leaseID {
 		return false
 	}
+	// The lease's admission ends with the lease (Rust drops the tuple).
+	admission := l.ActiveLease.Admission
 	l.ActiveLease = nil
+	admission.Release()
 	return true
 }
 

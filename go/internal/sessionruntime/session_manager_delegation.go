@@ -7,7 +7,6 @@ package sessionruntime
 import (
 	"context"
 	"maps"
-	"reflect"
 	"slices"
 	"sync"
 
@@ -138,10 +137,9 @@ func DelegationObservationFromView(view *client.ManagedSessionView) (*Delegation
 	}, true
 }
 
-// equal is Rust's derived PartialEq. Every field comes from
-// DelegationObservationFromView, which never leaves a slice or map nil.
+// equal is Rust's derived PartialEq.
 func (o *DelegationObservation) equal(other *DelegationObservation) bool {
-	return reflect.DeepEqual(o, other)
+	return core.ValueEqual(o, other)
 }
 
 // delegationMailbox is the shared mailbox behind the sender, the publishers
