@@ -17,3 +17,9 @@ func GrokBuildInHome(home string) *GrokBuild {
 func (a *GrokBuild) KeepConfiguredPaths() *GrokBuild {
 	panic("unported: brokk-sessionwiki src/adapters/grok.rs GrokBuild::keep_configured_paths")
 }
+
+// GrokBuildDefault is `GrokBuild::default()`: the sessions at their stock
+// location.
+func GrokBuildDefault() *GrokBuild {
+	panic("unported: brokk-sessionwiki src/adapters/grok.rs GrokBuild::default")
+}

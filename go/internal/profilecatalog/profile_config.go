@@ -358,29 +358,46 @@ func superviseProbe[T any](lock *probeLock, cancellation context.Context, job fu
 	// Rust's CancelOnDrop: the blocking job is told to stop on every exit,
 	// before the profile lock is released.
 	defer cancelled.Store(true)
+	// Rust's runtime shutdown drops this supervisor before it polls a token,
+	// and CancelOnDrop still tells the job. A Go supervisor is never dropped,
+	// so the shutdown of the process's runtime (core.Shutdown) is watched
+	// instead: it sets the flag, and the job, which the runtime tracks as
+	// blocking work, ends before the shutdown's wait for blocking work does.
+	jobReturned := make(chan struct{})
+	defer close(jobReturned)
+	go func() {
+		if _, err := core.BlockOn(func(ctx context.Context) struct{} {
+			select {
+			case <-jobReturned:
+			case <-ctx.Done():
+			}
+			return struct{}{}
+		}); err != nil {
+			cancelled.Store(true)
+		}
+	}()
 	type result struct {
 		value T
 		err   error
 	}
-	task := make(chan result, 1)
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				task <- result{err: fmt.Errorf("profile discovery task panicked: %v", recovered)}
-			}
-		}()
+	task := core.SpawnBlocking(func() result {
 		value, err := job(cancelled)
-		task <- result{value: value, err: err}
-	}()
+		return result{value: value, err: err}
+	})
 	var outcome result
+	var joinErr error
 	select {
 	case <-cancellation.Done():
 		cancelled.Store(true)
-		outcome = <-task
+		outcome, joinErr = task.Join(context.Background())
 	case <-lock.cancellation.Done():
 		cancelled.Store(true)
-		outcome = <-task
-	case outcome = <-task:
+		outcome, joinErr = task.Join(context.Background())
+	case <-task.Done():
+		outcome, joinErr = task.Join(context.Background())
+	}
+	if joinErr != nil {
+		return zero, fmt.Errorf("profile discovery task panicked: %w", joinErr)
 	}
 	if outcome.err != nil {
 		if DiscoveryIsUnsupported(outcome.err) {
