@@ -673,13 +673,13 @@ impl RuntimeState {
             if current_destination.is_none() {
                 return Err(refuse("destination was superseded"));
             }
-        } else if active
-            .is_some_and(|active| active.kind == LifecycleKind::Move && active.is_running())
-            || operation.is_some_and(|operation| {
-                operation.is_active()
-                    || (operation.queue_admission_started && !operation.queue_admission_finished)
-            })
-        {
+        } else if active.is_some_and(|active| {
+            matches!(active.kind, LifecycleKind::Move | LifecycleKind::Restart)
+                && active.is_running()
+        }) || operation.is_some_and(|operation| {
+            operation.is_active()
+                || (operation.queue_admission_started && !operation.queue_admission_finished)
+        }) {
             return Ok(false);
         }
         // Even input queued before Move must wait for its destination actor.
@@ -1575,6 +1575,13 @@ impl RuntimeState {
                                 return;
                             }
                         }
+                    }
+                    Err(error)
+                        if mj_controller::session_manager::is_submission_fenced(&error)
+                            && self.owner().in_progress_close_kind(session_id)
+                                == Some(mj_core::state::move_machine::CloseKind::Restart) =>
+                    {
+                        continue;
                     }
                     Err(error) => {
                         let refused = error
@@ -2524,6 +2531,98 @@ fn spawn_role_sync(
 #[cfg(test)]
 mod session_message_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn startup_session_message_waits_for_restart_then_delivers() {
+        let Some(_writer) = super::super::tests::isolated_test_store(
+            module_path!(),
+            "startup_session_message_waits_for_restart_then_delivers",
+        ) else {
+            return;
+        };
+        let mut manager = super::super::tests::TestRemoteManager::for_session("session-1").await;
+        let record = super::super::tests::runtime_test_session(
+            "session-1",
+            "default",
+            SessionState::Running,
+        );
+        mj_controller::database::save_session(&record).unwrap();
+        let state = super::super::tests::test_runtime_state_with_manager(&manager);
+        let mut view = super::super::tests::ready_startup_view();
+        view.snapshot
+            .as_mut()
+            .unwrap()
+            .operational
+            .relay_protocol_version = Some(mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL - 1);
+        manager
+            .publisher
+            .publish("session-1".into(), view)
+            .await
+            .unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let restart = state
+            .start_or_join_lifecycle(
+                "session-1".into(),
+                LifecycleKind::Restart,
+                move |_, _, _, _| async move {
+                    started.send(()).unwrap();
+                    wait.await.unwrap();
+                    Ok(DaemonLifecycleResult::Done)
+                },
+            )
+            .await
+            .unwrap();
+        ready.await.unwrap();
+        assert!(!state.startup_can_submit("session-1", None, None).unwrap());
+        let request_id = "restart-peer";
+        let command_id =
+            mj_core::continuation::GeneratedPrompt::SessionMessageTurn.command_id(request_id);
+        state
+            .queue_startup_session_message(
+                "session-1",
+                super::super::startup_followup::QueuedSessionMessage {
+                    request_id: request_id.into(),
+                    sender_id: "sender".into(),
+                    sender_title: "Sender".into(),
+                    text: "preserve this".into(),
+                    created_at_ms: 1,
+                    waited_on_group: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1400), manager.next_submit())
+                .await
+                .is_err(),
+            "Restart must not consume delivery attempts"
+        );
+        let pending = mj_controller::database::load_startup_delivery(&command_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.phase, "pending");
+        assert!(pending.error.is_none());
+        release.send(()).unwrap();
+        RuntimeState::wait_lifecycle_result(restart).await.unwrap();
+        let (session_id, delivered_id, reply) = manager.next_submit().await;
+        assert_eq!(session_id, "session-1");
+        assert_eq!(delivered_id, command_id);
+        reply.send(Ok(1)).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if mj_controller::database::load_startup_delivery(&command_id)
+                    .unwrap()
+                    .is_none()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("queued message settles after Restart");
+    }
 
     #[tokio::test]
     async fn session_message_remains_queued_during_restart() {

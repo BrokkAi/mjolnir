@@ -2662,7 +2662,7 @@ pub async fn submit_actor_command(
                 });
             }
             let session_id = target.session_id.clone();
-            let key = mailbox_key.clone();
+            let key = (!before_connect).then(|| mailbox_key.clone()).flatten();
             let snapshot = match mj_core::runtime::spawn_blocking(move || {
                 crate::database::actor_submission_check(&session_id, key.as_deref())
             })

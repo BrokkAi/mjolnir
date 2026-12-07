@@ -4188,6 +4188,109 @@ fn fail_if_the_actor_stalls(reason: &'static str) {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn mailbox_reconnect_imports_clear_before_returning_accepted_receipt() {
+    const CHILD: &str = "MJ_TEST_RECONNECT_ACCEPTED_MAILBOX_CLEAR";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "mailbox_reconnect_imports_clear_before_returning_accepted_receipt",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let mut target = leased_relay_target(root.path());
+    target
+        .spec
+        .env
+        .insert(RELAY_SESSION_CONFIGURED.into(), "1".into());
+    target
+        .spec
+        .env
+        .insert(CLEAR_MAILBOX_CONTROL.into(), "1".into());
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "accepted-before-disconnected-clear".into(),
+        source: "test".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "old message".into(),
+        },
+    };
+    crate::database::enqueue_mailbox_event(
+        &event.key,
+        LEASED_RELAY_SESSION,
+        &serde_json::to_string(&event).unwrap(),
+        false,
+        false,
+    )
+    .unwrap();
+    let gate = crate::database::test_fixtures::worker_test_gate();
+    let mut repair_waiting = None;
+    let mut connection = Some(StandaloneSession::connect(&target).await.unwrap());
+    let command_id = crate::mailbox_outbox::mailbox_command_id(&event.key);
+    let ordinal = submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        &command_id,
+        &RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap();
+    connection.as_mut().unwrap().sync().await.unwrap();
+    record_mailbox_receipt(&event.key, &command_id, ordinal).unwrap();
+    assert!(
+        matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
+        Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
+    );
+    connection.take().unwrap().detach().await.unwrap();
+    // The worker completes /clear while the controller is disconnected,
+    // without importing the relay journal into SQLite.
+    {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.path().join("journal-owner.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        mj_worker::stand_in_relay::seed_context_clear(root.path(), "original", "replacement");
+    }
+    assert!(
+        matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
+        Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
+    );
+    let error = submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        &command_id,
+        &RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<actor::MailboxAdmissionDeferred>()
+            .is_some()
+    );
+    assert!(matches!(
+        crate::database::mailbox_delivery_state(LEASED_RELAY_SESSION, &event.key).unwrap(),
+        crate::database::MailboxDeliveryState::Discarded
+    ));
+    connection.take().unwrap().detach().await.unwrap();
+}
+
+#[cfg(unix)]
 // Hard-won: 2b74434f9: stale delivery batches and reconnects could restore pre-clear mailbox messages.
 #[tokio::test]
 async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches() {
@@ -4320,8 +4423,8 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
     );
     let gate = crate::database::test_fixtures::worker_test_gate();
     assert!(
-        connection.is_none(),
-        "settled mailbox events need no relay connection"
+        connection.is_some(),
+        "mailbox state is checked only after relay synchronization"
     );
     sync_actor_connection(&gate, &target, &mut connection)
         .await
