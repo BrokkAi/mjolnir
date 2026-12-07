@@ -4206,6 +4206,42 @@ async fn refused_permanent_close_does_not_publish_close_hold() {
 }
 
 #[tokio::test]
+async fn close_hold_is_not_published_by_destroy_admission() {
+    let state = test_runtime_state();
+    for (kind, session_state) in [
+        (LifecycleKind::ForceDestroy, SessionState::Running),
+        (LifecycleKind::StopSubagent, SessionState::Running),
+        (LifecycleKind::DestroyStopped, SessionState::Stopped),
+        (LifecycleKind::ArchiveStopped, SessionState::Stopped),
+    ] {
+        let id = format!("destroy-admission-{kind:?}");
+        state.owner().edit_sessions(|sessions| {
+            sessions.insert(
+                id.clone(),
+                runtime_test_session(&id, "workspace", session_state),
+            );
+        });
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let operation = state
+            .start_or_join_lifecycle(id.clone(), kind, move |_, _, _, _| async move {
+                started.send(()).unwrap();
+                wait.await.unwrap();
+                Ok(DaemonLifecycleResult::Done)
+            })
+            .await
+            .unwrap();
+        ready.await.unwrap();
+        assert_eq!(state.session_gate.close_kind(&id), None);
+        assert!(!state.close_is_requested(&id));
+        release.send(()).unwrap();
+        RuntimeState::wait_lifecycle_result(operation)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn permanent_close_does_not_join_non_permanent_suspend() {
     use super::lifecycle::LifecycleStart;
     let mut controller = Controller {

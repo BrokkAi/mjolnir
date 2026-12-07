@@ -823,24 +823,15 @@ impl RuntimeState {
                 lifecycle.insert(
                     session_id.clone(),
                     ActiveLifecycle {
-                        close_hold: match kind {
-                            LifecycleKind::Suspend if permanent_close && immediate_acceptance => {
-                                Some(self.session_gate.acquire_close_kind(
+                        close_hold: (kind == LifecycleKind::Suspend
+                            && permanent_close
+                            && immediate_acceptance)
+                            .then(|| {
+                                self.session_gate.acquire_close_kind(
                                     &session_id,
                                     mj_core::state::move_machine::CloseKind::Close,
-                                ))
-                            }
-                            LifecycleKind::ForceDestroy
-                            | LifecycleKind::StopSubagent
-                            | LifecycleKind::DestroyStopped
-                            | LifecycleKind::ArchiveStopped => {
-                                Some(self.session_gate.acquire_close_kind(
-                                    &session_id,
-                                    mj_core::state::move_machine::CloseKind::Close,
-                                ))
-                            }
-                            _ => None,
-                        },
+                                )
+                            }),
                         permanent_close,
                         origin,
                         move_operation_id: move_operation_id.clone(),

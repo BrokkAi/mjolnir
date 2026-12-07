@@ -13,13 +13,6 @@ impl std::fmt::Display for StartupQueueChanged {
 }
 impl std::error::Error for StartupQueueChanged {}
 
-enum StartupReadiness {
-    Ready,
-    WaitForMove,
-    WaitForClose,
-    Unavailable(Option<SessionState>),
-}
-
 enum SessionMessageHold {
     /// The harness should deliver the message.
     Proceed,
@@ -622,12 +615,12 @@ impl RuntimeState {
 
     /// The lifecycle owner decides admission. The gate orders an admitted submit
     /// against Move execution, including a Move admitted immediately afterward.
-    fn startup_readiness(
+    fn startup_can_submit(
         &self,
         session_id: &str,
         move_origin: Option<&str>,
         operational: Option<&mj_core::relay::RelayOperationalState>,
-    ) -> Result<StartupReadiness> {
+    ) -> Result<bool> {
         let owner = self.owner();
         let active = owner.lifecycle.get(session_id);
         let operation = owner
@@ -657,7 +650,7 @@ impl RuntimeState {
                 {
                     return Err(refuse("was superseded"));
                 }
-                return Ok(StartupReadiness::WaitForMove);
+                return Ok(false);
             }
             if active.is_some_and(|active| {
                 active.kind == LifecycleKind::Move
@@ -672,7 +665,7 @@ impl RuntimeState {
                 .filter(|operation| operation.operation_id == origin)
                 .ok_or_else(|| refuse("is missing or was superseded"))?;
             if operation.is_active() {
-                return Ok(StartupReadiness::WaitForMove);
+                return Ok(false);
             }
             if operation.phase != mj_core::state::MovePhase::Completed {
                 return Err(refuse("failed or was cancelled"));
@@ -687,25 +680,7 @@ impl RuntimeState {
                     || (operation.queue_admission_started && !operation.queue_admission_finished)
             })
         {
-            return Ok(StartupReadiness::WaitForMove);
-        }
-        match owner
-            .controller()
-            .state
-            .sessions
-            .get(session_id)
-            .map(|record| record.state)
-        {
-            Some(
-                SessionState::Provisioning
-                | SessionState::Running
-                | SessionState::Disconnected
-                | SessionState::Checkpointing,
-            ) => {}
-            state => return Ok(StartupReadiness::Unavailable(state)),
-        }
-        if owner.in_progress_close_kind(session_id).is_some() {
-            return Ok(StartupReadiness::WaitForClose);
+            return Ok(false);
         }
         // Even input queued before Move must wait for its destination actor.
         // Historical failures do not bind ordinary later startup/resume work.
@@ -714,16 +689,12 @@ impl RuntimeState {
             operational,
         ) {
             (Some(expected), Some(operational)) => {
-                Ok(if operational.store_id.as_ref() == Some(expected) {
-                    StartupReadiness::Ready
-                } else {
-                    StartupReadiness::WaitForMove
-                })
+                Ok(operational.store_id.as_ref() == Some(expected))
             }
             (None, Some(_)) if move_origin.is_some() => {
                 Err(refuse("has no verified destination identity"))
             }
-            _ => Ok(StartupReadiness::Ready),
+            _ => Ok(true),
         }
     }
 
@@ -742,32 +713,32 @@ impl RuntimeState {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
         loop {
             let gate = self.startup_delivery_gate(session_id).lock_owned().await;
-            match self.startup_readiness(session_id, move_origin, None)? {
-                StartupReadiness::Unavailable(Some(state)) => {
-                    bail!("session {session_id} is {state:?} before its hand-off")
+            if !self.startup_can_submit(session_id, move_origin, None)? {
+                // Durable Move ownership also protects the source after restart.
+                // Failed Move disposition retires pending work; uncertain
+                // delivery retains its identity for explicit recovery.
+                drop(gate);
+                let id = session_id.to_owned();
+                let current =
+                    blocking(move || mj_controller::database::next_startup_delivery(&id)).await?;
+                if current.is_none_or(|step| {
+                    step.command_id != command_id
+                        || matches!(step.phase.as_str(), "rejecting" | "cancelling")
+                }) {
+                    return Err(StartupQueueChanged.into());
                 }
-                StartupReadiness::Unavailable(None) => {
-                    bail!("session {session_id} disappeared before its hand-off")
-                }
-                StartupReadiness::Ready => {}
-                StartupReadiness::WaitForMove | StartupReadiness::WaitForClose => {
-                    // Durable Move ownership also protects the source after restart.
-                    // Failed Move disposition retires pending work; uncertain
-                    // delivery retains its identity for explicit recovery.
-                    drop(gate);
-                    let id = session_id.to_owned();
-                    let current =
-                        blocking(move || mj_controller::database::next_startup_delivery(&id))
-                            .await?;
-                    if current.is_none_or(|step| {
-                        step.command_id != command_id
-                            || matches!(step.phase.as_str(), "rejecting" | "cancelling")
-                    }) {
-                        return Err(StartupQueueChanged.into());
-                    }
-                    tokio::time::sleep(POLL).await;
-                    continue;
-                }
+                tokio::time::sleep(POLL).await;
+                continue;
+            }
+            match self.session_state(session_id) {
+                Some(
+                    SessionState::Provisioning
+                    | SessionState::Running
+                    | SessionState::Disconnected
+                    | SessionState::Checkpointing,
+                ) => {}
+                Some(state) => bail!("session {session_id} is {state:?} before its hand-off"),
+                None => bail!("session {session_id} disappeared before its hand-off"),
             }
             if let Ok(handle) = self.session_manager.session(session_id).await {
                 let view = handle.view();
@@ -777,21 +748,13 @@ impl RuntimeState {
                 if view.connected
                     && let Some(snapshot) = &view.snapshot
                     && snapshot.operational.native_session_is_ready()
-                {
-                    match self.startup_readiness(
+                    && self.startup_can_submit(
                         session_id,
                         move_origin,
                         Some(&snapshot.operational),
-                    )? {
-                        StartupReadiness::Ready => return Ok((handle, gate)),
-                        StartupReadiness::Unavailable(Some(state)) => {
-                            bail!("session {session_id} is {state:?} before its hand-off")
-                        }
-                        StartupReadiness::Unavailable(None) => {
-                            bail!("session {session_id} disappeared before its hand-off")
-                        }
-                        StartupReadiness::WaitForMove | StartupReadiness::WaitForClose => {}
-                    }
+                    )?
+                {
+                    return Ok((handle, gate));
                 }
             }
             drop(gate);
@@ -1196,26 +1159,28 @@ impl RuntimeState {
     ) -> Result<()> {
         // The same set `wait_for_ready_session` accepts: anything else will
         // never become ready, so queueing would only lose the text later.
-        let move_prompt = steps.iter().any(|(_, step)| {
-            matches!(
-                step,
-                StartupStep::Prompt {
-                    move_operation_id: Some(_),
-                    ..
-                }
-            )
-        });
-        if !move_prompt || self.session_state(session_id).is_none() {
-            match self.startup_readiness(session_id, None, None)? {
-                StartupReadiness::Ready | StartupReadiness::WaitForMove => {}
-                StartupReadiness::WaitForClose => {
-                    bail!("session {session_id} is Closing; it cannot take a queued prompt")
-                }
-                StartupReadiness::Unavailable(Some(state)) => {
-                    bail!("session {session_id} is {state:?}; it cannot take a queued prompt")
-                }
-                StartupReadiness::Unavailable(None) => bail!("unknown session {session_id}"),
+        match self.session_state(session_id) {
+            Some(_)
+                if steps.iter().any(|(_, step)| {
+                    matches!(
+                        step,
+                        StartupStep::Prompt {
+                            move_operation_id: Some(_),
+                            ..
+                        }
+                    )
+                }) => {}
+            _ if !self.startup_can_submit(session_id, None, None)? => {}
+            Some(
+                SessionState::Provisioning
+                | SessionState::Running
+                | SessionState::Disconnected
+                | SessionState::Checkpointing,
+            ) => {}
+            Some(state) => {
+                bail!("session {session_id} is {state:?}; it cannot take a queued prompt")
             }
+            None => bail!("unknown session {session_id}"),
         }
         let deliveries = steps
             .into_iter()
@@ -1940,11 +1905,10 @@ impl RuntimeState {
         session_id: &str,
         step: &StartupStep,
     ) -> Result<Option<String>> {
-        let record = self.session_record(session_id);
-        if let Some(reason) =
-            session_message_terminal_reason(record.as_ref().map(|record| record.state))
-        {
-            let detail = record.and_then(|record| record.last_error);
+        if let Some(reason) = session_message_terminal_reason(self.session_state(session_id)) {
+            let detail = self
+                .session_record(session_id)
+                .and_then(|record| record.last_error);
             return Ok(Some(match detail {
                 Some(error) => format!("{reason}: {error}"),
                 None => reason,
@@ -2560,229 +2524,6 @@ fn spawn_role_sync(
 #[cfg(test)]
 mod session_message_tests {
     use super::*;
-
-    #[tokio::test]
-    async fn session_message_waits_for_uncommitted_destroy_and_settles_after_commit() {
-        use super::super::tests::{
-            TestRemoteManager, isolated_test_store, ready_startup_view, runtime_test_session,
-            test_runtime_state_with_manager,
-        };
-        use mj_core::state::move_machine::CloseKind;
-        const NAME: &str = "session_message_waits_for_uncommitted_destroy_and_settles_after_commit";
-        let Some(_writer) = isolated_test_store(module_path!(), NAME) else {
-            return;
-        };
-        let mut manager = TestRemoteManager::for_session("session-1").await;
-        let state = test_runtime_state_with_manager(&manager);
-        for id in ["session-1", "sender"] {
-            let record = runtime_test_session(
-                id,
-                mj_core::workspace::DEFAULT_WORKSPACE_ID,
-                SessionState::Running,
-            );
-            mj_controller::database::save_session(&record).unwrap();
-        }
-        let mut view = ready_startup_view();
-        view.snapshot
-            .as_mut()
-            .unwrap()
-            .operational
-            .relay_protocol_version = Some(mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL - 1);
-        manager
-            .publisher
-            .publish("session-1".into(), view)
-            .await
-            .unwrap();
-        let step = StartupStep::SessionMessage {
-            sender_id: "sender".into(),
-            sender_title: "Sender".into(),
-            text: "keep this".into(),
-            created_at_ms: 1,
-            waited_on_group: None,
-        };
-        let enqueue = |id: &str| {
-            mj_controller::database::enqueue_startup_deliveries(vec![
-                mj_controller::database::StartupDelivery {
-                    session_id: "session-1".into(),
-                    command_id: id.into(),
-                    step_json: serde_json::to_string(&step).unwrap(),
-                    phase: "pending".into(),
-                    group_id: None,
-                    accepted_ordinal: None,
-                    error: None,
-                },
-            ])
-            .unwrap();
-        };
-        let held_id =
-            mj_core::continuation::GeneratedPrompt::SessionMessageTurn.command_id("held-message");
-        enqueue(&held_id);
-        let (started, ready) = tokio::sync::oneshot::channel();
-        let (release, wait) = tokio::sync::oneshot::channel();
-        let destroy = state
-            .start_or_join_lifecycle(
-                "session-1".into(),
-                LifecycleKind::ForceDestroy,
-                move |_, _, _, _| async move {
-                    started.send(()).unwrap();
-                    wait.await.unwrap();
-                    Err(anyhow!("destroy did not commit"))
-                },
-            )
-            .await
-            .unwrap();
-        ready.await.unwrap();
-        assert_eq!(
-            state.session_gate.close_kind("session-1"),
-            Some(CloseKind::Close)
-        );
-        assert_eq!(
-            state.session_state("session-1"),
-            Some(SessionState::Closing)
-        );
-        assert_eq!(
-            state
-                .session_message_block_reason("session-1", &step)
-                .await
-                .unwrap(),
-            None
-        );
-        let refused = state
-            .queue_startup_steps_with_ids(
-                "session-1",
-                vec![(
-                    "new-prompt".into(),
-                    StartupStep::Prompt {
-                        move_operation_id: None,
-                        prompt: None,
-                        encoded_draft: None,
-                        text: "must not queue".into(),
-                        inherited_draft: None,
-                    },
-                )],
-                None,
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap_err();
-        assert!(format!("{refused:#}").contains("Closing; it cannot take a queued prompt"));
-        assert!(
-            mj_controller::database::load_startup_delivery("new-prompt")
-                .unwrap()
-                .is_none()
-        );
-        let cancel = CancellationToken::new();
-        let drain = mj_core::runtime::spawn({
-            let state = state.clone();
-            let cancel = cancel.clone();
-            async move { state.drain_startup_queue("session-1", &cancel).await }
-        });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(600), manager.next_submit())
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            mj_controller::database::load_startup_delivery(&held_id)
-                .unwrap()
-                .unwrap()
-                .phase,
-            "pending"
-        );
-        release.send(()).unwrap();
-        assert!(RuntimeState::wait_lifecycle_result(destroy).await.is_err());
-        loop {
-            let (_, id, reply) = manager.next_submit().await;
-            reply.send(Ok(1)).unwrap();
-            if id == held_id {
-                break;
-            }
-        }
-        tokio::time::timeout(Duration::from_secs(10), drain)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            mj_controller::database::load_startup_delivery(&held_id)
-                .unwrap()
-                .is_none()
-        );
-
-        let mut record = state.session_record("session-1").unwrap();
-        record.state = SessionState::Destroying;
-        mj_controller::database::save_session(&record).unwrap();
-        assert!(
-            state
-                .session_message_block_reason("session-1", &step)
-                .await
-                .unwrap()
-                .is_some()
-        );
-        let destroyed_id = mj_core::continuation::GeneratedPrompt::SessionMessageTurn
-            .command_id("destroyed-message");
-        enqueue(&destroyed_id);
-        state
-            .clone()
-            .drain_startup_queue("session-1", &CancellationToken::new())
-            .await;
-        let failed = mj_controller::database::load_startup_delivery(&destroyed_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(failed.phase, "failed");
-        assert!(failed.error.unwrap().contains("Destroying"));
-    }
-
-    #[tokio::test]
-    async fn startup_move_decision_precedes_terminal_session_state() {
-        let state = super::super::tests::test_runtime_state();
-        state.owner().edit_sessions(|sessions| {
-            sessions.insert(
-                "target".into(),
-                super::super::tests::runtime_test_session(
-                    "target",
-                    "workspace",
-                    SessionState::Error,
-                ),
-            );
-        });
-        let (started, ready) = tokio::sync::oneshot::channel();
-        let (release, wait) = tokio::sync::oneshot::channel();
-        let operation = state
-            .start_or_join_lifecycle(
-                "target".into(),
-                LifecycleKind::Move,
-                move |_, _, _, _| async move {
-                    started.send(()).unwrap();
-                    wait.await.unwrap();
-                    Err(anyhow!("move failed"))
-                },
-            )
-            .await
-            .unwrap();
-        ready.await.unwrap();
-        assert!(matches!(
-            state.startup_readiness("target", None, None).unwrap(),
-            StartupReadiness::WaitForMove
-        ));
-        state
-            .owner()
-            .lifecycle
-            .get_mut("target")
-            .unwrap()
-            .move_operation_id = Some("move-origin".into());
-        release.send(()).unwrap();
-        assert!(
-            RuntimeState::wait_lifecycle_result(operation)
-                .await
-                .is_err()
-        );
-        let result = state.startup_readiness("target", Some("move-origin"), None);
-        let Err(error) = result else {
-            panic!("a failed Move must refuse its prompt")
-        };
-        assert!(error.is::<mj_client::session::Refused>());
-        assert!(format!("{error:#}").contains("failed or was cancelled"));
-    }
 
     #[tokio::test]
     async fn session_message_is_not_blocked_by_unfenced_restart() {
