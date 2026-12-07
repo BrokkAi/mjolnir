@@ -17,6 +17,9 @@ type AirTaskFixture struct {
 }
 
 func (r *DurableRelay) setAirTasks(tasks []AirTaskFixture) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	var ended []string
 	for _, key := range slices.Sorted(maps.Keys(r.airTasks)) {
 		entry := r.airTasks[key]

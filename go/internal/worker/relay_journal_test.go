@@ -2648,3 +2648,78 @@ func TestCoalescingFlushesOnSizeAndNonmergeableBoundary(t *testing.T) {
 	}
 	rtEqual(t, relay.LatestOrdinal(), first+2)
 }
+
+func TestSeedAssessmentContextFlushesBufferedTextBeforeCursorCheck(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	submitRelay(relay, "seed-prompt-1", prompt("hello"))
+	journalTestClaim(t, relay)
+	staleCursor := core.RelayCursor{Ordinal: relay.LatestOrdinal(), Digest: relay.LatestDigest()}
+	journalTestSessionUpdate(t, relay, journalTestTextChunk("buffered reply"))
+	if relay.pendingTextChunk == nil {
+		t.Fatal("the reply is buffered")
+	}
+	seedContext := core.DefaultContextHistory()
+	seedContext.User("seed-prompt-1", []acpschema.ContentBlock{journalTestTextBlock("hello")})
+	seedContext.Assistant(nil, staleCursor.Ordinal, "older reply")
+	rejected := relay.Handle(relayRequest("seed-stale-cursor", core.RelayRequestSubmit{
+		CommandID: "seed-assessment-stale",
+		Command: core.RelayCommandSeedAssessmentContext{
+			Expected: staleCursor,
+			Context:  seedContext,
+		},
+	}))
+	if !journalTestErrorCode(rejected.Body, core.RelayErrorCodeInvalidState) {
+		t.Fatalf("seeding at a stale cursor = %#v", rejected.Body)
+	}
+	if relay.pendingTextChunk != nil {
+		t.Fatal("the buffered text was not flushed")
+	}
+	authorization := relay.snapshot.AuthorizationContext()
+	if authorization == nil || !slices.ContainsFunc(authorization.Messages, func(message core.EvidenceMessage) bool {
+		return message.Role == "assistant" && strings.Contains(message.Text, "buffered reply")
+	}) {
+		t.Fatalf("authorization context = %#v", authorization)
+	}
+}
+
+func TestAckCleanupErrorDoesNotFailCommittedDispatchClaim(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	journalTestSessionConfigured(t, relay)
+	through := relay.LatestOrdinal()
+	acknowledgeRelay(relay, "ack-before-claim", through)
+	// Replace a covered sealed segment with a non-empty directory so segment
+	// unlink fails during deferred GC while snapshot persistence still succeeds.
+	badSegment := filepath.Join(temp, core.RelayJournalDir, "segment-00000000000000000001-00000000000000000001.jsonl.gz")
+	if err := os.Mkdir(badSegment, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	journalTestWriteFile(t, filepath.Join(badSegment, "keep"), []byte("x"))
+	genesis := core.RelayEventGenesisDigest
+	lastDigest := relay.LatestDigest()
+	relay.journalSpans = slices.Insert(relay.journalSpans, 0, RelayJournalSpan{
+		path:                    badSegment,
+		fileFirstOrdinal:        1,
+		fileFirstPreviousDigest: &genesis,
+		fileLastOrdinal:         1,
+		fileLastDigest:          &lastDigest,
+		afterOrdinal:            0,
+	})
+	submitRelay(relay, "claim-during-gc-error", prompt("run me"))
+	claimed := journalTestClaim(t, relay)
+	if len(claimed) != 1 || claimed[0].CommandID != "claim-during-gc-error" {
+		t.Fatalf("claimed = %+v", claimed)
+	}
+	if !relay.acknowledgementGCPending {
+		t.Fatal("the failed cleanup must stay pending")
+	}
+	if err := os.RemoveAll(badSegment); err != nil {
+		t.Fatal(err)
+	}
+	journalTestWriteFile(t, badSegment, []byte{})
+	rtNoErr(relay.flushForCleanShutdown())
+	if relay.acknowledgementGCPending {
+		t.Fatal("the flush must finish the cleanup")
+	}
+}

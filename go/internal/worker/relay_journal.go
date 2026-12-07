@@ -1245,7 +1245,18 @@ func (r *DurableRelay) persistSnapshot() error {
 	if r.durableAcknowledgedThrough > previous {
 		r.acknowledgementGCPending = true
 	}
-	return r.finishAcknowledgementGC()
+	r.finishAcknowledgementGCAfterPersist()
+	return nil
+}
+
+// finishAcknowledgementGCAfterPersist runs the pending collection after a
+// snapshot write that already succeeded. A failure leaves the collection
+// pending and is logged: it must not fail the write that committed.
+func (r *DurableRelay) finishAcknowledgementGCAfterPersist() {
+	if err := r.finishAcknowledgementGC(); err != nil {
+		slog.Warn(fmt.Sprintf("deferred relay acknowledgement cleanup failed after snapshot persist; will retry: %v", err),
+			"session_id", r.snapshot.SessionID)
+	}
 }
 
 // commitSnapshot adopts a staged snapshot only once it is durable. Every
@@ -1283,7 +1294,8 @@ func (r *DurableRelay) commitSnapshot(nextSnapshot core.RelaySnapshot) error {
 	if r.durableAcknowledgedThrough > previous {
 		r.acknowledgementGCPending = true
 	}
-	return r.finishAcknowledgementGC()
+	r.finishAcknowledgementGCAfterPersist()
+	return nil
 }
 
 func (r *DurableRelay) sealActiveSegmentIfNeeded() error {

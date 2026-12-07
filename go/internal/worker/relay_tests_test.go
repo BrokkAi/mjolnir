@@ -318,6 +318,7 @@ func claudeRelayWithStoppableTask(t *testing.T, root string) *DurableRelay {
 
 func assertChunkOpenedAHarnessTurn(t *testing.T, relay *DurableRelay) {
 	t.Helper()
+	rtNoErr(relay.flushPendingTextChunk())
 	state := relay.OperationalState()
 	rtEqual(t, state.Execution, core.RelayExecutionStateRunning)
 	if state.HarnessTurn == nil {
@@ -634,6 +635,7 @@ func legacyStartupWithPrunedReceipt(t *testing.T, clear, omitWatermark, removed 
 	}
 	acknowledged := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "prune-old-startup", acknowledged)
+	rtNoErr(relay.flushForCleanShutdown())
 	if _, ok := relay.snapshot.HandledCommands["original-brief"]; ok {
 		t.Fatal("the original brief receipt was not pruned")
 	}
@@ -749,6 +751,7 @@ func TestInitialBriefIsNotReseededAfterClearAndAckPruning(t *testing.T) {
 	}
 	latest := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "ack-after-clear", latest)
+	rtNoErr(relay.flushForCleanShutdown())
 	if _, ok := relay.snapshot.HandledCommands["later-command-0"]; ok {
 		t.Fatal("the oldest notice receipt was not pruned")
 	}
@@ -1005,6 +1008,7 @@ func TestRunningTurnContextTracksDurableAuthorizationUpdates(t *testing.T) {
 	rtEqual(t, authorization.Messages[0].Text, "Finish the report and include the test results.")
 
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The report is complete."}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	authorization = turnContext.AuthorizationContext()
 	if authorization == nil {
 		t.Fatal("a running prompt has an authorization context")
@@ -2434,6 +2438,7 @@ func TestAcknowledgementCollectsOnlyCoveredFilesAndPreservesLiveSegments(t *test
 	if _, err := os.Stat(spans[0].path); err != nil {
 		t.Fatalf("a straddling file is retained until completely covered: %v", err)
 	}
+	rtNoErr(relay.flushForCleanShutdown())
 	rtEqual(t, relay.journalSpans[0].afterOrdinal, partial)
 	if relay.JournalGeneration() == generation {
 		t.Fatal("logical collection invalidates prepared reads")
@@ -2445,6 +2450,7 @@ func TestAcknowledgementCollectsOnlyCoveredFilesAndPreservesLiveSegments(t *test
 	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatalf("%#v", response)
 	}
+	rtNoErr(relay.flushForCleanShutdown())
 	if _, err := os.Stat(spans[0].path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the covered file was not collected: %v", err)
 	}
@@ -2494,6 +2500,7 @@ func TestADeferredAttachRefusesAPageFromACollectedJournal(t *testing.T) {
 	frontierDigest := relay.LatestDigest()
 	submitFloor(relay, "floor-command-0001", core.RelayCursor{Ordinal: frontier, Digest: frontierDigest})
 	acknowledgeRelay(relay, "ack-everything", frontier)
+	rtNoErr(relay.flushForCleanShutdown())
 	rtEqual(t, rtSealedSegments(temp), 0)
 
 	response := deferred.Finish()
@@ -4282,6 +4289,7 @@ func TestARequestedStopAcknowledgementDoesNotOpenAHarnessTurn(t *testing.T) {
 
 	rtMust(relay.RecordSessionUpdate(agentTextChunk(claudeStopAcknowledgement("Sleep 600"))))
 
+	rtNoErr(relay.flushPendingTextChunk())
 	state := relay.OperationalState()
 	rtEqual(t, state.Execution, core.RelayExecutionStateIdle)
 	if state.HarnessTurn != nil {
@@ -4395,6 +4403,7 @@ func TestStopAcknowledgementsClearOnRestart(t *testing.T) {
 
 	rtMust(relay.RecordSessionUpdate(agentTextChunk(claudeStopAcknowledgement("Sleep 600"))))
 
+	rtNoErr(relay.flushPendingTextChunk())
 	if relay.OperationalState().HarnessTurn == nil {
 		t.Fatal("the chunk must open a turn")
 	}
@@ -5583,9 +5592,11 @@ func TestJevUserBoundaryMovesOnlyAfterConfirmedSteeringAndSurvivesReopen(t *test
 	rtEqual(t, after.TranscriptSummary, before.TranscriptSummary)
 	// Hard-won: cc8c246: ACK pruning removed the only restart source for judge text tails.
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"REPLY AFTER THE CORRECTION"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	expected := rtRunningEvidence(relay)
 	through := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "collect-judgment-history", through)
+	rtNoErr(relay.flushForCleanShutdown())
 	relay = rtMust(DurableRelayOpen(temp, session, "after-ack"))
 	recovered := rtRunningEvidence(relay)
 	rtEqual(t, recovered.UserPromptTail, expected.UserPromptTail)
@@ -5741,6 +5752,7 @@ func TestRestartContinuationPreservesConfirmedSteeringContext(t *testing.T) {
 		}
 		through := relay.LatestOrdinal()
 		acknowledgeRelay(relay, fmt.Sprintf("collect-recovery-%d", generation), through)
+		rtNoErr(relay.flushForCleanShutdown())
 		rtEqual(t, relay.snapshot.RetainedThrough(), through)
 		if _, ok := relay.snapshot.HandledCommands["queued-prompt"]; ok {
 			t.Fatal("the delivered correction must outlive its retry receipt")
@@ -6527,6 +6539,7 @@ func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *t
 	digest := relay.LatestDigest()
 	submitFloor(relay, "floor-upgrade", core.RelayCursor{Ordinal: through, Digest: digest})
 	acknowledgeRelay(relay, "ack-old-prefix", through)
+	rtNoErr(relay.flushForCleanShutdown())
 	if _, err := os.Stat(pruned); !os.IsNotExist(err) {
 		t.Fatalf("the sealed segment was pruned: %v", err)
 	}
@@ -7734,7 +7747,7 @@ func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) 
 	// the journal, and its Move has not registered pins with this new protocol.
 	relay.snapshot.AcknowledgedThrough = relay.LatestOrdinal()
 	relay.snapshot.AcknowledgedDigest = relay.LatestDigest()
-	rtNoErr(relay.persistSnapshot())
+	rtNoErr(persistRelaySnapshot(temp, &relay.snapshot))
 	rtRewriteRelayState(t, temp, func(old map[string]any) {
 		old["format_version"] = 27
 	})
@@ -7777,6 +7790,7 @@ func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) 
 	ordinal := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
 	rtOkPayload(t, relay.Handle(relayRequest("acknowledge", core.RelayRequestAcknowledge{ThroughOrdinal: ordinal, ThroughDigest: digest})))
+	rtNoErr(relay.flushForCleanShutdown())
 	rtEqual(t, relay.snapshot.RetainedThrough(), ordinal)
 	rtEqual(t, relay.snapshot.RecoveryFloorOrdinal, uint64(0))
 	rtEqual(t, relay.snapshot.HandledCommands["move-queued-config"].Outcome, core.RelayCommandOutcome(core.RelayCommandOutcomeConfigured{}))
@@ -7810,6 +7824,7 @@ func TestUnusedNativeEvidenceSurvivesAckPruningAndWorkerRestart(t *testing.T) {
 	ordinal := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
 	relay.Handle(relayRequest("ack-empty", core.RelayRequestAcknowledge{ThroughOrdinal: ordinal, ThroughDigest: digest}))
+	rtNoErr(relay.flushForCleanShutdown())
 	rtEqual(t, relay.snapshot.AcknowledgedThrough, ordinal)
 	if _, err := relay.EventsAfter(0, core.RelayEventGenesisDigest); err == nil {
 		t.Fatal("the acknowledged history is collected")
@@ -8298,6 +8313,7 @@ func TestLaterAcknowledgementsCollectLegacyRewriteDuplicatesWithoutRestarting(t 
 	}
 	firstEnd := spans[0].fileLastOrdinal
 	acknowledgeRelay(relay, "first-duplicate-covered", firstEnd)
+	rtNoErr(relay.flushForCleanShutdown())
 	if _, err := os.Stat(sealed[0]); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the covered duplicate is collected: %v", err)
 	}
@@ -8305,6 +8321,7 @@ func TestLaterAcknowledgementsCollectLegacyRewriteDuplicatesWithoutRestarting(t 
 		t.Fatal("later duplicates still await cleanup")
 	}
 	acknowledgeRelay(relay, "all-duplicates-covered", frontier)
+	rtNoErr(relay.flushForCleanShutdown())
 	for _, path := range sealed {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("a covered duplicate is collected: %v", err)
@@ -8440,6 +8457,7 @@ func TestRestartContinuationStartsANewAuthorizationMessageForAnUnlabelledQuestio
 	submitRelay(relay, "original", prompt("do the work"))
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"interrupted-reply","content":{"type":"text","text":"working"}}`)))
+	rtNoErr(relay.flushForCleanShutdown())
 	relay = rtMust(DurableRelayOpen(temp, session, "recovery"))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	recovery := rtMust(relay.ClaimPendingCommands(true))
@@ -8447,6 +8465,7 @@ func TestRestartContinuationStartsANewAuthorizationMessageForAnUnlabelledQuestio
 		t.Fatalf("unexpected recovery %s", recovery[0].CommandID)
 	}
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Which option?"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	// Hard-won: 798a9157c: the auxiliary tail still inherited the old explicit message ID.
 	rtEqual(t, rtJudgeEvidence(relay, core.HarnessKindCodex, core.TurnPhaseRunning).AssistantTextTail, "Which option?")
 	history := relay.snapshot.AuthorizationContext()
@@ -8473,6 +8492,7 @@ func TestAutonomousReplyAfterCompletedPromptHasItsOwnJudgmentTail(t *testing.T) 
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"human-reply","content":{"type":"text","text":"finished human work"}}`)))
 	finishPrompt(relay, "human-prompt")
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"autonomous reply"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	if relay.snapshot.HarnessTurn == nil {
 		t.Fatal("the reply opens a harness turn")
 	}
@@ -8500,6 +8520,7 @@ func TestPromptedReplySurvivesNativeStartAndSettleMarkers(t *testing.T) {
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after start; "}}`)))
 	rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{Autonomous: nil, Origin: nil, PromptInFlight: true}))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after settle"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	check := func(relay *DurableRelay) {
 		t.Helper()
 		rtEqual(t, rtJudgeEvidence(relay, core.HarnessKindCodex, core.TurnPhaseRunning).AssistantTextTail, "before start; after start; after settle")
@@ -8625,6 +8646,7 @@ func TestNativeGoalReplySpansAcpCompletionAndReopen(t *testing.T) {
 	}
 	rtEqual(t, relay.snapshot.Execution, core.RelayExecutionStateRunning)
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after completion"}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	check := func(relay *DurableRelay) {
 		t.Helper()
 		rtEqual(t, rtJudgeEvidence(relay, core.HarnessKindCodex, core.TurnPhaseRunning).AssistantTextTail, "before completion; after completion")
@@ -8652,6 +8674,7 @@ func TestAnsweredElicitationStartsANewAuxiliaryReplyBeforeUnlabelledChunks(t *te
 		Reply:         rtString("implement"),
 	}))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Implementing the selected option."}}`)))
+	rtNoErr(relay.flushPendingTextChunk())
 	check := func(relay *DurableRelay) {
 		t.Helper()
 		rtEqual(t, rtJudgeEvidence(relay, core.HarnessKindCodex, core.TurnPhaseRunning).AssistantTextTail, "Implementing the selected option.")

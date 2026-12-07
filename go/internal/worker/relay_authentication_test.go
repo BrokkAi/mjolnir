@@ -94,6 +94,7 @@ func TestAuthenticationRecoverySurvivesRestartAndNeverRetriesTheSameLogin(t *tes
 		}
 		through := relay.LatestOrdinal()
 		acknowledgeRelay(relay, "ack-auth-notices", through)
+		rtNoErr(relay.flushForCleanShutdown())
 		if _, ok := relay.snapshot.HandledCommands["auth-notice-0"]; ok {
 			t.Fatal("the oldest notice receipt is collected")
 		}

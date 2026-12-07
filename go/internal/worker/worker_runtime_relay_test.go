@@ -3649,6 +3649,11 @@ func TestTypedAcpObservationsAreJournaled(t *testing.T) {
 	runtimeRelayRecord(t, relay, inFlight, runtimeRelayConnected("test-agent", "1", true))
 	runtimeRelayRecord(t, relay, inFlight, runtimeRelayTestsAgentOutput("hello", "message-1"))
 
+	{
+		locked := relay.Lock()
+		runtimeRelayMust(t, locked.flushForCleanShutdown())
+		locked.Unlock()
+	}
 	events := runtimeRelayLockedEvents(t, relay)
 	if !runtimeRelayHasObservation[core.RelayObservationAgentInitialized](events) {
 		t.Fatal("the connection was not journaled")
@@ -4740,7 +4745,19 @@ func TestARemovedWorkerRootReportsAFatalFailureToTheDaemon(t *testing.T) {
 			ThroughDigest:  digest,
 		},
 	})
-	if failure := runtimeRelayError(t, response, "acknowledging after teardown must fail"); failure.Code != core.RelayErrorCodeInternal {
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("%#v", response.Body)
+	}
+	// ACK is deferred; the next durable command exposes the removed root.
+	response = runtimeRelayExchange(t, lines, client, core.RelayRequestEnvelope{
+		RequestID:       "submit-after-teardown",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestSubmit{
+			CommandID: "notice-after-teardown",
+			Command:   core.RelayCommandRecordNotice{Text: "after teardown"},
+		},
+	})
+	if failure := runtimeRelayError(t, response, "submitting after teardown must fail"); failure.Code != core.RelayErrorCodeInternal {
 		t.Fatalf("%#v", response.Body)
 	}
 

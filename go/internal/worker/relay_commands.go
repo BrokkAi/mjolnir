@@ -1331,6 +1331,13 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			r.snapshot.CheckpointReadyThrough == nil) {
 		return invalidState("checkpoint barrier is not active")
 	}
+	switch command.(type) {
+	case core.RelayCommandAdvanceRecoveryFloor, core.RelayCommandClose, core.RelayCommandSetQuotaRecovery,
+		core.RelayCommandResumeAfterQuota, core.RelayCommandSeedAssessmentContext:
+		if err := r.flushPendingTextChunk(); err != nil {
+			return nil, nil, err
+		}
+	}
 	if floor, ok := command.(core.RelayCommandAdvanceRecoveryFloor); ok {
 		message, refused, err := r.recoveryFloorRejection(&floor.Through)
 		if err != nil {
