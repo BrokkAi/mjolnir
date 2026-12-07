@@ -1191,6 +1191,117 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn legacy_relay_capture_of_stacked_branch_uses_default_base() {
+        use crate::test_support::git;
+        use mj_core::relay::CaptureScope;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "user.email", "test@example.invalid"]);
+        std::fs::write(root.join("base"), "base").unwrap();
+        git(&root, &["add", "base"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "https://example.invalid/repo"],
+        );
+        git(&root, &["update-ref", "refs/remotes/origin/main", &base]);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(&root, &["checkout", "-qb", "prerequisite"]);
+        std::fs::write(root.join("prerequisite"), "upstream feature").unwrap();
+        git(&root, &["add", "prerequisite"]);
+        git(&root, &["commit", "-qm", "prerequisite"]);
+        let prerequisite = git(&root, &["rev-parse", "HEAD"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                "refs/remotes/origin/prerequisite",
+                &prerequisite,
+            ],
+        );
+        git(&root, &["checkout", "-qb", "feature"]);
+        mj_worker_review::capture::ensure_session_start_head(
+            &mj_checkpoint::archive::SystemGit,
+            &root,
+            "legacy-capture",
+        )
+        .unwrap();
+        std::fs::write(root.join("child"), "feature").unwrap();
+        git(&root, &["add", "child"]);
+        git(&root, &["commit", "-qm", "feature"]);
+        let worker = temp.path().join("worker");
+        std::fs::create_dir(&worker).unwrap();
+        let capture = Arc::new(ReviewCapture {
+            session_id: "legacy-capture".into(),
+            cwd: root,
+            additional_directories: vec![],
+            primary_relay: Arc::new(RelayCell::new(
+                DurableRelay::open(&worker, "legacy-capture", "1.0.0").unwrap(),
+            )),
+            operation: tokio::sync::Mutex::new(()),
+        });
+        for (version, expected, stacked) in [
+            (
+                mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL - 1,
+                base.trim(),
+                false,
+            ),
+            (
+                mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL,
+                prerequisite.trim(),
+                true,
+            ),
+        ] {
+            let envelope = RelayRequestEnvelope {
+                request_id: "capture".into(),
+                protocol_version: version,
+                request: RelayRequest::Reviewer {
+                    role: None,
+                    request: ReviewerRequest::CaptureDelta {
+                        repositories: None,
+                        baselines: Default::default(),
+                        scope: CaptureScope::PushableCommits,
+                        default_base: false,
+                    },
+                },
+            };
+            let response = super::super::unix::requests::review_capture_response(
+                envelope,
+                Some(capture.clone()),
+            )
+            .await;
+            let RelayResponseBody::Ok {
+                payload: RelayResponsePayload::ReviewDelta { repositories },
+            } = response.body
+            else {
+                panic!("capture failed: {:?}", response.body);
+            };
+            let delta = &repositories[0];
+            assert_eq!(delta.base_commit.as_deref(), Some(expected));
+            assert_eq!(delta.stacked.is_some(), stacked);
+            assert_eq!(
+                serde_json::to_value(delta)
+                    .unwrap()
+                    .get("stacked")
+                    .is_some(),
+                stacked
+            );
+            assert_eq!(delta.patch.contains("upstream feature"), !stacked);
+        }
+    }
+
     #[test]
     fn a_review_capture_needs_the_protocol_that_introduced_it() {
         let request = RelayRequest::Reviewer {

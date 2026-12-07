@@ -504,7 +504,7 @@ mod tests {
             ("", false),
         ] {
             let output = ProcessExecutor
-                .execute(&CommandSpec::new("dash", ["-c", &script, "test", url]))
+                .execute(&CommandSpec::new("/bin/sh", ["-c", &script, "test", url]))
                 .unwrap();
             assert_eq!(output.status == 0, expected, "{url:?}");
         }

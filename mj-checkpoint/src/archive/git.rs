@@ -772,6 +772,15 @@ pub fn push_review_base_ref(scope: &str) -> String {
     format!("refs/mj/push-base/{}", digest_bytes(scope.as_bytes()))
 }
 
+/// A stacked review selection is scoped to its remote and worktree.
+pub fn push_review_base_stacked_ref(scope: &str, remote_id: &str) -> Result<String> {
+    validate_review_remote_id(remote_id)?;
+    Ok(format!(
+        "refs/mj/push-base-stacked/{remote_id}/{}",
+        digest_bytes(scope.as_bytes())
+    ))
+}
+
 /// Move a legacy session-start ref without overwriting a concurrent
 /// initializer or deleting a legacy value that changed after it was read.
 pub fn migrate_review_ref(
@@ -2409,6 +2418,18 @@ fn relocated_review_refs(
     let destination = session_start_scope(runner, repository)?;
     if let Some(base) = refs.get(&push_review_base_ref(source)) {
         restored.insert(push_review_base_ref(&destination), base.clone());
+    }
+    for (name, commit) in &refs {
+        if let Some((remote_id, scope)) = name
+            .strip_prefix("refs/mj/push-base-stacked/")
+            .and_then(|tail| tail.split_once('/'))
+            && scope == digest_bytes(source.as_bytes())
+        {
+            restored.insert(
+                push_review_base_stacked_ref(&destination, remote_id)?,
+                commit.clone(),
+            );
+        }
     }
     let Some(session) = session else {
         return Ok(restored);

@@ -2111,6 +2111,8 @@ fn session_starts_and_explicit_review_bases_follow_worktree_names() {
         &linked,
         &["update-ref", &push_review_base_ref(&scope), &reviewed],
     );
+    let stacked_base = super::git::push_review_base_stacked_ref(&scope, "abc").unwrap();
+    git(&linked, &["update-ref", &stacked_base, &reviewed]);
     let snapshot = collect_git_snapshot(
         &SystemGit,
         &linked,
@@ -2149,11 +2151,21 @@ fn session_starts_and_explicit_review_bases_follow_worktree_names() {
         git_line(&destination, &["rev-parse", &relocated_base]),
         reviewed
     );
+    let relocated_stacked = super::git::push_review_base_stacked_ref(MAIN_SCOPE, "abc").unwrap();
+    assert_eq!(
+        git_line(&destination, &["rev-parse", &relocated_stacked]),
+        reviewed
+    );
+    git(&destination, &["update-ref", &relocated_stacked, &base]);
     // A selection already made in the destination belongs to that worktree.
     git(&destination, &["update-ref", &relocated_base, &base]);
     restore_git_snapshot(&SystemGit, &destination, &snapshot).unwrap();
     assert_eq!(
         git_line(&destination, &["rev-parse", &relocated_base]),
+        base
+    );
+    assert_eq!(
+        git_line(&destination, &["rev-parse", &relocated_stacked]),
         base
     );
 }
