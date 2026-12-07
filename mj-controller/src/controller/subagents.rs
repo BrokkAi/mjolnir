@@ -3,10 +3,11 @@
 use mj_core::targets::SshTrafficClass;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use super::{Controller, now};
 use mj_core::config::HarnessKind;
+use mj_core::state::borrow_machine::{BorrowRefusal, WorkspaceDurable, slot_available};
 use mj_core::state::{SessionRecord, SessionState, State, new_session_id};
 use mj_core::subagent::{SubagentKind, SubagentPolicy, SubagentRecord};
 use mj_store::database::subagent_has_handed_back;
@@ -336,12 +337,10 @@ impl Controller {
         if !reviewer && !oracle {
             ensure_parent_may_delegate(&parent)?;
         }
-        ensure!(
-            parent.state != SessionState::StartupCleanup,
-            "parent startup cleanup is pending"
-        );
-        ensure!(parent.state.is_active(), "parent session is not active");
-        ensure!(parent.target.is_some(), "parent session has no live target");
+        mj_core::state::borrow_machine::admit_parent_snapshot(
+            parent.state,
+            parent.target.is_some(),
+        )?;
         let parent_subagent = crate::database::load_subagent(&parent.id)?;
         mj_core::subagent::validate_subagent_parent(
             parent_subagent.as_ref(),
@@ -575,18 +574,14 @@ impl Controller {
             report_dir.as_deref(),
             Some(request.category.as_str()),
             owns_environment,
-            move |state, relation| {
-                if relation.kind == SubagentKind::Worker {
-                    ensure_subagent_slot_available(
-                        state,
-                        &relation.parent_session_id,
-                        None,
-                        maximum,
-                    )?;
-                }
-                Ok(())
-            },
-        )?;
+            Some(maximum),
+        )
+        .map_err(|error| match error.downcast_ref::<BorrowRefusal>() {
+            Some(BorrowRefusal::SlotsFull { live, maximum }) => {
+                anyhow!(slot_refusal(&live_subagents(&self.state, live), *maximum))
+            }
+            _ => error,
+        })?;
         if let Some(registration) = registration {
             registration.publish()?;
         }
@@ -625,38 +620,28 @@ fn ensure_subagent_slot_available(
     starting: Option<&str>,
     maximum: usize,
 ) -> Result<()> {
-    let owner_id = state
-        .environment_owner_id(parent_session_id)
-        .unwrap_or(parent_session_id);
-    let borrowed_workers = state.active_borrowers(owner_id).into_iter().filter(|id| {
-        state
-            .subagents
-            .get(id)
-            .is_some_and(|meta| meta.kind == SubagentKind::Worker)
-    });
-    let owned_orchestrators = state
-        .direct_owned_child_ids(owner_id)
-        .into_iter()
-        .filter(|id| {
-            state
-                .subagents
-                .get(id)
-                .is_some_and(|meta| meta.orchestrator)
-        });
-    let live: Vec<_> = borrowed_workers
-        .chain(owned_orchestrators)
-        .filter(|id| Some(id.as_str()) != starting)
+    let durable = WorkspaceDurable::of(state, parent_session_id, maximum);
+    match slot_available(&durable, SubagentKind::Worker, starting) {
+        Err(BorrowRefusal::SlotsFull { live, maximum }) => {
+            bail!("{}", slot_refusal(&live_subagents(state, &live), maximum))
+        }
+        Err(other) => Err(other.into()),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// The live children a cap refusal names.
+fn live_subagents(state: &State, ids: &[String]) -> Vec<LiveSubagent> {
+    ids.iter()
         .filter_map(|id| {
-            let session = state.sessions.get(&id)?;
-            session.state.has_live_worker().then(|| LiveSubagent {
-                child_session_id: id,
+            let session = state.sessions.get(id)?;
+            Some(LiveSubagent {
+                child_session_id: id.clone(),
                 title: session.message_name(),
                 state: live_subagent_state(session),
             })
         })
-        .collect();
-    ensure!(live.len() < maximum, "{}", slot_refusal(&live, maximum));
-    Ok(())
+        .collect()
 }
 
 /// Older daemons registered children before saving their initial input. A

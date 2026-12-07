@@ -19,9 +19,10 @@ async fn release_idle_workspace_leases(
         .map(drop)
 }
 
-/// Lease a running worker, or accept a parked session whose foreground
-/// admission already prevents unparking. `parent` keeps the original refusal
-/// text for the session being repaired.
+/// Lease a running worker, or accept a session whose foreground admission
+/// alone keeps it still. `parent` keeps the original refusal text for the
+/// session being repaired. How a session is fenced is
+/// [`mj_core::state::borrow_machine::fence_kind`].
 async fn acquire_suspend_blocker_lease(
     runtime: &RuntimeState,
     session_id: &str,
@@ -29,8 +30,18 @@ async fn acquire_suspend_blocker_lease(
     admission: mj_controller::recovery_gate::ForegroundAdmission,
     parent: bool,
 ) -> Result<Option<mj_controller::controller::IdleWorkspaceLease>> {
-    match record {
-        Some(record) if record.target.is_some() && record.state == SessionState::Running => {
+    use mj_core::state::borrow_machine::{FenceKind, FenceRefusal, FenceRole, fence_kind};
+    let role = if parent {
+        FenceRole::Parent
+    } else {
+        FenceRole::Borrower
+    };
+    let fence = fence_kind(
+        record.map(|record| (record.state, record.target.is_some())),
+        role,
+    );
+    match (fence, record) {
+        (Ok(FenceKind::Lease), Some(record)) => {
             let handle = runtime
                 .session_manager
                 .wait_for_session(session_id, Duration::from_secs(5))
@@ -65,40 +76,25 @@ async fn acquire_suspend_blocker_lease(
             })?;
             Ok(Some(lease))
         }
-        Some(record) if record.state == SessionState::Parked => {
+        (Ok(_), _) => {
             drop(admission);
             Ok(None)
         }
-        Some(record)
-            if !parent
-                && (!record.state.is_active()
-                    || (matches!(record.state, SessionState::Error | SessionState::Lost)
-                        && record.target.is_none())) =>
-        {
+        (Err(FenceRefusal::NotFenceable(state)), Some(record)) => {
             drop(admission);
-            Ok(None)
-        }
-        None if !parent => {
-            drop(admission);
-            Ok(None)
-        }
-        Some(record) if parent => {
-            drop(admission);
-            Err(mj_core::refusal::Refusal::precondition(format!(
-            "Session must be running (idle) or parked to fix suspend blockers (current state: {:?}).",
-            record.state
-        ))
-        .into())
-        }
-        Some(record) => {
-            drop(admission);
-            Err(mj_core::refusal::Refusal::precondition(format!(
-                "Cannot fix suspend blockers while sub-agent {} ({session_id}) is {:?}.",
-                record.title, record.state
-            ))
+            Err(if parent {
+                mj_core::refusal::Refusal::precondition(format!(
+                    "Session must be running (idle) or parked to fix suspend blockers (current state: {state:?})."
+                ))
+            } else {
+                mj_core::refusal::Refusal::precondition(format!(
+                    "Cannot fix suspend blockers while sub-agent {} ({session_id}) is {state:?}.",
+                    record.title
+                ))
+            }
             .into())
         }
-        None => {
+        (Err(_), _) => {
             drop(admission);
             Err(mj_core::refusal::Refusal::precondition("unknown session").into())
         }
@@ -204,9 +200,14 @@ impl RuntimeState {
             let parent_record = runtime.session_record(&session_id);
             let borrower_ids = {
                 let owner = runtime.owner();
-                let mut ids = owner.controller().state.active_borrowers(&session_id);
+                let durable = mj_core::state::borrow_machine::WorkspaceDurable::of_owner(
+                    &owner.controller().state,
+                    &session_id,
+                    &session_id,
+                    usize::MAX,
+                );
                 drop(owner);
-                ids.sort();
+                let mut ids = mj_core::state::borrow_machine::borrowers_to_fence(&durable);
                 ids.retain(|id| id != &session_id);
                 ids
             };
@@ -809,13 +810,15 @@ impl RuntimeState {
         self: &Arc<Self>,
         parent_session_id: &str,
     ) -> Result<()> {
+        // One snapshot decides the set of children for the whole step: the
+        // liveness probes and the parent's notice read the same sessions. A
+        // child registered after the snapshot is still stopped, because the
+        // durable walk below reads the relations again, but the notice does
+        // not name it.
+        let controller = blocking(Controller::load).await?;
+        let children = controller.state.active_borrowers(parent_session_id);
         // Whether a child is still waiting on processes it started is the
-        // worker's to say, so it is read from the live sessions first.
-        let children = self
-            .owner()
-            .controller()
-            .state
-            .active_borrowers(parent_session_id);
+        // worker's to say, so it is read from the live sessions.
         let mut liveness = std::collections::BTreeMap::new();
         for child_id in &children {
             liveness.insert(child_id.clone(), self.work_liveness(child_id).await);
@@ -823,7 +826,6 @@ impl RuntimeState {
         let (stopped, children) = blocking({
             let parent_session_id = parent_session_id.to_owned();
             move || {
-                let controller = Controller::load()?;
                 let peers =
                     mj_controller::database::bound_environment_member_ids(&parent_session_id)?;
                 let stopped = controller

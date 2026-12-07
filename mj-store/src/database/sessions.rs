@@ -226,12 +226,14 @@ pub fn register_subagent_with_startup(
         report_dir,
         category,
         own_environment,
-        |_, _| Ok(()),
+        None,
     )
 }
 
-/// Run the controller's admission policy against the latest committed state
-/// in the same serialized write that registers the child.
+/// Register the child under [`mj_core::state::borrow_machine::admit_registration`],
+/// decided in the same serialized write that consumes the slot, from the
+/// latest committed state and this transaction's rows. `live_worker_cap` is
+/// the most live workers the parent's workspace may have; `None` means no cap.
 pub fn register_subagent_with_startup_admitted(
     session: &SessionRecord,
     subagent: &mj_core::subagent::SubagentRecord,
@@ -239,7 +241,7 @@ pub fn register_subagent_with_startup_admitted(
     report_dir: Option<&str>,
     category: Option<&str>,
     own_environment: bool,
-    admit: impl FnOnce(&State, &mj_core::subagent::SubagentRecord) -> Result<()> + Send + 'static,
+    live_worker_cap: Option<usize>,
 ) -> Result<()> {
     let session = session.clone();
     let subagent = subagent.clone();
@@ -250,39 +252,40 @@ pub fn register_subagent_with_startup_admitted(
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let committed =
             committed_state()?.context("sub-agent admission requires the database writer")?;
-        admit(&committed.state, &subagent)?;
         let parent_state = tx.query_row(
             "SELECT state FROM sessions WHERE session_id=?1",
             [&subagent.parent_session_id],
             |row| row.get::<_, String>(0),
         )?;
-        ensure!(
-            super::values::stored_session_state(&parent_state).can_receive_child_work(),
-            "parent is no longer accepting child work"
+        let mut durable = mj_core::state::borrow_machine::WorkspaceDurable::of(
+            &committed.state,
+            &subagent.parent_session_id,
+            live_worker_cap.unwrap_or(usize::MAX),
         );
-        if !own_environment {
-            super::session_restart::ensure_container_parent_available(
+        durable.parent_state = super::values::stored_session_state(&parent_state);
+        durable.environment_upgrading = !own_environment
+            && super::session_restart::container_parent_upgrading(
                 &tx,
                 &subagent.parent_session_id,
             )?;
-        }
-        if subagent.kind == mj_core::subagent::SubagentKind::Oracle {
-            let mut statement = tx.prepare(
-                "SELECT s.state FROM subagent_sessions c
-                 JOIN sessions s ON s.session_id = c.child_session_id
-                 WHERE c.parent_session_id = ?1 AND c.request_key LIKE 'oracle:%'",
-            )?;
-            let live = statement
-                .query_map([&subagent.parent_session_id], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-                .iter()
-                .filter_map(|state| mj_core::state::SessionState::from_stored(state))
-                .any(mj_core::state::SessionState::can_receive_child_work);
-            drop(statement);
-            if live {
-                return Err(OracleAlreadyLive.into());
+        durable.oracle_live = subagent.kind == mj_core::subagent::SubagentKind::Oracle
+            && oracle_is_live(&tx, &subagent.parent_session_id)?;
+        mj_core::state::borrow_machine::admit_registration(
+            &durable,
+            // The daemon holds the registration gate's read side, so no
+            // repair is running; it refused earlier if one was.
+            mj_core::state::borrow_machine::RegistrationGate::Open,
+            mj_core::state::borrow_machine::Registrant {
+                kind: subagent.kind,
+                borrows: !own_environment,
+            },
+        )
+        .map_err(|refusal| match refusal {
+            mj_core::state::borrow_machine::BorrowRefusal::OracleAlreadyLive => {
+                anyhow::Error::from(OracleAlreadyLive)
             }
-        }
+            other => anyhow::Error::from(other),
+        })?;
         super::state_io::insert_session_with_parent(
             &tx,
             &session,
@@ -311,6 +314,22 @@ pub fn register_subagent_with_startup_admitted(
         tx.commit()?;
         Ok(())
     })
+}
+
+/// Whether `parent_session_id` already has a live oracle, read inside the
+/// registration's transaction.
+fn oracle_is_live(tx: &Transaction<'_>, parent_session_id: &str) -> Result<bool> {
+    let mut statement = tx.prepare(
+        "SELECT s.state FROM subagent_sessions c
+         JOIN sessions s ON s.session_id = c.child_session_id
+         WHERE c.parent_session_id = ?1 AND c.request_key LIKE 'oracle:%'",
+    )?;
+    Ok(statement
+        .query_map([parent_session_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .filter_map(|state| mj_core::state::SessionState::from_stored(state))
+        .any(mj_core::state::SessionState::can_receive_child_work))
 }
 
 /// Record the child turn whose completion notice the parent already has.

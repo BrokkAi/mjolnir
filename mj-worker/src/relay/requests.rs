@@ -869,13 +869,37 @@ impl DurableRelay {
             }
             RelayRequest::ReserveIdle { command_id } => {
                 let already_accepted = self.snapshot.handled_commands.contains_key(command_id);
-                let idle = self
-                    .verdict_harness
-                    .is_some_and(|harness| self.operational_state().safe_to_replace(harness));
-                if !self.active_monitors.is_empty()
-                    || !self.reviewer_admissions.is_empty()
-                    || (!already_accepted && !idle)
-                {
+                // Monitors and reviewer work are part of the one idle verdict.
+                // A repeated command id confirms a barrier already accepted
+                // without asking again whether the session is idle, but live
+                // monitors and reviewer work still refuse it.
+                let refused = match self.verdict_harness {
+                    Some(harness) => {
+                        let context = mj_core::activity::IdleContext::new(
+                            harness,
+                            mj_core::activity::WorkerReplacement::Other,
+                        )
+                        .with_worker_admissions(
+                            self.active_monitors.len(),
+                            self.reviewer_admissions.len(),
+                        );
+                        if already_accepted {
+                            context.worker_admissions_block()
+                        } else {
+                            !self
+                                .operational_state()
+                                .idle_for(&context, epoch_millis())
+                                .is_idle()
+                        }
+                    }
+                    // Without a harness there is no verdict.
+                    None => {
+                        !already_accepted
+                            || !self.active_monitors.is_empty()
+                            || !self.reviewer_admissions.is_empty()
+                    }
+                };
+                if refused {
                     RelayResponsePayload::IdleReservation { ordinal: None }
                 } else {
                     // Confirming a barrier the controller already submitted
@@ -1180,7 +1204,15 @@ impl DurableRelay {
         if !no_live_harness
             && (state.background_work_known == Some(false)
                 || self.verdict_harness.is_some_and(|h| {
-                    !state.safe_to_replace_for(h, mj_core::activity::WorkerReplacement::Other)
+                    !state
+                        .idle_for(
+                            &mj_core::activity::IdleContext::new(
+                                h,
+                                mj_core::activity::WorkerReplacement::Other,
+                            ),
+                            now_ms,
+                        )
+                        .is_idle()
                         && matches!(
                             mj_core::activity::quiet_at(&facts, now_ms),
                             mj_core::activity::Quiet::Yes
