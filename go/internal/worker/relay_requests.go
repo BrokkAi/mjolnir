@@ -361,11 +361,29 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		if len(r.reviewerAdmissions) > 0 || (!alreadyAccepted && !idle) {
 			payload = core.RelayResponsePayloadIdleReservation{}
 		} else {
-			reason := "idle worker replacement"
-			answer, refusal, err := r.submitCommand(request.CommandID, core.RelayCommandBeginCheckpoint{
-				Reason:                     &reason,
-				PreservesUncertainSteering: true,
-			})
+			// Confirming a barrier the controller already submitted (its
+			// legacy-goal path) repeats that exact command under its ID. A
+			// fresh reservation takes the shape this protocol allows: only a
+			// controller that can carry an uncertain steer may checkpoint over
+			// one.
+			var barrier core.RelayCommand
+			if dispatch, ok := r.snapshot.Dispatches[request.CommandID]; ok && alreadyAccepted {
+				if accepted, isBarrier := dispatch.Command.(core.RelayCommandBeginCheckpoint); isBarrier {
+					if accepted.Reason != nil {
+						reason := *accepted.Reason
+						accepted.Reason = &reason
+					}
+					barrier = accepted
+				}
+			}
+			if barrier == nil {
+				reason := "idle worker replacement"
+				barrier = core.RelayCommandBeginCheckpoint{
+					Reason:                     &reason,
+					PreservesUncertainSteering: envelope.ProtocolVersion >= core.RelayCheckpointUncertainSteeringProtocol,
+				}
+			}
+			answer, refusal, err := r.submitCommand(request.CommandID, barrier)
 			if err != nil {
 				return nil, err
 			}
