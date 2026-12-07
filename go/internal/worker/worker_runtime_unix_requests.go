@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -152,8 +153,24 @@ func releaseLiveSyncRequest(request core.RelayRequestReleaseSync, active **prepa
 	return result.payload, result.err
 }
 
-// handleRequest answers one relay request, keeping the relay lock for
-// exactly as long as the request needs it.
+// isEmptyDrain is whether the request is a well-formed mailbox drain the
+// published drain gate answers empty without the relay lock.
+func isEmptyDrain(relay *RelayCell, envelope *core.RelayRequestEnvelope) bool {
+	if envelope.ProtocolVersion != core.RelayProtocolVersion ||
+		strings.TrimSpace(envelope.RequestID) == "" ||
+		len(envelope.RequestID) > 256 {
+		return false
+	}
+	if drain, ok := envelope.Request.(core.RelayRequestDrainMailbox); ok {
+		return !drainNeedsLock(relay.publishedDrainGate(), drain.HookEvent, drain.ConversationID)
+	}
+	return false
+}
+
+// handleRequestWithGate answers one relay request, keeping the relay lock
+// for exactly as long as the request needs it. emptyDrain says the drain
+// gate already decided the request is a drain that answers empty; it is
+// answered without the lock.
 //
 // Every request but attach is a bounded mutation of durable state and is
 // served under the lock. Attach is not: validating a controller's cursor can
@@ -164,9 +181,26 @@ func releaseLiveSyncRequest(request core.RelayRequestReleaseSync, active **prepa
 // bounded event channel fills the agent's turn stalls with it. So attach
 // captures a plan under the lock and does its reading on a blocking
 // goroutine with the lock released.
-func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation) (core.RelayResponseEnvelope, error) {
+func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation, emptyDrain bool) (core.RelayResponseEnvelope, error) {
 	started := time.Now()
 	method := core.RelayRequestMethodName(envelope.Request)
+	if emptyDrain {
+		slog.Debug("relay request timing",
+			"method", method,
+			"lock_wait_us", uint64(0),
+			"total_us", uint64(time.Since(started).Microseconds()),
+		)
+		return core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadMailboxDrained{
+				LeaseID:  nil,
+				Text:     nil,
+				Count:    0,
+				Contexts: []core.MailboxHookContext{},
+			}},
+		}, nil
+	}
 	var lockWaitUs, replans uint64
 	var counters relayTiming
 	// logDeferred is the timing line of a request answered off the lock: its

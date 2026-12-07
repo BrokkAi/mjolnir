@@ -134,6 +134,54 @@ func TestBindingChangesPublishIndependentlyOfSessionAndRelationRows(t *testing.T
 	}
 }
 
+func TestSessionMirrorPublicationUpdatesRecoveryFact(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	record := session("mirror", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	owner := committedTestWriter(t, path)
+	published := func(state *core.StateState) bool {
+		t.Helper()
+		record, ok := state.Sessions.Get("mirror")
+		if !ok {
+			t.Fatal("the session is missing from the state")
+		}
+		return record.HasPublishedMirror
+	}
+	if published(&committedSnapshot(t, owner.writer).State) {
+		t.Fatal("a session without a mirror must not report one")
+	}
+	if err := committedExecute(owner.writer, "publish mirror", func(connection *Connection) error {
+		_, err := connection.Exec("INSERT INTO session_mirrors VALUES ('mirror', 1, 1, 'now', 'build', '{}')")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !published(&committedSnapshot(t, owner.writer).State) {
+		t.Fatal("the publication must update the committed recovery fact")
+	}
+	loaded, err := LoadStateFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !published(&loaded) {
+		t.Fatal("the stored state must report the published mirror")
+	}
+	if err := committedExecute(owner.writer, "remove mirror", func(connection *Connection) error {
+		_, err := connection.Exec("DELETE FROM session_mirrors WHERE session_id='mirror'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if published(&committedSnapshot(t, owner.writer).State) {
+		t.Fatal("removing the mirror must clear the committed recovery fact")
+	}
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	committedSaveSessions(t, path, "first", "second")

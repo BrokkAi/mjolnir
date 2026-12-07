@@ -228,9 +228,17 @@ type PendingNativeResume struct {
 //
 // Go has no lock poisoning, so Lock and Observe return the guard alone.
 type RelayCell struct {
-	mu       sync.Mutex
-	relay    *DurableRelay
-	released *relayReleaseWatch
+	mu    sync.Mutex
+	relay *DurableRelay
+	// root and sessionID are the relay's identity, fixed when it opens, so a
+	// connection learns them without the lock.
+	root      string
+	sessionID string
+	released  *relayReleaseWatch
+	// drainGate is the lock-free view the mailbox drain gate reads. The guard
+	// replaces it on release when the facts changed, so an unchanged relay
+	// keeps the same pointer.
+	drainGate atomic.Pointer[drainGateSnapshot]
 	// preparationWriter is the gate a harness preparation holds while it
 	// writes the worker's harness files. Rust keeps it on Unix only.
 	preparationWriter *preparationGate
@@ -264,13 +272,35 @@ func (w *relayReleaseWatch) bump() {
 }
 
 func NewRelayCell(relay *DurableRelay) *RelayCell {
-	return &RelayCell{
+	cell := &RelayCell{
 		relay:             relay,
+		root:              relay.Root(),
+		sessionID:         relay.OperationalState().SessionID,
 		released:          &relayReleaseWatch{changed: make(chan struct{})},
 		preparationWriter: &preparationGate{},
 		guardian:          &GuardianEndpoint{},
 		gitRefChanges:     core.NewWatch[uint64](0),
 	}
+	gate := relay.drainGateSnapshot()
+	cell.drainGate.Store(&gate)
+	return cell
+}
+
+// connectionIdentity is the relay root and session ID a connection names in
+// its logs and reports.
+func (c *RelayCell) connectionIdentity() (string, string) {
+	return c.root, c.sessionID
+}
+
+// drainGateIsAntigravity is whether the published gate is an Antigravity
+// relay's.
+func (c *RelayCell) drainGateIsAntigravity() bool {
+	return c.drainGate.Load().harnessTurns == HarnessTurnPolicyAntigravity
+}
+
+// publishedDrainGate is the published drain gate snapshot.
+func (c *RelayCell) publishedDrainGate() *drainGateSnapshot {
+	return c.drainGate.Load()
 }
 
 // Lock takes the relay for a possible change. Unlock the guard to release
@@ -305,6 +335,13 @@ type RelayGuard struct {
 // waiter takes the lock to look, so it sees this holder's writes once the
 // mutex below is released.
 func (g *RelayGuard) Unlock() {
+	// The gate is replaced only when its facts changed. Only a holder of
+	// the lock stores it, so the compare and the store cannot interleave
+	// with another store.
+	next := g.DurableRelay.drainGateSnapshot()
+	if *g.cell.drainGate.Load() != next {
+		g.cell.drainGate.Store(&next)
+	}
 	g.cell.released.bump()
 	g.DurableRelay = nil
 	g.cell.mu.Unlock()
@@ -392,6 +429,9 @@ type KimiNativeAgentEntry struct {
 // Operation-owned command receipts survive separately until their consumers
 // finish.
 type DurableRelay struct {
+	// activeHookLease is the process-local lease a tool hook holds; it is
+	// never journaled, and the acknowledgement is the delivery commit.
+	activeHookLease *core.MailboxHookLease
 	// timing is process-local measurements; relay mutations are serialized
 	// by RelayCell.
 	timing relayTiming

@@ -1384,6 +1384,7 @@ func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
 		Git:                 core.GitCaptureCaptured{},
 		GitOrdinal:          nil,
 		GitOrdinals:         map[string]uint64{},
+		GitCaptureTimes:     nil,
 		GitNotices:          []string{},
 	}
 	archive := checkpointMust(SynthesizeMirrorArchive(mirrorDir, &mirror, spec.CanonicalSession, spec.Session,
@@ -1500,6 +1501,7 @@ func TestMultiRepoLiveMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testi
 		Git:                 core.GitCaptureCaptured{},
 		GitOrdinal:          nil,
 		GitOrdinals:         map[string]uint64{},
+		GitCaptureTimes:     nil,
 		GitNotices:          []string{},
 	}
 	archive := checkpointMust(SynthesizeMirrorArchive(mirrorDir, &mirror, spec.CanonicalSession, spec.Session,

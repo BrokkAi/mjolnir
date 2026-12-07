@@ -2118,9 +2118,6 @@ func applyMailboxEventsDelivered(snapshot *RelaySnapshot, event *RelayEvent, del
 		// Older revision-16 journal entries claimed hook delivery directly
 		// from pending. Keep them readable when upgrading.
 		case delivered.PromptCommandID == nil && toolBoundary:
-			if steering != nil {
-				return errors.New("legacy tool-hook claim cannot complete a steer")
-			}
 			var err error
 			if claimed, err = claimPending("legacy mailbox delivery claim names an event that is not pending"); err != nil {
 				return err

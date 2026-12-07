@@ -6,6 +6,7 @@ package worker
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -481,4 +482,35 @@ func (r *DurableRelay) recordedHandbacks() []core.SubagentHandback {
 // DurableRelay::locally_reported_finishes.
 func (r *DurableRelay) locallyReportedFinishes() []core.LocalFinishReceipt {
 	return r.snapshot.LocallyReportedFinishes
+}
+
+// The tests of the hook_lease_tests module in mj-worker/src/relay/reporting.rs.
+
+func TestReportingBlocksSteeringOnlyMailboxHookLease(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, "reporting-lease", "test"))
+	reportable := func(relay *DurableRelay) bool {
+		return relay.reportableLocalFinish(1, 2, "prompt", nil, "end_turn", nil, nil) != nil
+	}
+	if !reportable(relay) {
+		t.Fatal("a relay without a lease reports its local finish")
+	}
+	relay.activeHookLease = &core.MailboxHookLease{
+		LeaseID:     "steering-only",
+		Events:      []core.MailboxEvent{},
+		HookEvent:   "PostToolBatch",
+		ExpiresAtMs: math.MaxInt64,
+		Steering: &core.MailboxHookSteering{
+			CommandID:      "steer",
+			ActivePromptID: "active",
+			QueuedPromptID: "queued",
+		},
+	}
+	if reportable(relay) {
+		t.Fatal("a steering-only hook lease must block the report")
+	}
+	relay.activeHookLease = nil
+	if !reportable(relay) {
+		t.Fatal("releasing the lease reopens the report")
+	}
 }

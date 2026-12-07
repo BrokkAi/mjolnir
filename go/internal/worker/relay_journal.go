@@ -796,6 +796,43 @@ func (r *DurableRelay) prepareJournalAppend(commandID *string, observation core.
 // here precede journal commit. A submit ends any hold separately so deferred
 // writes cannot be mistaken for its own rejection.
 func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, observation core.RelayObservation) (uint64, error) {
+	return r.appendRelayEventInner(commandID, observation, false)
+}
+
+// appendHookAck journals the acknowledgement of the active hook lease, the
+// one append the lease does not refuse.
+func (r *DurableRelay) appendHookAck(commandID *string, observation core.RelayObservation) (uint64, error) {
+	if err := r.prepareJournalAppend(commandID, observation); err != nil {
+		return 0, err
+	}
+	return r.appendRelayEventInner(commandID, observation, true)
+}
+
+func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core.RelayObservation, hookAck bool) (uint64, error) {
+	if lease := r.activeHookLease; !hookAck && lease != nil {
+		keys := map[string]struct{}{}
+		switch observed := observation.(type) {
+		case core.RelayObservationMailboxEventsDelivered:
+			for _, key := range observed.EventKeys {
+				keys[key] = struct{}{}
+			}
+		case core.RelayObservationCommandQueued:
+			if wake, isWake := observed.Command.(core.RelayCommandMailboxWake); isWake {
+				for _, event := range wake.Events {
+					keys[event.Key] = struct{}{}
+				}
+			}
+		}
+		if slices.ContainsFunc(lease.Events, func(event core.MailboxEvent) bool {
+			_, conflicts := keys[event.Key]
+			return conflicts
+		}) {
+			return 0, errors.New("mailbox events are leased to a tool hook")
+		}
+		if delivered, isDelivery := observation.(core.RelayObservationMailboxEventsDelivered); lease.Steering != nil && isDelivery && delivered.Steering != nil {
+			return 0, errors.New("steering is leased to a tool hook")
+		}
+	}
 	if r.snapshot.LatestOrdinal == math.MaxUint64 {
 		return 0, errors.New("relay event ordinal exhausted")
 	}
@@ -902,6 +939,9 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 		// which RelayEventDigest already validated.
 		return 0, err
 	}
+	if hookAck {
+		r.activeHookLease = nil
+	}
 	// The running turn's report span and last message follow the applied
 	// event, so a completion transition can decide reportability in this
 	// same lock.
@@ -970,6 +1010,7 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 		r.turnContext.SyncPriorGuardianReviews(r.snapshot.PriorGuardianReviewsClone())
 	case core.RelayObservationCommandCompleted:
 		if _, cleared := observed.Outcome.(core.RelayCommandOutcomeContextCleared); cleared {
+			r.activeHookLease = nil
 			r.turnContext.ClearPriorGuardianReviews()
 			r.turnContext.SetTrustedUserInputs(nil)
 		}

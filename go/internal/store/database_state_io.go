@@ -2255,11 +2255,11 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 s.launch_branch, s.publication_json, s.checkout_json, s.project_json,
                 s.review_json, s.no_project_memory, s.no_mailbox, s.oracle, s.oracle_choice,
                 s.no_github_credentials, s.notifications_ignored, s.dismissed_failure_json, s.failure_generation,
-                s.staged_aws_profile
+                s.staged_aws_profile, EXISTS(SELECT 1 FROM session_mirrors m WHERE m.session_id=s.session_id) AS has_published_mirror
          FROM sessions s JOIN session_contexts c USING(session_id)`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 41
+const sessionQueryColumns = 42
 
 // decodeOptionalColumnJSON decodes an optional JSON column into a new T, or
 // nil for NULL; a malformed value is rusqlite's conversion failure.
@@ -2458,6 +2458,9 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 		return nil, err
 	}
 	if record.LastCheckpointError, err = sqlRowOptText(row, 15); err != nil {
+		return nil, err
+	}
+	if record.HasPublishedMirror, err = sqlRowBool(row, 41); err != nil {
 		return nil, err
 	}
 	return &record, nil
