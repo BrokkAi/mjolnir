@@ -5,13 +5,20 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	transcripttext "github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // nativeHistoryQuery is the query of the stored-history route.
@@ -31,7 +38,57 @@ type nativeAgentHistoryQuery struct {
 // earlier history as a JSON value. Extractors: Path<String>,
 // Query<NativeHistoryQuery>.
 func transcriptHistory(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs transcript_history")
+	sessionID := r.PathValue("session_id")
+	query, err := ExtractQuery[nativeHistoryQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	{
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	var before *core.TranscriptCursor
+	switch {
+	case query.BeforePosition != nil && query.BeforeID != nil:
+		before = &core.TranscriptCursor{Position: *query.BeforePosition, StableID: *query.BeforeID}
+	case query.BeforePosition == nil && query.BeforeID == nil:
+	default:
+		return nil, ApiFailureBadRequest("both before_position and before_id are required")
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	page, err := backend.TranscriptHistory(ctx, sessionID, before)
+	if err != nil {
+		return nil, err
+	}
+	rendered, err := core.SpawnBlockingIn(ctx, func() historyResponse {
+		return historyResponse{Items: client.HistoryEntries(&page), Before: page.Before, Frontier: page.Frontier}
+	}).Join(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("history rendering task failed: %w", err)
+	}
+	return JSONResponse(http.StatusOK, rendered), nil
+}
+
+// historyResponse is `{"items", "before", "frontier"}`.
+type historyResponse struct {
+	Items    []client.HistoryEntry  `json:"items"`
+	Before   *core.TranscriptCursor `json:"before"`
+	Frontier uint64                 `json:"frontier"`
+}
+
+// nativeAgentHistoryItem is one row of a native agent's history, as the
+// browser reads it.
+type nativeAgentHistoryItem struct {
+	StableID          string `json:"stable_id"`
+	ToolDetailTrimmed bool   `json:"tool_detail_trimmed"`
+	Position          uint64 `json:"position"`
+	Role              string `json:"role"`
+	Text              string `json:"text"`
 }
 
 // nativeAgentHistory is `GET
@@ -39,12 +96,57 @@ func transcriptHistory(ctx context.Context, state *serverState, r *http.Request)
 // Extractors: HeaderMap, Path<(String, String)>,
 // Query<NativeAgentHistoryQuery>.
 func nativeAgentHistory(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs native_agent_history")
+	owner, child := r.PathValue("session_id"), r.PathValue("child_id")
+	query, err := ExtractQuery[nativeAgentHistoryQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if query.Full {
+		if err := requireTerminal(state, r.Header); err != nil {
+			return nil, err
+		}
+	} else {
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, owner); err != nil {
+			return nil, err
+		}
+	}
+	var before *NativeAgentHistoryCursor
+	if query.BeforePosition != nil && query.BeforeID != nil {
+		before = &NativeAgentHistoryCursor{Position: *query.BeforePosition, ID: *query.BeforeID}
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	page, err := backend.NativeAgentHistory(ctx, owner, child, before)
+	if err != nil {
+		return nil, err
+	}
+	if query.Full {
+		return JSONResponse(http.StatusOK, page), nil
+	}
+	items := make([]nativeAgentHistoryItem, 0, len(page.Items))
+	for _, item := range page.Items {
+		items = append(items, nativeAgentHistoryItem{
+			StableID:          item.StableID,
+			ToolDetailTrimmed: core.TranscriptBodyDetailTrimmed(item.Body),
+			Position:          item.Position,
+			Role:              core.TranscriptItemRole(item.Body),
+			Text:              transcripttext.TranscriptItemText(item),
+		})
+	}
+	return JSONResponse(http.StatusOK, struct {
+		Generation uint64                   `json:"generation"`
+		Items      []nativeAgentHistoryItem `json:"items"`
+		HasMore    bool                     `json:"has_more"`
+	}{Generation: page.GenerationOrdinal, Items: items, HasMore: page.HasMore}), nil
 }
 
 // toolCallDetailResponse is what the tool-call detail routes answer: serde's
 // internally tagged enum, `tag = "status"`, snake_case.
 type toolCallDetailResponse interface {
+	json.Marshaler
 	isToolCallDetailResponse()
 }
 
@@ -68,41 +170,269 @@ type toolCallDetailResponseUnavailable struct {
 func (toolCallDetailResponseFull) isToolCallDetailResponse()        {}
 func (toolCallDetailResponseUnavailable) isToolCallDetailResponse() {}
 
+// MarshalJSON writes the tag first, as serde does for an internally tagged
+// enum.
+func (r toolCallDetailResponseFull) MarshalJSON() ([]byte, error) {
+	type plain toolCallDetailResponseFull
+	return marshalStatusTagged("full", plain(r))
+}
+
+// MarshalJSON writes the tag first, as serde does for an internally tagged
+// enum.
+func (r toolCallDetailResponseUnavailable) MarshalJSON() ([]byte, error) {
+	type plain toolCallDetailResponseUnavailable
+	return marshalStatusTagged("unavailable", plain(r))
+}
+
+// marshalStatusTagged writes fields, an object, with a leading `status`
+// member.
+func marshalStatusTagged(status string, fields any) ([]byte, error) {
+	tag, err := core.SerdeJSON(status)
+	if err != nil {
+		return nil, err
+	}
+	body, err := core.SerdeJSON(fields)
+	if err != nil {
+		return nil, err
+	}
+	out := append([]byte(`{"status":`), tag...)
+	if len(body) > 2 {
+		out = append(out, ',')
+		out = append(out, body[1:len(body)-1]...)
+	}
+	return append(out, '}'), nil
+}
+
 // renderToolCallDetail answers a stored tool row's detail, or a not-found
 // failure when there is none.
 func renderToolCallDetail(ctx context.Context, stableID string, detail core.ToolCallDetailResult) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs ToolCallDetailResponse::render")
+	if detail == nil {
+		return nil, ApiFailureNotFound("unknown transcript item")
+	}
+	switch detail := detail.(type) {
+	case core.ToolCallDetailResultUnavailable:
+		return JSONResponse(http.StatusOK, toolCallDetailResponseUnavailable{
+			StableID:          stableID,
+			Summary:           detail.Summary,
+			UnavailableReason: detail.Reason,
+		}), nil
+	case core.ToolCallDetailResultFull:
+		rendered, err := core.SpawnBlockingIn(ctx, func() toolCallDetailResponseFull {
+			var call json.RawMessage
+			diffs := []core.DiffPatch{}
+			terminalOutputs := []core.TerminalOutputRecord{}
+			switch body := detail.Body.(type) {
+			case core.TranscriptBodyTool:
+				call = body.Call.Value()
+				diffs = client.ToolDetailPatches(&body.Call)
+				terminalOutputs = body.TerminalOutputs
+			case core.TranscriptBodyTerminalOutput:
+				terminalOutputs = []core.TerminalOutputRecord{body.Record}
+			}
+			item := &core.TranscriptItem{StableID: stableID, Body: detail.Body}
+			entry := client.MaterializedChatEntry(item, 0)
+			// The response carries the body separately from its rendered entry.
+			entry.Source = core.TranscriptSource{}
+			entry.RecordedAtMs = nil
+			entry.ToolEndedAtMs = nil
+			return toolCallDetailResponseFull{
+				StableID:        stableID,
+				Entry:           &entry,
+				Body:            detail.Body,
+				Call:            call,
+				Diffs:           diffs,
+				TerminalOutputs: terminalOutputs,
+			}
+		}).Join(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("render tool call detail: %w", err)
+		}
+		return JSONResponse(http.StatusOK, rendered), nil
+	}
+	return nil, fmt.Errorf("unknown tool call detail %T", detail)
 }
 
 // toolCallDetail is `GET /api/v1/sessions/{session_id}/items/{stable_id}/detail`.
 // Extractors: Path<(String, String)>.
 func toolCallDetail(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs tool_call_detail")
+	sessionID, stableID := r.PathValue("session_id"), r.PathValue("stable_id")
+	{
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	detail, err := backend.ToolCallDetail(ctx, sessionID, stableID)
+	if err != nil {
+		return nil, err
+	}
+	return renderToolCallDetail(ctx, stableID, detail)
 }
 
 // nativeAgentToolCallDetail is `GET
 // /api/v1/sessions/{session_id}/native-agents/{child_id}/items/{stable_id}/detail`.
 // Extractors: Path<(String, String, String)>.
 func nativeAgentToolCallDetail(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs native_agent_tool_call_detail")
+	owner, child, stableID := r.PathValue("session_id"), r.PathValue("child_id"), r.PathValue("stable_id")
+	{
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, owner); err != nil {
+			return nil, err
+		}
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	detail, err := backend.NativeAgentToolCallDetail(ctx, owner, child, stableID)
+	if err != nil {
+		return nil, err
+	}
+	return renderToolCallDetail(ctx, stableID, detail)
 }
 
 // prompt is `POST /api/v1/sessions/{session_id}/prompt`: it answers 202 with a
 // PromptResponse. Extractors: Path<String>, Json<PromptRequest>
 // (deny_unknown_fields).
 func prompt(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs prompt")
+	sessionID := r.PathValue("session_id")
+	request, err := ExtractJSON[PromptRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	turnID, err := submitPrompt(ctx, state, sessionID, request.Text, request.CommandID)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusAccepted, PromptResponse{TurnID: turnID}), nil
 }
 
 // submitPrompt submits the user's prompt, answering its relay acceptance
 // ordinal. This is the one path a prompt from the user takes, whether it came
 // to the prompt endpoint or as a message with no sender.
 func submitPrompt(ctx context.Context, state *serverState, sessionID, text string, commandID *string) (uint64, error) {
-	panic("unported: mj-server/src/server/api/turns.rs submit_prompt")
+	backend, err := backend(state)
+	if err != nil {
+		return 0, err
+	}
+	action := ControllerActionPrompt{
+		CommandID: commandID,
+		SessionID: sessionID,
+		Text:      text,
+		Files:     nil,
+		Images:    nil,
+	}
+	// Wait for startup or lifecycle work to release the session instead of
+	// making every caller retry while it cannot take a prompt.
+	snapshotRx := state.snapshotRx.Clone()
+	defer snapshotRx.Close()
+	deadline := time.NewTimer(promptReadinessWait)
+	defer deadline.Stop()
+	waiting := false
+	// While the prompt is held it has no turn, so an interrupt withdraws it
+	// instead; see interruptTurn. A hold dropped without being released (every
+	// refusal) gives itself up.
+	var hold *heldPrompt
+	defer func() {
+		if hold != nil {
+			hold.Close()
+		}
+	}()
+	for {
+		ready := false
+		{
+			snapshot := snapshotRx.BorrowAndUpdate()
+			if err := validateAction(action, &snapshot); err != nil {
+				return 0, err
+			}
+			session, err := requireSessionRecord(&snapshot, sessionID)
+			if err != nil {
+				return 0, err
+			}
+			if session.Capabilities.Prompt {
+				ready = true
+			} else {
+				// The lifecycle owner decides the result: Move and Restart can
+				// pass through stopped or failed records before restoring them.
+				// A transition can also precede the operation's publication.
+				// After it finishes, keep waiting for the worker's first report
+				// unless the session stopped or failed.
+				waiting = session.Operation != nil ||
+					(session.Transitioning && !session.HasError) ||
+					(waiting && stillLive(session)) ||
+					(!waiting && isComingUp(session))
+				if !waiting {
+					return 0, ApiFailureConflict(promptRefusal(session))
+				}
+			}
+		}
+		if ready {
+			break
+		}
+		if hold == nil {
+			hold = state.heldPrompts.hold(sessionID)
+		}
+		select {
+		case <-snapshotRx.ChangedReady():
+			if err := snapshotRx.Changed(ctx); err != nil {
+				if errors.Is(err, sessionruntime.ErrChannelClosed) {
+					return 0, ApiFailureUnavailable("the daemon is shutting down")
+				}
+				return 0, err
+			}
+		case <-deadline.C:
+			return 0, ApiFailureConflict(fmt.Sprintf(
+				"this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again",
+				int(promptReadinessWait/time.Second)))
+		case <-hold.withdrawnReady():
+			return 0, withdrawnPrompt()
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	// Recording and submitting hold an upgrade admission, so a handoff waits
+	// for the prompt instead of ending the daemon between them.
+	admission, err := core.UpgradeActivity("API prompt submission")
+	if err != nil {
+		return 0, ApiFailureUnavailable("the daemon is shutting down")
+	}
+	defer admission.Release()
+	// A caller that names its command can retry it; one that does not sends
+	// a new command each time, so its record gets an identity of its own.
+	var historyCommand string
+	if commandID != nil {
+		historyCommand = *commandID
+	} else {
+		historyCommand, err = client.NewCommandID("api-history")
+		if err != nil {
+			return 0, ApiFailureUnavailable(err.Error())
+		}
+	}
+	// The prompt is held while it is recorded, even for a session that was
+	// ready at once, so an interrupt during the write withdraws it. A
+	// withdrawn prompt stays in the history, as an abandoned draft does.
+	if hold == nil {
+		hold = state.heldPrompts.hold(sessionID)
+	}
+	backend.RecordUserPrompt(ctx, sessionID, historyCommand, text)
+	// Taking the hold back and an interrupt withdrawing it are one decision,
+	// so a prompt is either submitted or withdrawn, never both.
+	if !hold.release() {
+		return 0, withdrawnPrompt()
+	}
+	turnID, err := backend.SubmitHumanPromptWithID(ctx, sessionID, text, commandID)
+	if err != nil {
+		return 0, ApiFailureFromError(err)
+	}
+	return turnID, nil
 }
 
 func withdrawnPrompt() *ApiFailure {
-	panic("unported: mj-server/src/server/api/turns.rs withdrawn_prompt")
+	return ApiFailureConflict("this prompt was withdrawn: its turn was interrupted before the session could take it")
 }
 
 // HeldPrompts are the prompts the API is holding until startup or lifecycle
@@ -125,18 +455,60 @@ func NewHeldPrompts() *HeldPrompts {
 }
 
 func (h *HeldPrompts) hold(sessionID string) *heldPrompt {
-	panic("unported: mj-server/src/server/api/turns.rs HeldPrompts::hold")
+	id := h.nextID.Add(1) - 1
+	withdraw, withdrawn := sessionruntime.NewOneshot[struct{}]()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		h.held = map[string]map[uint64]*sessionruntime.OneshotSender[struct{}]{}
+	}
+	if h.held[sessionID] == nil {
+		h.held[sessionID] = map[uint64]*sessionruntime.OneshotSender[struct{}]{}
+	}
+	h.held[sessionID][id] = withdraw
+	return &heldPrompt{
+		prompts:   h,
+		sessionID: sessionID,
+		id:        id,
+		withdrawn: withdrawn,
+		released:  false,
+	}
 }
 
 // withdraw withdraws every prompt held for one session, answering how many
 // there were.
 func (h *HeldPrompts) withdraw(sessionID string) int {
-	panic("unported: mj-server/src/server/api/turns.rs HeldPrompts::withdraw")
+	h.mu.Lock()
+	withdrawn := h.held[sessionID]
+	delete(h.held, sessionID)
+	h.mu.Unlock()
+	ids := make([]uint64, 0, len(withdrawn))
+	for id := range withdrawn {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		// The holder may have given up on its own in the meantime; then
+		// there is nobody left to tell.
+		withdrawn[id].Send(struct{}{})
+	}
+	return len(withdrawn)
 }
 
 // take takes one hold back, answering whether it was still held.
 func (h *HeldPrompts) take(sessionID string, id uint64) bool {
-	panic("unported: mj-server/src/server/api/turns.rs HeldPrompts::take")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	prompts, found := h.held[sessionID]
+	if !found {
+		return false
+	}
+	_, taken := prompts[id]
+	delete(prompts, id)
+	if len(prompts) == 0 {
+		delete(h.held, sessionID)
+	}
+	return taken
 }
 
 // heldPrompt is one prompt held until its session is ready. Dropping it
@@ -149,21 +521,25 @@ type heldPrompt struct {
 	released  bool
 }
 
-// waitWithdrawn resolves once an interrupt withdraws this prompt (it blocks
-// until then or ctx ends).
-func (p *heldPrompt) waitWithdrawn(ctx context.Context) {
-	panic("unported: mj-server/src/server/api/turns.rs HeldPrompt::withdrawn")
+// withdrawnReady is closed once an interrupt withdraws this prompt. Only this
+// hold's own take drops the sender without sending, and a taken hold is never
+// waited on again.
+func (p *heldPrompt) withdrawnReady() <-chan struct{} {
+	return p.withdrawn.Ready()
 }
 
 // release takes the prompt back to submit it: false when an interrupt
 // withdrew it first.
 func (p *heldPrompt) release() bool {
-	panic("unported: mj-server/src/server/api/turns.rs HeldPrompt::release")
+	p.released = true
+	return p.prompts.take(p.sessionID, p.id)
 }
 
 // Close is Rust's Drop: an unreleased hold is given up.
 func (p *heldPrompt) Close() {
-	panic("unported: mj-server/src/server/api/turns.rs HeldPrompt::drop")
+	if !p.released {
+		p.prompts.take(p.sessionID, p.id)
+	}
 }
 
 // promptReadinessWait is how long a prompt waits for startup or lifecycle
@@ -177,19 +553,56 @@ const promptReadinessWait = 60 * time.Second
 // refusal says it failed, why, and what can be done with it instead (launch
 // finding R5-8). Resume can repair a retained target or restore an archive.
 func promptRefusal(session *ViewerSession) string {
-	panic("unported: mj-server/src/server/api/turns.rs prompt_refusal")
+	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {
+		return "this session cannot take a prompt right now"
+	}
+	id := session.ID
+	var waysOut []string
+	if session.HasResumeSource() && session.Capabilities.Resume {
+		waysOut = append(waysOut, fmt.Sprintf("resume it with `mj resume --session %s`", id))
+	}
+	if session.Capabilities.Destroy {
+		waysOut = append(waysOut, fmt.Sprintf("remove it with `mj destroy --session %s`", id))
+	}
+	refusal := "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed"
+	if session.HasCheckpoint || session.FailedLaunchRetry {
+		refusal = "this session failed, so it cannot take a prompt"
+	}
+	if len(waysOut) > 0 {
+		refusal += "; "
+		for i, way := range waysOut {
+			if i > 0 {
+				refusal += " or "
+			}
+			refusal += way
+		}
+	}
+	refusal += "."
+	if session.LaunchError != nil {
+		refusal += " It failed with: " + *session.LaunchError
+	}
+	return refusal
 }
 
 // isComingUp reports whether a session is on its way to taking prompts:
 // provisioning, or provisioned and waiting for its worker to attach.
 func isComingUp(session *ViewerSession) bool {
-	panic("unported: mj-server/src/server/api/turns.rs is_coming_up")
+	if !stillLive(session) {
+		return false
+	}
+	if session.State == LaunchingState {
+		return true
+	}
+	stored, ok := core.SessionStateFromStored(session.State)
+	return ok && (stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected)
 }
 
 // stillLive reports whether a session is starting or running without a
 // recorded failure.
 func stillLive(session *ViewerSession) bool {
-	panic("unported: mj-server/src/server/api/turns.rs still_live")
+	return !session.HasError &&
+		(session.Lifecycle == sessionruntime.ViewerLifecycleCategoryStarting ||
+			session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive)
 }
 
 // UsageQuery pages through a session's usage: it reads the durable projection
@@ -197,35 +610,143 @@ func stillLive(session *ViewerSession) bool {
 // and long after it stopped.
 type UsageQuery struct {
 	AfterSeq *uint64 `json:"after_seq"`
-	Limit    *int    `json:"limit"`
+	Limit    *uint   `json:"limit"`
 }
 
 // usage is `GET /api/v1/sessions/{session_id}/usage`. Extractors:
 // Path<String>, Query<UsageQuery>.
 func usage(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs usage")
+	sessionID := r.PathValue("session_id")
+	query, err := ExtractQuery[UsageQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	limit := uint(200)
+	if query.Limit != nil {
+		limit = *query.Limit
+	}
+	var afterSeq uint64
+	if query.AfterSeq != nil {
+		afterSeq = *query.AfterSeq
+	}
+	page, err := backend.Usage(ctx, sessionID, afterSeq, int(min(max(limit, 1), 1000)))
+	if err != nil {
+		return nil, err
+	}
+	if page == nil {
+		return nil, ApiFailureNotFound("no usage history is recorded for that session")
+	}
+	return JSONResponse(http.StatusOK, page), nil
 }
 
 // usageTree is `GET /api/v1/sessions/{session_id}/usage/tree`.
 func usageTree(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs usage_tree")
+	sessionID := r.PathValue("session_id")
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := backend.UsageTree(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if tree == nil {
+		return nil, ApiFailureNotFound("no accounting identity exists for that session")
+	}
+	return JSONResponse(http.StatusOK, tree), nil
 }
 
 // guardianStats is `GET /api/v1/guardian/stats`.
 func guardianStats(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs guardian_stats")
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	stats, err := backend.GuardianStats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, stats), nil
 }
 
 // usageReport is `GET /api/v1/usage/report`. Extractors:
 // Query<core.SessionUsageQuery>.
 func usageReport(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs usage_report")
+	query, err := ExtractQuery[core.SessionUsageQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	report, err := backend.UsageReport(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, report), nil
 }
 
 // transcript is `GET /api/v1/sessions/{session_id}/transcript`: a
 // TranscriptResponse. Extractors: Path<String>, Query<TranscriptQuery>.
 func transcript(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs transcript")
+	sessionID := r.PathValue("session_id")
+	query, err := ExtractQuery[TranscriptQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	limit := DefaultTranscriptLimit
+	if query.Limit != nil {
+		limit = *query.Limit
+	}
+	limit = min(max(limit, 1), MaxTranscriptLimit)
+	roles := query.Role
+	if query.FinishedOnly {
+		if slices.ContainsFunc(query.Role, func(role core.TranscriptRole) bool { return role != core.TranscriptRoleAgent }) {
+			return nil, ApiFailureBadRequest("finished_only can only be combined with role=agent")
+		}
+		roles = []core.TranscriptRole{core.TranscriptRoleAgent}
+	}
+	var afterSeq uint64
+	if query.AfterSeq != nil {
+		afterSeq = *query.AfterSeq
+	}
+	page, err := backend.Transcript(ctx, sessionID, afterSeq, limit, roles, query.FinishedOnly)
+	if err != nil {
+		return nil, err
+	}
+	if page == nil {
+		return nil, ApiFailureNotFound("no transcript is recorded for that session")
+	}
+	items := make([]TranscriptItemView, 0, len(page.Items))
+	for _, item := range page.Items {
+		items = append(items, TranscriptItemView{
+			StableID:          item.StableID,
+			ToolDetailTrimmed: core.TranscriptBodyDetailTrimmed(item.Body),
+			Position:          item.Position,
+			Seq:               item.Seq(),
+			Role:              core.TranscriptItemRole(item.Body),
+			Text:              transcripttext.TranscriptItemText(item),
+			CreatedAtMs:       item.CreatedAtMs,
+			LastChangedAtMs:   item.LastChangedAtMs,
+			Body:              item.Body,
+		})
+	}
+	return JSONResponse(http.StatusOK, TranscriptResponse{
+		NextAfterSeq: page.NextAfterSeq,
+		SessionID:    sessionID,
+		LatestSeq:    page.LatestSeq,
+		Execution:    page.Execution,
+		Items:        items,
+	}), nil
 }
 
 // suspendPreflightQuery is the query of the suspend preflight. Rust:
@@ -239,13 +760,33 @@ type suspendPreflightQuery struct {
 // resolveSuspendBlockers is `POST
 // /api/v1/sessions/{session_id}/suspend-resolve-blockers`.
 func resolveSuspendBlockers(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs resolve_suspend_blockers")
+	sessionID := r.PathValue("session_id")
+	resolved, err := askResolveSuspendBlockers(ctx, state, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, resolved), nil
 }
 
 // suspendPreflight is `GET /api/v1/sessions/{session_id}/suspend-preflight`.
 // Extractors: Path<String>, Query<SuspendPreflightQuery>.
 func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs suspend_preflight")
+	sessionID := r.PathValue("session_id")
+	query, err := ExtractQuery[suspendPreflightQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	{
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	preflight, err := askSuspendPreflight(ctx, state, sessionID, query.DryRun, query.WithoutCheckpoint, query.HistoryOnly)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, preflight), nil
 }
 
 // suspend suspends a session. Its active Mjolnir sub-agents are stopped
@@ -255,7 +796,96 @@ func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) 
 // /api/v1/sessions/{session_id}/suspend`; 202 with a SuspendSessionResponse).
 // Extractors: Path<String>, Option<Json<SuspendRequest>>.
 func suspend(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs suspend")
+	sessionID := r.PathValue("session_id")
+	request, err := ExtractOptionalJSON[suspendRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	var body suspendRequest
+	if request != nil {
+		body = *request
+	}
+	var consent core.SuspendConsent
+	if body.SuspendConsent != nil {
+		consent = *body.SuspendConsent
+	} else {
+		consent = core.SuspendConsent{
+			DiscardUntracked: body.DiscardUntracked,
+			AbortOperations:  body.AbortOperations,
+		}
+	}
+	consent.Interrupt = consent.Interrupt || body.Interrupt
+	consent.WithoutCheckpoint = consent.WithoutCheckpoint || body.WithoutCheckpoint
+	consent.HistoryOnly = consent.HistoryOnly || body.HistoryOnly
+	consent.ConfirmNoCheckpoint = consent.ConfirmNoCheckpoint || body.ConfirmNoCheckpoint
+	if err := consent.Validate(); err != nil {
+		return nil, newApiError(http.StatusConflict, err.Error())
+	}
+	var activeChildren []string
+	var owningChildrenToSuspend int
+	{
+		snapshot := state.snapshotRx.Borrow()
+		session, err := requireSessionRecord(&snapshot, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range session.SubagentSessionIDs {
+			if child, found := snapshot.Sessions.Get(id); found && child.Lifecycle.IsDashboardVisible() {
+				activeChildren = append(activeChildren, id)
+			}
+		}
+		owningChildrenToSuspend = session.owningChildrenToSuspend
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	// Counted before the suspend is sent, which is what stops the children.
+	notHandedBack := 0
+	for _, childID := range activeChildren {
+		handedBack, err := backend.SubagentHandedBack(ctx, childID)
+		if err != nil {
+			slog.Warn("could not tell whether a sub-agent handed back; warning about it",
+				"session_id", sessionID, "child_id", childID, "error", err.Error())
+			handedBack = false
+		}
+		if !handedBack {
+			notHandedBack++
+		}
+	}
+	if consent.Interrupt {
+		if err := backend.CancelStart(ctx, sessionID); err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+	}
+	if _, err := sendAction(ctx, state, ControllerActionSuspend{
+		SessionID:           sessionID,
+		Interrupt:           consent.Interrupt,
+		DiscardUntracked:    consent.DiscardUntracked,
+		AbortOperations:     consent.AbortOperations,
+		WithoutCheckpoint:   consent.WithoutCheckpoint,
+		ConfirmNoCheckpoint: consent.ConfirmNoCheckpoint,
+		HistoryOnly:         consent.HistoryOnly,
+	}); err != nil {
+		return nil, err
+	}
+	var warnings []string
+	if warning, ok := core.SuspendWarning(notHandedBack); ok {
+		warnings = append(warnings, warning)
+	}
+	if warning, ok := core.OwningChildrenSuspendWarning(uint64(owningChildrenToSuspend)); ok {
+		warnings = append(warnings, warning)
+	}
+	response := SuspendSessionResponse{
+		SessionID:              sessionID,
+		StoppedSubagents:       uint64(len(activeChildren)),
+		SubagentsNotHandedBack: uint64(notHandedBack),
+	}
+	if len(warnings) > 0 {
+		warning := strings.Join(warnings, " ")
+		response.Warning = &warning
+	}
+	return JSONResponse(http.StatusAccepted, response), nil
 }
 
 // suspendRequest is the body of a suspend. Rust: deny_unknown_fields.
@@ -276,7 +906,18 @@ type suspendRequest struct {
 // destroy is `POST /api/v1/sessions/{session_id}/destroy`. Extractors:
 // Path<String>, Option<Json<DestroyRequest>>.
 func destroy(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs destroy")
+	sessionID := r.PathValue("session_id")
+	if _, err := ExtractOptionalJSON[destroyRequest](r, true); err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.CancelStart(ctx, sessionID); err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	return sendAction(ctx, state, ControllerActionDestroy{SessionID: sessionID})
 }
 
 // destroyRequest is the (empty) body of a destroy. Rust: deny_unknown_fields.
@@ -286,7 +927,15 @@ type destroyRequest struct{}
 // Absence here says nothing about completion: an accepted Destroy can still
 // be running (`GET /api/v1/sessions/{session_id}/notices`).
 func sessionNotices(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs session_notices")
+	sessionID := r.PathValue("session_id")
+	snapshot := state.snapshotRx.Borrow()
+	notices := []client.RuntimeNotice{}
+	for _, notice := range snapshot.Notices {
+		if notice.SessionID == sessionID {
+			notices = append(notices, notice)
+		}
+	}
+	return JSONResponse(http.StatusOK, notices), nil
 }
 
 // turnControl submits an exact worker-published control without selecting a
@@ -294,12 +943,38 @@ func sessionNotices(ctx context.Context, state *serverState, r *http.Request) (*
 // Extractors: Path<String>, Json<core.RelayCommand> (decoded through
 // core's relay command decoder).
 func turnControl(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs turn_control")
+	sessionID := r.PathValue("session_id")
+	data, err := ExtractJSONBody(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.SerdeJSONValueError(data); err != nil {
+		return nil, JSONSyntaxRejection(err)
+	}
+	command, err := core.UnmarshalRelayCommandJSON(data)
+	if err != nil {
+		return nil, JSONDataRejection(err)
+	}
+	if !IsTurnControlCommand(command) {
+		return nil, ApiFailureBadRequest("unsupported turn-control command")
+	}
+	return sendAction(ctx, state, ControllerActionTurnControl{SessionID: sessionID, Command: command})
 }
 
 // interruptTurn is `POST /api/v1/sessions/{session_id}/interrupt-turn`.
 func interruptTurn(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs interrupt_turn")
+	sessionID := r.PathValue("session_id")
+	// A prompt held until its session is ready has no turn to stop, so
+	// interrupting the session withdraws it. Only a session that also has a
+	// turn of its own goes on to the daemon.
+	if state.heldPrompts.withdraw(sessionID) > 0 {
+		snapshot := state.snapshotRx.Borrow()
+		session, found := snapshot.Sessions.Get(sessionID)
+		if !found || !session.Capabilities.InterruptTurn {
+			return StatusResponse(http.StatusAccepted), nil
+		}
+	}
+	return sendAction(ctx, state, ControllerActionInterruptTurn{SessionID: sessionID})
 }
 
 // startReview reviews committed work through the push gate. Refusals,
@@ -307,13 +982,28 @@ func interruptTurn(ctx context.Context, state *serverState, r *http.Request) (*R
 // caller as 409 (`POST /api/v1/sessions/{session_id}/review`; 202 with a
 // StartReviewResponse).
 func startReview(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs start_review")
+	sessionID := r.PathValue("session_id")
+	if _, err := sendAction(ctx, state, ControllerActionStartReview{SessionID: sessionID}); err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusAccepted, StartReviewResponse{SessionID: sessionID, Started: true}), nil
 }
 
 // reviewStatus is the review the session has open, if any, as the viewer
 // shows it (`GET /api/v1/sessions/{session_id}/review`).
 func reviewStatus(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs review_status")
+	sessionID := r.PathValue("session_id")
+	snapshot := state.snapshotRx.Borrow()
+	session, err := requireSessionRecord(&snapshot, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	response := ReviewStatusResponse{Trigger: session.ReviewTrigger, SessionID: sessionID}
+	if session.TurnReview != nil {
+		review := *session.TurnReview
+		response.Review = &review
+	}
+	return JSONResponse(http.StatusOK, response), nil
 }
 
 // finishedReview is a finished review's per-reviewer output. `review` selects
@@ -321,13 +1011,49 @@ func reviewStatus(ctx context.Context, state *serverState, r *http.Request) (*Re
 // /api/v1/sessions/{session_id}/reviews`). Extractors: Path<String>,
 // Query<FinishedReviewQuery> (deny_unknown_fields).
 func finishedReview(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs finished_review")
+	sessionID := r.PathValue("session_id")
+	query, err := ExtractQuery[FinishedReviewQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	{
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	review, err := backend.FinishedReview(ctx, sessionID, query.Review)
+	if err != nil {
+		return nil, err
+	}
+	if review == nil && query.Review != nil {
+		return nil, ApiFailureNotFound(fmt.Sprintf("no finished review %s for session %s", *query.Review, sessionID))
+	}
+	return JSONResponse(http.StatusOK, FinishedReviewResponse{SessionID: sessionID, Review: review}), nil
 }
 
 // sendAction hands an action to the controller and answers 202 when it is
 // accepted, or the failure its outcome maps to.
 func sendAction(ctx context.Context, state *serverState, action ControllerAction) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs send_action")
+	if err := validateActionLive(ctx, state, action); err != nil {
+		return nil, err
+	}
+	reply, outcomeRx := sessionruntime.NewOneshot[ActionOutcome]()
+	if err := state.actionTx.Send(ctx, ControllerRequest{Action: action, Reply: reply}); err != nil {
+		return nil, ApiFailureUnavailable("the controller is not accepting actions")
+	}
+	outcome, err := outcomeRx.Recv(ctx)
+	if err != nil {
+		return nil, ApiFailureUnavailable("the controller dropped this action")
+	}
+	if rejection := outcome.rejection(); rejection != nil {
+		return nil, apiFailureFromApiError(rejection)
+	}
+	return StatusResponse(http.StatusAccepted), nil
 }
 
 // clearQueue cancels queued input without interrupting the current turn or
@@ -335,29 +1061,100 @@ func sendAction(ctx context.Context, state *serverState, action ControllerAction
 // 202 with a PromptResponse). Extractors: Path<String>,
 // Json<ClearQueueRequest> (deny_unknown_fields).
 func clearQueue(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs clear_queue")
+	sessionID := r.PathValue("session_id")
+	request, err := ExtractJSON[ClearQueueRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	{
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	var commandID string
+	if request.CommandID != nil {
+		commandID = *request.CommandID
+	} else {
+		generated, err := core.NewSessionID()
+		if err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+		commandID = "api-clear-queue-" + generated
+	}
+	if err := validatePublicID(commandID); err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := backend.SessionHandle(ctx, sessionID)
+	if err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	if handle == nil {
+		return nil, ApiFailureConflict("session has no live worker")
+	}
+	turnID, err := handle.Submit(ctx, commandID, core.RelayCommandClearQueuedPrompts{})
+	if err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	return JSONResponse(http.StatusAccepted, PromptResponse{TurnID: turnID}), nil
 }
 
 // containerUpgradePreview: engine inspection runs in the controller's
 // supervised background work (`GET
 // /api/v1/sessions/{session_id}/container-upgrade`).
 func containerUpgradePreview(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs container_upgrade_preview")
+	sessionID := r.PathValue("session_id")
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	{
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	preview, err := backend.ContainerUpgradePreview(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if preview.Failed {
+		return nil, ApiFailureConflict(preview.Err)
+	}
+	return JSONResponse(http.StatusOK, preview.Value), nil
 }
 
 // upgradeContainer is `POST /api/v1/sessions/{session_id}/container-upgrade`.
 // Extractors: Path<String>, Json<core.ContainerUpgradeRequest>.
 func upgradeContainer(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs upgrade_container")
+	sessionID := r.PathValue("session_id")
+	request, err := ExtractJSON[core.ContainerUpgradeRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if request.Selection.SessionID != sessionID {
+		return nil, ApiFailureBadRequest("upgrade selection belongs to another session")
+	}
+	return sendAction(ctx, state, ControllerActionUpgradeContainer{Request: request})
 }
 
 // cancelContainerUpgrade is `DELETE
 // /api/v1/sessions/{session_id}/container-upgrade`.
 func cancelContainerUpgrade(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs cancel_container_upgrade")
+	return sendAction(ctx, state, ControllerActionCancelContainerUpgrade{SessionID: r.PathValue("session_id")})
 }
 
 // restartAgent is `POST /api/v1/sessions/{session_id}/restart`.
 func restartAgent(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/turns.rs restart_agent")
+	return sendAction(ctx, state, ControllerActionRestart{
+		SessionID:                      r.PathValue("session_id"),
+		AcknowledgeContainerRecreation: false,
+	})
 }

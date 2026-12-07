@@ -104,6 +104,12 @@ func readStoreFence(connection Queryer) (*StoreFenceRecord, error) {
 	return &record, nil
 }
 
+// SetStoreFence writes the fence row through connection, replacing an earlier
+// one (Rust set_store_fence).
+func SetStoreFence(connection Queryer, record *StoreFenceRecord) error {
+	return setStoreFence(connection, record)
+}
+
 // setStoreFence writes the fence row, replacing an earlier one.
 func setStoreFence(connection Queryer, record *StoreFenceRecord) error {
 	if err := record.validate(); err != nil {
