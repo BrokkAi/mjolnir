@@ -13,6 +13,12 @@
 package setup
 
 import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -55,14 +61,91 @@ type ProfilePresenceFailure struct {
 // was uninstalled but whose home remains is still there. The result is nil
 // where Rust returns `Ok`.
 func ProfilePresence(id string, profile *core.HarnessProfile, executor core.CommandExecutor) *ProfilePresenceFailure {
-	panic("unported: mj-setup/src/setup/availability.rs profile_presence")
+	if err := profile.EnsureReady(id); err != nil {
+		return &ProfilePresenceFailure{
+			Detail:        alternate(err),
+			BrowserReason: fmt.Sprintf("%s failed its readiness check. Verify this profile in Settings › Profiles.", profile.Kind.DisplayName()),
+		}
+	}
+	logsInAtHome := false
+	switch profile.AuthScheme().(type) {
+	case core.AuthSchemeNativeLogin, core.AuthSchemeNativeLoginStore:
+		logsInAtHome = true
+	}
+	// A probe that could not run says nothing, so only a command known to
+	// be absent makes the profile missing.
+	if logsInAtHome {
+		if info, err := os.Stat(profile.Home); err != nil || !info.IsDir() {
+			if installed, known := HarnessCLIInstalled(profile.Kind, executor); known && !installed {
+				name := profile.Kind.DisplayName()
+				return &ProfilePresenceFailure{
+					Detail: fmt.Sprintf(
+						"%s is not installed here: %s does not exist and `%s` is not on PATH. Install %s, or turn the profile off in Settings › Profiles.",
+						name, profile.Home, profile.Kind.CLIBinaryName(), name,
+					),
+					BrowserReason: fmt.Sprintf("%s is not installed here. Install %s, or turn the profile off in Settings › Profiles.", name, name),
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Check everything at once and add what is new, under the configuration
 // lock against the latest file. Nothing is removed: what is missing is
 // reported, so it can come back without the user configuring it again.
 func CheckAvailability(configPath string, executor core.CommandExecutor, cancelled func() bool) (AvailabilityReport, error) {
-	panic("unported: mj-setup/src/setup/availability.rs check_availability")
+	loaded, err := core.ConfigLoadFrom(configPath)
+	if err != nil {
+		return AvailabilityReport{}, err
+	}
+	config := loaded.WithLocalTargets()
+	targetTemplates := config.Targets
+	machines := []MachineEntry{}
+	// Rust walks a `BTreeMap`: by machine id.
+	for _, id := range slices.Sorted(maps.Keys(config.Machines)) {
+		if _, local := config.Machines[id].(core.MachineLocal); !local {
+			machines = append(machines, MachineEntry{ID: id, Machine: config.Machines[id]})
+		}
+	}
+	// Each machine is its own host and this computer is another, so they
+	// are all asked at once.
+	remote := spawnScoped(func() []MachineProbe { return ProbeMachines(machines, executor) })
+	local := spawnScoped(func() []RuntimeProbe { return DiscoverRuntimes(executor) })
+	added, addErr := AddDetectedProfiles(configPath, executor, cancelled)
+	localRuntimes := join(local)
+	machineProbes := join(remote)
+	if addErr != nil {
+		return AvailabilityReport{}, addErr
+	}
+	if cancelled() {
+		return AvailabilityReport{}, errors.New("availability check cancelled")
+	}
+	addedByMachine, err := AddMachineRuntimes(configPath, machineProbes, cancelled)
+	if err != nil {
+		return AvailabilityReport{}, err
+	}
+	addedRuntimes := map[core.MachineID][]string{}
+	for machine, runtimes := range addedByMachine {
+		addedRuntimes[machine] = slices.Sorted(maps.Keys(runtimes))
+		maps.Copy(targetTemplates, runtimes)
+	}
+	latest, err := core.ConfigLoadFrom(configPath)
+	if err != nil {
+		return AvailabilityReport{}, err
+	}
+	profiles := map[string]ProfileCheck{}
+	for id, profile := range latest.Profiles {
+		profiles[id] = ProfileCheck{Profile: profile, Missing: ProfilePresence(id, &profile, executor)}
+	}
+	return AvailabilityReport{
+		Profiles:      profiles,
+		Targets:       targetTemplates,
+		Local:         localRuntimes,
+		Machines:      machineProbes,
+		AddedProfiles: added,
+		AddedRuntimes: addedRuntimes,
+	}, nil
 }
 
 // scopedJoinHandle is Rust's `std::thread::ScopedJoinHandle`: a goroutine
@@ -82,11 +165,28 @@ type scopedResult[T any] struct {
 // spawnScoped runs work on its own goroutine (Rust's `Scope::spawn`),
 // catching a panic so [join] can re-raise it on the spawner's goroutine.
 func spawnScoped[T any](work func() T) scopedJoinHandle[T] {
-	panic("unported: mj-setup/src/setup/availability.rs spawn_scoped")
+	done := make(chan scopedResult[T], 1)
+	go func() {
+		var result scopedResult[T]
+		defer func() {
+			// A goroutine's panic would end the process before anyone joins
+			// it; carry it to the joiner, as a thread's join result does.
+			if recovered := recover(); recovered != nil {
+				result = scopedResult[T]{panicked: true, panic: recovered}
+			}
+			done <- result
+		}()
+		result.value = work()
+	}()
+	return scopedJoinHandle[T]{done: done}
 }
 
 // A probe thread's result, re-raising its panic: a scope re-raises only
 // the panics of threads nobody joined.
 func join[T any](handle scopedJoinHandle[T]) T {
-	panic("unported: mj-setup/src/setup/availability.rs join")
+	result := <-handle.done
+	if result.panicked {
+		panic(result.panic)
+	}
+	return result.value
 }
