@@ -902,27 +902,14 @@ impl DurableRelay {
                 if refused {
                     RelayResponsePayload::IdleReservation { ordinal: None }
                 } else {
-                    // Confirming a barrier the controller already submitted
-                    // (its legacy-goal path) repeats that exact command under
-                    // its ID. A fresh reservation takes the shape this
-                    // protocol allows: only a controller that can carry an
-                    // uncertain steer may checkpoint over one.
-                    let barrier = match self.snapshot.dispatches.get(command_id) {
-                        Some(dispatch)
-                            if already_accepted
-                                && matches!(
-                                    dispatch.command,
-                                    RelayCommand::BeginCheckpoint { .. }
-                                ) =>
-                        {
-                            dispatch.command.clone()
-                        }
-                        _ => RelayCommand::BeginCheckpoint {
-                            reason: Some("idle worker replacement".into()),
-                            preserves_uncertain_steering: envelope.protocol_version
-                                >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL,
-                        },
-                    };
+                    let accepted = self
+                        .snapshot
+                        .dispatches
+                        .get(command_id)
+                        .filter(|_| already_accepted)
+                        .map(|dispatch| &dispatch.command);
+                    let barrier =
+                        mj_core::activity::reservation_barrier(accepted, envelope.protocol_version);
                     match self.submit_command(command_id, barrier)? {
                         Ok(RelayResponsePayload::Accepted { ordinal, .. }) => {
                             RelayResponsePayload::IdleReservation {

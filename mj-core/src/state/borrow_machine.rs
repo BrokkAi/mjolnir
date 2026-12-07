@@ -365,3 +365,6 @@ pub fn fence_kind(
         (None, FenceRole::Parent) => Err(FenceRefusal::Unknown),
     }
 }
+
+#[cfg(test)]
+mod model;

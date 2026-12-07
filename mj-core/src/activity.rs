@@ -878,6 +878,29 @@ pub fn idle_for(facts: &ActivityFacts, context: &IdleContext, now_ms: i64) -> Id
     verdict(reasons)
 }
 
+/// The barrier an idle reservation submits under its command ID.
+///
+/// A controller that bootstrapped with `BeginCheckpoint` (its legacy-goal
+/// path) repeats that exact command ID to confirm the reservation. The
+/// confirmation must keep the shape the worker already accepted: the same ID
+/// with a different body is a different command. A fresh reservation takes
+/// the shape this protocol allows: only a controller that can carry an
+/// uncertain steer may checkpoint over one.
+#[must_use]
+pub fn reservation_barrier(
+    accepted: Option<&crate::relay::RelayCommand>,
+    protocol_version: u32,
+) -> crate::relay::RelayCommand {
+    match accepted {
+        Some(command @ crate::relay::RelayCommand::BeginCheckpoint { .. }) => command.clone(),
+        _ => crate::relay::RelayCommand::BeginCheckpoint {
+            reason: Some("idle worker replacement".into()),
+            preserves_uncertain_steering: protocol_version
+                >= crate::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL,
+        },
+    }
+}
+
 fn verdict(reasons: Vec<BusyReason>) -> IdleVerdict {
     if reasons.is_empty() {
         IdleVerdict::Idle
