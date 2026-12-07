@@ -50,7 +50,7 @@ func chronoTimestamp(ts *time.Time) any {
 	return text + "Z"
 }
 
-func optionalString(value *string) any {
+func jsonOptionalString(value *string) any {
 	if value == nil {
 		return nil
 	}
@@ -64,13 +64,13 @@ func toolEventJSON(event ToolEvent) any {
 		switch p := event.Part.(type) {
 		case ToolPartCall:
 			part = jsonvalue.Object{{Key: "call", Value: jsonvalue.Object{
-				{Key: "id", Value: optionalString(p.Call.ID)},
+				{Key: "id", Value: jsonOptionalString(p.Call.ID)},
 				{Key: "name", Value: p.Call.Name},
 				{Key: "args", Value: p.Call.Args},
 			}}}
 		case ToolPartResult:
 			part = jsonvalue.Object{{Key: "result", Value: jsonvalue.Object{
-				{Key: "call_id", Value: optionalString(p.Result.CallID)},
+				{Key: "call_id", Value: jsonOptionalString(p.Result.CallID)},
 				{Key: "text", Value: p.Result.Text},
 				{Key: "is_error", Value: p.Result.IsError},
 			}}}
@@ -87,7 +87,7 @@ func toolEventJSON(event ToolEvent) any {
 		return jsonvalue.Object{{Key: "kind", Value: "summary"}, {Key: "value", Value: jsonvalue.Object{
 			{Key: "name", Value: event.Summary.Name},
 			{Key: "args", Value: event.Summary.Args},
-			{Key: "output", Value: optionalString(event.Summary.Output)},
+			{Key: "output", Value: jsonOptionalString(event.Summary.Output)},
 			{Key: "is_error", Value: isError},
 			{Key: "lines", Value: lines},
 		}}}
