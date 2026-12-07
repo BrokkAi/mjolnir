@@ -16,21 +16,32 @@
 package sessionwiki
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
+	"math"
 	"os"
+	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -1030,30 +1041,74 @@ const MaxWikiLimit = 200
 // DefaultWikiLimit is the page size a caller that names none gets.
 const DefaultWikiLimit = 50
 
-// targetTokenizer is the FTS5 tokenizer Mjolnir's searches are written for.
+// targetTokenizer is the FTS5 tokenizer Mjolnir's searches are written for
+// (Rust's TARGET_TOKENIZER, installed by the background indexer for history
+// and UI search).
 const targetTokenizer = "porter unicode61"
 
 // isTrigramTokenizer is whether spec names SQLite's trigram tokenizer.
 func isTrigramTokenizer(spec string) bool {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs is_trigram_tokenizer")
+	fields := strings.Fields(spec)
+	return len(fields) > 0 && core.ASCIILowercase(fields[0]) == "trigram"
 }
 
 // ensureSearchTokenizer refuses a search while the index still uses the
 // trigram tokenizer.
 func ensureSearchTokenizer(conn store.Queryer) error {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs ensure_search_tokenizer")
+	spec, err := brokksessionwiki.TokenizerSpec(conn)
+	if err != nil {
+		return err
+	}
+	if isTrigramTokenizer(spec) {
+		return errors.New("session history index is migrating to porter unicode61; retry shortly")
+	}
+	return nil
 }
 
 // tokenizerIsMigrating is whether the readable index still uses the
 // trigram tokenizer.
+//
+// It opens and closes its own connection, holding no transaction. An
+// unreadable index answers false: the query that follows says why.
 func tokenizerIsMigrating() (bool, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs tokenizer_is_migrating")
+	connection, err := readableIndex()
+	if err != nil {
+		return false, err
+	}
+	if connection == nil {
+		return false, nil
+	}
+	defer connection.Close()
+	spec, err := brokksessionwiki.TokenizerSpec(connection)
+	if err != nil {
+		return false, err
+	}
+	return isTrigramTokenizer(spec), nil
 }
+
+// customTokenizerWarned is Rust's `WARNED` Once.
+var customTokenizerWarned sync.Once
 
 // migrateTokenizer moves a trigram index to targetTokenizer, leaving a
 // custom tokenizer unchanged.
 func migrateTokenizer(conn store.Queryer) error {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs migrate_tokenizer")
+	spec, err := brokksessionwiki.TokenizerSpec(conn)
+	if err != nil {
+		return err
+	}
+	if isTrigramTokenizer(spec) {
+		started := time.Now()
+		slog.Info("starting SessionWiki tokenizer migration")
+		if _, err := brokksessionwiki.SetTokenizerSpec(conn, targetTokenizer); err != nil {
+			return err
+		}
+		slog.Info("completed SessionWiki tokenizer migration", "elapsed", time.Since(started))
+	} else if core.ASCIILowercase(strings.Join(strings.Fields(spec), " ")) != targetTokenizer {
+		customTokenizerWarned.Do(func() {
+			slog.Warn("leaving custom SessionWiki tokenizer unchanged", "tokenizer", spec)
+		})
+	}
+	return nil
 }
 
 // QueryRows is one page of the index, newest first or best match first.
@@ -1064,7 +1119,26 @@ func migrateTokenizer(conn store.Queryer) error {
 // hits for agent history; the resume list requires conversational matches.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
 func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool) ([]client.WikiRow, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs query_rows")
+	limit = min(max(limit, 1), MaxWikiLimit)
+	connection, err := readableIndex()
+	if err != nil {
+		return nil, err
+	}
+	if connection == nil {
+		// Nothing to answer from: either this process has no index of its own
+		// or the one on disk is at another version. The status beside the rows
+		// says which.
+		return []client.WikiRow{}, nil
+	}
+	defer connection.Close()
+	ownership, err := currentSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	cache := mjimport.NativeScanCacheShared()
+	// Rows skipped as unclassifiable are logged by the visibility; the
+	// listing itself has no place to carry notices.
+	return queryRowsFrom(connection, query, limit, live, includeToolMatches, newQueryVisibility(&ownership, cache))
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -1073,11 +1147,222 @@ func QueryRows(query string, limit int, live map[string]struct{}, includeToolMat
 // checkpointed session that has not been materialized into controller state
 // in this daemon run.
 func MjolnirSessionIDs() (map[string]struct{}, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs mjolnir_session_ids")
+	connection, err := readableIndex()
+	if err != nil {
+		return nil, err
+	}
+	if connection == nil {
+		return map[string]struct{}{}, nil
+	}
+	defer connection.Close()
+	statement, err := connection.Prepare("SELECT DISTINCT session_id FROM files WHERE tool = ?1")
+	if err != nil {
+		return nil, fmt.Errorf("prepare Mjolnir SessionWiki discovery: %w", err)
+	}
+	defer statement.Close()
+	rows, err := statement.Query(mjolnirTool)
+	if err != nil {
+		return nil, fmt.Errorf("query Mjolnir SessionWiki discovery: %w", err)
+	}
+	defer rows.Close()
+	ids := map[string]struct{}{}
+	for rows.Next() {
+		var sessionID string
+		if err := rows.Scan(&sessionID); err != nil {
+			return nil, fmt.Errorf("read Mjolnir SessionWiki discovery: %w", err)
+		}
+		ids[sessionID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read Mjolnir SessionWiki discovery: %w", err)
+	}
+	return ids, nil
+}
+
+// readSnapshot is Rust's `connection.is_autocommit().then(||
+// connection.unchecked_transaction())`: a connection that is not inside a
+// transaction reads one snapshot for all the statements of a query. A
+// *store.Transaction is already inside one. release ends the snapshot.
+func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
+	connection, ok := conn.(*store.Connection)
+	if !ok {
+		return conn, func() {}, nil
+	}
+	transaction, err := connection.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	return transaction, func() {
+		// A read-only snapshot has nothing to lose; Rust drops it the same way.
+		_ = transaction.Rollback()
+	}, nil
 }
 
 func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, visibility *queryVisibility) ([]client.WikiRow, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs query_rows_from")
+	conn, release, err := readSnapshot(conn)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	limit = min(max(limit, 1), MaxWikiLimit)
+	query = strings.TrimSpace(query)
+	if query == "" {
+		recent, err := brokksessionwiki.Recent(conn, MaxWikiLimit, nil, nil, nil, true)
+		if err != nil {
+			return nil, fmt.Errorf("list recent SessionWiki sessions: %w", err)
+		}
+		visible := make([]client.WikiRow, 0, limit)
+		for _, row := range recent {
+			if len(visible) >= limit {
+				break
+			}
+			if visibility.isChildLenient(&row) {
+				continue
+			}
+			visible = append(visible, wikiRow(row, nil, live))
+		}
+		if err := fillSessionTags(conn, visible); err != nil {
+			return nil, err
+		}
+		return visible, nil
+	}
+	// Only a text search reads the FTS table; listing recent sessions must keep
+	// working while the tokenizer migrates.
+	if err := ensureSearchTokenizer(conn); err != nil {
+		return nil, err
+	}
+	// SessionWiki filters conversational roles before its candidate cap and
+	// session grouping. Native-child filtering still happens here, so
+	// over-fetch to keep children ranked first from shortening a page.
+	searchLimit := MaxWikiLimit
+	// One representative message per session, best rank first. The snippet is
+	// built later, only for the sessions that make the page, because building
+	// it for every duplicate message in the ranked scan is the expensive part.
+	var hits []searchCandidate
+	var matchExpression *string
+	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok {
+		candidates, err := searchCandidates(conn, fts, includeToolMatches, searchLimit)
+		if err != nil {
+			return nil, err
+		}
+		hits = candidates
+		matchExpression = &fts
+	}
+	rows := make([]client.WikiRow, 0, min(len(hits), limit))
+	found := map[string]struct{}{}
+	// A pasted session id names the session itself, so it ranks above the
+	// sessions that merely mention that id in their messages.
+	named, err := idLike(conn, query)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range named {
+		if len(rows) >= limit {
+			break
+		}
+		if visibility.isChildLenient(&row) {
+			continue
+		}
+		found[row.SessionID] = struct{}{}
+		rows = append(rows, wikiRow(row, nil, live))
+	}
+	if matchExpression != nil {
+		snippetOf, err := conn.Prepare("SELECT snippet(msgs, 0, char(2), char(3), char(8230), 18) FROM msgs WHERE msgs.rowid = ?1 AND msgs MATCH ?2")
+		if err != nil {
+			return nil, err
+		}
+		defer snippetOf.Close()
+		for _, hit := range hits {
+			if len(rows) >= limit {
+				break
+			}
+			if _, seen := found[hit.row.SessionID]; seen || visibility.isChildLenient(&hit.row) {
+				continue
+			}
+			var snippet string
+			if err := snippetOf.QueryRow(hit.messageID, *matchExpression).Scan(&snippet); err != nil {
+				return nil, err
+			}
+			plain := strings.NewReplacer("\u0002", "", "\u0003", "").Replace(snippet)
+			if redacted := brokksessionwiki.Redact(plain); redacted != plain {
+				snippet = redacted
+			}
+			found[hit.row.SessionID] = struct{}{}
+			rows = append(rows, wikiRow(hit.row, &snippet, live))
+		}
+	}
+	// SessionWiki searches message text alone, so a session known by a title
+	// or a project that is never said out loud would be unfindable. Those
+	// matches follow the full-text ones rather than displacing them.
+	if len(rows) < limit {
+		titled, err := namedLike(conn, query)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range titled {
+			if len(rows) >= limit {
+				break
+			}
+			if _, seen := found[row.SessionID]; seen || visibility.isChildLenient(&row) {
+				continue
+			}
+			found[row.SessionID] = struct{}{}
+			rows = append(rows, wikiRow(row, nil, live))
+		}
+	}
+	if err := fillSessionTags(conn, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// searchCandidate is the best-ranked message of one session for a search.
+type searchCandidate struct {
+	messageID int64
+	row       brokksessionwiki.SessionRow
+}
+
+// searchCandidates is one representative message per session in rank order,
+// at most limit of them.
+func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, limit int) ([]searchCandidate, error) {
+	statement, err := conn.Prepare(`SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.msg_count, f.kind, f.archived_at IS NOT NULL
+             FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
+             JOIN files f ON f.session_id = m.session_id
+             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) ORDER BY rank`)
+	if err != nil {
+		return nil, err
+	}
+	defer statement.Close()
+	includeTools := int64(0)
+	if includeToolMatches {
+		includeTools = 1
+	}
+	rows, err := statement.Query(fts, includeTools)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hits []searchCandidate
+	seen := map[string]struct{}{}
+	for rows.Next() {
+		var candidate searchCandidate
+		row := &candidate.row
+		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+			return nil, err
+		}
+		if _, duplicate := seen[row.SessionID]; duplicate {
+			continue
+		}
+		seen[row.SessionID] = struct{}{}
+		hits = append(hits, candidate)
+		if len(hits) >= limit {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return hits, nil
 }
 
 // textSearchMessageLimit is how many message rows one text search reads
@@ -1092,11 +1377,76 @@ const textSearchMessageLimit int64 = 20_000
 // match. Runs SQLite work, so callers on an event loop run it as blocking
 // work.
 func SessionTextMatches(query string, live map[string]struct{}) ([]client.SessionTextMatch, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs session_text_matches")
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []client.SessionTextMatch{}, nil
+	}
+	connection, err := readableIndex()
+	if err != nil {
+		return nil, err
+	}
+	if connection == nil {
+		return []client.SessionTextMatch{}, nil
+	}
+	defer connection.Close()
+	ownership, err := currentSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	return textMatchesIn(connection, query, live, &ownership)
 }
 
 func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, ownership *topLevelSnapshot) ([]client.SessionTextMatch, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs text_matches_in")
+	if err := ensureSearchTokenizer(conn); err != nil {
+		return nil, err
+	}
+	fulltext, ok := compileFTSMatch(parseQuery(query).groups)
+	if !ok {
+		return []client.SessionTextMatch{}, nil
+	}
+	type textMatchRow struct{ sessionID, path, role, kind string }
+	var rows []textMatchRow
+	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind
+         FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
+         JOIN files f ON f.session_id = m.session_id
+         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') LIMIT ?3`)
+	if err != nil {
+		return nil, err
+	}
+	defer statement.Close()
+	result, err := statement.Query(fulltext, mjolnirTool, textSearchMessageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer result.Close()
+	for result.Next() {
+		var row textMatchRow
+		if err := result.Scan(&row.sessionID, &row.path, &row.role, &row.kind); err != nil {
+			return nil, fmt.Errorf("search the indexed messages: %w", err)
+		}
+		rows = append(rows, row)
+	}
+	if err := result.Err(); err != nil {
+		return nil, fmt.Errorf("search the indexed messages: %w", err)
+	}
+	found := map[string]client.SessionTextMatchKind{}
+	for _, row := range rows {
+		if _, isLive := live[row.sessionID]; !isLive || ownership.ownsIndexedChild(row.sessionID, row.path, mjolnirTool, row.kind) {
+			continue
+		}
+		kind := client.SessionTextMatchKindAgent
+		if row.role == "user" {
+			kind = client.SessionTextMatchKindUser
+		}
+		if existing, seen := found[row.sessionID]; !seen || kind < existing {
+			found[row.sessionID] = kind
+		}
+	}
+	matches := make([]client.SessionTextMatch, 0, len(found))
+	for _, sessionID := range slices.Sorted(maps.Keys(found)) {
+		matches = append(matches, client.SessionTextMatch{SessionID: sessionID, Kind: found[sessionID]})
+	}
+	return matches, nil
 }
 
 // fillSessionTags fills in the target, profile and harness of every Mjolnir
@@ -1105,7 +1455,29 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, o
 // Only Mjolnir writes those tags, so a row from another tool keeps nil and is
 // not even asked about.
 func fillSessionTags(conn store.Queryer, rows []client.WikiRow) error {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs fill_session_tags")
+	var ids []string
+	for i := range rows {
+		if rows[i].Tool == mjolnirTool {
+			ids = append(ids, rows[i].ID)
+		}
+	}
+	found, err := TagsRead(conn, ids)
+	if err != nil {
+		return fmt.Errorf("read the indexed session metadata: %w", err)
+	}
+	for i := range rows {
+		if rows[i].Tool != mjolnirTool {
+			continue
+		}
+		session, ok := found[rows[i].ID]
+		if !ok {
+			continue
+		}
+		rows[i].Target = session.Target
+		rows[i].Profile = session.Profile
+		rows[i].Harness = session.Harness
+	}
+	return nil
 }
 
 // nameScanLimit is how far back a title or project match looks. Those
@@ -1122,13 +1494,108 @@ const nameScanLimit = 2_000
 // reading as ids. SessionWiki's Resolve matches Mjolnir and other tools'
 // short ids as well as Codex and Claude native ids.
 func idLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs id_like")
+	hexDigits := 0
+	onlyIDCharacters := true
+	for _, character := range query {
+		isHex := character < 0x80 && strings.ContainsRune("0123456789abcdefABCDEF", character)
+		if isHex {
+			hexDigits++
+		}
+		if !isHex && character != '-' {
+			onlyIDCharacters = false
+		}
+	}
+	if !onlyIDCharacters || hexDigits < core.ShortIDLen {
+		return []brokksessionwiki.SessionRow{}, nil
+	}
+	rows, err := brokksessionwiki.Resolve(conn, query)
+	if err != nil {
+		return nil, fmt.Errorf("look up a pasted session id: %w", err)
+	}
+	return rows, nil
 }
 
 // namedLike is the indexed sessions whose title or project contains the
 // query, ignoring case.
 func namedLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs named_like")
+	needle := strToLowercase(query)
+	statement, err := conn.Prepare(fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, msg_count, kind,
+                archived_at IS NOT NULL
+         FROM files ORDER BY started DESC LIMIT %d`, nameScanLimit))
+	if err != nil {
+		return nil, fmt.Errorf("prepare recent SessionWiki metadata scan: %w", err)
+	}
+	defer statement.Close()
+	result, err := statement.Query()
+	if err != nil {
+		return nil, fmt.Errorf("list recent SessionWiki metadata: %w", err)
+	}
+	defer result.Close()
+	var named []brokksessionwiki.SessionRow
+	for result.Next() {
+		var row brokksessionwiki.SessionRow
+		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+			return nil, fmt.Errorf("read recent SessionWiki metadata: %w", err)
+		}
+		if strings.Contains(strToLowercase(row.Title), needle) || strings.Contains(strToLowercase(row.Project), needle) {
+			named = append(named, row)
+		}
+	}
+	if err := result.Err(); err != nil {
+		return nil, fmt.Errorf("read recent SessionWiki metadata: %w", err)
+	}
+	return named, nil
+}
+
+// strToLowercase is Rust's str::to_lowercase: each character's full
+// lowercase mapping, where U+0130 becomes two characters and a capital
+// sigma ending a word becomes the final sigma.
+func strToLowercase(text string) string {
+	runes := []rune(text)
+	var lowered strings.Builder
+	for i, character := range runes {
+		switch {
+		case character == 'İ':
+			lowered.WriteString("i̇")
+		case character == 'Σ':
+			if caseIgnorableThenCased(runes[:i], true) && !caseIgnorableThenCased(runes[i+1:], false) {
+				lowered.WriteRune('ς')
+			} else {
+				lowered.WriteRune('σ')
+			}
+		default:
+			lowered.WriteRune(unicode.ToLower(character))
+		}
+	}
+	return lowered.String()
+}
+
+// caseIgnorableThenCased is whether the first character that is not
+// case-ignorable is cased, looking backwards through before when backwards.
+func caseIgnorableThenCased(runes []rune, backwards bool) bool {
+	for i := range runes {
+		character := runes[i]
+		if backwards {
+			character = runes[len(runes)-1-i]
+		}
+		if isCaseIgnorable(character) {
+			continue
+		}
+		return unicode.IsLower(character) || unicode.IsUpper(character) || unicode.IsTitle(character) ||
+			unicode.Is(unicode.Other_Lowercase, character) || unicode.Is(unicode.Other_Uppercase, character)
+	}
+	return false
+}
+
+// isCaseIgnorable is the Unicode Case_Ignorable property: the Word_Break
+// classes MidLetter, MidNumLet and Single_Quote, and the general categories
+// Mn, Me, Cf, Lm and Sk.
+func isCaseIgnorable(character rune) bool {
+	switch character {
+	case '\'', '.', ':', 0xB7, 0x387, 0x55F, 0x5F4, 0x2018, 0x2019, 0x2024, 0x2027, 0xFE13, 0xFE52, 0xFE55, 0xFF07, 0xFF0E, 0xFF1A:
+		return true
+	}
+	return unicode.In(character, unicode.Mn, unicode.Me, unicode.Cf, unicode.Lm, unicode.Sk)
 }
 
 // ChildSessionOwningNativeConversation is the sub-agent whose ownership view
@@ -1152,7 +1619,30 @@ func ChildSessionOwningNativeConversation(nativeSessionID string) (string, bool,
 // Brief is the briefing for one indexed session, or false when the id names
 // none.
 func Brief(id string, maxChars int) (string, bool, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs brief")
+	connection, err := readableIndex()
+	if err != nil {
+		return "", false, err
+	}
+	if connection == nil {
+		return "", false, nil
+	}
+	defer connection.Close()
+	ownership, err := currentSnapshot()
+	if err != nil {
+		return "", false, err
+	}
+	row, err := visibleRowByID(connection, id, &ownership, mjimport.NativeScanCacheShared())
+	if err != nil {
+		return "", false, err
+	}
+	if row == nil {
+		return "", false, nil
+	}
+	session, err := brokksessionwiki.SessionFromIndex(connection, row)
+	if err != nil {
+		return "", false, fmt.Errorf("read an indexed session: %w", err)
+	}
+	return brokksessionwiki.BriefMarkdown(session, maxChars, true), true, nil
 }
 
 // TranscriptHits is the passages of one indexed session that match query,
@@ -1163,11 +1653,159 @@ func Brief(id string, maxChars int) (string, bool, error) {
 // many messages were skipped before it. Each block's text is capped at
 // perMessageChars characters, keeping the window around its first match.
 func TranscriptHits(id string, query string, contextMessages int, perMessageChars int) (*client.WikiHitTranscript, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs transcript_hits")
+	connection, err := readableIndex()
+	if err != nil {
+		return nil, err
+	}
+	if connection == nil {
+		return nil, nil
+	}
+	defer connection.Close()
+	ownership, err := currentSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	row, err := visibleRowByID(connection, id, &ownership, mjimport.NativeScanCacheShared())
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, nil
+	}
+	hits, err := ftsHitTranscript(connection, row.SessionID, query, contextMessages, perMessageChars)
+	if err != nil {
+		return nil, err
+	}
+	return &hits, nil
 }
 
 func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs fts_hit_transcript")
+	conn, release, err := readSnapshot(conn)
+	if err != nil {
+		return client.WikiHitTranscript{}, err
+	}
+	defer release()
+	if err := ensureSearchTokenizer(conn); err != nil {
+		return client.WikiHitTranscript{}, err
+	}
+	messages, err := indexedMessagesLoad(conn, id)
+	if err != nil {
+		return client.WikiHitTranscript{}, err
+	}
+	indices := make(map[int64]int, len(messages))
+	for _, message := range messages {
+		indices[message.id] = message.i
+	}
+	spans := map[int][][2]int{}
+	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok && len(messages) > 0 {
+		var low, high sql.NullInt64
+		if err := conn.QueryRow("SELECT MIN(id), MAX(id) FROM messages WHERE session_id = ?1", id).Scan(&low, &high); err != nil {
+			return client.WikiHitTranscript{}, err
+		}
+		if !low.Valid {
+			return client.WikiHitTranscript{Blocks: []client.WikiHitBlock{}, OmittedAfter: len(messages)}, nil
+		}
+		highlights, err := highlightedMessages(conn, fts, low.Int64, high.Int64, id)
+		if err != nil {
+			return client.WikiHitTranscript{}, err
+		}
+		for _, highlighted := range highlights {
+			i, known := indices[highlighted.id]
+			if !known {
+				return client.WikiHitTranscript{}, fmt.Errorf("indexed message %d is not one of the session's messages", highlighted.id)
+			}
+			// Redact before removing highlight markers so offsets always refer to served text.
+			marked := brokksessionwiki.Redact(highlighted.marked)
+			var text strings.Builder
+			start := -1
+			var ranges [][2]int
+			for _, character := range marked {
+				switch character {
+				case '\u0002':
+					start = text.Len()
+				case '\u0003':
+					if start >= 0 {
+						ranges = append(ranges, [2]int{start, text.Len()})
+						start = -1
+					}
+				default:
+					text.WriteRune(character)
+				}
+			}
+			// Markers can interfere with credential recognition. Never serve or map a different redaction.
+			if i < len(messages) && messages[i].text == text.String() {
+				spans[i] = ranges
+			} else {
+				spans[i] = nil
+			}
+		}
+	}
+	spanKeys := slices.Sorted(maps.Keys(spans))
+	blocks := []client.WikiHitBlock{}
+	previous := -1
+	for _, message := range messages {
+		lowest := max(message.i-contextMessages, 0)
+		highest := math.MaxInt
+		if contextMessages <= math.MaxInt-message.i {
+			highest = message.i + contextMessages
+		}
+		at := sort.SearchInts(spanKeys, lowest)
+		if at == len(spanKeys) || spanKeys[at] > highest {
+			continue
+		}
+		text, hits, truncated := excerpt(message.text, spans[message.i], perMessageChars)
+		if hits == nil {
+			hits = [][2]int{}
+		}
+		omittedBefore := message.i
+		if previous >= 0 {
+			omittedBefore = message.i - previous - 1
+		}
+		blocks = append(blocks, client.WikiHitBlock{
+			Role:          message.role,
+			Text:          text,
+			Hits:          hits,
+			Truncated:     truncated,
+			OmittedBefore: omittedBefore,
+		})
+		previous = message.i
+	}
+	omittedAfter := len(messages)
+	if previous >= 0 {
+		omittedAfter = len(messages) - previous - 1
+	}
+	return client.WikiHitTranscript{Blocks: blocks, OmittedAfter: omittedAfter}, nil
+}
+
+// highlightedMessage is one matching message with its highlight markers.
+type highlightedMessage struct {
+	id     int64
+	marked string
+}
+
+// highlightedMessages is the conversational messages of one session that fts
+// matches, between the message ids low and high, with FTS5's highlight
+// markers (U+0002 and U+0003) around each match.
+func highlightedMessages(conn store.Queryer, fts string, low, high int64, sessionID string) ([]highlightedMessage, error) {
+	statement, err := conn.Prepare("SELECT m.id, highlight(msgs, 0, char(2), char(3)) FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid WHERE msgs MATCH ?1 AND msgs.rowid BETWEEN ?2 AND ?3 AND m.session_id = ?4 AND m.role IN ('user', 'assistant')")
+	if err != nil {
+		return nil, err
+	}
+	defer statement.Close()
+	rows, err := statement.Query(fts, low, high, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var highlights []highlightedMessage
+	for rows.Next() {
+		var row highlightedMessage
+		if err := rows.Scan(&row.id, &row.marked); err != nil {
+			return nil, err
+		}
+		highlights = append(highlights, row)
+	}
+	return highlights, rows.Err()
 }
 
 // ArchivedSession is what a restore needs from the index: the transcript as
@@ -1185,11 +1823,42 @@ type ArchivedSession struct {
 // cannot give the function and the ArchivedSession type one name): one
 // indexed session for restore, or nil when the id names none.
 func LoadArchivedSession(id string) (*ArchivedSession, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs archived_session")
+	connection, err := readableIndex()
+	if err != nil {
+		return nil, err
+	}
+	if connection == nil {
+		return nil, nil
+	}
+	defer connection.Close()
+	ownership, err := currentSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	row, err := visibleRowByID(connection, id, &ownership, mjimport.NativeScanCacheShared())
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, nil
+	}
+	return archivedSessionFromRow(connection, row)
 }
 
 func archivedSessionFromRow(conn store.Queryer, row *brokksessionwiki.SessionRow) (*ArchivedSession, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs archived_session_from_row")
+	session, err := brokksessionwiki.SessionFromIndex(conn, row)
+	if err != nil {
+		return nil, fmt.Errorf("read an indexed session: %w", err)
+	}
+	snapshot, err := snapshotOf(session)
+	if err != nil {
+		return nil, err
+	}
+	archived := &ArchivedSession{Title: session.Title, Snapshot: snapshot}
+	if directory, ok := projectDirectoryOf(session.Project); ok {
+		archived.ProjectDirectory = &directory
+	}
+	return archived, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1208,21 +1877,74 @@ func archivedSessionFromRow(conn store.Queryer, row *brokksessionwiki.SessionRow
 //
 // Pure over controller state, so the rule can be tested without a daemon.
 func SessionsReadyToArchive(sessions core.SnapshotMap[string, core.SessionRecord], subagents core.SnapshotMap[string, core.SubagentMetadata], now time.Time, olderThanDays uint32) []string {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs sessions_ready_to_archive")
+	state := core.NewStateState()
+	state.Sessions = sessions
+	state.Subagents = subagents
+	return SessionsReadyToArchiveFromState(&state, now, olderThanDays)
 }
 
-func checkpointMayBeOriginDelta(checkpoint *core.CheckpointMetadata) bool {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs checkpoint_may_be_origin_delta")
+func checkpointMayBeOriginDelta(metadata *core.CheckpointMetadata) bool {
+	usesOriginDelta, err := checkpoint.CheckpointArchiveUsesOriginDelta(metadata.ArchivePath)
+	if err == nil {
+		return usesOriginDelta
+	}
+	// Fail closed when an archive file exists on disk and cannot be read;
+	// return false only if confirmed absent so synthetic unit tests with
+	// non-existent paths continue to work.
+	_, statErr := os.Stat(metadata.ArchivePath)
+	return statErr == nil || !errors.Is(statErr, fs.ErrNotExist)
 }
 
+// ArchiveProtectsOwnedSessions is whether archiving sessionID must wait:
+// its environment ownership is unknown, it is a child its parent resumes
+// with, or a child outside its environment still depends on its row.
 func ArchiveProtectsOwnedSessions(state *core.StateState, sessionID string) (bool, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_protects_owned_sessions")
+	owns, known := state.OwnsEnvironment(sessionID)
+	if !known {
+		return true, nil
+	}
+	if owns {
+		child, err := store.LoadSubagent(sessionID)
+		if err != nil {
+			return false, err
+		}
+		if child != nil && child.ResumeWithParent {
+			return true, nil
+		}
+	}
+	peers, err := store.BoundEnvironmentMemberIDs(sessionID)
+	if err != nil {
+		return false, err
+	}
+	// Any child outside this environment is not deleted by the parent's archive
+	// teardown, so its `subagent_sessions.parent_session_id` FK still requires
+	// the parent row to remain intact until that child is removed first.
+	children, err := store.ListSubagents(sessionID)
+	if err != nil {
+		return false, err
+	}
+	for _, child := range children {
+		if !slices.Contains(peers, child.ChildSessionID) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // eligibleSessionsToArchiveFromState applies the archive job's ownership
 // protections to the age-based candidates.
 func eligibleSessionsToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) ([]string, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs eligible_sessions_to_archive_from_state")
+	eligible := []string{}
+	for _, id := range SessionsReadyToArchiveFromState(state, now, olderThanDays) {
+		protected, err := ArchiveProtectsOwnedSessions(state, id)
+		if err != nil {
+			return nil, err
+		}
+		if !protected {
+			eligible = append(eligible, id)
+		}
+	}
+	return eligible, nil
 }
 
 // ArchiveSelection is what the archive job may remove: Ready are the
@@ -1238,22 +1960,142 @@ type ArchiveSelection struct {
 // SelectSessionsToArchiveFromState selects the sessions the archive job may
 // remove, including its history-index gate.
 func SelectSessionsToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) (ArchiveSelection, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs select_sessions_to_archive_from_state")
+	candidates, err := eligibleSessionsToArchiveFromState(state, now, olderThanDays)
+	if err != nil {
+		return ArchiveSelection{}, err
+	}
+	return selectSessionsToArchiveWith(state, candidates, IndexedWithMessages)
 }
 
 func selectSessionsToArchiveWith(state *core.StateState, candidates []string, checkIndexed func([]string) (map[string]struct{}, error)) (ArchiveSelection, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs select_sessions_to_archive_with")
+	borrowedChildren := map[string]struct{}{}
+	for _, id := range candidates {
+		if owns, known := state.OwnsEnvironment(id); known && !owns {
+			borrowedChildren[id] = struct{}{}
+		}
+	}
+	topLevel := []string{}
+	for _, id := range candidates {
+		if _, borrowed := borrowedChildren[id]; !borrowed {
+			topLevel = append(topLevel, id)
+		}
+	}
+	indexed := map[string]struct{}{}
+	if len(topLevel) > 0 {
+		checked, err := checkIndexed(topLevel)
+		if err != nil {
+			return ArchiveSelection{}, err
+		}
+		indexed = checked
+	}
+	ready := []string{}
+	unindexed := []string{}
+	for _, id := range candidates {
+		_, borrowed := borrowedChildren[id]
+		_, isIndexed := indexed[id]
+		if borrowed || isIndexed {
+			ready = append(ready, id)
+		} else {
+			unindexed = append(unindexed, id)
+		}
+	}
+	return ArchiveSelection{Ready: ready, BorrowedChildren: borrowedChildren, Unindexed: unindexed}, nil
 }
 
+// SessionsReadyToArchiveFromState is SessionsReadyToArchive over a state.
 func SessionsReadyToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) []string {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs sessions_ready_to_archive_from_state")
+	sessions := &state.Sessions
+	subagents := &state.Subagents
+	cutoff := now.AddDate(0, 0, -int(olderThanDays))
+	aged := func(sessionID string) bool {
+		record := sessions.GetShared(sessionID)
+		if record == nil {
+			return false
+		}
+		if record.State != core.SessionStateStopped {
+			return false
+		}
+		updated, ok := parseTime(record.UpdatedAt)
+		if !ok || updated.After(cutoff) {
+			return false
+		}
+		checkout, err := state.Checkout(sessionID)
+		hasCheckout := err == nil
+		isManagedWorktree := false
+		hasRawPath := false
+		if hasCheckout {
+			if managed, ok := checkout.Effective().(core.CheckoutManagedWorktree); ok {
+				isManagedWorktree = managed.Worktree != nil && managed.Worktree.Kind.Equal(core.ManagedCheckoutKindWorktree)
+			}
+			// Preserve the historical child rule: its copied raw path counted
+			// as a raw checkout, even when the parent owns a managed clone.
+			if _, hasProject := checkout.ProjectDirectory(); hasProject {
+				switch checkout.(type) {
+				case core.CheckoutAttached, core.CheckoutBorrowed:
+					hasRawPath = true
+				}
+			}
+		}
+		isLegacyManagedWorktree := isManagedWorktree && !(record.Checkpoint != nil && checkpointMayBeOriginDelta(record.Checkpoint))
+		if isLegacyManagedWorktree || hasRawPath {
+			return true
+		}
+		publication := record.Publication
+		return record.Checkpoint != nil && publication != nil &&
+			publication.CheckpointSha256 == record.Checkpoint.Sha256 &&
+			publication.State == core.PublicationStatePublished &&
+			!publication.Dirty &&
+			!publication.Stashed
+	}
+	selected := []string{}
+	for sessionID := range sessions.Keys() {
+		if !aged(sessionID) {
+			continue
+		}
+		childrenAged := true
+		for child := range subagents.Values() {
+			if child.ParentSessionID != sessionID {
+				continue
+			}
+			// A child whose record is already gone holds nothing open.
+			if !sessions.ContainsKey(child.ChildSessionID) {
+				continue
+			}
+			if !aged(child.ChildSessionID) {
+				childrenAged = false
+				break
+			}
+		}
+		if childrenAged {
+			selected = append(selected, sessionID)
+		}
+	}
+	slices.Sort(selected)
+	slices.SortStableFunc(selected, func(left, right string) int {
+		return cmp.Compare(ancestorDepth(right, *subagents), ancestorDepth(left, *subagents))
+	})
+	return selected
 }
 
 // ancestorDepth is how many sub-agent parents a session has above it. Deeper
 // sessions are archived first so a parent never tears down a child the pass
 // still has to visit.
 func ancestorDepth(sessionID string, subagents core.SnapshotMap[string, core.SubagentMetadata]) int {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs ancestor_depth")
+	depth := 0
+	current := sessionID
+	// Bounded by the map: a cycle cannot outlive one pass over every entry.
+	for {
+		child := subagents.GetShared(current)
+		if child == nil {
+			break
+		}
+		depth++
+		if depth > subagents.Len() {
+			break
+		}
+		current = child.ParentSessionID
+	}
+	return depth
 }
 
 // ArchiveSpacePreview is the space every session uses now and, when
@@ -1274,19 +2116,58 @@ func ancestorDepth(sessionID string, subagents core.SnapshotMap[string, core.Sub
 // eligible is the archive job's selection rule, given the configuration, the
 // state, the time and the age in days.
 func ArchiveSpacePreview(olderThanDays *uint32, eligible func(*core.Config, *core.StateState, time.Time, uint32) ([]string, error)) (core.ArchiveSpacePreview, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_space_preview")
+	config, state, err := store.LoadConfigAndState()
+	if err != nil {
+		return core.ArchiveSpacePreview{}, fmt.Errorf("load the session records to size their storage: %w", err)
+	}
+	return archiveSpaceOverStateWith(
+		core.CurrentDataLayout().SessionsDir(),
+		&state,
+		time.Now().UTC(),
+		olderThanDays,
+		func(state *core.StateState, now time.Time, days uint32) ([]string, error) {
+			return eligible(&config, state, now, days)
+		},
+	)
 }
 
 // archiveSpaceOverStateWith is archiveSpaceOverState with the archive job's
 // selection rule passed in, so a test can size archives over a fixed set.
 func archiveSpaceOverStateWith(sessionsRoot string, state *core.StateState, now time.Time, olderThanDays *uint32, eligible func(*core.StateState, time.Time, uint32) ([]string, error)) (core.ArchiveSpacePreview, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_space_over_state_with")
+	sessions := &state.Sessions
+	preview := core.ArchiveSpacePreview{Sessions: sessions.Len()}
+	for sessionID, record := range sessions.All() {
+		preview.Bytes += sessionBytes(sessionsRoot, sessionID, record)
+	}
+	if olderThanDays != nil {
+		aged, err := eligible(state, now, *olderThanDays)
+		if err != nil {
+			return core.ArchiveSpacePreview{}, err
+		}
+		preview.ReclaimableSessions = len(aged)
+		for _, sessionID := range aged {
+			if record := sessions.GetShared(sessionID); record != nil {
+				preview.ReclaimableBytes += sessionBytes(sessionsRoot, sessionID, record)
+			}
+		}
+	}
+	return preview, nil
 }
 
 // sessionBytes is what archiving one session would free: its checkpoint
 // archive and its attachments. Anything already missing counts as zero.
 func sessionBytes(sessionsRoot string, sessionID string, record *core.SessionRecord) uint64 {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs session_bytes")
+	var checkpointBytes uint64
+	if record.Checkpoint != nil {
+		if metadata, err := os.Stat(record.Checkpoint.ArchivePath); err == nil && metadata.Mode().IsRegular() {
+			checkpointBytes = uint64(metadata.Size())
+		}
+	}
+	attachments, err := mjimport.DirectorySize(filepath.Join(sessionsRoot, sessionID, core.AttachmentDir))
+	if err != nil {
+		attachments = 0
+	}
+	return core.SaturatingAddUint64(checkpointBytes, attachments)
 }
 
 // IndexedWithMessages is which of sessionIDs the index holds under this
@@ -1296,7 +2177,32 @@ func sessionBytes(sessionsRoot string, sessionID string, record *core.SessionRec
 // own copy of a conversation SessionWiki has actually stored. Runs SQLite
 // work, so callers on an event loop run it as blocking work.
 func IndexedWithMessages(sessionIDs []string) (map[string]struct{}, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs indexed_with_messages")
+	connection, err := readableIndex()
+	if err != nil {
+		return nil, err
+	}
+	if connection == nil {
+		// An index this daemon cannot read holds nothing it may act on, and
+		// the archive job deletes data, so it must find nothing here.
+		return map[string]struct{}{}, nil
+	}
+	defer connection.Close()
+	sessionsDir := core.CurrentDataLayout().SessionsDir()
+	indexed := map[string]struct{}{}
+	for _, sessionID := range sessionIDs {
+		key := sessionsDir + "/" + sessionID
+		rows, err := brokksessionwiki.Resolve(connection, sessionID)
+		if err != nil {
+			return nil, fmt.Errorf("look up a stopped session in the SessionWiki index: %w", err)
+		}
+		for _, row := range rows {
+			if row.Tool == mjolnirTool && row.Path == key && row.MsgCount > 0 && !row.Archived {
+				indexed[sessionID] = struct{}{}
+				break
+			}
+		}
+	}
+	return indexed, nil
 }
 
 func openReadonly() (*store.Connection, error) {
@@ -1311,18 +2217,65 @@ func openReadonly() (*store.Connection, error) {
 // prefixes, which is right for a person typing and wrong for a client
 // passing an id back.
 func rowByID(conn store.Queryer, id string) (*brokksessionwiki.SessionRow, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs row_by_id")
+	rows, err := brokksessionwiki.Resolve(conn, id)
+	if err != nil {
+		return nil, fmt.Errorf("look up an indexed session: %w", err)
+	}
+	for i := range rows {
+		if rows[i].SessionID == id {
+			return &rows[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // visibleRowByID: explicit IDs obey the same visibility rule as search
 // results; a child found by standalone SessionWiki sync is hidden as though
 // it were absent.
 func visibleRowByID(conn store.Queryer, id string, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (*brokksessionwiki.SessionRow, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs visible_row_by_id")
+	row, err := rowByID(conn, id)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	child, err := isChild(row, ownership, cache)
+	if err != nil {
+		return nil, err
+	}
+	if child {
+		return nil, nil
+	}
+	return row, nil
 }
 
 func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]struct{}) client.WikiRow {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs wiki_row")
+	// Only this daemon's own sessions can be live here, and only under the key
+	// shape the adapter writes: the checkpoint directory and the session id.
+	var helSessionID *string
+	if row.Tool == mjolnirTool {
+		sessionID := row.Path[strings.LastIndex(row.Path, "/")+1:]
+		if _, isLive := live[sessionID]; isLive {
+			helSessionID = &sessionID
+		}
+	}
+	var nativeID *string
+	if id, ok := brokksessionwiki.NativeIDOf(row.Path); ok {
+		nativeID = &id
+	}
+	return client.WikiRow{
+		ID:           row.SessionID,
+		Tool:         row.Tool,
+		Project:      row.Project,
+		Title:        row.Title,
+		Started:      row.Started,
+		Msgs:         row.MsgCount,
+		Preview:      row.Preview,
+		Archived:     row.Archived,
+		NativeID:     nativeID,
+		Snippet:      snippet,
+		HelSessionID: helSessionID,
+		// Filled in by fillSessionTags from the index's own tags; the row
+		// itself does not carry them.
+	}
 }
 
 // projectDirectoryOf is the project a restored session should open.
@@ -1333,7 +2286,29 @@ func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]s
 // reduced to it. Any other path is used as it stands, and a path that no
 // longer exists is left for the caller to replace.
 func projectDirectoryOf(project string) (string, bool) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs project_directory_of")
+	if strings.TrimSpace(project) == "" {
+		return "", false
+	}
+	repository := project
+	for ancestor := project; ; {
+		if filepath.Base(ancestor) == ".mj" {
+			repository = filepath.Dir(ancestor)
+			if repository == "." && !strings.ContainsRune(ancestor, filepath.Separator) {
+				// Rust's parent of a bare `.mj` is the empty path, which is no directory.
+				return "", false
+			}
+			break
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			break
+		}
+		ancestor = parent
+	}
+	if info, err := os.Stat(repository); err != nil || !info.IsDir() {
+		return "", false
+	}
+	return repository, true
 }
 
 // snapshotOf rebuilds an indexed transcript as a canonical snapshot.
@@ -1344,7 +2319,91 @@ func projectDirectoryOf(project string) (string, bool) {
 // and are dropped, and a session with no user message at all cannot be
 // restored.
 func snapshotOf(session *brokksessionwiki.Session) (core.CanonicalSessionSnapshot, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs snapshot_of")
+	var startedMs int64
+	if session.Started != nil {
+		startedMs = session.Started.UnixMilli()
+	}
+	items := []core.CanonicalTranscriptItem{}
+	for _, message := range session.Messages {
+		text := strings.TrimSpace(message.Text)
+		if text == "" {
+			continue
+		}
+		// Compaction attaches assistant and tool items to the open turn, so an
+		// item before the first user message would be dropped anyway.
+		if len(items) == 0 && message.Role != brokksessionwiki.RoleUser {
+			continue
+		}
+		position := uint64(len(items)) + 1
+		var body core.CanonicalTranscriptBody
+		switch message.Role {
+		case brokksessionwiki.RoleUser:
+			content, err := core.SerdeJSON(map[string]any{"type": "text", "text": text})
+			if err != nil {
+				return core.CanonicalSessionSnapshot{}, err
+			}
+			body = core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{content}}
+		case brokksessionwiki.RoleAssistant:
+			chunk, err := core.SerdeJSON(map[string]any{"content": map[string]any{"type": "text", "text": text}})
+			if err != nil {
+				return core.CanonicalSessionSnapshot{}, err
+			}
+			body = core.CanonicalTranscriptBodyAgent{Chunks: []json.RawMessage{chunk}, Streaming: false}
+		default:
+			// New indexes retain the shared projection; legacy rows contain only a title.
+			call, terminalOutputs := transcript.IndexedToolCall(text, fmt.Sprintf("wiki-tool-%d", position))
+			body = core.CanonicalTranscriptBodyTool{
+				Call:            call,
+				TerminalOutputs: terminalOutputs,
+				TerminalRefs:    []string{},
+				Presentation:    nil,
+			}
+		}
+		createdAtMs := startedMs
+		if message.Ts != nil {
+			createdAtMs = message.Ts.UnixMilli()
+		}
+		// The validator wants an ordinal on agent messages and on nothing
+		// else; one event per item makes the item's own position right.
+		var ordinal *uint64
+		if _, agent := body.(core.CanonicalTranscriptBodyAgent); agent {
+			ordinal = &position
+		}
+		items = append(items, core.CanonicalTranscriptItem{
+			StableID:                  fmt.Sprintf("wiki-%d", position),
+			Position:                  position,
+			LatestContentEventOrdinal: ordinal,
+			CreatedAtMs:               createdAtMs,
+			LastChangedAtMs:           createdAtMs,
+			Body:                      body,
+		})
+	}
+	if len(items) == 0 {
+		return core.CanonicalSessionSnapshot{}, errors.New("the archived session has no prompt to restore from")
+	}
+
+	eventFrontier := uint64(len(items))
+	lastActivityAtMs := items[len(items)-1].LastChangedAtMs
+	var sessionTitle *string
+	if strings.TrimSpace(session.Title) != "" {
+		title := session.Title
+		sessionTitle = &title
+	}
+	// Not a relay frontier, so there is no recorded digest to carry. It has
+	// to be a well-formed non-genesis digest, and deriving it from the
+	// session makes two restores of one session agree.
+	digest := sha256.Sum256([]byte("sessionwiki:" + session.ID))
+	return core.CanonicalSessionSnapshot{
+		EventFrontier:       eventFrontier,
+		EventFrontierDigest: core.LowerHex(digest[:]),
+		Session: core.CanonicalSessionState{
+			Execution:        core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle},
+			LastActivityAtMs: &lastActivityAtMs,
+			SessionTitle:     sessionTitle,
+		},
+		Transcript:    items,
+		QueuedPrompts: []core.CanonicalQueuedPrompt{},
+	}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1391,7 +2450,26 @@ func (WikiContinuationImport) isWikiContinuation()  {}
 // the row's stored path and hasRecord says whether controller state still
 // holds a session with this id.
 func WikiContinuationOf(wikiID string, tool string, path string, hasRecord bool) (WikiContinuation, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs wiki_continuation")
+	if tool == mjolnirTool {
+		// `MjolnirAdapter.ParseKey` names the session by its own Mjolnir id,
+		// so a Mjolnir row's SessionWiki id is the session id.
+		if hasRecord {
+			return WikiContinuationResume{SessionID: wikiID}, nil
+		}
+		return WikiContinuationRestore{WikiID: wikiID}, nil
+	}
+	harness, ok := harnessForTool(tool)
+	if !ok {
+		return nil, fmt.Errorf("Mjolnir cannot continue a %s session", tool)
+	}
+	if reason := mjimport.NativeSourceImportIssue(harness, path); reason != nil {
+		return nil, errors.New(*reason)
+	}
+	nativeSessionID, ok := mjimport.NativeSessionIDFromPath(harness, path)
+	if !ok {
+		return nil, fmt.Errorf("no %s session id in the indexed path %s", tool, path)
+	}
+	return WikiContinuationImport{Harness: harness, NativeSessionID: nativeSessionID}, nil
 }
 
 // WikiSession is what one indexed session is, as far as continuing it is
@@ -1399,11 +2477,85 @@ func WikiContinuationOf(wikiID string, tool string, path string, hasRecord bool)
 // resume --wiki` and for `mj sessions --session` when the id names no
 // Mjolnir session.
 func WikiSession(wikiID string, knownSessions map[string]struct{}) (*client.WikiSessionInfo, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs wiki_session")
+	connection, err := readableIndex()
+	if err != nil {
+		return nil, err
+	}
+	if connection == nil {
+		return nil, nil
+	}
+	defer connection.Close()
+	ownership, err := currentSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	return wikiSessionFrom(connection, wikiID, knownSessions, &ownership, mjimport.NativeScanCacheShared())
 }
 
 func wikiSessionFrom(conn store.Queryer, wikiID string, knownSessions map[string]struct{}, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (*client.WikiSessionInfo, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs wiki_session_from")
+	row, err := visibleRowByID(conn, wikiID, ownership, cache)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	isMjolnir := row.Tool == mjolnirTool
+	var mjolnirSessionID *string
+	hasRecord := false
+	if isMjolnir {
+		sessionID := row.SessionID
+		mjolnirSessionID = &sessionID
+		_, hasRecord = knownSessions[sessionID]
+	}
+	var status client.WikiSessionStatus
+	switch {
+	case !isMjolnir:
+		status = client.WikiSessionStatusNative
+	case hasRecord:
+		status = client.WikiSessionStatusMine
+	default:
+		status = client.WikiSessionStatusArchived
+	}
+	var tags MjTags
+	if isMjolnir {
+		found, err := TagsRead(conn, []string{row.SessionID})
+		if err != nil {
+			return nil, fmt.Errorf("read the indexed session metadata: %w", err)
+		}
+		tags = found[row.SessionID]
+	}
+	// Only an archived row is continued by restoring its transcript, and a
+	// restore needs a prompt to open the first turn.
+	nothingToRestore := false
+	if status == client.WikiSessionStatusArchived {
+		indexed, err := brokksessionwiki.SessionFromIndex(conn, row)
+		if err != nil {
+			return nil, fmt.Errorf("read an indexed session: %w", err)
+		}
+		nothingToRestore = !hasPrompt(indexed)
+	}
+	var harness *core.HarnessKind
+	if tags.Harness != nil {
+		if parsed, err := core.ParseHarnessKind(*tags.Harness); err == nil {
+			harness = &parsed
+		}
+	}
+	if harness == nil && !isMjolnir {
+		if kind, ok := harnessForTool(row.Tool); ok {
+			harness = &kind
+		}
+	}
+	return &client.WikiSessionInfo{
+		WikiID:           row.SessionID,
+		Tool:             row.Tool,
+		Path:             row.Path,
+		Status:           status,
+		MjolnirSessionID: mjolnirSessionID,
+		ProfileID:        tags.Profile,
+		TargetTemplateID: tags.Target,
+		Harness:          harness,
+		Title:            row.Title,
+		Project:          row.Project,
+		NothingToRestore: nothingToRestore,
+	}, nil
 }
 
 // hasPrompt reports whether an indexed transcript holds a prompt, which is
