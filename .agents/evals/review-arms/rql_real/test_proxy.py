@@ -68,15 +68,24 @@ class ProxyIntegration(unittest.TestCase):
                 rejected = request(6, 'tools/call', {'name':'analyze_diff','arguments':{'target':fix}})
                 self.assertIn('error', rejected)
                 request(7, 'tools/call', {'name':'analyze_diff','arguments':{}})
+                blast = request(9, 'tools/call', {'name':'blast_radius','arguments':{}})
             finally:
                 process.stdin.close()
                 process.wait(timeout=120)
                 self.assertEqual(process.returncode, 0, process.stderr.read().decode())
             rows = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertTrue(any(row.get('event') == 'ready' for row in rows))
-            self.assertEqual({row['rpc_id'] for row in rows if row.get('status')}, {8,3,4,5,6,7})
-            self.assertEqual(next(row for row in rows if row.get('rpc_id') == 7)['arguments'], {'base':base,'target':intro})
-            first_row = next(row for row in rows if row.get('rpc_id') == 3)
+            self.assertEqual({row['rpc_id'] for row in rows if row.get('status')}, {8,3,4,5,6,7,9})
+            forwarded = next(row for row in rows if row.get('rpc_id') == 3 and row.get('status') == 'forwarded')
+            self.assertEqual(forwarded['arguments'], {'patterns':['intro_function']})
+            self.assertEqual(forwarded['tool'], 'search_symbols')
+            self.assertEqual(next(row for row in rows if row.get('rpc_id') == 7 and row.get('status') == 'forwarded')['arguments'], {'base':base,'target':intro})
+            blast_row = next(row for row in rows if row.get('rpc_id') == 9 and row.get('status') != 'forwarded')
+            analysis = blast['result']['structuredContent']['analysis']
+            incomplete = analysis['graph_completion'] == 'incomplete' or bool(analysis['paths_outside_file_graph']) or bool(analysis['incomplete_reasons'])
+            self.assertEqual(blast_row['completeness'], 'incomplete' if incomplete else 'complete')
+            self.assertEqual(blast_row['incomplete_reasons'], analysis['incomplete_reasons'])
+            first_row = next(row for row in rows if row.get('rpc_id') == 3 and row.get('status') != 'forwarded')
             self.assertEqual(first_row['status'], 'is_error' if first['result'].get('isError') else 'ok')
             self.assertTrue(first_row['delivered'])
             self.assertGreater(first_row['response_bytes'], 0)
@@ -125,7 +134,7 @@ for line in sys.stdin:
             self.assertEqual(process.returncode, 0, process.stderr.read().decode())
             self.assertEqual(len(response['result']['structuredContent']['results'][0]), 131072)
             rows = [json.loads(line) for line in log.read_text().splitlines()]
-            row = next(x for x in rows if x.get('rpc_id') == 1)
+            row = next(x for x in rows if x.get('rpc_id') == 1 and x.get('status') != 'forwarded')
             self.assertGreater(row['response_bytes'], 65536)
             self.assertTrue(row['delivered'])
 
@@ -229,3 +238,70 @@ for line in sys.stdin:
             process.stdin.close()
             process.stdout.close()
             process.stderr.close()
+
+    def exercise_delivery_shutdown(self, mode):
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake = root / 'fake'
+            started = root / 'started'
+            pidfile = root / 'pid'
+            log = root / 'log'
+            fake.write_text(f'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("id") == "__review_arms_readiness__":
+        print(json.dumps({{"jsonrpc":"2.0","id":m["id"],"result":{{"structuredContent":{{"results":[]}}}}}}), flush=True)
+    elif m.get("method") == "tools/call":
+        pathlib.Path({str(started)!r}).write_text("started")
+        if {mode!r} == "crash":
+            sys.exit(42)
+        print(json.dumps({{"jsonrpc":"2.0","id":m["id"],"result":{{"structuredContent":{{"results":["x" * 131072]}}}}}}), flush=True)
+''')
+            fake.chmod(0o755)
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(log), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if mode == 'delivery_failure':
+                process.stdout.close()
+            process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_code"}}\n')
+            process.stdin.flush()
+            deadline = time.monotonic() + 10
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(started.exists())
+            pid = int(pidfile.read_text())
+            if mode == 'unread':
+                # Wait until the reader has begun writing to the undrained pipe.
+                selector = selectors.DefaultSelector()
+                selector.register(process.stdout, selectors.EVENT_READ)
+                self.assertTrue(selector.select(5))
+                process.stdin.close()
+            code = process.wait(timeout=10)
+            if mode != 'unread':
+                self.assertNotEqual(code, 0)
+                process.stdin.close()
+            else:
+                self.assertEqual(code, 0)
+                process.stdout.close()
+            process.stderr.close()
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            if mode == 'delivery_failure':
+                row = next(row for row in rows if row.get('rpc_id') == 1 and row.get('status') != 'forwarded')
+                self.assertEqual(row['status'], 'disconnected')
+                self.assertFalse(row['delivered'])
+
+    def test_unread_large_response_does_not_block_disconnect(self):
+        self.exercise_delivery_shutdown('unread')
+
+    def test_child_crash_during_call_is_reported(self):
+        self.exercise_delivery_shutdown('crash')
+
+    def test_failed_delivery_is_logged(self):
+        self.exercise_delivery_shutdown('delivery_failure')

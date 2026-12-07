@@ -36,6 +36,7 @@ def main():
     ready = threading.Event()
     stopped = threading.Event()
     closing = threading.Event()
+    teardown_lock = threading.Lock()
     probe_id = '__review_arms_readiness__'
 
     def log(**values):
@@ -45,6 +46,32 @@ def main():
                                 toolsets='extended|symbol|diff'), **values)
         with lock, open(args.log, 'a', encoding='utf-8') as output:
             output.write(encoded(row) + '\n')
+
+    def teardown(client_close):
+        # The first caller exits the process. Later callers block here instead
+        # of returning, so the main thread cannot end the interpreter (and kill
+        # the daemon thread doing the teardown) before cleanup finishes.
+        teardown_lock.acquire()
+        closing.set()
+        ready.set()
+        terminated = False
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+            terminated = True
+        except ProcessLookupError:
+            pass
+        try:
+            code = child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+                terminated = True
+            except ProcessLookupError:
+                pass
+            code = child.wait()
+        log(event='exit', code=code)
+        own_signal = terminated and code in (-signal.SIGTERM, -signal.SIGKILL)
+        os._exit(0 if client_close and (code == 0 or own_signal) else 1)
 
     def send_child(message):
         with child_lock:
@@ -76,18 +103,37 @@ def main():
                     request = pending.pop(identifier, None) if 'id' in message else None
                 if request and request['method'] == 'tools/list' and 'result' in message:
                     message['result']['tools'] = [t for t in message['result']['tools'] if t.get('name') in TOOLS]
-                send_client(message)
+                delivered = True
+                try:
+                    send_client(message)
+                except (BrokenPipeError, OSError):
+                    delivered = False
                 if request and request['method'] == 'tools/call':
                     result = message.get('result', {})
                     body = result.get('structuredContent') or {}
                     reasons = result.get('_meta', {}).get('io.bifrost/incomplete', {}).get('completion', {}).get('reasons', [])
                     diagnostics = body.get('diagnostics', [])
                     codes = {d.get('code') for d in diagnostics if isinstance(d, dict) and d.get('code')}
-                    incomplete = bool(reasons) or any(isinstance(d, dict) and d.get('impact') == 'incomplete' for d in diagnostics)
+                    top_reasons = body.get('incomplete_reasons', [])
+                    for item in top_reasons if isinstance(top_reasons, list) else []:
+                        reason = item.get('code') or item.get('reason') if isinstance(item, dict) else item
+                        if isinstance(reason, str):
+                            reasons.append(reason)
+                    incomplete = body.get('complete') is False or bool(reasons) or any(isinstance(d, dict) and d.get('impact') == 'incomplete' for d in diagnostics)
+                    complete = body.get('complete') is True
                     if request['tool'] == 'flow_query':
                         values = body.get('results', [])
                         incomplete |= body.get('kind') in ('incomplete', 'unsupported')
                         incomplete |= any(isinstance(v, dict) and isinstance(v.get('completeness'), dict) and v['completeness'].get('kind') != 'complete' for v in values)
+                    if request['tool'] == 'blast_radius':
+                        analysis = body.get('analysis', {})
+                        if isinstance(analysis, dict):
+                            incomplete |= analysis.get('graph_completion') == 'incomplete' or bool(analysis.get('paths_outside_file_graph'))
+                            complete = analysis.get('graph_completion') == 'complete' and not analysis.get('paths_outside_file_graph')
+                            for reason in analysis.get('incomplete_reasons', []):
+                                if isinstance(reason, str):
+                                    reasons.append(reason)
+                            incomplete |= bool(analysis.get('incomplete_reasons'))
                     if request['tool'] == 'analyze_diff':
                         analysis = body.get('call_analysis', {})
                         incomplete |= any(isinstance(v, dict) and v.get('complete') is False for v in analysis.values()) if isinstance(analysis, dict) else False
@@ -101,25 +147,24 @@ def main():
                         arguments_sha256=hashlib.sha256(encoded(request['arguments']).encode()).hexdigest(),
                         pinned={'base':args.base,'target':args.intro} if request['tool'] in ('analyze_diff','blast_radius') else None,
                         wall_ms=round((time.monotonic()-request['start'])*1000),
-                        status='rpc_error' if 'error' in message else 'is_error' if result.get('isError') else 'ok',
+                        status='disconnected' if not delivered else 'rpc_error' if 'error' in message else 'is_error' if result.get('isError') else 'ok',
                         rows=len(body['results']) if isinstance(body.get('results'), list) else None,
-                        truncated=body.get('truncated'), completeness='incomplete' if incomplete else 'unknown',
+                        truncated=body.get('truncated'), completeness='incomplete' if incomplete else 'complete' if complete else 'unknown',
                         diagnostic_codes=sorted(codes),
                         incomplete_reasons=reasons, response_bytes=len(line),
                         text_bytes=len(encoded(result.get('content', [])).encode()),
-                        structured_bytes=len(encoded(body).encode()), delivered=True)
+                        structured_bytes=len(encoded(body).encode()), delivered=delivered)
+                if not delivered:
+                    teardown(False)
         finally:
             stopped.set()
             ready.set()
             if not closing.is_set():
                 log(event='unexpected_exit')
-                if child.poll() is None:
-                    child.terminate()
-                    child.wait()
-                os._exit(1)
+                teardown(False)
 
     log(event='start')
-    reader = threading.Thread(target=response_reader)
+    reader = threading.Thread(target=response_reader, daemon=True)
     reader.start()
     calls = queue.Queue()
 
@@ -153,11 +198,15 @@ def main():
                 try:
                     child.stdin.write((encoded(message) + '\n').encode())
                     child.stdin.flush()
+                    log(rpc_id=message['id'], tool=record['tool'], arguments=record['arguments'],
+                        arguments_sha256=hashlib.sha256(encoded(record['arguments']).encode()).hexdigest(),
+                        pinned={'base': args.base, 'target': args.intro} if record['tool'] in ('analyze_diff', 'blast_radius') else None,
+                        status='forwarded', delivered=False)
                 except BrokenPipeError:
                     if not closing.is_set():
                         raise
 
-    sender = threading.Thread(target=call_sender)
+    sender = threading.Thread(target=call_sender, daemon=True)
     sender.start()
     try:
         for line in sys.stdin.buffer:
@@ -214,31 +263,7 @@ def main():
                     pending[identifier] = record
             send_child(message)
     finally:
-        closing.set()
-        ready.set()
-        calls.put(None)
-        # EOF cancels the connection, including a child blocked in a tool call.
-        terminated = False
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-            terminated = True
-        except ProcessLookupError:
-            pass
-        try:
-            code = child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            terminated = True
-            code = child.wait()
-        sender.join()
-        try:
-            child.stdin.close()
-        except BrokenPipeError:
-            pass
-        reader.join()
-        log(event='exit', code=code)
-        if code and not (terminated and code in (-signal.SIGTERM, -signal.SIGKILL)):
-            sys.exit(1)
+        teardown(True)
 
 
 if __name__ == '__main__':
