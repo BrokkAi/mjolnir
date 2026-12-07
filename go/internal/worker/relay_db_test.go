@@ -53,7 +53,30 @@ func dbCommit(db *relayDB, state *core.RelaySnapshot, events []core.RelayEvent, 
 func dbOpen(root string) (*relayDB, core.RelaySnapshot) {
 	db, snapshot, err := relayDBOpenOrMigrate(root, "test")
 	dbNoErr(err)
+	dbEmptyMaps(&snapshot)
 	return db, snapshot
+}
+
+func dbNonNilMap[K comparable, V any](entries map[K]V) map[K]V {
+	if entries == nil {
+		return map[K]V{}
+	}
+	return entries
+}
+
+// dbEmptyMaps makes the snapshot's maps empty rather than nil, as every
+// BTreeMap of a Rust RelaySnapshot is, so a test can insert into any of them.
+func dbEmptyMaps(s *core.RelaySnapshot) {
+	s.PendingElicitations = dbNonNilMap(s.PendingElicitations)
+	s.CancelSteerReceivers = dbNonNilMap(s.CancelSteerReceivers)
+	s.NativeAgents = dbNonNilMap(s.NativeAgents)
+	s.CommandRetention = dbNonNilMap(s.CommandRetention)
+	s.DeliveredMailboxEventKeys = dbNonNilMap(s.DeliveredMailboxEventKeys)
+	s.MailboxPromptContexts = dbNonNilMap(s.MailboxPromptContexts)
+	s.QuotaPromptContexts = dbNonNilMap(s.QuotaPromptContexts)
+	s.SteeredPromptContexts = dbNonNilMap(s.SteeredPromptContexts)
+	s.FrozenPromptContexts = dbNonNilMap(s.FrozenPromptContexts)
+	s.ActiveUserShells = dbNonNilMap(s.ActiveUserShells)
 }
 
 func dbClose(db *relayDB) { dbNoErr(db.conn.Close()) }
@@ -146,7 +169,7 @@ func TestSnapshotDiffPreservesOptionState(t *testing.T) {
 	state.StoreID = &empty
 	replay := map[string]core.NativeAgent{}
 	state.NativeAgentReplay = &replay
-	state.PendingElicitations["unknown"] = nil
+	state.PendingElicitations = map[string]*core.ElicitationRequest{"unknown": nil}
 	dbPersist(conn, nil, &state)
 	dbEqual(t, dbMust(relayDBLoadSnapshot(conn)), state)
 	previous := state.Clone()
@@ -847,7 +870,9 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	s.FormatVersion = 35
 	s.ConfigOptions = []acpschema.SessionConfigOption{dbDecode[acpschema.SessionConfigOption](
 		`{"id":"thinking","name":"Thinking","type":"select","currentValue":"on","options":[{"value":"on","name":"On"}]}`)}
-	s.AgentCapabilities = &acpschema.AgentCapabilities{}
+	// Rust's AgentCapabilities::default(), whose nested capabilities are present.
+	capabilities := dbDecode[acpschema.AgentCapabilities](`{"loadSession":false,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":false},"mcpCapabilities":{"http":false,"sse":false},"sessionCapabilities":{},"auth":{}}`)
+	s.AgentCapabilities = &capabilities
 	info := dbDecode[acpschema.Implementation](`{"name":"agent","version":"1"}`)
 	s.AgentInfo = &info
 	runtimeID := "runtime"

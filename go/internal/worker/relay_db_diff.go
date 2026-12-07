@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -152,6 +153,24 @@ var relayDBOtherFields = []string{
 	"pending_elicitations", "delivered_mailbox_event_keys",
 }
 
+// relayDBEncodeField is serde_json::to_value of one snapshot field on its own,
+// which writes a Vec or map as [] or {} however it is empty. SerdeJSON makes a
+// nil slice or map empty only inside a struct, array, slice or map, so the
+// field is encoded as the one element of a slice and the brackets dropped.
+// A nil pointer (an Option) still writes null.
+func relayDBEncodeField(value any) ([]byte, error) {
+	if value == nil {
+		return []byte("null"), nil
+	}
+	holder := reflect.MakeSlice(reflect.SliceOf(reflect.TypeOf(value)), 1, 1)
+	holder.Index(0).Set(reflect.ValueOf(value))
+	encoded, err := core.SerdeJSON(holder.Interface())
+	if err != nil {
+		return nil, err
+	}
+	return encoded[1 : len(encoded)-1], nil
+}
+
 func relayDBWritePart(tx relayDBExecer, part *relayDBPart, snapshot *core.RelaySnapshot) error {
 	var payload strings.Builder
 	payload.WriteByte('{')
@@ -159,7 +178,7 @@ func relayDBWritePart(tx relayDBExecer, part *relayDBPart, snapshot *core.RelayS
 		if index > 0 {
 			payload.WriteByte(',')
 		}
-		encoded, err := core.SerdeJSON(field.value(snapshot))
+		encoded, err := relayDBEncodeField(field.value(snapshot))
 		if err != nil {
 			return err
 		}
