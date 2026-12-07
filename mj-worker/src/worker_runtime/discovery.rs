@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::acp::{self, AcceptedSessionConfig, CommandRequest, LaunchSpec, RuntimeEvent};
 use crate::relay::NativeSessionHistory;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use mj_core::config::{ExecutionPolicy, HarnessKind};
 use mj_core::worker_launch::{ProfileConfig, ProfileProbeSpec};
 use std::path::Path;
@@ -171,13 +171,13 @@ async fn probe_with_close_timeout(
     ));
     let discovery = tokio::time::timeout(Duration::from_secs(240), async {
         let mut warning = String::new();
+        let mut fault = String::new();
         let mut initial_models = None;
         loop {
-            match updates
-                .recv()
-                .await
-                .context("discovery harness stopped before reporting choices")?
-            {
+            let Some(event) = updates.recv().await else {
+                return DiscoveryOutcome::HarnessStopped { warning, fault };
+            };
+            match event {
                 RuntimeEvent::SessionConfigured { config_options } if initial_models.is_none() => {
                     let models = acp::session_config_choices(&config_options, "model");
                     // An advertised value is probed as given: the daemon
@@ -195,15 +195,22 @@ async fn probe_with_close_timeout(
                             })
                     }) {
                         initial_models = Some(models);
-                        commands
+                        let sent = commands
                             .send(CommandRequest::SetConfig {
                                 request_id: "discover-model".into(),
                                 key: "model".into(),
                                 value,
                             })
-                            .await?;
+                            .await;
+                        if sent.is_err() {
+                            return DiscoveryOutcome::HarnessStopped { warning, fault };
+                        }
                     } else {
-                        return Ok(discovered(harness, config_options, models));
+                        return DiscoveryOutcome::Ready(discovered(
+                            harness,
+                            config_options,
+                            models,
+                        ));
                     }
                 }
                 RuntimeEvent::ConfigApplied {
@@ -211,7 +218,7 @@ async fn probe_with_close_timeout(
                     config_options,
                     ..
                 } if request_id == "discover-model" => {
-                    return Ok(discovered(
+                    return DiscoveryOutcome::Ready(discovered(
                         harness,
                         config_options,
                         initial_models.take().unwrap_or_default(),
@@ -219,19 +226,21 @@ async fn probe_with_close_timeout(
                 }
                 RuntimeEvent::CommandRejected { message, .. }
                 | RuntimeEvent::CommandInterrupted { message, .. } => {
-                    bail!("discover model configuration: {message}")
+                    return DiscoveryOutcome::Failed(anyhow::anyhow!(
+                        "discover model configuration: {message}"
+                    ));
                 }
-                RuntimeEvent::Warning { message } | RuntimeEvent::SessionFault { message } => {
-                    warning = message
+                RuntimeEvent::Warning { message } => warning = message,
+                RuntimeEvent::SessionFault { message } => fault = message,
+                RuntimeEvent::Stopped => {
+                    return DiscoveryOutcome::HarnessStopped { warning, fault };
                 }
-                RuntimeEvent::Stopped => bail!("discovery harness stopped: {warning}"),
                 _ => {}
             }
         }
     })
     .await
-    .context("profile discovery timed out")
-    .and_then(|result| result);
+    .unwrap_or_else(|_| DiscoveryOutcome::Failed(anyhow::anyhow!("profile discovery timed out")));
     // Keep draining while the runtime shuts down; it can emit more than one
     // channel's worth of final events. The supervisor owns process cleanup.
     let cleanup = async {
@@ -249,8 +258,8 @@ async fn probe_with_close_timeout(
         }
     };
     let cleanup = match tokio::time::timeout(close_timeout, cleanup).await {
-        Ok(result) => result,
-        Err(_) => {
+        Ok(result) => CleanupResult::Runtime(result),
+        Err(_) => CleanupResult::TimedOut({
             shutdown.cancel();
             // Closing the transport lets the supervisor terminate its process group.
             let stopped = async {
@@ -262,12 +271,10 @@ async fn probe_with_close_timeout(
                 }
             };
             match tokio::time::timeout(Duration::from_secs(10), stopped).await {
-                Ok(Ok(())) => Err(anyhow::anyhow!(
-                    "profile discovery close timed out; harness terminated"
-                )),
-                Ok(Err(error)) => {
-                    Err(error.context("terminate profile discovery after close timeout"))
+                Ok(Ok(())) => {
+                    anyhow::anyhow!("profile discovery close timed out; harness terminated")
                 }
+                Ok(Err(error)) => error.context("terminate profile discovery after close timeout"),
                 Err(_) => {
                     task.abort();
                     match task.await {
@@ -279,24 +286,86 @@ async fn probe_with_close_timeout(
                         }
                         _ => {}
                     }
-                    Err(anyhow::anyhow!(
-                        "profile discovery forced shutdown timed out"
-                    ))
+                    anyhow::anyhow!("profile discovery forced shutdown timed out")
                 }
             }
-        }
+        }),
     };
     preserve_discovery(discovery, cleanup)
 }
 
+/// How the discovery conversation with the harness ended.
+enum DiscoveryOutcome {
+    Ready(ProfileConfig),
+    Failed(anyhow::Error),
+    /// The harness exited or closed its event stream first. The real cause
+    /// is whatever the runtime task returned, so it is read from cleanup.
+    HarnessStopped {
+        warning: String,
+        /// The runtime's report of its own failure. When cleanup returns the
+        /// failure itself, this repeats it.
+        fault: String,
+    },
+}
+
+/// How shutting the harness down ended.
+enum CleanupResult {
+    /// The runtime task completed; an error is the harness's own failure.
+    Runtime(Result<()>),
+    /// The harness did not close in time and was terminated.
+    TimedOut(anyhow::Error),
+}
+
 fn preserve_discovery(
-    discovery: Result<ProfileConfig>,
-    cleanup: Result<()>,
+    discovery: DiscoveryOutcome,
+    cleanup: CleanupResult,
 ) -> Result<ProfileConfig> {
-    if let Err(error) = cleanup {
-        tracing::warn!(discovery_succeeded = discovery.is_ok(), error = %format!("{error:#}"), "profile discovery cleanup failed");
+    let warn_cleanup = |discovery_succeeded: bool, error: &anyhow::Error| {
+        tracing::warn!(discovery_succeeded, error = %format!("{error:#}"), "profile discovery cleanup failed");
+    };
+    match discovery {
+        DiscoveryOutcome::Ready(config) => {
+            if let CleanupResult::Runtime(Err(error)) | CleanupResult::TimedOut(error) = &cleanup {
+                warn_cleanup(true, error);
+            }
+            Ok(config)
+        }
+        DiscoveryOutcome::Failed(error) => {
+            if let CleanupResult::Runtime(Err(cleanup)) | CleanupResult::TimedOut(cleanup) =
+                &cleanup
+            {
+                warn_cleanup(false, cleanup);
+            }
+            Err(error)
+        }
+        DiscoveryOutcome::HarnessStopped { warning, fault } => match cleanup {
+            CleanupResult::Runtime(Err(cause)) => {
+                // The bridge's raw stderr is for the log; the caller gets
+                // the cause alone.
+                tracing::warn!(error = %acp::worker_exit_reason(&cause), "profile discovery harness failed");
+                let mut reason = acp::worker_exit_cause(&cause);
+                if !warning.is_empty() && !reason.contains(&warning) {
+                    reason = format!("{warning}: {reason}");
+                }
+                Err(anyhow::anyhow!("{reason}"))
+            }
+            cleanup => {
+                if let CleanupResult::TimedOut(error) = &cleanup {
+                    warn_cleanup(false, error);
+                }
+                let detail = if fault.is_empty() { warning } else { fault };
+                if detail.is_empty() {
+                    Err(anyhow::anyhow!(
+                        "discovery harness stopped before reporting choices"
+                    ))
+                } else {
+                    Err(anyhow::anyhow!(
+                        "discovery harness stopped before reporting choices: {detail}"
+                    ))
+                }
+            }
+        },
     }
-    discovery
 }
 
 fn discovered(
@@ -373,13 +442,85 @@ mod tests {
     #[test]
     fn discovery_cleanup_errors_do_not_replace_results() {
         let config = discovered(mj_core::config::HarnessKind::Kimi, vec![], vec![]);
-        assert!(preserve_discovery(Ok(config), Err(anyhow::anyhow!("cleanup failure"))).is_ok());
+        assert!(
+            preserve_discovery(
+                DiscoveryOutcome::Ready(config),
+                CleanupResult::Runtime(Err(anyhow::anyhow!("cleanup failure")))
+            )
+            .is_ok()
+        );
         let error = preserve_discovery(
-            Err(anyhow::anyhow!("original discovery failure")),
-            Err(anyhow::anyhow!("cleanup failure")),
+            DiscoveryOutcome::Failed(anyhow::anyhow!("original discovery failure")),
+            CleanupResult::Runtime(Err(anyhow::anyhow!("cleanup failure"))),
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "original discovery failure");
+    }
+
+    fn test_launch(root: &Path, script: &Path) -> LaunchSpec {
+        LaunchSpec {
+            operator_away: Default::default(),
+            imported_logins: None,
+            login_identity: Default::default(),
+            bridge_spec_path: None,
+            subagent_policy: mj_core::subagent::SubagentPolicy::Native,
+            managed_subagent: false,
+            instruction_role: None,
+            subagent_mcp_socket: None,
+            util_mcp_socket: None,
+            clear_context_request: None,
+            context_restore: None,
+            goal_recovery: Default::default(),
+            command: "python3".into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            environment: Default::default(),
+            cwd: root.to_owned(),
+            additional_directories: vec![],
+            project_memory: None,
+            extra_mcp_servers: vec![],
+            resume_session: None,
+            native_session_history: NativeSessionHistory::LoadBeforeReplace,
+            accepted_config: Arc::new(Mutex::new(AcceptedSessionConfig::default())),
+            initial_model: None,
+            harness: mj_core::config::HarnessKind::Kimi,
+            execution_policy: ExecutionPolicy::ConfiguredApprovals,
+            discovery: false,
+            approval_choices: Default::default(),
+            acp_activity: Default::default(),
+            step_clock: Default::default(),
+            tools_in_flight: Default::default(),
+            terminal_owner: None,
+            turn_context: Default::default(),
+            verdict: None,
+            stall_policy: None,
+        }
+    }
+
+    // Hard-won: #1801: discovery replaced the bridge's startup error with
+    // "discovery harness stopped before reporting choices".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discovery_reports_bridge_startup_cause_without_raw_stderr() {
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("harness.py");
+        std::fs::write(
+            &script,
+            "import sys\nsys.stderr.write('token sk-secret-diagnostic\\n')\nsys.stderr.flush()\nsys.exit(3)\n",
+        )
+        .unwrap();
+        let error = probe(test_launch(root.path(), &script), None)
+            .await
+            .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(!text.contains("stopped before reporting choices"), "{text}");
+        assert!(!text.contains("ACP runtime failed:"), "{text}");
+        // Raw bridge stderr is for the log, never the returned error.
+        assert!(!text.contains("ACP bridge stderr"), "{text}");
+        assert!(!text.contains("sk-secret-diagnostic"), "{text}");
+        assert!(
+            text.contains("ACP bridge exited with exit status: 3"),
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -418,42 +559,7 @@ for line in sys.stdin:
     else: result = {}
     print(json.dumps({'jsonrpc':'2.0','id':ident,'result':result}), flush=True)
 "#).unwrap();
-        let launch = LaunchSpec {
-            operator_away: Default::default(),
-            imported_logins: None,
-            login_identity: Default::default(),
-            bridge_spec_path: None,
-            subagent_policy: mj_core::subagent::SubagentPolicy::Native,
-            managed_subagent: false,
-            instruction_role: None,
-            subagent_mcp_socket: None,
-            util_mcp_socket: None,
-            clear_context_request: None,
-            context_restore: None,
-            goal_recovery: Default::default(),
-            command: "python3".into(),
-            args: vec![script.to_string_lossy().into_owned()],
-            environment: Default::default(),
-            cwd: root.path().to_owned(),
-            additional_directories: vec![],
-            project_memory: None,
-            extra_mcp_servers: vec![],
-            resume_session: None,
-            native_session_history: NativeSessionHistory::LoadBeforeReplace,
-            accepted_config: Arc::new(Mutex::new(AcceptedSessionConfig::default())),
-            initial_model: None,
-            harness: mj_core::config::HarnessKind::Kimi,
-            execution_policy: ExecutionPolicy::ConfiguredApprovals,
-            discovery: false,
-            approval_choices: Default::default(),
-            acp_activity: Default::default(),
-            step_clock: Default::default(),
-            tools_in_flight: Default::default(),
-            terminal_owner: None,
-            turn_context: Default::default(),
-            verdict: None,
-            stall_policy: None,
-        };
+        let launch = test_launch(root.path(), &script);
         let defaults = probe(launch.clone(), None).await.unwrap();
         assert_eq!(defaults.model.as_deref(), Some("default"));
         assert_eq!(defaults.efforts[0].value, "low");

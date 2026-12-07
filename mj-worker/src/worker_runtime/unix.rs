@@ -1023,14 +1023,6 @@ async fn start_bridge(
     Ok(started)
 }
 
-struct AbortTaskOnDrop(tokio::task::AbortHandle);
-
-impl Drop for AbortTaskOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 struct CancelPreparationOnDrop(CancellationToken);
 
 impl Drop for CancelPreparationOnDrop {
@@ -2544,9 +2536,37 @@ pub async fn run_daemon(root: PathBuf, config: WorkerLaunchConfig) -> Result<()>
     run_daemon_owned(&owner, config).await
 }
 
+struct AbortSlotOnDrop(std::sync::OnceLock<tokio::task::AbortHandle>);
+
+impl Drop for AbortSlotOnDrop {
+    fn drop(&mut self) {
+        if let Some(clients) = self.0.get() {
+            clients.abort();
+        }
+    }
+}
+
 pub async fn run_daemon_owned(
     owner: &super::WorkerRootOwner,
+    config: WorkerLaunchConfig,
+) -> Result<()> {
+    // Clients watch their connection for the worker's death and then read its
+    // exit record, so the record is written before they are disconnected. The
+    // body never disconnects them on a failure; dropping `clients` does, after
+    // recording on an ordinary error and immediately if this future is cancelled.
+    let clients = AbortSlotOnDrop(std::sync::OnceLock::new());
+    let result = run_daemon_body(owner, config, &clients.0).await;
+    if let Err(error) = &result {
+        owner.record_exit_error(error);
+    }
+    drop(clients);
+    result
+}
+
+async fn run_daemon_body(
+    owner: &super::WorkerRootOwner,
     mut config: WorkerLaunchConfig,
+    clients: &std::sync::OnceLock<tokio::task::AbortHandle>,
 ) -> Result<()> {
     let root = owner.root().to_owned();
     if !super::supports_worker_integrations()
@@ -2947,7 +2967,7 @@ pub async fn run_daemon_owned(
         },
         fatal_tx.clone(),
     ));
-    let _abort_clients_on_drop = AbortTaskOnDrop(client_task.abort_handle());
+    let _ = clients.set(client_task.abort_handle());
 
     let preparation_setup = HarnessPreparationSetup {
         dispatch_wake: dispatch_wake_tx.clone(),
@@ -2988,7 +3008,6 @@ pub async fn run_daemon_owned(
         fatal = fatal_rx.recv() => {
             relay.quiesce_shutdown.close();
             stop_preparation(&preparation_cancel, &mut prep_task).await;
-            client_task.abort();
             return Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
                 .context("relay durable state became unwritable"));
         }
@@ -3027,7 +3046,6 @@ pub async fn run_daemon_owned(
                     && let Err(persist_error) = durable.mark_in_place_harness_failed_after_commit(&operation_id, &store_id, message)
                 { tracing::warn!(%persist_error, "could not persist committed reload preparation failure"); }
             }).await;
-            client_task.abort();
             return Err(error);
         }
         Ok(PreparationOutcome::Cancelled(dispatch_wakes)) => {
@@ -3044,7 +3062,6 @@ pub async fn run_daemon_owned(
                 }
                 fatal = fatal_rx.recv() => {
                     relay.quiesce_shutdown.close();
-                    client_task.abort();
                     return Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
                         .context("relay durable state became unwritable"));
                 }
@@ -3074,7 +3091,6 @@ pub async fn run_daemon_owned(
                 )
                 .await;
             }
-            client_task.abort();
             return Err(anyhow::anyhow!("harness preparation task stopped: {error}"));
         }
     };
@@ -3228,17 +3244,35 @@ pub async fn run_daemon_owned(
             return finish_accepted_suspend(&relay, client_task, root, suspend_session_id, request)
                 .await;
         }
-        // Includes a harness that did not open its session: the coordinator's
-        // typed startup failure ends the worker and reaches the exit record.
+        // Flush before disconnecting clients so either an ACP failure or a
+        // shutdown-flush failure is written to `worker-exit.json` before any
+        // client observes EOF. After clients are gone, flush once more to
+        // settle any deferred acknowledgement that raced the disconnect.
+        let flush = relay.write(|relay| relay.flush_for_clean_shutdown()).await;
+        let result = match (acp_result, flush) {
+            (Err(error), Err(flush_error)) => {
+                tracing::warn!(%flush_error, "clean-shutdown relay flush failed after ACP error");
+                Err(error)
+            }
+            (Err(error), Ok(())) => Err(error),
+            (Ok(()), Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        };
+        if let Err(error) = &result {
+            owner.record_exit_error(error);
+        }
         client_task.abort();
         let _ = client_task.await;
-        let flush = relay.write(|relay| relay.flush_for_clean_shutdown()).await;
-        if acp_result.is_ok() {
-            flush?;
-        } else if let Err(error) = flush {
-            tracing::warn!(%error, "clean-shutdown relay flush failed after ACP error");
+        let final_flush = relay.write(|relay| relay.flush_for_clean_shutdown()).await;
+        if result.is_ok() {
+            final_flush?;
+        } else if let Err(error) = final_flush {
+            tracing::warn!(
+                %error,
+                "clean-shutdown relay flush failed after client disconnect"
+            );
         }
-        return acp_result;
+        return result;
     }
     if let Err(error) = &acp_result {
         tracing::warn!(%error, "ACP stopped with an error after the relay closed");
@@ -3248,7 +3282,6 @@ pub async fn run_daemon_owned(
     tokio::select! {
         fatal = fatal_rx.recv() => {
             relay.quiesce_shutdown.close();
-            client_task.abort();
             Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
                 .context("relay durable state became unwritable"))
         }

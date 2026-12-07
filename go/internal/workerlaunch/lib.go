@@ -43,7 +43,7 @@ import (
 
 // lossyText is Rust's String::from_utf8_lossy for command output.
 func lossyText(data []byte) string {
-	return strings.ToValidUTF8(string(data), "�")
+	return core.LossyUTF8(data)
 }
 
 // rustLines is Rust's str::lines: lines split at `\n`, a trailing `\r`
