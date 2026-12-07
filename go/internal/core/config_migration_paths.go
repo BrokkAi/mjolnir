@@ -135,3 +135,21 @@ func PathStartsWith(path, base string) bool { return pathStartsWith(path, base) 
 // spelled there, after the components of base; false when base is not a
 // component prefix of path.
 func PathStripPrefix(path, base string) (string, bool) { return pathStripPrefix(path, base) }
+
+// PathComponentText is one component of a path as Rust's Path::components
+// yields it: its text, and whether it is a Normal component (not a prefix,
+// root, `.` or `..`).
+type PathComponentText struct {
+	Text   string
+	Normal bool
+}
+
+// PathComponentTexts is Rust's Path::components of path.
+func PathComponentTexts(path string) []PathComponentText {
+	components := pathComponents(path)
+	texts := make([]PathComponentText, len(components))
+	for i, component := range components {
+		texts[i] = PathComponentText{Text: component.text, Normal: component.kind == pathComponentNormal}
+	}
+	return texts
+}
