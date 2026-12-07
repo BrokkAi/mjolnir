@@ -1028,8 +1028,8 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			return false, err
 		}
 
-		// Rust's select is biased: the startup deadline, then wakes, then
-		// events come first when several are ready.
+		// Rust's select is biased: the startup deadline, then wakes, then an
+		// expired text flush, then events come first when several are ready.
 		var action func() (bool, error)
 		if startupC != nil {
 			select {
@@ -1042,6 +1042,13 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			select {
 			case <-dispatchWakes.receive():
 				action = onWake
+			default:
+			}
+		}
+		if action == nil && textC != nil {
+			select {
+			case <-textC:
+				action = onPendingText
 			default:
 			}
 		}

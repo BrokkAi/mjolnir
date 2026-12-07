@@ -4405,6 +4405,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if err := func() error {
 					guard := relay.Lock()
 					defer guard.Unlock()
+					// Started is published under this lock, so the check
+					// that decides who owns the lifecycle work is repeated
+					// under it.
+					currentPreparation = preparation.Borrow()
+					if !currentPreparation.isPending() {
+						return nil
+					}
 					if err := guard.DispatchPreparationLifecycle(); err != nil {
 						return err
 					}

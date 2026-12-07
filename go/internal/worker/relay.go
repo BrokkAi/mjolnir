@@ -2367,7 +2367,9 @@ func (r *DurableRelay) RecordObservation(observation core.RelayObservation) (uin
 const coalesceFlushBytes = 16 * 1024
 
 // coalesceFlushDelay is how long a buffered chunk waits for an adjacent one
-// before the coordinator journals it.
+// before it is journaled: by the coordinator's timer, or by the next chunk
+// that arrives after the deadline, so a stream that never pauses cannot
+// hold its first chunk back.
 const coalesceFlushDelay = 50 * time.Millisecond
 
 // bufferSessionText holds a streamed text chunk to join the next adjacent
@@ -2425,7 +2427,8 @@ func (r *DurableRelay) bufferSessionText(commandID *string, update *acpschema.Se
 			firstBufferedAt: time.Now(),
 		}
 	}
-	if r.pendingTextChunk != nil && r.pendingTextChunk.bufferedBytes >= coalesceFlushBytes {
+	if pending := r.pendingTextChunk; pending != nil &&
+		(pending.bufferedBytes >= coalesceFlushBytes || time.Since(pending.firstBufferedAt) >= coalesceFlushDelay) {
 		if err := r.flushPendingTextChunk(); err != nil {
 			return false, err
 		}

@@ -2635,6 +2635,16 @@ func TestCoalescingFlushesOnSizeAndNonmergeableBoundary(t *testing.T) {
 		AgentThoughtChunk: &thought,
 	})
 	rtEqual(t, relay.LatestOrdinal(), first+1)
-	rtNoErr(relay.flushForCleanShutdown())
+	// An expired pending chunk flushes immediately even when another mergeable
+	// chunk arrives continuously without a quiet pause.
+	relay.pendingTextChunk.firstBufferedAt = relay.pendingTextChunk.firstBufferedAt.Add(-60 * time.Millisecond)
+	continued := acpschema.ContentChunk{Content: journalTestTextBlock(" continued")}
+	journalTestSessionUpdate(t, relay, acpschema.SessionUpdate{
+		Kind:              acpschema.SessionUpdateKindAgentThoughtChunk,
+		AgentThoughtChunk: &continued,
+	})
+	if relay.pendingTextChunk != nil {
+		t.Fatal("an expired chunk must flush when the next one arrives")
+	}
 	rtEqual(t, relay.LatestOrdinal(), first+2)
 }
