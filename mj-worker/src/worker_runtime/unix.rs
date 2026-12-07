@@ -2885,16 +2885,25 @@ pub async fn run_daemon_owned(
     });
     let preparation_cancel = CancellationToken::new();
     let (dispatch_wake_tx, dispatch_wake_rx) = mpsc::channel(1);
-    #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .context("install worker shutdown signal handler")?;
-    #[cfg(unix)]
-    let terminate = async {
-        terminate.recv().await;
+    struct TerminateSignal {
+        #[cfg(unix)]
+        inner: tokio::signal::unix::Signal,
+    }
+    impl TerminateSignal {
+        async fn recv(&mut self) {
+            #[cfg(unix)]
+            {
+                self.inner.recv().await;
+            }
+            #[cfg(not(unix))]
+            std::future::pending::<()>().await;
+        }
+    }
+    let mut terminate = TerminateSignal {
+        #[cfg(unix)]
+        inner: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .context("install worker shutdown signal handler")?,
     };
-    #[cfg(windows)]
-    let terminate = std::future::pending::<()>();
-    tokio::pin!(terminate);
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
     // The adoption regression loses only its controller before this worker
@@ -2986,7 +2995,7 @@ pub async fn run_daemon_owned(
         _ = &mut ctrl_c => {
             return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, Some((&preparation_cancel, &mut prep_task))).await;
         }
-        _ = &mut terminate => {
+        _ = terminate.recv() => {
             return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, Some((&preparation_cancel, &mut prep_task))).await;
         }
     };
@@ -3041,7 +3050,7 @@ pub async fn run_daemon_owned(
                 _ = &mut ctrl_c => {
                     return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, None).await;
                 }
-                _ = &mut terminate => {
+                _ = terminate.recv() => {
                     return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, None).await;
                 }
             }
@@ -3159,7 +3168,7 @@ pub async fn run_daemon_owned(
                 let _ = acp_task.await;
                 None
             }
-            _ = &mut terminate => {
+            _ = terminate.recv() => {
                 suspend_request = relay.quiesce_shutdown.close_and_wait().await;
                 acp_shutdown.cancel();
                 stop_failed_coordinator(&mut event_task).await;
@@ -3249,7 +3258,7 @@ pub async fn run_daemon_owned(
             relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
             Ok(())
         }
-        _ = &mut terminate => {
+        _ = terminate.recv() => {
             relay.quiesce_shutdown.close();
             client_task.abort();
             let _ = client_task.await;
