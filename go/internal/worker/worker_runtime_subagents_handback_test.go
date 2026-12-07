@@ -157,7 +157,7 @@ func TestPendingHandbackCheckWithholdsPublicationAndRepeatIsForwardedWithoutHTTP
 		excluded := endpoint.clone()
 		excluded.subagentKind = kind
 		report := handbackReport("excluded")
-		result, err := excluded.checkHandback(context.Background(), &report)
+		result, err := excluded.checkHandback(context.Background(), &report, nil)
 		subagentsMust(t, err)
 		if result != nil {
 			t.Fatalf("%v must not be checked", kind)
@@ -286,7 +286,7 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 	}
 	repeatStarted := time.Now()
 	repeat := handbackReport("repeat")
-	result, err := endpoint.checkHandback(context.Background(), &repeat)
+	result, err := endpoint.checkHandback(context.Background(), &repeat, nil)
 	subagentsMust(t, err)
 	if result != nil {
 		t.Fatal("the spent check is not asked again")

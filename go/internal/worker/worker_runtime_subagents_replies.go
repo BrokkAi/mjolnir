@@ -95,6 +95,14 @@ func (e *SubagentEndpoint) importLegacyResults() error {
 }
 
 func (e *SubagentEndpoint) acknowledgeReplies(ids []string, caller bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	guard, err := e.tryEnterQuiesceMutation()
+	if err != nil {
+		return err
+	}
+	defer releaseRequestMutation(guard)
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
