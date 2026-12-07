@@ -55,10 +55,16 @@ func (r *DurableRelay) Handle(envelope core.RelayRequestEnvelope) core.RelayResp
 // completed read can report that the row did not exist (a nil inner
 // pointer).
 func (r *DurableRelay) handleWithAntigravityStopBaseline(envelope core.RelayRequestEnvelope, observedBaselineDigest **[32]byte) core.RelayResponseEnvelope {
+	return r.handleWithPreparation(envelope, observedBaselineDigest, nil)
+}
+
+// handleWithPreparation answers envelope; an attach it answers reports
+// harnessPreparation, which lives outside the relay.
+func (r *DurableRelay) handleWithPreparation(envelope core.RelayRequestEnvelope, observedBaselineDigest **[32]byte, harnessPreparation core.HarnessPreparation) core.RelayResponseEnvelope {
 	before := r.timing
 	method := core.RelayRequestMethodName(envelope.Request)
 	requestID := envelope.RequestID
-	body, err := r.handleInner(&envelope, observedBaselineDigest)
+	body, err := r.handleInner(&envelope, observedBaselineDigest, harnessPreparation)
 	if err != nil {
 		body = core.RelayResponseBodyError{Error: core.RelayProtocolError{
 			Code:      core.RelayErrorCodeInternal,
@@ -99,7 +105,7 @@ func (r *DurableRelay) handleWithAntigravityStopBaseline(envelope core.RelayRequ
 
 // envelopeRejection is the answer to an envelope the relay refuses before
 // handling it, or nil: a usable request ID, protocol negotiation, and a
-// method this peer's protocol version admits. TakeDeferredAttach consults the
+// method this peer's protocol version admits. takeRawAttach consults the
 // same checks so an attach it defers is one the normal path would have
 // accepted.
 func (r *DurableRelay) envelopeRejection(envelope *core.RelayRequestEnvelope) core.RelayResponseBody {
@@ -133,7 +139,7 @@ func (r *DurableRelay) envelopeRejection(envelope *core.RelayRequestEnvelope) co
 	return core.RelayProtocolRejection(envelope)
 }
 
-func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observedBaselineDigest **[32]byte) (core.RelayResponseBody, error) {
+func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observedBaselineDigest **[32]byte, harnessPreparation core.HarnessPreparation) (core.RelayResponseBody, error) {
 	if body := r.envelopeRejection(envelope); body != nil {
 		return body, nil
 	}
@@ -151,7 +157,7 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = core.RelayResponsePayloadAntigravityStopObserved{}
 	case core.RelayRequestAttach:
-		answer, refusal, err := r.attach(request.AfterOrdinal, request.AfterDigest, request.KnownStateDigest)
+		answer, refusal, err := r.attach(request.AfterOrdinal, request.AfterDigest, request.KnownStateDigest, harnessPreparation)
 		if err != nil {
 			return nil, err
 		}
@@ -481,20 +487,34 @@ func (r *DurableRelay) InstallPromptContext(text string) error {
 	return r.commitSnapshot(next)
 }
 
-func (r *DurableRelay) attach(afterOrdinal uint64, afterDigest string, knownStateDigest *string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
-	state := r.OperationalState()
-	plan := r.replayPlan()
-	return plan.attach(afterOrdinal, afterDigest, state, knownStateDigest)
-}
-
-func (r *DurableRelay) acknowledge(throughOrdinal uint64, throughDigest string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
-	plan := r.replayPlan()
-	if err := plan.validateCursor(throughOrdinal, throughDigest); err != nil {
+func (r *DurableRelay) attach(afterOrdinal uint64, afterDigest string, knownStateDigest *string, harnessPreparation core.HarnessPreparation) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
+	if err := r.validateDBCursor(afterOrdinal, afterDigest); err != nil {
 		refusal := core.NewRelayProtocolError(
 			core.RelayErrorCodeDesynchronized,
 			relayErrorDisplay(err),
 			false,
-			plan.desynchronizedDetail(throughOrdinal, throughDigest),
+			r.dbDesynchronizedDetail(afterOrdinal, afterDigest),
+		)
+		return nil, &refusal, nil
+	}
+	raw, err := r.prepareRawAttach("", 0, afterOrdinal, afterDigest, knownStateDigest, harnessPreparation)
+	if err != nil {
+		return nil, nil, err
+	}
+	payload, err := raw.finishPayload()
+	if err != nil {
+		return nil, nil, err
+	}
+	return payload, nil, nil
+}
+
+func (r *DurableRelay) acknowledge(throughOrdinal uint64, throughDigest string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
+	if err := r.validateDBCursor(throughOrdinal, throughDigest); err != nil {
+		refusal := core.NewRelayProtocolError(
+			core.RelayErrorCodeDesynchronized,
+			relayErrorDisplay(err),
+			false,
+			r.dbDesynchronizedDetail(throughOrdinal, throughDigest),
 		)
 		return nil, &refusal, nil
 	}
@@ -533,8 +553,6 @@ func relayErrorDisplay(err error) string {
 	switch err := err.(type) {
 	case *relayContextError:
 		return err.context
-	case *unreadableSpanError:
-		return err.span.Error()
 	}
 	return err.Error()
 }

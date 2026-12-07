@@ -17,7 +17,6 @@ package worker
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -83,22 +82,12 @@ func chaosSizes(random *rand.Rand, low, high, minLen, maxLen int) []int {
 	return sizes
 }
 
-// chaosSealOverride sets the seal threshold for the rest of the test (Rust's
-// SealOverride guard).
-func chaosSealOverride(t *testing.T, limit uint64) {
-	setSealByteLimitOverride(&limit)
-	t.Cleanup(func() { setSealByteLimitOverride(nil) })
-}
-
 // buildActiveJournal builds a single-segment (active-only) journal of
 // len(sizes) v2 records and returns the root plus the truth set in order.
 // Sealing is disabled so every record lands in active.jsonl with a
 // predictable layout.
 func buildActiveJournal(t *testing.T, sizes []int) (string, []chaosRecord) {
 	t.Helper()
-	limit := uint64(math.MaxUint64)
-	setSealByteLimitOverride(&limit)
-	defer setSealByteLimitOverride(nil)
 	temp := t.TempDir()
 	var truth []chaosRecord
 	relay := journalTestOpen(t, temp, session, "1.0.0")
@@ -106,6 +95,7 @@ func buildActiveJournal(t *testing.T, sizes []int) (string, []chaosRecord) {
 		ordinal := journalTestWarning(t, relay, strings.Repeat("x", size))
 		truth = append(truth, chaosRecord{ordinal: ordinal, digest: relay.LatestDigest()})
 	}
+	exportLegacyRoot(relay)
 	return temp, truth
 }
 
@@ -353,22 +343,11 @@ func TestAcknowledgedFrontierSurvivesGeneratedMultisegmentFaults(t *testing.T) {
 		ackSeed := random.Uint64()
 		faultKind := random.IntN(6)
 
-		chaosSealOverride(t, 384)
 		temp := t.TempDir()
 		relay := journalTestOpen(t, temp, session, "1.0.0")
 		var truth []chaosRecord
 		for _, size := range prefixSizes {
 			appendWarning(t, relay, &truth, size)
-		}
-
-		sealed := 0
-		for _, path := range journalFiles(t, temp) {
-			if relayJournalIsGz(path) {
-				sealed++
-			}
-		}
-		if sealed < 2 {
-			t.Fatal("generated history must cross multiple sealed segments")
 		}
 
 		var acknowledged chaosRecord
@@ -394,7 +373,30 @@ func TestAcknowledgedFrontierSurvivesGeneratedMultisegmentFaults(t *testing.T) {
 			appendWarning(t, relay, &truth, size)
 		}
 
+		exportLegacyRoot(relay)
+
+		// Export writes one active file; seal two prefixes to exercise legacy
+		// multi-segment recovery with the exact records exported by SQLite.
 		active := activePath(temp)
+		bytes := journalTestReadFile(t, active)
+		ranges := lineRanges(bytes)
+		if len(ranges) >= 3 {
+			firstEnd := ranges[len(ranges)/3-1]
+			secondEnd := ranges[2*len(ranges)/3-1]
+			cut1 := firstEnd.start + firstEnd.length
+			cut2 := secondEnd.start + secondEnd.length
+			journal, _ := journalTestPath(temp)
+			for _, segment := range [][]byte{bytes[:cut1], bytes[cut1:cut2]} {
+				journalTestWriteFile(t, active, segment)
+				metadata, err := inspectRelayJournalFile(active, false)
+				if err != nil || metadata == nil {
+					t.Fatalf("inspect the exported segment: %v", err)
+				}
+				rtNoErr(sealActiveRelaySegment(journal, metadata))
+			}
+			journalTestWriteFile(t, active, bytes[cut2:])
+		}
+
 		lastUnacknowledged := func() (chaosActiveEvent, bool) {
 			events := activeEvents(t, active)
 			for index := len(events) - 1; index >= 0; index-- {

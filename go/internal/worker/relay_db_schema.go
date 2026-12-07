@@ -111,6 +111,23 @@ func relayDBOpenConnectionAt(path string) (*relayDBConnection, error) {
 	return conn, nil
 }
 
+// relayDBOpenInspection opens the database file at path for an inspection:
+// one connection, with only the options in query (the modes `mode=rwc` and
+// `mode=ro&immutable=1`) and none of the relay's own settings.
+func relayDBOpenInspection(path string, query string) (*relayDBConnection, error) {
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, query))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	pinned, err := db.Conn(context.Background())
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &relayDBConnection{db: db, conn: pinned}, nil
+}
+
 func relayDBCreateSchema(conn relayDBExecer) error {
 	_, err := conn.Exec(`
         CREATE TABLE meta (

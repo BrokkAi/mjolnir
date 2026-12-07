@@ -47,6 +47,8 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 	"github.com/BurntSushi/toml"
+	sqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -6180,11 +6182,29 @@ func TestALiveWorkerStopsASecondDaemonBeforeItTouchesDurableState(t *testing.T) 
 	relay := runtimeRelayOpen(t, root, "1.0.0")
 	_, err := relay.RecordObservation(core.RelayObservationWarning{Message: "recorded by the live worker"})
 	runtimeRelayMust(t, err)
+	relay.Shutdown()
 
-	// A torn tail is exactly what a startup recovery would rewrite.
-	journal := filepath.Join(root, core.RelayJournalDir, "active.jsonl")
-	torn := append(runtimeRelayReadFile(t, journal), []byte("{\"ordinal\":2,\"truncated\"")...)
-	runtimeRelayWriteFile(t, journal, torn)
+	paths := []string{"relay.db", "relay.db-wal", core.RelayStateFile}
+	type durableFile struct {
+		contents []byte
+		modified time.Time
+		present  bool
+	}
+	snapshotFiles := func() []durableFile {
+		files := make([]durableFile, len(paths))
+		for index, name := range paths {
+			path := filepath.Join(root, name)
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			info, err := os.Stat(path)
+			runtimeRelayMust(t, err)
+			files[index] = durableFile{contents: contents, modified: info.ModTime(), present: true}
+		}
+		return files
+	}
+	before := snapshotFiles()
 	exitRecord := filepath.Join(root, "worker-exit.json")
 	runtimeRelayWriteFile(t, exitRecord, []byte("{\"reason\":\"earlier life\"}"))
 	live, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(root, "control.sock"), Net: "unix"})
@@ -6196,8 +6216,8 @@ func TestALiveWorkerStopsASecondDaemonBeforeItTouchesDurableState(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "a worker is already running") {
 		t.Fatalf("%v", err)
 	}
-	if got := runtimeRelayReadFile(t, journal); !bytes.Equal(got, torn) {
-		t.Fatal("the second daemon recovered a live worker's journal")
+	if after := snapshotFiles(); !reflect.DeepEqual(before, after) {
+		t.Fatal("the second daemon touched durable relay state")
 	}
 	if !runtimeRelayExists(exitRecord) {
 		t.Fatal("the live worker's exit record was cleared")
@@ -6699,22 +6719,18 @@ func TestAReplayingControllerDoesNotStallLiveEventRecording(t *testing.T) {
 	runtimeRelayJoinOk(t, served, "serve the catch-up connection")
 }
 
-// Sealing the active segment moves events into a file no captured replay
-// plan names, and a busy session seals one per megabyte of transcript. A
-// controller catching up through that must still get its pages: the relay
-// plans again against the journal as it now stands instead of handing the
-// controller a failure it did nothing to cause.
-func TestACatchUpCompletesWhileTheJournalKeepsSealingUnderIt(t *testing.T) {
+// Catch-up must continue making progress while new events are recorded.
+func TestACatchUpCompletesWhileLiveEventsAreRecorded(t *testing.T) {
 	temp := t.TempDir()
 	durable := pagedRelayHistory(t, temp, 96)
 	target := durable.LatestOrdinal()
-	generation := durable.JournalGeneration()
 	relay := newTestRelayCell(t, durable)
 
-	// Events large enough to seal a segment every few appends, written as
-	// fast as the durable path allows.
+	// Write large events as fast as the durable path allows.
 	var stop atomic.Bool
+	started := make(chan struct{})
 	writer := core.SpawnBlocking(func() uint64 {
+		var signalled sync.Once
 		written := uint64(0)
 		for !stop.Load() && written < 24 {
 			var err error
@@ -6727,15 +6743,17 @@ func TestACatchUpCompletesWhileTheJournalKeepsSealingUnderIt(t *testing.T) {
 				panic(err)
 			}
 			written++
+			signalled.Do(func() { close(started) })
 		}
 		return written
 	})
 
+	<-started
 	cursorOrdinal, cursorDigest := uint64(0), core.RelayEventGenesisDigest
 	pages := 0
 	for cursorOrdinal < target {
 		response, err := handleRequest(context.Background(), relay, core.RelayRequestEnvelope{
-			RequestID:       fmt.Sprintf("sealing-page-%d", pages),
+			RequestID:       fmt.Sprintf("concurrent-page-%d", pages),
 			ProtocolVersion: core.RelayProtocolVersion,
 			Request: core.RelayRequestAttach{
 				AfterOrdinal:     cursorOrdinal,
@@ -6748,24 +6766,33 @@ func TestACatchUpCompletesWhileTheJournalKeepsSealingUnderIt(t *testing.T) {
 		attached, ok := body.Payload.(core.RelayResponsePayloadAttached)
 		if !ok {
 			stop.Store(true)
-			t.Fatalf("page %d of a catch-up under a sealing journal failed: %#v", pages, response.Body)
+			t.Fatalf("page %d of a catch-up under concurrent recording failed: %#v", pages, response.Body)
 		}
 		if attached.ThroughOrdinal <= cursorOrdinal {
 			stop.Store(true)
 			t.Fatalf("page %d made no progress from event %d", pages, cursorOrdinal)
 		}
 		cursorOrdinal, cursorDigest = attached.ThroughOrdinal, attached.ThroughDigest
+		acknowledged, err := handleRequest(context.Background(), relay, core.RelayRequestEnvelope{
+			RequestID:       fmt.Sprintf("concurrent-ack-%d", pages),
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestAcknowledge{
+				ThroughOrdinal: cursorOrdinal,
+				ThroughDigest:  cursorDigest,
+			},
+		}, nil)
+		runtimeRelayMust(t, err)
+		if _, ok := acknowledged.Body.(core.RelayResponseBodyOk); !ok {
+			stop.Store(true)
+			t.Fatalf("%#v", acknowledged.Body)
+		}
 		pages++
 	}
 	stop.Store(true)
-	runtimeRelayJoin(t, writer, "sealing writer")
+	runtimeRelayJoin(t, writer, "concurrent writer")
 
-	var sealed bool
-	relay.Write(func(locked *DurableRelay) {
-		sealed = locked.JournalGeneration() > generation
-	})
-	if !sealed {
-		t.Fatal("the journal never sealed, so this run proved nothing")
+	if pages <= 1 {
+		t.Fatal("catch-up did not require multiple pages")
 	}
 }
 
@@ -7782,8 +7809,26 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	default:
 	}
 	runtimeRelayAbort(t, daemon, cancel)
-	reopened, err := DurableRelayOpenForCheckpoint(root, runtimeRelayTestsSessionID, "1.0.0")
-	runtimeRelayMust(t, err)
+	// The closed client lets the daemon release the relay writer; until it
+	// has, the database is busy.
+	var reopened *DurableRelay
+	deadline := time.Now().Add(5 * time.Second)
+	for reopened == nil {
+		var err error
+		reopened, err = DurableRelayOpenForCheckpoint(root, runtimeRelayTestsSessionID, "1.0.0")
+		if err == nil {
+			break
+		}
+		var failure *sqlite.Error
+		if !errors.As(err, &failure) || (failure.Code()&0xff != sqlite3.SQLITE_BUSY && failure.Code()&0xff != sqlite3.SQLITE_LOCKED) {
+			t.Fatalf("reopen checkpoint relay: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("closed client should release the relay writer")
+		}
+		runtime.Gosched()
+	}
+	t.Cleanup(reopened.Shutdown)
 	if got := reopened.OperationalState().Execution; got != core.RelayExecutionStateClosed {
 		t.Fatalf("reopened execution = %q", got)
 	}
@@ -7903,11 +7948,31 @@ func TestCheckpointOnlyStartRefusesMissingOrCorruptStateWithoutStartingAHarness(
 	if exit := runtimeRelayJoin(t, release, "release the forked child"); exit != nil {
 		t.Fatalf("the forked child failed: %v", exit)
 	}
-	if err == nil || !strings.Contains(err.Error(), "parse") {
+	if err == nil || !strings.Contains(err.Error(), "expected value") {
 		t.Fatalf("%v", err)
 	}
 	if got := runtimeRelayReadFile(t, state); string(got) != "corrupt state" {
 		t.Fatalf("state = %q", got)
+	}
+	if runtimeRelayExists(filepath.Join(root, "control.sock")) {
+		t.Fatal("a refused start bound its control socket")
+	}
+	if runtimeRelayExists(filepath.Join(root, "acp-supervisor.json")) {
+		t.Fatal("a refused start wrote an ACP supervisor spec")
+	}
+	owner.Release()
+	runtimeRelayMust(t, os.Remove(state))
+	database := filepath.Join(root, "relay.db")
+	runtimeRelayWriteFile(t, database, []byte("corrupt database"))
+	config = launchConfig("unused-profile")
+	config.RunMode = core.WorkerRunModeCheckpointOnly
+	config.Cwd = temp
+	err = RunDaemon(context.Background(), root, runtimeRelayCloneLaunch(config))
+	if err == nil || err.Error() == "" {
+		t.Fatalf("%v", err)
+	}
+	if got := runtimeRelayReadFile(t, database); string(got) != "corrupt database" {
+		t.Fatalf("database = %q", got)
 	}
 	if runtimeRelayExists(filepath.Join(root, "control.sock")) {
 		t.Fatal("a refused start bound its control socket")
@@ -9616,6 +9681,7 @@ func runtimeRelayOpenParkedMove(t *testing.T, root string, parked *core.ParkedMo
 	t.Helper()
 	relay, err := DurableRelayOpenForHarnessWithParkedMove(root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, parked)
 	runtimeRelayMust(t, err)
+	t.Cleanup(relay.Shutdown)
 	return relay
 }
 
@@ -9631,11 +9697,24 @@ func runtimeRelayQueue(t *testing.T, relay *DurableRelay, commandID, text string
 }
 
 // runtimeRelayStoredSnapshot is the relay state the journal last committed.
-func runtimeRelayStoredSnapshot(t *testing.T, path string) core.RelaySnapshot {
+// runtimeRelayStoredLegacySnapshot is the snapshot in a legacy relay-state.json.
+func runtimeRelayStoredLegacySnapshot(t *testing.T, path string) core.RelaySnapshot {
 	t.Helper()
 	snapshot, err := readRelaySnapshot(path)
 	runtimeRelayMust(t, err)
 	return snapshot
+}
+
+// runtimeRelayStoredSnapshot is the snapshot the closed relay in root holds
+// (Rust's inspect_read_only(root, false).unwrap().unwrap().0).
+func runtimeRelayStoredSnapshot(t *testing.T, root string) core.RelaySnapshot {
+	t.Helper()
+	image, err := relayDBInspectReadOnly(root, false)
+	runtimeRelayMust(t, err)
+	if image == nil {
+		t.Fatal("the root holds no relay database")
+	}
+	return image.snapshot
 }
 
 func runtimeRelayStoredContext(t *testing.T, snapshot core.RelaySnapshot) string {
@@ -9651,20 +9730,6 @@ func runtimeRelayDestinationOpened(t *testing.T, relay *DurableRelay) {
 	runtimeRelaySessionOpened(t, relay, "destination-thread", false)
 }
 
-// runtimeRelayBlockSnapshot moves the stored snapshot aside and puts a
-// directory in its place, so the next snapshot commit fails; the returned
-// function puts the snapshot back.
-func runtimeRelayBlockSnapshot(t *testing.T, path, backup string) func() {
-	t.Helper()
-	runtimeRelayMust(t, os.Rename(path, backup))
-	runtimeRelayMust(t, os.Mkdir(path, 0o755))
-	return func() {
-		t.Helper()
-		runtimeRelayMust(t, os.Remove(path))
-		runtimeRelayMust(t, os.Rename(backup, path))
-	}
-}
-
 func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *testing.T) {
 	root := t.TempDir()
 	relay := runtimeRelayOpen(t, root, "1.0.0")
@@ -9676,6 +9741,7 @@ func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *t
 		DiscardQueuedPrompts:   true,
 		QuotaContinuation:      nil,
 	}
+	relay.Shutdown()
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	before := relay.LatestOrdinal()
 	claimed, err := relay.ClaimPendingCommands(true)
@@ -9689,7 +9755,7 @@ func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *t
 	if queued := relay.OperationalState().QueuedPrompts; len(queued) != 1 {
 		t.Fatalf("queued prompts %#v", queued)
 	}
-	if stored := runtimeRelayStoredSnapshot(t, filepath.Join(root, core.RelayStateFile)); stored.PendingPromptContext != nil {
+	if stored := runtimeRelayStoredSnapshot(t, root); stored.PendingPromptContext != nil {
 		t.Fatalf("pending prompt context %#v", *stored.PendingPromptContext)
 	}
 	runtimeRelayDestinationOpened(t, relay)
@@ -9700,6 +9766,7 @@ func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *t
 		t.Fatalf("claimed %#v", claimed)
 	}
 	runtimeRelayQueue(t, relay, "new-queued-prompt", "new queued work")
+	relay.Shutdown()
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(parked))
 	claimed, err = relay.ClaimPendingCommands(true)
@@ -9717,7 +9784,6 @@ func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *t
 
 func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T) {
 	root := t.TempDir()
-	statePath := filepath.Join(root, core.RelayStateFile)
 	relay := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelayQueue(t, relay, "retained-prompt", "retained queued work")
 	runtimeRelayMust(t, relay.InstallPromptContext("pre-existing context"))
@@ -9732,11 +9798,13 @@ func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T)
 			Optional:  false,
 		},
 	}
+	relay.Shutdown()
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	if queued := relay.OperationalState().QueuedPrompts; len(queued) == 0 || queued[0].CommandID != "retained-prompt" {
 		t.Fatalf("queued prompts %#v", queued)
 	}
-	if text := runtimeRelayStoredContext(t, runtimeRelayStoredSnapshot(t, statePath)); text != "pre-existing context" {
+	relay.Shutdown()
+	if text := runtimeRelayStoredContext(t, runtimeRelayStoredSnapshot(t, root)); text != "pre-existing context" {
 		t.Fatalf("stored context %q", text)
 	}
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
@@ -9748,13 +9816,15 @@ func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T)
 	runtimeRelayDestinationOpened(t, relay)
 	runtimeRelayMust(t, relay.CompletePendingParkedMove())
 	runtimeRelayMust(t, relay.CompletePendingParkedMove())
-	stored := runtimeRelayStoredSnapshot(t, statePath)
+	relay.Shutdown()
+	stored := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := stored.HandledCommands["parked-move:quota-move"]; !ok {
 		t.Fatal("the parked Move receipt is not stored")
 	}
 	if text := stored.FrozenPromptContexts["quota-continuation"]; text != "pre-existing context\n\nsource native prior handoff" {
 		t.Fatalf("stored context %q", text)
 	}
+	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
 	runtimeRelayMust(t, err)
 	if len(claimed) != 1 {
@@ -9774,6 +9844,7 @@ func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T)
 	})
 	runtimeRelayMust(t, err)
 	runtimeRelayQueue(t, relay, "later-queued-prompt", "later work")
+	relay.Shutdown()
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(parked))
 	claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
@@ -9794,6 +9865,7 @@ func TestParkedMoveLaunchWaitsForSessionStartedRuntimeEvent(t *testing.T) {
 	source := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelayQueue(t, source, "source-queued-prompt", "source queued input")
 	frontierOrdinal, frontierDigest := source.LatestOrdinal(), source.LatestDigest()
+	source.Shutdown()
 	parked := &core.ParkedMoveLaunch{
 		OperationID:            "destination-ready",
 		DiscardNativeSessionID: nil,
@@ -9829,20 +9901,24 @@ func TestParkedMoveLaunchWaitsForSessionStartedRuntimeEvent(t *testing.T) {
 		if len(claimed) != 0 {
 			t.Fatalf("claimed %#v", claimed)
 		}
-		stored := runtimeRelayStoredSnapshot(t, filepath.Join(root, core.RelayStateFile))
-		if _, ok := stored.HandledCommands["parked-move:destination-ready"]; !ok {
-			t.Fatal("the parked Move receipt is not stored")
-		}
-		if text := runtimeRelayStoredContext(t, stored); text != "destination handoff" {
-			t.Fatalf("stored context %q", text)
-		}
 	})
+	relay.Close()
+	reopened := runtimeRelayOpen(t, root, "1.0.0")
+	exportLegacyRoot(reopened)
+	stored := runtimeRelayStoredLegacySnapshot(t, filepath.Join(root, core.RelayStateFile))
+	if _, ok := stored.HandledCommands["parked-move:destination-ready"]; !ok {
+		t.Fatal("the parked Move receipt is not stored")
+	}
+	if text := runtimeRelayStoredContext(t, stored); text != "destination handoff" {
+		t.Fatalf("stored context %q", text)
+	}
 }
 
 func TestParkedMoveLaunchContextAndMarkerSurviveSnapshotFailureAtomically(t *testing.T) {
 	root := t.TempDir()
 	source := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelayMust(t, source.InstallPromptContext("earlier context"))
+	source.Shutdown()
 	parked := &core.ParkedMoveLaunch{
 		OperationID:            "atomic-context",
 		DiscardNativeSessionID: nil,
@@ -9853,22 +9929,22 @@ func TestParkedMoveLaunchContextAndMarkerSurviveSnapshotFailureAtomically(t *tes
 	relay := runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.BeginPendingParkedMove())
 	runtimeRelayDestinationOpened(t, relay)
-	path := filepath.Join(root, core.RelayStateFile)
-	backup := filepath.Join(root, "snapshot-before-context.json")
-	restore := runtimeRelayBlockSnapshot(t, path, backup)
+	relay.injectCommitWriteFault()
 	if err := relay.CompletePendingParkedMove(); err == nil {
 		t.Fatal("completing the Move must fail while the snapshot cannot be written")
 	}
-	before := runtimeRelayStoredSnapshot(t, backup)
+	relay.Shutdown()
+	before := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := before.HandledCommands["parked-move:atomic-context"]; ok {
 		t.Fatal("the parked Move receipt was stored without its context")
 	}
 	if text := runtimeRelayStoredContext(t, before); text != "earlier context" {
 		t.Fatalf("stored context %q", text)
 	}
-	restore()
+	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.CompletePendingParkedMove())
-	after := runtimeRelayStoredSnapshot(t, path)
+	relay.Shutdown()
+	after := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := after.HandledCommands["parked-move:atomic-context"]; !ok {
 		t.Fatal("the parked Move receipt is not stored")
 	}
@@ -9877,7 +9953,8 @@ func TestParkedMoveLaunchContextAndMarkerSurviveSnapshotFailureAtomically(t *tes
 	}
 	relay = runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.CompletePendingParkedMove())
-	if text := runtimeRelayStoredContext(t, runtimeRelayStoredSnapshot(t, path)); text != "earlier context\n\nnew handoff" {
+	relay.Shutdown()
+	if text := runtimeRelayStoredContext(t, runtimeRelayStoredSnapshot(t, root)); text != "earlier context\n\nnew handoff" {
 		t.Fatalf("replayed context %q", text)
 	}
 }
@@ -9887,6 +9964,7 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 	source := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelayQueue(t, source, "source-queued-input", "source queued input")
 	runtimeRelayMust(t, source.InstallPromptContext("source context"))
+	source.Shutdown()
 	parked := &core.ParkedMoveLaunch{
 		OperationID:            "failed-prefix",
 		DiscardNativeSessionID: nil,
@@ -9901,13 +9979,12 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 	relay := runtimeRelayOpenParkedMove(t, root, parked)
 	runtimeRelayMust(t, relay.BeginPendingParkedMove())
 	runtimeRelayDestinationOpened(t, relay)
-	path := filepath.Join(root, core.RelayStateFile)
-	backup := filepath.Join(root, "snapshot-before-prefix.json")
-	restore := runtimeRelayBlockSnapshot(t, path, backup)
+	relay.injectCommitWriteFault()
 	if err := relay.CompletePendingParkedMove(); err == nil {
 		t.Fatal("completing the Move must fail while the snapshot cannot be written")
 	}
-	before := runtimeRelayStoredSnapshot(t, backup)
+	relay.Shutdown()
+	before := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := before.HandledCommands["parked-move-started:failed-prefix"]; !ok {
 		t.Fatal("the started receipt is not stored")
 	}
@@ -9917,7 +9994,7 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 	if text := runtimeRelayStoredContext(t, before); text != "source context" {
 		t.Fatalf("stored context %q", text)
 	}
-	restore()
+
 	destination := runtimeRelayOpenParkedMove(t, root, parked)
 	claimed, err := destination.ClaimPendingCommands(true)
 	runtimeRelayMust(t, err)
@@ -9925,7 +10002,8 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 		t.Fatalf("claimed %#v", claimed)
 	}
 	runtimeRelayMust(t, destination.CompletePendingParkedMove())
-	completed := runtimeRelayStoredSnapshot(t, path)
+	destination.Shutdown()
+	completed := runtimeRelayStoredSnapshot(t, root)
 	if _, ok := completed.HandledCommands["parked-move-started:failed-prefix"]; !ok {
 		t.Fatal("the started receipt is not stored")
 	}
@@ -9962,9 +10040,7 @@ func TestParkedMoveLaunchStartedReceiptFailurePreventsDestinationIdentity(t *tes
 	boot := runtimeRelayOpenParkedMove(t, root, parked)
 	frontier := boot.LatestOrdinal()
 	relay := newTestRelayCell(t, boot)
-	path := filepath.Join(root, core.RelayStateFile)
-	backup := filepath.Join(root, "snapshot-before-start.json")
-	restore := runtimeRelayBlockSnapshot(t, path, backup)
+	relay.Write(func(boot *DurableRelay) { boot.injectCommitWriteFault() })
 	if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, core.RuntimeEventSessionStarted{
 		NativeSessionID:               "must-not-be-recorded",
 		Resumed:                       false,
@@ -9982,7 +10058,6 @@ func TestParkedMoveLaunchStartedReceiptFailurePreventsDestinationIdentity(t *tes
 			t.Fatalf("native session id %q", *native)
 		}
 	})
-	restore()
 }
 
 // runtimeRelayQuotaConfigured opens the fixture relay in root with its ACP

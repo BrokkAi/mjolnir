@@ -261,6 +261,7 @@ func TestARevision24SnapshotWithTheQuotaFlagKeepsTheAuthRetryBlocked(t *testing.
 	continuation := legacy["continuation"].(map[string]any)
 	continuation["quota_suppressed"] = true
 	delete(continuation, "withdrawn_ordinal")
+	exportLegacyRoot(relay)
 	rewritten, err := json.Marshal(legacy)
 	if err != nil {
 		t.Fatal(err)

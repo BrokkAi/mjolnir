@@ -1422,8 +1422,9 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		}
 	}
 	_, relayStateErr := os.Stat(filepath.Join(root, core.RelayStateFile))
+	_, relayDBErr := os.Stat(filepath.Join(root, core.RelayDBFile))
 	_, seedErr := os.Stat(filepath.Join(root, core.RestoredRelaySeedFile))
-	restarting := relayStateErr == nil || seedErr == nil
+	restarting := relayStateErr == nil || relayDBErr == nil || seedErr == nil
 	// Validate and recover durable state before publishing a socket. A
 	// failed startup must never leave a fresh endpoint that looks live.
 	RecordStartupStep(root, "durable-relay")

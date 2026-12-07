@@ -1131,6 +1131,7 @@ func checkNotificationStackAfterUpgrade(t *testing.T, replyID *string) {
 	legacy.Set("format_version", json.Number("26"))
 	legacy.Delete("notification_stack")
 	legacy.Delete("notifications_read_through")
+	exportLegacyRoot(relay)
 	journalTestWriteFile(t, filepath.Join(dir, core.RelayStateFile), []byte(journalTestJSON(t, legacy)))
 	relay = settledClaudeRelay(t, dir)
 	relay.setAcpReady(true)

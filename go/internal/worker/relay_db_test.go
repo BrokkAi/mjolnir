@@ -109,6 +109,98 @@ func dbPersist(conn *relayDBConnection, prev *core.RelaySnapshot, next *core.Rel
 	dbNoErr(tx.Commit())
 }
 
+// relayDBApplyOpWithRollback restores just the failed operation, preserving
+// earlier operations in a batch (Rust's #[cfg(test)] apply_op_with_rollback).
+func relayDBApplyOpWithRollback[T any](working *core.RelaySnapshot, op func(*core.RelaySnapshot) (T, error)) (T, error) {
+	before := working.Clone()
+	value, err := op(working)
+	if err != nil {
+		*working = before
+		var zero T
+		return zero, err
+	}
+	return value, nil
+}
+
+// setFault is the failure the next commit makes (Rust's #[cfg(test)]
+// RelayDb::set_fault).
+func (d *relayDB) setFault(fault relayCommitFault) {
+	d.fault = &fault
+}
+
+// readOutboxPage is read_outbox_page_for against the committed retained
+// frontier (Rust's #[cfg(test)] RelayDb::read_outbox_page).
+func (d *relayDB) readOutboxPage(afterOrdinal uint64, afterDigest string, byteBudget int) (relayOutboxPage, error) {
+	snapshot := d.committed
+	return d.readOutboxPageFor(afterOrdinal, afterDigest, snapshot.RetainedThrough(), snapshot.RetainedDigest(), byteBudget)
+}
+
+func TestLiveRelayRollsBackWriteFailureAndFencesSyncFailure(t *testing.T) {
+	root := t.TempDir()
+	relay := dbMust(DurableRelayOpen(root, "fault-test", "test"))
+	defer relay.Shutdown()
+	before := relay.LatestOrdinal()
+	relay.injectCommitWriteFault()
+	if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "write"}); err == nil {
+		t.Fatal("the write fault must fail the record")
+	}
+	if relay.LatestOrdinal() != before {
+		t.Fatalf("latest ordinal = %d, want %d", relay.LatestOrdinal(), before)
+	}
+	dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: "retry"}))
+	beforeSync := relay.LatestOrdinal()
+	relay.injectCommitSyncFault()
+	if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "sync"}); err == nil {
+		t.Fatal("the sync fault must fail the record")
+	}
+	if relay.LatestOrdinal() != beforeSync {
+		t.Fatalf("latest ordinal = %d, want %d", relay.LatestOrdinal(), beforeSync)
+	}
+	if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "fenced"}); err == nil {
+		t.Fatal("a sync failure must fence later writes")
+	}
+	if relay.LatestOrdinal() != beforeSync {
+		t.Fatalf("latest ordinal = %d, want %d", relay.LatestOrdinal(), beforeSync)
+	}
+}
+
+func TestAcknowledgementStaysInMemoryUntilADurableCommit(t *testing.T) {
+	root := t.TempDir()
+	relay := dbMust(DurableRelayOpen(root, "ack-test", "test"))
+	defer relay.Shutdown()
+	ordinal := dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: "event"}))
+	before := relay.db.committedSnapshot()
+	acknowledgeRelay(relay, "ack", ordinal)
+	if relay.snapshot.AcknowledgedThrough != ordinal {
+		t.Fatalf("acknowledged = %d, want %d", relay.snapshot.AcknowledgedThrough, ordinal)
+	}
+	if before != relay.db.committedSnapshot() {
+		t.Fatal("the acknowledgement replaced the committed snapshot")
+	}
+	dbNoErr(relay.flushForCleanShutdown())
+	if got := relay.db.committedSnapshot().AcknowledgedThrough; got != ordinal {
+		t.Fatalf("committed acknowledgement = %d, want %d", got, ordinal)
+	}
+}
+
+func TestDatabaseAndWalAreOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file modes")
+	}
+	root := t.TempDir()
+	db, state := dbOpen(root)
+	defer dbClose(db)
+	nativeSessionID := "pending-in-wal"
+	state.NativeSessionID = &nativeSessionID
+	dbCommit(db, &state, nil, nil)
+	for _, name := range []string{"relay.db", "relay.db-wal"} {
+		info := dbMust(os.Stat(filepath.Join(root, name)))
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("%s mode = %o", name, mode)
+		}
+	}
+}
+
 func TestFailedOperationRestoresItsOwnSnapshotOnly(t *testing.T) {
 	snapshot := core.NewRelaySnapshot("test")
 	run := func(id string, fail bool) error {
@@ -199,16 +291,14 @@ func TestBatchFailurePreservesCommittedSnapshot(t *testing.T) {
 		}
 		return err.kind
 	}
-	fault := relayCommitFaultWrite
-	db.fault = &fault
+	db.setFault(relayCommitFaultWrite)
 	_, err := db.commitBatch(&next, nil, nil)
 	if kind(err) != relayCommitWriteRolledBack {
 		t.Fatalf("%v", err)
 	}
 	dbEqual(t, *db.committedSnapshot(), initial)
 	dbEqual(t, dbMust(relayDBLoadSnapshot(db.conn)), initial)
-	fault = relayCommitFaultSync
-	db.fault = &fault
+	db.setFault(relayCommitFaultSync)
 	_, err = db.commitBatch(&next, nil, nil)
 	if kind(err) != relayCommitFsyncFatal {
 		t.Fatalf("%v", err)
@@ -327,12 +417,12 @@ func TestDowngradeFenceRefusesTheLegacyWorker(t *testing.T) {
 	if snapshot.FormatVersion != 1036 {
 		t.Fatalf("format version = %d", snapshot.FormatVersion)
 	}
-	_, err := DurableRelayOpen(root, "test-session", "test")
-	if err == nil {
-		t.Fatal("legacy worker accepted downgrade fence")
-	}
-	if !strings.Contains(err.Error(), "relay state schema 1036 is newer than supported schema") {
-		t.Fatalf("%v", err)
+	dbNoErr(os.Remove(filepath.Join(root, "relay.db")))
+	dbMust(os.Create(filepath.Join(root, "worker.lock"))).Close()
+	_, err := InspectRoot(root, "summary", nil)
+	var unsupported InspectUnsupportedError
+	if !errors.As(err, &unsupported) || unsupported.Version != 1036 {
+		t.Fatalf("inspect = %v, want unsupported 1036", err)
 	}
 }
 
@@ -456,6 +546,21 @@ func TestCommittedOutboxPagesAndPruningSurviveReopen(t *testing.T) {
 	if len(next.events) != 1 || next.throughOrdinal != 2 {
 		t.Fatalf("next = %+v", next)
 	}
+	if recent := dbMust(db.recentOutboxEvents(1)); !core.ValueEqual(recent, next.events) {
+		t.Fatalf("recent = %+v, want %+v", recent, next.events)
+	}
+	if after := dbMust(db.eventsAfter(1, firstDigest, 1, firstDigest)); !core.ValueEqual(after, next.events) {
+		t.Fatalf("after = %+v, want %+v", after, next.events)
+	}
+	if _, err := db.readOutboxPageFor(0, genesis, 1, firstDigest, 1); err == nil {
+		t.Fatal("a cursor below the retained history must be refused")
+	}
+	if _, err := db.readOutboxPageFor(1, "incorrect", 1, firstDigest, 1); err == nil {
+		t.Fatal("a cursor with the wrong digest must be refused")
+	}
+	if page := dbMust(db.readOutboxPageFor(1, firstDigest, 1, firstDigest, 1)); !core.ValueEqual(page.events, next.events) {
+		t.Fatalf("page = %+v, want %+v", page.events, next.events)
+	}
 	state.AcknowledgedThrough = 1
 	state.AcknowledgedDigest = firstDigest
 	through := uint64(1)
@@ -480,11 +585,12 @@ func TestLegacyImportReplaysCrashTailAndIgnoresTornRecord(t *testing.T) {
 	root := t.TempDir()
 	relay := dbMust(DurableRelayOpen(root, "test-session", "test"))
 	path := filepath.Join(root, "relay-state.json")
-	before := dbMust(os.ReadFile(path))
+	before := dbMust(core.SerdeJSON(&relay.snapshot))
 	dbMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native"}))
 	expected := relay.snapshot.Clone()
 	expected.IdleSinceMs = nil
 	expected.ActivityWasIdle = nil
+	exportLegacyRoot(relay)
 	dbNoErr(os.WriteFile(path, before, 0o666))
 	journal := dbMust(os.OpenFile(filepath.Join(root, "relay-journal/active.jsonl"), os.O_WRONLY|os.O_APPEND, 0))
 	dbMust(journal.Write([]byte("{\"torn\":")))
@@ -1331,5 +1437,187 @@ func TestUnreadableExistingDatabaseIsNotOverwrittenOnOpenError(t *testing.T) {
 		}
 	} else {
 		dbNoErr(os.Chmod(dbPath, 0o600))
+	}
+}
+
+func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *testing.T) {
+	// 1. Drive a multi-turn lifecycle through live DurableRelay (SQLite RelayDb).
+	liveRoot := t.TempDir()
+	live := dbMust(DurableRelayOpen(liveRoot, "diff-session", "1.0.0"))
+	live.setAcpReady(true)
+	if live.snapshot.StoreID == nil {
+		t.Fatal("store_id assigned")
+	}
+	storeID := *live.snapshot.StoreID
+
+	submitRelay(live, "config-01", core.RelayCommandSetConfig{Key: "model", Value: "claude-opus-4-6"})
+	claimed := dbMust(live.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands", len(claimed))
+	}
+	dbMust(live.RecordCommandCompleted("config-01", core.RelayCommandOutcomeConfigured{}))
+
+	submitRelay(live, "prompt-01", prompt("Explain the relay design"))
+	claimed = dbMust(live.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands", len(claimed))
+	}
+	for _, piece := range []string{"First ", "coalesced ", "chunk."} {
+		dbMust(live.RecordSessionUpdate(journalTestTextChunk(piece)))
+	}
+	question := dbMust(core.ElicitationRequestFromACPParams("elicit-1", json.RawMessage(`{
+		"mode": "form",
+		"sessionId": "diff-session",
+		"message": "Proceed?",
+		"requestedSchema": {"type": "object", "properties": {}}
+	}`)))
+	dbMust(live.RecordObservation(core.RelayObservationElicitationRequested{Request: question}))
+	reply := "yes"
+	dbMust(live.RecordObservation(core.RelayObservationElicitationResolved{
+		ElicitationID: "elicit-1",
+		Action:        "accept",
+		Reply:         &reply,
+	}))
+	dbMust(live.RecordCommandCompleted("prompt-01", core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+
+	// Mailbox enqueue -> hook lease drain -> ack.
+	mail := core.MailboxEvent{
+		Key:         "mail-1",
+		CreatedAtMs: 100,
+		Source:      "peer",
+		Wake:        false,
+		Body:        core.MailboxEventBodyParentMessage{Text: "check tests"},
+	}
+	submitRelay(live, "deliver-mail-01", core.RelayCommandDeliverMailboxEvent{Event: mail})
+	drained := live.Handle(relayRequest("drain-1", core.RelayRequestDrainMailbox{HookEvent: "PostToolBatch"}))
+	ok, isOk := drained.Body.(core.RelayResponseBodyOk)
+	if !isOk {
+		t.Fatalf("expected leased mailbox drain, got %#v", drained.Body)
+	}
+	leased, isLeased := ok.Payload.(core.RelayResponsePayloadMailboxDrained)
+	if !isLeased || leased.LeaseID == nil || leased.Count != 1 {
+		t.Fatalf("expected leased mailbox drain, got %#v", drained.Body)
+	}
+	live.Handle(relayRequest("ack-mail-1", core.RelayRequestAckMailbox{LeaseID: *leased.LeaseID}))
+
+	// Checkpoint cut and completion.
+	reason := "differential"
+	submitRelay(live, "checkpoint-01", core.RelayCommandBeginCheckpoint{Reason: &reason, PreservesUncertainSteering: false})
+	claimed = dbMust(live.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands", len(claimed))
+	}
+	dbMust(live.RecordCheckpointReady("checkpoint-01"))
+	submitRelay(live, "checkpoint-done-01", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "checkpoint-01"})
+
+	liveEvents := dbMust(live.EventsAfter(0, core.RelayEventGenesisDigest))
+	if len(liveEvents) == 0 {
+		t.Fatal("the live relay recorded no events")
+	}
+	liveStateBeforeAck := live.OperationalState()
+
+	// 2. Replay the exact event stream from genesis through the legacy JSONL
+	//    path (`ApplyRelayEvent` + `relay-state.json` + `active.jsonl`) and
+	//    import via `relayDBOpenOrMigrate`.
+	legacyRoot := t.TempDir()
+	genesisSnapshot := core.NewRelaySnapshot("diff-session")
+	genesisSnapshot.StoreID = &storeID
+	dbNoErr(os.WriteFile(filepath.Join(legacyRoot, core.RelayStateFile), dbMust(core.SerdeJSON(&genesisSnapshot)), 0o666))
+	journalDir := filepath.Join(legacyRoot, core.RelayJournalDir)
+	dbNoErr(os.MkdirAll(journalDir, 0o777))
+	var jsonl []byte
+	pureApplied := genesisSnapshot.Clone()
+	for index := range liveEvents {
+		event := &liveEvents[index]
+		jsonl = append(append(jsonl, dbMust(core.SerdeJSON(event))...), '\n')
+		dbNoErr(core.ApplyRelayEvent(&pureApplied, event))
+		pureApplied.LatestOrdinal = event.Ordinal
+		pureApplied.LatestDigest = event.Digest
+	}
+	dbNoErr(os.WriteFile(filepath.Join(journalDir, core.RelayActiveSegment), jsonl, 0o666))
+
+	importedDB, importedSnapshot, err := relayDBOpenOrMigrate(legacyRoot, "diff-session")
+	dbNoErr(err)
+	if importedSnapshot.LatestOrdinal != live.snapshot.LatestOrdinal {
+		t.Fatalf("imported ordinal = %d, live %d", importedSnapshot.LatestOrdinal, live.snapshot.LatestOrdinal)
+	}
+	if importedSnapshot.LatestDigest != live.snapshot.LatestDigest {
+		t.Fatalf("imported digest = %s, live %s", importedSnapshot.LatestDigest, live.snapshot.LatestDigest)
+	}
+	importedEvents := dbMust(importedDB.eventsAfter(0, core.RelayEventGenesisDigest, 0, core.RelayEventGenesisDigest))
+	if len(importedEvents) != len(liveEvents) {
+		t.Fatalf("imported %d events, live %d", len(importedEvents), len(liveEvents))
+	}
+	for index := range liveEvents {
+		liveEvent, importedEvent := liveEvents[index], importedEvents[index]
+		if liveEvent.Ordinal != importedEvent.Ordinal || liveEvent.Format != importedEvent.Format ||
+			liveEvent.PreviousDigest != importedEvent.PreviousDigest || liveEvent.Digest != importedEvent.Digest {
+			t.Fatalf("event %d differs: live %+v, imported %+v", index, liveEvent, importedEvent)
+		}
+	}
+
+	// Reopen both roots as DurableRelay and compare full operational state digests.
+	dbClose(importedDB)
+	midOrdinal := liveEvents[len(liveEvents)/2].Ordinal
+	acknowledgeRelay(live, "ack-live", midOrdinal)
+	dbNoErr(live.flushForCleanShutdown())
+	expectedLiveSnapshot := live.snapshot.Clone()
+	live.Shutdown()
+
+	reopenedImported := dbMust(DurableRelayOpen(legacyRoot, "diff-session", "1.0.0"))
+	reopenedImported.setAcpReady(true)
+	// Pure genesis replay has no pre-reopen live idle_since_ms timestamp; every
+	// event-derived field and digest must match bit-for-bit.
+	normalizedLive := liveStateBeforeAck
+	normalizedImported := reopenedImported.OperationalState()
+	normalizedLive.IdleSinceMs = nil
+	normalizedImported.IdleSinceMs = nil
+	normalizedLive.InferredIdleSinceMs = nil
+	normalizedImported.InferredIdleSinceMs = nil
+	normalizedLive.Activity = core.ActivityState{}
+	normalizedImported.Activity = core.ActivityState{}
+	if !core.ValueEqual(normalizedImported, normalizedLive) {
+		t.Fatalf("live SQLite engine and legacy JSONL replay/import must yield identical operational state\n imported %s\n live     %s",
+			dbMust(core.SerdeJSON(normalizedImported)), dbMust(core.SerdeJSON(normalizedLive)))
+	}
+	if got, want := dbMust(core.RelayStateDigest(&normalizedImported)), dbMust(core.RelayStateDigest(&normalizedLive)); got != want {
+		t.Fatalf("live SQLite engine and legacy JSONL replay/import must yield identical state digests: %s != %s", got, want)
+	}
+	acknowledgeRelay(reopenedImported, "ack-imp", midOrdinal)
+	dbNoErr(reopenedImported.flushForCleanShutdown())
+	reopenedImported.Shutdown()
+
+	reopenedLive := dbMust(DurableRelayOpen(liveRoot, "diff-session", "1.0.0"))
+	defer reopenedLive.Shutdown()
+	if reopenedLive.snapshot.LatestOrdinal != expectedLiveSnapshot.LatestOrdinal {
+		t.Fatalf("reopened ordinal = %d, want %d", reopenedLive.snapshot.LatestOrdinal, expectedLiveSnapshot.LatestOrdinal)
+	}
+	if reopenedLive.snapshot.LatestDigest != expectedLiveSnapshot.LatestDigest {
+		t.Fatalf("reopened digest = %s, want %s", reopenedLive.snapshot.LatestDigest, expectedLiveSnapshot.LatestDigest)
+	}
+	if reopenedLive.snapshot.AcknowledgedThrough != midOrdinal {
+		t.Fatalf("acknowledged = %d, want %d", reopenedLive.snapshot.AcknowledgedThrough, midOrdinal)
+	}
+	if !relayDBOptionalStringEqual(reopenedLive.snapshot.StoreID, expectedLiveSnapshot.StoreID) {
+		t.Fatalf("store id = %v, want %v", reopenedLive.snapshot.StoreID, expectedLiveSnapshot.StoreID)
+	}
+	reopenedImported = dbMust(DurableRelayOpen(legacyRoot, "diff-session", "1.0.0"))
+	defer reopenedImported.Shutdown()
+	liveReopenedState := reopenedLive.OperationalState()
+	importedReopenedState := reopenedImported.OperationalState()
+	liveReopenedState.IdleSinceMs = nil
+	importedReopenedState.IdleSinceMs = nil
+	liveReopenedState.InferredIdleSinceMs = nil
+	importedReopenedState.InferredIdleSinceMs = nil
+	liveReopenedState.Activity = core.ActivityState{}
+	importedReopenedState.Activity = core.ActivityState{}
+	if got, want := dbMust(core.RelayStateDigest(&liveReopenedState)), dbMust(core.RelayStateDigest(&importedReopenedState)); got != want {
+		t.Fatalf("reopened state digests differ: %s != %s", got, want)
+	}
+	if pureApplied.LatestOrdinal != reopenedLive.snapshot.LatestOrdinal {
+		t.Fatalf("pure replay ordinal = %d, reopened %d", pureApplied.LatestOrdinal, reopenedLive.snapshot.LatestOrdinal)
+	}
+	if pureApplied.LatestDigest != reopenedLive.snapshot.LatestDigest {
+		t.Fatalf("pure replay digest = %s, reopened %s", pureApplied.LatestDigest, reopenedLive.snapshot.LatestDigest)
 	}
 }

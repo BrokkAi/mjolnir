@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -365,12 +364,6 @@ const (
 	NativeSessionHistoryCreatedHereUnused
 )
 
-// relayOrdinalDigest is one retained replay cursor (Rust's (u64, String)).
-type relayOrdinalDigest struct {
-	ordinal uint64
-	digest  string
-}
-
 // KimiNativeAgentEntry is one value of the map kimi_native_agents_changed
 // takes (Rust's (KimiBackgroundTask, NativeAgentState) tuple).
 type KimiNativeAgentEntry struct {
@@ -454,12 +447,13 @@ type DurableRelay struct {
 	// classified here; nil never permits a PostToolUse delivery.
 	mailboxDeliveryMode *core.MailboxDeliveryMode
 	snapshot            core.RelaySnapshot
-	// durableAcknowledgedThrough is the acknowledgement relay-state.json
-	// holds. An Acknowledge request only advances the in-memory cursor; the
-	// journal is collected up to what is durable.
+	db                  *relayDB
+	// durableAcknowledgedThrough is the acknowledgement the database holds.
+	// An Acknowledge request only advances the in-memory cursor; the outbox
+	// is pruned up to what is durable.
 	durableAcknowledgedThrough uint64
 	// acknowledgementGCPending is whether the durable acknowledgement
-	// advanced since the journal was last collected.
+	// advanced since the outbox was last pruned.
 	acknowledgementGCPending bool
 	// pendingTextChunk is the streamed text chunk waiting to be joined by the
 	// next adjacent chunk or journaled at its deadline.
@@ -476,38 +470,13 @@ type DurableRelay struct {
 	// latest completion transition, taken by the dispatcher under the same
 	// relay lock.
 	pendingLocalFinish *ReportableLocalFinish
-	// journalSpans are canonical, non-overlapping slices of the durable
-	// journal. Event bodies stay on disk; only enough metadata to locate a
-	// requested ordinal is retained in memory.
-	journalSpans []RelayJournalSpan
-	// hotEvents is a small optimization for recent cursor validation, oldest
-	// first (Rust's VecDeque). This is never the source of truth and is
-	// deliberately fixed-size (core.RelayHotEventCapacity).
+	// hotEvents is the recent event bodies used to rebuild the local turn
+	// context, oldest first (Rust's VecDeque). It is deliberately fixed-size
+	// (core.RelayHotEventCapacity).
 	hotEvents []core.RelayEvent
-	// replayCursors are digests proven while serving older replay pages,
-	// oldest first. Controllers normally return the previous page's
-	// frontier, so retaining those sparse cursors avoids decompressing that
-	// segment again merely to validate the next request. Event bodies remain
-	// on disk and authoritative.
-	replayCursors []relayOrdinalDigest
-	// unpersistedJournalBytes is the journal bytes appended since
-	// relay-state.json last matched this snapshot. Zero means the durable
-	// file is exactly this state.
-	unpersistedJournalBytes int
-	// journalGeneration is bumped whenever a captured RelayReplayPlan stops
-	// describing the journal on disk: sealing moves the active segment's
-	// events into a new file, and garbage collection rewrites and prunes
-	// segments. Plain appends never bump it; they only extend the active
-	// segment, which a lock-free reader already tolerates.
-	journalGeneration uint64
-	// journalCleanupPending retries physical prefix cleanup once after
-	// reopen, or after a failed GC.
-	journalCleanupPending bool
-	// journalAppendFailure: a failed rollback left the on-disk append
-	// boundary unknown.
-	journalAppendFailure *string
-	// journalAppendFault is a test-only injected append failure.
-	journalAppendFault   *journalAppendFault
+	// fatalSyncError is why every later write is refused: a failed sync
+	// leaves what the database holds unknown.
+	fatalSyncError       *string
 	pendingLiveBaselines []PendingLiveBaseline
 	pendingNativeResumes []PendingNativeResume
 	acpActivity          core.AcpActivityClock
@@ -951,7 +920,11 @@ func DurableRelayOpenForCheckpoint(root, sessionID, relayVersion string) (*Durab
 // DurableRelayOpenForCheckpointWithInitialCommands preserves launch receipt
 // owners during checkpoint-only upgrades without seeding work.
 func DurableRelayOpenForCheckpointWithInitialCommands(root, sessionID, relayVersion string, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
-	if info, err := os.Stat(filepath.Join(root, core.RelayStateFile)); err != nil || !info.Mode().IsRegular() {
+	isFile := func(name string) bool {
+		info, err := os.Stat(filepath.Join(root, name))
+		return err == nil && info.Mode().IsRegular()
+	}
+	if !isFile(core.RelayStateFile) && !isFile(core.RelayDBFile) {
 		return nil, errors.New("checkpoint recovery requires existing relay state")
 	}
 	return durableRelayOpenWithHarness(root, sessionID, relayVersion, true, nil, initialCommands, nil)
@@ -962,6 +935,7 @@ func durableRelayDiscardQueuedPromptsBeforeStart(root, sessionID, commandID stri
 	if err != nil {
 		return err
 	}
+	defer relay.Shutdown()
 	_, refusal, err := relay.submitCommand(commandID, core.RelayCommandClearQueuedPrompts{})
 	if err != nil {
 		return err
@@ -1194,6 +1168,8 @@ func upgradeRelaySnapshot(snapshot *core.RelaySnapshot) bool {
 		started := snapshot.Continuation.AutonomousTurnStarted
 		snapshot.HarnessTurn.Autonomous = started != nil && *started == snapshot.HarnessTurn.FirstOrdinal
 	}
+	// This legacy field is read for the upgrade but is never serialized.
+	snapshot.Continuation.AutonomousTurnStarted = nil
 	// An older worker recorded a withdrawn continuation only as the quota
 	// flag, so a retry stays blocked for a session already in that state at
 	// upgrade.
@@ -1254,35 +1230,31 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if err := validateIdentifier(sessionID, "session ID"); err != nil {
 		return nil, err
 	}
-	if err := core.CreateOwnerOnlyDirectory(filepath.Join(root, core.RelayJournalDir)); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return nil, fmt.Errorf("create relay state directory %s: %w", root, err)
 	}
-
-	statePath := filepath.Join(root, core.RelayStateFile)
-	_, statErr := os.Stat(statePath)
-	stateExisted := statErr == nil
-	upgradedState := false
-	var snapshot core.RelaySnapshot
-	if stateExisted {
-		var err error
-		snapshot, err = readRelaySnapshot(statePath)
-		if err != nil {
-			return nil, err
-		}
-		if snapshot.FormatVersion > core.RelayStateVersion {
-			return nil, fmt.Errorf("relay state schema %d is newer than supported schema %d", snapshot.FormatVersion, core.RelayStateVersion)
-		}
-		upgradedState = upgradeRelaySnapshot(&snapshot)
-		if snapshot.SessionID != sessionID {
-			return nil, fmt.Errorf("relay state belongs to session %s, not %s", snapshot.SessionID, sessionID)
-		}
-	} else {
-		var err error
-		snapshot, err = restoredRelaySnapshot(root, sessionID)
-		if err != nil {
-			return nil, err
-		}
+	db, snapshot, err := relayDBOpenOrMigrate(root, sessionID)
+	if err != nil {
+		return nil, err
 	}
+	// Rust drops the database, with the relay it never finished building.
+	var relay *DurableRelay
+	opened := false
+	defer func() {
+		if opened {
+			return
+		}
+		if relay != nil {
+			relay.Shutdown()
+		} else {
+			db.close()
+		}
+	}()
+	recent, err := db.recentOutboxEvents(core.RelayHotEventCapacity)
+	if err != nil {
+		return nil, err
+	}
+	hotEvents := recent
 
 	// Startup pins live until destroy. Upgrade from the lifetime prompt
 	// watermark, which /clear never resets: startup's final brief is the
@@ -1291,58 +1263,12 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	// Without it, retain only accepted receipt IDs and complete a crashed
 	// selector prefix normally. Missing selectors are idempotent settings.
 	// This also finishes migration first opened without launch arguments.
-	startupOwnerCount := len(snapshot.InitialCommandIDs)
 	for _, initial := range initialCommands {
 		_, handled := snapshot.HandledCommands[initial.CommandID]
 		if snapshot.LatestPromptAcceptedOrdinal != nil || snapshot.NativeSessionUsed || handled {
 			snapshot.InitialCommandIDs = relaySortedSetInsert(snapshot.InitialCommandIDs, initial.CommandID)
 		}
 	}
-	registeredStartupOwners := len(snapshot.InitialCommandIDs) != startupOwnerCount
-	compactedTerminalCommands, err := snapshot.CompactTerminalCommands()
-	if err != nil {
-		return nil, err
-	}
-	assignedStoreID, err := ensureStoreID(&snapshot)
-	if err != nil {
-		return nil, err
-	}
-	if err := core.ValidateRelaySnapshotFrontiers(&snapshot); err != nil {
-		return nil, err
-	}
-	// Upgrade native-use evidence before discarding the old retained prefix.
-	upgradingNative := snapshot.NativeSessionID != nil && snapshot.NativeUseEvidence == nil
-	upgradingQuestions := false
-	for _, id := range snapshot.AssessmentQuestions {
-		if _, ok := snapshot.PendingElicitations[id]; !ok {
-			upgradingQuestions = true
-			break
-		}
-	}
-	upgradingHistory := upgradingNative || upgradingQuestions
-	retainedThrough := snapshot.RetainedThrough()
-	if upgradingHistory {
-		retainedThrough = min(snapshot.AcknowledgedThrough, snapshot.RecoveryFloorOrdinal)
-	}
-	retainedDigest := snapshot.RetainedDigest()
-	if upgradingHistory && snapshot.RecoveryFloorOrdinal < snapshot.AcknowledgedThrough {
-		retainedDigest = snapshot.RecoveryFloorDigest
-	}
-	snapshotOrdinal := snapshot.LatestOrdinal
-	missingNativeHistory := upgradingNative
-	journalSpans, hotEvents, err := openRelayJournal(
-		filepath.Join(root, core.RelayJournalDir),
-		retainedThrough,
-		retainedDigest,
-		snapshotOrdinal,
-		&snapshot,
-	)
-	if err != nil {
-		return nil, err
-	}
-	// Shipped retry records were command-bound. Read them forward once; all
-	// new transitions use the turn-owned assessment state machine.
-	migratedAssessment := migrateLegacyRetryAssessment(&snapshot)
 	if err := core.EnsureSerializedBudget(snapshot.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
 		return nil, err
 	}
@@ -1363,7 +1289,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		}
 	}
 	workerBuild := core.WorkerBuildID()
-	relay := &DurableRelay{
+	relay = &DurableRelay{
 		operatorAway:                  &OperatorAway{},
 		root:                          root,
 		relayVersion:                  relayVersion,
@@ -1377,9 +1303,8 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		durableAcknowledgedThrough:    snapshot.AcknowledgedThrough,
 		acknowledgementGCPending:      snapshot.AcknowledgedThrough > 0,
 		snapshot:                      snapshot,
-		journalSpans:                  journalSpans,
+		db:                            db,
 		hotEvents:                     hotEvents,
-		journalCleanupPending:         true,
 		acpActivity:                   core.NewAcpActivityClock(),
 		stepClock:                     &core.StepClock{},
 		foregroundTools:               &core.ToolsInFlight{},
@@ -1401,8 +1326,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		agentTerminalToolCalls:        map[string]string{},
 		knownBackgroundWork:           map[string]struct{}{},
 	}
-	recoveredNativeHistory := missingNativeHistory && relay.recoverNativeHistoryEvidence()
-	recoveredQuestions := upgradingQuestions && relay.recoverPendingElicitations()
 	// Startup already reads the active journal into the bounded hot window.
 	// Reuse it: old sealed history must not make worker startup slow or fail.
 	if !checkpointOnly {
@@ -1414,7 +1337,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	relay.turnContext.SetPriorGuardianReviews(relay.snapshot.PriorGuardianReviewsClone())
 	// Live-only work cannot be reconstructed on reopen. Nor can replay prove
 	// an idle transition that was not yet saved with the snapshot.
-	replayed := relay.snapshot.LatestOrdinal > snapshotOrdinal
 	idle := relay.activityIsIdle()
 	if relay.snapshot.ActivityWasIdle == nil || *relay.snapshot.ActivityWasIdle != idle {
 		relay.snapshot.IdleSinceMs = nil
@@ -1423,18 +1345,8 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if idle {
 		relay.snapshot.ActivityTurnStartedAtMs = nil
 	}
-	_, statErr = os.Stat(statePath)
-	if statErr != nil || upgradedState || replayed || assignedStoreID || recoveredNativeHistory || recoveredQuestions ||
-		migratedAssessment || compactedTerminalCommands || registeredStartupOwners {
+	if !core.ValueEqual(*relay.db.committedSnapshot(), relay.snapshot) {
 		if err := relay.persistSnapshot(); err != nil {
-			if recoveredQuestions {
-				ids := slices.Sorted(maps.Keys(relay.snapshot.PendingElicitations))
-				quoted := make([]string, len(ids))
-				for i, id := range ids {
-					quoted[i] = core.RustDebugString(id)
-				}
-				return nil, fmt.Errorf("save upgraded worker pending questions [%s]: %w", strings.Join(quoted, ", "), err)
-			}
 			return nil, fmt.Errorf("save recovered worker snapshot: %w", err)
 		}
 	}
@@ -1483,6 +1395,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 			}
 		}
 	}
+	opened = true
 	return relay, nil
 }
 
@@ -2111,15 +2024,19 @@ func (r *DurableRelay) SetTurnVerdictHarness(harness core.HarnessKind) {
 	r.publishAssessmentDiagnostic()
 }
 
-// Shutdown ends the relay's ownership of the Jev decision log it opened:
-// every record queued so far is written before it returns, and tasks still
-// holding the log can write no more, so nothing lands in the root after its
-// owner is done with it. Rust drops the log with the relay. Calling it
-// again has no further effect.
+// Shutdown ends the relay's ownership of what it holds open, as dropping the
+// Rust relay does. Every record queued for the Jev decision log is written
+// before it returns, and tasks still holding the log can write no more, so
+// nothing lands in the root after its owner is done with it. The database
+// closes and releases its exclusive lock, so the root can be opened again.
+// Calling it again has no further effect.
 func (r *DurableRelay) Shutdown() {
 	if r.decisionLog != nil {
 		r.decisionLog.Close()
 	}
+	// Rust's drop also closes the database, which releases its exclusive
+	// lock.
+	r.db.close()
 }
 
 func (r *DurableRelay) TurnContext() *transcript.TurnContext {
@@ -2183,15 +2100,7 @@ func (r *DurableRelay) AcknowledgedDigest() string {
 }
 
 func (r *DurableRelay) EventsAfter(afterOrdinal uint64, afterDigest string) ([]core.RelayEvent, error) {
-	plan := r.replayPlan()
-	if err := plan.validateCursor(afterOrdinal, afterDigest); err != nil {
-		return nil, err
-	}
-	page, err := plan.readEventsAfter(afterOrdinal, afterDigest, math.MaxInt)
-	if err != nil {
-		return nil, err
-	}
-	return page.events, nil
+	return r.db.eventsAfter(afterOrdinal, afterDigest, r.snapshot.RetainedThrough(), r.snapshot.RetainedDigest())
 }
 
 func (r *DurableRelay) NativeSessionMayHaveHistory() bool {
@@ -2280,13 +2189,6 @@ func (r *DurableRelay) MarkNativeSessionUsed() error {
 		}
 	}
 	return r.persistSnapshot()
-}
-
-// JournalGeneration is how many times the journal's files stopped matching a
-// captured RelayReplayPlan. A lock-free reader compares this before and
-// after its read to tell a stale plan from a real desynchronization.
-func (r *DurableRelay) JournalGeneration() uint64 {
-	return r.journalGeneration
 }
 
 // RecordObservation journals an observation. While a checkpoint barrier
@@ -3266,8 +3168,48 @@ func (r *DurableRelay) refreshKimiTaskWindow() {
 }
 
 func (r *DurableRelay) digestAt(ordinal uint64) (string, bool, error) {
-	plan := r.replayPlan()
-	return plan.digestAt(ordinal)
+	if ordinal == 0 {
+		return core.RelayEventGenesisDigest, true, nil
+	}
+	if ordinal == r.snapshot.AcknowledgedThrough {
+		return r.snapshot.AcknowledgedDigest, true, nil
+	}
+	if ordinal == r.snapshot.RecoveryFloorOrdinal {
+		return r.snapshot.RecoveryFloorDigest, true, nil
+	}
+	if ordinal == r.snapshot.RetainedThrough() {
+		return r.snapshot.RetainedDigest(), true, nil
+	}
+	if ordinal == r.snapshot.LatestOrdinal {
+		return r.snapshot.LatestDigest, true, nil
+	}
+	return r.db.digestAt(ordinal)
+}
+
+// validateDBCursor checks the cursor against the retained history and the
+// latest frontier.
+func (r *DurableRelay) validateDBCursor(ordinal uint64, digest string) error {
+	return r.db.validateCursor(
+		ordinal,
+		digest,
+		r.snapshot.RetainedThrough(),
+		r.snapshot.RetainedDigest(),
+		r.snapshot.LatestOrdinal,
+		r.snapshot.LatestDigest,
+	)
+}
+
+// dbDesynchronizedDetail is what a refused cursor is told about the history
+// this relay can serve from.
+func (r *DurableRelay) dbDesynchronizedDetail(ordinal uint64, digest string) core.RelayErrorDetail {
+	return core.RelayErrorDetailDesynchronized{
+		RequestedAfter:    ordinal,
+		RequestedDigest:   digest,
+		EarliestAvailable: r.snapshot.RetainedThrough(),
+		EarliestDigest:    r.snapshot.RetainedDigest(),
+		Latest:            r.snapshot.LatestOrdinal,
+		LatestDigest:      r.snapshot.LatestDigest,
+	}
 }
 
 // seedLegacyOpenRequest seeds once at the legacy persisted-format boundary,

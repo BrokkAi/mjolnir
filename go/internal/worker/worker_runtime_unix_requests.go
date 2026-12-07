@@ -175,20 +175,19 @@ func isEmptyDrain(relay *RelayCell, envelope *core.RelayRequestEnvelope) bool {
 	return false
 }
 
-// handleRequestWithGate answers one relay request, keeping the relay lock
-// for exactly as long as the request needs it. emptyDrain says the drain
-// gate already decided the request is a drain that answers empty; it is
-// answered without the lock.
+// handleRequestWithGate answers one relay request, keeping the relay's
+// writer for exactly as long as the request needs it. emptyDrain says the
+// drain gate already decided the request is a drain that answers empty; it is
+// answered without the writer.
 //
 // Every request but attach is a bounded mutation of durable state and is
-// served under the lock. Attach is not: validating a controller's cursor can
-// decompress a sealed segment and the reply carries up to a
-// core.RelayReplayByteBudget page read from disk, and a controller catching
-// up over a long offline history asks for page after page. Holding the lock
-// across that stalls the coordinator's recordRuntimeEvent, and once its
-// bounded event channel fills the agent's turn stalls with it. So attach
-// captures a plan under the lock and does its reading on a blocking
-// goroutine with the lock released.
+// served on the writer. Attach is not: the reply carries up to a
+// core.RelayReplayByteBudget page of events, and a controller catching up
+// over a long offline history asks for page after page. Decoding and
+// validating that page on the writer stalls the coordinator's
+// recordRuntimeEvent, and once its bounded event channel fills the agent's
+// turn stalls with it. So attach reads the raw outbox rows on the writer and
+// decodes them on a blocking goroutine with the writer released.
 func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation, emptyDrain bool) (core.RelayResponseEnvelope, error) {
 	started := time.Now()
 	method := core.RelayRequestMethodName(envelope.Request)
@@ -209,161 +208,78 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 			}},
 		}, nil
 	}
-	var lockWaitUs, replans uint64
-	var counters relayTiming
-	// logDeferred is the timing line of a request answered off the lock: its
-	// persistence counters are those read when the lock was last held, and
-	// the span fields are zero.
-	logDeferred := func(failed bool) {
-		totalUs := uint64(time.Since(started).Microseconds())
-		attributes := []any{
-			"method", method,
-			"total_us", totalUs,
-			"lock_wait_us", lockWaitUs,
-			"replans", replans,
-			"error", failed,
-			"stage_clone_us", uint64(0),
-			"budget_serialize_us", uint64(0),
-			"journal_sync_us", uint64(0),
-			"snapshot_persist_us", uint64(0),
-			"journal_appends", counters.journalAppends,
-			"snapshot_persists", counters.snapshotPersists,
-			"segment_seals", counters.segmentSeals,
-			"acknowledge_snapshot_persists", counters.acknowledgeSnapshotPersists,
-			"drain_mailbox_persists", counters.drainMailboxPersists,
-			"ack_mailbox_persists", counters.ackMailboxPersists,
-			"agent_message_chunk_appends", counters.agentMessageChunkAppends,
-		}
-		if totalUs >= 100_000 || failed {
-			slog.Info("relay request timing", attributes...)
-		} else {
-			slog.Debug("relay request timing", attributes...)
-		}
-	}
-	type handledRequest struct {
-		response      core.RelayResponseEnvelope
-		before, after relayTiming
-	}
-	type admitted struct {
-		deferred *DeferredRelayAttach
-		handled  handledRequest
-		response bool
-		waitedUs uint64
-	}
 	// The wait is sampled where the writer starts the operation, so queue
 	// wait is reported apart from execution and persistence sync.
+	type admitted struct {
+		raw           *rawRelayAttach
+		response      core.RelayResponseEnvelope
+		before, after relayTiming
+		waitedUs      uint64
+	}
 	lockStarted := time.Now()
 	taken := RelayWriteValue(relay, func(guard *DurableRelay) admitted {
 		waitedUs := uint64(time.Since(lockStarted).Microseconds())
 		before := guard.timing
-		if deferred := guard.TakeDeferredAttach(&envelope); deferred != nil {
-			return admitted{deferred: deferred, handled: handledRequest{after: guard.timing}, waitedUs: waitedUs}
+		raw, err := guard.takeRawAttach(&envelope, harnessPreparation)
+		switch {
+		case err != nil:
+			return admitted{
+				response: core.RelayResponseEnvelope{
+					RequestID:       envelope.RequestID,
+					ProtocolVersion: envelope.ProtocolVersion,
+					Body: core.RelayResponseBodyError{Error: core.RelayProtocolError{
+						Code:      core.RelayErrorCodeInternal,
+						Message:   err.Error(),
+						Retryable: true,
+					}},
+				},
+				before: before, after: guard.timing, waitedUs: waitedUs,
+			}
+		case raw != nil:
+			return admitted{raw: raw, before: before, after: guard.timing, waitedUs: waitedUs}
 		}
-		response := guard.Handle(envelope)
-		return admitted{handled: handledRequest{response: response, before: before, after: guard.timing}, response: true, waitedUs: waitedUs}
+		response := guard.handleWithPreparation(envelope, nil, harnessPreparation)
+		return admitted{response: response, before: before, after: guard.timing, waitedUs: waitedUs}
 	})
-	lockWaitUs += taken.waitedUs
-	counters = taken.handled.after
-	deferred, handledAs, handled := taken.deferred, taken.handled, taken.response
-	if handled {
-		// The line is written after the relay is released.
-		response, before, after := handledAs.response, handledAs.before, handledAs.after
-		totalUs := uint64(time.Since(started).Microseconds())
-		_, failed := response.Body.(core.RelayResponseBodyError)
-		attributes := []any{
-			"method", method,
-			"total_us", totalUs,
-			"lock_wait_us", lockWaitUs,
-			"stage_clone_us", after.stageCloneUs - before.stageCloneUs,
-			"budget_serialize_us", after.budgetSerializeUs - before.budgetSerializeUs,
-			"journal_sync_us", after.journalSyncUs - before.journalSyncUs,
-			"snapshot_persist_us", after.snapshotPersistUs - before.snapshotPersistUs,
-			"journal_appends", after.journalAppends,
-			"snapshot_persists", after.snapshotPersists,
-			"segment_seals", after.segmentSeals,
-			"acknowledge_snapshot_persists", after.acknowledgeSnapshotPersists,
-			"drain_mailbox_persists", after.drainMailboxPersists,
-			"ack_mailbox_persists", after.ackMailboxPersists,
-			"agent_message_chunk_appends", after.agentMessageChunkAppends,
-			"error", failed,
-		}
-		if totalUs >= 100_000 || failed {
-			slog.Info("relay request timing", attributes...)
-		} else {
-			slog.Debug("relay request timing", attributes...)
-		}
-		return response, nil
-	}
-	for range handleRequestReplanAttempts {
-		deferred.SetHarnessPreparation(harnessPreparation)
-		generation := deferred.JournalGeneration()
-		finishing := deferred
-		response, err := core.SpawnBlocking(func() core.RelayResponseEnvelope {
-			return finishing.Finish()
+	lockWaitUs := taken.waitedUs
+	response := taken.response
+	if taken.raw != nil {
+		raw := taken.raw
+		finished, err := core.SpawnBlocking(func() core.RelayResponseEnvelope {
+			return raw.finish()
 		}).Join(ctx)
 		if err != nil {
-			logDeferred(true)
 			return core.RelayResponseEnvelope{}, fmt.Errorf("assemble relay replay page: %w", err)
 		}
-		if _, failed := response.Body.(core.RelayResponseBodyError); !failed {
-			reply := response
-			lockStarted := time.Now()
-			type remembered struct {
-				waitedUs uint64
-				timing   relayTiming
-			}
-			stored := RelayWriteValue(relay, func(guard *DurableRelay) remembered {
-				waitedUs := uint64(time.Since(lockStarted).Microseconds())
-				if guard.JournalGeneration() == generation {
-					guard.RememberReplayCursor(&reply)
-				}
-				return remembered{waitedUs, guard.timing}
-			})
-			lockWaitUs += stored.waitedUs
-			counters = stored.timing
-			logDeferred(false)
-			return response, nil
-		}
-		type replan struct {
-			waitedUs  uint64
-			unchanged bool
-			next      *DeferredRelayAttach
-			timing    relayTiming
-		}
-		lockStarted := time.Now()
-		replanned := RelayReadValue(relay, func(guard *DurableRelay) replan {
-			waitedUs := uint64(time.Since(lockStarted).Microseconds())
-			unchanged := guard.JournalGeneration() == generation
-			var next *DeferredRelayAttach
-			if !unchanged {
-				next = guard.TakeDeferredAttach(&envelope)
-			}
-			return replan{waitedUs, unchanged, next, guard.timing}
-		})
-		lockWaitUs += replanned.waitedUs
-		counters = replanned.timing
-		next, unmoved := replanned.next, replanned.unchanged
-		if unmoved {
-			// The journal never moved, so this really is the answer.
-			logDeferred(true)
-			return response, nil
-		}
-		if next == nil {
-			break
-		}
-		replans++
-		deferred = next
+		response = finished
 	}
-	logDeferred(true)
-	return DeferredRelayAttachStaleJournalResponse(envelope.RequestID, envelope.ProtocolVersion), nil
+	before, after := taken.before, taken.after
+	totalUs := uint64(time.Since(started).Microseconds())
+	_, failed := response.Body.(core.RelayResponseBodyError)
+	attributes := []any{
+		"method", method,
+		"total_us", totalUs,
+		"lock_wait_us", lockWaitUs,
+		"stage_clone_us", after.stageCloneUs - before.stageCloneUs,
+		"budget_serialize_us", after.budgetSerializeUs - before.budgetSerializeUs,
+		"journal_sync_us", after.journalSyncUs - before.journalSyncUs,
+		"snapshot_persist_us", after.snapshotPersistUs - before.snapshotPersistUs,
+		"journal_appends", after.journalAppends,
+		"snapshot_persists", after.snapshotPersists,
+		"segment_seals", after.segmentSeals,
+		"acknowledge_snapshot_persists", after.acknowledgeSnapshotPersists,
+		"drain_mailbox_persists", after.drainMailboxPersists,
+		"ack_mailbox_persists", after.ackMailboxPersists,
+		"agent_message_chunk_appends", after.agentMessageChunkAppends,
+		"error", failed,
+	}
+	if totalUs >= 100_000 || failed {
+		slog.Info("relay request timing", attributes...)
+	} else {
+		slog.Debug("relay request timing", attributes...)
+	}
+	return response, nil
 }
-
-// handleRequestReplanAttempts is how often handleRequest plans an attach
-// again after sealing or garbage collection moved the segments a plan named
-// while it was being read. That is not the controller's fault and not its
-// problem. The journal only moves that way once per sealed megabyte or per
-// acknowledgement, so a couple of attempts always outrun it.
-const handleRequestReplanAttempts = 3
 
 func reviewCaptureResponse(ctx context.Context, envelope core.RelayRequestEnvelope, capture *reviewCapture) core.RelayResponseEnvelope {
 	var body core.RelayResponseBody

@@ -3,11 +3,17 @@
 package worker
 
 import (
+	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -24,13 +30,110 @@ func inspectTestValue(t *testing.T, root, mode string, ids []string) map[string]
 	return value
 }
 
+// inspectFileMetadata is each file's length and modification time.
+func inspectFileMetadata(root string) map[string]string {
+	entries := rtMust(os.ReadDir(root))
+	metadata := map[string]string{}
+	for _, entry := range entries {
+		info := rtMust(entry.Info())
+		metadata[entry.Name()] = fmt.Sprintf("%d %s", info.Size(), info.ModTime().Format(time.RFC3339Nano))
+	}
+	return metadata
+}
+
+func TestInspectClosedDatabaseDoesNotChangeFiles(t *testing.T) {
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
+	db, _, err := relayDBOpenOrMigrate(root, "inspect-test")
+	rtNoErr(err)
+	db.close()
+	before := inspectFileMetadata(root)
+	if runtime.GOOS != "windows" {
+		rtNoErr(os.Chmod(root, 0o500))
+	}
+	encoded, err := InspectRoot(root, "summary", nil)
+	if runtime.GOOS != "windows" {
+		rtNoErr(os.Chmod(root, 0o700))
+	}
+	rtNoErr(err)
+	var value map[string]any
+	rtNoErr(json.Unmarshal(encoded, &value))
+	rtEqual(t, value["present"], true)
+	if after := inspectFileMetadata(root); !reflect.DeepEqual(after, before) {
+		t.Fatalf("files changed: %v became %v", before, after)
+	}
+}
+
+func TestInspectRecoversWalTailWithoutChangingRoot(t *testing.T) {
+	source := t.TempDir()
+	db, state, err := relayDBOpenOrMigrate(source, "inspect-test")
+	rtNoErr(err)
+	nativeSessionID := "from-wal"
+	state.NativeSessionID = &nativeSessionID
+	if _, err := db.commitBatch(&state, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
+	for _, name := range []string{"relay.db", "relay.db-wal", "relay-state.json"} {
+		rtNoErr(os.WriteFile(filepath.Join(root, name), rtMust(os.ReadFile(filepath.Join(source, name))), 0o600))
+	}
+	if info := rtMust(os.Stat(filepath.Join(root, "relay.db-wal"))); info.Size() == 0 {
+		t.Fatal("the copied WAL is empty")
+	}
+	before := inspectFileMetadata(root)
+	value := inspectTestValue(t, root, "summary", nil)
+	rtEqual(t, value["native_session_id"], "from-wal")
+	if after := inspectFileMetadata(root); !reflect.DeepEqual(after, before) {
+		t.Fatalf("files changed: %v became %v", before, after)
+	}
+	db.close()
+}
+
+func TestInspectRejectsNewerSqliteSchema(t *testing.T) {
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
+	db, _, err := relayDBOpenOrMigrate(root, "inspect-test")
+	rtNoErr(err)
+	db.close()
+	conn := rtMust(sql.Open("sqlite", core.SQLiteFileURI(filepath.Join(root, "relay.db"), "mode=rw")))
+	_, err = conn.Exec("PRAGMA user_version = 2;")
+	rtNoErr(err)
+	rtNoErr(conn.Close())
+	_, err = InspectRoot(root, "summary", nil)
+	var unsupported InspectUnsupportedError
+	if !errors.As(err, &unsupported) || unsupported.Version != 2 {
+		t.Fatalf("inspect = %v, want unsupported 2", err)
+	}
+}
+
+func TestInspectFallsBackToNewerLegacyState(t *testing.T) {
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
+	relay := rtMust(DurableRelayOpen(root, "inspect-test", "test"))
+	legacy := rtMust(core.SerdeJSON(&relay.snapshot))
+	exportLegacyRoot(relay)
+	db, _, err := relayDBOpenOrMigrate(root, "inspect-test")
+	rtNoErr(err)
+	db.close()
+	var value map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(legacy))
+	decoder.UseNumber()
+	rtNoErr(decoder.Decode(&value))
+	value["native_session_id"] = "legacy-newer"
+	rtNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), rtMust(json.Marshal(value)), 0o666))
+	result := inspectTestValue(t, root, "summary", nil)
+	rtEqual(t, result["native_session_id"], "legacy-newer")
+}
+
 func TestInspectReplaysReceiptFromUnpersistedTailWithoutWriting(t *testing.T) {
 	root := t.TempDir()
 	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
 	relay := rtMust(DurableRelayOpen(root, "inspect-test", "test"))
 	path := filepath.Join(root, core.RelayStateFile)
-	old := rtMust(os.ReadFile(path))
+	old := rtMust(core.SerdeJSON(&relay.snapshot))
 	submitRelay(relay, "tail-command", prompt("hello"))
+	exportLegacyRoot(relay)
 	rtNoErr(os.WriteFile(path, old, 0o666))
 	value := inspectTestValue(t, root, "receipt-check", []string{"tail-command"})
 	rtEqual(t, value["handled_commands"].(map[string]any)["tail-command"], true)
@@ -55,6 +158,7 @@ func TestReceiptCheckSkipsSealedSegmentsAlreadyCoveredBySnapshot(t *testing.T) {
 	if latest < 2 {
 		t.Fatalf("latest ordinal = %d", latest)
 	}
+	exportLegacyRoot(relay)
 	covered := filepath.Join(root, core.RelayJournalDir, fmt.Sprintf("segment-%020d-%020d.jsonl.gz", 1, latest-1))
 	// Invalid gzip payload proves receipt-check never opens covered sealed segments.
 	rtNoErr(os.WriteFile(covered, []byte("not-gzip"), 0o666))

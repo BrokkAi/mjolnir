@@ -469,6 +469,74 @@ func relayDBReadLegacy(root, sessionID string, source relayDBSource, tx relayDBE
 	return snapshot, nil
 }
 
+// relayDBStateFormatVersion is the format_version of the relay-state.json at
+// statePath.
+func relayDBStateFormatVersion(statePath string) (uint64, error) {
+	content, err := os.ReadFile(statePath)
+	if err != nil {
+		return 0, err
+	}
+	header, err := jsonvalue.Parse(content)
+	if err != nil {
+		return 0, err
+	}
+	if object, ok := header.(jsonvalue.Object); ok {
+		if value, has := object.Get("format_version"); has {
+			switch number := value.(type) {
+			case int64:
+				if number >= 0 {
+					return uint64(number), nil
+				}
+			case uint64:
+				return number, nil
+			}
+		}
+	}
+	return 0, errors.New("missing relay state version")
+}
+
+// relayDBInspectionSourceDigest is the digest of the legacy source an open
+// would import from, or nil when it would import nothing: what a read-only
+// inspection compares with the digest the database was imported from.
+func relayDBInspectionSourceDigest(root string) (*string, error) {
+	state := relayDBStateMissing
+	statePath := filepath.Join(root, core.RelayStateFile)
+	if relayPathExists(statePath) {
+		version, err := relayDBStateFormatVersion(statePath)
+		if err != nil {
+			return nil, err
+		}
+		if version == relayDBDowngradeFenceVersion {
+			state = relayDBStateFence
+		} else {
+			state = relayDBStateLegacy
+		}
+	}
+	source := relayDBSourceNone
+	switch {
+	case state == relayDBStateLegacy:
+		source = relayDBSourceLegacyState
+	case relayPathExists(filepath.Join(root, core.RestoredRelaySeedFile)):
+		source = relayDBSourceSeed
+	case state == relayDBStateMissing:
+		journal, err := relayDBHasLegacyJournal(root)
+		if err != nil {
+			return nil, err
+		}
+		if journal {
+			source = relayDBSourceJournalOnly
+		}
+	}
+	if source == relayDBSourceNone {
+		return nil, nil
+	}
+	digest, err := relayDBSourceDigest(root, source)
+	if err != nil {
+		return nil, err
+	}
+	return &digest, nil
+}
+
 // relayDBOpenOrMigrate opens the root's relay database, importing the legacy
 // snapshot, journal or restore seed into it first when the database is
 // missing, incomplete, or was imported from something else. A complete
@@ -480,30 +548,9 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 	dbPath := filepath.Join(root, core.RelayDBFile)
 	state := relayDBStateMissing
 	if relayPathExists(statePath) {
-		content, err := os.ReadFile(statePath)
+		version, err := relayDBStateFormatVersion(statePath)
 		if err != nil {
 			return nil, core.RelaySnapshot{}, err
-		}
-		header, err := jsonvalue.Parse(content)
-		if err != nil {
-			return nil, core.RelaySnapshot{}, err
-		}
-		var version uint64
-		found := false
-		if object, ok := header.(jsonvalue.Object); ok {
-			if value, has := object.Get("format_version"); has {
-				switch number := value.(type) {
-				case int64:
-					if number >= 0 {
-						version, found = uint64(number), true
-					}
-				case uint64:
-					version, found = number, true
-				}
-			}
-		}
-		if !found {
-			return nil, core.RelaySnapshot{}, errors.New("missing relay state version")
 		}
 		if version == relayDBDowngradeFenceVersion {
 			state = relayDBStateFence
@@ -817,6 +864,9 @@ func relayDBFinishCleanup(root string, state relayDBStateFile, source relayDBSou
 	}
 	if source == relayDBSourceSeed && relayPathExists(seed) {
 		if err := os.Remove(seed); err != nil {
+			return err
+		}
+		if err := core.SyncDirectory(root); err != nil {
 			return err
 		}
 	}

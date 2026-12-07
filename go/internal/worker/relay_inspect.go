@@ -124,108 +124,18 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 	if lock == nil {
 		return nil, errors.New("worker lock missing for existing relay")
 	}
-	state, err := os.ReadFile(filepath.Join(root, core.RelayStateFile))
+	image, err := relayDBInspectReadOnly(root, mode == "export-events")
 	if err != nil {
-		return nil, fmt.Errorf("read relay snapshot: %w", err)
-	}
-	header, err := jsonvalue.Parse(state)
-	if err != nil {
-		return nil, fmt.Errorf("parse relay snapshot header: %w", err)
-	}
-	var version uint64
-	if object, ok := header.(jsonvalue.Object); ok {
-		if value, found := object.Get("format_version"); found {
-			switch number := value.(type) {
-			case int64:
-				if number >= 0 {
-					version = uint64(number)
-				}
-			case uint64:
-				version = number
-			}
-		}
-	}
-	if version > uint64(core.RelayStateVersion) {
-		return nil, InspectUnsupportedError{Version: uint32(min(version, uint64(^uint32(0))))}
-	}
-	var snapshot core.RelaySnapshot
-	if err := json.Unmarshal(state, &snapshot); err != nil {
-		return nil, fmt.Errorf("parse relay snapshot: %w", err)
-	}
-	// The receipt and summary modes need only what the snapshot has not
-	// absorbed, so they read no sealed segment that ends before it and keep
-	// no event before its frontier. Exporting the events needs them all.
-	var tailOnly bool
-	switch mode {
-	case "receipt-check", "summary":
-		tailOnly = true
-	case "export-events":
-	default:
-		return nil, fmt.Errorf("unknown inspect mode %s", mode)
-	}
-	var events []core.RelayEvent
-	journal := filepath.Join(root, core.RelayJournalDir)
-	entries, err := os.ReadDir(journal)
-	switch {
-	case err == nil:
-		for _, entry := range entries {
-			path := filepath.Join(journal, entry.Name())
-			isActive := entry.Name() == core.RelayActiveSegment
-			isSealed := filepath.Ext(path) == ".gz"
-			if isSealed && tailOnly {
-				span, err := sealedRelayJournalMetadata(path)
-				if err != nil {
-					return nil, err
-				}
-				if span.fileLastOrdinal < snapshot.LatestOrdinal {
-					continue
-				}
-			}
-			if !isActive && !isSealed {
-				continue
-			}
-			if _, err := visitRelayJournalFile(path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
-				if !tailOnly || event.Ordinal >= snapshot.LatestOrdinal {
-					events = append(events, event)
-				}
-				return false, nil
-			}); err != nil {
-				return nil, err
-			}
-		}
-	case errors.Is(err, fs.ErrNotExist):
-	default:
 		return nil, err
 	}
-	slices.SortStableFunc(events, func(a, b core.RelayEvent) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
-	deduped := make([]core.RelayEvent, 0, len(events))
-	for _, event := range events {
-		if count := len(deduped); count > 0 && deduped[count-1].Ordinal == event.Ordinal {
-			if deduped[count-1].Digest != event.Digest {
-				return nil, fmt.Errorf("conflicting relay journal records at ordinal %d", event.Ordinal)
-			}
-			continue
-		}
-		deduped = append(deduped, event)
-	}
-	events = deduped
-	for index := range events {
-		event := &events[index]
-		if err := core.ValidateRelayEventSelf(event); err != nil {
+	var snapshot core.RelaySnapshot
+	var events []core.RelayEvent
+	if image != nil {
+		snapshot, events = image.snapshot, image.events
+	} else {
+		snapshot, events, err = inspectLegacyRoot(root, mode)
+		if err != nil {
 			return nil, err
-		}
-		if event.Ordinal == snapshot.LatestOrdinal && event.Digest != snapshot.LatestDigest {
-			return nil, fmt.Errorf("relay journal conflicts with snapshot at ordinal %d", event.Ordinal)
-		}
-		if event.Ordinal > snapshot.LatestOrdinal {
-			if err := core.ValidateRelayEvent(snapshot.LatestOrdinal, snapshot.LatestDigest, event); err != nil {
-				return nil, err
-			}
-			if err := core.ApplyRelayEvent(&snapshot, event); err != nil {
-				return nil, err
-			}
-			snapshot.LatestOrdinal = event.Ordinal
-			snapshot.LatestDigest = event.Digest
 		}
 	}
 	receipts := make(map[string]inspectReceipt, len(snapshot.HandledCommands))
@@ -254,4 +164,115 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 		return core.SerdeJSON(inspectEvents{Present: true, Events: events, HandledCommands: receipts})
 	}
 	return nil, fmt.Errorf("unknown inspect mode %s", mode)
+}
+
+// inspectLegacyRoot reads the snapshot and the journal a root holds when it
+// has no relay database that stands for its state: the snapshot as the last
+// worker saved it, with the journal events newer than it applied.
+func inspectLegacyRoot(root, mode string) (core.RelaySnapshot, []core.RelayEvent, error) {
+	state, err := os.ReadFile(filepath.Join(root, core.RelayStateFile))
+	if err != nil {
+		return core.RelaySnapshot{}, nil, fmt.Errorf("read relay snapshot: %w", err)
+	}
+	header, err := jsonvalue.Parse(state)
+	if err != nil {
+		return core.RelaySnapshot{}, nil, fmt.Errorf("parse relay snapshot header: %w", err)
+	}
+	var version uint64
+	if object, ok := header.(jsonvalue.Object); ok {
+		if value, found := object.Get("format_version"); found {
+			switch number := value.(type) {
+			case int64:
+				if number >= 0 {
+					version = uint64(number)
+				}
+			case uint64:
+				version = number
+			}
+		}
+	}
+	if version > uint64(core.RelayStateVersion) {
+		return core.RelaySnapshot{}, nil, InspectUnsupportedError{Version: uint32(min(version, uint64(^uint32(0))))}
+	}
+	var snapshot core.RelaySnapshot
+	if err := json.Unmarshal(state, &snapshot); err != nil {
+		return core.RelaySnapshot{}, nil, fmt.Errorf("parse relay snapshot: %w", err)
+	}
+	// The receipt and summary modes need only what the snapshot has not
+	// absorbed, so they read no sealed segment that ends before it and keep
+	// no event before its frontier. Exporting the events needs them all.
+	var tailOnly bool
+	switch mode {
+	case "receipt-check", "summary":
+		tailOnly = true
+	case "export-events":
+	default:
+		return core.RelaySnapshot{}, nil, fmt.Errorf("unknown inspect mode %s", mode)
+	}
+	var events []core.RelayEvent
+	journal := filepath.Join(root, core.RelayJournalDir)
+	entries, err := os.ReadDir(journal)
+	switch {
+	case err == nil:
+		for _, entry := range entries {
+			path := filepath.Join(journal, entry.Name())
+			isActive := entry.Name() == core.RelayActiveSegment
+			isSealed := filepath.Ext(path) == ".gz"
+			if isSealed && tailOnly {
+				span, err := sealedRelayJournalMetadata(path)
+				if err != nil {
+					return core.RelaySnapshot{}, nil, err
+				}
+				if span.fileLastOrdinal < snapshot.LatestOrdinal {
+					continue
+				}
+			}
+			if !isActive && !isSealed {
+				continue
+			}
+			if _, err := visitRelayJournalFile(path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
+				if !tailOnly || event.Ordinal >= snapshot.LatestOrdinal {
+					events = append(events, event)
+				}
+				return false, nil
+			}); err != nil {
+				return core.RelaySnapshot{}, nil, err
+			}
+		}
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return core.RelaySnapshot{}, nil, err
+	}
+	slices.SortStableFunc(events, func(a, b core.RelayEvent) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
+	deduped := make([]core.RelayEvent, 0, len(events))
+	for _, event := range events {
+		if count := len(deduped); count > 0 && deduped[count-1].Ordinal == event.Ordinal {
+			if deduped[count-1].Digest != event.Digest {
+				return core.RelaySnapshot{}, nil, fmt.Errorf("conflicting relay journal records at ordinal %d", event.Ordinal)
+			}
+			continue
+		}
+		deduped = append(deduped, event)
+	}
+	events = deduped
+	for index := range events {
+		event := &events[index]
+		if err := core.ValidateRelayEventSelf(event); err != nil {
+			return core.RelaySnapshot{}, nil, err
+		}
+		if event.Ordinal == snapshot.LatestOrdinal && event.Digest != snapshot.LatestDigest {
+			return core.RelaySnapshot{}, nil, fmt.Errorf("relay journal conflicts with snapshot at ordinal %d", event.Ordinal)
+		}
+		if event.Ordinal > snapshot.LatestOrdinal {
+			if err := core.ValidateRelayEvent(snapshot.LatestOrdinal, snapshot.LatestDigest, event); err != nil {
+				return core.RelaySnapshot{}, nil, err
+			}
+			if err := core.ApplyRelayEvent(&snapshot, event); err != nil {
+				return core.RelaySnapshot{}, nil, err
+			}
+			snapshot.LatestOrdinal = event.Ordinal
+			snapshot.LatestDigest = event.Digest
+		}
+	}
+	return snapshot, events, nil
 }
