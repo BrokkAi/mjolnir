@@ -24,6 +24,8 @@ struct State {
     query_reply: bool,
     query_reply_lost: bool,
     reminder_sent: bool,
+    reminder_reply_pending: bool,
+    reminder_reply_lost: bool,
     reminder_running: bool,
     reminder_resolved: bool,
     reminder_judged: bool,
@@ -47,6 +49,9 @@ struct State {
     plain: bool,
     correction: bool,
     pending: bool,
+    outbox_reply_pending: bool,
+    outbox_reply_lost: bool,
+    outbox_wait_sweep: bool,
     unanswered: bool,
     discarded_seen: bool,
     outbox_carries_unanswered: bool,
@@ -74,6 +79,8 @@ enum Action {
     DaemonHandback,
     LocalHandback,
     End,
+    ReminderReply,
+    LoseReminderReply,
     ReminderHandback,
     ReminderFallback,
     NotNews,
@@ -85,6 +92,9 @@ enum Action {
     PeerRefusal,
     Reconcile,
     Deliver,
+    DeliveryReply,
+    LoseDeliveryReply,
+    OutboxSweep,
     Evict,
     ParentEnd,
     CancelParentTurn,
@@ -179,13 +189,8 @@ impl Model for HandbackModel {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        [false, true]
+        [(true, false), (false, true)]
             .into_iter()
-            .flat_map(|unanswered| {
-                [false, true]
-                    .into_iter()
-                    .map(move |allow_not_news| (unanswered, allow_not_news))
-            })
             .map(|(unanswered, allow_not_news)| State {
                 daemon_handback: None,
                 daemon_request_id: None,
@@ -205,6 +210,8 @@ impl Model for HandbackModel {
                 query_reply: false,
                 query_reply_lost: false,
                 reminder_sent: false,
+                reminder_reply_pending: false,
+                reminder_reply_lost: false,
                 reminder_running: false,
                 reminder_resolved: false,
                 reminder_judged: false,
@@ -228,6 +235,9 @@ impl Model for HandbackModel {
                 plain: false,
                 correction: false,
                 pending: false,
+                outbox_reply_pending: false,
+                outbox_reply_lost: false,
+                outbox_wait_sweep: false,
                 unanswered,
                 discarded_seen: false,
                 outbox_carries_unanswered: false,
@@ -284,7 +294,13 @@ impl Model for HandbackModel {
         if !s.ended {
             out.push(Action::End);
         }
-        if s.reminder_running {
+        if s.daemon_up && s.reminder_reply_pending {
+            out.push(Action::ReminderReply);
+            if !s.reminder_reply_lost {
+                out.push(Action::LoseReminderReply);
+            }
+        }
+        if s.worker_up && s.reminder_running {
             out.push(Action::ReminderHandback);
             out.push(Action::ReminderFallback);
         }
@@ -310,14 +326,23 @@ impl Model for HandbackModel {
                 out.push(Action::PeerRefusal);
             }
         }
-        if s.daemon_up && s.daemon_observed && s.ended && !s.reminder_running && !s.not_news {
+        if s.daemon_up && s.daemon_observed && s.ended && !s.reminder_reply_pending && !s.not_news {
             out.push(Action::Notice);
         }
         if s.daemon_up && s.daemon_observed && s.ended && !s.reminder_running && !s.not_news {
             out.push(Action::Reconcile);
         }
-        if s.daemon_up && s.pending {
+        if s.daemon_up && s.pending && !s.outbox_reply_pending && !s.outbox_wait_sweep {
             out.push(Action::Deliver);
+        }
+        if s.daemon_up && s.outbox_reply_pending {
+            out.push(Action::DeliveryReply);
+            if !s.outbox_reply_lost {
+                out.push(Action::LoseDeliveryReply);
+            }
+        }
+        if s.daemon_up && s.outbox_wait_sweep {
+            out.push(Action::OutboxSweep);
         }
         if self.eviction
             && s.ack_lost
@@ -355,6 +380,9 @@ impl Model for HandbackModel {
                 n.daemon_crashed = true;
                 n.daemon_observed = false;
                 n.query_reply = false;
+                n.reminder_reply_pending = false;
+                n.outbox_reply_pending = false;
+                n.outbox_wait_sweep = false;
             }
             Action::RestartDaemon => n.daemon_up = true,
             Action::WorkerCrash => {
@@ -401,14 +429,26 @@ impl Model for HandbackModel {
                 if !settle_child_step(&image).contains(&ChildEffect::Remind) {
                     return None;
                 }
+                let reminder_id = crate::subagent::handback_reminder_command_id(1);
+                let inflight = if s.reminder_running {
+                    vec![reminder_id]
+                } else {
+                    Vec::new()
+                };
+                if reminder_admission(true, &inflight) == ReminderAdmission::NotOwed {
+                    if s.noticed {
+                        return None;
+                    }
+                    n.noticed = true;
+                    return Some(n);
+                }
                 match reminder_step(&report_state_for(s), 0, None) {
                     ReminderDecision::Remind => {
                         if self.mutant == Mutant::ReminderStalls {
                             return None;
                         }
-                        n.reminder_sent = true;
                         n.reminder_running = true;
-                        n.noticed = true;
+                        n.reminder_reply_pending = true;
                     }
                     ReminderDecision::NotOwed => {
                         n.noticed = true;
@@ -452,6 +492,24 @@ impl Model for HandbackModel {
                 }
             }
             Action::End => n.ended = true,
+            Action::ReminderReply => {
+                if reminder_submission(true, false, false, false, None)
+                    != ReminderSubmission::RecordReminder
+                {
+                    return None;
+                }
+                n.reminder_reply_pending = false;
+                n.reminder_sent = true;
+                n.noticed = true;
+            }
+            Action::LoseReminderReply => {
+                if reminder_submission(false, false, true, false, None) != ReminderSubmission::Retry
+                {
+                    return None;
+                }
+                n.reminder_reply_pending = false;
+                n.reminder_reply_lost = true;
+            }
             Action::ReminderHandback => {
                 n.reminder_running = false;
                 n.reminder_resolved = true;
@@ -630,25 +688,8 @@ impl Model for HandbackModel {
                 else {
                     return None;
                 };
-                let attempted = OutboxRow {
-                    attempt_id: Some(attempt_id.clone()),
-                    attempt_command_id: Some(command_id.clone()),
-                    ..row
-                };
-                if !matches!(
-                    apply_row(
-                        &attempted,
-                        RowEvent::Accepted {
-                            attempt_id,
-                            command_id,
-                            ordinal: 1
-                        }
-                    ),
-                    RowDecision::Accepted { .. }
-                ) {
-                    return None;
-                }
-                n.pending = false;
+                let _ = (attempt_id, command_id);
+                n.outbox_reply_pending = true;
                 let key = if s.correction { 2 } else { 1 };
                 if !n.parent_keys.contains_key(&key) && !n.parent_commands.contains_key(&key) {
                     n.parent_keys.insert(key, 1);
@@ -663,6 +704,59 @@ impl Model for HandbackModel {
                     }
                 }
             }
+            Action::DeliveryReply => {
+                let row = OutboxRow {
+                    accepted: false,
+                    failure: None,
+                    accepted_command_id: None,
+                    accepted_ordinal: None,
+                    attempt_id: Some("attempt".into()),
+                    attempt_command_id: Some("command".into()),
+                    uncertain_reason: None,
+                };
+                if !matches!(
+                    apply_row(
+                        &row,
+                        RowEvent::Accepted {
+                            attempt_id: "attempt".into(),
+                            command_id: "command".into(),
+                            ordinal: 1
+                        }
+                    ),
+                    RowDecision::Accepted { .. }
+                ) {
+                    return None;
+                }
+                n.outbox_reply_pending = false;
+                n.pending = false;
+            }
+            Action::LoseDeliveryReply => {
+                use crate::mailbox::delivery_machine::{
+                    self as delivery, AttemptResult, DeliveryEffect, DeliveryEvent, DeliveryRow,
+                };
+                let key = if s.correction { "correction" } else { "plain" };
+                let mut delivery = delivery::recover("parent", &[DeliveryRow { key: key.into() }]);
+                delivery::step(
+                    &mut delivery,
+                    DeliveryEvent::Sweep {
+                        attempt_id: "attempt".into(),
+                    },
+                );
+                delivery::step(&mut delivery, DeliveryEvent::AttemptRecorded);
+                if !delivery::step(
+                    &mut delivery,
+                    DeliveryEvent::AttemptResult(AttemptResult::Retry),
+                )
+                .iter()
+                .any(|effect| matches!(effect, DeliveryEffect::Wait { .. }))
+                {
+                    return None;
+                }
+                n.outbox_reply_pending = false;
+                n.outbox_reply_lost = true;
+                n.outbox_wait_sweep = true;
+            }
+            Action::OutboxSweep => n.outbox_wait_sweep = false,
             Action::Evict => {
                 // Abstract the 512 newer mailbox deliveries and terminal
                 // commands that evict both bounded retry windows.
@@ -719,6 +813,12 @@ impl Model for HandbackModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         let mut props = vec![
+            Property::sometimes("outbox_reply_loss_reachable", |_, s: &State| {
+                s.outbox_reply_lost
+            }),
+            Property::sometimes("reminder_reply_loss_reachable", |_, s: &State| {
+                s.reminder_reply_lost
+            }),
             Property::sometimes("daemon_crash_reachable", |_, s: &State| s.daemon_crashed),
             Property::sometimes("worker_crash_reachable", |_, s: &State| s.worker_crashed),
             Property::sometimes("query_reply_loss_reachable", |_, s: &State| {
