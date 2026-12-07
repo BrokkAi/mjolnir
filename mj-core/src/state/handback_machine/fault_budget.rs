@@ -32,6 +32,9 @@ pub(super) enum Fault {
     SettlementNew,
     FailureWrite,
     NoticeWrite,
+    ForwardWrite,
+    StopWrite,
+    PruneWrite,
 }
 impl Fault {
     pub(super) fn bit(self) -> u64 {
