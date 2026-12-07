@@ -549,7 +549,7 @@ fn daemon_diagnostic_log(data: &std::path::Path, pid: u32) -> std::path::PathBuf
             path.file_name()
                 .and_then(|name| name.to_str())
                 .and_then(mj_core::logging::parse_daemon_log_name)
-                .is_some_and(|name| name.pid == pid && !name.crashed)
+                .is_some_and(|name| name.pid == Some(pid) && !name.crashed)
         })
         .unwrap()
 }
@@ -610,8 +610,14 @@ fn daemon_waiter_records_sigkill_and_successor_reports_it_once() {
             warnings[0]
         );
     }
+    let archived_log = previous_log
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| mj_core::logging::crashed_daemon_log_name(name, Some(&launch.launch_id)))
+        .map(|name| previous_log.with_file_name(name))
+        .unwrap();
     assert!(!previous_log.exists());
-    assert!(previous_log.with_extension("crashed.log").exists());
+    assert!(archived_log.exists());
     assert!(!path.exists());
 }
 

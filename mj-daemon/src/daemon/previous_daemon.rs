@@ -69,7 +69,7 @@ fn selected_logs(
         None => daemon_logs(data_dir)
             .into_iter()
             .filter(|(path, parsed)| {
-                parsed.pid == pid
+                parsed.pid == Some(pid)
                     && !parsed.crashed
                     && path.file_name().is_none_or(|name| !claimed.contains(name))
             })
@@ -86,14 +86,16 @@ fn last_logged_at(paths: &[PathBuf]) -> Option<SystemTime> {
 }
 
 /// Rename the previous daemon's tracing log to its crashed name so log
-/// retention keeps it apart from ordinary logs. Returns the new paths.
-fn keep_crashed_logs(paths: &[PathBuf]) -> Vec<PathBuf> {
+/// retention keeps it apart from ordinary logs. An identified launch's
+/// archived name carries its launch ID where a PID would otherwise let a later
+/// launch claim it by reusing that PID. Returns the new paths.
+fn keep_crashed_logs(paths: &[PathBuf], launch_id: Option<&str>) -> Vec<PathBuf> {
     let mut kept = Vec::new();
     for path in paths {
         let Some(crashed) = path
             .file_name()
             .and_then(|file| file.to_str())
-            .and_then(mj_core::logging::crashed_log_name)
+            .and_then(|file| mj_core::logging::crashed_daemon_log_name(file, launch_id))
         else {
             continue;
         };
@@ -171,7 +173,7 @@ fn report_unclean_previous_daemon_at(
                     .map(Some);
                 let paths = selected_logs(data_dir, previous.pid, name, &claimed);
                 let last_seen = last_logged_at(&paths);
-                let kept_logs = keep_crashed_logs(&paths);
+                let kept_logs = keep_crashed_logs(&paths, previous_id);
                 tracing::warn!(
                     previous_pid = previous.pid,
                     launch_id = previous_id,
@@ -280,7 +282,7 @@ fn report_exit_record(
     };
     let paths = selected_logs(data_dir, previous_pid, name, claimed);
     let last_seen = last_logged_at(&paths);
-    let kept_logs = keep_crashed_logs(&paths);
+    let kept_logs = keep_crashed_logs(&paths, record.launch_id.as_deref());
     tracing::warn!(
         previous_pid,
         launch_id = record.launch_id.as_deref(),
@@ -468,8 +470,14 @@ mod tests {
             none.contains("last_seen=unknown") && none.contains("kept_logs=[]"),
             "{warnings}"
         );
-        assert!(logs.join(first).with_extension("crashed.log").is_file());
-        assert!(logs.join(second).with_extension("crashed.log").is_file());
+        let archived = |name: &str, id: char| {
+            mj_core::logging::crashed_daemon_log_name(name, Some(&id.to_string().repeat(64)))
+                .unwrap()
+        };
+        assert!(logs.join(archived(first, 'a')).is_file());
+        assert!(logs.join(archived(second, 'b')).is_file());
+        assert!(!logs.join(first).exists());
+        assert!(!logs.join(second).exists());
     }
 
     #[test]
@@ -485,7 +493,13 @@ mod tests {
             log_file: Some(first.file_name().unwrap().to_str().unwrap().to_owned()),
         };
         report_unclean_previous_daemon_at(root, Ok(previous(42)), Some(&launch), || None);
-        assert!(first.with_extension("crashed.log").is_file());
+        let archived = mj_core::logging::crashed_daemon_log_name(
+            first.file_name().unwrap().to_str().unwrap(),
+            Some(&launch.launch_id),
+        )
+        .unwrap();
+        assert!(first.with_file_name(archived).is_file());
+        assert!(!first.exists());
         assert!(other.is_file());
     }
 
@@ -680,7 +694,10 @@ mod tests {
             fs::write(logs.join(name), "log").unwrap();
         }
 
-        let kept = keep_crashed_logs(&selected_logs(data_dir.path(), dead, None, &HashSet::new()));
+        let kept = keep_crashed_logs(
+            &selected_logs(data_dir.path(), dead, None, &HashSet::new()),
+            None,
+        );
 
         assert_eq!(kept.len(), 1);
         let present: std::collections::BTreeSet<String> = fs::read_dir(&logs)
@@ -698,8 +715,11 @@ mod tests {
         assert_eq!(present, expected);
         // A second report finds nothing left to rename.
         assert!(
-            keep_crashed_logs(&selected_logs(data_dir.path(), dead, None, &HashSet::new()))
-                .is_empty()
+            keep_crashed_logs(
+                &selected_logs(data_dir.path(), dead, None, &HashSet::new()),
+                None,
+            )
+            .is_empty()
         );
     }
 
