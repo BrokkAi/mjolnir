@@ -20,10 +20,12 @@ Fix the retry behavior
 
 ## Bifrost tools
 
-The Bifrost MCP tools inspect the live review root, which may advance during the review. Keep using grep and
-source reads with the same checklist; use the tools for facts that grep finds
-poorly: callers across files, paths to calls and writes, error exits, field
-reads and writes, locks held at calls, and value flow.
+This section applies only if your tools include Bifrost's `query_code`; if they
+do not, ignore it. The Bifrost MCP tools inspect the live review root, which
+may advance during the review. Keep using grep and source reads with the same
+checklist; use the tools for facts that grep finds poorly: callers across
+files, paths to calls and writes, error exits, field reads and writes, locks
+held at calls, and value flow.
 
 How to read results:
 - `query_code` returns `results`, `truncated` and `diagnostics`. A diagnostic
