@@ -589,6 +589,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		addClapSubcommands(authorizedKeys, installCmd, removeCmd, reconcileCmd)
 	}
 
+	var inspectRoot workerCommandInspectRoot
 	var exportMove workerCommandExportMoveStream
 	var receiveMove workerCommandReceiveMoveStream
 	var liveness workerCommandLiveness
@@ -625,6 +626,12 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var pushBranch workerCommandPushBranch
 
 	addClapSubcommands(workerCmd,
+		leaf("inspect-root", "Inspect a stopped worker root without modifying it", false,
+			func(flags *pflag.FlagSet) {
+				path(flags, &inspectRoot.root, "root", "")
+				text(flags, &inspectRoot.mode, "mode", "")
+				repeated(flags, &inspectRoot.commandIDs, "command_ids", "command-id", "", false)
+			}, func() workerCommand { return inspectRoot }),
 		authorizedKeys,
 		leaf("export-move-stream", "Write a framed Move stream (archive + optional `.mj/keep/` tar) to stdout", true,
 			func(flags *pflag.FlagSet) {

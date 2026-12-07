@@ -108,6 +108,56 @@ func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 	return RunControlCommand(executor, locator, sessionID, &command)
 }
 
+// InspectWorkerReceipts reads command receipts with the root's own current
+// worker or the daemon's staged control worker while the caller holds
+// lifecycle ownership for the root.
+func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, commandIDs []string) (map[string]bool, error) {
+	args := []string{
+		"worker",
+		"inspect-root",
+		"--root",
+		workerRoot,
+		"--mode",
+		"receipt-check",
+	}
+	for _, id := range commandIDs {
+		args = append(args, "--command-id", id)
+	}
+	sessionWorker := core.PosixQuote(core.Text(core.Join(workerRoot, "hel")))
+	controlWorker := core.PosixQuote(targets.ControlWorkerPath(workerRoot))
+	build := core.PosixQuote(core.WorkerBuildID())
+	script := fmt.Sprintf("if [ -x %s ] && [ \"$(%s worker build-id 2>/dev/null)\" = %s ]; then "+
+		"worker=%s; "+
+		"elif [ -x %s ] && [ \"$(%s worker build-id 2>/dev/null)\" = %s ]; then "+
+		"worker=%s; "+
+		"else exit 78; fi\nexec \"$worker\" %s",
+		sessionWorker, sessionWorker, build, sessionWorker,
+		controlWorker, controlWorker, build, controlWorker,
+		core.JoinRemoteCommand(args))
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
+		WithPurpose("inspect worker command receipts")
+	output, err := RunControlCommand(executor, locator, sessionID, &command)
+	if err != nil {
+		return nil, err
+	}
+	output, err = core.CheckedCommandOutput(&command, output)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		HandledCommands map[string]bool `json:"handled_commands"`
+	}
+	if err := core.SerdeDecodeStruct(output.Stdout, &result, false); err != nil {
+		return nil, fmt.Errorf("parse relay receipt inspection: %w", err)
+	}
+	for _, id := range commandIDs {
+		if _, ok := result.HandledCommands[id]; !ok {
+			return nil, fmt.Errorf("inspection omitted receipt %s", id)
+		}
+	}
+	return result.HandledCommands, nil
+}
+
 // StopWorkerAfterTargetRecovery restores a stopped Podman target before
 // signaling its worker. Checkpoint recovery uses this instead of assuming
 // every persisted target is running. ctx carries the session's worker
@@ -187,10 +237,14 @@ func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory stri
 }
 
 const findListedEntry = `hel_lists() {
+  hel_entries=$1
+  shift
   while IFS= read -r hel_entry; do
-    case "$hel_entry" in "$2"|"$3") return 0 ;; esac
+    for hel_name in "$@"; do
+      if [ "$hel_entry" = "$hel_name" ]; then return 0; fi
+    done
   done <<MJ_ENTRIES
-$1
+$hel_entries
 MJ_ENTRIES
   return 1
 };`
@@ -219,9 +273,13 @@ func directoryProbeCommand(locator *core.TargetsTargetLocator, directory string,
 	missing := provePathAbsent(directory, "absent")
 	present := "printf 'present\\n';"
 	if relayContents {
+		artifacts := make([]string, len(core.RelayRootDurableArtifacts))
+		for i, name := range core.RelayRootDurableArtifacts {
+			artifacts[i] = core.PosixQuote(name)
+		}
 		present = "if hel_lists \"$entries\" resume-checkout-recovery.json resume-checkout-recovery.json; then printf 'checkout-partial\\n'; " +
 			"elif hel_lists \"$entries\" resume-parent-recovery.json resume-parent-recovery.json; then printf 'partial\\n'; " +
-			"elif hel_lists \"$entries\" " + core.PosixQuote(core.RelayStateFile) + " " + core.PosixQuote(core.RelayJournalDir) + "; then " +
+			"elif hel_lists \"$entries\" " + strings.Join(artifacts, " ") + "; then " +
 			"printf 'recoverable\\n'; else printf 'nothing\\n'; fi;"
 	}
 	script := "root=" + core.PosixQuote(directory) + "; " +

@@ -243,7 +243,11 @@ func RestoreCheckpointWithNotices(spec *CheckpointRestoreSpec, git GitCommandRun
 	// means either a leaked worker still writing here or an unfinished
 	// teardown, and the seed would be ignored in favour of the stale
 	// snapshot, leaving a frontier no journal can support.
-	if checkpointExists(core.Join(spec.RelayRoot, core.RelayStateFile)) {
+	missing, err := parentRelayMissing(spec.RelayRoot)
+	if err != nil {
+		return nil, err
+	}
+	if !missing {
 		return nil, fmt.Errorf("relay state already present in %s; a previous worker may still be running, refusing to restore over it", spec.RelayRoot)
 	}
 	archive, err := readArchiveForRestore(spec.ArchivePath)
@@ -547,15 +551,13 @@ func RestoreMissingParentCheckpoint(spec *CheckpointRestoreSpec, nativeState Nat
 }
 
 func parentRelayMissing(root string) (bool, error) {
-	state, err := checkpointTryExists(core.Join(root, core.RelayStateFile))
-	if err != nil || state {
-		return false, err
+	for _, artifact := range core.RelayRootDurableArtifacts {
+		exists, err := checkpointTryExists(core.Join(root, artifact))
+		if err != nil || exists {
+			return false, err
+		}
 	}
-	journal, err := checkpointTryExists(core.Join(root, core.RelayJournalDir))
-	if err != nil {
-		return false, err
-	}
-	return !journal, nil
+	return true, nil
 }
 
 func restoreMissingParentRelay(root string, seed *core.RestoredRelaySeed) (bool, error) {
