@@ -73,14 +73,16 @@ func (r *DurableRelay) handleWithAntigravityStopBaseline(envelope core.RelayRequ
 		slog.Error(fmt.Sprintf("could not journal writes held behind a checkpoint barrier: %v", err),
 			"session_id", r.snapshot.SessionID)
 	}
-	syncs := r.timing.journalSyncs - before.journalSyncs + r.timing.snapshotSyncs - before.snapshotSyncs
+	persists := r.timing.journalAppends - before.journalAppends +
+		r.timing.snapshotPersists - before.snapshotPersists +
+		r.timing.segmentSeals - before.segmentSeals
 	switch method {
 	case "drain_mailbox":
-		r.timing.drainMailboxSyncs += syncs
+		r.timing.drainMailboxPersists += persists
 	case "ack_mailbox":
-		r.timing.ackMailboxSyncs += syncs
+		r.timing.ackMailboxPersists += persists
 	case "acknowledge":
-		r.timing.acknowledgeSnapshotSyncs += r.timing.snapshotSyncs - before.snapshotSyncs
+		r.timing.acknowledgeSnapshotPersists += r.timing.snapshotPersists - before.snapshotPersists
 	}
 	protocolVersion := envelope.ProtocolVersion
 	if ok, isOk := body.(core.RelayResponseBodyOk); isOk {

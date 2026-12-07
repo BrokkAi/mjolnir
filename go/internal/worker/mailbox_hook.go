@@ -155,6 +155,36 @@ func mailboxHookRemaining(deadline time.Time) (time.Duration, error) {
 	return remaining, nil
 }
 
+// mailboxHookDeadlineStream enforces what is left of a deadline on every
+// read and write, so a frame that arrives or leaves in fragments cannot
+// outlast it (Rust's DeadlineStream).
+type mailboxHookDeadlineStream struct {
+	conn     net.Conn
+	deadline time.Time
+}
+
+func (s mailboxHookDeadlineStream) Read(buffer []byte) (int, error) {
+	remaining, err := mailboxHookRemaining(s.deadline)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.conn.SetReadDeadline(time.Now().Add(remaining)); err != nil {
+		return 0, err
+	}
+	return s.conn.Read(buffer)
+}
+
+func (s mailboxHookDeadlineStream) Write(buffer []byte) (int, error) {
+	remaining, err := mailboxHookRemaining(s.deadline)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.conn.SetWriteDeadline(time.Now().Add(remaining)); err != nil {
+		return 0, err
+	}
+	return s.conn.Write(buffer)
+}
+
 // mailboxHookTimedEmpty writes the empty answer with a diagnostic, timing
 // the write.
 func mailboxHookTimedEmpty(stdout io.Writer, message string, timing *mailboxHookTiming) error {
@@ -183,7 +213,6 @@ func mailboxHookIsTimeout(err error) bool {
 
 func mailboxHookRunWithTimeout(socket string, hookEvent string, format HookOutputFormat, stdin io.Reader, stdout io.Writer, timeout time.Duration) error {
 	start := time.Now()
-	deadline := start.Add(timeout)
 	timing := &mailboxHookTiming{
 		TsMs:      core.EpochMillis(),
 		HookEvent: hookEvent,
@@ -217,7 +246,7 @@ func mailboxHookRunWithTimeout(socket string, hookEvent string, format HookOutpu
 			ConversationID:    hookInput.ConversationID,
 			FullyIdle:         hookInput.FullyIdle,
 			TerminationReason: hookInput.TerminationReason,
-		}, deadline, &timing.DrainConnectUs, &timing.DrainRPCUs)
+		}, time.Now().Add(timeout), &timing.DrainConnectUs, &timing.DrainRPCUs)
 		switch {
 		case err != nil:
 			timing.Outcome = "error"
@@ -240,7 +269,7 @@ func mailboxHookRunWithTimeout(socket string, hookEvent string, format HookOutpu
 		conversationID, initialNumSteps = hookInput.ConversationID, hookInput.InitialNumSteps
 	}
 
-	text, count, leaseID, err := mailboxHookDrain(socket, hookEvent, conversationID, initialNumSteps, deadline, &timing.DrainConnectUs, &timing.DrainRPCUs)
+	text, count, leaseID, err := mailboxHookDrain(socket, hookEvent, conversationID, initialNumSteps, time.Now().Add(timeout), &timing.DrainConnectUs, &timing.DrainRPCUs)
 	switch {
 	case err != nil:
 		timing.Outcome = "error"
@@ -275,7 +304,7 @@ func mailboxHookRunWithTimeout(socket string, hookEvent string, format HookOutpu
 		if err := mailboxHookTimedOutput(stdout, output, timing); err != nil {
 			return err
 		}
-		if err := mailboxHookAcknowledge(socket, *leaseID, deadline, &timing.AckConnectUs, &timing.AckRPCUs); err != nil {
+		if err := mailboxHookAcknowledge(socket, *leaseID, time.Now().Add(timeout), &timing.AckConnectUs, &timing.AckRPCUs); err != nil {
 			timing.Outcome = "ack_error"
 			if mailboxHookIsTimeout(err) {
 				timing.Outcome = "ack_timeout"
@@ -359,6 +388,7 @@ func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline t
 		return nil, err
 	}
 	connect := time.Now()
+	// The shared connect helper is blocking; its elapsed time is recorded here.
 	stream, err := core.ConnectUnixStream(socket)
 	*connectUs = mailboxHookMicros(connect)
 	if err != nil {
@@ -367,10 +397,7 @@ func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline t
 	defer stream.Close()
 	rpc := time.Now()
 	payload, err := func() (core.RelayResponsePayload, error) {
-		writeTimeout, err := mailboxHookRemaining(deadline)
-		if err != nil {
-			return nil, err
-		}
+		limited := mailboxHookDeadlineStream{conn: stream, deadline: deadline}
 		envelope, err := json.Marshal(core.RelayRequestEnvelope{
 			RequestID:       requestID,
 			ProtocolVersion: core.RelayProtocolVersion,
@@ -379,16 +406,12 @@ func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline t
 		if err != nil {
 			return nil, err
 		}
-		if _, err := (timeoutConn{conn: stream, write: writeTimeout}).Write(append(envelope, '\n')); err != nil {
+		if _, err := limited.Write(append(envelope, '\n')); err != nil {
 			return nil, err
 		}
 
-		readTimeout, err := mailboxHookRemaining(deadline)
-		if err != nil {
-			return nil, err
-		}
 		var line []byte
-		read, complete, err := core.ReadBoundedLine(bufio.NewReader(timeoutConn{conn: stream, read: readTimeout}), &line, core.MaxFrameBytes)
+		read, complete, err := core.ReadBoundedLine(bufio.NewReader(limited), &line, core.MaxFrameBytes)
 		if err != nil {
 			return nil, err
 		}

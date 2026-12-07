@@ -184,12 +184,13 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 			"budget_serialize_us", uint64(0),
 			"journal_sync_us", uint64(0),
 			"snapshot_persist_us", uint64(0),
-			"journal_syncs", counters.journalSyncs,
-			"snapshot_syncs", counters.snapshotSyncs,
-			"acknowledge_snapshot_syncs", counters.acknowledgeSnapshotSyncs,
-			"drain_mailbox_syncs", counters.drainMailboxSyncs,
-			"ack_mailbox_syncs", counters.ackMailboxSyncs,
-			"agent_message_chunk_syncs", counters.agentMessageChunkSyncs,
+			"journal_appends", counters.journalAppends,
+			"snapshot_persists", counters.snapshotPersists,
+			"segment_seals", counters.segmentSeals,
+			"acknowledge_snapshot_persists", counters.acknowledgeSnapshotPersists,
+			"drain_mailbox_persists", counters.drainMailboxPersists,
+			"ack_mailbox_persists", counters.ackMailboxPersists,
+			"agent_message_chunk_appends", counters.agentMessageChunkAppends,
 		}
 		if totalUs >= 100_000 || failed {
 			slog.Info("relay request timing", attributes...)
@@ -197,18 +198,26 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 			slog.Debug("relay request timing", attributes...)
 		}
 	}
-	deferred, response, handled := func() (*DeferredRelayAttach, core.RelayResponseEnvelope, bool) {
+	type handledRequest struct {
+		response      core.RelayResponseEnvelope
+		before, after relayTiming
+	}
+	deferred, handledAs, handled := func() (*DeferredRelayAttach, handledRequest, bool) {
 		lockStarted := time.Now()
 		guard := relay.Lock()
 		defer guard.Unlock()
 		lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
 		counters = guard.timing
 		if deferred := guard.TakeDeferredAttach(&envelope); deferred != nil {
-			return deferred, core.RelayResponseEnvelope{}, false
+			return deferred, handledRequest{}, false
 		}
 		before := guard.timing
 		response := guard.Handle(envelope)
-		after := guard.timing
+		return nil, handledRequest{response: response, before: before, after: guard.timing}, true
+	}()
+	if handled {
+		// The line is written after the relay is released.
+		response, before, after := handledAs.response, handledAs.before, handledAs.after
 		totalUs := uint64(time.Since(started).Microseconds())
 		_, failed := response.Body.(core.RelayResponseBodyError)
 		attributes := []any{
@@ -219,12 +228,13 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 			"budget_serialize_us", after.budgetSerializeUs - before.budgetSerializeUs,
 			"journal_sync_us", after.journalSyncUs - before.journalSyncUs,
 			"snapshot_persist_us", after.snapshotPersistUs - before.snapshotPersistUs,
-			"journal_syncs", after.journalSyncs,
-			"snapshot_syncs", after.snapshotSyncs,
-			"acknowledge_snapshot_syncs", after.acknowledgeSnapshotSyncs,
-			"drain_mailbox_syncs", after.drainMailboxSyncs,
-			"ack_mailbox_syncs", after.ackMailboxSyncs,
-			"agent_message_chunk_syncs", after.agentMessageChunkSyncs,
+			"journal_appends", after.journalAppends,
+			"snapshot_persists", after.snapshotPersists,
+			"segment_seals", after.segmentSeals,
+			"acknowledge_snapshot_persists", after.acknowledgeSnapshotPersists,
+			"drain_mailbox_persists", after.drainMailboxPersists,
+			"ack_mailbox_persists", after.ackMailboxPersists,
+			"agent_message_chunk_appends", after.agentMessageChunkAppends,
 			"error", failed,
 		}
 		if totalUs >= 100_000 || failed {
@@ -232,9 +242,6 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 		} else {
 			slog.Debug("relay request timing", attributes...)
 		}
-		return nil, response, true
-	}()
-	if handled {
 		return response, nil
 	}
 	for range handleRequestReplanAttempts {
@@ -256,8 +263,8 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 			if guard.JournalGeneration() == generation {
 				guard.RememberReplayCursor(&response)
 			}
-			logDeferred(false)
 			guard.Unlock()
+			logDeferred(false)
 			return response, nil
 		}
 		next, unmoved := func() (*DeferredRelayAttach, bool) {
@@ -268,12 +275,12 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 			counters = guard.timing
 			if guard.JournalGeneration() == generation {
 				// The journal never moved, so this really is the answer.
-				logDeferred(true)
 				return nil, true
 			}
 			return guard.TakeDeferredAttach(&envelope), false
 		}()
 		if unmoved {
+			logDeferred(true)
 			return response, nil
 		}
 		if next == nil {

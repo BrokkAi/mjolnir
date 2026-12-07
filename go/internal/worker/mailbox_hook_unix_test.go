@@ -171,32 +171,48 @@ func TestMailboxHookTimingDeliveredAndAcknowledged(t *testing.T) {
 	}
 }
 
-// slowInput holds back its first read for longer than the hook's timeout.
-type slowInput struct {
-	read  int
-	delay time.Duration
-}
-
-func (s *slowInput) Read(buffer []byte) (int, error) {
-	if s.read == 0 {
-		time.Sleep(s.delay + 10*time.Millisecond)
-	}
-	count := min(len(buffer), 2-s.read)
-	copy(buffer[:count], "{}"[s.read:s.read+count])
-	s.read += count
-	if count == 0 {
-		return 0, io.EOF
-	}
-	return count, nil
-}
-
 func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
 	root := t.TempDir()
 	socket := filepath.Join(root, "control.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	// The worker answers in whitespace fragments that never finish a frame.
+	served := make(chan error, 1)
+	go func() {
+		served <- func() error {
+			if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			stream, err := listener.Accept()
+			if err != nil {
+				return err
+			}
+			defer stream.Close()
+			if err := stream.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			if _, err := bufio.NewReader(stream).ReadString('\n'); err != nil {
+				return err
+			}
+			for range 10 {
+				if _, err := stream.Write([]byte(" ")); err != nil {
+					break
+				}
+				time.Sleep(8 * time.Millisecond)
+			}
+			return nil
+		}()
+	}()
 	var output bytes.Buffer
 	timeout := 20 * time.Millisecond
 	if err := mailboxHookRunWithTimeout(socket, "PostToolBatch", HookOutputFormatStandard,
-		&slowInput{delay: timeout}, &output, timeout); err != nil {
+		strings.NewReader("{}"), &output, timeout); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; err != nil {
 		t.Fatal(err)
 	}
 	if output.String() != "{}\n" {
@@ -206,12 +222,121 @@ func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
 	if record["outcome"] != "timeout" {
 		t.Fatalf("outcome %v", record["outcome"])
 	}
-	if record["drain_connect_us"] != nil {
-		t.Fatalf("drain_connect_us = %v", record["drain_connect_us"])
+	for _, name := range []string{"drain_connect_us", "drain_rpc_us"} {
+		if _, ok := record[name].(float64); !ok {
+			t.Fatalf("%s = %v", name, record[name])
+		}
 	}
 	if record["total_us"].(float64) < float64(timeout.Microseconds()) {
 		t.Fatalf("total_us %v below the timeout", record["total_us"])
 	}
+}
+
+func TestMailboxHookSlowInputAndOutputDoNotConsumeRPCDeadlines(t *testing.T) {
+	root := t.TempDir()
+	socket := filepath.Join(root, "control.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	lease, text := "lease", "message"
+	payloads := []core.RelayResponsePayload{
+		core.RelayResponsePayloadMailboxDrained{LeaseID: &lease, Text: &text, Count: 1},
+		core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: true},
+	}
+	served := make(chan error, 1)
+	go func() {
+		served <- func() error {
+			deadline := time.Now().Add(3 * time.Second)
+			for _, payload := range payloads {
+				if err := listener.(*net.UnixListener).SetDeadline(deadline); err != nil {
+					return err
+				}
+				stream, err := listener.Accept()
+				if err != nil {
+					return err
+				}
+				err = func() error {
+					defer stream.Close()
+					if err := stream.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+						return err
+					}
+					line, err := bufio.NewReader(stream).ReadBytes('\n')
+					if err != nil {
+						return err
+					}
+					var request core.RelayRequestEnvelope
+					if err := json.Unmarshal(line, &request); err != nil {
+						return err
+					}
+					if _, drain := request.Request.(core.RelayRequestDrainMailbox); drain {
+						time.Sleep(20 * time.Millisecond)
+					}
+					response, err := json.Marshal(core.RelayResponseEnvelope{
+						RequestID:       request.RequestID,
+						ProtocolVersion: request.ProtocolVersion,
+						Body:            core.RelayResponseBodyOk{Payload: payload},
+					})
+					if err != nil {
+						return err
+					}
+					_, err = stream.Write(append(response, '\n'))
+					return err
+				}()
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+	}()
+	output := &slowOutput{}
+	if err := mailboxHookRunWithTimeout(socket, "PostToolBatch", HookOutputFormatStandard,
+		&slowInput{input: strings.NewReader("{}")}, output, 500*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	var written map[string]any
+	if err := json.Unmarshal(output.written.Bytes(), &written); err != nil {
+		t.Fatal(err)
+	}
+	if got := written["hookSpecificOutput"].(map[string]any)["additionalContext"]; got != "message" {
+		t.Fatalf("additionalContext = %v", got)
+	}
+	record := mailboxHookTimingRecord(t, root)
+	if record["outcome"] != "delivered" {
+		t.Fatalf("outcome %v", record["outcome"])
+	}
+	if _, ok := record["ack_rpc_us"].(float64); !ok {
+		t.Fatalf("ack_rpc_us = %v", record["ack_rpc_us"])
+	}
+}
+
+// slowInput holds back its first read for longer than the hook's timeout.
+type slowInput struct {
+	input   io.Reader
+	delayed bool
+}
+
+func (s *slowInput) Read(buffer []byte) (int, error) {
+	if !s.delayed {
+		s.delayed = true
+		time.Sleep(550 * time.Millisecond)
+	}
+	return s.input.Read(buffer)
+}
+
+// slowOutput takes longer than the hook's timeout to finish writing. Rust's
+// SlowOutput sleeps in flush; Go's hook writes and has no separate flush.
+type slowOutput struct{ written bytes.Buffer }
+
+func (s *slowOutput) Write(buffer []byte) (int, error) {
+	n, err := s.written.Write(buffer)
+	time.Sleep(550 * time.Millisecond)
+	return n, err
 }
 
 // Hard-won: eab4bed08: macOS inherited nonblocking mode on the fake Stop socket.

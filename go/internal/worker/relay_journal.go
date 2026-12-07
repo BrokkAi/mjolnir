@@ -865,9 +865,9 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	if committed != nil {
 		return 0, committed
 	}
-	r.timing.journalSyncs++
+	r.timing.journalAppends++
 	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok && update.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk {
-		r.timing.agentMessageChunkSyncs++
+		r.timing.agentMessageChunkAppends++
 	}
 	if err := core.ReachTestHook("journal_append_before_snapshot_publication"); err != nil {
 		return 0, err
@@ -1190,7 +1190,7 @@ func (r *DurableRelay) persistSnapshot() error {
 	if err != nil {
 		return err
 	}
-	r.timing.snapshotSyncs++
+	r.timing.snapshotPersists++
 	r.unpersistedJournalBytes = 0
 	return nil
 }
@@ -1216,7 +1216,7 @@ func (r *DurableRelay) commitSnapshot(nextSnapshot core.RelaySnapshot) error {
 	if err != nil {
 		return err
 	}
-	r.timing.snapshotSyncs++
+	r.timing.snapshotPersists++
 	r.snapshot = nextSnapshot
 	r.checkpointMailboxText = nil
 	r.unpersistedJournalBytes = 0
@@ -1246,7 +1246,11 @@ func (r *DurableRelay) sealActiveSegmentIfNeeded() error {
 	// Sealing moves the active segment's events into a new file, so any
 	// replay plan already captured stops describing the journal here.
 	r.invalidateReplayPlans()
-	return sealActiveRelaySegment(journal, &r.journalSpans[index])
+	if err := sealActiveRelaySegment(journal, &r.journalSpans[index]); err != nil {
+		return err
+	}
+	r.timing.segmentSeals++
+	return nil
 }
 
 func (r *DurableRelay) recordJournalAppend(active string, event *core.RelayEvent) {

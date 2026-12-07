@@ -363,24 +363,24 @@ func mailboxFixtureEvent(key string, wake bool) core.MailboxEvent {
 	}
 }
 
-func TestRelayTimingSyncCountersTrackMailboxChunksAndAcknowledgements(t *testing.T) {
+func TestRelayTimingPersistenceCountersTrackMailboxChunksAndAcknowledgements(t *testing.T) {
 	root := t.TempDir()
 	relay := rtMust(DurableRelayOpen(root, session, "test"))
 	before := relay.timing
 	_, count, _ := requestMailboxDrainForTest(t, relay, "empty")
 	rtEqual(t, count, 0)
-	rtEqual(t, relay.timing.drainMailboxSyncs, before.drainMailboxSyncs)
+	rtEqual(t, relay.timing.drainMailboxPersists, before.drainMailboxPersists)
 	rtNoErr(relay.RecordSessionUpdate(agentTextChunk("chunk")))
-	rtEqual(t, relay.timing.agentMessageChunkSyncs, before.agentMessageChunkSyncs+1)
+	rtEqual(t, relay.timing.agentMessageChunkAppends, before.agentMessageChunkAppends+1)
 	submitRelay(relay, "timing-deliver-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("timing", false)})
 	_, count, lease := requestMailboxDrainForTest(t, relay, "drain")
 	rtEqual(t, count, 1)
-	if relay.timing.drainMailboxSyncs <= before.drainMailboxSyncs {
-		t.Fatalf("drain syncs %d, before %d", relay.timing.drainMailboxSyncs, before.drainMailboxSyncs)
+	if relay.timing.drainMailboxPersists <= before.drainMailboxPersists {
+		t.Fatalf("drain syncs %d, before %d", relay.timing.drainMailboxPersists, before.drainMailboxPersists)
 	}
 	acknowledgeMailboxForTest(t, relay, "ack-mailbox", *lease)
-	if relay.timing.ackMailboxSyncs <= before.ackMailboxSyncs {
-		t.Fatalf("ack syncs %d, before %d", relay.timing.ackMailboxSyncs, before.ackMailboxSyncs)
+	if relay.timing.ackMailboxPersists <= before.ackMailboxPersists {
+		t.Fatalf("ack syncs %d, before %d", relay.timing.ackMailboxPersists, before.ackMailboxPersists)
 	}
 	ordinal := relay.snapshot.LatestOrdinal
 	digest := relay.snapshot.LatestDigest
@@ -391,7 +391,7 @@ func TestRelayTimingSyncCountersTrackMailboxChunksAndAcknowledgements(t *testing
 	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatalf("acknowledge failed: %#v", response.Body)
 	}
-	rtEqual(t, relay.timing.acknowledgeSnapshotSyncs, before.acknowledgeSnapshotSyncs+1)
+	rtEqual(t, relay.timing.acknowledgeSnapshotPersists, before.acknowledgeSnapshotPersists+1)
 }
 
 // requestMailboxDrainForTest returns the drained text, the leased count and

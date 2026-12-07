@@ -633,18 +633,21 @@ type DurableRelay struct {
 }
 
 // relayTiming is the relay's process-local measurements, in microseconds
-// and counts. Rust's RelayTiming.
+// and counts (Rust's RelayTiming). The counts are persistence calls, not
+// individual sync syscalls. On Unix each snapshot persist syncs file and
+// directory; each fresh journal append also syncs its directory.
 type relayTiming struct {
-	stageCloneUs             uint64
-	budgetSerializeUs        uint64
-	journalSyncUs            uint64
-	snapshotPersistUs        uint64
-	journalSyncs             uint64
-	snapshotSyncs            uint64
-	acknowledgeSnapshotSyncs uint64
-	drainMailboxSyncs        uint64
-	ackMailboxSyncs          uint64
-	agentMessageChunkSyncs   uint64
+	stageCloneUs                uint64
+	budgetSerializeUs           uint64
+	journalSyncUs               uint64
+	snapshotPersistUs           uint64
+	journalAppends              uint64
+	snapshotPersists            uint64
+	segmentSeals                uint64
+	acknowledgeSnapshotPersists uint64
+	drainMailboxPersists        uint64
+	ackMailboxPersists          uint64
+	agentMessageChunkAppends    uint64
 }
 
 // ReserveLiveBaseline reserves a live recovery cut. The connection owns this
