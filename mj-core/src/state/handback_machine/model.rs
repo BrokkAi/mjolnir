@@ -16,6 +16,13 @@ struct State {
     handbacks: BTreeMap<u8, u8>,
     receipts: BTreeMap<u8, u8>,
     ended: bool,
+    reminder_sent: bool,
+    reminder_running: bool,
+    reminder_resolved: bool,
+    reminder_judged: bool,
+    reminder_handback: bool,
+    allow_not_news: bool,
+    not_news: bool,
     peer_attempted: bool,
     peer_accepted: bool,
     ack_lost: bool,
@@ -52,6 +59,9 @@ enum Action {
     DaemonHandback,
     LocalHandback,
     End,
+    ReminderHandback,
+    ReminderFallback,
+    NotNews,
     PeerBegin,
     PeerAccept,
     PeerLostAck,
@@ -79,6 +89,7 @@ enum Mutant {
     DropReceipt,
     ParkPending,
     IgnoreParentWait,
+    ReminderStalls,
 }
 struct HandbackModel {
     eviction: bool,
@@ -91,6 +102,61 @@ fn identity() -> crate::subagent::SubagentFinishIdentity {
         completed_ordinal: 1,
         state: "completed".into(),
     }
+}
+fn report_state_for(s: &State) -> crate::subagent::ReportState {
+    use crate::state::{MaterializedTurnOutcome, TurnOutcomeKind};
+    use crate::subagent::{HandbackReminder, Liveness, SubagentHandback, SubagentReport};
+    let reminder_id = crate::subagent::handback_reminder_command_id(1);
+    let turn_id = if s.reminder_resolved {
+        reminder_id.as_str()
+    } else {
+        "turn"
+    };
+    let handback = if s.reminder_resolved {
+        s.reminder_handback.then_some(1)
+    } else {
+        s.daemon_handback.or_else(|| s.handbacks.get(&1).copied())
+    };
+    let report = SubagentReport {
+        handback: handback.map(|text| SubagentHandback {
+            command_id: turn_id.into(),
+            message: text.to_string(),
+            recorded_at_ms: 0,
+        }),
+        reminder: s.reminder_sent.then(|| HandbackReminder {
+            command_id: reminder_id.clone(),
+            for_command_id: "turn".into(),
+            sent_at_ms: 0,
+        }),
+        ..Default::default()
+    };
+    let turn = MaterializedTurnOutcome {
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        command_id: turn_id.into(),
+        accepted_ordinal: Some(1),
+        turn_start_position: Some(1),
+        completed_ordinal: 1,
+        completed_at_ms: 0,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        work_facts: None,
+    };
+    let in_flight = if s.reminder_running {
+        vec![reminder_id.as_str()]
+    } else {
+        Vec::new()
+    };
+    crate::subagent::report_state(
+        true,
+        &report,
+        Some(&turn),
+        &Liveness::Known(None),
+        &in_flight,
+        0,
+    )
 }
 impl Model for HandbackModel {
     type State = State;
@@ -108,45 +174,59 @@ impl Model for HandbackModel {
                     .into_iter()
                     .map(move |processes_alive| (unanswered, review_open, processes_alive))
             })
-            .map(|(unanswered, review_open, processes_alive)| State {
-                daemon_handback: None,
-                daemon_request_id: None,
-                local_request_id: None,
-                review_open,
-                queued: true,
-                daemon_report: None,
-                peer_report: None,
-                handbacks: BTreeMap::new(),
-                receipts: BTreeMap::new(),
-                ended: false,
-                peer_attempted: false,
-                peer_accepted: false,
-                ack_lost: false,
-                receipt_write_succeeded: false,
-                parent_keys: BTreeMap::new(),
-                parent_commands: BTreeMap::new(),
-                peer_inflight: false,
-                canceled_parent: false,
-                deliveries: 0,
-                evicted: false,
-                reconciled_after_eviction: false,
-                marked: false,
-                noticed: false,
-                plain: false,
-                correction: false,
-                pending: false,
-                unanswered,
-                discarded_seen: false,
-                outbox_carries_unanswered: false,
-                parent_turn_started: false,
-                parent_turn_ended: false,
-                parent_told_unanswered: false,
-                processes_alive,
-                parked: false,
-                park_unsafe: false,
-                stale_loaded: false,
-                stale_written: false,
+            .flat_map(|(unanswered, review_open, processes_alive)| {
+                [false, true].into_iter().map(move |allow_not_news| {
+                    (unanswered, review_open, processes_alive, allow_not_news)
+                })
             })
+            .map(
+                |(unanswered, review_open, processes_alive, allow_not_news)| State {
+                    daemon_handback: None,
+                    daemon_request_id: None,
+                    local_request_id: None,
+                    review_open,
+                    queued: true,
+                    daemon_report: None,
+                    peer_report: None,
+                    handbacks: BTreeMap::new(),
+                    receipts: BTreeMap::new(),
+                    ended: false,
+                    reminder_sent: false,
+                    reminder_running: false,
+                    reminder_resolved: false,
+                    reminder_judged: false,
+                    reminder_handback: false,
+                    allow_not_news,
+                    not_news: false,
+                    peer_attempted: false,
+                    peer_accepted: false,
+                    ack_lost: false,
+                    receipt_write_succeeded: false,
+                    parent_keys: BTreeMap::new(),
+                    parent_commands: BTreeMap::new(),
+                    peer_inflight: false,
+                    canceled_parent: false,
+                    deliveries: 0,
+                    evicted: false,
+                    reconciled_after_eviction: false,
+                    marked: false,
+                    noticed: false,
+                    plain: false,
+                    correction: false,
+                    pending: false,
+                    unanswered,
+                    discarded_seen: false,
+                    outbox_carries_unanswered: false,
+                    parent_turn_started: false,
+                    parent_turn_ended: false,
+                    parent_told_unanswered: false,
+                    processes_alive,
+                    parked: false,
+                    park_unsafe: false,
+                    stale_loaded: false,
+                    stale_written: false,
+                },
+            )
             .collect()
     }
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
@@ -166,27 +246,18 @@ impl Model for HandbackModel {
             if s.handbacks.is_empty() {
                 out.push(Action::LocalHandback);
             }
-            if s.daemon_handback.is_some() || !s.handbacks.is_empty() {
-                out.push(Action::End);
-            }
         }
-        let local_facts = LocalTurnFacts {
-            busy: s.queued,
-            review_open: s.review_open,
-            unfinished: false,
-            handback_required: true,
-            has_handback: !s.handbacks.is_empty(),
-            resumed_message: false,
-            empty_mailbox_wake: false,
-        };
-        if s.ended
-            && !s.parked
-            && !s.peer_attempted
-            && matches!(
-                local_finish_decision(&local_facts),
-                LocalFinish::Report { .. }
-            )
-        {
+        if !s.ended {
+            out.push(Action::End);
+        }
+        if s.reminder_running {
+            out.push(Action::ReminderHandback);
+            out.push(Action::ReminderFallback);
+        }
+        if s.allow_not_news && s.ended && !s.not_news && !s.marked {
+            out.push(Action::NotNews);
+        }
+        if s.ended && !s.parked && !s.peer_attempted && !s.reminder_running && !s.not_news {
             out.push(Action::PeerBegin);
         }
         if s.peer_inflight {
@@ -195,10 +266,14 @@ impl Model for HandbackModel {
             out.push(Action::PeerLostBeforeAccept);
             out.push(Action::PeerRefusal);
         }
-        if s.ended && !s.review_open && !s.queued && !s.noticed {
+        if s.ended
+            && !s.reminder_running
+            && (!s.noticed || (s.reminder_resolved && !s.reminder_judged))
+            && !s.not_news
+        {
             out.push(Action::Notice);
         }
-        if s.ended && s.noticed && !s.marked {
+        if s.ended && !s.reminder_running && !s.marked && !s.not_news {
             out.push(Action::Reconcile);
         }
         if s.pending {
@@ -237,13 +312,31 @@ impl Model for HandbackModel {
             Action::Notice => {
                 let image = ChildFinishImage {
                     completed_ordinal: 1,
-                    noticed_turn: None,
+                    noticed_turn: s.noticed.then_some(1),
                     review_open: s.review_open,
                     handback_queued: s.queued,
+                    reminder_turn: s.reminder_resolved,
                     ..Default::default()
                 };
-                if settle_child_step(&image).contains(&ChildEffect::MarkNoticed) {
-                    n.noticed = true;
+                if !settle_child_step(&image).contains(&ChildEffect::Remind) {
+                    return None;
+                }
+                match reminder_step(&report_state_for(s), 0, None) {
+                    ReminderDecision::Remind => {
+                        if self.mutant == Mutant::ReminderStalls {
+                            return None;
+                        }
+                        n.reminder_sent = true;
+                        n.reminder_running = true;
+                        n.noticed = true;
+                    }
+                    ReminderDecision::NotOwed => {
+                        n.noticed = true;
+                        if s.reminder_resolved {
+                            n.reminder_judged = true;
+                        }
+                    }
+                    _ => return None,
                 }
             }
             Action::DaemonHandback => {
@@ -279,7 +372,39 @@ impl Model for HandbackModel {
                 }
             }
             Action::End => n.ended = true,
+            Action::ReminderHandback => {
+                n.reminder_running = false;
+                n.reminder_resolved = true;
+                n.reminder_handback = true;
+                n.daemon_handback = Some(1);
+            }
+            Action::ReminderFallback => {
+                n.reminder_running = false;
+                n.reminder_resolved = true;
+            }
+            Action::NotNews => {
+                let image = ChildFinishImage {
+                    report_fact: Some(ReportFact::NotNews),
+                    ..Default::default()
+                };
+                if !settle_child_step(&image).contains(&ChildEffect::Settled) {
+                    return None;
+                }
+                n.not_news = true;
+            }
             Action::PeerBegin => {
+                let facts = LocalTurnFacts {
+                    busy: s.queued,
+                    review_open: s.review_open,
+                    unfinished: false,
+                    handback_required: true,
+                    has_handback: !s.handbacks.is_empty(),
+                    resumed_message: false,
+                    empty_mailbox_wake: false,
+                };
+                if !matches!(local_finish_decision(&facts), LocalFinish::Report { .. }) {
+                    return None;
+                }
                 n.peer_attempted = true;
                 n.peer_inflight = true;
             }
@@ -322,6 +447,19 @@ impl Model for HandbackModel {
                 }
             }
             Action::Reconcile => {
+                let image = ChildFinishImage {
+                    completed_ordinal: 1,
+                    noticed_turn: s.noticed.then_some(1),
+                    review_open: s.review_open,
+                    handback_queued: s.queued,
+                    reminder_turn: s.reminder_resolved && !s.reminder_judged,
+                    ..Default::default()
+                };
+                if !settle_child_step(&image).contains(&ChildEffect::EnqueueReport)
+                    || settle_child_step(&image).contains(&ChildEffect::Remind)
+                {
+                    return None;
+                }
                 n.reconciled_after_eviction = s.evicted;
                 if self.mutant == Mutant::SplitTransaction {
                     n.marked = true;
@@ -458,7 +596,9 @@ impl Model for HandbackModel {
                 }
             }
             Action::Park => {
-                let report = if !s.ended {
+                let report = if s.not_news {
+                    ReportFact::NotNews
+                } else if !s.ended {
                     ReportFact::NotFinished {
                         newer_or_active: false,
                     }
@@ -495,6 +635,13 @@ impl Model for HandbackModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         let mut props = vec![
+            Property::sometimes("reminder_handback_reachable", |_, s: &State| {
+                s.reminder_handback && s.parked
+            }),
+            Property::sometimes("reminder_fallback_reachable", |_, s: &State| {
+                s.reminder_resolved && !s.reminder_handback && s.parked
+            }),
+            Property::sometimes("not_news_reachable", |_, s: &State| s.not_news),
             Property::always("marker_and_row", |_, s: &State| {
                 s.marked == (s.plain || s.correction)
             }),
@@ -519,6 +666,7 @@ impl Model for HandbackModel {
             }),
             Property::always("terminal_settled", |m, s: &State| {
                 !crate::model_check::is_terminal(m, s)
+                    || s.not_news
                     || (s.parked
                         && s.marked
                         && !s.pending
@@ -789,4 +937,17 @@ fn park_ignores_parent_wait_mutant() {
     .spawn_bfs()
     .join();
     println!("{:?}", checker.assert_any_discovery("park_after_report"));
+}
+
+#[test]
+fn reminder_that_makes_no_progress_mutant() {
+    let checker = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::ReminderStalls,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!("{:?}", checker.assert_any_discovery("terminal_settled"));
 }
