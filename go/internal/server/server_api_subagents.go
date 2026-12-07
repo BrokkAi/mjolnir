@@ -3,32 +3,140 @@
 // Sub-agent spawning and the profile, model and effort choice every spawn,
 // oracle, reviewer and primary-session request goes through: candidates are
 // ranked by quota and drawn by the shared profile scheduler (accounts).
+//
+// Rust releases an in-flight quota reservation when its handle is dropped.
+// Go has no destructor, so every function that holds a ReservationSlot on a
+// path that does not hand it to its caller calls Release, and a caller that
+// receives a SubagentSelection releases the slot on every path that does not
+// commit it (`defer selection.Reservation.Release()`).
 
 package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
 const maxSubagentContextBytes = 256 * 1024
+
+// reviewerDiscoveryTimeout is how long a reviewer's model discovery may take
+// before the request is refused as unavailable (Rust: `from_secs(20)`).
+const reviewerDiscoveryTimeout = 20 * time.Second
 
 // spawnSubagent is `POST /api/v1/sessions/{session_id}/subagents`: it answers
 // 201 with a SubagentView. Extractors: Path<String>,
 // Json<SpawnSubagentRequest> (deny_unknown_fields).
 func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs spawn_subagent")
+	parentSessionID := r.PathValue("session_id")
+	request, err := ExtractJSON[SpawnSubagentRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		parentHarnessKind string
+		parentProfileID   string
+		parentPolicy      core.SubagentPolicy
+	)
+	{
+		snapshot := state.snapshotRx.Borrow()
+		parent, err := requireSessionRecord(&snapshot, parentSessionID)
+		if err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+		parentHarnessKind, parentProfileID, parentPolicy = parent.HarnessKind, parent.ProfileID, parent.Subagents
+	}
+	parentHarness, err := core.ParseHarnessKind(parentHarnessKind)
+	if err != nil {
+		return nil, ApiFailureConflict(err.Error())
+	}
+	if !parentHarness.SupportsDelegationTools() {
+		return nil, ApiFailureConflict(fmt.Sprintf("%s sessions cannot spawn Mjolnir sub-agents", parentHarness.DisplayName()))
+	}
+	initialPrompt, err := buildSubagentPrompt(request.Instructions)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(request.TaskName) == "" {
+		return nil, ApiFailureBadRequest("task_name cannot be empty")
+	}
+	taskType := core.SubagentTaskTypeStraightforward
+	if request.TaskType != nil && *request.TaskType != "" {
+		taskType = *request.TaskType
+	}
+	selection, err := ResolveSubagentPolicySelection(ctx, backend, parentProfileID, &parentPolicy, taskType)
+	if err != nil {
+		return nil, err
+	}
+	// A reservation the child did not take is released.
+	defer selection.Reservation.Release()
+
+	// Every request is its own spawn; the key only lets Mjolnir recognise one
+	// request it is asked to run twice.
+	requestKey, err := core.NewSessionID()
+	if err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	model := selection.Model
+	var workingDirectory string
+	if request.WorkingDirectory != nil {
+		workingDirectory = *request.WorkingDirectory
+	}
+	relation, err := backend.StartSubagent(ctx, sessiontypes.RegisterSubagentRequest{
+		SpawnWorktree:       nil,
+		NoGithubCredentials: request.NoGithubCredentials,
+		Kind:                core.SubagentKindWorker,
+		Orchestrator:        taskType == core.SubagentTaskTypeOrchestrator,
+		ReviewerLaunch:      nil,
+		ParentSessionID:     parentSessionID,
+		TaskName:            request.TaskName,
+		ProfileID:           selection.ProfileID,
+		Model:               &model,
+		Effort:              selection.Effort,
+		FastMode:            selection.FastMode,
+		WorkingDirectory:    workingDirectory,
+		InitialPrompt:       initialPrompt,
+		RequestKey:          requestKey,
+		// The daemon creates the report root when it registers the child.
+		ReportRoot: nil,
+		Category:   taskType.ID(),
+	})
+	if err != nil {
+		return nil, ApiFailureConflict(fmt.Sprintf("sub-agent creation failed: %v", err))
+	}
+	selection.Reservation.CommitSession(&relation.ChildSessionID)
+	session, err := awaitSessionRecord(ctx, state, relation.ChildSessionID)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusCreated, SubagentView{
+		ParentSessionID: parentSessionID,
+		TaskName:        relation.TaskName,
+		Session:         session,
+	}), nil
 }
 
 // ReservationSlot is a shared handle for an in-flight quota placement
 // reservation. Copies share the slot; the reservation is committed or
-// released at most once (releasing is the reservation's own Drop). All
-// slots compare equal (Rust's `PartialEq`).
+// released at most once (releasing is the reservation's own Drop in Rust and
+// Release here). All slots compare equal (Rust's `PartialEq`). The zero value
+// holds no reservation (Rust's `ReservationSlot::default()`).
 type ReservationSlot struct {
 	cell *reservationSlotCell
 }
@@ -43,16 +151,49 @@ func NewReservationSlot(reservation *accounts.PlacementReservation) ReservationS
 	return ReservationSlot{cell: &reservationSlotCell{reservation: reservation}}
 }
 
-// CommitSession (Rust `commit`) ties the reservation to the session that used it (nil session id
-// releases it), then empties the slot.
+// take empties the slot and returns what it held.
+func (s ReservationSlot) take() *accounts.PlacementReservation {
+	if s.cell == nil {
+		return nil
+	}
+	s.cell.mu.Lock()
+	defer s.cell.mu.Unlock()
+	reservation := s.cell.reservation
+	s.cell.reservation = nil
+	return reservation
+}
+
+// CommitSession (Rust `commit`) ties the reservation to the session that used it
+// (nil session id releases it), then empties the slot.
+//
+// Rust's `commit(None)` commits an unkeyed placement, but no Rust caller
+// passes None: a failed start there simply drops the slot. A nil session id
+// releases here, which is what the callers that pass nil mean.
 func (s ReservationSlot) CommitSession(sessionID *string) {
-	panic("unported: mj-server/src/server/api/subagents.rs ReservationSlot::commit")
+	reservation := s.take()
+	if reservation == nil {
+		return
+	}
+	if sessionID == nil {
+		reservation.Release()
+		return
+	}
+	reservation.Commit(sessionID)
+}
+
+// Release drops the reservation without committing it, as dropping the last
+// copy of a Rust slot does. It is a no-op once the slot is committed or
+// released, so `defer slot.Release()` is safe on a path that may commit.
+func (s ReservationSlot) Release() {
+	if reservation := s.take(); reservation != nil {
+		reservation.Release()
+	}
 }
 
 // Commit is `ReviewReservationCommit::commit`, so a ReservationSlot is a
 // core.ReviewReservationCommit.
 func (s ReservationSlot) Commit(childSessionID string) {
-	panic("unported: mj-server/src/server/api/subagents.rs ReservationSlot as ReviewReservationCommit::commit")
+	s.CommitSession(&childSessionID)
 }
 
 // SubagentSelection is the profile, model and effort a spawn runs its child
@@ -80,6 +221,12 @@ type modelCandidate struct {
 	scheduled accounts.ScheduledCandidate
 }
 
+// AsScheduledCandidate is Rust's `AsRef<ScheduledCandidate>`.
+func (c *modelCandidate) AsScheduledCandidate() *accounts.ScheduledCandidate { return &c.scheduled }
+
+// AsSubagentCandidate is Rust's `AsRef<SubagentCandidate>`.
+func (c *modelCandidate) AsSubagentCandidate() *accounts.SubagentCandidate { return &c.candidate }
+
 // choiceCandidate is a candidate for one configured choice.
 type choiceCandidate struct {
 	candidate    accounts.SubagentCandidate
@@ -88,43 +235,407 @@ type choiceCandidate struct {
 	scheduled    accounts.ScheduledCandidate
 }
 
+// AsScheduledCandidate is Rust's `AsRef<ScheduledCandidate>`.
+func (c *choiceCandidate) AsScheduledCandidate() *accounts.ScheduledCandidate { return &c.scheduled }
+
+// AsSubagentCandidate is Rust's `AsRef<SubagentCandidate>`.
+func (c *choiceCandidate) AsSubagentCandidate() *accounts.SubagentCandidate { return &c.candidate }
+
 func scheduledCandidate(candidate *accounts.SubagentCandidate, model string, effort *string) accounts.ScheduledCandidate {
-	panic("unported: mj-server/src/server/api/subagents.rs scheduled_candidate")
+	return accounts.ScheduledCandidate{
+		ProfileID:         candidate.ProfileID,
+		Harness:           candidate.Harness,
+		Model:             model,
+		Effort:            cloneOptionalString(effort),
+		Quota:             candidate.Quota,
+		MayConsumeCredits: candidate.MayConsumeCredits,
+		CacheIdentity:     cloneOptionalString(candidate.CacheIdentity),
+	}
+}
+
+func cloneOptionalString(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+// drawAndReserve draws candidates in place through the backend's shared
+// telemetry store and wraps the reservation of the first one in a slot (empty
+// when none survived).
+func drawAndReserve[T accounts.ScheduledCandidateRef](store *accounts.QuotaTelemetryStore, candidates *[]T, placement accounts.Placement, category, anchor *string, powerRanking *accounts.PowerRankingSnapshot) (ReservationSlot, error) {
+	reservation, err := accounts.DrawAndReserve(store, candidates, placement, category, anchor, powerRanking, nowEpochSeconds())
+	if err != nil {
+		return ReservationSlot{}, ApiFailureFromError(err)
+	}
+	return NewReservationSlot(reservation), nil
 }
 
 // ResolveSubagentPolicySelection resolves the session override or global task
 // choices, drawing a profile by quota.
 func ResolveSubagentPolicySelection(ctx context.Context, backend SubagentBackend, parentProfile string, policy *core.SubagentPolicy, taskType core.SubagentTaskType) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_subagent_policy_selection")
+	if taskType == core.SubagentTaskTypeOracle {
+		return SubagentSelection{}, ApiFailureBadRequest("task_type `oracle` is reserved for the read-only oracle and cannot be spawned as a sub-agent")
+	}
+	if !policy.UsesMjolnir() {
+		return SubagentSelection{}, ApiFailureConflict("this session does not allow Mjolnir sub-agents")
+	}
+	config, err := backend.SubagentConfig(ctx)
+	if err != nil {
+		return SubagentSelection{}, ApiFailureFromError(err)
+	}
+	choices := config.EffectiveChoices(*policy, taskType)
+	if len(choices) == 0 {
+		// A parent launched while subtle was configured can still ask for it.
+		if taskType == core.SubagentTaskTypeSubtle &&
+			len(config.EffectiveChoices(*policy, core.SubagentTaskTypeStraightforward)) > 0 {
+			return SubagentSelection{}, ApiFailureConflict("The user configured only the straightforward task type; spawn this child with task_type `straightforward`")
+		}
+		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
+			"Configure [subagents.%s] or pass --subagent-%s <MODEL> before spawning this Mjolnir sub-agent",
+			taskType.ID(), taskType.ID()))
+	}
+	category := taskType.ID()
+	selected, err := resolveChoicesSelection(ctx, backend, choices,
+		modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: parentProfile}, &category)
+	if err != nil {
+		failure := ApiFailureFromError(err)
+		var origin string
+		if policy.OverrideChoice(taskType) != nil {
+			origin = fmt.Sprintf("session --subagent-%s override", taskType.ID())
+		} else {
+			origin = fmt.Sprintf("[subagents.%s]", taskType.ID())
+		}
+		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf("%s: %s", origin, failure.Message))
+	}
+	return selected, nil
 }
 
 // ResolveOracleSelection is the profile and effort for the oracle's model
 // choices. Like a spawn, it ranks the enabled profiles that offer any
 // configured model by quota.
 func ResolveOracleSelection(ctx context.Context, backend SubagentBackend, parentProfile string, choices []core.SubagentChoice) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_oracle_selection")
+	category := "oracle"
+	return resolveChoicesSelection(ctx, backend, choices,
+		modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: parentProfile}, &category)
 }
 
 // ResolvePrimarySessionSelection load-balances a bare `mj new` session across
 // configured `[[subagents.primary]]` choices.
 func ResolvePrimarySessionSelection(ctx context.Context, backend SubagentBackend, rankingAnchor *string, choices []core.SubagentChoice) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_primary_session_selection")
+	category := "primary"
+	return resolveChoicesSelection(ctx, backend, choices,
+		modelProfileCandidateSource{kind: candidateSourceSession, rankingAnchor: rankingAnchor}, &category)
 }
 
 // ResolveProviderSessionSelection load-balances across enabled profiles
 // belonging to provider using the shared quota-weighted profile scheduler.
-func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider *core.QuotaProvider, subagents *core.SubagentPolicy) (ProviderSessionSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_provider_session_selection")
+func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy) (ProviderSessionSelection, error) {
+	type enabledProfile struct {
+		id      string
+		profile core.HarnessProfile
+	}
+	var profiles []enabledProfile
+	for id, profile := range config.EnabledProfiles() {
+		profiles = append(profiles, enabledProfile{id: id, profile: profile})
+	}
+	// The provider reads the harness's own configuration: not on the request
+	// goroutine's own time.
+	matching, err := core.SpawnBlockingIn(ctx, func() map[string]struct{} {
+		ids := map[string]struct{}{}
+		for _, entry := range profiles {
+			if entry.profile.QuotaProvider() == provider {
+				ids[entry.id] = struct{}{}
+			}
+		}
+		return ids
+	}).Join(ctx)
+	if err != nil {
+		return ProviderSessionSelection{}, ApiFailureFromError(fmt.Errorf("resolve provider profiles: %w", err))
+	}
+	if len(matching) == 0 {
+		return ProviderSessionSelection{}, ApiFailureBadRequest(fmt.Sprintf(
+			"no enabled profile belongs to provider %s", provider.DisplayName()))
+	}
+	candidates, err := backend.SessionProfileCandidates(ctx)
+	if err != nil {
+		return ProviderSessionSelection{}, ApiFailureFromError(err)
+	}
+	offered, unavailable := candidates.Offered, candidates.Unavailable
+	now := nowEpochSeconds()
+	matchedAny := false
+	var excluded []string
+	type eligibleProfile struct {
+		candidate accounts.SubagentCandidate
+		model     string
+		scheduled accounts.ScheduledCandidate
+	}
+	var eligible []eligibleProfile
+	for index := range offered {
+		candidate := &offered[index]
+		if _, ok := matching[candidate.ProfileID]; !ok {
+			continue
+		}
+		matchedAny = true
+		if subagents != nil && subagents.UsesMjolnir() && !candidate.Harness.SupportsDelegationTools() {
+			excluded = append(excluded, fmt.Sprintf(
+				"profile %s (%s) does not support Mjolnir sub-agent delegation",
+				candidate.ProfileID, candidate.Harness.DisplayName()))
+			continue
+		}
+		currentModel := ""
+		switch {
+		case candidate.Choices.Model != nil:
+			currentModel = *candidate.Choices.Model
+		case len(candidate.Choices.Models) > 0:
+			currentModel = candidate.Choices.Models[0].Value
+		}
+		if reason, ineligible := accounts.Ineligibility(candidate, currentModel, now); ineligible {
+			excluded = append(excluded, reason.Describe(candidate.ProfileID, currentModel))
+			continue
+		}
+		eligible = append(eligible, eligibleProfile{
+			candidate: *candidate,
+			model:     currentModel,
+			scheduled: scheduledCandidate(candidate, currentModel, nil),
+		})
+	}
+	if !matchedAny {
+		var reasons []string
+		for _, entry := range unavailable {
+			if _, ok := matching[entry[0]]; ok {
+				reasons = append(reasons, fmt.Sprintf("%s: %s", entry[0], entry[1]))
+			}
+		}
+		detail := ""
+		if len(reasons) > 0 {
+			detail = fmt.Sprintf(" (%s)", strings.Join(reasons, "; "))
+		}
+		return ProviderSessionSelection{}, ApiFailureConflict(fmt.Sprintf(
+			"no profile in provider %s is currently available%s", provider.DisplayName(), detail))
+	}
+	if len(eligible) == 0 {
+		return ProviderSessionSelection{}, ApiFailureConflict(fmt.Sprintf(
+			"every %s profile is ineligible: %s", provider.DisplayName(), strings.Join(excluded, "; ")))
+	}
+	var unhealthy []string
+	eligible = slices.DeleteFunc(eligible, func(entry eligibleProfile) bool {
+		if note := unhealthyNote(&entry.candidate, entry.model); note != nil {
+			unhealthy = append(unhealthy, *note)
+			return true
+		}
+		return false
+	})
+	if len(eligible) == 0 {
+		return ProviderSessionSelection{}, ApiFailureConflict(fmt.Sprintf(
+			"every eligible %s profile is marked unhealthy: %s", provider.DisplayName(), strings.Join(unhealthy, "; ")))
+	}
+	// When Native delegation is requested on a mixed-harness provider, prefer
+	// profiles with native sub-agents; if none in the provider have them (e.g.
+	// an Antigravity-only or DSH-only provider), keep them so the launch can
+	// fall back to None rather than failing.
+	if subagents != nil && subagents.IsNative() &&
+		slices.ContainsFunc(eligible, func(entry eligibleProfile) bool { return entry.candidate.Harness.HasNativeSubagents() }) {
+		eligible = slices.DeleteFunc(eligible, func(entry eligibleProfile) bool { return !entry.candidate.Harness.HasNativeSubagents() })
+	}
+	powerRanking, err := backend.PowerRanking(ctx)
+	if err != nil {
+		return ProviderSessionSelection{}, ApiFailureFromError(err)
+	}
+	telemetryStore := backend.QuotaTelemetryStore()
+	drawPool := make([]*accounts.ScheduledCandidate, len(eligible))
+	for index := range eligible {
+		drawPool[index] = &eligible[index].scheduled
+	}
+	reservation, err := drawAndReserve(telemetryStore, &drawPool, accounts.PlacementTopLevel, nil, nil, &powerRanking)
+	if err != nil {
+		return ProviderSessionSelection{}, err
+	}
+	if len(drawPool) == 0 {
+		reservation.Release()
+		return ProviderSessionSelection{}, ApiFailureConflict(fmt.Sprintf(
+			"no eligible %s profile has available quota", provider.DisplayName()))
+	}
+	return ProviderSessionSelection{ProfileID: drawPool[0].ProfileID, Reservation: reservation}, nil
+}
+
+type choiceKey struct {
+	profileID, value, effort string
+	hasEffort                bool
 }
 
 func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choices []core.SubagentChoice, source modelProfileCandidateSource, category *string) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_choices_selection")
+	for _, choice := range choices {
+		if choice.Effort != nil && *choice.Effort == "adaptive" {
+			return SubagentSelection{}, ApiFailureBadRequest("adaptive sub-agent effort is not supported")
+		}
+	}
+	if len(choices) == 1 {
+		single := choices[0]
+		requirement := effortRequirement{kind: effortRequirementDefault}
+		if single.Effort != nil {
+			requirement = effortRequirement{kind: effortRequirementExact, exact: *single.Effort}
+		}
+		return resolveModelProfileSelectionMatching(ctx, backend, nil, single.Model, requirement, nil, source, category)
+	}
+	if len(choices) == 0 {
+		return SubagentSelection{}, ApiFailureBadRequest("no model choices configured")
+	}
+	var (
+		candidates accounts.SubagentCandidates
+		err        error
+	)
+	switch source.kind {
+	case candidateSourceSession:
+		candidates, err = backend.SessionProfileCandidates(ctx)
+	case candidateSourceReviewers:
+		candidates, err = backend.ReviewerCandidates(ctx)
+	case candidateSourceReviewersReady:
+		candidates, err = backend.ReviewerReadyCandidates(ctx, choices[0].Model)
+	case candidateSourceSubagents:
+		candidates, err = backend.SubagentCandidates(ctx, source.parentProfile)
+	}
+	if err != nil {
+		return SubagentSelection{}, ApiFailureFromError(err)
+	}
+	offered, unavailable := candidates.Offered, candidates.Unavailable
+	var allModels []core.SessionConfigChoice
+	for index := range offered {
+		allModels = append(allModels, offered[index].Choices.Models...)
+	}
+	now := nowEpochSeconds()
+	matchedAny := false
+	var excluded []string
+	seenPairs := map[choiceKey]struct{}{}
+	var eligible []*choiceCandidate
+	for _, choice := range choices {
+		identity := core.ModelID(allModels, choice.Model)
+		for index := range offered {
+			candidate := &offered[index]
+			offer, ok := core.Offer(candidate.Choices.Models, identity, choice.Model)
+			if !ok {
+				continue
+			}
+			matchedAny = true
+			if reason, ineligible := accounts.Ineligibility(candidate, identity, now); ineligible {
+				excluded = append(excluded, reason.Describe(candidate.ProfileID, identity))
+				continue
+			}
+			key := choiceKey{profileID: candidate.ProfileID, value: offer.Value}
+			if choice.Effort != nil {
+				key.effort, key.hasEffort = *choice.Effort, true
+			}
+			if _, seen := seenPairs[key]; seen {
+				continue
+			}
+			seenPairs[key] = struct{}{}
+			eligible = append(eligible, &choiceCandidate{
+				candidate:    *candidate,
+				model:        offer,
+				choiceEffort: cloneOptionalString(choice.Effort),
+				scheduled:    scheduledCandidate(candidate, identity, choice.Effort),
+			})
+		}
+	}
+	modelNames := func() string {
+		names := make([]string, len(choices))
+		for index, choice := range choices {
+			names[index] = choice.Model
+		}
+		return strings.Join(names, ", ")
+	}
+	if !matchedAny {
+		return SubagentSelection{}, ApiFailureBadRequest(noProfileOffers(modelNames(), offered, unavailable, source.profileDescription()))
+	}
+	if len(eligible) == 0 {
+		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
+			"every %s profile that can run configured models (%s) is ineligible: %s.",
+			source.profileDescription(), modelNames(), strings.Join(excluded, "; ")))
+	}
+	var unhealthy []string
+	eligible = slices.DeleteFunc(eligible, func(entry *choiceCandidate) bool {
+		if note := unhealthyNote(&entry.candidate, entry.model.Value); note != nil {
+			unhealthy = append(unhealthy, *note)
+			return true
+		}
+		return false
+	})
+	if len(eligible) == 0 {
+		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
+			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; ")))
+	}
+	powerRanking, err := backend.PowerRanking(ctx)
+	if err != nil {
+		return SubagentSelection{}, ApiFailureFromError(err)
+	}
+	anchor, placement := source.anchorAndPlacement(category)
+	telemetryStore := backend.QuotaTelemetryStore()
+	var selectionErrors []string
+	for len(eligible) > 0 {
+		drawPool := slices.Clone(eligible)
+		reservation, err := drawAndReserve(telemetryStore, &drawPool, placement, category, anchor, &powerRanking)
+		if err != nil {
+			return SubagentSelection{}, err
+		}
+		if len(drawPool) == 0 {
+			reservation.Release()
+			break
+		}
+		entry := drawPool[0]
+		eligible = slices.DeleteFunc(eligible, func(item *choiceCandidate) bool {
+			return item.candidate.ProfileID == entry.candidate.ProfileID &&
+				item.model.Value == entry.model.Value &&
+				equalOptionalString(item.choiceEffort, entry.choiceEffort)
+		})
+		efforts, err := modelEfforts(ctx, backend, &entry.candidate, entry.model.Value)
+		if err != nil {
+			reservation.Release()
+			selectionErrors = append(selectionErrors, fmt.Sprintf("%s: %v", entry.candidate.ProfileID, err))
+			continue
+		}
+		var effort *string
+		if entry.choiceEffort != nil {
+			requested := *entry.choiceEffort
+			if !slices.ContainsFunc(efforts, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
+				reservation.Release()
+				selectionErrors = append(selectionErrors, fmt.Sprintf("%s offers efforts: %s", entry.candidate.ProfileID, effortNames(efforts)))
+				continue
+			}
+			effort = &requested
+		}
+		selected := selection(entry.candidate.ProfileID, entry.model.Value, effort)
+		selected.Reservation = reservation
+		return selected, nil
+	}
+	if len(unhealthy) > 0 && len(selectionErrors) == 0 {
+		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
+			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; ")))
+	}
+	return SubagentSelection{}, ApiFailureBadRequest(fmt.Sprintf(
+		"no eligible profile supports the configured model/effort pairs (%s)", strings.Join(selectionErrors, "; ")))
+}
+
+func equalOptionalString(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }
 
 // resolveSessionModelProfileSelection chooses a profile for a user-created
 // session from all enabled, usable profiles and validates its effort.
 func resolveSessionModelProfileSelection(ctx context.Context, backend SubagentBackend, rankingAnchor *string, model string, effort *string) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_session_model_profile_selection")
+	if effort != nil && *effort == "adaptive" {
+		return SubagentSelection{}, ApiFailureBadRequest("adaptive effort is no longer supported")
+	}
+	requirement := effortRequirement{kind: effortRequirementAny}
+	if effort != nil {
+		requirement = effortRequirement{kind: effortRequirementExact, exact: *effort}
+	}
+	category := "primary"
+	return resolveModelProfileSelectionMatching(ctx, backend, nil, model, requirement, nil,
+		modelProfileCandidateSource{kind: candidateSourceSession, rankingAnchor: rankingAnchor}, &category)
 }
 
 // candidateSourceKind is which candidate set a selection draws from.
@@ -146,7 +657,27 @@ type modelProfileCandidateSource struct {
 }
 
 func (s modelProfileCandidateSource) profileDescription() string {
-	panic("unported: mj-server/src/server/api/subagents.rs ModelProfileCandidateSource::profile_description")
+	if s.kind == candidateSourceSession {
+		return "configured"
+	}
+	return "enabled"
+}
+
+// anchorAndPlacement is the ranking anchor and the placement a draw from this
+// source is made for.
+func (s modelProfileCandidateSource) anchorAndPlacement(category *string) (*string, accounts.Placement) {
+	switch s.kind {
+	case candidateSourceSubagents:
+		anchor := s.parentProfile
+		placement := accounts.PlacementChild
+		if category != nil && (*category == "supervisor" || *category == "orchestrator") {
+			placement = accounts.PlacementOrchestrator
+		}
+		return &anchor, placement
+	case candidateSourceSession:
+		return s.rankingAnchor, accounts.PlacementTopLevel
+	}
+	return nil, accounts.PlacementChild
 }
 
 // effortRequirementKind is how strictly an effort is required.
@@ -167,13 +698,123 @@ type effortRequirement struct {
 // ResolveReviewerModelProfileSelection: a reviewer uses the same
 // enabled-profile chooser and effort validation as spawn.
 func ResolveReviewerModelProfileSelection(ctx context.Context, backend SubagentBackend, model string, effort *string, category string) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_reviewer_model_profile_selection")
+	requirement := effortRequirement{kind: effortRequirementDefault}
+	if effort != nil {
+		requirement = effortRequirement{kind: effortRequirementExact, exact: *effort}
+	}
+	timed, cancel := context.WithTimeout(ctx, reviewerDiscoveryTimeout)
+	defer cancel()
+	selected, err := resolveReviewerSelectionWithin(timed, backend, model, requirement, category)
+	if err == nil {
+		return selected, nil
+	}
+	// The deadline is the timeout's own: the discovery it bounds failed
+	// because it ran out, whatever the backend reported.
+	if timed.Err() != nil && ctx.Err() == nil {
+		return SubagentSelection{}, ApiFailureUnavailable(fmt.Sprintf(
+			"reviewer model discovery timed out for model %s", core.RustDebugString(model)))
+	}
+	return SubagentSelection{}, err
+}
+
+func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend, model string, requirement effortRequirement, category string) (SubagentSelection, error) {
+	ready := modelProfileCandidateSource{kind: candidateSourceReviewersReady}
+	if selected, err := resolveModelProfileSelectionMatching(ctx, backend, nil, model, requirement, nil, ready, &category); err == nil {
+		return selected, nil
+	}
+	// A profile that offers the model but cannot serve this slot does not
+	// end the search: later-discovered profiles may.
+	var tried []string
+	var lastError *ApiFailure
+	// The profile IDs `lastError` already lists under "Could not check:".
+	var lastErrorListed []string
+	// Profiles whose capability check failed, kept across iterations so a
+	// later refusal for one profile never hides the others.
+	var unavailableProfiles [][2]string
+	for {
+		candidates, err := backend.ReviewerCandidatesForModel(ctx, model, slices.Clone(tried))
+		if err != nil {
+			failure := lastError
+			if failure == nil {
+				failure = ApiFailureFromError(err)
+			}
+			return SubagentSelection{}, withCouldNotCheck(failure, unavailableProfiles, lastErrorListed)
+		}
+		before := len(tried)
+		consider := func(id string) {
+			if !slices.Contains(tried, id) {
+				tried = append(tried, id)
+			}
+		}
+		for index := range candidates.Offered {
+			consider(candidates.Offered[index].ProfileID)
+		}
+		for _, entry := range candidates.Unavailable {
+			consider(entry[0])
+		}
+		for _, entry := range candidates.Unavailable {
+			id, reason := entry[0], entry[1]
+			if !slices.ContainsFunc(unavailableProfiles, func(known [2]string) bool { return known[0] == id }) {
+				unavailableProfiles = append(unavailableProfiles, [2]string{id, reason})
+			}
+		}
+		if len(tried) == before {
+			failure := lastError
+			if failure == nil {
+				failure = ApiFailureUnavailable(fmt.Sprintf("no reviewer profile offers model %s", core.RustDebugString(model)))
+			}
+			return SubagentSelection{}, withCouldNotCheck(failure, unavailableProfiles, lastErrorListed)
+		}
+		// Profiles that could only be reported as unavailable add no
+		// selection result; keep the earlier refusal, which has the reason a
+		// profile that did offer the model was refused.
+		if len(candidates.Offered) == 0 && lastError != nil {
+			continue
+		}
+		checkedIDs := make([]string, len(candidates.Unavailable))
+		for index, entry := range candidates.Unavailable {
+			checkedIDs[index] = entry[0]
+		}
+		selected, err := resolveModelProfileSelectionFrom(ctx, backend, candidates, nil, model, requirement, nil,
+			modelProfileCandidateSource{kind: candidateSourceReviewers}, &category)
+		if err == nil {
+			return selected, nil
+		}
+		failure := ApiFailureFromError(err)
+		if strings.Contains(failure.Message, "Could not check:") {
+			lastErrorListed = checkedIDs
+		} else {
+			lastErrorListed = nil
+		}
+		lastError = failure
+	}
 }
 
 // withCouldNotCheck adds the profiles whose capabilities could not be checked
 // to a refusal, except the alreadyListed ones its message names.
 func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyListed []string) *ApiFailure {
-	panic("unported: mj-server/src/server/api/subagents.rs with_could_not_check")
+	var missingParts []string
+	for _, entry := range unavailable {
+		if !slices.Contains(alreadyListed, entry[0]) {
+			missingParts = append(missingParts, fmt.Sprintf("%s (%s)", entry[0], entry[1]))
+		}
+	}
+	missing := strings.Join(missingParts, "; ")
+	if missing == "" {
+		return failure
+	}
+	if strings.Contains(failure.Message, "Could not check:") {
+		if listed, ok := strings.CutSuffix(failure.Message, "."); ok {
+			failure.Message = fmt.Sprintf("%s; %s.", listed, missing)
+		} else {
+			failure.Message += fmt.Sprintf("; %s", missing)
+		}
+	} else if strings.HasSuffix(failure.Message, ".") {
+		failure.Message += fmt.Sprintf(" Could not check: %s.", missing)
+	} else {
+		failure.Message += fmt.Sprintf(". Could not check: %s.", missing)
+	}
+	return failure
 }
 
 // ResolvePinnedReviewerModelProfileSelection: a pinned reviewer still runs
@@ -181,7 +822,21 @@ func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyList
 // Its configured effort needs no discovery: the harness reports a value it
 // rejects.
 func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend SubagentBackend, profile, model string, effort *string) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_pinned_reviewer_model_profile_selection")
+	timed, cancel := context.WithTimeout(ctx, reviewerDiscoveryTimeout)
+	defer cancel()
+	choices, err := backend.ProfileConfig(timed, profile, nil, false)
+	if err != nil {
+		if timed.Err() != nil && ctx.Err() == nil {
+			return SubagentSelection{}, ApiFailureUnavailable(fmt.Sprintf(
+				"review profile %s model discovery timed out", core.RustDebugString(profile)))
+		}
+		return SubagentSelection{}, ApiFailureUnavailable(fmt.Sprintf(
+			"review profile %s is unavailable: %v", core.RustDebugString(profile), err))
+	}
+	if err := ValidateSelectors(&choices, &model, nil); err != nil {
+		return SubagentSelection{}, ApiFailureFromError(err)
+	}
+	return selection(profile, model, cloneOptionalString(effort)), nil
 }
 
 func resolveModelProfileSelectionMatching(
@@ -194,7 +849,24 @@ func resolveModelProfileSelectionMatching(
 	source modelProfileCandidateSource,
 	category *string,
 ) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_model_profile_selection_matching")
+	var (
+		candidates accounts.SubagentCandidates
+		err        error
+	)
+	switch source.kind {
+	case candidateSourceSession:
+		candidates, err = backend.SessionProfileCandidates(ctx)
+	case candidateSourceReviewers:
+		candidates, err = backend.ReviewerCandidatesForModel(ctx, model, []string{})
+	case candidateSourceReviewersReady:
+		candidates, err = backend.ReviewerReadyCandidates(ctx, model)
+	case candidateSourceSubagents:
+		candidates, err = backend.SubagentCandidates(ctx, source.parentProfile)
+	}
+	if err != nil {
+		return SubagentSelection{}, ApiFailureFromError(err)
+	}
+	return resolveModelProfileSelectionFrom(ctx, backend, candidates, profileID, model, requirement, inheritedEffort, source, category)
 }
 
 func resolveModelProfileSelectionFrom(
@@ -208,19 +880,257 @@ func resolveModelProfileSelectionFrom(
 	source modelProfileCandidateSource,
 	category *string,
 ) (SubagentSelection, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs resolve_model_profile_selection_from")
+	offered, unavailable := slices.Clone(candidates.Offered), candidates.Unavailable
+	if profileID != nil {
+		requested := *profileID
+		for _, entry := range unavailable {
+			if entry[0] == requested {
+				return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
+					"profile %s is unavailable: %s", core.RustDebugString(requested), entry[1]))
+			}
+		}
+		offered = slices.DeleteFunc(offered, func(candidate accounts.SubagentCandidate) bool {
+			return candidate.ProfileID != requested
+		})
+		if len(offered) == 0 {
+			var message string
+			switch source.kind {
+			case candidateSourceSession:
+				message = fmt.Sprintf("profile %s is not available for a new session", core.RustDebugString(requested))
+			case candidateSourceSubagents:
+				message = fmt.Sprintf("profile %s is unavailable for sub-agent use from this session", core.RustDebugString(requested))
+			default:
+				message = fmt.Sprintf("profile %s is unavailable for reviewer use", core.RustDebugString(requested))
+			}
+			return SubagentSelection{}, ApiFailureBadRequest(message)
+		}
+	}
+	allOffered := slices.Clone(offered)
+	var models []core.SessionConfigChoice
+	for index := range offered {
+		models = append(models, offered[index].Choices.Models...)
+	}
+	identity := core.ModelID(models, model)
+	var requestedEffort *string
+	switch {
+	case requirement.kind == effortRequirementExact:
+		exact := requirement.exact
+		requestedEffort = &exact
+	default:
+		requestedEffort = inheritedEffort
+	}
+	var matching []*modelCandidate
+	for index := range offered {
+		candidate := &offered[index]
+		offer, ok := core.Offer(candidate.Choices.Models, identity, model)
+		if !ok {
+			continue
+		}
+		matching = append(matching, &modelCandidate{
+			candidate: *candidate,
+			model:     offer,
+			scheduled: scheduledCandidate(candidate, identity, requestedEffort),
+		})
+	}
+	if len(matching) == 0 {
+		if len(allOffered) > 0 && profileID != nil {
+			if err := ValidateSelectors(&allOffered[0].Choices, &model, nil); err != nil {
+				return SubagentSelection{}, ApiFailureFromError(err)
+			}
+		}
+		return SubagentSelection{}, ApiFailureBadRequest(noProfileOffers(model, allOffered, unavailable, source.profileDescription()))
+	}
+	var unhealthy []string
+	type drawContext struct {
+		store        *accounts.QuotaTelemetryStore
+		powerRanking accounts.PowerRankingSnapshot
+		anchor       *string
+		placement    accounts.Placement
+	}
+	var draw *drawContext
+	if profileID == nil {
+		// Load balancing offers only profiles that may still run the model
+		// from their own allowance (or credits they may spend). A named
+		// profile is not load balancing and keeps its pin.
+		now := nowEpochSeconds()
+		var excluded []string
+		matching = slices.DeleteFunc(matching, func(candidate *modelCandidate) bool {
+			reason, ineligible := accounts.Ineligibility(&candidate.candidate, identity, now)
+			if ineligible {
+				excluded = append(excluded, reason.Describe(candidate.candidate.ProfileID, identity))
+			}
+			return ineligible
+		})
+		if len(matching) == 0 {
+			return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
+				"every %s profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.",
+				source.profileDescription(), core.RustDebugString(model), strings.Join(excluded, "; ")))
+		}
+		matching = slices.DeleteFunc(matching, func(candidate *modelCandidate) bool {
+			if note := unhealthyNote(&candidate.candidate, candidate.model.Value); note != nil {
+				unhealthy = append(unhealthy, *note)
+				return true
+			}
+			return false
+		})
+		if len(matching) == 0 {
+			return SubagentSelection{}, allUnhealthy(model, unhealthy, source.profileDescription())
+		}
+		powerRanking, err := backend.PowerRanking(ctx)
+		if err != nil {
+			return SubagentSelection{}, ApiFailureFromError(err)
+		}
+		anchor, placement := source.anchorAndPlacement(category)
+		draw = &drawContext{store: backend.QuotaTelemetryStore(), powerRanking: powerRanking, anchor: anchor, placement: placement}
+	}
+	reviewerSource := source.kind == candidateSourceReviewers || source.kind == candidateSourceReviewersReady
+	offeredAnyEffort := false
+	var selectionErrors []string
+	for len(matching) > 0 {
+		var reservation ReservationSlot
+		if draw != nil {
+			slot, err := drawAndReserve(draw.store, &matching, draw.placement, category, draw.anchor, &draw.powerRanking)
+			if err != nil {
+				return SubagentSelection{}, err
+			}
+			reservation = slot
+		}
+		if len(matching) == 0 {
+			reservation.Release()
+			break
+		}
+		candidate := matching[0]
+		matching = matching[1:]
+		// Failed validation drops the tentative reservation before the next
+		// draw, so concurrent placements are included in its telemetry.
+		effort, skip, err := chooseEffort(ctx, backend, candidate, requirement, inheritedEffort, reviewerSource, &offeredAnyEffort, &selectionErrors)
+		if err != nil {
+			reservation.Release()
+			return SubagentSelection{}, err
+		}
+		if skip {
+			reservation.Release()
+			continue
+		}
+		selected := selection(candidate.candidate.ProfileID, candidate.model.Value, effort)
+		selected.Reservation = reservation
+		return selected, nil
+	}
+	if len(unhealthy) > 0 {
+		return SubagentSelection{}, allUnhealthy(model, unhealthy, source.profileDescription())
+	}
+	var required string
+	switch requirement.kind {
+	case effortRequirementExact:
+		required = fmt.Sprintf("effort %s", core.RustDebugString(requirement.exact))
+	case effortRequirementDefault:
+		required = "harness default effort"
+	default:
+		required = "an available effort"
+	}
+	var unavailableEffort string
+	if requirement.kind == effortRequirementExact && !offeredAnyEffort {
+		unavailableEffort = fmt.Sprintf("model %s offers no effort choices; requested effort %s is unavailable. ",
+			core.RustDebugString(model), core.RustDebugString(requirement.exact))
+	} else {
+		unavailableEffort = fmt.Sprintf("no %s profile offers model %s with %s. ",
+			source.profileDescription(), core.RustDebugString(model), required)
+	}
+	reasons := slices.Clone(selectionErrors)
+	for _, entry := range unavailable {
+		reasons = append(reasons, fmt.Sprintf("%s: %s", entry[0], entry[1]))
+	}
+	return SubagentSelection{}, ApiFailureBadRequest(unavailableEffort + strings.Join(reasons, "; "))
+}
+
+// chooseEffort is the effort a drawn candidate runs with. skip is set when
+// the candidate cannot serve the slot and the next draw should go on; its
+// reason is added to selectionErrors.
+func chooseEffort(
+	ctx context.Context,
+	backend SubagentBackend,
+	candidate *modelCandidate,
+	requirement effortRequirement,
+	inheritedEffort *string,
+	reviewerSource bool,
+	offeredAnyEffort *bool,
+	selectionErrors *[]string,
+) (effort *string, skip bool, err error) {
+	// A reviewer's effort is configured, not chosen: start with it as
+	// configured and let the harness report a value it rejects, rather than
+	// launching every candidate harness to list its efforts first. Efforts
+	// already known for this model still pass over a profile that cannot
+	// serve the slot, so a later one that can still runs it.
+	if reviewerSource {
+		if requirement.kind != effortRequirementExact {
+			return nil, false, nil
+		}
+		requested := requirement.exact
+		known := backend.CachedModelEfforts(candidate.candidate.ProfileID, candidate.model.Value)
+		if known != nil && !slices.ContainsFunc(*known, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
+			*offeredAnyEffort = true
+			*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s offers efforts: %s",
+				candidate.candidate.ProfileID, effortNames(*known)))
+			return nil, true, nil
+		}
+		return &requested, false, nil
+	}
+	efforts, err := modelEfforts(ctx, backend, &candidate.candidate, candidate.model.Value)
+	if err != nil {
+		*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s: %v", candidate.candidate.ProfileID, err))
+		return nil, true, nil
+	}
+	*offeredAnyEffort = *offeredAnyEffort || len(efforts) > 0
+	switch requirement.kind {
+	case effortRequirementExact:
+		requested := requirement.exact
+		if slices.ContainsFunc(efforts, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
+			return &requested, false, nil
+		}
+		*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s offers efforts: %s", candidate.candidate.ProfileID, effortNames(efforts)))
+		return nil, true, nil
+	case effortRequirementDefault:
+		return nil, false, nil
+	}
+	effort, err = childEffort(candidate.model.Value, efforts, nil, inheritedEffort)
+	if err != nil {
+		return nil, false, err
+	}
+	return effort, false, nil
 }
 
 func modelEfforts(ctx context.Context, backend SubagentBackend, candidate *accounts.SubagentCandidate, model string) ([]core.SessionConfigChoice, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs model_efforts")
+	if candidate.Choices.Model != nil && *candidate.Choices.Model == model && len(candidate.Choices.Efforts) > 0 {
+		return slices.Clone(candidate.Choices.Efforts), nil
+	}
+	choices, err := backend.ProfileConfig(ctx, candidate.ProfileID, &model, false)
+	if err != nil {
+		return nil, ApiFailureUnavailable(fmt.Sprintf(
+			"could not read the efforts profile %s offers for model %s: %v",
+			core.RustDebugString(candidate.ProfileID), core.RustDebugString(model), err))
+	}
+	return choices.Efforts, nil
 }
 
 func selection(profileID, model string, effort *string) SubagentSelection {
-	panic("unported: mj-server/src/server/api/subagents.rs selection")
+	return SubagentSelection{
+		ProfileID:   profileID,
+		Model:       model,
+		Effort:      effort,
+		FastMode:    core.IsLunaModel(model),
+		Reservation: ReservationSlot{},
+	}
 }
 
 func effortNames(efforts []core.SessionConfigChoice) string {
-	panic("unported: mj-server/src/server/api/subagents.rs effort_names")
+	if len(efforts) == 0 {
+		return "none"
+	}
+	values := make([]string, len(efforts))
+	for index, choice := range efforts {
+		values[index] = choice.Value
+	}
+	return strings.Join(values, ", ")
 }
 
 // childEffort is the effort a child starts with, from the efforts its model
@@ -229,40 +1139,82 @@ func effortNames(efforts []core.SessionConfigChoice) string {
 // child's model offers it, so a parent at `high` can delegate to a model
 // without efforts.
 func childEffort(model string, offered []core.SessionConfigChoice, requested, parent *string) (*string, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs child_effort")
+	offers := func(effort string) bool {
+		return slices.ContainsFunc(offered, func(choice core.SessionConfigChoice) bool { return choice.Value == effort })
+	}
+	switch {
+	case requested != nil && *requested == "adaptive":
+		return nil, ApiFailureBadRequest("adaptive effort is no longer supported")
+	case requested != nil && len(offered) == 0:
+		return nil, ApiFailureBadRequest(fmt.Sprintf(
+			"model %s offers no effort choices; spawn it without effort, not %s",
+			core.RustDebugString(model), core.RustDebugString(*requested)))
+	case requested != nil && !offers(*requested):
+		values := make([]string, len(offered))
+		for index, choice := range offered {
+			values[index] = choice.Value
+		}
+		return nil, ApiFailureBadRequest(fmt.Sprintf(
+			"model %s does not offer %s as effort; choices: %s",
+			core.RustDebugString(model), core.RustDebugString(*requested), strings.Join(values, ", ")))
+	case requested != nil:
+		return cloneOptionalString(requested), nil
+	}
+	if parent != nil && *parent != "adaptive" && offers(*parent) {
+		return cloneOptionalString(parent), nil
+	}
+	return nil, nil
 }
 
 // unhealthyNote is "profile codex2 is rate-limited until 2026-10-25 14:05:00
 // UTC (...)" when the candidate's sessions just failed running model; nil
 // otherwise.
 func unhealthyNote(candidate *accounts.SubagentCandidate, model string) *string {
-	panic("unported: mj-server/src/server/api/subagents.rs unhealthy_note")
+	mark, ok := candidate.Unhealthy[model]
+	if !ok {
+		return nil
+	}
+	note := fmt.Sprintf("profile %s is %s", candidate.ProfileID, mark.Describe())
+	return &note
 }
 
 // allUnhealthy is the refusal when every profile that could run model is
 // marked. It is a conflict, not a bad request: the same spawn succeeds once a
 // mark ends.
 func allUnhealthy(model string, notes []string, profileDescription string) *ApiFailure {
-	panic("unported: mj-server/src/server/api/subagents.rs all_unhealthy")
+	return ApiFailureConflict(fmt.Sprintf(
+		"every %s profile that can run model %s failed at the provider just now: %s. Try again after that time.",
+		profileDescription, core.RustDebugString(model), strings.Join(notes, "; ")))
 }
 
 func nowEpochSeconds() int64 {
-	panic("unported: mj-server/src/server/api/subagents.rs now_epoch_seconds")
-}
-
-// mergeSameModels is the candidates `list_profiles` shows: ranked, with
-// profiles of one harness that offer exactly the same models merged into the
-// best-ranked of them. Several logins of one account type become one entry,
-// and a profile that offers different models is never hidden behind another
-// (Rust: `#[cfg(test)]`).
-func mergeSameModels(candidates []accounts.SubagentCandidate, parentProfile, model string, nowSeconds int64) []accounts.SubagentCandidate {
-	panic("unported: mj-server/src/server/api/subagents.rs merge_same_models")
+	return core.EpochMillis() / 1000
 }
 
 // noProfileOffers is a refusal that lists the models each candidate offers and
 // profiles that could not be checked.
 func noProfileOffers(model string, offered []accounts.SubagentCandidate, unavailable [][2]string, profileDescription string) string {
-	panic("unported: mj-server/src/server/api/subagents.rs no_profile_offers")
+	message := fmt.Sprintf("no %s profile offers model %s.", profileDescription, core.RustDebugString(model))
+	if len(offered) > 0 {
+		offers := make([]string, len(offered))
+		for index := range offered {
+			candidate := &offered[index]
+			models := make([]string, len(candidate.Choices.Models))
+			for position, choice := range candidate.Choices.Models {
+				models[position] = choice.Value
+			}
+			offers[index] = fmt.Sprintf("%s (%s)", candidate.ProfileID, strings.Join(models, ", "))
+		}
+		message += fmt.Sprintf(" Offered: %s.", strings.Join(offers, "; "))
+	}
+	if len(unavailable) > 0 {
+		skipped := make([]string, len(unavailable))
+		for index, entry := range unavailable {
+			skipped[index] = fmt.Sprintf("%s (%s)", entry[0], entry[1])
+		}
+		message += fmt.Sprintf(" Could not check: %s.", strings.Join(skipped, "; "))
+	}
+	return message
 }
 
 // snapshotCatchUp is how long a just-created session is waited for in the
@@ -275,19 +1227,90 @@ func noProfileOffers(model string, offered []accounts.SubagentCandidate, unavail
 const snapshotCatchUp = 10 * time.Second
 
 func awaitSessionRecord(ctx context.Context, state *serverState, sessionID string) (ApiSession, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs await_session_record")
+	snapshotRx := state.snapshotRx.Clone()
+	defer snapshotRx.Close()
+	deadline := time.NewTimer(snapshotCatchUp)
+	defer deadline.Stop()
+	for {
+		// The borrow ends before the wait: a reader that holds the snapshot
+		// across it would block every other reader.
+		snapshot := snapshotRx.Borrow()
+		if session, found := snapshot.Sessions.Get(sessionID); found {
+			return ApiSessionFromViewer(session), nil
+		}
+		select {
+		case <-snapshotRx.ChangedReady():
+			if err := snapshotRx.Changed(ctx); err != nil {
+				if errors.Is(err, sessionruntime.ErrChannelClosed) {
+					// The publisher is gone: nothing more will arrive.
+					return ApiSession{}, apiFailureShutdown(state)
+				}
+				return ApiSession{}, ApiFailureFromError(err)
+			}
+		case <-deadline.C:
+			snapshot := snapshotRx.Borrow()
+			record, err := requireSessionRecord(&snapshot, sessionID)
+			if err != nil {
+				return ApiSession{}, ApiFailureFromError(err)
+			}
+			return ApiSessionFromViewer(record), nil
+		case <-state.shutdown.Done():
+			return ApiSession{}, apiFailureShutdown(state)
+		case <-ctx.Done():
+			return ApiSession{}, ApiFailureFromError(ctx.Err())
+		}
+	}
 }
 
 // listSubagents is `GET /api/v1/sessions/{session_id}/subagents`: a
 // SubagentListResponse. Extractors: Path<String>.
 func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs list_subagents")
+	parentSessionID := r.PathValue("session_id")
+	{
+		snapshot := state.snapshotRx.Borrow()
+		if _, err := requireSessionRecord(&snapshot, parentSessionID); err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	records, err := backend.ListSubagents(ctx, parentSessionID)
+	if err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	snapshot := state.snapshotRx.Borrow()
+	subagents := make([]SubagentView, 0, len(records))
+	for index := range records {
+		record := &records[index]
+		if record.Kind == core.SubagentKindReviewer {
+			continue
+		}
+		session, err := requireSessionRecord(&snapshot, record.ChildSessionID)
+		if err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+		subagents = append(subagents, SubagentView{
+			ParentSessionID: parentSessionID,
+			TaskName:        record.TaskName,
+			Session:         ApiSessionFromViewer(session),
+		})
+	}
+	return JSONResponse(http.StatusOK, SubagentListResponse{Subagents: subagents}), nil
 }
 
 // buildSubagentPrompt: new assignments have one text input; children read
 // their own source files.
 func buildSubagentPrompt(instructions string) (string, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs build_subagent_prompt")
+	prompt := strings.TrimSpace(instructions)
+	if err := validatePromptText(prompt, false); err != nil {
+		return "", ApiFailureFromError(err)
+	}
+	if len(prompt) > maxSubagentContextBytes {
+		return "", ApiFailureBadRequest(fmt.Sprintf("sub-agent handoff exceeds the %d-byte limit", maxSubagentContextBytes))
+	}
+	return prompt, nil
 }
 
 // LegacySubagentSourceRange is compatibility for accepted requests from
@@ -298,6 +1321,91 @@ type LegacySubagentSourceRange struct {
 	End   uint64
 }
 
-func BuildLegacySubagentPrompt(ctx context.Context, backend SubagentBackend, parentSessionID, instructions string, context_ *string, ranges []LegacySubagentSourceRange) (string, error) {
-	panic("unported: mj-server/src/server/api/subagents.rs build_legacy_subagent_prompt")
+func BuildLegacySubagentPrompt(ctx context.Context, backend SubagentBackend, parentSessionID, instructions string, parentContext *string, ranges []LegacySubagentSourceRange) (string, error) {
+	// Accepted wire requests retain their original validation and byte limit.
+	var prompt strings.Builder
+	prompt.WriteString(strings.TrimSpace(instructions))
+	if parentContext != nil {
+		if trimmed := strings.TrimSpace(*parentContext); trimmed != "" {
+			prompt.WriteString("\n\n<parent_context>\n")
+			prompt.WriteString(trimmed)
+			prompt.WriteString("\n</parent_context>")
+		}
+	}
+	tooLarge := func() *ApiFailure {
+		return ApiFailureBadRequest(fmt.Sprintf("sub-agent handoff exceeds the %d-byte limit", maxSubagentContextBytes))
+	}
+	for _, sourceRange := range ranges {
+		if legacyPathEscapes(sourceRange.File) {
+			return "", ApiFailureBadRequest(fmt.Sprintf(
+				"source path %s must be relative and must not contain '..'", sourceRange.File))
+		}
+		if sourceRange.Start == 0 || sourceRange.End < sourceRange.Start {
+			return "", ApiFailureBadRequest(fmt.Sprintf(
+				"invalid source range %s:%d-%d; lines are one-based and inclusive",
+				sourceRange.File, sourceRange.Start, sourceRange.End))
+		}
+		content, err := backend.ReadContextFile(ctx, parentSessionID, sourceRange.File)
+		if err != nil {
+			var exportErr ExportError
+			if errors.As(err, &exportErr) {
+				return "", ApiFailureFromExportError(exportErr)
+			}
+			return "", ApiFailureFromError(err)
+		}
+		if !utf8.Valid(content) {
+			return "", ApiFailureBadRequest(fmt.Sprintf("source file %s is not UTF-8 text", sourceRange.File))
+		}
+		lines := subagentSourceLines(string(content))
+		if sourceRange.End > uint64(len(lines)) {
+			return "", ApiFailureBadRequest(fmt.Sprintf(
+				"source range %s:%d-%d exceeds its %d lines",
+				sourceRange.File, sourceRange.Start, sourceRange.End, len(lines)))
+		}
+		fmt.Fprintf(&prompt, "\n\n--- source %s, lines %d-%d (one-based, inclusive) ---\n",
+			core.RustDebugString(sourceRange.File), sourceRange.Start, sourceRange.End)
+		for offset, line := range lines[sourceRange.Start-1 : sourceRange.End] {
+			fmt.Fprintf(&prompt, "%6d  %s\n", sourceRange.Start+uint64(offset), line)
+		}
+		prompt.WriteString("--- end source ---")
+		if prompt.Len() > maxSubagentContextBytes {
+			return "", tooLarge()
+		}
+	}
+	if prompt.Len() > maxSubagentContextBytes {
+		return "", tooLarge()
+	}
+	return prompt.String(), nil
+}
+
+// legacyPathEscapes is whether a legacy source path is empty, absolute,
+// or has a `..` or a drive prefix component (Rust: `PathBuf::is_absolute`,
+// `Component::ParentDir` and `Component::Prefix`).
+func legacyPathEscapes(file string) bool {
+	if file == "" || filepath.IsAbs(file) || filepath.VolumeName(file) != "" {
+		return true
+	}
+	return slices.Contains(strings.Split(filepath.ToSlash(file), "/"), "..")
+}
+
+// subagentSourceLines is Rust's `str::lines`: lines split on `\n`, each
+// terminated line without its `\r`, and no empty last line after a final
+// newline.
+func subagentSourceLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	terminated := strings.HasSuffix(text, "\n")
+	lines := strings.Split(text, "\n")
+	if terminated {
+		lines = lines[:len(lines)-1]
+	}
+	for index := range lines {
+		// Only a line a `\n` ended loses its `\r`; an unterminated last
+		// line keeps it.
+		if terminated || index < len(lines)-1 {
+			lines[index] = strings.TrimSuffix(lines[index], "\r")
+		}
+	}
+	return lines
 }
