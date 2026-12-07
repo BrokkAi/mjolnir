@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -997,7 +998,7 @@ func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
 			finishedSeen = true
 			query.FinishedOnly = value
 		case "after_seq":
-			value, err := parseQueryValue[uint64](text)
+			value, err := parseQueryUint(text)
 			if err != nil {
 				return err
 			}
@@ -1007,7 +1008,7 @@ func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
 			afterSeen = true
 			query.AfterSeq = &value
 		case "limit":
-			value, err := parseQueryValue[uint64](text)
+			value, err := parseQueryUint(text)
 			if err != nil {
 				return err
 			}
@@ -1029,6 +1030,20 @@ func parseQueryValue[T any](text string) (T, error) {
 	var value T
 	err := setQueryValue(reflect.ValueOf(&value).Elem(), text)
 	return value, err
+}
+
+// parseQueryUint is Rust's `u64::from_str` as serde_urlencoded reads a number:
+// decimal numerals with an optional leading `+`.
+func parseQueryUint(text string) (uint64, error) {
+	numerals := text
+	if len(numerals) > 1 && numerals[0] == '+' {
+		numerals = numerals[1:]
+	}
+	value, err := strconv.ParseUint(numerals, 10, 64)
+	if err != nil {
+		return 0, queryNumberError(text, err)
+	}
+	return value, nil
 }
 
 // parseTranscriptRole is the serde read of a TranscriptRole from a query
