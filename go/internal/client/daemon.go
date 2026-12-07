@@ -1335,8 +1335,8 @@ type CreateSessionRequest struct {
 	// NoLaterHistory: with At, start the workspace with At, Base and their
 	// ancestors only: no `origin` remote, remote-tracking refs, tags, or
 	// clone-cache objects. Base must then be a full commit object ID, and the
-	// bundle must hold one repository. The session cannot be resumed or
-	// moved.
+	// bundle must hold one repository. Resume and Move keep this limit: the
+	// workspace gets back only that history and the session's own work.
 	NoLaterHistory bool `json:"no_later_history,omitempty" serde:"default"`
 	// Subagents: omitted uses the selected profile's subagent setting. Also
 	// read under its old name, `mjolnir_subagents`, through

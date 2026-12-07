@@ -184,8 +184,9 @@ type newArgs struct {
 	at *string
 	// noLaterHistory, with --at, gives the workspace the full history up to
 	// that commit and --base, and nothing later: no later commits, branches,
-	// tags, or origin remote. --base must then be a full commit ID. The
-	// session cannot be resumed or moved. Requires at.
+	// tags, or origin remote. --base must then be a full commit ID. Resume
+	// and Move keep this limit: the workspace gets back only that history
+	// and the session's own work. Requires at.
 	noLaterHistory bool
 	// branch, with --at, is the new branch to create there; otherwise the
 	// existing branch to check out.
@@ -284,7 +285,7 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("bundle", "Existing bundle to run. Bare targets use `--project-directory` instead", storeOptional(&args.bundle))
 	meta.option("project_directory", "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project", storeOptional(&args.projectDirectory))
 	meta.option("at", "Start the workspace checked out at this full commit ID in the bundle's primary repository", storeOptional(&args.at), withValueName("SHA"))
-	meta.flag(&args.noLaterHistory, "no_later_history", "With --at, give the workspace the full history up to that commit and --base, and nothing later: no later commits, branches, tags, or origin remote. --base must then be a full commit ID. The session cannot be resumed or moved", requires("at"))
+	meta.flag(&args.noLaterHistory, "no_later_history", "With --at, give the workspace the full history up to that commit and --base, and nothing later: no later commits, branches, tags, or origin remote. --base must then be a full commit ID. Resume and Move keep this limit: the workspace gets back only that history and the session's own work", requires("at"))
 	meta.option("branch", "With --at, the new branch to create there; otherwise the existing branch to check out", storeOptional(&args.branch))
 	meta.option("base", "Record this Git revision as the diff base, when it should not be --at", storeOptional(&args.base), withValueName("REV"))
 	meta.option("workspace_id", "Workspace id to create the session in. `--workspace NAME` names the same workspace by name", storeOptional(&args.workspaceID))
