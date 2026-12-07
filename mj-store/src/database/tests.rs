@@ -12268,3 +12268,58 @@ fn superseded_protocol_and_tool_spill_leave_replacement_state_intact() {
     assert!(error.is::<ProjectionSupersededError>());
     assert_eq!(load_materialized_session("session-1").unwrap(), before);
 }
+
+#[test]
+fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
+    const ENV: &str = "MJ_TEST_PERMANENT_CHILD_CLOSE";
+    if std::env::var_os(ENV).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "record_permanent_child_close_intent_preserves_live_states_and_parks",
+        ))
+        .env(ENV, "1")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = install_isolated_test_writer();
+    save_session(&session("parent", "project")).unwrap();
+    for (id, initial, expected) in [
+        (
+            "disconnected",
+            SessionState::Disconnected,
+            SessionState::Disconnected,
+        ),
+        (
+            "checkpointing",
+            SessionState::Checkpointing,
+            SessionState::Checkpointing,
+        ),
+        ("borrower", SessionState::Parked, SessionState::Destroying),
+        ("owner", SessionState::Parked, SessionState::Closing),
+    ] {
+        let mut child = session(id, "project");
+        child.state = initial;
+        child.target = Some(Box::new(TargetLocator::LocalBare {
+            worker_root: PathBuf::from(format!("/worker/{id}")),
+        }));
+        save_session(&child).unwrap();
+        let connection = open(&database_path()).unwrap();
+        let mut relation = test_subagent("parent", id);
+        relation.resume_with_parent = true;
+        connection.execute("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,'parent',?1,?2)", params![id, serde_json::to_string(&relation).unwrap()]).unwrap();
+        if id == "borrower" {
+            connection.execute("UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id=?1", [id]).unwrap();
+        }
+        record_permanent_child_close_intent(id).unwrap();
+        let snapshot = actor_submission_check(id, None).unwrap();
+        assert_eq!(snapshot.state, Some(expected), "{id}");
+        assert_eq!(
+            snapshot.close_kind,
+            Some(mj_core::state::move_machine::CloseKind::Close),
+            "{id}"
+        );
+        assert!(!snapshot.resume_with_parent, "{id}");
+    }
+}

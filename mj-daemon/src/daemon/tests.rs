@@ -20740,7 +20740,7 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
             mj_controller::database::load_session_state(id).unwrap(),
             Some(SessionState::Stopped)
         );
-        if name == "suspend_dead_borrower_standalone" {
+        if name == "suspend_dead_borrower_standalone" || recovery {
             use mj_core::state::move_machine::{
                 CloseKind, RecipientDisposition, recipient_disposition,
             };

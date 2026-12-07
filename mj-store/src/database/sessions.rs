@@ -1747,6 +1747,53 @@ pub fn save_suspension_intent_with_origins(
     })
 }
 
+/// Record a child's permanent close without changing its live lifecycle state.
+pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
+    let session_id = session_id.to_owned();
+    submit_database_write("record permanent child close intent", move |connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut record = super::state_io::load_session_with(
+            &tx,
+            &session_id,
+            &super::state_io::configured_sessions_root(),
+        )?
+        .with_context(|| format!("unknown session {session_id}"))?;
+        if record.state == SessionState::Parked {
+            let owns: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM environment_bindings b JOIN environments e USING (environment_id) WHERE b.session_id=?1 AND e.owner_session_id=?1)",
+                [&session_id], |row| row.get(0),
+            )?;
+            let next = if !owns {
+                Some(SessionState::Destroying)
+            } else if record.target.is_some() {
+                Some(SessionState::Closing)
+            } else {
+                None
+            };
+            if let Some(next) = next {
+                record.state = next;
+                record.last_error = None;
+                record.updated_at = chrono::Utc::now().to_rfc3339();
+                update_lifecycle_fields(&tx, &record)?;
+            }
+        }
+        combine_close_kind(
+            &tx,
+            &session_id,
+            mj_core::state::move_machine::CloseKind::Close,
+        )?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)",
+            [&session_id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            set_subagent_resume_with_parent_with(&tx, &session_id, false)?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
 /// Read the persisted suspend consent for a session currently in `Closing`.
 pub fn load_closing_consent(
     session_id: &str,

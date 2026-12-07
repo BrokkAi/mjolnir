@@ -697,7 +697,13 @@ impl RuntimeState {
                         if fresh_admission && let Some(reservation) = &mut held_reservation {
                             reservation.confirm_idle().await?;
                         }
-                        let requested_close_kind = if resume_with_parent == Some(false) {
+                        let recovering_permanent_child = if invocation == SuspendInvocation::Recovery && is_subagent {
+                            let id = session_id.clone();
+                            blocking(move || Ok(mj_controller::database::load_subagent(&id)?.is_some_and(|child| !child.resume_with_parent))).await?
+                        } else {
+                            false
+                        };
+                        let requested_close_kind = if resume_with_parent == Some(false) || recovering_permanent_child {
                             mj_core::state::move_machine::CloseKind::Close
                         } else {
                             mj_core::state::move_machine::CloseKind::Suspend
@@ -1296,16 +1302,13 @@ impl RuntimeState {
                         &control,
                         mj_core::state::move_machine::CloseKind::Close,
                     );
-                    state
-                        .persist_suspension_intent(
-                            &session_id,
-                            None,
-                            Default::default(),
-                            false,
-                            Some(false),
-                            mj_core::state::move_machine::CloseKind::Close,
-                        )
-                        .await?;
+                    let id = session_id.clone();
+                    blocking(move || {
+                        mj_controller::database::record_permanent_child_close_intent(&id)
+                    })
+                    .await?;
+                    state.reload_controller().await?;
+                    state.publish_revision();
                     state
                         .suspend_admitted(
                             &session_admission,
