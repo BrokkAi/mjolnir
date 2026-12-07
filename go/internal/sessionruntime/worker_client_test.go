@@ -5,6 +5,7 @@ package sessionruntime
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +15,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -1362,7 +1364,6 @@ func TestCatchUpPageStopsAtTheFrontierCapturedBeforeStreamGrowth(t *testing.T) {
 		t.Fatalf("last ordinal: %d", clipped.Events[len(clipped.Events)-1].Ordinal)
 	}
 }
-
 
 // skipWhenUnported skips the test when the code it reaches is still a stub of
 // a unit that has not landed yet (its panic starts with "unported:"). The
@@ -4219,4 +4220,1043 @@ func TestANewLoginIsPushedToEveryLiveSessionOfItsProfile(t *testing.T) {
 		}
 		requireEqual(t, login, held, session)
 	}
+}
+
+// oldProtocolFixture is a relay that answers `hello` at the given protocol and
+// then reads whatever the controller sends (a request written to it would be a
+// defect).
+func oldProtocolFixture(protocol uint32, relayVersion string) string {
+	return fmt.Sprintf(`python3 -c '
+import json, sys
+req = json.loads(sys.stdin.readline())
+print(json.dumps({"request_id":req["request_id"], "protocol_version":%[1]d, "result":"ok", "payload":{"type":"hello", "data":{"negotiated":%[1]d, "relay_version":"%[2]s", "session_id":%[3]q}}}), flush=True)
+sys.stdin.read()
+'`, protocol, relayVersion, SessionID)
+}
+
+func TestCpuUsageSkipsProtocol28WithoutWritingARequest(t *testing.T) {
+	ctx := context.Background()
+	spec := core.NewCommandSpec("sh", []string{"-c", oldProtocolFixture(28, "cpu-old")}).WithPurpose("old CPU relay fixture")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	before := client.nextRequest
+	usage, err := client.CPUUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage != nil {
+		t.Fatalf("usage: %v", usage)
+	}
+	if client.nextRequest != before {
+		t.Fatal("a request was written")
+	}
+}
+
+func TestCommandRetentionSkipsProtocol72WithoutWritingARequest(t *testing.T) {
+	ctx := context.Background()
+	spec := core.NewCommandSpec("sh", []string{"-c", oldProtocolFixture(72, "retention-old")}).WithPurpose("old retention relay fixture")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	before := client.nextRequest
+	status, err := client.CommandRetentionStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != nil {
+		t.Fatalf("status: %v", status)
+	}
+	operation := "move-operation"
+	if err := client.UpdateCommandRetention(ctx, &operation, map[string]struct{}{"queued-config": {}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.UpdateCommandRetention(ctx, nil, map[string]struct{}{}, true); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.LiveSessionBaseline(ctx)
+	var unsupported LiveBaselineUnsupported
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("%v", err)
+	}
+	if client.nextRequest != before {
+		t.Fatal("a request was written")
+	}
+}
+
+// Hard-won: adc0d368: a worker whose harness preparation failed rejected
+// sub-agent polling, so its session could not sync, suspend or close.
+func TestSubAgentPollingPreservesLegacyPreparationHandlingAndReportsFeedErrors(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		protocol uint32
+		code     core.RelayErrorCode
+		accepted bool
+	}{
+		{37, core.RelayErrorCodeInvalidState, true},
+		{37, core.RelayErrorCodeInternal, false},
+		{core.RelayProtocolVersion, core.RelayErrorCodeInvalidState, false},
+		{core.RelayProtocolVersion, core.RelayErrorCodeInternal, false},
+	} {
+		rejection, err := core.SerdeJSON(core.RelayResponseEnvelope{
+			RequestID:       "REQUEST_ID",
+			ProtocolVersion: test.protocol,
+			Body: core.RelayResponseBodyError{Error: core.RelayProtocolError{
+				Code:      test.code,
+				Message:   "harness preparation failed at harness-profile: missing staged Claude delegation server",
+				Retryable: false,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := strings.NewReplacer(
+			"@@REJECTION@@", strconv.Quote(string(rejection)),
+			"@@PROTOCOL@@", strconv.FormatUint(uint64(test.protocol), 10),
+			"@@SESSION@@", SessionID,
+		).Replace(`
+import json, sys
+rejection = @@REJECTION@@
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": @@PROTOCOL@@, "relay_version": "preparation-fixture", "session_id": "@@SESSION@@"}}
+        print(json.dumps({"request_id": req["request_id"], "protocol_version": @@PROTOCOL@@, "result": "ok", "payload": payload}), flush=True)
+    elif method in ("subagent_requests", "poll_subagent_queue"):
+        print(rejection.replace("REQUEST_ID", req["request_id"]), flush=True)
+    else:
+        raise AssertionError(method)
+`)
+		spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("failed preparation fixture")
+		client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := client.SubagentRequests(ctx)
+		if test.accepted {
+			if err != nil {
+				t.Fatalf("protocol %d %s: %v", test.protocol, test.code, err)
+			}
+			if len(*snapshot.Requests.Get()) != 0 || len(*snapshot.Completions.Get()) != 0 {
+				t.Fatalf("protocol %d %s: %#v", test.protocol, test.code, snapshot)
+			}
+		} else if err == nil {
+			t.Fatalf("%s must still fail the sync", test.code)
+		}
+		client.Close()
+	}
+}
+
+// Claims travel as one request and report exactly the IDs the worker still
+// holds. A request withdrawn between the queue page and the claim is absent,
+// which tells the dispatcher to retire it without executing anything.
+func TestClaimSubagentRequestsReportsTheWorkersDurableClaim(t *testing.T) {
+	ctx := context.Background()
+	script := `
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": 101, "relay_version": "claim-fixture", "session_id": "claim-session"}}
+    elif method == "claim_subagent_requests":
+        ids = req["request"]["params"]["request_ids"]
+        assert ids == ["claimed", "withdrawn"], ids
+        payload = {"type": "subagent_requests_claimed", "data": {"claimed": ["claimed"], "peer_accepted_request_ids": ["claimed"]}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
+`
+	spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("claim fixture")
+	client, err := connectWithTimeout(ctx, &spec, "claim-session", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	claimed, peerAccepted, err := client.ClaimSubagentRequests(ctx, []string{"claimed", "withdrawn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, []string{"claimed"}, claimed, "claimed")
+	requireEqual(t, []string{"claimed"}, peerAccepted, "peer accepted")
+}
+
+func TestProjectMemoryWireFormatTracksWorkerProtocolAndDecodesBothForms(t *testing.T) {
+	ctx := context.Background()
+	tree := core.ProjectMemorySnapshot{Files: map[string]string{"/MEMORY.md": strings.Repeat("memory notes\n", 250_000)}}
+	// An independent Python peer checks both request variants and supplies each
+	// response encoding, even when it differs from the negotiated one.
+	script := `
+import base64, gzip, json, sys
+protocol, session, response_compressed = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+tree = {"files": {"/MEMORY.md": "memory notes\n" * 250000}}
+def decode(wire):
+    if protocol < 44:
+        assert wire == tree
+        assert list(wire) == ["files"]
+        return wire
+    assert list(wire) == ["gzip"]
+    return {"files": json.loads(gzip.decompress(base64.b64decode(wire["gzip"])))}
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": protocol, "relay_version": "memory-fixture", "session_id": session}}
+    elif method == "install_project_memory_snapshot":
+        assert decode(req["request"]["params"]["snapshot"]) == tree
+        payload = {"type": "project_memory_snapshot_installed"}
+    elif method == "replace_project_memory_tree":
+        assert decode(req["request"]["params"]["tree"]) == tree
+        payload = {"type": "project_memory_tree_replaced", "data": {"outcome": "replaced"}}
+    elif method == "project_memory_snapshot":
+        wire = {"gzip": base64.b64encode(gzip.compress(json.dumps(tree["files"]).encode())).decode()} if response_compressed else tree
+        payload = {"type": "project_memory_snapshot", "data": {"baseline": wire, "replica": wire}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+`
+	for _, protocol := range []int{43, 44, 58} {
+		for _, responseCompressed := range []int{0, 1} {
+			spec := core.NewCommandSpec("python3", []string{"-c", script, strconv.Itoa(protocol), SessionID, strconv.Itoa(responseCompressed)}).
+				WithPurpose("project memory protocol compatibility fixture")
+			client, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.InstallProjectMemorySnapshot(ctx, tree); err != nil {
+				t.Fatalf("protocol %d: %v", protocol, err)
+			}
+			outcome, err := client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("expected"), tree)
+			if err != nil {
+				t.Fatalf("protocol %d: %v", protocol, err)
+			}
+			if outcome != core.ReplicaReplaceOutcomeReplaced {
+				t.Fatalf("protocol %d: %v", protocol, outcome)
+			}
+			baseline, replica, err := client.ProjectMemorySnapshot(ctx)
+			if err != nil {
+				t.Fatalf("protocol %d: %v", protocol, err)
+			}
+			requireEqual(t, tree, baseline, "baseline")
+			requireEqual(t, tree, replica, "replica")
+			client.Close()
+		}
+	}
+}
+
+// Hard-won: ac9d7ce9f: empty delegation deltas rebuilt and copied full queue payloads.
+func TestDelegationPublicationsShareEmptyPollsAndRecoverPartialPages(t *testing.T) {
+	ctx := context.Background()
+	completion := func(id string) core.SubagentCompletion {
+		input, err := core.SerdeJSON(map[string]any{"error": strings.Repeat("failure detail\n", 10_000)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return core.SubagentCompletion{RequestID: id, CompletedAtMs: 100, IsError: true, InputDelivery: input}
+	}
+	first := completion("first")
+	second := completion("second")
+	request := core.SubagentToolRequest{
+		RequestID:   "second",
+		CreatedAtMs: 100,
+		Action: core.SubagentToolActionSendMessage{
+			ChildSessionID: "child",
+			Message:        strings.Repeat("message detail\n", 10_000),
+		},
+	}
+	page := func(sequence uint64, changes []core.SubagentQueueChange, hasMore bool) core.RelayResponseBody {
+		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentQueue{Page: core.SubagentQueuePage{
+			Sequence: sequence, Changes: changes, HasMore: hasMore, PeerAcceptedRequestIDs: []string{},
+		}}}
+	}
+	replies := []core.RelayResponseBody{
+		page(1, []core.SubagentQueueChange{core.SubagentQueueChangeCompleted{Completion: first}}, false),
+		page(2, []core.SubagentQueueChange{}, false),
+		page(3, []core.SubagentQueueChange{
+			core.SubagentQueueChangeRetired{RequestIDValue: "first"},
+			core.SubagentQueueChangeRequest{Request: request},
+		}, true),
+		core.RelayResponseBodyError{Error: core.RelayProtocolError{
+			Code: core.RelayErrorCodeInternal, Message: "failure between queue pages", Retryable: true,
+		}},
+		page(4, []core.SubagentQueueChange{}, false),
+		page(5, []core.SubagentQueueChange{}, false),
+		page(6, []core.SubagentQueueChange{core.SubagentQueueChangeCompleted{Completion: second}}, false),
+		page(7, []core.SubagentQueueChange{core.SubagentQueueChangeRetired{RequestIDValue: "second"}}, false),
+		page(8, []core.SubagentQueueChange{}, false),
+	}
+	// Each reply is a response body; the peer gives it the request's id.
+	var bodies []json.RawMessage
+	for _, reply := range replies {
+		encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{RequestID: "-", ProtocolVersion: core.RelayProtocolVersion, Body: reply})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, encoded)
+	}
+	encoded, err := core.SerdeJSON(bodies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) <= 64*1024 {
+		t.Fatalf("the fixture is only %d bytes", len(encoded))
+	}
+	fixture := filepath.Join(t.TempDir(), "queue-pages.json")
+	if err := os.WriteFile(fixture, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer(
+		"@@PROTOCOL@@", strconv.FormatUint(uint64(core.RelayProtocolVersion), 10),
+		"@@SESSION@@", SessionID,
+	).Replace(`
+import json, sys
+pages = iter(json.load(open(sys.argv[1])))
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["request"]["method"]
+    if method == "hello":
+        body = {"result": "ok", "payload": {"type": "hello", "data": {"negotiated": @@PROTOCOL@@, "relay_version": "queue-publication-fixture", "session_id": "@@SESSION@@"}}}
+    else:
+        assert method == "poll_subagent_queue", method
+        body = next(pages)
+    body.update(request_id=request["request_id"], protocol_version=@@PROTOCOL@@)
+    print(json.dumps(body), flush=True)
+`)
+	spec := core.NewCommandSpec("python3", []string{"-c", script, fixture}).WithPurpose("delegation queue publication fixture")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	held, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCompletions(t, []core.SubagentCompletion{first}, *held.Completions.Get(), "held completions")
+	unchanged, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !held.Requests.PtrEq(unchanged.Requests) || !held.Completions.PtrEq(unchanged.Completions) {
+		t.Fatal("an empty poll copied the queue")
+	}
+	_, err = client.SubagentRequests(ctx)
+	if err == nil || !strings.Contains(err.Error(), "failure between queue pages") {
+		t.Fatalf("%v", err)
+	}
+	if client.subagentPublication != nil {
+		t.Fatal("a failed page left a valid publication")
+	}
+	recovered, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRequests(t, []core.SubagentToolRequest{request}, *recovered.Requests.Get(), "recovered requests")
+	if len(*recovered.Completions.Get()) != 0 {
+		t.Fatalf("%v", *recovered.Completions.Get())
+	}
+	requireCompletions(t, []core.SubagentCompletion{first}, *held.Completions.Get(), "held completion stays immutable after retirement")
+	unchanged, err = client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recovered.Requests.PtrEq(unchanged.Requests) || !recovered.Completions.PtrEq(unchanged.Completions) {
+		t.Fatal("an empty poll copied the queue")
+	}
+	completed, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*completed.Requests.Get()) != 0 {
+		t.Fatalf("%v", *completed.Requests.Get())
+	}
+	requireCompletions(t, []core.SubagentCompletion{second}, *completed.Completions.Get(), "completed")
+	retired, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*retired.Requests.Get()) != 0 || len(*retired.Completions.Get()) != 0 {
+		t.Fatalf("%#v", retired)
+	}
+	unchanged, err = client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !retired.Requests.PtrEq(unchanged.Requests) || !retired.Completions.PtrEq(unchanged.Completions) {
+		t.Fatal("an empty poll copied the queue")
+	}
+}
+
+// Hard-won: #1500: a single project-memory file could exceed the relay frame on download or upload.
+func TestProjectMemoryTransferPagesLargeFilesAndPreservesCasAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	script := `
+import base64, gzip, json, pathlib, sys, time
+mode, size, marker = sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3])
+alphabet = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+state, content = 7, bytearray(size)
+for i in range(size):
+    state = (state * 1664525 + 1013904223) & 0xffffffff
+    content[i] = alphabet[state >> 26]
+tree = {'files': {'/one-huge.md': content.decode()}}
+current = {'files': dict(tree['files'], **{'/delete.md': 'remove this'})}
+active, ident, injected = None, 0, False
+limit = 8 * 1024 * 1024
+for line in sys.stdin:
+    assert len(line.encode()) <= limit
+    req = json.loads(line)
+    method = req['request']['method']
+    if method == 'hello':
+        payload = {'type':'hello','data':{'negotiated':59,'relay_version':'memory-pages-peer','session_id':sys.argv[4]}}
+    else:
+        assert method == 'project_memory_transfer', 'new protocol must never use legacy requests'
+        action = req['request']['params']['action']
+        name, params = action['action'], action.get('params', {})
+        error = None
+        if name == 'begin_snapshot':
+            assert active is None
+            ident += 1
+            wire = {'gzip': base64.b64encode(gzip.compress(json.dumps(current['files']).encode())).decode()}
+            data = json.dumps({'baseline':wire,'replica':wire}).encode()
+            if mode == 'healthy': assert len(data) > limit
+            active = ('download', data)
+            result = {'action':'snapshot_started','data':{'transfer_id':ident,'total_bytes':len(data)}}
+        elif name == 'read_snapshot_page':
+            assert params['transfer_id'] == ident and active[0] == 'download'
+            offset = params['offset']
+            # Exact serialized response overhead plus newline determines the base64 capacity.
+            template = {'request_id':req['request_id'],'protocol_version':59,'result':'ok','payload':{'type':'project_memory_transfer','data':{'result':{'action':'snapshot_page','data':{'transfer_id':ident,'offset':offset,'next_offset':len(active[1]),'complete':False,'chunk':''}}}}}
+            capacity = 3 * ((limit - len(json.dumps(template).encode()) - 1) // 4)
+            chunk = active[1][offset:offset+capacity]
+            end = offset + len(chunk)
+            complete = end == len(active[1])
+            result = {'action':'snapshot_page','data':{'transfer_id':ident,'offset':offset,'next_offset':end,'complete':complete,'chunk':base64.b64encode(chunk).decode()}}
+            if complete: active = None
+        elif name == 'begin_upload':
+            assert active is None
+            ident += 1
+            if mode == 'healthy': assert params['total_bytes'] > limit
+            active = ('upload', bytearray(), params)
+            result = {'action':'upload_started','data':{'transfer_id':ident}}
+        elif name == 'append_upload':
+            assert params['transfer_id'] == ident and active[0] == 'upload'
+            assert params['offset'] == len(active[1])
+            if mode == 'cancel':
+                marker.write_text('append accepted')
+                sys.stdin.read()
+                sys.exit(0)
+            if mode in ('append_error', 'abort_error') and not injected:
+                injected = True
+                error = 'injected append refusal'
+            else:
+                active[1].extend(base64.b64decode(params['chunk']))
+                result = {'action':'upload_progress','data':{'transfer_id':ident,'next_offset':len(active[1])}}
+        elif name == 'commit_upload':
+            assert params['transfer_id'] == ident and active[0] == 'upload'
+            assert len(active[1]) == active[2]['total_bytes']
+            wire = json.loads(active[1])
+            incoming = {'files':json.loads(gzip.decompress(base64.b64decode(wire['gzip'])))}
+            assert incoming == tree
+            kind = active[2]['kind']
+            if kind['kind'] == 'install_snapshot':
+                current['files'].update(incoming['files'])
+                result = {'action':'installed'}
+            else:
+                assert kind['kind'] == 'replace_tree'
+                replaced = kind['params']['expected_replica'] == 'current'
+                if replaced: current = incoming
+                result = {'action':'replaced','data':{'outcome':'replaced' if replaced else 'replica_changed'}}
+            active = None
+        elif name == 'abort':
+            assert active is not None and params['transfer_id'] == ident
+            if mode == 'abort_error': error = 'injected abort refusal'
+            else:
+                active = None
+                result = {'action':'aborted','data':{'transfer_id':ident}}
+        else: raise AssertionError(name)
+        if error:
+            response = {'request_id':req['request_id'],'protocol_version':59,'result':'error','error':{'code':'invalid_state','message':error,'retryable':False}}
+            print(json.dumps(response), flush=True)
+            continue
+        payload = {'type':'project_memory_transfer','data':{'result':result}}
+    response = json.dumps({'request_id':req['request_id'],'protocol_version':59,'result':'ok','payload':payload})
+    assert len(response.encode()) + 1 <= limit
+    print(response, flush=True)
+`
+	for _, mode := range []string{"healthy", "append_error", "abort_error", "cancel"} {
+		directory := t.TempDir()
+		marker := filepath.Join(directory, "append")
+		size := 128 * 1024
+		if mode == "healthy" {
+			size = 12 * 1024 * 1024
+		}
+		alphabet := []byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+		var state uint32 = 7
+		content := make([]byte, size)
+		for index := range content {
+			state = state*1664525 + 1013904223
+			content[index] = alphabet[state>>26]
+		}
+		tree := core.ProjectMemorySnapshot{Files: map[string]string{"/one-huge.md": string(content)}}
+		spec := core.NewCommandSpec("python3", []string{"-c", script, mode, strconv.Itoa(size), marker, SessionID}).
+			WithPurpose("paged project-memory protocol peer")
+		client, err := connectWithTimeout(ctx, &spec, SessionID, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch mode {
+		case "healthy":
+			before := core.ProjectMemorySnapshot{Files: map[string]string{"/one-huge.md": string(content), "/delete.md": "remove this"}}
+			expectSnapshots := func(want core.ProjectMemorySnapshot) {
+				t.Helper()
+				baseline, replica, err := client.ProjectMemorySnapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireEqual(t, want, baseline, "baseline")
+				requireEqual(t, want, replica, "replica")
+			}
+			expectSnapshots(before)
+			if err := client.InstallProjectMemorySnapshot(ctx, tree); err != nil {
+				t.Fatal(err)
+			}
+			expectSnapshots(before)
+			outcome, err := client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("stale"), tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome != core.ReplicaReplaceOutcomeReplicaChanged {
+				t.Fatalf("outcome: %v", outcome)
+			}
+			outcome, err = client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("current"), tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome != core.ReplicaReplaceOutcomeReplaced {
+				t.Fatalf("outcome: %v", outcome)
+			}
+			expectSnapshots(tree)
+		case "cancel":
+			uploading, cancel := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() {
+				_, err := client.ReplaceProjectMemoryTree(uploading, core.TreeVersion("current"), tree)
+				done <- err
+			}()
+			deadline := time.Now().Add(30 * time.Second)
+			for !exists(marker) {
+				select {
+				case err := <-done:
+					t.Fatalf("upload completed before cancellation: %v", err)
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the peer never accepted an append")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+			if err := <-done; err == nil {
+				t.Fatal("a cancelled upload succeeded")
+			}
+			if client.abandoned == nil {
+				t.Fatal("the cancelled upload left the connection usable")
+			}
+			if client.input != nil {
+				t.Fatal("the cancelled upload left the connection open")
+			}
+		default:
+			_, err := client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("current"), tree)
+			if err == nil || !strings.Contains(err.Error(), "injected append refusal") {
+				t.Fatalf("%s: %v", mode, err)
+			}
+			if mode == "abort_error" {
+				if !strings.Contains(err.Error(), "injected abort refusal") {
+					t.Fatalf("%v", err)
+				}
+				if client.abandoned == nil {
+					t.Fatal("a failed abort left the connection usable")
+				}
+				if client.input != nil {
+					t.Fatal("a failed abort left the connection open")
+				}
+			} else {
+				if client.abandoned != nil {
+					t.Fatalf("the connection was abandoned: %s", *client.abandoned)
+				}
+				outcome, err := client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("current"), tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if outcome != core.ReplicaReplaceOutcomeReplaced {
+					t.Fatalf("outcome: %v", outcome)
+				}
+			}
+		}
+		client.Close()
+	}
+}
+
+// requireCompletions compares completions as Rust does: the delivered input is
+// a JSON value, equal whatever its spelling.
+func requireCompletions(t *testing.T, want []core.SubagentCompletion, got []core.SubagentCompletion, description string) {
+	t.Helper()
+	if len(want) != len(got) {
+		t.Fatalf("%s: %d completions, want %d", description, len(got), len(want))
+	}
+	for index := range want {
+		var wantInput, gotInput any
+		if len(want[index].InputDelivery) > 0 {
+			if err := json.Unmarshal(want[index].InputDelivery, &wantInput); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(got[index].InputDelivery) > 0 {
+			if err := json.Unmarshal(got[index].InputDelivery, &gotInput); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantRest, gotRest := want[index], got[index]
+		wantRest.InputDelivery, gotRest.InputDelivery = nil, nil
+		if !core.ValueEqual(wantRest, gotRest) || !core.ValueEqual(wantInput, gotInput) {
+			t.Fatalf("%s: completion %d is %q (error %v), want %q (error %v)", description, index,
+				gotRest.RequestID, gotRest.IsError, wantRest.RequestID, wantRest.IsError)
+		}
+	}
+}
+
+func requireRequests(t *testing.T, want []core.SubagentToolRequest, got []core.SubagentToolRequest, description string) {
+	t.Helper()
+	if !core.ValueEqual(want, got) {
+		t.Fatalf("%s: %d requests, want %d, or their contents differ", description, len(got), len(want))
+	}
+}
+
+// memoryTransferResponse is a worker's answer to a project-memory transfer
+// action.
+func memoryTransferResponse(request core.RelayRequestEnvelope, result core.ProjectMemoryTransferResult) core.RelayResponseEnvelope {
+	return core.RelayResponseEnvelope{
+		RequestID:       request.RequestID,
+		ProtocolVersion: core.RelayProtocolVersion,
+		Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadProjectMemoryTransfer{Result: result}},
+	}
+}
+
+// Hard-won: 0d930fcd3: a pull-only delivery had no canonical handout acknowledgment for fencing.
+func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "canonical/memory")
+	base := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "old"}}
+	canonical := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "foreign"}}
+	state, err := core.ReadCanonicalState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := core.CommitCanonical(root, &state, "other", &canonical, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome != core.SwapOutcomeSwapped {
+		t.Fatalf("outcome: %v", outcome)
+	}
+	baseWire, err := core.ProjectMemoryWireTreeEncode(base, core.RelayProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeWire, err := core.ProjectMemoryWireTreeEncode(base, core.RelayProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := core.ProjectMemoryTurnSnapshot{Base: baseWire, ID: "pull-handout", Tree: treeWire}
+	encoded, err := core.SerdeJSON(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			for expected := range 5 {
+				request, err := readRequestFrame(reader)
+				if err != nil {
+					return err
+				}
+				transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+				if !ok {
+					return errors.New("unexpected request")
+				}
+				var reply core.ProjectMemoryTransferResult
+				switch action := transfer.Action.(type) {
+				case core.ProjectMemoryTransferActionBeginTurnSnapshot:
+					if expected != 0 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultSnapshotStarted{TransferID: 1, TotalBytes: uint64(len(encoded))}
+				case core.ProjectMemoryTransferActionReadSnapshotPage:
+					if expected != 1 || action.TransferID != 1 || action.Offset != 0 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultSnapshotPage{
+						TransferID: 1, Offset: 0, NextOffset: uint64(len(encoded)), Complete: true,
+						Chunk: base64.StdEncoding.EncodeToString(encoded),
+					}
+				case core.ProjectMemoryTransferActionBeginUpload:
+					if expected != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					state, err := core.ReadCanonicalState(root)
+					if err != nil {
+						return err
+					}
+					if absorbed, ok := state.Absorbed[SessionID]; !ok || absorbed != "pull-handout" {
+						return fmt.Errorf("the handout was not absorbed before the delivery: %v", state.Absorbed)
+					}
+					reply = core.ProjectMemoryTransferResultUploadStarted{TransferID: 2}
+				case core.ProjectMemoryTransferActionAppendUpload:
+					if expected != 3 || action.TransferID != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					chunk, err := base64.StdEncoding.DecodeString(action.Chunk)
+					if err != nil {
+						return err
+					}
+					reply = core.ProjectMemoryTransferResultUploadProgress{TransferID: 2, NextOffset: action.Offset + uint64(len(chunk))}
+				case core.ProjectMemoryTransferActionCommitUpload:
+					if expected != 4 || action.TransferID != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultDelivered{Outcome: core.ProjectMemoryDeliveryOutcomeDelivered}
+				default:
+					return fmt.Errorf("unexpected action: %#v", action)
+				}
+				if err := writeResponseFrame(workerEnd, memoryTransferResponse(request, reply)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+	}()
+	config := core.DefaultConfig()
+	target := sessiontypes.ProjectMemorySyncTarget{CanonicalRoot: root, Relay: core.NewCommandSpec("unused", []string{"unused"})}
+	if _, err := SyncTurnProjectMemory(context.Background(), client, &target, SessionID, &config); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: 0d930fcd3: a Busy reply does not retire the handout and cannot fence a delivery.
+func TestProjectMemoryFenceRefusesBusySnapshot(t *testing.T) {
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			request, err := readRequestFrame(bufio.NewReader(workerEnd))
+			if err != nil {
+				return err
+			}
+			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+			if !ok {
+				return errors.New("unexpected request")
+			}
+			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
+				return fmt.Errorf("unexpected action: %#v", transfer.Action)
+			}
+			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+		}()
+	}()
+	absorbed := "absorbed"
+	empty := core.ProjectMemorySnapshot{}
+	err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
+	if err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("%v", err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: 0d930fcd3: a Busy Snapshot did not retire an earlier turn's handout.
+func TestBusyTurnSnapshotIsNotACompletedSync(t *testing.T) {
+	temp := t.TempDir()
+	target := sessiontypes.ProjectMemorySyncTarget{
+		CanonicalRoot: filepath.Join(temp, "canonical/memory"),
+		Relay:         core.NewCommandSpec("unused", []string{"unused"}),
+	}
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			request, err := readRequestFrame(bufio.NewReader(workerEnd))
+			if err != nil {
+				return err
+			}
+			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+		}()
+	}()
+	config := core.DefaultConfig()
+	completed, err := SyncTurnProjectMemory(context.Background(), client, &target, SessionID, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed {
+		t.Fatal("a busy snapshot completed the sync")
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: #1542: a 15 s per-RPC deadline that counted worker queueing failed Suspend on a loaded host
+func TestProjectMemoryQueueingHasNoDeadlineAndRemainsCancellable(t *testing.T) {
+	for _, outcome := range []string{"complete", "drop", "disconnect", "legacy_drop"} {
+		synctest.Test(t, func(t *testing.T) {
+			legacy := outcome == "legacy_drop"
+			controller, workerEnd := net.Pipe()
+			client := duplexRelayClient(controller, SessionID)
+			if legacy {
+				client.protocolVersion = core.RelayProjectMemoryTransferProtocol - 1
+			}
+			// The worker's I/O semaphore: a reply waits for a permit.
+			queue := make(chan struct{}, 4)
+			queued := make(chan struct{}, 1)
+			aborted := make(chan struct{})
+			peer := make(chan error, 1)
+			go func() {
+				defer workerEnd.Close()
+				peer <- func() error {
+					empty := core.ProjectMemorySnapshot{}
+					encoded, err := core.ProjectMemoryWireSnapshotEncode(empty, empty, core.RelayProtocolVersion)
+					if err != nil {
+						return err
+					}
+					reader := bufio.NewReader(workerEnd)
+					for _, page := range []bool{false, true} {
+						request, err := readRequestFrame(reader)
+						if err != nil {
+							return err
+						}
+						var expected core.RelayRequest
+						if page {
+							expected = core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionReadSnapshotPage{TransferID: 1, Offset: 0}}
+						} else {
+							expected = core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionBeginSnapshot{}}
+						}
+						if legacy {
+							expected = core.RelayRequestProjectMemorySnapshot{}
+						}
+						if !core.ValueEqual(request.Request, expected) {
+							return fmt.Errorf("unexpected request: %#v", request.Request)
+						}
+						// Model the worker's I/O semaphore queue before it can reply.
+						queued <- struct{}{}
+						select {
+						case <-queue:
+						case <-aborted:
+							return nil
+						}
+						var result core.ProjectMemoryTransferResult
+						if page {
+							result = core.ProjectMemoryTransferResultSnapshotPage{
+								TransferID: 1, Offset: 0, NextOffset: uint64(len(encoded)), Complete: true,
+								Chunk: base64.StdEncoding.EncodeToString(encoded),
+							}
+						} else {
+							result = core.ProjectMemoryTransferResultSnapshotStarted{TransferID: 1, TotalBytes: uint64(len(encoded))}
+						}
+						if err := writeResponseFrame(workerEnd, memoryTransferResponse(request, result)); err != nil {
+							return err
+						}
+					}
+					extra, _ := reader.ReadString('\n')
+					if extra != "" {
+						return fmt.Errorf("unexpected abort after transfer: %s", extra)
+					}
+					return nil
+				}()
+			}()
+			dropped, drop := context.WithCancel(context.Background())
+			type transferResult struct {
+				baseline core.ProjectMemorySnapshot
+				replica  core.ProjectMemorySnapshot
+				err      error
+			}
+			transfer := make(chan transferResult, 1)
+			go func() {
+				baseline, replica, err := client.ProjectMemorySnapshot(dropped)
+				transfer <- transferResult{baseline, replica, err}
+			}()
+			finished := func() bool {
+				select {
+				case result := <-transfer:
+					transfer <- result
+					return true
+				default:
+					return false
+				}
+			}
+			<-queued
+			time.Sleep(16 * time.Second)
+			synctest.Wait()
+			if finished() {
+				t.Fatalf("%s: snapshot start expired in the worker queue", outcome)
+			}
+			if !legacy {
+				queue <- struct{}{}
+				<-queued
+				time.Sleep(16 * time.Second)
+				synctest.Wait()
+				if finished() {
+					t.Fatalf("%s: snapshot page expired in the worker queue", outcome)
+				}
+			}
+			switch outcome {
+			case "complete":
+				queue <- struct{}{}
+			case "drop", "legacy_drop":
+				drop()
+			case "disconnect":
+				close(aborted)
+				workerEnd.Close()
+			}
+			result := <-transfer
+			drop()
+			if outcome == "complete" {
+				if result.err != nil {
+					t.Fatal(result.err)
+				}
+				requireEqual(t, core.ProjectMemorySnapshot{}, result.baseline, "baseline")
+				requireEqual(t, core.ProjectMemorySnapshot{}, result.replica, "replica")
+				if client.abandoned != nil {
+					t.Fatalf("%s: abandoned: %s", outcome, *client.abandoned)
+				}
+			} else {
+				if result.err == nil {
+					t.Fatalf("%s: the transfer succeeded", outcome)
+				}
+				if outcome == "disconnect" {
+					if !RelayTransportDeadMarks(result.err) {
+						t.Fatalf("%s: %v", outcome, result.err)
+					}
+				} else if !errors.Is(result.err, context.Canceled) && !errors.Is(result.err, errMemoryCancelled) {
+					t.Fatalf("%s: %v", outcome, result.err)
+				}
+				if strings.Contains(result.err.Error(), "abort project-memory transfer failed") {
+					t.Fatalf("%s: %v", outcome, result.err)
+				}
+				if client.abandoned == nil {
+					t.Fatalf("%s: the connection was left usable", outcome)
+				}
+				if client.input != nil {
+					t.Fatalf("%s: the connection was left open", outcome)
+				}
+			}
+			client.Close()
+			if outcome != "complete" {
+				close(queue)
+			}
+			if outcome == "disconnect" {
+				<-peer
+				return
+			}
+			if outcome == "complete" {
+				if err := <-peer; err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			// The peer is still waiting on its queue: let it go.
+			select {
+			case <-aborted:
+			default:
+				close(aborted)
+			}
+			<-peer
+		})
+	}
+}
+
+// Hard-won: 0187f165f: a stalled initial snapshot prevented checkpoint preemption.
+func TestCheckpointPreemptsTurnSnapshotStartAndClosesTransfer(t *testing.T) {
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	var slot core.ProjectMemorySyncSlot
+	guard, cancel, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the slot was not free")
+	}
+	queued := make(chan struct{})
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			request, err := readRequestFrame(reader)
+			if err != nil {
+				return err
+			}
+			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+			if !ok {
+				return errors.New("unexpected request")
+			}
+			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
+				return fmt.Errorf("unexpected action: %#v", transfer.Action)
+			}
+			close(queued)
+			line, _ := reader.ReadString('\n')
+			if line != "" {
+				return errors.New("cancelled transfer must close its connection")
+			}
+			return nil
+		}()
+	}()
+	type turnResult struct {
+		result ProjectMemoryTurnSnapshotResult
+		err    error
+	}
+	turn := make(chan turnResult, 1)
+	go func() {
+		defer guard.Release()
+		empty := core.ProjectMemorySnapshot{}
+		result, err := client.ProjectMemoryTurnSnapshot(cancel, nil, empty.Version())
+		turn <- turnResult{result, err}
+	}()
+	<-queued
+	checkpointCtx, stop := context.WithTimeout(context.Background(), time.Second)
+	checkpoint, err := slot.Checkpoint(checkpointCtx)
+	stop()
+	if err != nil {
+		t.Fatalf("checkpoint must preempt the stalled snapshot: %v", err)
+	}
+	result := <-turn
+	if result.err == nil || !strings.Contains(result.err.Error(), "cancelled") {
+		t.Fatalf("%v", result.err)
+	}
+	if client.abandoned == nil {
+		t.Fatal("the connection was left usable")
+	}
+	if client.input != nil {
+		t.Fatal("the connection was left open")
+	}
+	client.Close()
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	checkpoint.Release()
 }
