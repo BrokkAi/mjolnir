@@ -160,6 +160,37 @@ func TestAPlainProjectDirectoryIsRecordedButNeverCapturedOrRestored(t *testing.T
 		}
 	}
 
+	// The same persisted repository record must survive mirror synthesis.
+	mirror := Manifest{
+		RepositoriesCovered: []string{},
+		PrimaryRepository:   nil,
+		Files:               []ManifestFile{},
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
+		GitCaptureTimes:     &map[string]string{},
+		GitNotices:          []string{},
+	}
+	synthesized := checkpointMust(SynthesizeMirrorArchive(temp, &mirror, spec.CanonicalSession, spec.Session,
+		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository.Metadata}, temp))(t)
+	synthesizedArchive := checkpointMust(ReadArchiveVerified(synthesized.Path))(t)
+	if !core.ValueEqual(synthesizedArchive.Manifest.Repositories[0].Metadata, repository.Metadata) {
+		t.Fatalf("synthesized metadata = %+v, want %+v", synthesizedArchive.Manifest.Repositories[0].Metadata, repository.Metadata)
+	}
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ArchivePath:           synthesized.Path,
+		WorkspaceRoot:         spec.WorkspaceRoot,
+		ReportRoot:            nil,
+		RelayRoot:             filepath.Join(temp, "mirror-relay"),
+		HarnessHome:           filepath.Join(temp, "mirror-home"),
+		RestoreRepositories:   true,
+		RestoreNative:         true,
+		QueuePolicy:           QueueRestorePolicyRestore,
+		PrimaryRepositoryRoot: &plain,
+	}, noGit{t}))
+
 	// The user keeps working in the folder, and a restore must leave it
 	// alone: no checkout, no overwrite, no removal of anything added since.
 	checkpointWriteFile(t, filepath.Join(plain, "todo.md"), []byte("# todo\n\nnew work\n"))

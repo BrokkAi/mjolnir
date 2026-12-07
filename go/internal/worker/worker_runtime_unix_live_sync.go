@@ -162,13 +162,6 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, reposit
 			}
 		}
 	}
-	if len(repositories) == 0 {
-		repositories = []core.SyncRepository{{
-			ID:       "",
-			Checkout: launch.Cwd,
-			Primary:  true,
-		}}
-	}
 	git := []core.RepositoryGitCapture{}
 	for _, repository := range repositories {
 		id := repository.ID

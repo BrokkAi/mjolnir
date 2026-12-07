@@ -285,6 +285,15 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	}
 	second, reply := prepare([]core.KnownFile{known}, []core.SyncRepository{})
 	secondID, files := reply.PrepareID, reply.Files
+	if len(reply.Git) != 0 {
+		t.Fatalf("git %#v", reply.Git)
+	}
+	if !slices.ContainsFunc(files, func(file core.SyncFile) bool { return file.Path == "fields.json" }) {
+		t.Fatalf("files %#v", files)
+	}
+	if slices.ContainsFunc(files, func(file core.SyncFile) bool { return strings.HasPrefix(file.Path, "git/") }) {
+		t.Fatalf("files %#v", files)
+	}
 	if _, err := readLiveSync(second, prepareID, "fields.json", 0, 0); err == nil {
 		t.Fatal("a stale prepare id read a file")
 	}
@@ -299,7 +308,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	launch["environment"] = map[string]string{core.SessionManagedSubagentEnv: "1"}
 	writeLaunch()
 	third, reply := prepare([]core.KnownFile{}, []core.SyncRepository{})
-	if _, ok := reply.Git[0].Capture.(core.GitCaptureBorrowed); !ok {
+	if len(reply.Git) != 0 {
 		t.Fatalf("git %#v", reply.Git)
 	}
 	third.drop()

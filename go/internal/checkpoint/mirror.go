@@ -554,6 +554,19 @@ func SynthesizeMirrorArchive(
 	repositories := []RepositorySnapshotOf[stagedPayload]{}
 	for _, template := range repositoryTemplates {
 		metadata := template
+		if metadata.PlainDirectory {
+			snapshot, err := collectPlainDirectorySnapshotWith[stagedPayload](&GitCollectionSpec{
+				ID:                  metadata.ID,
+				RelativeDestination: metadata.RelativeDestination,
+				History:             GitHistoryModeNoBundle{},
+				OriginOverride:      nil,
+			})
+			if err != nil {
+				return nil, err
+			}
+			repositories = append(repositories, snapshot)
+			continue
+		}
 		files, found := git[metadata.ID]
 		if !found {
 			return nil, errors.New("mirror repository Git data missing")
