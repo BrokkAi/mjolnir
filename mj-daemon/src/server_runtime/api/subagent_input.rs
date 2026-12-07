@@ -1315,21 +1315,13 @@ impl InputProgress {
         record: Option<&mj_core::state::SessionRecord>,
         current: (String, Option<String>, bool),
     ) -> (String, Option<String>, bool) {
-        // `stopping` is how `subagent_status` reports an accepted close while
-        // the record is still `Running`; a queued message cannot run then.
-        if matches!(current.0.as_str(), "stopping" | "stopped")
-            || !record.is_some_and(|record| record.state.can_receive_child_work())
-        {
-            return current;
-        }
-        if self
-            .pending
-            .get(child)
-            .is_some_and(|requests| !requests.is_empty())
-        {
-            return ("running".into(), None, false);
-        }
-        current
+        mj_core::subagent::status::input_status(
+            record,
+            current,
+            self.pending
+                .get(child)
+                .is_some_and(|requests| !requests.is_empty()),
+        )
     }
 
     /// Whether the parent's worker queue was read: the messages still queued

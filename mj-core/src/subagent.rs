@@ -1,5 +1,7 @@
 //! Durable contracts for Mjolnir-managed child-agent sessions.
 
+pub mod status;
+
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 

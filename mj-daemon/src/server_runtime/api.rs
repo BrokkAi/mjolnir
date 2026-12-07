@@ -3958,49 +3958,39 @@ fn failed_delivery_notice(
     })
 }
 
-/// What makes a child's finish new for its parent. A failed message delivery
-/// is not part of it: it keeps the child's own state (#1381) and is told by a
-/// notice of its own (#1459), so a failure never hides, moves or repeats a
-/// finish.
+fn status_progress(progress: &ChildProgress) -> mj_core::subagent::status::Progress<'_> {
+    use mj_core::subagent::status::{Progress, ReportView};
+    let report_view = match &progress.report_view {
+        ChildReportSelection::Unloaded => ReportView::Unloaded,
+        ChildReportSelection::Selected(None) => ReportView::Absent,
+        ChildReportSelection::Selected(Some(view)) => {
+            ReportView::Present(view.final_message.as_deref())
+        }
+    };
+    Progress {
+        finished_span: progress.finished_span,
+        last_completed_ordinal: progress.last_completed_ordinal,
+        report: &progress.report,
+        awaited_ordinal: progress.awaited_ordinal,
+        answer: progress.answer.as_ref(),
+        waiting_for_worker: matches!(
+            progress.state,
+            ChildState::WaitingForWorker | ChildState::Deciding | ChildState::RetryOwed
+        ),
+        failure: progress.state.failure_output(),
+        wake_error: progress.wake_error.is_some(),
+        report_view,
+    }
+}
+
 fn finish_identity(
     state: &str,
     output: Option<&str>,
     progress: &ChildProgress,
 ) -> mj_core::subagent::SubagentFinishIdentity {
-    if progress.wake_error.is_none()
-        && let Some((start_position, completed_ordinal)) = progress.finished_span
-    {
-        return mj_core::subagent::SubagentFinishIdentity::Turn {
-            start_position,
-            completed_ordinal,
-            state: state.to_owned(),
-        };
-    }
-    mj_core::subagent::SubagentFinishIdentity::Terminal {
-        state: state.to_owned(),
-        detail: output.map(str::to_owned),
-        last_completed_ordinal: progress.last_completed_ordinal,
-    }
+    mj_core::subagent::status::finish_identity(state, output, &status_progress(progress))
 }
 
-/// Classify a child session and choose the output its parent reads.
-///
-/// `finished_turn_message` is what the child's last finished turn answered.
-/// A finished child reports that, not the newest agent message anywhere in its
-/// session: a harness records messages outside any turn — a resume notice, for
-/// one — and those would otherwise stand in for the child's report. It falls
-/// back to the session-wide message only for a child with no recorded turn
-/// span, which has no report of its own to lose. A running child keeps showing
-/// its newest message, which is the point of looking at a running child.
-///
-/// `closing` says a close the daemon admitted is still running for this child.
-/// A close is not instant: it cancels whatever owned the session, persists its
-/// final conversation, seals the relay and tears the child's process tree down.
-/// The record only says `Closing` once that is under way. Without this, a child whose turn had
-/// finished reported `completed` the moment its close was admitted, so a parent
-/// that closed a child and spawned its replacement stacked the two process
-/// trees inside one container (#1087). This is the projection the daemon's own
-/// viewer applies, down to leaving a record that already says `Stopped` alone.
 fn subagent_status(
     record: Option<&mj_core::state::SessionRecord>,
     summary: Option<&mj_core::state::MaterializedSessionSummary>,
@@ -4009,123 +3999,20 @@ fn subagent_status(
     closing: bool,
     progress: &ChildProgress,
 ) -> (String, Option<String>, bool) {
-    // A close the daemon admitted owns this child until it finishes, the same
-    // rule `resolve_wait` applies to a session-level wait: a close ends
-    // nothing. It is read before anything else for the same reason it is there,
-    // so a child that had finished — or had failed to start — is not reported
-    // as something the parent is done with while its teardown is still running.
-    // A record that already settled to `Stopped` is left alone, exactly as the
-    // daemon's viewer projection leaves it.
-    if record.is_some_and(|record| record.state == SessionState::StartupCleanup) {
-        return (
-            "stopping".into(),
-            record.and_then(|record| record.last_error.clone()),
-            false,
-        );
-    }
-    if closing && record.is_some_and(|record| record.state != SessionState::Stopped) {
-        return ("stopping".into(), None, false);
-    }
-    // A closed child is stopped, whatever its first prompt did. The close
-    // cleared the launch failure from the record, so a failed first prompt's
-    // message would otherwise replace it, keep the child `error`, and reach
-    // the parent as a second failure (#1321). A stopped record that holds an
-    // error is a failed resume, which still reports below.
-    if record.is_some_and(mj_core::state::SessionRecord::is_cleanly_stopped) {
-        return ("stopped".into(), None, true);
-    }
-    // A record that failed to start holds the cause; the follow-up's own
-    // message only says that the session would not take a prompt, which is
-    // the symptom. Prefer the cause when there is one, and keep the follow-up
-    // message for a session whose record is fine and whose first prompt or
-    // selector was the thing that failed.
-    let recorded_cause = record
-        .filter(|record| record.state == SessionState::Error)
-        .and_then(|record| record.last_error.clone());
-    if let Some(StartStatus::Failed { message }) = start {
-        return (
-            "error".into(),
-            Some(recorded_cause.unwrap_or_else(|| message.clone())),
-            true,
-        );
-    }
-    // A failed wake owns the output even when an earlier turn delivered a report.
-    if record.is_some_and(|record| record.state == SessionState::Parked)
-        && progress.wake_error.is_some()
-        && let Some((state, reason)) = progress.state.failure_output()
-    {
-        return (state.into(), Some(reason), true);
-    }
-    let start_pending = matches!(start, Some(StartStatus::Pending));
-    let lifecycle = record.map(|record| record.state);
-    // A parked child's worker was stopped only once it was idle, and nothing
-    // can move its stored projection until it is started again, so it is
-    // idle whatever that projection last said.
-    let idle = |summary: &mj_core::state::MaterializedSessionSummary| {
-        lifecycle == Some(SessionState::Parked)
-            || matches!(summary.execution, MaterializedExecutionState::Idle)
-    };
-    match lifecycle {
-        Some(SessionState::Error) => ("error".into(), recorded_cause, true),
-        Some(SessionState::Lost) => ("lost".into(), None, true),
-        Some(SessionState::Stopped | SessionState::DestroyedWithDataLoss) | None => {
-            ("stopped".into(), None, true)
-        }
-        Some(SessionState::Closing | SessionState::Destroying) => ("stopping".into(), None, false),
-        Some(SessionState::Provisioning) if summary.is_none() || start_pending => {
-            ("preparing".into(), None, false)
-        }
-        _ if start_pending => ("running".into(), None, false),
-        _ => match summary {
-            // An idle child is not done while the parent's newest prompt is
-            // unanswered, which is how it looks until the store catches up
-            // with a prompt just given, or while it still owes its report and
-            // Mjolnir is reminding it.
-            Some(summary)
-                if idle(summary)
-                    && (matches!(
-                        progress.state,
-                        ChildState::WaitingForWorker | ChildState::Deciding | ChildState::RetryOwed
-                    ) || progress.awaiting_prompt(match start {
-                        Some(StartStatus::Submitted { turn_id }) => Some(*turn_id),
-                        _ => None,
-                    }) || matches!(
-                        progress.report,
-                        ReportState::Pending { .. } | ReportState::Held { .. }
-                    )) =>
-            {
-                ("running".into(), summary.last_agent_message.clone(), false)
-            }
-            Some(summary) if idle(summary) => {
-                if matches!(
-                    progress.report_view,
-                    ChildReportSelection::Selected(Some(_))
-                ) && let Some((state, reason)) = progress.state.failure_output()
-                {
-                    (state.into(), Some(reason), true)
-                } else if let ReportState::Delivered(message) = &progress.report {
-                    ("completed".into(), Some(message.clone()), true)
-                } else if let Some((state, reason)) = progress.state.failure_output() {
-                    (state.into(), Some(reason), true)
-                } else {
-                    (
-                        "completed".into(),
-                        match &progress.report_view {
-                            ChildReportSelection::Selected(view) => {
-                                view.as_ref().and_then(|view| view.final_message.clone())
-                            }
-                            ChildReportSelection::Unloaded => finished_turn_message
-                                .map(str::to_owned)
-                                .or_else(|| summary.last_agent_message.clone()),
-                        },
-                        true,
-                    )
-                }
-            }
-            Some(summary) => ("running".into(), summary.last_agent_message.clone(), false),
-            None => ("preparing".into(), None, false),
-        },
-    }
+    use mj_core::subagent::status::Start;
+    let start = start.map(|start| match start {
+        StartStatus::Pending => Start::Pending,
+        StartStatus::Submitted { turn_id } => Start::Submitted(*turn_id),
+        StartStatus::Failed { message } => Start::Failed(message),
+    });
+    mj_core::subagent::status::subagent_status(
+        record,
+        summary,
+        start,
+        finished_turn_message,
+        closing,
+        &status_progress(progress),
+    )
 }
 
 /// A child's turns as the readers see them (the committed snapshot, or the
@@ -4263,6 +4150,11 @@ impl ChildState {
 }
 
 impl ChildProgress {
+    #[cfg(test)]
+    fn awaiting_prompt(&self, submitted: Option<u64>) -> bool {
+        status_progress(self).awaiting_prompt(submitted)
+    }
+
     /// A child whose last turn answered everything asked and ended normally,
     /// with this report.
     #[cfg(test)]
@@ -4280,23 +4172,6 @@ impl ChildProgress {
             failure_message: None,
             report_dir: None,
         }
-    }
-
-    /// Whether the child still owes its initial answer or the parent's newest
-    /// prompt. Registration publishes an idle child before startup or prompt
-    /// acceptance exists; only a recorded finished turn can end that wait.
-    /// `submitted` is the first prompt's ordinal while startup remembers it.
-    fn awaiting_prompt(&self, submitted: Option<u64>) -> bool {
-        self.last_completed_ordinal.is_none()
-            || self
-                .awaited_ordinal
-                .into_iter()
-                .chain(submitted)
-                .any(|ordinal| {
-                    self.answer
-                        .as_ref()
-                        .is_none_or(|turn| !turn.answers(ordinal))
-                })
     }
 
     fn report_span(&self) -> Option<(u64, u64)> {
