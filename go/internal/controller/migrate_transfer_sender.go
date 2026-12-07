@@ -297,8 +297,7 @@ func databaseSideFiles(plan *SenderPlan) []scanKey {
 	panic("unported: mj-controller/src/migrate/transfer/sender.rs database_side_files")
 }
 
-// unported value: b"SQLite format 3\0"
-var sqliteMagic []byte
+var sqliteMagic = []byte("SQLite format 3\x00")
 
 func isSqliteFile(path string) bool {
 	panic("unported: mj-controller/src/migrate/transfer/sender.rs is_sqlite_file")

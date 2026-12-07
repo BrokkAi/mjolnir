@@ -55,7 +55,7 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 }
 
 // Nested in `initialize_fresh_workspace` in Rust.
-const initializeFreshWorkspacePURPOSE = "initialize network session Git checkout"
+const initializeFreshWorkspacePurpose = "initialize network session Git checkout"
 
 func gitArgv(directory string, arguments []string) []string {
 	panic("unported: mj-controller/src/controller/network_git.rs git_argv")

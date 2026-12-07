@@ -37,6 +37,17 @@ func (c *Controller) DeploymentCapacityTargets() []core.DeploymentCapacityTarget
 	panic("unported: mj-controller/src/controller/backend.rs Controller::deployment_capacity_targets")
 }
 
+// Nested in `deployment_capacity_targets` in Rust.
+type deploymentCapacityTargetsHostProbes = struct {
+	V0 []string
+	V1 []struct {
+		V0 core.SshTarget
+		V1 []string
+		V2 bool
+		V3 []string
+	}
+}
+
 // The full check behind the Targets pane's Test action.
 func (c *Controller) TestTarget(targetID string, executor core.CommandExecutor) error {
 	panic("unported: mj-controller/src/controller/backend.rs Controller::test_target")

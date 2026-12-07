@@ -33,8 +33,7 @@ const parkActorTimeout time.Duration = 5 * time.Second
 const parkReleaseTimeout time.Duration = 15 * time.Second
 
 // What an unpark tells the operator at each step of the restart it runs.
-// unported value: WorkerRestartMessages { stop: "stop the parked sub-agent's worker", replace: "install the current Mjolnir worker binary for the parked sub-a...
-var restartFromParked workerRestartMessages
+var restartFromParked = workerRestartMessages{Stop: "stop the parked sub-agent's worker", Replace: "install the current Mjolnir worker binary for the parked sub-agent", Start: "start the parked sub-agent's worker", Connect: "connect to the parked sub-agent's worker after starting it", ProjectMemory: "project memory will not be synchronized for the restarted sub-agent", NativeSession: "wait for the parked sub-agent's harness to load its conversation"}
 
 // How one park attempt ended. Only [`ParkOutcome::Parked`] changed anything.
 type ParkOutcome int

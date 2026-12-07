@@ -597,11 +597,10 @@ func formatTransferBytes(bytesArg uint64) string {
 }
 
 // Nested in `format_transfer_bytes` in Rust.
-const formatTransferBytesKIB float64 = 1024.0
+const formatTransferBytesKib float64 = 1024.0
 
 // Nested in `format_transfer_bytes` in Rust.
-// unported value: KIB * 1024.0
-var formatTransferBytesMIB float64
+const formatTransferBytesMib float64 = formatTransferBytesKib * 1024.0
 
 // Probe verified peer SSH host keys and paths over the daemon's already-trusted
 // SSH connections to build a `DirectPeerConfig` for `DirectPush` / `DirectPull`.
