@@ -624,14 +624,16 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	spec := core.WorkerSuspendPreflightSpec{
 		SessionID: "s1",
 		Repositories: []core.WorkerPreflightRepo{{
-			ID:             "workspace",
-			Path:           repo,
-			Raw:            false,
-			ExcludeCommits: &excludeCommits,
-			KeepDir:        &keepDir,
-			OriginOverride: nil,
+			ID:                     "workspace",
+			Path:                   repo,
+			Raw:                    false,
+			ExcludeCommits:         &excludeCommits,
+			KeepDir:                &keepDir,
+			OriginOverride:         nil,
+			AcceptedOriginOverride: false,
 		}},
-		DryRun: true,
+		DryRun:         true,
+		IncludeOrigins: false,
 	}
 	result, err := RunSuspendPreflight(&spec, checkpoint.SystemGit{})
 	checkpointTestsMust(t, err)
@@ -665,6 +667,25 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	rawRepo.ExcludeCommits = nil
 	rawRepo.KeepDir = nil
 	spec.DryRun = false
+	specJSON, err := json.Marshal(spec)
+	checkpointTestsMust(t, err)
+	var specWire map[string]json.RawMessage
+	checkpointTestsMust(t, json.Unmarshal(specJSON, &specWire))
+	if _, present := specWire["include_origins"]; present {
+		t.Fatalf("include_origins is serialized when unset: %s", specJSON)
+	}
+	git("remote", "add", "origin", repo)
+	spec.IncludeOrigins = true
+	inventory, err := RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	checkpointTestsMust(t, err)
+	if inventory.AcceptedOrigins == nil {
+		t.Fatal("accepted origins are absent")
+	}
+	if origin := (*inventory.AcceptedOrigins)["workspace"]; origin == nil || *origin != repo {
+		t.Fatalf("accepted origin %v, want %s", origin, repo)
+	}
+	git("remote", "remove", "origin")
+	spec.IncludeOrigins = false
 	moduleSource := filepath.Join(temp, "module-source")
 	git("clone", ".", moduleSource)
 	git("-c", "protocol.file.allow=always", "submodule", "add", moduleSource, "module")
