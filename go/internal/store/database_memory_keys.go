@@ -20,6 +20,12 @@ func ReadPinnedMemoryKey(sessionID string) (*string, error) {
 	return readPinnedMemoryKeyWith(connection, sessionID)
 }
 
+// ReadPinnedMemoryKeyWith is the memory key pinned for a session, read
+// through connection (Rust read_pinned_memory_key_with); nil when none is.
+func ReadPinnedMemoryKeyWith(connection Queryer, sessionID string) (*string, error) {
+	return readPinnedMemoryKeyWith(connection, sessionID)
+}
+
 func readPinnedMemoryKeyWith(connection Queryer, sessionID string) (*string, error) {
 	var key string
 	err := connection.QueryRow("SELECT memory_key FROM session_memory_keys WHERE session_id = ?1", sessionID).Scan(&key)

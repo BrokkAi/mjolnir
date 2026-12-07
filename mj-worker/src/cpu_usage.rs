@@ -1,6 +1,5 @@
 //! Worker-owned CPU measurement and history; survives controller replacement.
 use anyhow::{Result, bail};
-#[cfg(unix)]
 use mj_core::cpu_usage::CpuAccountingMode;
 use mj_core::cpu_usage::{CpuSampleScope, SessionCpuUsage};
 use std::time::{Duration, Instant};
@@ -88,8 +87,13 @@ impl CpuSampler {
 /// The serving runtime that samples CPU is Unix-only, so the channel type and
 /// the sampler task exist only there. The measurement API above stays
 /// available everywhere.
-#[cfg(unix)]
 pub(crate) type CpuRead = Result<Option<SessionCpuUsage>, String>;
+
+#[cfg(windows)]
+pub(crate) async fn sample_cpu(sender: tokio::sync::watch::Sender<CpuRead>, _: CpuAccountingMode) {
+    let _ = sender.send(Ok(None));
+    std::future::pending::<()>().await;
+}
 
 /// One sampler per serving worker. The serving loop supervises this task.
 #[cfg(unix)]
