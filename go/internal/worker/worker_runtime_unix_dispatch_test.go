@@ -1314,9 +1314,3 @@ func TestLiveSyncReportsRefChangesAfterToolCompletions(t *testing.T) {
 		t.Fatal("the new ref was not reported")
 	}
 }
-
-// dispatchPending is Rust's cfg(test) `dispatch_pending`: dispatch with no
-// gate on queued runtime events.
-func dispatchPending(relay *RelayCell, commands *commandChannel, inFlight map[string]core.RelayCommand, sessionConfigured bool, userShells *UserShellRegistry) error {
-	return dispatchPendingAsync(true, nil, relay, commands, inFlight, sessionConfigured, userShells)
-}

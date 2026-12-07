@@ -577,7 +577,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 	if err := recoverAuthentication(relay); err != nil {
 		return err
 	}
-	if err := dispatchPendingAsync(false, events, relay, commands, inFlight, configuration.isReady(), userShells); err != nil {
+	if err := dispatchPendingAsync(nil, events, relay, commands, inFlight, configuration.isReady(), userShells); err != nil {
 		return err
 	}
 	capturing := func() *DispatchCapture {
@@ -586,8 +586,8 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		}
 		return &DispatchCapture{observer: capture, wakes: dispatchWakes}
 	}
-	dispatch := func(allowWhenEventsQueued bool) error {
-		return dispatchPendingAsync(allowWhenEventsQueued, events, relay, commands, inFlight, configuration.isReady(), userShells)
+	dispatch := func(checkpointWatermark *uint64) error {
+		return dispatchPendingAsync(checkpointWatermark, events, relay, commands, inFlight, configuration.isReady(), userShells)
 	}
 	// A monotonic deadline keeps unrelated events and wall-clock changes from
 	// restarting the wait. Only the persisted wall deadline crosses restarts.
@@ -631,7 +631,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				if err := recoverAuthentication(relay); err != nil {
 					return err
 				}
-				if err := dispatch(false); err != nil {
+				if err := dispatch(nil); err != nil {
 					return err
 				}
 				continue
@@ -825,7 +825,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				if err := recoverAuthentication(relay); err != nil {
 					return false, err
 				}
-				return false, dispatch(false)
+				return false, dispatch(nil)
 			}
 			cause := fmt.Sprintf("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
 				int64(core.NativeSessionStartupTimeout/time.Second))
@@ -871,7 +871,10 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		onWake := func() (bool, error) {
 			// A wake only says durable work may now be available. Runtime
 			// events already in the channel always belong before any newly
-			// admitted checkpoint cut.
+			// admitted checkpoint cut. Sample the relay ordinal before taking
+			// the queued event count so a later BeginCheckpoint submitted after
+			// newer events arrive cannot reuse this wake's drained prefix.
+			checkpointWatermark := RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.LatestOrdinal() })
 			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, len(events), capturing(), startup, subagents)
 			if err != nil || stopped {
 				return stopped, err
@@ -879,7 +882,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			if err := recoverAuthentication(relay); err != nil {
 				return false, err
 			}
-			return false, dispatch(true)
+			return false, dispatch(&checkpointWatermark)
 		}
 		onEvent := func(event core.RuntimeEvent, open bool) (bool, error) {
 			if !open {
@@ -895,7 +898,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			if err := recoverAuthentication(relay); err != nil {
 				return false, err
 			}
-			return false, dispatch(false)
+			return false, dispatch(nil)
 		}
 		onPendingText := func() (bool, error) {
 			return RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
@@ -914,7 +917,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				return false, err
 			}
 			if expired {
-				return false, dispatch(false)
+				return false, dispatch(nil)
 			}
 			// A wall-clock adjustment can make a monotonic timer fire before
 			// the persisted deadline. Retry with a bounded delay, not a spin.
@@ -935,7 +938,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				// overdue timer.
 				capacityTimer = &coordinatorTimer{deadline: capacityDeadline, wake: time.Now().Add(time.Second)}
 			}
-			return false, dispatch(false)
+			return false, dispatch(nil)
 		}
 		onStop := func() (bool, error) {
 			turn := stopTimer.turn
@@ -968,7 +971,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				return stopped, err
 			}
 			// A checkpoint barrier may have been waiting for this turn.
-			return false, dispatch(false)
+			return false, dispatch(nil)
 		}
 		onKimiPoll := func() (bool, error) {
 			if err := monitors.kimi.refresh(ctx, relay, false); err != nil {
@@ -977,7 +980,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			// A harness turn Kimi started or settled is visible only in its
 			// native journal; a driverless turn sends no ACP event that would
 			// otherwise run this after the refresh.
-			return false, dispatch(false)
+			return false, dispatch(nil)
 		}
 		onAntigravityPoll := func() (bool, error) {
 			// Each tick also closes the followers of replaced monitors' scans
@@ -1019,7 +1022,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			if err := recoverAuthentication(relay); err != nil {
 				return false, err
 			}
-			return false, dispatch(false)
+			return false, dispatch(nil)
 		}
 		onVerdict := func(result verdictTaskResult) (bool, error) {
 			verdictPending--
@@ -2232,11 +2235,15 @@ func interruptInFlightLocked(relay *DurableRelay, inFlight map[string]core.Relay
 // permit send keeps the claim-before-dispatch contract: a crash between the
 // claim and the send leaves the command in flight for restart interruption.
 //
-// Runtime events already queued come before newly claimed work: unless
-// allowWhenEventsQueued (a dispatch wake, which has already drained a bounded
-// prefix of the queue), nothing is claimed while events wait. Rust's
-// `dispatch_pending_async`.
-func dispatchPendingAsync(allowWhenEventsQueued bool, events <-chan core.RuntimeEvent, relay *RelayCell, commands *commandChannel, inFlight map[string]core.RelayCommand, sessionConfigured bool, userShells *UserShellRegistry) error {
+// Runtime events already queued come before a checkpoint cut. The relay
+// ordinal observed on the writer before the queue is checked bounds the
+// checkpoints eligible: if the queue is empty afterwards, every checkpoint
+// accepted at or below that ordinal had no queued runtime event ahead of it,
+// while one submitted later waits for its own drain/wake cycle. With events
+// still queued only a checkpoint at or below checkpointWatermark, the
+// ordinal a dispatch wake sampled before it drained a bounded prefix of the
+// queue, is eligible (nil: none). Rust's `dispatch_pending_async`.
+func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.RuntimeEvent, relay *RelayCell, commands *commandChannel, inFlight map[string]core.RelayCommand, sessionConfigured bool, userShells *UserShellRegistry) error {
 	// Full means dispatch what fits now and reserve again on the next
 	// runtime event or wake. Closed means the ACP runtime is gone, so claim
 	// nothing: leaving the commands pending lets the next run dispatch them
@@ -2257,13 +2264,15 @@ func dispatchPendingAsync(allowWhenEventsQueued bool, events <-chan core.Runtime
 			permit.release()
 		}
 	}()
-	if err := dispatchUserShells(relay, userShells); err != nil {
+	observedOrdinal, err := dispatchUserShells(relay, userShells)
+	if err != nil {
 		return err
 	}
-	if !allowWhenEventsQueued && len(events) != 0 {
-		return nil
+	maxCheckpointOrdinal := checkpointWatermark
+	if len(events) == 0 {
+		maxCheckpointOrdinal = &observedOrdinal
 	}
-	claim, err := claimPendingForDispatch(relay, sessionConfigured, len(permits))
+	claim, err := claimPendingForDispatch(relay, sessionConfigured, len(permits), maxCheckpointOrdinal)
 	if err != nil {
 		return err
 	}
@@ -2327,9 +2336,9 @@ type claimedACPCommand struct {
 // is ready as soon as it is admitted) and rejects a relay-local command the
 // claim should not have returned, so nothing can find the barrier admitted
 // but not ready, or a claimed command with no outcome.
-func claimPendingForDispatch(relay *RelayCell, sessionConfigured bool, maximum int) (dispatchClaim, error) {
+func claimPendingForDispatch(relay *RelayCell, sessionConfigured bool, maximum int, maxCheckpointOrdinal *uint64) (dispatchClaim, error) {
 	return RelayWriteResult(relay, func(guard *DurableRelay) (dispatchClaim, error) {
-		claimed, err := guard.ClaimPendingCommandsUpTo(sessionConfigured, maximum)
+		claimed, err := guard.ClaimPendingCommandsWithCheckpointLimit(sessionConfigured, maximum, maxCheckpointOrdinal)
 		if err != nil {
 			return dispatchClaim{}, err
 		}
@@ -2367,61 +2376,77 @@ func dispatchPromptHasReferences(prompt []acpschema.ContentBlock) bool {
 	return core.HasReferences(unstable)
 }
 
-func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) error {
-	var claimed []core.ClaimedRelayCommand
-	var err error
-	relay.Write(func(guard *DurableRelay) {
-		claimed, err = guard.ClaimPendingUserShellCommandsUpTo(userShells.AvailableSlots())
+// dispatchUserShells claims the user shell commands the registry has room for
+// and runs or cancels them. It returns the relay ordinal observed on the
+// writer at the end, before the caller looks at the runtime event queue.
+func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64, error) {
+	slots := userShells.AvailableSlots()
+	type userShellClaim struct {
+		claimed         []core.ClaimedRelayCommand
+		observedOrdinal uint64
+	}
+	claim, err := RelayWriteResult(relay, func(guard *DurableRelay) (userShellClaim, error) {
+		claimed, err := guard.ClaimPendingUserShellCommandsUpTo(slots)
+		if err != nil {
+			return userShellClaim{}, err
+		}
+		return userShellClaim{claimed, guard.LatestOrdinal()}, nil
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	for _, claim := range claimed {
-		switch command := claim.Command.(type) {
+	observedOrdinal := claim.observedOrdinal
+	for _, claimed := range claim.claimed {
+		switch command := claimed.Command.(type) {
 		case core.RelayCommandRunUserShell:
-			startErr := userShells.Start(claim.CommandID, command.Command)
+			startErr := userShells.Start(claimed.CommandID, command.Command)
 			if startErr == nil {
 				continue
 			}
 			message := startErr.Error()
-			var err error
-			relay.Write(func(guard *DurableRelay) {
-				_, err = guard.RecordCommandCompleted(claim.CommandID, core.RelayCommandOutcomeUserShell{
+			commandID := claimed.CommandID
+			shell := command.Command
+			observedOrdinal, err = RelayWriteResult(relay, func(guard *DurableRelay) (uint64, error) {
+				if _, err := guard.RecordCommandCompleted(commandID, core.RelayCommandOutcomeUserShell{
 					Result: core.UserShellResult{
-						Command: command.Command,
+						Command: shell,
 						Status:  core.UserShellStatusFailed,
 						Error:   &message,
 					},
-				})
+				}); err != nil {
+					return 0, err
+				}
+				return guard.LatestOrdinal(), nil
 			})
 			if err != nil {
-				return err
+				return 0, err
 			}
 		case core.RelayCommandCancelUserShell:
 			cancellation := userShells.Cancel(command.ShellCommandID)
-			if err := func() error {
-				return RelayWriteValue(relay, func(guard *DurableRelay) error {
-
-					if cancellation == UserShellCancelOutcomeNotRunning &&
-						slices.ContainsFunc(guard.OperationalState().ActiveUserShells, func(shell core.ActiveUserShell) bool {
-							return shell.CommandID == command.ShellCommandID
-						}) {
-						if _, err := guard.RecordCommandInterrupted(command.ShellCommandID, core.OutcomeReasonRequestedCancellation,
-							"shell command was cancelled before it started"); err != nil {
-							return err
-						}
+			commandID := claimed.CommandID
+			observedOrdinal, err = RelayWriteResult(relay, func(guard *DurableRelay) (uint64, error) {
+				if cancellation == UserShellCancelOutcomeNotRunning &&
+					slices.ContainsFunc(guard.OperationalState().ActiveUserShells, func(shell core.ActiveUserShell) bool {
+						return shell.CommandID == command.ShellCommandID
+					}) {
+					if _, err := guard.RecordCommandInterrupted(command.ShellCommandID, core.OutcomeReasonRequestedCancellation,
+						"shell command was cancelled before it started"); err != nil {
+						return 0, err
 					}
-					_, err := guard.RecordCommandCompleted(claim.CommandID, core.RelayCommandOutcomeUserShellCancelled{})
-					return err
-				})
-			}(); err != nil {
-				return err
+				}
+				if _, err := guard.RecordCommandCompleted(commandID, core.RelayCommandOutcomeUserShellCancelled{}); err != nil {
+					return 0, err
+				}
+				return guard.LatestOrdinal(), nil
+			})
+			if err != nil {
+				return 0, err
 			}
 		default:
 			panic("only user shell commands are claimed here")
 		}
 	}
-	return nil
+	return observedOrdinal, nil
 }
 
 // acpCommand is the ACP command a claimed relay command becomes; nil for a

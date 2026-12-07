@@ -2528,47 +2528,124 @@ func (e *SubagentEndpoint) daemonContact(mark uint64) workermcp.DaemonContact {
 // request and its ordering entry land under one lock and one subagents.json
 // write, so a sender crash can neither lose the queued request nor leave an
 // accelerated send without its ordering record.
-func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRequest, capturedOrigin *string, peerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
-	type enqueued struct {
-		accepted bool
-		result   *core.SubagentToolResult
-		mark     uint64
-		plan     *peerSendPlan
+func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
+	requestID := request.RequestID
+	// Read-only reply and sibling peer file reads stay off the relay writer.
+	var earlyReply *core.SubagentToolResult
+	var earlyMark uint64
+	var mismatchedExisting *core.SubagentToolRequest
+	if err := func() error {
+		e.state.mu.Lock()
+		defer e.state.mu.Unlock()
+		state := &e.state.state
+		earlyMark = state.collections.count
+		if _, completed := state.completions[requestID]; completed {
+			result, err := e.readResult(state, requestID)
+			earlyReply = result
+			return err
+		}
+		if existing, queued := state.requests[requestID]; queued &&
+			(!core.ValueEqual(existing.Action, request.Action) || existing.CreatedAtMs != request.CreatedAtMs) {
+			mismatchedExisting = &existing
+		}
+		return nil
+	}(); err != nil {
+		return false, nil, 0, nil, err
 	}
-	if e.relay == nil {
-		return e.enqueueMarkedAtOriginInner(nil, request, capturedOrigin, peerSend)
+	if earlyReply != nil {
+		return true, earlyReply, earlyMark, nil, nil
 	}
-	// The relay writer is the one owner that selects the originating turn and
-	// keeps it selected until the request is durable.
-	result, err := RelayWriteResult(e.relay, func(relay *DurableRelay) (enqueued, error) {
-		accepted, result, mark, plan, err := e.enqueueMarkedAtOriginInner(relay, request, capturedOrigin, peerSend)
-		return enqueued{accepted, result, mark, plan}, err
-	})
-	return result.accepted, result.result, result.mark, result.plan, err
+	var existingPeerSend *existingPeerSendOf
+	if mismatchedExisting != nil {
+		existingPeerSend = &existingPeerSendOf{action: mismatchedExisting.Action, createdAtMs: mismatchedExisting.CreatedAtMs, prepared: e.preparePeerSend(mismatchedExisting)}
+	}
+	for {
+		var outcome enqueueInnerOutcome
+		var err error
+		if e.relay != nil {
+			// The relay writer is the one owner that selects the originating
+			// turn and keeps it selected until the request is durable.
+			outcome, err = RelayWriteResult(e.relay, func(relay *DurableRelay) (enqueueInnerOutcome, error) {
+				return e.enqueueMarkedAtOriginInner(relay, request, capturedOrigin, incomingPeerSend, existingPeerSend)
+			})
+		} else {
+			outcome, err = e.enqueueMarkedAtOriginInner(nil, request, capturedOrigin, incomingPeerSend, existingPeerSend)
+		}
+		if err != nil {
+			return false, nil, 0, nil, err
+		}
+		switch {
+		case outcome.done != nil:
+			return outcome.done.accepted, outcome.done.result, outcome.done.mark, outcome.done.plan, nil
+		case outcome.completed:
+			e.state.mu.Lock()
+			result, err := e.readResult(&e.state.state, requestID)
+			e.state.mu.Unlock()
+			if err != nil {
+				return false, nil, 0, nil, err
+			}
+			if result != nil {
+				return true, result, outcome.mark, nil, nil
+			}
+		case outcome.prepareExisting != nil:
+			existing := outcome.prepareExisting
+			existingPeerSend = &existingPeerSendOf{action: existing.Action, createdAtMs: existing.CreatedAtMs, prepared: e.preparePeerSend(existing)}
+		}
+	}
+}
+
+// enqueueDone is the answer of an enqueue that finished on the relay writer.
+type enqueueDone struct {
+	accepted bool
+	result   *core.SubagentToolResult
+	mark     uint64
+	plan     *peerSendPlan
+}
+
+// enqueueInnerOutcome is the outcome of the relay-serialized portion of
+// enqueueMarkedAtOriginWith. File reads for already-completed replies and
+// mismatched sibling retries run outside the relay writer: the inner portion
+// asks for them and the caller retries.
+type enqueueInnerOutcome struct {
+	done *enqueueDone
+	// completed: the request completed meanwhile; read its reply and answer.
+	completed bool
+	mark      uint64
+	// prepareExisting: prepare the peer send of this queued request, then retry.
+	prepareExisting *core.SubagentToolRequest
+}
+
+// existingPeerSendOf is a queued request's prepared peer send, for the retry
+// of a request ID carrying another action.
+type existingPeerSendOf struct {
+	action      core.SubagentToolAction
+	createdAtMs int64
+	prepared    *preparedPeerSend
 }
 
 // enqueueMarkedAtOriginInner is enqueueMarkedAtOriginWith with the relay in
 // hand (nil for an endpoint without one): the relay writer owns admission
 // before the queue lock, and the relay commit precedes the durable
 // subagents.json write.
-func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, request core.SubagentToolRequest, capturedOrigin *string, peerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
+func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend, existingPeerSend *existingPeerSendOf) (enqueueInnerOutcome, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
 	mark := state.collections.count
-	result, err := e.readResult(state, request.RequestID)
-	if err != nil {
-		return false, nil, mark, nil, err
-	}
-	if result != nil {
-		return true, result, mark, nil, nil
+	if _, completed := state.completions[request.RequestID]; completed {
+		return enqueueInnerOutcome{completed: true, mark: mark}, nil
 	}
 	requestID := request.RequestID
 	// A repeated request ID stays bound to the original queued operation,
 	// never to a different target or action carried by the incoming call.
+	peerSend := incomingPeerSend
 	if existing, queued := state.requests[requestID]; queued &&
 		(!core.ValueEqual(existing.Action, request.Action) || existing.CreatedAtMs != request.CreatedAtMs) {
-		peerSend = e.preparePeerSend(&existing)
+		if existingPeerSend == nil || !core.ValueEqual(existingPeerSend.action, existing.Action) || existingPeerSend.createdAtMs != existing.CreatedAtMs {
+			queuedRequest := existing
+			return enqueueInnerOutcome{prepareExisting: &queuedRequest}, nil
+		}
+		peerSend = existingPeerSend.prepared
 	}
 	next := state.clone()
 	changed := false
@@ -2582,20 +2659,20 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 			}
 		}
 		if len(next.requests)+max(len(next.completions)-acknowledged, 0) >= core.RelayRetryIDRetention {
-			return false, &core.SubagentToolResult{
+			return enqueueInnerOutcome{done: &enqueueDone{result: &core.SubagentToolResult{
 				RequestID:     requestID,
 				CompletedAtMs: core.EpochMillis(),
 				IsError:       true,
 				Message:       "Sub-agent request was not accepted: outstanding replies must be acknowledged before more work can be queued.",
-			}, mark, nil, nil
+			}, mark: mark}}, nil
 		}
 		if request.Action.MutatesChildState() && !state.mutatingAdmissionOpen {
-			return false, &core.SubagentToolResult{
+			return enqueueInnerOutcome{done: &enqueueDone{result: &core.SubagentToolResult{
 				RequestID:     requestID,
 				CompletedAtMs: core.EpochMillis(),
 				IsError:       true,
 				Message:       "Sub-agent request was not accepted: this session is replacing its harness (Move). Retry after the Move finishes.",
-			}, mark, nil, nil
+			}, mark: mark}}, nil
 		}
 		if relay != nil {
 			// A report is harness work, like output or an autonomous spawn.
@@ -2604,7 +2681,7 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 			// request opens one: a retry or a refusal must not.
 			if _, handback := request.Action.(core.SubagentToolActionHandback); handback && relay.usesClaudeHarnessTurns() {
 				if err := relay.openHarnessTurnIfAllowed(); err != nil {
-					return false, nil, mark, nil, err
+					return enqueueInnerOutcome{}, err
 				}
 			}
 			// Only the socket handler supplies a worker-captured origin.
@@ -2664,13 +2741,13 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 	}
 	if changed {
 		if err := e.persist(&next); err != nil {
-			return false, nil, mark, nil, err
+			return enqueueInnerOutcome{}, err
 		}
 	}
 	// The in-flight claim is process-local, so commit it even when no
 	// durable field changed.
 	*state = next
-	return true, nil, mark, plan, nil
+	return enqueueInnerOutcome{done: &enqueueDone{accepted: true, mark: mark, plan: plan}}, nil
 }
 
 func (e *SubagentEndpoint) peerSendGuard(requestID string) *peerSendInFlightGuard {

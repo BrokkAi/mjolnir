@@ -3218,8 +3218,9 @@ func TestOutOfBandSendsCannotStealReservedDispatchCapacity(t *testing.T) {
 		})
 	})
 	<-claiming
+	_, dispatchEvents := runtimeEventChannel()
 	dispatch := core.SpawnBlocking(func() error {
-		return dispatchPending(relay, commands, map[string]core.RelayCommand{}, true, userShells)
+		return dispatchPendingAsync(nil, dispatchEvents, relay, commands, map[string]core.RelayCommand{}, true, userShells)
 	})
 	releaseOnce := func() {
 		select {
@@ -4659,6 +4660,80 @@ func TestCheckpointWakeRecordsAlreadyQueuedRuntimeEventsFirst(t *testing.T) {
 	runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
 	events.close()
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
+}
+
+func TestCheckpointSubmittedAfterEarlierWakeWaitsForQueuedRuntimeEvent(t *testing.T) {
+	temp := t.TempDir()
+	durable := runtimeRelayOpen(t, temp, "1.0.0")
+	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "before earlier wake"}); err != nil {
+		t.Fatal(err)
+	}
+	earlierWatermark := durable.LatestOrdinal()
+	relay := NewRelayCell(durable)
+	t.Cleanup(relay.Close)
+	events, eventRx := runtimeEventChannel()
+	commands := newCommandChannel(1)
+	userShells := NewUserShellRegistry(temp, map[string]string{}, newRuntimeEventQueue(1))
+	inFlight := map[string]core.RelayCommand{}
+
+	// After an earlier wake sampled earlierWatermark, a runtime event enters
+	// the queue and a separate connection submits a new BeginCheckpoint.
+	runtimeRelayMust(t, events.send(core.RuntimeEventWarning{Message: "queued before later checkpoint"}))
+	relay.Write(func(guard *DurableRelay) {
+		runtimeRelayTestsSubmit(t, guard, "later-checkpoint", core.RelayCommandBeginCheckpoint{Reason: runtimeRelayString("watermark test")})
+	})
+
+	// The earlier wake's watermark must not claim the later checkpoint while
+	// the runtime event ahead of it is still buffered.
+	runtimeRelayMust(t, dispatchPendingAsync(&earlierWatermark, eventRx, relay, commands, inFlight, true, userShells))
+	state := RelayReadValue(relay, func(guard *DurableRelay) core.RelayOperationalState { return guard.OperationalState() })
+	if state.CheckpointBarrier != nil || state.CheckpointReady != nil {
+		t.Fatal("later checkpoint must not reuse an earlier wake's drained prefix")
+	}
+
+	// Once the queued event is drained and recorded, the checkpoint can seal
+	// a cut strictly after that warning.
+	select {
+	case queued := <-eventRx:
+		if _, ok := queued.(core.RuntimeEventWarning); !ok {
+			t.Fatalf("queued event %T", queued)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the queued warning is gone")
+	}
+	runtimeRelayMust(t, RelayWriteValue(relay, func(guard *DurableRelay) error {
+		_, err := guard.RecordObservation(core.RelayObservationWarning{Message: "queued before later checkpoint"})
+		return err
+	}))
+	runtimeRelayMust(t, dispatchPendingAsync(nil, eventRx, relay, commands, inFlight, true, userShells))
+	type snapshot struct {
+		state  core.RelayOperationalState
+		events []core.RelayEvent
+	}
+	seen := RelayReadValue(relay, func(guard *DurableRelay) snapshot {
+		return snapshot{guard.OperationalState(), runtimeRelayEvents(t, guard)}
+	})
+	if seen.state.CheckpointBarrier == nil || *seen.state.CheckpointBarrier != "later-checkpoint" {
+		t.Fatalf("checkpoint barrier %v", seen.state.CheckpointBarrier)
+	}
+	ready := seen.state.CheckpointReady
+	if ready == nil {
+		t.Fatal("checkpoint becomes ready once queued events drain")
+	}
+	var warningOrdinal *uint64
+	for _, event := range seen.events {
+		if warning, ok := event.Observation.(core.RelayObservationWarning); ok && warning.Message == "queued before later checkpoint" {
+			ordinal := event.Ordinal
+			warningOrdinal = &ordinal
+			break
+		}
+	}
+	if warningOrdinal == nil {
+		t.Fatal("warning recorded before ready cut")
+	}
+	if *warningOrdinal >= ready.Ordinal {
+		t.Fatalf("warning at %d, cut at %d", *warningOrdinal, ready.Ordinal)
+	}
 }
 
 func TestCheckpointWakeIsNotStarvedByARuntimeEventFlood(t *testing.T) {
