@@ -33,12 +33,9 @@ jobs:
         components: clippy
         targets: aarch64-apple-darwin
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: cli-tests-aarch64-apple-darwin
-        build-paths: |
-          target/debug
-          target/aarch64-apple-darwin/debug
+        lane: ci-macos-arm64
 
     - name: Run Clippy lints
       run: cargo clippy --all-targets --features brokk-mjolnir/test-hooks -- -D warnings

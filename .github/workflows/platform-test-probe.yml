@@ -50,6 +50,8 @@ jobs:
     name: ${{ inputs.package }} on ${{ inputs.runner }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
+    env:
+      CARGO_BUILD_TARGET: ${{ inputs.runner == 'macos-latest' && 'aarch64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
     steps:
     - uses: actions/checkout@v6
       with:
@@ -58,10 +60,10 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@1.99.1
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: platform-test-probe
-        build-paths: target/debug
+        lane: ${{ inputs.runner == 'macos-latest' && 'ci-macos-arm64' || 'ci-windows-x64' }}
+        read-only: 'true'
 
     - name: Build the tests
       shell: bash

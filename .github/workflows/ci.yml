@@ -98,10 +98,10 @@ jobs:
     - name: Test daemon image build invariants
       run: node --test scripts/daemon-image.test.mjs
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: licenses-musl
-        build-paths: target/package
+        lane: licenses-registry
+        cache-targets: 'false'
 
     - name: Cache pinned license tool
       id: license-tool
@@ -169,7 +169,7 @@ jobs:
 
     - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: clippy
+        lane: clippy-linux-x64
 
     - name: Run Clippy lints
       run: cargo clippy --all-targets -- -D warnings
@@ -202,25 +202,19 @@ jobs:
         # after the build, so two runners each build the crate and run a part
         # of them. `select` names the part: see "Run tests".
         - name: controller, controller modules
-          lane: tests-controller
           tests: -p brokk-mj-controller
           select: first
         - name: controller, other modules
-          lane: tests-controller
           tests: -p brokk-mj-controller
           select: rest
         - name: server
-          lane: tests-server
           tests: -p brokk-mj-server
         - name: daemon
-          lane: tests-daemon
           tests: -p brokk-mj-daemon
         - name: worker-cli
-          lane: tests-worker-cli
           tests: -p brokk-mj-worker-runtime -p brokk-mj-worker -p brokk-mjolnir --features brokk-mjolnir/test-hooks
         # Cover the remaining library crates together.
         - name: libraries
-          lane: tests-libraries
           tests: >-
             --workspace --exclude brokk-mj-controller --exclude brokk-mj-server --exclude brokk-mj-daemon
             --exclude brokk-mj-worker-runtime --exclude brokk-mj-worker
@@ -236,9 +230,15 @@ jobs:
       with:
         targets: x86_64-unknown-linux-gnu
 
+    # Workspace features are unified, and worker-cli's third-party dependency
+    # graph is a superset of controller, server, and daemon (missing only 5
+    # small dev-only crates in libraries). One shared cache owned by worker-cli
+    # keeps ~3.3GB out of the 10GB repo cache quota and avoids parallel writers
+    # racing to save partial dependency sets.
     - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: ${{ matrix.lane }}
+        lane: linux-x64-tests
+        read-only: ${{ matrix.name != 'worker-cli' }}
 
     # A separate step, so the log shows how the wait divides between building
     # and running.
@@ -298,10 +298,10 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install --no-install-recommends --assume-yes musl-tools
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: portable-worker-musl
-        build-paths: target/worker
+        lane: portable-worker-musl-dev
+        workspaces: . -> target/worker
     - name: Check portable worker boundary
       run: cargo clippy --target-dir target/worker --target x86_64-unknown-linux-musl -p brokk-mj-worker --bin mj-worker -- -D warnings
     - name: Build portable worker
@@ -319,27 +319,34 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@1.99.1
       with:
-        targets: x86_64-unknown-linux-musl
+        targets: x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl
 
     - name: Install Linux musl tools
       run: |
         sudo apt-get update
         sudo apt-get install --no-install-recommends --assume-yes musl-tools
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
+      env:
+        CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
       with:
-        lane: reliability-smoke
-        build-paths: |
-          target/debug
-          target/worker
+        lane: linux-x64-tests
+        read-only: 'true'
+
+    - uses: ./.github/actions/cache-rust-dependencies
+      with:
+        lane: portable-worker-musl-dev
+        workspaces: . -> target/worker
+        read-only: 'true'
 
     - name: Build the isolated-test controller and portable worker
       run: |
-        cargo build --locked -p brokk-mjolnir
+        CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu cargo build --locked -p brokk-mjolnir
         cargo build --locked --target-dir target/worker --target x86_64-unknown-linux-musl -p brokk-mj-worker --bin mj-worker
+        ln -f target/worker/x86_64-unknown-linux-musl/debug/mj-worker target/x86_64-unknown-linux-gnu/debug/mj-worker-x86_64-unknown-linux-musl
 
     - name: Run deterministic daemon, two-TUI, and web scenario
-      run: tests/e2e/run-reliability.sh --scenario multi-client-happy-path --seed 1 ./target/debug/mj
+      run: tests/e2e/run-reliability.sh --scenario multi-client-happy-path --seed 1 ./target/x86_64-unknown-linux-gnu/debug/mj
 
     - name: Upload reliability evidence
       if: always()
@@ -370,12 +377,9 @@ jobs:
         sudo apt-get update
         sudo apt-get install --no-install-recommends --assume-yes libasound2-dev
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: voice-x86_64-unknown-linux-gnu
-        build-paths: |
-          target/debug
-          target/x86_64-unknown-linux-gnu/debug
+        lane: voice-linux-x64
 
     - name: Check voice worker
       run: cargo clippy -p brokk-mj-voice-worker --all-targets -- -D warnings
@@ -406,12 +410,12 @@ jobs:
           node-version: 24
       - name: Test installer and ELF verification
         run: node --test scripts/linux-release.test.mjs
+      - uses: ./.github/actions/cache-rust-dependencies
+        with:
+          lane: compatibility-${{ matrix.target }}-dev-${{ hashFiles('scripts/setup-linux-cli-toolchain.sh') }}
+          workspaces: . -> target/release-cli
       - name: Install pinned Linux CLI toolchain
         run: bash scripts/setup-linux-cli-toolchain.sh
-      - uses: ./.github/actions/cache-rust
-        with:
-          lane: compatibility-${{ matrix.target }}
-          build-paths: target/release-cli
       # The glibc floor and ELF checks do not depend on optimization, so CI
       # builds the dev profile; release.yml builds the shipped release binary.
       - name: Build and verify glibc 2.28 CLI

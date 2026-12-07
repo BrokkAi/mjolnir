@@ -45,14 +45,9 @@ jobs:
         components: clippy
         targets: x86_64-pc-windows-msvc
 
-    - uses: ./.github/actions/cache-rust
+    - uses: ./.github/actions/cache-rust-dependencies
       with:
-        lane: cli-tests-x86_64-pc-windows-msvc
-        build-paths: |
-          target/debug
-          target/release
-          target/x86_64-pc-windows-msvc/debug
-          target/x86_64-pc-windows-msvc/release
+        lane: ci-windows-x64
 
     - name: Run Clippy lints
       run: cargo clippy --all-targets --features brokk-mjolnir/test-hooks -- -D warnings
