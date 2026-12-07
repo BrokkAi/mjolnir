@@ -27,14 +27,31 @@ import (
 
 // runIsolatedChild runs test in its child process and fails t with the
 // child's output when the child fails (Rust: `IsolatedTest::run`).
+//
+// A child that skips exits with status 0, so the parent reads its report: a
+// skipped child skips its parent, with the child's reason.
 func runIsolatedChild(t *testing.T, test *targets.IsolatedTest) {
 	t.Helper()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			t.Fatalf("%v", recovered)
-		}
+	var output core.ProcessOutput
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				t.Fatalf("%v", recovered)
+			}
+		}()
+		output = test.Run()
 	}()
-	test.Run()
+	report := string(output.Stdout)
+	if index := strings.Index(report, "--- SKIP: "+t.Name()+" "); index >= 0 {
+		lines := strings.Split(strings.TrimSpace(report[:index]), "\n")
+		reason := strings.TrimSpace(lines[len(lines)-1])
+		if _, after, found := strings.Cut(reason, ".go:"); found {
+			if _, text, found := strings.Cut(after, ": "); found {
+				reason = text
+			}
+		}
+		t.Skip(reason)
+	}
 }
 
 // runRegistrationChild is `run_registration_child`: MJ_DATA_DIR is

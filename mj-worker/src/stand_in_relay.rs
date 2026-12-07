@@ -11,11 +11,11 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
 use mj_core::config::HarnessKind;
 use mj_core::relay::RelayCommand;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use mj_core::relay::RelayCommandOutcome;
 
 use mj_core::test_hooks::latch_relay::*;
@@ -34,11 +34,11 @@ struct StandInPeerConfig {
     max_protocol: Option<u32>,
     startup_delay_ms: u64,
     reject_release: bool,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     late_write: Option<String>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     running: bool,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     answer_prompts: bool,
     fresh_native: Option<String>,
     replaced_unused: Option<String>,
@@ -57,11 +57,11 @@ impl StandInPeerConfig {
                 .map(|v| v.parse().unwrap())
                 .unwrap_or(0),
             reject_release: std::env::var_os(LATCH_RELAY_REJECT_RELEASE).is_some(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             late_write: std::env::var(LATCH_RELAY_JOURNALS_BEFORE_CLOSE).ok(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             running: std::env::var_os(LATCH_RELAY_RUNNING).is_some(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             answer_prompts: std::env::var_os(LATCH_RELAY_ANSWER_PROMPTS).is_some(),
             fresh_native: std::env::var(LATCH_RELAY_FRESH_NATIVE).ok(),
             replaced_unused: std::env::var(LATCH_RELAY_REPLACED_UNUSED).ok(),
@@ -110,13 +110,13 @@ impl LatchRelayState {
         let checkpoint_only = cfg.checkpoint_only;
         let max_protocol = cfg.max_protocol;
         let reject_release = cfg.reject_release;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let late_write = cfg.late_write.clone();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let journals_before_close = cfg.late_write.is_some();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let running = cfg.running;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let answer_prompts = cfg.answer_prompts;
         if self
             .relay
@@ -215,7 +215,7 @@ impl LatchRelayState {
                     )
                     .unwrap();
             }
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if running
                 && relay.operational_state().active_prompt.is_none()
                 && !root.join("cancellation-accepted").exists()
@@ -322,7 +322,7 @@ impl LatchRelayState {
         // The harness keeps talking while a checkpoint barrier holds: this
         // lands one write of its own after the daemon's last look and before
         // its Close, through the same relay calls the worker runtime uses.
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if matches!(
             &request.request,
             mj_core::relay::RelayRequest::Submit {
@@ -671,7 +671,7 @@ impl LatchRelayState {
                         .record_checkpoint_ready(&claimed.command_id)
                         .expect("report the checkpoint barrier ready");
                 }
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 RelayCommand::Prompt { .. } if answer_prompts => {
                     relay
                         .record_session_update(
@@ -694,13 +694,13 @@ impl LatchRelayState {
                         )
                         .expect("complete the answered prompt");
                 }
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 RelayCommand::Close { .. } if journals_before_close => {
                     relay
                         .record_command_completed(&claimed.command_id, RelayCommandOutcome::Closed)
                         .expect("close the relay");
                 }
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 RelayCommand::CancelTurn => {
                     let prompt_id = relay
                         .operational_state()
@@ -876,14 +876,14 @@ fn handle_pre_relay_request(
     false
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const STAND_IN_RELAY_LOCK: &str = "s.lock";
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const STAND_IN_LATCH_DAEMON_ENV: &str = "MJ_STAND_IN_LATCH_DAEMON";
 
 /// Keep the stand-in socket path well under macOS's 104-byte `sun_path` limit
 /// regardless of how deep the test fixture root is.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn stand_in_relay_sock_path(root: &Path) -> PathBuf {
     use sha2::{Digest as _, Sha256};
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
@@ -894,6 +894,44 @@ fn stand_in_relay_sock_path(root: &Path) -> PathBuf {
         let _ = write!(&mut hex, "{byte:02x}");
     }
     std::env::temp_dir().join(format!("mjl-{hex}.sock"))
+}
+
+#[cfg(any(unix, windows))]
+struct BlockingLocalRead {
+    inner: mj_core::local_sockets::LocalReadHalf,
+    runtime: tokio::runtime::Handle,
+}
+#[cfg(any(unix, windows))]
+impl std::io::Read for BlockingLocalRead {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use tokio::io::AsyncReadExt;
+        self.runtime.block_on(self.inner.read(buf))
+    }
+}
+#[cfg(any(unix, windows))]
+struct BlockingLocalWrite {
+    inner: mj_core::local_sockets::LocalWriteHalf,
+    runtime: tokio::runtime::Handle,
+}
+#[cfg(any(unix, windows))]
+impl std::io::Write for BlockingLocalWrite {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use tokio::io::AsyncWriteExt;
+        self.runtime.block_on(self.inner.write(buf))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        self.runtime.block_on(self.inner.flush())
+    }
+}
+#[cfg(any(unix, windows))]
+fn stand_in_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        // Test relay only drives sockets; avoid one thread per host CPU.
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("stand-in socket runtime")
 }
 
 /// Relay server half of the checkpoint latch test.
@@ -907,7 +945,7 @@ pub fn serve_latch_relay() {
         return;
     };
     let root = PathBuf::from(root);
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if std::env::var_os(STAND_IN_LATCH_DAEMON_ENV).is_some() {
         run_latch_relay_daemon(root);
         return;
@@ -919,40 +957,7 @@ pub fn serve_latch_relay() {
     let mut reader = std::io::stdin().lock();
     let mut writer = std::io::stdout().lock();
 
-    #[cfg(not(unix))]
-    {
-        let mut recorded_start = false;
-        let cfg = StandInPeerConfig::from_env();
-        let ready_at = Instant::now() + Duration::from_millis(cfg.startup_delay_ms);
-        let mut state = LatchRelayState::new(root.clone());
-        while let Some(request) =
-            mj_core::relay::read_relay_frame(&mut reader).expect("read a relay request")
-        {
-            let max_protocol = cfg.max_protocol;
-            if handle_pre_relay_request(&root, &request, max_protocol, &mut writer) {
-                continue;
-            }
-            if !recorded_start {
-                recorded_start = true;
-                record_latch_relay_start();
-            }
-            match state.handle_relay_request(request, &cfg, ready_at, &mut writer) {
-                LatchFrameOutcome::Continue => {}
-                LatchFrameOutcome::Break => break,
-                LatchFrameOutcome::ExitAfterFlush => {
-                    drop(state);
-                    std::process::exit(0);
-                }
-                LatchFrameOutcome::StallAndExit => {
-                    drop(state);
-                    std::thread::sleep(Duration::from_secs(3));
-                    std::process::exit(0);
-                }
-            }
-        }
-    }
-
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     serve_latch_relay_unix(root, &mut reader, &mut writer);
 }
 
@@ -968,10 +973,12 @@ fn record_latch_relay_start() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn run_latch_relay_daemon(root: PathBuf) {
     use std::io::{BufRead, BufReader, Write};
     use std::sync::{Arc, Condvar, Mutex};
+    let runtime = stand_in_runtime();
+    let handle = runtime.handle().clone();
 
     struct DaemonPeers {
         active: usize,
@@ -1004,12 +1011,18 @@ fn run_latch_relay_daemon(root: PathBuf) {
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            if std::os::unix::net::UnixStream::connect(&sock_path).is_ok() {
+            if handle
+                .block_on(mj_core::local_sockets::connect_local_stream(&sock_path))
+                .is_ok()
+            {
                 return;
             }
             lock.lock()
                 .expect("wait for retiring stand-in relay daemon");
-            if std::os::unix::net::UnixStream::connect(&sock_path).is_ok() {
+            if handle
+                .block_on(mj_core::local_sockets::connect_local_stream(&sock_path))
+                .is_ok()
+            {
                 return;
             }
         }
@@ -1018,8 +1031,11 @@ fn run_latch_relay_daemon(root: PathBuf) {
         }
     }
     let _ = std::fs::remove_file(&sock_path);
-    let (listener, socket) = mj_core::local_sockets::bind_owned_unix_listener(&sock_path)
-        .expect("bind stand-in relay socket");
+    let (listener, socket) = {
+        let _enter = runtime.enter();
+        mj_core::local_sockets::bind_owned_local_listener(&sock_path)
+            .expect("bind stand-in relay socket")
+    };
     let state = Arc::new(Mutex::new(LatchRelayState::new(root)));
     let peers = Arc::new((
         Mutex::new(DaemonPeers {
@@ -1032,25 +1048,36 @@ fn run_latch_relay_daemon(root: PathBuf) {
     let accept_state = Arc::clone(&state);
     let accept_peers = Arc::clone(&peers);
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { break };
+        loop {
+            let Ok(pending) = handle.block_on(listener.accept_pending()) else {
+                break;
+            };
             let state = Arc::clone(&accept_state);
             let peers = Arc::clone(&accept_peers);
             {
                 let (guard, _) = &*peers;
                 let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
                 if status.shutting_down {
-                    drop(stream);
+                    drop(pending);
                     break;
                 }
                 status.active += 1;
             }
+            let peer_runtime = handle.clone();
             std::thread::spawn(move || {
                 let peer_guard = PeerGuard { peers };
-                let Ok(mut peer_writer) = stream.try_clone() else {
+                let Ok(stream) = peer_runtime.block_on(pending.finish()) else {
                     return;
                 };
-                let mut peer_reader = BufReader::new(stream);
+                let (read, write) = stream.into_split();
+                let mut peer_writer = BlockingLocalWrite {
+                    inner: write,
+                    runtime: peer_runtime.clone(),
+                };
+                let mut peer_reader = BufReader::new(BlockingLocalRead {
+                    inner: read,
+                    runtime: peer_runtime,
+                });
                 let mut line = String::new();
                 if peer_reader
                     .read_line(&mut line)
@@ -1161,26 +1188,32 @@ fn run_latch_relay_daemon(root: PathBuf) {
     std::process::exit(0);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn connect_latch_relay_daemon(
     root: &Path,
     config: &StandInPeerConfig,
-) -> (
-    std::io::BufReader<std::os::unix::net::UnixStream>,
-    std::os::unix::net::UnixStream,
-) {
+    runtime: &tokio::runtime::Runtime,
+) -> (std::io::BufReader<BlockingLocalRead>, BlockingLocalWrite) {
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-    use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
+    let handle = runtime.handle().clone();
 
     let sock_path = stand_in_relay_sock_path(root);
     let mut spawned = false;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Ok(stream) = UnixStream::connect(&sock_path) {
-            let mut peer_writer = stream.try_clone().expect("clone stand-in proxy stream");
-            let mut peer_reader = BufReader::new(stream);
+        if let Ok(stream) =
+            handle.block_on(mj_core::local_sockets::connect_local_stream(&sock_path))
+        {
+            let (read, write) = stream.into_split();
+            let mut peer_writer = BlockingLocalWrite {
+                inner: write,
+                runtime: handle.clone(),
+            };
+            let mut peer_reader = BufReader::new(BlockingLocalRead {
+                inner: read,
+                runtime: handle.clone(),
+            });
             let mut line = String::new();
             if serde_json::to_writer(&mut peer_writer, config).is_ok()
                 && peer_writer.write_all(b"\n").is_ok()
@@ -1202,8 +1235,12 @@ fn connect_latch_relay_daemon(
                 .env(STAND_IN_LATCH_DAEMON_ENV, "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
-                .process_group(0);
+                .stderr(Stdio::inherit());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
             let mut child = command.spawn().expect("spawn stand-in relay daemon");
             std::thread::spawn(move || {
                 let _ = child.wait();
@@ -1218,16 +1255,15 @@ fn connect_latch_relay_daemon(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn serve_latch_relay_unix(
     root: PathBuf,
     reader: &mut impl std::io::BufRead,
     writer: &mut impl std::io::Write,
 ) {
     use std::io::{BufRead as _, BufReader, Write as _};
-    use std::os::unix::net::UnixStream;
-
-    let mut proxy: Option<(BufReader<UnixStream>, UnixStream)> = None;
+    let runtime = stand_in_runtime();
+    let mut proxy: Option<(BufReader<BlockingLocalRead>, BlockingLocalWrite)> = None;
     let config = StandInPeerConfig::from_env();
     while let Some(request) =
         mj_core::relay::read_relay_frame(reader).expect("read a relay request")
@@ -1245,7 +1281,7 @@ fn serve_latch_relay_unix(
 
         let (proxy_reader, proxy_writer) = proxy.get_or_insert_with(|| {
             record_latch_relay_start();
-            connect_latch_relay_daemon(&root, &config)
+            connect_latch_relay_daemon(&root, &config, &runtime)
         });
         if serde_json::to_writer(&mut *proxy_writer, &request).is_err()
             || proxy_writer.write_all(b"\n").is_err()
@@ -1269,7 +1305,7 @@ fn serve_latch_relay_unix(
 }
 
 // Emulate a stop published by a decision serialized just before barrier release.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn move_recovery_test_hook(
     request: &mj_core::relay::RelayRequestEnvelope,
     writer: &mut impl std::io::Write,
@@ -1358,7 +1394,7 @@ fn move_recovery_test_hook(
 }
 
 // Test-only proxy fault points: a held RPC or a held reconnect after a refusal.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn cut_quiescence_test_hook(
     request: &mj_core::relay::RelayRequestEnvelope,
     writer: &mut impl std::io::Write,
@@ -1410,7 +1446,7 @@ fn cut_quiescence_test_hook(
 }
 
 /// See [`LATCH_RELAY_HOLD_COMMAND`]. Only the first matching request waits.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn hold_named_relay_command(request: &mj_core::relay::RelayRequest) {
     let (Ok(command), Some(path)) = (
         std::env::var(LATCH_RELAY_HOLD_COMMAND),

@@ -18,7 +18,6 @@ pub(super) struct RepliedVerdictState {
     /// worker asks once more about a turn it has not asked about itself.
     asked_turn: Option<(String, u64)>,
     /// Typed ACP evidence belongs to this worker and is never journaled.
-    #[cfg(any(unix, test))]
     mcode_stale_turn: Option<String>,
 }
 
@@ -94,7 +93,6 @@ impl RepliedVerdictState {
 }
 
 // Only `apply_assessment_result` uses this, and it exists on the same platforms.
-#[cfg(any(unix, test))]
 fn glide_attention(
     glide: &Option<mj_core::activity::eot_glide::types::Probabilities>,
     action: mj_core::assessment::Action,
@@ -110,7 +108,6 @@ fn glide_attention(
 }
 
 impl DurableRelay {
-    #[cfg(any(unix, test))]
     pub(crate) fn record_mcode_stale_turn(&mut self, command_id: String) {
         self.replied_verdict.mcode_stale_turn = Some(command_id);
     }
@@ -451,7 +448,6 @@ impl DurableRelay {
         self.finish_question_locator(completed, Some(stable_id.to_owned()))
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn question_locator_completion(&self, revision: u64) -> Option<u64> {
         self.snapshot
             .assessment
@@ -480,7 +476,6 @@ impl DurableRelay {
         Ok(true)
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn glide_runtime(&self) -> (ActivityFacts, usize) {
         (self.activity_facts(), self.native_agent_count())
     }
@@ -497,7 +492,6 @@ impl DurableRelay {
             || !self.snapshot.queued_prompts.is_empty()
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn apply_glide_assessment(
         &mut self,
         ordinal: u64,
@@ -691,7 +685,6 @@ impl DurableRelay {
             .map(|a| (a.turn_id.clone(), a.completed_ordinal))
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn replied_verdict_is_current(&self, generation: u64) -> bool {
         self.snapshot
             .assessment

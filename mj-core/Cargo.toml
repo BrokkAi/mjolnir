@@ -84,6 +84,7 @@ url.workspace = true
 yaml-rust2 = { version = "0.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+ring.workspace = true
 # Measures local free space where there is no POSIX `df`, and detaches
 # background processes from the launcher's console and handles.
 windows-sys = { workspace = true, features = [
@@ -91,6 +92,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Console",
     "Win32_System_Threading",
     "Win32_System_JobObjects",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemServices",
     "Win32_Security",
 ] }
 

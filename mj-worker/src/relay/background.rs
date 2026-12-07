@@ -207,7 +207,6 @@ fn kimi_agent_description(
         .to_owned()
 }
 
-#[cfg(unix)]
 pub(crate) enum ReserveIdleAntigravityCheck {
     ProceedDirectly,
     RejectNow,
@@ -216,7 +215,6 @@ pub(crate) enum ReserveIdleAntigravityCheck {
 }
 
 impl DurableRelay {
-    #[cfg(unix)]
     pub(crate) fn antigravity_needs_fast_poll(&self, last_synced_hook_epoch: Option<u64>) -> bool {
         let work = &self.antigravity_work;
         self.background_work == BackgroundWorkPolicy::AntigravityTasks
@@ -235,12 +233,10 @@ impl DurableRelay {
                         || work.summary_has_running_subagents)))
     }
 
-    #[cfg(unix)]
     pub(crate) fn has_handled_command(&self, command_id: &str) -> bool {
         self.snapshot.handled_commands.contains_key(command_id)
     }
 
-    #[cfg(unix)]
     pub(crate) fn reserve_idle_antigravity_check(
         &self,
         command_id: &str,
@@ -770,7 +766,6 @@ impl DurableRelay {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) fn reset_antigravity_state(&mut self) -> Result<()> {
         self.forget_antigravity_state();
         self.persist_activity_transition()
@@ -1180,7 +1175,6 @@ impl DurableRelay {
     }
 
     /// Apply the ordered card; the inventory was reserved before process spawn.
-    #[cfg(unix)]
     pub(crate) fn admit_agent_terminal(&mut self, terminal: ActiveAgentTerminal) -> Result<()> {
         let id = terminal.terminal_id.clone();
         let command = terminal.command.clone();
@@ -1192,7 +1186,6 @@ impl DurableRelay {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub(crate) fn agent_terminal_start_failed(&mut self, id: &str) -> Result<()> {
         use agent_client_protocol::v1::schema::{
             ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
@@ -1222,7 +1215,6 @@ impl DurableRelay {
         self.persist_activity_transition()
     }
 
-    #[cfg(unix)]
     pub(crate) fn retire_agent_terminal_connection(&mut self, connection_id: &str) -> Result<()> {
         self.flush_pending_text_chunk()?;
         // IDs already carry the registry's connection identity. An old FIFO
@@ -1241,7 +1233,6 @@ impl DurableRelay {
         self.persist_activity_transition()
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn retire_harness_process_state(&mut self) -> Result<()> {
         self.forget_harness_processes();
         self.persist_activity_transition()
