@@ -1,0 +1,898 @@
+// Port of mj-server/src/server/settings.rs.
+//
+// The viewer's Settings page under `/api/v1/settings`. These routes require a
+// signed viewer cookie and can edit the user's configuration.
+//
+// The browser holds the draft and sends it back with every request, so the
+// daemon keeps no per-browser state. Each page is rendered and each edit
+// applied by the settings model the terminal uses (client/settings_*.go).
+// Literal environment values never reach the browser; see the client's
+// `hidden` settings helpers.
+//
+// A draft is a serde_json::Value. On the wire it is a json.RawMessage; inside
+// the handlers it is the jsonvalue value the client's settings model edits
+// (its object members keep their wire order, as serde_json's preserve_order
+// does).
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// maxSettingsBodyBytes: a whole draft and its original travel with every
+// save.
+const maxSettingsBodyBytes = 1024 * 1024
+
+// settingsDocument is a whole settings document: the stored original, the
+// draft, and the rendered page.
+type settingsDocument struct {
+	Original json.RawMessage     `json:"original"`
+	Draft    json.RawMessage     `json:"draft"`
+	Page     client.SettingsPage `json:"page"`
+}
+
+// settingsPageRequest is the body of the page render. Rust:
+// deny_unknown_fields.
+type settingsPageRequest struct {
+	Draft json.RawMessage `json:"draft"`
+	Path  []string        `json:"path"`
+}
+
+func (r *settingsPageRequest) UnmarshalJSON(data []byte) error {
+	members, err := settingsRequestMembers(data, "settingsPageRequest", []string{"draft", "path"}, []string{"draft", "path"})
+	if err != nil {
+		return err
+	}
+	r.Draft = members["draft"]
+	r.Path, err = settingsPath(members["path"])
+	return err
+}
+
+// settingsPageResponse is a rendered page.
+type settingsPageResponse struct {
+	Page client.SettingsPage `json:"page"`
+	// SubagentOptions is the draft's discovered sub-agent choices, which the
+	// page refreshes while they are still being discovered.
+	SubagentOptions json.RawMessage `json:"subagent_options"`
+	ReviewerOptions json.RawMessage `json:"reviewer_options"`
+}
+
+// settingsEditRequest is the body of one edit. Edit is decoded through
+// client.UnmarshalSettingsEditJSON. Rust: deny_unknown_fields.
+type settingsEditRequest struct {
+	Draft json.RawMessage `json:"draft"`
+	// Page is the page the edit was made on.
+	Page []string            `json:"page"`
+	Edit client.SettingsEdit `json:"edit"`
+}
+
+func (r *settingsEditRequest) UnmarshalJSON(data []byte) error {
+	members, err := settingsRequestMembers(data, "settingsEditRequest", []string{"draft", "page", "edit"}, []string{"draft", "page", "edit"})
+	if err != nil {
+		return err
+	}
+	r.Draft = members["draft"]
+	if r.Page, err = settingsPath(members["page"]); err != nil {
+		return err
+	}
+	r.Edit, err = client.UnmarshalSettingsEditJSON(members["edit"])
+	return err
+}
+
+// settingsEditResponse: a refused edit is an answer, not a failure: the draft
+// comes back unchanged with the reason, which the page shows beside the
+// setting.
+type settingsEditResponse struct {
+	Draft  json.RawMessage     `json:"draft"`
+	Page   client.SettingsPage `json:"page"`
+	Notice *string             `json:"notice,omitempty"`
+	Error  *string             `json:"error,omitempty"`
+}
+
+// settingsSaveRequest is the body of a save. Rust: deny_unknown_fields.
+type settingsSaveRequest struct {
+	Original json.RawMessage `json:"original"`
+	Draft    json.RawMessage `json:"draft"`
+	// Page is the page to show once saved, when it still exists.
+	Page []string `json:"page" serde:"default"`
+}
+
+func (r *settingsSaveRequest) UnmarshalJSON(data []byte) error {
+	members, err := settingsRequestMembers(data, "settingsSaveRequest", []string{"original", "draft", "page"}, []string{"original", "draft"})
+	if err != nil {
+		return err
+	}
+	r.Original = members["original"]
+	r.Draft = members["draft"]
+	r.Page = []string{}
+	if page, ok := members["page"]; ok {
+		r.Page, err = settingsPath(page)
+	}
+	return err
+}
+
+// settingsRequestMembers reads the members of a request object whose fields
+// are `serde_json::Value`s or vectors: serde's derived Deserialize with
+// deny_unknown_fields, refusing a missing required member, a repeated one and
+// an unknown one. core.SerdeDecodeStruct refuses `null` for a Value, which
+// serde accepts, so these requests read their members themselves.
+func settingsRequestMembers(data []byte, name string, known, required []string) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return nil, fmt.Errorf("invalid type: %s, expected struct %s", settingsTokenKind(token), name)
+	}
+	members := map[string]json.RawMessage{}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		field := key.(string)
+		if !slices.Contains(known, field) {
+			return nil, fmt.Errorf("unknown field `%s`, %s", field, expectedFields(quoteAll(known)))
+		}
+		if _, repeated := members[field]; repeated {
+			return nil, fmt.Errorf("duplicate field `%s`", field)
+		}
+		members[field] = value
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	for _, field := range required {
+		if _, ok := members[field]; !ok {
+			return nil, fmt.Errorf("missing field `%s`", field)
+		}
+	}
+	return members, nil
+}
+
+func quoteAll(names []string) []string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = "`" + name + "`"
+	}
+	return quoted
+}
+
+func settingsTokenKind(token json.Token) string {
+	switch token.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case string:
+		return "string"
+	case json.Delim:
+		return "sequence"
+	}
+	return "number"
+}
+
+// settingsPath reads a `Vec<String>`: a JSON array of strings (serde refuses
+// `null`).
+func settingsPath(raw json.RawMessage) ([]string, error) {
+	var path []*string
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, errors.New("invalid type: null, expected a sequence")
+	}
+	if err := json.Unmarshal(raw, &path); err != nil {
+		return nil, err
+	}
+	out := make([]string, len(path))
+	for i, element := range path {
+		if element == nil {
+			return nil, errors.New("invalid type: null, expected a string")
+		}
+		out[i] = *element
+	}
+	return out, nil
+}
+
+// settingsValue reads a draft's wire form as the jsonvalue the settings model
+// edits.
+func settingsValue(raw json.RawMessage) (any, error) {
+	return jsonvalue.Parse(raw)
+}
+
+// settingsRaw is a draft as it travels: serde_json's compact text.
+func settingsRaw(value any) (json.RawMessage, error) {
+	return jsonvalue.Marshal(value)
+}
+
+// configValue is `serde_json::to_value(&config)`.
+func configValue(config core.Config) (any, error) {
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	return jsonvalue.Parse(encoded)
+}
+
+// storedConfigValue is `serde_json::to_value(Config::load().ok()?)`: the
+// stored shape of the configuration as it is now.
+func storedConfigValue() (any, bool) {
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return nil, false
+	}
+	value, err := configValue(config)
+	return value, err == nil
+}
+
+// valueMember is `value[key]` on a serde_json Value: the member of an object,
+// null for anything else.
+func valueMember(value any, key string) any {
+	if object, ok := value.(jsonvalue.Object); ok {
+		member, _ := object.Get(key)
+		return member
+	}
+	return nil
+}
+
+// setValueMember is `value[key] = member` on an object draft.
+func setValueMember(draft *any, key string, member any) {
+	if object, ok := (*draft).(jsonvalue.Object); ok {
+		object.Set(key, member)
+		*draft = object
+	}
+}
+
+func settingsDocumentOf(config *core.Config, page []string, capabilities *core.ProfileCapabilitiesSnapshot) (settingsDocument, error) {
+	original, draft := client.DraftOpen(config)
+	client.Hide(&original)
+	client.Hide(&draft)
+	// A saved configuration's selections are already hydrating.
+	unreachable := discover(&draft, capabilities, nil)
+	rendered, err := renderSettingsDraft(draft, page, unreachable)
+	if err != nil {
+		rendered, err = renderSettingsDraft(draft, []string{}, nil)
+	}
+	if err != nil {
+		return settingsDocument{}, fmt.Errorf("the first settings page always renders: %w", err)
+	}
+	originalRaw, err := settingsRaw(original)
+	if err != nil {
+		return settingsDocument{}, err
+	}
+	draftRaw, err := settingsRaw(draft)
+	if err != nil {
+		return settingsDocument{}, err
+	}
+	return settingsDocument{Original: originalRaw, Draft: draftRaw, Page: rendered}, nil
+}
+
+func unreadable(err error) *apiError {
+	return newApiError(http.StatusServiceUnavailable, fmt.Sprintf("Settings could not read the configuration: %v", err))
+}
+
+// checkDraft: a draft is the stored shape of a configuration, an object.
+func checkDraft(value any) error {
+	if _, ok := value.(jsonvalue.Object); ok {
+		return nil
+	}
+	return apiErrorBadRequest("a settings draft must be an object")
+}
+
+// readSettings is `GET /api/v1/settings`.
+func readSettings(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	capabilities := capabilities(state)
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return nil, unreadable(err)
+	}
+	document, err := settingsDocumentOf(&config, []string{}, &capabilities)
+	if err != nil {
+		return nil, unreadable(err)
+	}
+	return JSONResponse(http.StatusOK, document), nil
+}
+
+// discover fills in what the daemon has discovered for draft: the sub-agent
+// model and effort choices. Their identity includes each profile's
+// environment, which the browser's draft carries hidden, so they are computed
+// on a copy with the stored values put back, and only the choices, which hold
+// no secrets, are copied over. A selected model's efforts are discovered once
+// it is selected, so warm is handed the draft. Returns what discovery could
+// not reach.
+func discover(draft *any, capabilities *core.ProfileCapabilitiesSnapshot, warm SubagentBackend) *string {
+	var (
+		options         any
+		reviewerOptions any
+		actionReason    any = "Reviewer discovery is unavailable."
+		unreachable     *string
+	)
+	discovered := func() bool {
+		stored, ok := storedConfigValue()
+		if !ok {
+			return false
+		}
+		real := cloneValue(*draft)
+		if _, err := client.Restore(&real, stored); err != nil {
+			return false
+		}
+		config, err := client.ConfigFromDraft(cloneValue(real))
+		if err != nil {
+			return false
+		}
+		current := capabilities
+		if warm != nil {
+			if latest := warm.ProfileCapabilitiesSnapshot(); latest != nil {
+				current = latest
+			}
+			if !current.Covers(&config) {
+				warm.WarmProfileCapabilities(&config)
+			}
+		}
+		reason := any("Checking reviewer models…")
+		if offered := current.Options(&config, nil); offered != nil {
+			_, configurable := core.Autoconfigure(core.MergedModelOffers(offered.Models), func(string) ([]core.SessionConfigChoice, bool) {
+				return nil, false
+			})
+			switch {
+			case configurable:
+				reason = nil
+			case len(offered.Unavailable) != 0:
+				reason = strings.Join(offered.Unavailable, "; ")
+			default:
+				reason = "Autoconfigure unavailable: no supported models"
+			}
+		}
+		missed, err := client.FillSubagentOptions(&real, current)
+		if err != nil {
+			return false
+		}
+		if err := client.FillReviewerOptions(&real, current); err != nil {
+			return false
+		}
+		options = valueMember(real, "_subagent_options")
+		reviewerOptions = valueMember(real, "_reviewer_options")
+		actionReason = reason
+		unreachable = missed
+		return true
+	}()
+	if !discovered {
+		options, reviewerOptions, actionReason, unreachable = nil, nil, "Reviewer discovery is unavailable.", nil
+	}
+	setValueMember(draft, "_subagent_options", options)
+	setValueMember(draft, "_reviewer_options", reviewerOptions)
+	setValueMember(draft, "_review_action_reason", actionReason)
+	return unreachable
+}
+
+// cloneValue is `Value::clone`.
+func cloneValue(value any) any {
+	switch typed := value.(type) {
+	case jsonvalue.Object:
+		return typed.Clone()
+	case []any:
+		if typed == nil {
+			return typed
+		}
+		out := make([]any, len(typed))
+		for i, element := range typed {
+			out[i] = cloneValue(element)
+		}
+		return out
+	}
+	return value
+}
+
+func restoredProfileChangeNotice(before, after any, capabilities *core.ProfileCapabilitiesSnapshot) *string {
+	stored, ok := storedConfigValue()
+	if !ok {
+		return nil
+	}
+	realBefore := cloneValue(before)
+	realAfter := cloneValue(after)
+	if _, err := client.Restore(&realBefore, stored); err != nil {
+		return nil
+	}
+	if _, err := client.Restore(&realAfter, stored); err != nil {
+		return nil
+	}
+	return client.ProfileChangeNotice(realBefore, realAfter, capabilities)
+}
+
+// renderSettingsDraft renders path of a discovered draft, naming on the
+// Sub-agents pages what discovery could not reach.
+func renderSettingsDraft(draft any, path []string, unreachable *string) (client.SettingsPage, error) {
+	page, err := client.RenderPage(draft, path)
+	if err != nil {
+		return client.SettingsPage{}, err
+	}
+	reviewPage := slices.Equal(path, []string{"review"})
+	if reviewPage && len(page.Actions) != 0 {
+		var reason *string
+		if text, ok := valueMember(draft, "_review_action_reason").(string); ok {
+			reason = &text
+		}
+		page.Actions[0].DisabledReason = reason
+	}
+	if unreachable != nil && len(path) != 0 && path[0] == "subagents" {
+		page.Notices = append(page.Notices, *unreachable)
+	}
+	if reviewPage {
+		failures := map[string]struct{}{}
+		if options, ok := valueMember(draft, "_reviewer_options").(jsonvalue.Object); ok {
+			for _, member := range options {
+				unavailable, _ := valueMember(member.Value, "unavailable").([]any)
+				for _, reason := range unavailable {
+					if text, ok := reason.(string); ok && !strings.Contains(text, "discovery pending") {
+						failures[text] = struct{}{}
+					}
+				}
+			}
+		}
+		if len(failures) != 0 {
+			reasons := make([]string, 0, len(failures))
+			for reason := range failures {
+				reasons = append(reasons, reason)
+			}
+			sort.Strings(reasons)
+			page.Notices = append(page.Notices, "Reviewer effort discovery failed: "+strings.Join(reasons, "; "))
+		}
+	}
+	return page, nil
+}
+
+func capabilities(state *serverState) core.ProfileCapabilitiesSnapshot {
+	snapshot := state.snapshotRx.Borrow()
+	return *snapshot.ProfileCapabilities.Get()
+}
+
+func guardianGPUs(ctx context.Context, state *serverState, page []string) []core.GuardianGpuDevice {
+	if !slices.Equal(page, []string{"guardian"}) || state.subagent == nil {
+		return nil
+	}
+	stats, err := state.subagent.GuardianStats(ctx)
+	if err != nil {
+		return nil
+	}
+	return stats.AvailableGpus
+}
+
+// renderSettingsPage is `POST /api/v1/settings/page`. Extractors:
+// Json<SettingsPageRequest> (body limit maxSettingsBodyBytes).
+func renderSettingsPage(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[settingsPageRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	draft, err := settingsValue(request.Draft)
+	if err != nil {
+		return nil, JSONDataRejection(err)
+	}
+	if err := checkDraft(draft); err != nil {
+		return nil, err
+	}
+	gpus := guardianGPUs(ctx, state, request.Path)
+	capabilities := capabilities(state)
+	// Discovery reads the configuration file.
+	if slices.Equal(request.Path, []string{"guardian"}) {
+		client.SetGuardianGpus(&draft, gpus)
+	}
+	unreachable := discover(&draft, &capabilities, state.subagent)
+	page, err := renderSettingsDraft(draft, request.Path, unreachable)
+	if err != nil {
+		return nil, apiErrorNotFound(err.Error())
+	}
+	subagentOptions, err := settingsRaw(valueMember(draft, "_subagent_options"))
+	if err != nil {
+		return nil, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	reviewerOptions, err := settingsRaw(valueMember(draft, "_reviewer_options"))
+	if err != nil {
+		return nil, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	return JSONResponse(http.StatusOK, settingsPageResponse{Page: page, SubagentOptions: subagentOptions, ReviewerOptions: reviewerOptions}), nil
+}
+
+// editSettings is `POST /api/v1/settings/edit`. Extractors:
+// Json<SettingsEditRequest>.
+func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[settingsEditRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	incoming, err := settingsValue(request.Draft)
+	if err != nil {
+		return nil, JSONDataRejection(err)
+	}
+	if err := checkDraft(incoming); err != nil {
+		return nil, err
+	}
+	gpus := guardianGPUs(ctx, state, request.Page)
+	capabilities := capabilities(state)
+	if action, ok := request.Edit.(client.SettingsEditAction); ok {
+		if action.ID != "review.autoconfigure" || !slices.Equal(request.Page, []string{"review"}) {
+			return nil, apiErrorBadRequest("This action is unavailable here.")
+		}
+		response, err := autoconfigureSettings(ctx, state, incoming)
+		if err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, response), nil
+	}
+	// Discovery reads the configuration file, and an edit may expand `~`
+	// against this user's home directory.
+	before := incoming
+	if slices.Equal(request.Page, []string{"guardian"}) {
+		client.SetGuardianGpus(&before, gpus)
+	}
+	unreachable := discover(&before, &capabilities, nil)
+	draft := cloneValue(before)
+	result, refusal := client.Apply(&draft, request.Page, request.Edit)
+	if refusal == nil {
+		notice := result.Notice
+		if warning := restoredProfileChangeNotice(before, draft, &capabilities); warning != nil {
+			if notice != nil {
+				combined := *notice + " " + *warning
+				notice = &combined
+			} else {
+				notice = warning
+			}
+		}
+		// A new model offers its own efforts.
+		unreachable := discover(&draft, &capabilities, state.subagent)
+		page, err := renderSettingsDraft(draft, result.Page, unreachable)
+		if err != nil {
+			page, err = renderSettingsDraft(draft, request.Page, unreachable)
+		}
+		if err != nil {
+			return nil, apiErrorNotFound(err.Error())
+		}
+		draftRaw, err := settingsRaw(draft)
+		if err != nil {
+			return nil, newApiError(http.StatusInternalServerError, err.Error())
+		}
+		return JSONResponse(http.StatusOK, settingsEditResponse{Draft: draftRaw, Page: page, Notice: notice}), nil
+	}
+	page, err := renderSettingsDraft(before, request.Page, unreachable)
+	if err != nil {
+		return nil, apiErrorNotFound(err.Error())
+	}
+	draftRaw, err := settingsRaw(before)
+	if err != nil {
+		return nil, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	text := refusal.Error()
+	return JSONResponse(http.StatusOK, settingsEditResponse{Draft: draftRaw, Page: page, Error: &text}), nil
+}
+
+func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraft any) (settingsEditResponse, error) {
+	backend := state.subagent
+	if backend == nil {
+		return settingsEditResponse{}, apiErrorBadRequest("Reviewer discovery is unavailable.")
+	}
+	draft := cloneValue(incomingDraft)
+	incoming := incomingDraft
+	stored, ok := storedConfigValue()
+	if !ok {
+		_, err := core.ConfigLoad()
+		if err == nil {
+			err = errors.New("the stored configuration does not serialize")
+		}
+		return settingsEditResponse{}, unreadable(err)
+	}
+	if _, err := client.Restore(&draft, stored); err != nil {
+		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+	}
+	config, err := client.ConfigFromDraft(draft)
+	if err != nil {
+		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+	}
+	backend.WarmProfileCapabilities(&config)
+	snapshot := backend.ProfileCapabilitiesSnapshot()
+	if snapshot == nil {
+		fallback := capabilities(state)
+		snapshot = &fallback
+	}
+	var available []accounts.AvailableProfile
+	profileKeys := map[string]string{}
+	for id, profile := range config.EnabledProfiles() {
+		key := profile.CapabilitiesKey(id)
+		profileKeys[id] = key
+		entry, ok := snapshot.Profiles[key]
+		if !ok || entry.Choices.Kind != core.CapabilityStateReady {
+			continue
+		}
+		choices := entry.Choices.Value
+		available = append(available, accounts.AvailableProfile{ID: id, Choices: core.ProfileConfig{
+			Model:      choices.Model,
+			Models:     choices.Models,
+			Efforts:    choices.Efforts,
+			ObservedAt: 0,
+		}})
+	}
+	// Billing comes from the daemon's quota reports by profile id and from the
+	// harness (OpenCode bills per use). A profile the daemon cannot report on,
+	// such as one added in this draft, is classified by its harness alone.
+	usagePriced := map[string]bool{}
+	if candidates, err := backend.ReviewerReadyCandidates(ctx, ""); err == nil {
+		usagePriced = accounts.UsagePricedProfiles(&candidates)
+	}
+	for id, profile := range config.EnabledProfiles() {
+		if client.HarnessBilling(profile.Kind) == client.QuotaBillingUsage {
+			usagePriced[id] = true
+		}
+	}
+	configured, known := accounts.AutoconfigureWithEfforts(ctx, available, usagePriced,
+		func(probeCtx context.Context, profile, model string) (core.ProfileConfig, error) {
+			demand := config
+			demand.Review.Reviewers = []core.SubagentChoice{{Model: model}}
+			demand.Review.ClearLegacy()
+			backend.WarmProfileCapabilities(&demand)
+			key, ok := profileKeys[profile]
+			if !ok {
+				return core.ProfileConfig{}, fmt.Errorf("draft profile %s disappeared", core.RustDebugString(profile))
+			}
+			for {
+				entry, found := core.ProfileCapabilities{}, false
+				if latest := backend.ProfileCapabilitiesSnapshot(); latest != nil {
+					entry, found = latest.Profiles[key]
+				}
+				if !found {
+					entry, found = snapshot.Profiles[key]
+				}
+				if found {
+					if efforts, ok := entry.Efforts[model]; ok {
+						switch efforts.Kind {
+						case core.CapabilityStateReady:
+							if entry.Choices.Kind != core.CapabilityStateReady {
+								return core.ProfileConfig{}, fmt.Errorf("draft profile %s discovery is unavailable", core.RustDebugString(profile))
+							}
+							choices := entry.Choices.Value
+							choices.Efforts = efforts.Value
+							return choices, nil
+						case core.CapabilityStateFailed:
+							return core.ProfileConfig{}, errors.New(efforts.Error)
+						}
+					}
+				}
+				select {
+				case <-probeCtx.Done():
+					return core.ProfileConfig{}, probeCtx.Err()
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		})
+	reviewers := configured.Reviewers
+	if len(reviewers) == 0 {
+		return settingsEditResponse{}, apiErrorBadRequest("Autoconfigure unavailable: no supported models")
+	}
+	var unknown []string
+	for model, isKnown := range known {
+		if !isKnown {
+			unknown = append(unknown, model)
+		}
+	}
+	sort.Strings(unknown)
+	for i := range reviewers {
+		if slices.Contains(unknown, reviewers[i].Model) {
+			reviewers[i].Effort = nil
+		}
+	}
+	var notices []string
+	if len(unknown) != 0 {
+		notices = append(notices, fmt.Sprintf("Could not confirm reviewer efforts for %s (discovery failed or timed out); using defaults.", strings.Join(unknown, ", ")))
+	}
+	if len(configured.Adjusted) != 0 {
+		items := make([]string, len(configured.Adjusted))
+		for i, item := range configured.Adjusted {
+			used := "default"
+			if item.Used != nil {
+				used = *item.Used
+			}
+			items[i] = fmt.Sprintf("%s: %s → %s", item.Model, item.Requested, used)
+		}
+		notices = append(notices, "Adjusted reviewer efforts: "+strings.Join(items, ", "))
+	}
+	var notice *string
+	if len(notices) != 0 {
+		joined := strings.Join(notices, " ")
+		notice = &joined
+	}
+	encoded, err := json.Marshal(reviewers)
+	if err != nil {
+		return settingsEditResponse{}, unreadable(err)
+	}
+	reviewersValue, err := jsonvalue.Parse(encoded)
+	if err != nil {
+		return settingsEditResponse{}, unreadable(err)
+	}
+	review, ok := valueMember(draft, "review").(jsonvalue.Object)
+	if !ok {
+		return settingsEditResponse{}, apiErrorBadRequest("a settings draft must hold a review object")
+	}
+	review.Set("reviewers", reviewersValue)
+	for _, key := range []string{"count", "profile", "effort"} {
+		review.SwapDelete(key)
+	}
+	setValueMember(&draft, "review", review)
+	client.RehideRestored(&draft, incoming)
+	discover(&draft, ptr(capabilities(state)), backend)
+	page, err := renderSettingsDraft(draft, []string{"review"}, nil)
+	if err != nil {
+		return settingsEditResponse{}, apiErrorNotFound(err.Error())
+	}
+	draftRaw, err := settingsRaw(draft)
+	if err != nil {
+		return settingsEditResponse{}, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	return settingsEditResponse{Draft: draftRaw, Page: page, Notice: notice}, nil
+}
+
+func ptr[T any](value T) *T { return &value }
+
+// saveSettings is `POST /api/v1/settings/save`. Extractors:
+// Json<SettingsSaveRequest>.
+func saveSettings(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[settingsSaveRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	original, err := settingsValue(request.Original)
+	if err != nil {
+		return nil, JSONDataRejection(err)
+	}
+	draft, err := settingsValue(request.Draft)
+	if err != nil {
+		return nil, JSONDataRejection(err)
+	}
+	if err := checkDraft(original); err != nil {
+		return nil, err
+	}
+	if err := checkDraft(draft); err != nil {
+		return nil, err
+	}
+	// A save is short daemon-owned work. While an upgrade handoff waits it is
+	// refused exactly as the closed gate refuses a request, before anything is
+	// written, so the viewer keeps the draft and sends the same save to the
+	// next daemon.
+	admission, err := state.upgradeGate.EnterUnlessDraining("settings save")
+	if err != nil {
+		return upgradePendingResponse(), nil
+	}
+	defer admission.Release()
+	gpus := guardianGPUs(ctx, state, request.Page)
+	document, err := saveDraftSettings(original, draft, request.Page, ptr(capabilities(state)))
+	if err != nil {
+		return nil, err
+	}
+	rendered := document
+	if slices.Equal(document.Page.Path, []string{"guardian"}) {
+		saved, err := settingsValue(document.Draft)
+		if err != nil {
+			return nil, newApiError(http.StatusInternalServerError, err.Error())
+		}
+		client.SetGuardianGpus(&saved, gpus)
+		if page, err := renderSettingsDraft(saved, []string{"guardian"}, nil); err == nil {
+			rendered.Page = page
+		}
+		raw, err := settingsRaw(saved)
+		if err != nil {
+			return nil, newApiError(http.StatusInternalServerError, err.Error())
+		}
+		rendered.Draft = raw
+	}
+	return JSONResponse(http.StatusOK, rendered), nil
+}
+
+func saveDraftSettings(original, draft any, page []string, capabilities *core.ProfileCapabilitiesSnapshot) (settingsDocument, error) {
+	current, err := core.ConfigLoad()
+	if err != nil {
+		return settingsDocument{}, unreadable(err)
+	}
+	stored, err := configValue(current)
+	if err != nil {
+		return settingsDocument{}, unreadable(err)
+	}
+	secrets, err := client.Restore(&original, stored)
+	if err != nil {
+		return settingsDocument{}, apiErrorBadRequest(err.Error())
+	}
+	draftSecrets, err := client.Restore(&draft, stored)
+	if err != nil {
+		return settingsDocument{}, apiErrorBadRequest(err.Error())
+	}
+	secrets = append(secrets, draftSecrets...)
+	refused := func(err error) *apiError {
+		status := http.StatusBadRequest
+		var conflict *client.EditConflict
+		if errors.As(err, &conflict) {
+			status = http.StatusConflict
+		}
+		return newApiError(status, client.Scrub(err.Error(), secrets))
+	}
+	updatedConfig, err := client.ConfigFromDraft(draft)
+	if err != nil {
+		return settingsDocument{}, refused(err)
+	}
+	updatedBytes, err := core.SerdeJSON(updatedConfig)
+	if err != nil {
+		return settingsDocument{}, refused(err)
+	}
+	sessions, err := store.LoadState()
+	if err != nil {
+		return settingsDocument{}, newApiError(http.StatusServiceUnavailable, fmt.Sprintf("Settings could not read session state: %v", err))
+	}
+	originalBytes, err := jsonvalue.Marshal(original)
+	if err != nil {
+		return settingsDocument{}, refused(err)
+	}
+	saved, err := client.SaveAtWithCapabilities(core.ConfigPath(), string(originalBytes), string(updatedBytes), &sessions, capabilities)
+	if err != nil {
+		return settingsDocument{}, refused(err)
+	}
+	local := saved.WithLocalTargets()
+	document, err := settingsDocumentOf(&local, page, capabilities)
+	if err != nil {
+		return settingsDocument{}, unreadable(err)
+	}
+	return document, nil
+}
+
+// pushKey is the VAPID public material only; the private key never leaves the
+// data directory.
+func pushKey(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	key, err := store.Blocking(ctx, func() (string, error) {
+		vapid, err := store.VapidLoad()
+		if err != nil {
+			return "", err
+		}
+		return vapid.Public(), nil
+	})
+	if err != nil {
+		return nil, unreadable(err)
+	}
+	return JSONResponse(http.StatusOK, struct {
+		PublicKey string `json:"public_key"`
+	}{PublicKey: key}), nil
+}
+
+// pushDeviceQuery is the query of the push device status.
+type pushDeviceQuery struct {
+	Endpoint string `json:"endpoint"`
+}
+
+// pushDeviceStatus is `GET /api/v1/push/status`. Extractors:
+// Query<PushDeviceQuery>.
+func pushDeviceStatus(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	query, err := ExtractQuery[pushDeviceQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	status, err := store.Blocking(ctx, func() (json.RawMessage, error) {
+		return store.PushDeviceStatus(query.Endpoint)
+	})
+	if err != nil {
+		return nil, unreadable(err)
+	}
+	return JSONResponse(http.StatusOK, status), nil
+}

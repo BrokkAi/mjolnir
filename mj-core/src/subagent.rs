@@ -509,6 +509,8 @@ pub enum SubagentToolAction {
     RequestReview {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        default_base: bool,
     },
     AskOracle {
         message: String,
@@ -614,6 +616,8 @@ enum SubagentToolActionWire {
         /// A queued request from an older worker, which named one worktree.
         #[serde(default)]
         path: Option<String>,
+        #[serde(default)]
+        default_base: bool,
     },
     AskOracle {
         message: String,
@@ -783,9 +787,16 @@ impl<'de> Deserialize<'de> for SubagentToolAction {
             },
             SubagentToolActionWire::ListProfiles => Self::ListProfiles,
             SubagentToolActionWire::SubscribeGithub { target } => Self::SubscribeGithub { target },
-            SubagentToolActionWire::RequestReview { mut paths, path } => {
+            SubagentToolActionWire::RequestReview {
+                mut paths,
+                path,
+                default_base,
+            } => {
                 paths.extend(path);
-                Self::RequestReview { paths }
+                Self::RequestReview {
+                    paths,
+                    default_base,
+                }
             }
             SubagentToolActionWire::AskOracle { message } => Self::AskOracle { message },
             SubagentToolActionWire::OverrideReview {
@@ -971,7 +982,9 @@ pub struct SubagentQueuePage {
     pub peer_accepted_request_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentKind {
     #[default]
@@ -2391,7 +2404,10 @@ mod tests {
         let action: SubagentToolAction = serde_json::from_str(old).unwrap();
         assert_eq!(
             action,
-            SubagentToolAction::RequestReview { paths: Vec::new() }
+            SubagentToolAction::RequestReview {
+                paths: Vec::new(),
+                default_base: false
+            }
         );
         assert_eq!(serde_json::to_string(&action).unwrap(), old);
         // A request an older worker queued named one worktree.
@@ -2399,10 +2415,12 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<SubagentToolAction>(queued).unwrap(),
             SubagentToolAction::RequestReview {
+                default_base: false,
                 paths: vec!["/worktree".into()]
             }
         );
         let scoped = SubagentToolAction::RequestReview {
+            default_base: false,
             paths: vec!["/worktree".into(), "/other".into()],
         };
         assert_eq!(

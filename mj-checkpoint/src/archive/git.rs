@@ -772,6 +772,15 @@ pub fn push_review_base_ref(scope: &str) -> String {
     format!("refs/mj/push-base/{}", digest_bytes(scope.as_bytes()))
 }
 
+/// A stacked review selection is scoped to its remote and worktree.
+pub fn push_review_base_stacked_ref(scope: &str, remote_id: &str) -> Result<String> {
+    validate_review_remote_id(remote_id)?;
+    Ok(format!(
+        "refs/mj/push-base-stacked/{remote_id}/{}",
+        digest_bytes(scope.as_bytes())
+    ))
+}
+
 /// Move a legacy session-start ref without overwriting a concurrent
 /// initializer or deleting a legacy value that changed after it was read.
 pub fn migrate_review_ref(
@@ -1263,6 +1272,18 @@ pub fn record_reviewed_tree(
     )
 }
 
+/// Validate a remote identity before embedding it in a Git ref.
+pub fn validate_review_remote_id(id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        "invalid review remote identity"
+    );
+    Ok(())
+}
+
 /// Records an overridden review of `tree` at `commit`. A push of the tree is
 /// allowed, but capture never takes the commit as the base of the next review.
 pub fn record_overridden_tree(
@@ -1275,6 +1296,23 @@ pub fn record_overridden_tree(
         runner,
         repository,
         &format!("refs/mj/overridden/{tree}"),
+        commit,
+    )
+}
+
+/// Records an override scoped to a non-default remote review base.
+pub fn record_stacked_overridden_tree(
+    runner: &dyn GitCommandRunner,
+    repository: &Path,
+    tree: &str,
+    commit: &str,
+    remote_id: &str,
+) -> Result<()> {
+    validate_review_remote_id(remote_id)?;
+    pin_review_tree(
+        runner,
+        repository,
+        &format!("refs/mj/overridden-stacked/{remote_id}/{tree}"),
         commit,
     )
 }
@@ -2381,6 +2419,18 @@ fn relocated_review_refs(
     if let Some(base) = refs.get(&push_review_base_ref(source)) {
         restored.insert(push_review_base_ref(&destination), base.clone());
     }
+    for (name, commit) in &refs {
+        if let Some((remote_id, scope)) = name
+            .strip_prefix("refs/mj/push-base-stacked/")
+            .and_then(|tail| tail.split_once('/'))
+            && scope == digest_bytes(source.as_bytes())
+        {
+            restored.insert(
+                push_review_base_stacked_ref(&destination, remote_id)?,
+                commit.clone(),
+            );
+        }
+    }
     let Some(session) = session else {
         return Ok(restored);
     };
@@ -2651,6 +2701,8 @@ pub(crate) fn restore_git_snapshot_for_session_with_options(
                 if !old.is_empty() {
                     if name.starts_with("refs/mj/reviewed/")
                         || name.starts_with("refs/mj/overridden/")
+                        || name.starts_with("refs/mj/reviewed-stacked/")
+                        || name.starts_with("refs/mj/overridden-stacked/")
                     {
                         continue;
                     }

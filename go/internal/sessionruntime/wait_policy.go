@@ -5,13 +5,30 @@
 
 package sessionruntime
 
-import "github.com/BrokkAi/mjolnir/go/internal/core"
+import (
+	"encoding/json"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
 
 // ApiBackgroundWork is the observed provider-owned background work; absent
 // when no live snapshot is available.
 type ApiBackgroundWork struct {
 	Known *bool                    `json:"known"`
 	Tasks []core.BackgroundCommand `json:"tasks"`
+}
+
+func (w ApiBackgroundWork) MarshalJSON() ([]byte, error) {
+	type plain ApiBackgroundWork
+	if w.Tasks == nil {
+		w.Tasks = []core.BackgroundCommand{}
+	}
+	return json.Marshal(plain(w))
+}
+
+func (w *ApiBackgroundWork) UnmarshalJSON(data []byte) error {
+	type plain ApiBackgroundWork
+	return core.SerdeDecodeStruct(data, (*plain)(w), false)
 }
 
 // ApiBackgroundWorkFrom is Rust's `From<&RelayOperationalState>`.
@@ -33,6 +50,11 @@ type WaitRequest struct {
 	// its turn id wants.
 	TurnID      *uint64 `json:"turn_id" serde:"default"`
 	TimeoutSecs *uint64 `json:"timeout_secs" serde:"default"`
+}
+
+func (r *WaitRequest) UnmarshalJSON(data []byte) error {
+	type plain WaitRequest
+	return core.SerdeDecodeStruct(data, (*plain)(r), true)
 }
 
 // WaitOutcome is how a wait ended (snake_case).
@@ -113,7 +135,20 @@ func (c ViewerLifecycleCategory) IsDashboardVisible() bool {
 // nobody knows that it did. The message is nil unless the outcome is an
 // error.
 func MapStopReason(stopReason string) (WaitOutcome, *string) {
-	panic("unported: mj-session-runtime/src/wait_policy.rs map_stop_reason")
+	switch core.ClassifyPromptCompletion(stopReason) {
+	case core.PromptCompletionInputRequired:
+		return WaitOutcomeInputRequired, nil
+	case core.PromptCompletionFinished:
+		return WaitOutcomeFinished, nil
+	case core.PromptCompletionCancelled:
+		return WaitOutcomeCancelled, nil
+	case core.PromptCompletionQuotaLimit:
+		return WaitOutcomeQuotaLimit, nil
+	default:
+		// Refused and Error.
+		raw := stopReason
+		return WaitOutcomeError, &raw
+	}
 }
 
 // WaitObservation is everything one pass of the wait loop knows about a
@@ -184,6 +219,25 @@ type WaitObservation struct {
 	Handback *Handback
 }
 
+// DefaultWaitObservation is Rust's `WaitObservation::default()`: an idle
+// activity and an idle execution, which the Go zero value does not mean.
+func DefaultWaitObservation() WaitObservation {
+	return WaitObservation{
+		Activity:  core.DefaultActivityState(),
+		Execution: core.MaterializedExecutionStateIdle{},
+	}
+}
+
+// cloneValue is Rust's `Option<T>::clone` for a plain struct: nil stays nil,
+// and the copy shares nothing the struct itself owns.
+func cloneValue[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
 // Handback is a child's report and the turn it answers (Rust's `(String,
 // String)`).
 type Handback struct {
@@ -192,18 +246,44 @@ type Handback struct {
 }
 
 func (o *WaitObservation) ObserveTurn(execution core.MaterializedExecutionState, activeTurn *core.MaterializedTurn, lastTurnOutcome *core.MaterializedTurnOutcome, lastCommandResult *core.CommandResult, queuedCommandIDs []string) {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::observe_turn")
+	o.Execution = execution
+	o.ActiveTurn = activeTurn
+	o.LastTurnOutcome = lastTurnOutcome
+	o.LastCommandResult = lastCommandResult
+	o.Queued = queuedCommandIDs
 }
 
 // ObserveWorkerTurn reads turn resolution from one worker publication.
 // Delegation and the wait API must not announce an ending before this worker
 // finishes its assessment or retries the request.
 func (o *WaitObservation) ObserveWorkerTurn(snapshot *core.ManagedSessionSnapshot) {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::observe_worker_turn")
+	materialized := &snapshot.Materialized
+	queued := make([]string, 0, len(materialized.QueuedPrompts))
+	for index := range materialized.QueuedPrompts {
+		queued = append(queued, materialized.QueuedPrompts[index].CommandID)
+	}
+	o.ObserveTurn(
+		materialized.Execution,
+		cloneValue(materialized.ActiveTurn),
+		cloneValue(materialized.LastTurnOutcome),
+		cloneValue(materialized.LastCommandResult),
+		queued,
+	)
+	operational := snapshot.Operational.Get()
+	o.CapacityRetry = cloneValue(operational.CapacityRetry)
+	o.RetryAssessmentPending = operational.RetryAssessmentPending
+	o.TurnAssessment = cloneValue(operational.Assessment)
+	o.QuotaRecovery = nil
+	if recovery := operational.Continuation.QuotaRecovery; recovery != nil && !recovery.Submitted {
+		o.QuotaRecovery = cloneValue(recovery)
+	}
 }
 
 func ChildTurnPending(snapshot *core.ManagedSessionSnapshot) bool {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::child_turn_pending")
+	observation := DefaultWaitObservation()
+	observation.Subagent = true
+	observation.ObserveWorkerTurn(snapshot)
+	return observation.LastTurnOutcome == nil || observation.TurnEnd(observation.LastTurnOutcome) == nil
 }
 
 // TurnEnd is how the turn that left outcome ended, or nil while it has not.
@@ -222,7 +302,48 @@ func ChildTurnPending(snapshot *core.ManagedSessionSnapshot) bool {
 // with its notice, whether or not a resume is scheduled: the resume is a new
 // command.
 func (o *WaitObservation) TurnEnd(outcome *core.MaterializedTurnOutcome) *WaitDecision {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::turn_end")
+	if o.resubmits(outcome) || (o.ReportPendingFor != nil && *o.ReportPendingFor == outcome.CommandID) {
+		return nil
+	}
+	var verdict *core.TurnAssessment
+	if o.TurnAssessment != nil && o.TurnAssessment.AppliesTo(outcome) {
+		verdict = o.TurnAssessment
+	}
+	// Only a request Jev has yet to answer holds the turn. A failed check
+	// waits minutes to retry, with no limit on retries, so holding on it
+	// would let a broken Jev profile keep every turn wait open; the turn
+	// then ends with the harness outcome.
+	if verdict != nil && verdict.Status == core.StatusPending {
+		return nil
+	}
+	result := WaitDecisionFromOutcome(outcome)
+	var action *core.AssessmentAction
+	if verdict != nil {
+		action = verdict.Action
+	}
+	var recovery *core.QuotaRecovery
+	if o.QuotaRecovery != nil && o.QuotaRecovery.CompletedCommandID == outcome.CommandID {
+		recovery = o.QuotaRecovery
+	}
+	recoverQuota := action != nil && *action == core.AssessmentActionRecoverQuota
+	// Managed workers record quota directly without a classifier result.
+	// The recovery decision still owns this turn until it records a
+	// no-retry notice or the continuation runs.
+	if o.Subagent && recovery == nil && recoverQuota && verdict != nil && verdict.Status == core.StatusDeferred {
+		return nil
+	}
+	if recovery != nil || recoverQuota {
+		result.Outcome = WaitOutcomeQuotaLimit
+		if recovery != nil {
+			notice := recovery.Notice
+			result.Message = &notice
+		}
+	} else if result.Outcome == WaitOutcomeFinished && outcome.RequiresInput(verdict) {
+		result.Outcome = WaitOutcomeInputRequired
+		stopReason := core.AwaitingInputStopReason
+		result.StopReason = &stopReason
+	}
+	return &result
 }
 
 // resubmits is whether the worker is sending the request of the turn that
@@ -231,7 +352,21 @@ func (o *WaitObservation) TurnEnd(outcome *core.MaterializedTurnOutcome) *WaitDe
 // the retry's own ending is what answers for the turn. A restart continuation
 // likewise carries out the interrupted request.
 func (o *WaitObservation) resubmits(outcome *core.MaterializedTurnOutcome) bool {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::resubmits")
+	retries := func(commandID string) bool { return outcome.IsResubmittedBy(commandID, o.Subagent) }
+	if o.CapacityRetry != nil && !o.CapacityRetry.Submitted && retries(o.CapacityRetry.CommandID) {
+		return true
+	}
+	if o.ActiveTurn != nil {
+		if retries(o.ActiveTurn.CommandID) || (o.ActiveTurn.SteeredInto != nil && retries(*o.ActiveTurn.SteeredInto)) {
+			return true
+		}
+	}
+	for _, commandID := range o.Queued {
+		if retries(commandID) {
+			return true
+		}
+	}
+	return false
 }
 
 // settled is whether the session has settled. The worker's activity state owns
@@ -240,25 +375,71 @@ func (o *WaitObservation) resubmits(outcome *core.MaterializedTurnOutcome) bool 
 // handed over at creation that has not ended as a turn yet. That prompt may
 // not even show in the worker's view while it is submitted.
 func (o *WaitObservation) settled() bool {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::settled")
+	firstPromptOpen := false
+	switch status := o.StartStatus.(type) {
+	case StartStatusPending:
+		firstPromptOpen = true
+	case StartStatusSubmitted:
+		firstPromptOpen = o.LastTurnOutcome == nil || !o.LastTurnOutcome.Answers(status.TurnID)
+	}
+	return o.Activity.IsIdle() && !o.CannotTakePrompt && !firstPromptOpen && len(o.Queued) == 0
 }
 
 // Next is what the session does next, for the answer: the worker's activity
 // state, unless the session is idle (nil).
 func (o *WaitObservation) Next() *core.ActivityState {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::next")
+	if o.Activity.IsIdle() {
+		return nil
+	}
+	activity := o.Activity
+	return &activity
 }
 
 // inputRequest is what a `return_on_input` wait answers while the harness asks
 // for structured input.
 func (o *WaitObservation) inputRequest() *WaitDecision {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::input_request")
+	if len(o.PendingElicitations) == 0 {
+		return nil
+	}
+	message := "the harness needs a response to a structured input request"
+	decision := WaitDecision{Outcome: WaitOutcomeInputRequired, Message: &message}
+	if o.ActiveTurn != nil && o.ActiveTurn.AcceptedOrdinal != nil {
+		turnID := *o.ActiveTurn.AcceptedOrdinal
+		decision.TurnID = &turnID
+	}
+	return &decision
 }
 
 // ApplySubagentReport folds a child's recorded report into this observation,
 // judged against the turn this observation saw finish.
 func (o *WaitObservation) ApplySubagentReport(handbackTool bool, report *core.SubagentReport, nowMs int64) {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitObservation::apply_subagent_report")
+	o.Subagent = true
+	turn := o.LastTurnOutcome
+	if turn == nil {
+		return
+	}
+	inFlight := []string{}
+	if o.ActiveTurn != nil {
+		inFlight = append(inFlight, o.ActiveTurn.CommandID)
+	}
+	switch state := core.ReportStateOf(handbackTool, report, turn, &o.WorkLiveness, inFlight, nowMs).(type) {
+	case core.ReportStatePending:
+		commandID := turn.CommandID
+		o.ReportPendingFor = &commandID
+	// A held child waits for its own processes: its turn is no ending yet,
+	// and the wait wakes when the hold gives up.
+	case core.ReportStateHeld:
+		commandID := turn.CommandID
+		o.ReportPendingFor = &commandID
+		o.HoldGiveUpAtMs = nil
+		if state.FollowUp == nil {
+			giveUpAtMs := state.GiveUpAtMs
+			o.HoldGiveUpAtMs = &giveUpAtMs
+		}
+	case core.ReportStateDelivered:
+		o.Handback = &Handback{Report: state.Message, TurnID: turn.CommandID}
+	case core.ReportStateFallback:
+	}
 }
 
 // TurnSpan is the transcript positions one finished turn covers.
@@ -284,18 +465,63 @@ type WaitDecision struct {
 }
 
 func SimpleWaitDecision(outcome WaitOutcome, message *string) WaitDecision {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitDecision::simple")
+	return WaitDecision{Outcome: outcome, Message: message}
 }
 
 func WaitDecisionFromOutcome(outcome *core.MaterializedTurnOutcome) WaitDecision {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitDecision::from_outcome")
+	result := outcome.Result()
+	var kind WaitOutcome
+	switch result.Kind {
+	case core.TurnResultKindCompleted:
+		kind = WaitOutcomeFinished
+	case core.TurnResultKindInputRequired:
+		kind = WaitOutcomeInputRequired
+	case core.TurnResultKindCancelled:
+		kind = WaitOutcomeCancelled
+	case core.TurnResultKindFailed:
+		if result.Reason != nil && *result.Reason == core.OutcomeReasonQuotaLimit {
+			kind = WaitOutcomeQuotaLimit
+		} else {
+			kind = WaitOutcomeError
+		}
+	default:
+		// Rejected and Interrupted.
+		kind = WaitOutcomeError
+	}
+	decision := WaitDecision{
+		Outcome:    kind,
+		StopReason: result.StopReason,
+		Message:    result.Message,
+		TurnID:     outcome.AcceptedOrdinal,
+	}
+	if outcome.TurnStartPosition != nil {
+		decision.Turn = &TurnSpan{
+			StartPosition:     *outcome.TurnStartPosition,
+			CompletedPosition: outcome.CompletedOrdinal,
+		}
+	}
+	return decision
 }
 
 // WaitDecisionFromCommandResult is how the command the wait targets ended,
 // from its durable result. A command that is not a prompt leaves no turn
 // outcome, so this is the only answer a wait on its acceptance ordinal has.
 func WaitDecisionFromCommandResult(result *core.CommandResult) WaitDecision {
-	panic("unported: mj-session-runtime/src/wait_policy.rs WaitDecision::from_command_result")
+	var outcome WaitOutcome
+	switch result.Outcome {
+	case core.CommandResultKindSucceeded:
+		outcome = WaitOutcomeFinished
+	case core.CommandResultKindCancelled:
+		outcome = WaitOutcomeCancelled
+	default:
+		// Rejected and Failed.
+		outcome = WaitOutcomeError
+	}
+	return WaitDecision{
+		Outcome: outcome,
+		Message: result.Message,
+		TurnID:  result.AcceptedOrdinal,
+	}
 }
 
 // ResolveWait decides whether this observation ends the wait; nil when it
@@ -342,7 +568,95 @@ func WaitDecisionFromCommandResult(result *core.CommandResult) WaitDecision {
 // Either form with `return_on_input` answers `input_required` while the
 // harness asks for structured input, unless turn N has already ended.
 func ResolveWait(observation *WaitObservation, request *WaitRequest) *WaitDecision {
-	panic("unported: mj-session-runtime/src/wait_policy.rs resolve_wait")
+	stopping := false
+	if observation.Lifecycle != nil {
+		stopping = *observation.Lifecycle == ViewerLifecycleCategorySuspended || *observation.Lifecycle == ViewerLifecycleCategorySuspending
+	}
+	switch observation.Execution.(type) {
+	case core.MaterializedExecutionStateClosing, core.MaterializedExecutionStateClosed:
+		stopping = true
+	}
+	// A create or resume owns the session. Keep waiting under the caller's
+	// deadline while that attempt is still running.
+	if observation.Resuming {
+		return nil
+	}
+	if observation.CloseFailure != nil {
+		reason := *observation.CloseFailure
+		decision := SimpleWaitDecision(WaitOutcomeError, &reason)
+		return &decision
+	}
+	// The close owns the session; its own deadline still bounds this wait.
+	if observation.Closing {
+		return nil
+	}
+	if stopping {
+		// A resume that failed rolled the record back to stopped and left
+		// its reason there. Reporting it is the difference between "the
+		// session is stopped" and knowing why it did not come up.
+		message := "the session is stopped or stopping"
+		if observation.LaunchError != nil {
+			message = *observation.LaunchError
+		}
+		decision := SimpleWaitDecision(WaitOutcomeStopped, &message)
+		return &decision
+	}
+	if observation.LaunchFailed {
+		message := "the session failed to launch"
+		if observation.LaunchError != nil {
+			message = *observation.LaunchError
+		}
+		decision := SimpleWaitDecision(WaitOutcomeError, &message)
+		return &decision
+	}
+	if failed, ok := observation.StartStatus.(StartStatusFailed); ok {
+		message := failed.Message
+		decision := SimpleWaitDecision(WaitOutcomeError, &message)
+		return &decision
+	}
+	if observation.Lifecycle != nil && *observation.Lifecycle == ViewerLifecycleCategoryFailed {
+		// A close that left the session dead recorded why; saying only
+		// that it failed would throw that away.
+		message := "the session is in a failed state"
+		if observation.LaunchError != nil {
+			message = *observation.LaunchError
+		}
+		decision := SimpleWaitDecision(WaitOutcomeError, &message)
+		return &decision
+	}
+	if request.TurnID != nil {
+		target := *request.TurnID
+		// The result of the command accepted at exactly `target` answers
+		// first. It is the only answer for a command that ends without a
+		// turn, and it must win over the session's latest turn outcome,
+		// which a later prompt would otherwise pass off as this command's
+		// ending.
+		if result := observation.LastCommandResult; result != nil && result.AcceptedOrdinal != nil && *result.AcceptedOrdinal == target {
+			decision := WaitDecisionFromCommandResult(result)
+			return &decision
+		}
+		var ended *WaitDecision
+		if outcome := observation.LastTurnOutcome; outcome != nil && outcome.Answers(target) {
+			ended = observation.TurnEnd(outcome)
+		}
+		if ended == nil && request.ReturnOnInput {
+			return observation.inputRequest()
+		}
+		return ended
+	}
+	if request.ReturnOnInput {
+		if asking := observation.inputRequest(); asking != nil {
+			return asking
+		}
+	}
+	if !observation.settled() {
+		return nil
+	}
+	if outcome := observation.LastTurnOutcome; outcome != nil {
+		return observation.TurnEnd(outcome)
+	}
+	decision := SimpleWaitDecision(WaitOutcomeFinished, nil)
+	return &decision
 }
 
 // StartStatus is how far a created session's follow-up has got: a sealed

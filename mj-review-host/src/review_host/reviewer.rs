@@ -165,6 +165,7 @@ pub async fn prepare(
     config: ReviewConfig,
     stages: &PreparationStages,
     scope: ReviewScope,
+    default_base: bool,
 ) -> Result<Prepared, StartRefusal> {
     let review_refusal = {
         let _stage = stages.enter(session_id, "checking the session's project source");
@@ -231,6 +232,8 @@ pub async fn prepare(
                 handle
                     .reviewer(ReviewerAction::CaptureDelta {
                         repositories: repositories.clone(),
+                        default_base: default_base
+                            && protocol >= mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL,
                     })
                     .await
                     .map_err(|error| format!("{error:#}"))
@@ -246,9 +249,12 @@ pub async fn prepare(
                     .iter()
                     .all(|delta| delta.base_commit == delta.head_commit)) =>
         {
-            return Err(StartRefusal(
-                "nothing to review because base == HEAD".into(),
-            ));
+            let message = if repositories.iter().any(|delta| delta.stacked.is_some()) {
+                "nothing to review because base == HEAD; pass base: \"default\" to review against the default branch"
+            } else {
+                "nothing to review because base == HEAD"
+            };
+            return Err(StartRefusal(message.into()));
         }
         Ok(ReviewerOutcome::Delta { repositories }) => repositories,
         other => return Err(StartRefusal(unexpected(other))),

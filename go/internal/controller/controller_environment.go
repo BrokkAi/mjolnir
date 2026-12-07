@@ -1,0 +1,1622 @@
+// Port of mj-controller/src/controller/environment.rs.
+
+// Physical teardown belongs to an environment, never to a session's UI row.
+//
+// Go has no task-local or thread-local worker owner, so every function that
+// asks Rust's `worker_lifecycle::require`/`capture` (or runs under a caller's
+// scope) takes a leading `ctx context.Context` that carries the permit:
+// reclamationAcquire, reclamationAcquireWithLoss, removeTargets,
+// executeOwnedTargetCleanup, stopBorrower, stopWorkersInEnvironments,
+// retireSessionEnvironmentWithClonePrerequisite, retireOwnedEnvironment,
+// retireOwnedEnvironmentWithClonePrerequisite, retireOwnedEnvironmentWithLoss,
+// quiesceSessionEnvironment, removeRuntimePreservingWorkspace,
+// destroySessionEnvironments, retireInactiveEnvironments,
+// resumeCheckoutAvailable, classifyResumeEnvironment and
+// classifyResumeEnvironmentWithEC2Lookup. A Reclamation owns its worker
+// permits until Finish or release, because Go cannot drop them.
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// reclaimedWorker is one worker of a retiring environment and the backend
+// its commands run against (Rust's `(EnvironmentWorker, TargetLocator)`).
+type reclaimedWorker = struct {
+	V0 store.EnvironmentWorker
+	V1 core.TargetsTargetLocator
+}
+
+// Issued after retirement closes admission and every managed Stop completes.
+// Ancestor-first child admissions prevent accepted mutations from
+// racing Stop or physical removal. Fields are private: callers cannot invent proof.
+//
+// Go changes the permits to pointers: a permit is a handle that must not be
+// copied, and the reclamation releases them (Rust drops them).
+type reclamation struct {
+	environment      store.EnvironmentRecord
+	workers          []reclaimedWorker
+	permits          []*store.WorkerPermit
+	removedPlacement bool
+}
+
+// release gives up every worker permit. Rust drops them with the
+// Reclamation; Release is idempotent, so Finish and a deferred release can
+// both run.
+func (r *reclamation) release() {
+	for _, permit := range r.permits {
+		permit.Release()
+	}
+}
+
+// Exact worker whose managed Stop completed under retained launch permits.
+type stoppedWorker struct {
+	permit *store.WorkerPermit
+	target *core.TargetsTargetLocator
+	root   string
+}
+
+// Rust: `StoppedWorkerProof::session_id`.
+func (s *stoppedWorker) SessionID() string {
+	return s.permit.SessionID()
+}
+
+// Rust: `StoppedWorkerProof::target`.
+func (s *stoppedWorker) Target() *core.TargetsTargetLocator {
+	return s.target
+}
+
+// Rust: `StoppedWorkerProof::root`.
+func (s *stoppedWorker) Root() string {
+	return s.root
+}
+
+// Rust: `StoppedWorker::new`.
+func newStoppedWorker(permit *store.WorkerPermit, target *core.TargetsTargetLocator, root string) stoppedWorker {
+	return stoppedWorker{permit: permit, target: target, root: root}
+}
+
+func (r *reclamation) stoppedWorker(worker *store.EnvironmentWorker, target *core.TargetsTargetLocator) (stoppedWorker, error) {
+	// Rust compares the worker by address and the location by value.
+	covered := false
+	for i := range r.workers {
+		if &r.workers[i].V0 == worker && reflect.DeepEqual(&r.workers[i].V1, target) {
+			covered = true
+			break
+		}
+	}
+	if !covered {
+		return stoppedWorker{}, errors.New("retirement does not cover worker placement")
+	}
+	index := slices.IndexFunc(r.permits, func(permit *store.WorkerPermit) bool {
+		return permit.SessionID() == worker.SessionID
+	})
+	if index < 0 {
+		return stoppedWorker{}, errors.New("retirement does not hold worker permit")
+	}
+	root, err := core.WorkerRoot(target, worker.SessionID)
+	if err != nil {
+		return stoppedWorker{}, err
+	}
+	return newStoppedWorker(r.permits[index], target, root), nil
+}
+
+func backend(worker *store.EnvironmentWorker, config *core.Config) (core.TargetsTargetLocator, error) {
+	return targets.RecordedBackendLocator(
+		worker.Target,
+		worker.SessionID,
+		worker.TargetTemplateID,
+		worker.Runtime,
+		worker.MachineID,
+		config,
+	)
+}
+
+func workerSharesPlacement(placement *store.EnvironmentPlacement, worker *store.EnvironmentWorker) bool {
+	if placement.Target != nil && placement.Target.SameResource(worker.Target) {
+		return true
+	}
+	return placement.MachineID != nil && worker.MachineID != nil && *worker.MachineID == *placement.MachineID
+}
+
+// optionalMachineIDEqual compares two optional machine ids by value.
+func optionalMachineIDEqual(a, b *core.MachineID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// Workers whose stops would be skipped if this environment's placement is lost.
+func LossAffectedWorkers(sessionID string) ([]string, error) {
+	ids := map[string]struct{}{sessionID: {}}
+	session, err := store.ReadDurableSessionRecord(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if session == nil {
+		return slices.Sorted(maps.Keys(ids)), nil
+	}
+	environments, err := store.WorkerEnvironments(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range environments {
+		environment := &environments[i]
+		placement := &environment.Placement
+		if environment.OwnerSessionID != sessionID ||
+			!reflect.DeepEqual(placement.Target, session.Target) ||
+			!optionalMachineIDEqual(placement.MachineID, session.MachineID) ||
+			placement.TargetTemplateID != session.TargetTemplateID {
+			continue
+		}
+		workers, err := store.EnvironmentWorkers(environment.ID)
+		if err != nil {
+			return nil, err
+		}
+		for j := range workers {
+			if workerSharesPlacement(placement, &workers[j]) {
+				ids[workers[j].SessionID] = struct{}{}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(ids)), nil
+}
+
+// Rust: `Reclamation::acquire`.
+func reclamationAcquire(ctx context.Context, admission *core.SessionAdmission, environment store.EnvironmentRecord, config *core.Config, executor core.CommandExecutor) (reclamation, error) {
+	return reclamationAcquireWithLoss(ctx, admission, environment, config, executor, nil)
+}
+
+// Rust: `Reclamation::acquire_with_loss`.
+func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmission, environment store.EnvironmentRecord, config *core.Config, executor core.CommandExecutor, loss *ConfirmedTargetLoss) (reclamation, error) {
+	// The physical owner is always first, including environments with no
+	// workers yet. All entry points share this ordering with lifecycle.
+	owner, err := store.WorkerPermitAcquire(ctx, environment.OwnerSessionID, admission)
+	if err != nil {
+		return reclamation{}, err
+	}
+	permits := []*store.WorkerPermit{owner}
+	// Rust drops the permits on every early return; Go releases them
+	// unless the reclamation took them over.
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			for _, permit := range permits {
+				permit.Release()
+			}
+		}
+	}()
+	gate, _ := admission.GateAndSession()
+	environment, workers, err := store.BeginEnvironmentRetirement(environment.ID)
+	if err != nil {
+		return reclamation{}, err
+	}
+	placement := &environment.Placement
+	removedPlacement := loss != nil &&
+		reflect.DeepEqual(placement.Target, loss.target) &&
+		optionalMachineIDEqual(placement.MachineID, loss.machineID) &&
+		placement.TargetTemplateID == loss.targetTemplateID
+	workerRemoved := func(worker *store.EnvironmentWorker) bool {
+		return removedPlacement && workerSharesPlacement(placement, worker)
+	}
+	if removedPlacement {
+		slog.Warn("retiring placement confirmed gone", "session_id", environment.OwnerSessionID, "target", fmt.Sprintf("%+v", placement.Target))
+	}
+	// Reviewers can nest under workers. Suspend/ForceDestroy acquire
+	// parent then child, so retirement must take ancestors first too.
+	// Keep every capability through Stop and removal; releasing one in
+	// between would admit a checkpoint or a delivery into the target.
+	admitted := map[string]struct{}{environment.OwnerSessionID: {}}
+	for i := range workers {
+		id := workers[i].SessionID
+		if _, seen := admitted[id]; seen {
+			continue
+		}
+		admitted[id] = struct{}{}
+		child, err := gate.EnterForeground(ctx, id, "environment retirement", core.LifecycleOriginAutomatic, new(atomic.Bool), executor)
+		if err != nil {
+			return reclamation{}, err
+		}
+		permit, err := store.WorkerPermitAcquire(ctx, id, child)
+		child.Release()
+		if err != nil {
+			return reclamation{}, err
+		}
+		permits = append(permits, permit)
+	}
+	for i := range workers {
+		worker := &workers[i]
+		if !workerRemoved(worker) {
+			continue
+		}
+		intent, err := store.LoadWorkerRestart(worker.SessionID)
+		if err != nil {
+			return reclamation{}, err
+		}
+		if intent != nil && intent.Target.SameResource(worker.Target) {
+			if err := store.FinishWorkerRestart(ctx, worker.SessionID, intent.OperationID); err != nil {
+				return reclamation{}, err
+			}
+		}
+	}
+	retained := make([]reclaimedWorker, 0, len(workers))
+	for i := range workers {
+		worker := workers[i]
+		removed := workerRemoved(&worker)
+		if removed && !(removedPlacement && worker.SessionID == environment.OwnerSessionID) {
+			slog.Warn("retiring worker placement removed from configuration", "session_id", worker.SessionID, "target", fmt.Sprintf("%+v", worker.Target))
+		}
+		if removed {
+			continue
+		}
+		target, err := backend(&worker, config)
+		if err != nil {
+			return reclamation{}, fmt.Errorf("resolve environment worker %s: %w", worker.SessionID, err)
+		}
+		retained = append(retained, reclaimedWorker{V0: worker, V1: target})
+	}
+	var quiesced []core.TargetLocator
+	for i := range retained {
+		worker, target := &retained[i].V0, &retained[i].V1
+		if core.IsBorrowed(target) {
+			continue
+		}
+		plan, err := targets.StopContainerPlan(target, worker.SessionID)
+		if err != nil {
+			return reclamation{}, err
+		}
+		if plan != nil {
+			if _, err := plan.Execute(executor); err != nil {
+				return reclamation{}, fmt.Errorf("stop environment worker %s: %w", worker.SessionID, err)
+			}
+			quiesced = append(quiesced, worker.Target)
+		}
+	}
+	// Every worker not quiesced by its engine stops concurrently.
+	var stopping []int
+	for i := range retained {
+		worker := &retained[i].V0
+		if !slices.ContainsFunc(quiesced, func(stopped core.TargetLocator) bool { return stopped.SameResource(worker.Target) }) {
+			stopping = append(stopping, i)
+		}
+	}
+	results := make([]error, len(stopping))
+	var group sync.WaitGroup
+	for n, i := range stopping {
+		worker, target := &retained[i].V0, &retained[i].V1
+		index := slices.IndexFunc(permits, func(permit *store.WorkerPermit) bool {
+			return permit.SessionID() == worker.SessionID
+		})
+		if index < 0 {
+			panic("environment worker permit disappeared")
+		}
+		permit := permits[index]
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			defer func() {
+				if payload := recover(); payload != nil {
+					results[n] = fmt.Errorf("worker stop thread panicked: %s", core.CommandThreadPanicMessage(payload))
+				}
+			}()
+			results[n] = killRetiredEnvironmentWorker(permit, executor, worker, target)
+		}()
+	}
+	group.Wait()
+	var failures []string
+	for n, i := range stopping {
+		if results[n] != nil {
+			failures = append(failures, fmt.Sprintf("stop environment worker %s before removing shared files: %v", retained[i].V0.SessionID, results[n]))
+		}
+	}
+	if len(failures) > 0 {
+		return reclamation{}, errors.New(strings.Join(failures, "; "))
+	}
+	handedOver = true
+	return reclamation{
+		environment:      environment,
+		workers:          retained,
+		permits:          permits,
+		removedPlacement: removedPlacement,
+	}, nil
+}
+
+// killRetiredEnvironmentWorker is the body of one worker's stop thread.
+// Retirement removes the root next, so the worker gets no TERM grace:
+// nothing in it needs flushing.
+func killRetiredEnvironmentWorker(permit *store.WorkerPermit, executor core.CommandExecutor, worker *store.EnvironmentWorker, target *core.TargetsTargetLocator) error {
+	root, err := core.WorkerRoot(target, worker.SessionID)
+	if err != nil {
+		return err
+	}
+	if err := workerstaging.KillRetiredWorker(permit, executor, target, root); err != nil {
+		if !core.IsBorrowed(target) {
+			absent, absentErr := targets.CleanupTargetIsConfirmedAbsent(target, worker.SessionID, executor)
+			if absentErr != nil {
+				return absentErr
+			}
+			if absent {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+// isBareTargetLocator is the bare kinds of a backend locator.
+func isBareBackendLocator(target *core.TargetsTargetLocator) bool {
+	switch target.Kind {
+	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
+		return true
+	}
+	return false
+}
+
+// Remove private child roots before their enclosing target disappears.
+func (r *reclamation) removeTargets(ctx context.Context, executor core.CommandExecutor) error {
+	if prepared := r.environment.Placement.PreparedDestination; prepared != nil {
+		if err := destroyPreparedEnvironment(r, r.environment.OwnerSessionID, &prepared.Destination, executor); err != nil {
+			return err
+		}
+	}
+	if target := r.environment.Placement.Target; !r.removedPlacement && target != nil {
+		switch target.(type) {
+		case core.TargetLocatorLocalBare, core.TargetLocatorSshBare, core.TargetLocatorSshHostBare:
+			index := slices.IndexFunc(r.workers, func(entry reclaimedWorker) bool {
+				return entry.V0.SessionID == r.environment.OwnerSessionID && entry.V0.Target.SameResource(target)
+			})
+			if index < 0 {
+				return errors.New("environment owner has no recorded worker placement")
+			}
+			backend := &r.workers[index].V1
+			stored, err := store.EnvironmentReports(r.environment.ID)
+			if err != nil {
+				return err
+			}
+			reports := make([]struct {
+				V0 string
+				V1 string
+			}, len(stored))
+			for i, report := range stored {
+				reports[i].V0, reports[i].V1 = report[0], report[1]
+			}
+			if err := cleanupOwnedReports(r, backend, r.environment.OwnerSessionID, reports, executor); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range r.workers {
+		worker, target := &r.workers[i].V0, &r.workers[i].V1
+		if worker.SessionID == r.environment.OwnerSessionID {
+			continue
+		}
+		// Container retirement removes the child roots with it.
+		if isBareBackendLocator(target) {
+			stopped, err := r.stoppedWorker(worker, target)
+			if err != nil {
+				return err
+			}
+			plan, err := targets.StoppedBorrowedWorkerCleanupPlan(&stopped)
+			if err != nil {
+				return err
+			}
+			if _, err := plan.Execute(executor, workerstaging.ControlWorker{}); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range r.workers {
+		worker, target := &r.workers[i].V0, &r.workers[i].V1
+		if worker.SessionID == r.environment.OwnerSessionID {
+			if err := executeOwnedTargetCleanup(ctx, r, target, worker, executor); err != nil {
+				return err
+			}
+		}
+	}
+	// An environment may have a checkout before its first worker target.
+	return nil
+}
+
+func (r *reclamation) recordPreparedInstance(instanceID string) error {
+	return store.RecordPreparedEnvironmentInstance(r.environment.ID, instanceID)
+}
+
+// Finish ends the retirement. Rust consumes the Reclamation, so its
+// permits are dropped when it returns; Go releases them here.
+func (r *reclamation) Finish() error {
+	defer r.release()
+	if r.environment.Phase != store.EnvironmentPhaseReclaimed {
+		return store.FinishEnvironmentRetirement(r.environment.ID)
+	}
+	return nil
+}
+
+func executeOwnedTargetCleanup(ctx context.Context, authority *reclamation, target *core.TargetsTargetLocator, worker *store.EnvironmentWorker, executor core.CommandExecutor) error {
+	sessionID := worker.SessionID
+	// Session caches can outlive one workspace generation during a Move.
+	// Their owner decides from the durable inventory, not a caller's flag.
+	environments, err := store.WorkerEnvironments(authority.environment.OwnerSessionID)
+	if err != nil {
+		return err
+	}
+	shared := slices.ContainsFunc(environments, func(other store.EnvironmentRecord) bool {
+		return other.ID != authority.environment.ID && other.Phase != store.EnvironmentPhaseReclaimed
+	})
+	stopped, err := authority.stoppedWorker(worker, target)
+	if err != nil {
+		return err
+	}
+	var plan targets.StoppedCleanupPlan[*stoppedWorker]
+	if shared {
+		plan, err = targets.RetireStoppedMoveTargetPlan(&stopped)
+	} else {
+		plan, err = targets.CloseStoppedTargetPlan(&stopped)
+	}
+	if err != nil {
+		return err
+	}
+	if err := ignoreOutputs(plan.Execute(executor, workerstaging.ControlWorker{})); err != nil {
+		absent, absentErr := targets.CleanupTargetIsConfirmedAbsent(target, sessionID, executor)
+		if absentErr != nil {
+			return absentErr
+		}
+		if !absent {
+			return err
+		}
+		slog.Warn("target cleanup failed but exact absence was confirmed", "session_id", sessionID, "error", err.Error())
+	}
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return err
+	}
+	if intent != nil && intent.Target.SameResource(worker.Target) {
+		return store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+	}
+	return nil
+}
+
+// ignoreOutputs keeps only the error of a plan's execution.
+func ignoreOutputs(_ []core.CommandOutput, err error) error {
+	return err
+}
+
+// Stop each borrowed worker and remove its private roots. Keep the lease
+// inventory until the entire environment is reclaimed, including after Destroy.
+func stopBorrower(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor) error {
+	environments, err := store.WorkerEnvironments(sessionID)
+	if err != nil {
+		return err
+	}
+	borrowed := make([]*store.EnvironmentRecord, 0, len(environments))
+	for i := range environments {
+		if environments[i].OwnerSessionID != sessionID {
+			borrowed = append(borrowed, &environments[i])
+		}
+	}
+	return stopWorkersInEnvironments(ctx, sessionID, config, executor, borrowed)
+}
+
+func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, environments []*store.EnvironmentRecord) error {
+	permit, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	for _, environment := range environments {
+		if environment.Phase == store.EnvironmentPhaseReclaimed {
+			continue
+		}
+		workers, err := store.EnvironmentWorkers(environment.ID)
+		if err != nil {
+			return err
+		}
+		for i := range workers {
+			if workers[i].SessionID != sessionID {
+				continue
+			}
+			target, err := backend(&workers[i], config)
+			if err != nil {
+				return err
+			}
+			root, err := core.WorkerRoot(&target, sessionID)
+			if err != nil {
+				return err
+			}
+			if err := workerstaging.StopWorker(permit, executor, &target, root); err != nil {
+				return err
+			}
+			if environment.OwnerSessionID != sessionID {
+				stopped := newStoppedWorker(permit, &target, root)
+				plan, err := targets.StoppedBorrowedWorkerCleanupPlan(&stopped)
+				if err != nil {
+					return err
+				}
+				if _, err := plan.Execute(executor, workerstaging.ControlWorker{}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func retireSessionEnvironmentWithClonePrerequisite(ctx context.Context, session *core.SessionRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition, clonePrerequisite cloneRetirementPrerequisite) error {
+	environment, err := store.SessionEnvironment(session.ID)
+	if err != nil {
+		return err
+	}
+	if environment == nil {
+		return errors.New("session has no durable environment ownership")
+	}
+	if environment.OwnerSessionID != session.ID {
+		return errors.New("borrowed workspace must be retired by its owner")
+	}
+	if session.Target != nil {
+		if environment.Placement.Target == nil || !environment.Placement.Target.SameResource(session.Target) {
+			return errors.New("session placement changed before environment cleanup")
+		}
+	}
+	_, _, err = retireOwnedEnvironmentWithClonePrerequisite(ctx, *environment, config, executor, branch, CheckoutDispositionRemove, clonePrerequisite)
+	return err
+}
+
+func retireOwnedEnvironment(ctx context.Context, environment store.EnvironmentRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition) (string, bool, error) {
+	return retireOwnedEnvironmentWithClonePrerequisite(ctx, environment, config, executor, branch, checkout, cloneRetirementPrerequisiteNone)
+}
+
+func retireOwnedEnvironmentWithClonePrerequisite(ctx context.Context, environment store.EnvironmentRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, clonePrerequisite cloneRetirementPrerequisite) (string, bool, error) {
+	return retireOwnedEnvironmentWithLoss(ctx, environment, config, executor, branch, checkout, clonePrerequisite, nil)
+}
+
+func retireOwnedEnvironmentWithLoss(ctx context.Context, environment store.EnvironmentRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, clonePrerequisite cloneRetirementPrerequisite, loss *ConfirmedTargetLoss) (string, bool, error) {
+	sessionID := environment.OwnerSessionID
+	retained, keptCheckout := "", false
+	owner, err := store.Require(ctx, environment.OwnerSessionID)
+	if err != nil {
+		return "", false, fmt.Errorf("retire_owned_environment requires its caller's worker permit: %w", err)
+	}
+	admission := owner.Admission()
+	authority, err := reclamationAcquireWithLoss(ctx, &admission, environment, config, executor, loss)
+	if err != nil {
+		return "", false, err
+	}
+	defer authority.release()
+	if authority.environment.Phase == store.EnvironmentPhaseReclaimed {
+		if worktree := authority.environment.Placement.ManagedWorktree; !authority.removedPlacement && worktree != nil {
+			if err := cleanupManagedWorktreeBranch(executor, worktree, branch); err != nil {
+				return "", false, err
+			}
+		}
+		return "", false, nil
+	}
+	if err := authority.removeTargets(ctx, executor); err != nil {
+		return "", false, err
+	}
+	if worktree := authority.environment.Placement.ManagedWorktree; !authority.removedPlacement && worktree != nil {
+		keep := false
+		if checkout == CheckoutDispositionKeepWhenDirty {
+			keep = worktree.Kind == core.ManagedCheckoutKindClone
+			if !keep {
+				dirty, err := managedWorktreeCheckoutIsDirty(executor, worktree)
+				if err != nil {
+					return "", false, err
+				}
+				keep = dirty
+			}
+		}
+		if keep {
+			retained, keptCheckout = worktree.WorktreeRoot, true
+		} else {
+			removal, err := authority.checkoutRemoval()
+			if err != nil {
+				return "", false, err
+			}
+			if branch == BranchDispositionKeep {
+				err = retireManagedWorktree(&removal, executor, worktree, clonePrerequisite)
+			} else {
+				err = cleanupManagedWorktree(&removal, executor, worktree, branch)
+			}
+			if err != nil {
+				return "", false, err
+			}
+		}
+	}
+	if placement := &authority.environment.Placement; !authority.removedPlacement && placement.Target != nil {
+		target, err := targets.RecordedBackendLocator(
+			placement.Target,
+			sessionID,
+			placement.TargetTemplateID,
+			placement.Runtime,
+			placement.MachineID,
+			config,
+		)
+		if err != nil {
+			return "", false, err
+		}
+		if release := buildcache.BuildStateReleaseForEnvironment(sessionID, placement, &target, config); release != nil {
+			if err := releaseBuildState(executor, sessionID, placement, config, release); err != nil {
+				return "", false, err
+			}
+		}
+	}
+	if err := authority.Finish(); err != nil {
+		return "", false, err
+	}
+	return retained, keptCheckout, nil
+}
+
+// releaseBuildState releases the build state of a retired placement unless
+// the session goes on running in a placement that shares its workspace root.
+func releaseBuildState(executor core.CommandExecutor, sessionID string, placement *store.EnvironmentPlacement, config *core.Config, release *buildcache.BuildStateRelease) error {
+	live, err := store.ReadDurableSessionRecord(sessionID)
+	if err != nil {
+		return err
+	}
+	var replacement *core.SessionRecord
+	if live != nil && live.Target != nil && !live.Target.SameResource(placement.Target) {
+		replacement = live
+	}
+	var replacementBackend *core.TargetsTargetLocator
+	if replacement != nil {
+		target, err := targets.BackendLocator(replacement.Target, replacement, config)
+		if err != nil {
+			slog.Warn("replacement placement could not be resolved; retaining build state", "session_id", sessionID, "error", err.Error())
+		} else {
+			replacementBackend = &target
+		}
+	}
+	if replacement == nil || replacementBackend != nil {
+		var liveSession *core.SessionRecord
+		if replacementBackend != nil {
+			liveSession = replacement
+		}
+		if remaining := release.Excluding(liveSession, replacementBackend); remaining != nil {
+			remaining.Run(executor)
+		}
+	}
+	return nil
+}
+
+// Suspend can move large Podman storage cleanup to its existing supervised
+// task. Admission is closed and managed Stops complete before it returns.
+func quiesceSessionEnvironment(ctx context.Context, session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) error {
+	environment, err := store.SessionEnvironment(session.ID)
+	if err != nil {
+		return err
+	}
+	if environment == nil {
+		return errors.New("session has no environment")
+	}
+	owner, err := store.Require(ctx, environment.OwnerSessionID)
+	if err != nil {
+		return fmt.Errorf("quiesce_session_environment requires its caller's worker permit: %w", err)
+	}
+	admission := owner.Admission()
+	authority, err := reclamationAcquire(ctx, &admission, *environment, config, executor)
+	if err != nil {
+		return err
+	}
+	defer authority.release()
+	if worktree := authority.environment.Placement.ManagedWorktree; worktree != nil {
+		removal, err := authority.checkoutRemoval()
+		if err != nil {
+			return err
+		}
+		return cleanupManagedWorktree(&removal, executor, worktree, BranchDispositionKeep)
+	}
+	return nil
+}
+
+// A deletion capability is scoped to one exact checkout and to the lifetime
+// of the retirement holding all worker launch permits, or to a just-created checkout
+// which has never been handed to a worker.
+type checkoutRemoval struct {
+	checkout   *core.ManagedWorktree
+	retirement *reclamation
+}
+
+func (c *checkoutRemoval) Covers(checkout *core.ManagedWorktree) error {
+	if !reflect.DeepEqual(c.checkout, checkout) {
+		return errors.New("checkout deletion capability does not cover this checkout")
+	}
+	return nil
+}
+
+func (r *reclamation) checkoutRemoval() (checkoutRemoval, error) {
+	if r.environment.Phase != store.EnvironmentPhaseRetiring {
+		return checkoutRemoval{}, errors.New("environment no longer owns checkout retirement")
+	}
+	if r.environment.Placement.ManagedWorktree == nil {
+		return checkoutRemoval{}, errors.New("environment owns no checkout")
+	}
+	return checkoutRemoval{
+		checkout:   r.environment.Placement.ManagedWorktree,
+		retirement: r,
+	}, nil
+}
+
+// Replace execution while retaining the owned workspace and its identity.
+// Failed removal leaves admission closed; successful removal retires the old
+// leases before reopening, under the same owner permit used by reclamation.
+func removeRuntimePreservingWorkspace(ctx context.Context, session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) error {
+	environment, err := store.SessionEnvironment(session.ID)
+	if err != nil {
+		return err
+	}
+	if environment == nil {
+		return errors.New("session has no environment")
+	}
+	if environment.Phase == store.EnvironmentPhaseReclaimed {
+		return nil
+	}
+	if !reflect.DeepEqual(environment.Placement.Target, session.Target) {
+		return errors.New("runtime placement changed before replacement")
+	}
+	owner, err := store.Require(ctx, environment.OwnerSessionID)
+	if err != nil {
+		return fmt.Errorf("remove_runtime_preserving_workspace requires its caller's worker permit: %w", err)
+	}
+	admission := owner.Admission()
+	authority, err := reclamationAcquire(ctx, &admission, *environment, config, executor)
+	if err != nil {
+		return err
+	}
+	defer authority.release()
+	if err := authority.removeTargets(ctx, executor); err != nil {
+		return err
+	}
+	if authority.environment.Placement.ManagedWorktree == nil && authority.environment.Placement.ProjectDirectory == nil {
+		// This target owned the workspace which removal just reclaimed. A
+		// later restoration creates a fresh environment instead of reopening it.
+		return authority.Finish()
+	}
+	return store.FinishEnvironmentRuntimeRemoval(authority.environment.ID)
+}
+
+// Destroy relinquishes every environment the logical owner left behind,
+// including an interrupted Move. Failure of one never hides the others.
+func destroySessionEnvironments(ctx context.Context, session *core.SessionRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition) error {
+	environments, err := store.WorkerEnvironments(session.ID)
+	if err != nil {
+		return err
+	}
+	var failures []string
+	for _, environment := range environments {
+		if environment.OwnerSessionID != session.ID {
+			continue
+		}
+		if _, _, err := retireOwnedEnvironment(ctx, environment, config, executor, branch, CheckoutDispositionRemove); err != nil {
+			failures = append(failures, err.Error())
+		}
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+// Automatic permanent deletion must settle every old placement too; a failed
+// stop retains the logical record and all outstanding physical ownership.
+func retireInactiveEnvironments(ctx context.Context, session *core.SessionRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, loss *ConfirmedTargetLoss) (string, bool, error) {
+	retained, kept := "", false
+	environments, err := store.WorkerEnvironments(session.ID)
+	if err != nil {
+		return "", false, err
+	}
+	var failures []string
+	for _, environment := range environments {
+		if environment.OwnerSessionID != session.ID {
+			continue
+		}
+		path, ok, err := retireOwnedEnvironmentWithLoss(ctx, environment, config, executor, branch, checkout, cloneRetirementPrerequisiteNone, loss)
+		if err != nil {
+			failures = append(failures, err.Error())
+		} else if ok {
+			retained, kept = path, true
+		}
+	}
+	if len(failures) > 0 {
+		return "", false, errors.New(strings.Join(failures, "; "))
+	}
+	return retained, kept, nil
+}
+
+// Whether a recorded placement is on a remote machine.
+func RecordedPlacementIsRemote(locator core.TargetLocator) bool {
+	switch locator.(type) {
+	case core.TargetLocatorAwsEc2,
+		core.TargetLocatorSshHostBare,
+		core.TargetLocatorSshBare,
+		core.TargetLocatorSshPodman,
+		core.TargetLocatorSshDocker,
+		core.TargetLocatorSshAppleContainer,
+		core.TargetLocatorSshNitro:
+		return true
+	}
+	return false
+}
+
+// Configuration evidence that a recorded remote placement was removed.
+// A legacy placement without a machine identity cannot prove removal.
+func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID string, machineID *core.MachineID, config *core.Config) bool {
+	if machineID == nil || machineID.IsLocal() {
+		return false
+	}
+	machine := *machineID
+	if !RecordedPlacementIsRemote(locator) {
+		return false
+	}
+	if _, configured := config.Machines[machine]; configured {
+		return false
+	}
+	// SSH locators retain the host, but not the connection's user or port.
+	// A matching host may be a renamed machine, so do not infer its loss.
+	var host string
+	hasHost := true
+	switch locator := locator.(type) {
+	case core.TargetLocatorSshHostBare:
+		host = locator.Host
+	case core.TargetLocatorSshBare:
+		host = locator.Host
+	case core.TargetLocatorSshPodman:
+		host = locator.Host
+	case core.TargetLocatorSshDocker:
+		host = locator.Host
+	case core.TargetLocatorSshAppleContainer:
+		host = locator.Host
+	case core.TargetLocatorSshNitro:
+		host = locator.Host
+	default:
+		hasHost = false
+	}
+	if !hasHost {
+		_, configured := config.Machines[machine]
+		return !configured
+	}
+	for _, candidate := range config.Machines {
+		if ssh, ok := candidate.(core.MachineSsh); ok && ssh.SSH.Host == host {
+			return false
+		}
+	}
+	return true
+}
+
+func TargetAvailability(controller *Controller, sessionID string, executor core.CommandExecutor) (targets.TargetAvailability, error) {
+	return targetAvailabilityWithStart(controller, sessionID, executor, true)
+}
+
+func targetAvailabilityWithStart(controller *Controller, sessionID string, executor core.CommandExecutor, start bool) (targets.TargetAvailability, error) {
+	record := controller.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return 0, fmt.Errorf("unknown session %s", sessionID)
+	}
+	return targetAvailabilityForRecord(controller, record, executor, start)
+}
+
+func targetAvailabilityForRecord(controller *Controller, record *core.SessionRecord, executor core.CommandExecutor, start bool) (targets.TargetAvailability, error) {
+	sessionID := record.ID
+	if record.Target == nil {
+		return targets.TargetAvailabilityMissing, nil
+	}
+	locator, err := targets.BackendLocator(record.Target, record, &controller.Config)
+	if err != nil {
+		return 0, err
+	}
+	plan, err := targets.TargetRecoveryPlan(&locator, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if plan != nil {
+		output, err := executor.Execute(&plan.Exists)
+		if err != nil {
+			return 0, fmt.Errorf("check retained target before Restart: %w", err)
+		}
+		switch {
+		case output.Status == 0 && !start:
+			return targets.TargetAvailabilityReachable, nil
+		case output.Status == 0:
+			outcome, err := targets.EnsureRecoveryTargetRunning(executor, plan)
+			if err != nil {
+				return 0, err
+			}
+			if outcome == core.TargetRecoveryOutcomeMissing {
+				return targets.TargetAvailabilityMissing, nil
+			}
+			return targets.TargetAvailabilityReachable, nil
+		case output.Status == 1:
+			return targets.TargetAvailabilityMissing, nil
+		case output.Status == 125:
+			return targets.TargetAvailabilityUnreachable, nil
+		case output.Status == 255 && locatorIsRemote(&locator):
+			return targets.TargetAvailabilityUnreachable, nil
+		default:
+			return 0, fmt.Errorf("could not confirm retained target availability before Restart (status %d): %s",
+				output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		}
+	}
+	if endpoint, ok := locator.ContainerEndpoint(); ok && endpoint.Engine == "container" {
+		return targets.AppleContainerAvailability(endpoint, executor, start)
+	}
+	probe, err := core.CommandOnLocator(
+		core.SshTrafficClassControl,
+		&locator,
+		sessionID,
+		[]string{"true"},
+		"probe retained target before Restart",
+	)
+	if err != nil {
+		return 0, err
+	}
+	output, err := executor.Execute(&probe)
+	if err != nil {
+		return 0, fmt.Errorf("probe retained target before Restart: %w", err)
+	}
+	switch {
+	case output.Status == 0:
+		return targets.TargetAvailabilityReachable, nil
+	case output.Status == 255 && locatorIsRemote(&locator):
+		return targets.TargetAvailabilityUnreachable, nil
+	default:
+		return 0, fmt.Errorf("could not confirm retained target availability before Restart (status %d); refusing destructive fallback: %s",
+			output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
+}
+
+func locatorIsRemote(locator *core.TargetsTargetLocator) bool {
+	switch locator.Kind {
+	case core.TargetsTargetLocatorAwsEc2,
+		core.TargetsTargetLocatorSshBare,
+		core.TargetsTargetLocatorSshHostBare,
+		core.TargetsTargetLocatorSshPodman,
+		core.TargetsTargetLocatorSshDocker,
+		core.TargetsTargetLocatorSshAppleContainer,
+		core.TargetsTargetLocatorSshNitro:
+		return true
+	}
+	return false
+}
+
+// Directory evidence shared by advisory preflight and the lifecycle decision.
+func directoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
+	command := workerstaging.DirectoryPresenceCommand(backend, directory)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, err
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("cannot inspect retained directory %s: %s", core.RustDebugString(directory), core.LossyUTF8(output.Stderr))
+	}
+	switch value := strings.TrimSpace(core.LossyUTF8(output.Stdout)); value {
+	case "present":
+		return true, nil
+	case "absent":
+		return false, nil
+	default:
+		return false, fmt.Errorf("unexpected directory presence response %s", core.RustDebugString(value))
+	}
+}
+
+func retainedContainerCheckoutAvailable(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (bool, error) {
+	exists, err := targets.RetainedWorkspaceVolumeExists(backend, sessionID, executor)
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		return true, nil
+	}
+	record := controller.State.Sessions.Index(sessionID)
+	workspace := targets.WorkspaceRoot(backend, record.ContainerWorkspace, sessionID)
+	checkouts, err := resumeCheckoutDirectories(controller, sessionID, backend)
+	if err != nil {
+		return false, err
+	}
+	paths := map[string]struct{}{}
+	if backend.Kind == core.TargetsTargetLocatorLocalPodman || backend.Kind == core.TargetsTargetLocatorSshPodman {
+		if backend.WorkspaceStorage.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorHostPath {
+			paths[backend.WorkspaceStorage.Path] = struct{}{}
+		}
+	}
+	for _, mount := range core.AppliedContainerSettingsOf(record).AdditionalMounts {
+		for _, directory := range append(slices.Clone(checkouts), workspace) {
+			if relative, ok := core.PathStripPrefix(directory, mount.Destination); ok {
+				paths[core.Join(mount.Source, relative)] = struct{}{}
+			}
+		}
+		if core.PathStartsWith(mount.Destination, workspace) {
+			paths[mount.Source] = struct{}{}
+		}
+	}
+	var host core.TargetsTargetLocator
+	switch backend.Kind {
+	case core.TargetsTargetLocatorSshHostBare,
+		core.TargetsTargetLocatorSshPodman,
+		core.TargetsTargetLocatorSshDocker,
+		core.TargetsTargetLocatorSshAppleContainer,
+		core.TargetsTargetLocatorSshNitro:
+		host = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: backend.SSH}
+	default:
+		host = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+	}
+	present := false
+	var unknown error
+	// The set orders its paths component by component, as a BTreeSet<PathBuf>.
+	ordered := slices.SortedFunc(maps.Keys(paths), core.ComparePaths)
+	for _, path := range ordered {
+		found, err := directoryAvailable(&host, path, executor)
+		if err != nil {
+			unknown = err
+			continue
+		}
+		present = present || found
+	}
+	if present {
+		return true, nil
+	}
+	if unknown != nil {
+		return false, unknown
+	}
+	return false, nil
+}
+
+func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) (bool, error) {
+	backend, _, err := controller.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	availability, err := targetAvailabilityWithStart(controller, sessionID, executor, false)
+	if err != nil {
+		return false, err
+	}
+	switch availability {
+	case targets.TargetAvailabilityUnreachable:
+		return false, errors.New("target engine is unreachable")
+	case targets.TargetAvailabilityMissing:
+		return retainedContainerCheckoutAvailable(controller, sessionID, &backend, executor)
+	}
+	_, root, err := controller.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	recovery := workerstaging.WorkerRecoveryCommand(&backend, root)
+	pending, err := executor.Execute(&recovery)
+	if err != nil {
+		return false, err
+	}
+	if pending.Status != 0 {
+		return false, errors.New("cannot inspect pending checkout recovery")
+	}
+	if strings.TrimSpace(core.LossyUTF8(pending.Stdout)) == "checkout-partial" {
+		return false, nil
+	}
+	return resumeCheckoutsPresent(controller, sessionID, &backend, executor)
+}
+
+func resumeCheckoutDirectories(controller *Controller, sessionID string, backend *core.TargetsTargetLocator) ([]string, error) {
+	checkout, err := controller.State.Checkout(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if _, managed := checkout.Effective().(core.CheckoutManagedWorkspace); managed {
+		record := controller.State.Sessions.Index(sessionID)
+		if bundle := record.ProjectBundle(&controller.Config); bundle != nil {
+			workspace := targets.WorkspaceRoot(backend, record.ContainerWorkspace, sessionID)
+			directories := make([]string, 0, len(bundle.Repositories))
+			for _, repository := range bundle.Repositories {
+				directories = append(directories, core.Join(workspace, repository.Destination))
+			}
+			return directories, nil
+		}
+	}
+	directory, err := resumeCheckoutDirectory(controller, sessionID, backend)
+	if err != nil {
+		return nil, err
+	}
+	return []string{directory}, nil
+}
+
+func resumeCheckoutsPresent(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (bool, error) {
+	present := true
+	directories, err := resumeCheckoutDirectories(controller, sessionID, backend)
+	if err != nil {
+		return false, err
+	}
+	for _, directory := range directories {
+		available, err := directoryAvailable(backend, directory, executor)
+		if err != nil {
+			return false, err
+		}
+		present = present && available
+	}
+	return present, nil
+}
+
+func resumeCheckoutDirectory(controller *Controller, sessionID string, backend *core.TargetsTargetLocator) (string, error) {
+	session := controller.State.Sessions.Index(sessionID)
+	checkout, err := controller.State.Checkout(sessionID)
+	if err != nil {
+		return "", err
+	}
+	if path, ok := checkout.ProjectDirectory(); ok {
+		return path, nil
+	}
+	root := targets.WorkspaceRoot(backend, session.ContainerWorkspace, sessionID)
+	if bundle := session.ProjectBundle(&controller.Config); bundle != nil {
+		if primary := bundle.Primary(); primary != nil {
+			return core.Join(root, primary.Destination), nil
+		}
+	}
+	return root, nil
+}
+
+// Evidence for Resume, obtained while its worker lifecycle permit is held.
+type resumeEnvironment interface{ isResumeEnvironment() }
+
+type resumeEnvironmentLiveWorker struct{}
+
+type resumeEnvironmentWorkerMissing struct{}
+
+type resumeEnvironmentParentDataMissing struct{}
+
+type resumeEnvironmentRetainedContainerMissing struct{}
+
+type resumeEnvironmentCheckoutMissing struct{}
+
+type resumeEnvironmentAbsent struct{}
+
+type resumeEnvironmentUnknown struct {
+	value error
+}
+
+func (resumeEnvironmentLiveWorker) isResumeEnvironment()               {}
+func (resumeEnvironmentWorkerMissing) isResumeEnvironment()            {}
+func (resumeEnvironmentParentDataMissing) isResumeEnvironment()        {}
+func (resumeEnvironmentRetainedContainerMissing) isResumeEnvironment() {}
+func (resumeEnvironmentCheckoutMissing) isResumeEnvironment()          {}
+func (resumeEnvironmentAbsent) isResumeEnvironment()                   {}
+func (resumeEnvironmentUnknown) isResumeEnvironment()                  {}
+
+// Evidence about one recorded placement, bound to its configured EC2 identity.
+//
+// machine and template are Rust's `Option<Machine>` and
+// `Option<TargetTemplate>`: nil is None.
+type ConfirmedTargetLoss struct {
+	target           core.TargetLocator
+	machineID        *core.MachineID
+	targetTemplateID string
+	ec2              *core.Ec2InstanceRef
+	machine          core.Machine
+	template         core.TargetTemplate
+}
+
+// The stopped raw checkout outlives its worker placement. Its reclaimed
+// environment is the durable owner of the host identity after target is cleared.
+func lossPlacement(session *core.SessionRecord) (core.TargetLocator, *core.MachineID, bool, error) {
+	if session.Target != nil {
+		return session.Target, session.MachineID, true, nil
+	}
+	if session.State != core.SessionStateStopped ||
+		session.ProjectDirectory == nil ||
+		session.ManagedWorktree != nil {
+		return nil, nil, false, nil
+	}
+	environment, err := store.SessionEnvironment(session.ID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if environment == nil {
+		return nil, nil, false, nil
+	}
+	if environment.OwnerSessionID != session.ID ||
+		!optionalStringEqual(environment.Placement.ProjectDirectory, session.ProjectDirectory) ||
+		environment.Placement.TargetTemplateID != session.TargetTemplateID ||
+		(session.MachineID != nil && !optionalMachineIDEqual(environment.Placement.MachineID, session.MachineID)) {
+		return nil, nil, false, nil
+	}
+	if environment.Placement.Target == nil {
+		return nil, nil, false, nil
+	}
+	return environment.Placement.Target, environment.Placement.MachineID, true, nil
+}
+
+func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *core.Config) bool {
+	target, machine, ok, err := lossPlacement(session)
+	if err != nil || !ok ||
+		!reflect.DeepEqual(target, c.target) ||
+		!optionalMachineIDEqual(machine, c.machineID) ||
+		session.TargetTemplateID != c.targetTemplateID {
+		return false
+	}
+	if c.ec2 == nil {
+		return PlacementNoLongerConfigured(c.target, session.TargetTemplateID, c.machineID, config)
+	}
+	var configuredMachine core.Machine
+	if c.machineID != nil {
+		configuredMachine = config.Machines[*c.machineID]
+	}
+	if !reflect.DeepEqual(c.machine, configuredMachine) ||
+		!reflect.DeepEqual(c.template, config.Targets[c.targetTemplateID]) {
+		return false
+	}
+	backend, err := targets.BackendLocator(c.target, session, config)
+	if err != nil {
+		return false
+	}
+	current, found := core.LookupEc2HostForLocator(&backend)
+	return found && reflect.DeepEqual(current, *c.ec2)
+}
+
+// Serialize loss while holding the same configuration lock used by host edits.
+func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTargetLoss) (core.SessionState, error) {
+	config, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return "", err
+	}
+	defer guard.Close()
+	current, err := store.ReadDurableSessionRecord(session.ID)
+	if err != nil {
+		return "", err
+	}
+	if current == nil {
+		return "", errors.New("session disappeared during target classification")
+	}
+	if !loss.StillMatches(current, &config) {
+		return "", errors.New("Session target changed during classification; run the command again")
+	}
+	if current.State == core.SessionStateStopped {
+		if current.UpdatedAt != session.UpdatedAt {
+			return "", errors.New("Session changed during target classification; run the command again")
+		}
+		return current.State, nil
+	}
+	write := store.MarkSessionTargetMissingIfCurrent
+	if session.State == core.SessionStateError {
+		write = store.ReconfirmSessionTargetMissingIfCurrent
+	}
+	state, ok, err := write(
+		session.ID,
+		"Session target is confirmed gone",
+		time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"),
+		session.UpdatedAt,
+	)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errors.New("Session changed during target classification; run the command again")
+	}
+	return state, nil
+}
+
+// Build removal evidence while the caller holds configuration and lifecycle admission.
+func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (ConfirmedTargetLoss, bool) {
+	if !PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, config) {
+		return ConfirmedTargetLoss{}, false
+	}
+	if session.Target == nil {
+		return ConfirmedTargetLoss{}, false
+	}
+	return ConfirmedTargetLoss{
+		target:           session.Target,
+		machineID:        session.MachineID,
+		targetTemplateID: session.TargetTemplateID,
+		ec2:              nil,
+		machine:          nil,
+		template:         config.Targets[session.TargetTemplateID],
+	}, true
+}
+
+type TargetLossClassification interface{ isTargetLossClassification() }
+
+type TargetLossClassificationReachable struct{}
+
+type TargetLossClassificationMissing struct{}
+
+type TargetLossClassificationLost struct {
+	Value *ConfirmedTargetLoss
+}
+
+func (TargetLossClassificationReachable) isTargetLossClassification() {}
+func (TargetLossClassificationMissing) isTargetLossClassification()   {}
+func (TargetLossClassificationLost) isTargetLossClassification()      {}
+
+// Classify loss only for an explicit user operation; network failure alone is unknown.
+func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.CommandExecutor) (TargetLossClassification, error) {
+	session := controller.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, errors.New("unknown session")
+	}
+	target, machineID, ok, err := lossPlacement(session)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("session has no recorded target")
+	}
+	effective := *session
+	effective.Target = target
+	effective.MachineID = machineID
+	var machine core.Machine
+	if effective.MachineID != nil {
+		machine = controller.Config.Machines[*effective.MachineID]
+	}
+	evidence := ConfirmedTargetLoss{
+		target:           target,
+		machineID:        machineID,
+		targetTemplateID: session.TargetTemplateID,
+		ec2:              nil,
+		machine:          machine,
+		template:         controller.Config.Targets[session.TargetTemplateID],
+	}
+	if PlacementNoLongerConfigured(effective.Target, session.TargetTemplateID, effective.MachineID, &controller.Config) {
+		return TargetLossClassificationLost{Value: &evidence}, nil
+	}
+	host := session.TargetTemplateID
+	if effective.MachineID != nil {
+		host = effective.MachineID.String()
+	}
+	backend, err := targets.BackendLocator(effective.Target, &effective, &controller.Config)
+	if err != nil {
+		return nil, err
+	}
+	availability, availabilityErr := targetAvailabilityForRecord(controller, &effective, executor, false)
+	if availabilityErr == nil {
+		switch availability {
+		case targets.TargetAvailabilityReachable:
+			return TargetLossClassificationReachable{}, nil
+		case targets.TargetAvailabilityMissing:
+			return TargetLossClassificationMissing{}, nil
+		}
+	}
+	unconfirmed := fmt.Sprintf("SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again", host)
+	instance, found := core.LookupEc2HostForLocator(&backend)
+	if !found {
+		if availabilityErr != nil {
+			return nil, fmt.Errorf("%s: %w", unconfirmed, availabilityErr)
+		}
+		return nil, errors.New(unconfirmed)
+	}
+	profile := "default"
+	if instance.AwsProfile != nil {
+		profile = *instance.AwsProfile
+	}
+	gone, err := ec2InstanceGone(&instance, executor)
+	if err != nil {
+		return nil, fmt.Errorf("EC2 host %s: the instance state could not be checked. Fix AWS access for region %s and profile %s, then run the command again: %w",
+			host, instance.Region, profile, err)
+	}
+	if !gone {
+		recovery := ""
+		if source, err := ResumeMoveRecoverySource(controller, sessionID); err == nil {
+			kind := "checkpoint archive"
+			if source.Notice.LiveCheckpoint {
+				kind = "live checkpoint"
+			}
+			recovery = fmt.Sprintf(" to restore from the %s taken at %s", kind, source.Notice.CreatedAt)
+		}
+		return nil, fmt.Errorf("EC2 host %s is not terminated but is unreachable. Restore access or terminate it in AWS if it is no longer needed, then run the command again%s", host, recovery)
+	}
+	evidence.ec2 = &instance
+	return TargetLossClassificationLost{Value: &evidence}, nil
+}
+
+// jsonField is `value[key]` of a serde_json Value: Null unless value is an
+// object that has key.
+func jsonField(value any, key string) any {
+	if object, ok := value.(map[string]any); ok {
+		return object[key]
+	}
+	return nil
+}
+
+// jsonString is `value.as_str()`.
+func jsonString(value any) (string, bool) {
+	text, ok := value.(string)
+	return text, ok
+}
+
+func ec2InstanceGone(instance *core.Ec2InstanceRef, executor core.CommandExecutor) (bool, error) {
+	args := []string{"--no-cli-pager", "--region", instance.Region}
+	if instance.AwsProfile != nil {
+		args = append(args, "--profile", *instance.AwsProfile)
+	}
+	args = append(args, "ec2", "describe-instances", "--instance-ids", instance.InstanceID, "--output", "json")
+	command := core.NewCommandSpec("aws", args).WithPurpose("classify EC2 instance for Resume")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, fmt.Errorf("query EC2 instance state: %w", err)
+	}
+	stderr := core.LossyUTF8(output.Stderr)
+	if output.Status != 0 && strings.Contains(stderr, "An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation") {
+		if instance.Account == nil || *instance.Account == "" {
+			return false, errors.New("EC2 host record has no account; instance absence is unconfirmed")
+		}
+		account := *instance.Account
+		args := []string{"--no-cli-pager", "--region", instance.Region}
+		if instance.AwsProfile != nil {
+			args = append(args, "--profile", *instance.AwsProfile)
+		}
+		args = append(args, "sts", "get-caller-identity", "--output", "json")
+		verify := core.NewCommandSpec("aws", args).WithPurpose("verify EC2 account for Resume")
+		identity, err := executor.Execute(&verify)
+		if err != nil {
+			return false, err
+		}
+		if identity.Status != 0 {
+			return false, errors.New("AWS caller identity query failed")
+		}
+		var decoded any
+		if err := json.Unmarshal(identity.Stdout, &decoded); err != nil {
+			return false, fmt.Errorf("decode AWS caller identity: %w", err)
+		}
+		if actual, ok := jsonString(jsonField(decoded, "Account")); !ok || actual != account {
+			return false, errors.New("AWS caller account does not match EC2 host record")
+		}
+		return true, nil
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("EC2 instance state query failed: %s", strings.TrimSpace(stderr))
+	}
+	var response any
+	if err := json.Unmarshal(output.Stdout, &response); err != nil {
+		return false, fmt.Errorf("decode EC2 instance state: %w", err)
+	}
+	reservations, ok := jsonField(response, "Reservations").([]any)
+	if !ok {
+		return false, errors.New("EC2 response missing reservations")
+	}
+	var instances []any
+	for _, reservation := range reservations {
+		if listed, ok := jsonField(reservation, "Instances").([]any); ok {
+			instances = append(instances, listed...)
+		}
+	}
+	if len(instances) != 1 {
+		return false, errors.New("EC2 response does not identify the requested instance")
+	}
+	if id, ok := jsonString(jsonField(instances[0], "InstanceId")); !ok || id != instance.InstanceID {
+		return false, errors.New("EC2 response does not identify the requested instance")
+	}
+	state, ok := jsonString(jsonField(jsonField(instances[0], "State"), "Name"))
+	if !ok {
+		return false, errors.New("EC2 response missing instance state")
+	}
+	if state == "shutting-down" {
+		return false, errors.New("the EC2 instance is still shutting down; retry shortly")
+	}
+	return state == "terminated", nil
+}
+
+func classifyResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) resumeEnvironment {
+	return classifyResumeEnvironmentWithEC2Lookup(ctx, controller, sessionID, executor, core.LookupEc2HostForLocator)
+}
+
+func classifyResumeEnvironmentWithEC2Lookup(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor, lookup func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)) resumeEnvironment {
+	environment, err := probeResumeEnvironment(ctx, controller, sessionID, executor, lookup)
+	if err != nil {
+		return resumeEnvironmentUnknown{value: err}
+	}
+	return environment
+}
+
+func probeResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor, lookup func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)) (resumeEnvironment, error) {
+	backend, root, err := controller.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	availability, err := TargetAvailability(controller, sessionID, executor)
+	if err != nil {
+		return nil, err
+	}
+	switch availability {
+	case targets.TargetAvailabilityMissing:
+		available, err := retainedContainerCheckoutAvailable(controller, sessionID, &backend, executor)
+		if err != nil {
+			return nil, err
+		}
+		if available {
+			return resumeEnvironmentRetainedContainerMissing{}, nil
+		}
+		return resumeEnvironmentAbsent{}, nil
+	case targets.TargetAvailabilityUnreachable:
+		if instance, found := lookup(&backend); found {
+			gone, err := ec2InstanceGone(&instance, executor)
+			if err != nil {
+				return nil, err
+			}
+			if gone {
+				return resumeEnvironmentAbsent{}, nil
+			}
+		}
+		return nil, errors.New("the target engine is unreachable")
+	}
+	output, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root)
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("worker liveness probe failed: %s", core.LossyUTF8(output.Stderr))
+	}
+	var live bool
+	switch value := strings.TrimSpace(core.LossyUTF8(output.Stdout)); value {
+	case "alive", "starting":
+		live = true
+	case "dead":
+		live = false
+	default:
+		return nil, fmt.Errorf("unexpected worker liveness response %s", core.RustDebugString(value))
+	}
+	checkout, err := resumeCheckoutsPresent(controller, sessionID, &backend, executor)
+	if err != nil {
+		return nil, err
+	}
+	recoveryCommand := workerstaging.WorkerRecoveryCommand(&backend, root)
+	output, err = executor.Execute(&recoveryCommand)
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("cannot inspect retained parent runtime: %s", core.LossyUTF8(output.Stderr))
+	}
+	recovery := strings.TrimSpace(core.LossyUTF8(output.Stdout))
+	if live && recovery != "checkout-partial" {
+		if checkout {
+			return resumeEnvironmentLiveWorker{}, nil
+		}
+		return resumeEnvironmentCheckoutMissing{}, nil
+	}
+	var runtime bool
+	switch recovery {
+	case "partial":
+		if checkout {
+			return resumeEnvironmentParentDataMissing{}, nil
+		}
+		return resumeEnvironmentCheckoutMissing{}, nil
+	case "checkout-partial":
+		return resumeEnvironmentCheckoutMissing{}, nil
+	case "recoverable":
+		runtime = true
+	case "nothing", "absent":
+		runtime = false
+	default:
+		return nil, fmt.Errorf("unexpected parent runtime response %s", core.RustDebugString(recovery))
+	}
+	session := controller.State.Sessions.Index(sessionID)
+	profile, err := controller.Config.NamedProfile(session.LastProfile)
+	if err != nil {
+		return nil, err
+	}
+	native, err := directoryAvailable(&backend, targets.TargetProfileHome(&backend, sessionID, &profile), executor)
+	if err != nil {
+		return nil, err
+	}
+	_, hasEngine := backend.ContainerEngine()
+	switch {
+	case !checkout && !runtime && !native && !hasEngine:
+		return resumeEnvironmentAbsent{}, nil
+	case !checkout:
+		return resumeEnvironmentCheckoutMissing{}, nil
+	case (!runtime || !native) && session.NativeSessionID != nil:
+		return resumeEnvironmentParentDataMissing{}, nil
+	default:
+		return resumeEnvironmentWorkerMissing{}, nil
+	}
+}

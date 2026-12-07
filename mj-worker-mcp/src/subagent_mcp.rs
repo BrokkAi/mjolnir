@@ -905,7 +905,7 @@ fn review_tool_definitions() -> Vec<Value> {
         tool(
             "request_review",
             "Request review of committed work before pushing. Reviews HEAD of each worktree in `paths` together, in one review (default: the repository that contains your working directory). The verdict arrives later as a Mjolnir message.",
-            json!({"type":"object","properties":{"paths":{"type":"array","minItems":1,"items":{"type":"string"},"description":"Worktrees of workspace repositories to review together."}},"additionalProperties":false}),
+            json!({"type":"object","properties":{"paths":{"type":"array","minItems":1,"items":{"type":"string"},"description":"Worktrees of workspace repositories to review together."},"base":{"type":"string","enum":["auto","default"],"description":"Comparison base for this review. Omit or pass \"auto\" to use a published remote prerequisite branch when stacked on a non-default branch; pass \"default\" to review the full diff against the repository's default branch (required before pushing a stacked branch directly to the default branch)."}},"additionalProperties":false}),
         ),
         tool(
             "override_review",
@@ -950,6 +950,14 @@ fn review_tool_definitions() -> Vec<Value> {
 #[serde(deny_unknown_fields)]
 struct RequestReviewArgs {
     paths: Option<Vec<String>>,
+    base: Option<ReviewBase>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewBase {
+    Auto,
+    Default,
 }
 
 #[derive(serde::Deserialize)]
@@ -980,7 +988,9 @@ fn review_action(name: &str, arguments: Value) -> Result<SubagentToolAction> {
             if arguments.get("path").is_some() {
                 bail!("request_review now takes `paths`, a list of worktrees to review together");
             }
-            let paths = serde_json::from_value::<RequestReviewArgs>(arguments)?.paths;
+            let args = serde_json::from_value::<RequestReviewArgs>(arguments)?;
+            let default_base = matches!(args.base, Some(ReviewBase::Default));
+            let paths = args.paths;
             if paths.as_ref().is_some_and(Vec::is_empty) {
                 bail!(
                     "request_review paths cannot be empty; omit it for the repository of your working directory"
@@ -990,7 +1000,10 @@ fn review_action(name: &str, arguments: Value) -> Result<SubagentToolAction> {
             if paths.iter().any(|path| path.trim().is_empty()) {
                 bail!("request_review paths cannot contain an empty path");
             }
-            SubagentToolAction::RequestReview { paths }
+            SubagentToolAction::RequestReview {
+                paths,
+                default_base,
+            }
         }
         "override_review" => {
             if arguments.get("reason").is_some() && arguments.get("overrides").is_none() {
@@ -1159,6 +1172,22 @@ fn read_only(mut tool: Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn review_base_arguments_are_validated() {
+        for (value, expected) in [
+            (serde_json::json!({}), false),
+            (serde_json::json!({"base":"auto"}), false),
+            (serde_json::json!({"base":"default"}), true),
+        ] {
+            assert!(
+                matches!(super::review_action("request_review", value).unwrap(), mj_core::subagent::SubagentToolAction::RequestReview { default_base, .. } if default_base == expected)
+            );
+        }
+        assert!(
+            super::review_action("request_review", serde_json::json!({"base":"other"})).is_err()
+        );
+    }
+
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -1326,12 +1355,16 @@ mod tests {
             (
                 json!({"name":"request_review","arguments":{"paths":["/workspace","/other"]}}),
                 SubagentToolAction::RequestReview {
+                    default_base: false,
                     paths: vec!["/workspace".into(), "/other".into()],
                 },
             ),
             (
                 json!({"name":"request_review","arguments":{}}),
-                SubagentToolAction::RequestReview { paths: Vec::new() },
+                SubagentToolAction::RequestReview {
+                    paths: Vec::new(),
+                    default_base: false,
+                },
             ),
             (
                 json!({"name":"override_review","arguments":{"overrides":[

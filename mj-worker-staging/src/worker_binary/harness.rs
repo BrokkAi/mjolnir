@@ -207,7 +207,9 @@ fn profile_configuration_entries(harness: HarnessKind) -> Vec<(&'static str, boo
         ],
         // Stage only the SDK composition patch, never sessions or credentials.
         // Mjolnir owns the separate home-level patch for subagent policy.
-        mj_core::config::HarnessKind::Dsh => &[("dsh-home/profiles/sdk/cordis.patch.yml", false)],
+        mj_core::config::HarnessKind::Dsh => {
+            &[(mj_core::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH, false)]
+        }
         mj_core::config::HarnessKind::Mcode => &[],
     };
     harness_files

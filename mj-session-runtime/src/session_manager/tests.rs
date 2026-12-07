@@ -7735,7 +7735,10 @@ async fn idle_suspend_preserves_active_reviewer() {
     let reviewer_handle = handle.clone();
     let reviewer = mj_core::runtime::spawn(async move {
         reviewer_handle
-            .reviewer(ReviewerAction::CaptureDelta { repositories: None })
+            .reviewer(ReviewerAction::CaptureDelta {
+                repositories: None,
+                default_base: false,
+            })
             .await
     });
     tokio::time::timeout(Duration::from_secs(10), async {

@@ -47,12 +47,14 @@ fn candidate_names(program: &str) -> Vec<String> {
 pub fn find_program_on_path(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let path = path?;
     let names = candidate_names(program);
-    std::env::split_paths(path).find_map(|directory| {
-        names
-            .iter()
-            .map(|name| directory.join(name))
-            .find(|candidate| candidate.is_file())
-    })
+    std::env::split_paths(path)
+        .filter(|directory| !cfg!(windows) || !directory.as_os_str().is_empty())
+        .find_map(|directory| {
+            names
+                .iter()
+                .map(|name| directory.join(name))
+                .find(|candidate| candidate.is_file())
+        })
 }
 
 /// Whether `path` is a file this process could run: on Unix, one with an
@@ -76,12 +78,14 @@ pub fn is_executable_file(path: &std::path::Path) -> bool {
 pub fn find_executable_on_path(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let path = path?;
     let names = candidate_names(program);
-    std::env::split_paths(path).find_map(|directory| {
-        names
-            .iter()
-            .map(|name| directory.join(name))
-            .find(|candidate| is_executable_file(candidate))
-    })
+    std::env::split_paths(path)
+        .filter(|directory| !cfg!(windows) || !directory.as_os_str().is_empty())
+        .find_map(|directory| {
+            names
+                .iter()
+                .map(|name| directory.join(name))
+                .find(|candidate| is_executable_file(candidate))
+        })
 }
 
 /// An ambient Antigravity CLI (`agy`), including its conventional install
@@ -151,6 +155,19 @@ mod tests {
             "{found:?}"
         );
         assert_eq!(find_program_on_path("podman", Some(&path)), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn empty_path_does_not_search_current_directory() {
+        let fixture = tempfile::Builder::new()
+            .prefix("mj-empty-path-")
+            .suffix(".exe")
+            .tempfile_in(std::env::current_dir().unwrap())
+            .unwrap();
+        let name = fixture.path().file_stem().unwrap().to_str().unwrap();
+        assert!(find_program_on_path(name, Some(OsStr::new(""))).is_none());
+        assert!(find_executable_on_path(name, Some(OsStr::new(""))).is_none());
     }
 
     #[cfg(unix)]

@@ -157,6 +157,30 @@ impl RuntimeState {
         Ok(())
     }
 
+    /// The registration gate's read side for a session that borrows its
+    /// owner's checkout, or nothing for a session that owns its environment.
+    fn borrower_resume_guard(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
+        let borrower = self.owner().controller().state.owns_environment(session_id) == Some(false);
+        if !borrower {
+            return Ok(None);
+        }
+        let Some(gate) = self.borrower_registration_gate(session_id) else {
+            return Ok(None);
+        };
+        gate.try_read_owned().map(Some).map_err(|_| {
+            mj_core::refusal::Refusal::precondition(
+                mj_core::state::borrow_machine::repair_refusal(
+                    mj_core::subagent::SubagentKind::Worker,
+                )
+                .to_string(),
+            )
+            .into()
+        })
+    }
+
     pub(crate) fn start_resume_session(
         self: &Arc<Self>,
         request: ResumeSessionRequest,
@@ -181,6 +205,11 @@ impl RuntimeState {
                 }
                 guard = self.workspace_resume_gate(&request.workspace_id).read_owned() => guard,
             };
+            // Resuming a borrower attaches it to its owner's checkout, as a
+            // registration does, so it takes the registration gate's read side
+            // for as long as the resume runs. It is refused only while a
+            // suspend-blocker repair holds the gate.
+            let _borrower_guard = self.borrower_resume_guard(&request.session_id)?;
             let retry = blocking({
                 let id = request.session_id.clone();
                 move || mj_controller::database::read_failed_launch_record(&id)
@@ -236,6 +265,7 @@ impl RuntimeState {
                     Some(acceptance),
                     move |state, session_id, control, _session_admission| async move {
                         let _admission = _admission;
+                        let _borrower_guard = _borrower_guard;
                         let session = blocking({
                             let session_id = session_id.clone();
                             move || {

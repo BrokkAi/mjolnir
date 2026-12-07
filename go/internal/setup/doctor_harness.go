@@ -1,0 +1,1030 @@
+// Port of mj-setup/src/doctor.rs (the harness, secret, sub-agent policy, Podman and Docker checks).
+
+package setup
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+func harnessChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+	cfg, gap := harnessStatusConfig(config)
+	if gap != nil {
+		if newer, ok := gap.(configGapNewerVersion); ok {
+			return []DoctorCheck{newerConfigSkip("harness.profiles", "Harness profiles", newer.value)}
+		}
+		return []DoctorCheck{DoctorCheckFixable(
+			"harness.profiles",
+			"Harness profiles",
+			fmt.Sprintf("Harness homes cannot be checked until %s.", configGapAwaited(gap)),
+			configGapRemediation(gap),
+		)}
+	}
+	if len(cfg.Profiles) == 0 {
+		return []DoctorCheck{DoctorCheckFixable(
+			"harness.profiles",
+			"Harness profiles",
+			"No harness profiles are configured.",
+			fmt.Sprintf(
+				"Open Mjolnir, press %s for Settings, and choose Agent Profiles to detect accounts or add a profile.",
+				settingsKey(cfg),
+			),
+		)}
+	}
+	var checks []DoctorCheck
+	for _, id := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+		profile := cfg.Profiles[id]
+		check := harnessProfileCheck(id, &profile, executor)
+		check.Detail = profileSummary(&profile) + " " + check.Detail
+		checks = append(checks, check)
+		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
+	}
+	return checks
+}
+
+// What AWS credentials a Bedrock profile's sessions receive. Without a
+// `[profiles.<id>.aws]` role they receive the controller host's own
+// credentials; with one, credentials limited to the role, which is tested
+// here with a real `AssumeRole` call so a broken trust policy or policy
+// shows up before a session fails to start. A target the role cannot apply
+// to (raw local, EC2, or one that sets its own AWS credentials) is reported
+// by itself with the reason, whether or not another target is scoped.
+func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[string]core.TargetTemplate, executor core.CommandExecutor) []DoctorCheck {
+	if !profile.Enabled {
+		return nil
+	}
+	checkID := fmt.Sprintf("harness.%s.aws-scope", id)
+	title := fmt.Sprintf("AWS credentials for profile %s", id)
+	if !targets.IsBedrock(profile) {
+		// Sessions run, without scoping; they are not refused.
+		role := profile.AWS
+		if role == nil {
+			return nil
+		}
+		return []DoctorCheck{doctorCheckWarning(
+			checkID,
+			title,
+			fmt.Sprintf(
+				"[profiles.%s.aws] names %s, but %s, so it has no effect. Sessions run without role-scoped credentials.",
+				id, role.RoleARN, targets.CredentialsWithheldNotBedrock.WhyARoleCannotApply(),
+			),
+			fmt.Sprintf(
+				"Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.",
+				id,
+			),
+		)}
+	}
+	// The same question launch and the sync ask, per configured target.
+	var receiving []string
+	type withheldTarget struct {
+		id     string
+		reason targets.CredentialsWithheld
+	}
+	var withheld []withheldTarget
+	for _, targetID := range slices.Sorted(maps.Keys(targetsArg)) {
+		template := targetsArg[targetID]
+		environment := core.TargetRuntimeSettingsFromTemplate(template).Environment
+		reason, refused := targets.CredentialsWithheldFor(profile, targets.SessionHostFromTargetTemplate(template), environment)
+		if !refused {
+			receiving = append(receiving, targetID)
+		} else {
+			withheld = append(withheld, withheldTarget{targetID, reason})
+		}
+	}
+	role := profile.AWS
+	if role == nil {
+		if len(receiving) == 0 {
+			return nil
+		}
+		return []DoctorCheck{doctorCheckWarning(
+			checkID,
+			title,
+			fmt.Sprintf(
+				"Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.",
+				strings.Join(receiving, ", "),
+			),
+			fmt.Sprintf(
+				"Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.%s.aws] role_arn = \"arn:aws:iam::<account>:role/<name>\"`. Sessions then receive short-lived credentials limited to that role and to a Bedrock-only session policy.",
+				id,
+			),
+		)}
+	}
+	var checks []DoctorCheck
+	for _, entry := range withheld {
+		checks = append(checks, doctorCheckWarning(
+			fmt.Sprintf("%s.%s", checkID, entry.id),
+			fmt.Sprintf("AWS credentials for profile %s on target %s", id, entry.id),
+			fmt.Sprintf(
+				"[profiles.%s.aws] names %s, but it has no effect on sessions on target %s: %s. Those sessions run with that target's own AWS identity, not role-scoped credentials.",
+				id, role.RoleARN, entry.id, entry.reason.WhyARoleCannotApply(),
+			),
+			"Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.",
+		))
+	}
+	if len(receiving) == 0 {
+		return checks
+	}
+	source, err := targets.SelectedSource(profile)
+	if err != nil {
+		checks = append(checks, DoctorCheckFixable(
+			checkID,
+			title,
+			fmt.Sprintf("The profile's AWS identity could not be selected: %s", strings.Join(core.ErrorChain(err), ": ")),
+			"Fix the profile's Codex configuration or AWS_PROFILE setting.",
+		))
+		return checks
+	}
+	credentials, err := targets.Probe(&source, executor)
+	if err == nil {
+		until := ""
+		if millis, ok := credentials.ExpiresAtEpochMillis(); ok {
+			if at, ok := harnessChronoMillisDisplay(millis); ok {
+				until = fmt.Sprintf(" Those credentials last until %s.", at)
+			}
+		}
+		checks = append(checks, doctorCheckReady(
+			checkID,
+			title,
+			fmt.Sprintf(
+				"The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.%s",
+				role.RoleARN, strings.Join(receiving, ", "), until,
+			),
+		))
+		return checks
+	}
+	awsProfile, ok := source.Environment["AWS_PROFILE"]
+	if !ok {
+		awsProfile = "default"
+	}
+	sourceIdentity := ""
+	if role.SourceIdentity {
+		sourceIdentity = " with sts:SetSourceIdentity allowed (source_identity is on)"
+	}
+	checks = append(checks, DoctorCheckFixable(
+		checkID,
+		title,
+		strings.Join(core.ErrorChain(err), ": "),
+		fmt.Sprintf(
+			"Make the controller's AWS login (profile %s) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy%s. Sessions on this profile are refused until then.",
+			awsProfile, sourceIdentity,
+		),
+	))
+	return checks
+}
+
+// harnessChronoMillisDisplay is chrono's `DateTime::<Utc>::from_timestamp_millis`
+// followed by its Display: `2099-01-01 00:00:00 UTC`, with the fraction when
+// the time has one. False when chrono's range (years -262143 to 262142)
+// does not hold the instant.
+func harnessChronoMillisDisplay(millis int64) (string, bool) {
+	if millis < -8334601228800000 || millis > 8210266876799999 {
+		return "", false
+	}
+	at := time.UnixMilli(millis).UTC()
+	text := core.FormatChronoYear(at.Year()) + at.Format("-01-02 15:04:05")
+	if nanos := at.Nanosecond(); nanos != 0 {
+		text += fmt.Sprintf(".%03d", nanos/1_000_000)
+	}
+	return text + " UTC", true
+}
+
+// Login failures observed by the running daemon, even when a local file
+// still exists and claims hours of lifetime.
+func LoginChecks(failures map[string]string) []DoctorCheck {
+	var checks []DoctorCheck
+	for _, id := range slices.Sorted(maps.Keys(failures)) {
+		checks = append(checks, DoctorCheckFixable(
+			fmt.Sprintf("harness.%s.login", id),
+			fmt.Sprintf("Harness profile %s login", id),
+			failures[id],
+			fmt.Sprintf("Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.", id),
+		))
+	}
+	return checks
+}
+
+// The readiness of one profile: its home, and whether it can authenticate.
+func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.CommandExecutor) DoctorCheck {
+	title := fmt.Sprintf("Harness profile %s", id)
+	checkID := fmt.Sprintf("harness.%s", id)
+	if !profile.Enabled {
+		return doctorCheckReady(
+			checkID,
+			title,
+			"Profile is disabled; home and authentication checks were skipped.",
+		)
+	}
+	// Rust's `Path::is_dir`: false for anything that cannot be inspected.
+	if info, err := os.Stat(profile.Home); err != nil || !info.IsDir() {
+		// A harness without a login never creates its home itself.
+		var remediation string
+		if _, ok := profile.Kind.APIKeyVariable(); ok {
+			remediation = fmt.Sprintf(
+				"Create %s. It needs no login; it holds the profile's optional %s and, when DSH runs there, the key DSH saves.",
+				profile.Home, profile.Kind.AgentInstructionsFile(),
+			)
+		} else {
+			remediation = fmt.Sprintf(
+				"%s If this profile should use an existing installation, select its home in Setup.",
+				harnessLoginRemediation(id, profile),
+			)
+		}
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			fmt.Sprintf("%s does not exist", profile.Home),
+			remediation,
+		)
+	}
+	if err := profile.EnsureReady(id); err != nil {
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			strings.Join(core.ErrorChain(err), ": "),
+			"Make the change named above. Sessions on this profile are refused until then; the rest of Mjolnir keeps working.",
+		)
+	}
+	scheme := profile.AuthScheme()
+	if _, chain := scheme.(core.AuthSchemeAwsCredentialChain); chain {
+		return awsHarnessAuthenticationCheck(id, profile, executor)
+	}
+	// OpenCode keeps its logins in its own database; a database it cannot
+	// read is reported as itself, not as a missing login.
+	if _, store := scheme.(core.AuthSchemeNativeLoginStore); store {
+		if _, err := accounts.ProfileLogins(profile); err != nil {
+			return DoctorCheckFixable(
+				checkID,
+				title,
+				strings.Join(core.ErrorChain(err), ": "),
+				"Check that the OpenCode database is readable by this user. Sessions on this profile fail to start until it is.",
+			)
+		}
+	}
+	if !accounts.HarnessIsAuthenticatedWithExecutor(profile, executor) {
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			fmt.Sprintf("No usable authentication was detected for %s", profile.Home),
+			harnessLoginRemediation(id, profile),
+		)
+	}
+	environmentLogins := profile.OpencodeEnvironmentLogins()
+	fromEnvironment := ""
+	if len(environmentLogins) != 0 {
+		fromEnvironment = fmt.Sprintf("; provider keys from the environment: %s", strings.Join(environmentLogins, ", "))
+	}
+	return doctorCheckReady(
+		checkID,
+		title,
+		fmt.Sprintf("%s is present and authentication is available%s", profile.Home, fromEnvironment),
+	)
+}
+
+// Probe the same AWS environment the harness uses, without requiring a native
+// Claude or Codex login. The CLI is optional for SDK credential chains.
+func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, executor core.CommandExecutor) DoctorCheck {
+	checkID := fmt.Sprintf("harness.%s", id)
+	title := fmt.Sprintf("Harness profile %s", id)
+	if token, ok := profile.Environment.Get("AWS_BEARER_TOKEN_BEDROCK"); ok && strings.TrimSpace(token) != "" {
+		return doctorCheckReady(checkID, title, "An Amazon Bedrock API key is available.")
+	}
+	command := core.NewCommandSpec("aws", []string{"sts", "get-caller-identity", "--output", "json"}).
+		WithPurpose("check harness AWS credentials")
+	command.Env = maps.Clone(profile.Environment.Resolved())
+	output, err := executor.Execute(&command)
+	switch {
+	case err != nil:
+		return doctorCheckWarning(
+			checkID,
+			title,
+			fmt.Sprintf(
+				"The profile uses the AWS credential chain, but doctor could not probe it: %s",
+				strings.Join(core.ErrorChain(err), ": "),
+			),
+			"Install the AWS CLI to let doctor verify the chain, or verify the profile's AWS credentials through the harness. Native harness login is not required.",
+		)
+	case output.Status == 0:
+		return doctorCheckReady(
+			checkID,
+			title,
+			"The AWS credential chain is available; model access is checked by the harness.",
+		)
+	default:
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			fmt.Sprintf(
+				"The AWS credential chain failed (exit %d): %s",
+				output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)),
+			),
+			"Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.",
+		)
+	}
+}
+
+// One sentence saying what a profile is: its harness, where its quota comes
+// from, and whether sub-agents may use it. Quota ranking and
+// delegation both depend on these, and none of them shows in the profile's
+// own table in config.toml.
+func profileSummary(profile *core.HarnessProfile) string {
+	delegation := "disabled, so sub-agents do not use it"
+	if profile.Enabled {
+		delegation = "sub-agents may use it"
+	}
+	return fmt.Sprintf("%s; %s; %s.", profile.Kind.DisplayName(), profileQuotaSource(profile), delegation)
+}
+
+// Where a profile's quota report comes from, in the terms the quota refresh
+// uses: a Codex profile reads ChatGPT's quota only through Codex's own
+// OpenAI login.
+func profileQuotaSource(profile *core.HarnessProfile) string {
+	if _, chain := profile.AuthScheme().(core.AuthSchemeAwsCredentialChain); chain {
+		return "Amazon Bedrock usage billing"
+	}
+	switch profile.Kind {
+	case core.HarnessKindClaude:
+		return "Claude subscription quota"
+	case core.HarnessKindMcode:
+		return "M Plan usage API"
+	case core.HarnessKindCodex:
+		switch source := core.CodexQuotaSourceOfProfile(*profile).(type) {
+		case core.CodexQuotaSourceChatGptLogin:
+			return "ChatGPT subscription quota"
+		case core.CodexQuotaSourceProvider:
+			if accounts.ServesQuota(source.Value.Host) {
+				return fmt.Sprintf("quota from %s", source.Value.Host)
+			}
+			return fmt.Sprintf(
+				"pay-per-use through %s, counted as 100%% left when choosing a sub-agent's profile",
+				source.Value.Host,
+			)
+		case core.CodexQuotaSourceUsagePriced:
+			return fmt.Sprintf(
+				"no quota for provider %s, counted as 100%% left when choosing a sub-agent's profile",
+				core.RustDebugString(source.Provider),
+			)
+		case core.CodexQuotaSourceUnreadable:
+			return fmt.Sprintf("its Codex config.toml could not be read (%s)", source.Value)
+		}
+	}
+	return fmt.Sprintf("quota as %s reports it", profile.Kind.DisplayName())
+}
+
+// The secrets file's permissions, and credentials written into `config.toml`
+// as plain text that belong in it instead.
+//
+// `config.toml` is copied into isolated instances, pasted into bug reports,
+// and read by agents diagnosing a setup, so a credential in it travels with
+// it. `secrets.toml` beside it is read only when a reference names one of
+// its entries and is never copied with the configuration.
+func secretChecks(config configStatus, configPath string) []DoctorCheck {
+	var checks []DoctorCheck
+	secrets := core.SecretsPathBeside(configPath)
+	// Rust's `Path::exists`: false for anything that cannot be inspected.
+	if _, err := os.Stat(secrets); err == nil {
+		problem, found, err := core.SecretsPermissionProblem(secrets)
+		switch {
+		case err != nil:
+			checks = append(checks, doctorCheckWarning(
+				"secrets.file",
+				"Secrets file",
+				strings.Join(core.ErrorChain(err), ": "),
+				"Make the file readable by the user running Mjolnir.",
+			))
+		case found:
+			checks = append(checks, doctorCheckWarning(
+				"secrets.file",
+				"Secrets file",
+				problem,
+				fmt.Sprintf("Run `chmod 600 %s`.", secrets),
+			))
+		default:
+			checks = append(checks, doctorCheckReady(
+				"secrets.file",
+				"Secrets file",
+				fmt.Sprintf("%s is readable only by its owner", secrets),
+			))
+		}
+	}
+	cfg, gap := harnessStatusConfig(config)
+	if gap != nil {
+		return checks
+	}
+	// A profile's own references are reported with the rest of its
+	// readiness, in its harness check.
+	targetIDs := slices.Sorted(maps.Keys(cfg.Targets))
+	for _, id := range targetIDs {
+		if err := cfg.Targets[id].EnsureReady(id); err != nil {
+			checks = append(checks, DoctorCheckFixable(
+				fmt.Sprintf("targets.%s.environment", id),
+				fmt.Sprintf("Target %s environment", id),
+				strings.Join(core.ErrorChain(err), ": "),
+				"Make the change named above. Sessions on this target are refused until then.",
+			))
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+		profile := cfg.Profiles[id]
+		if check, ok := plainTextCredentialCheck(fmt.Sprintf("profiles.%s", id), &profile.Environment, secrets); ok {
+			checks = append(checks, check)
+		}
+	}
+	for _, id := range targetIDs {
+		container := cfg.Targets[id].Container()
+		if container == nil {
+			continue
+		}
+		if check, ok := plainTextCredentialCheck(fmt.Sprintf("targets.%s", id), &container.Environment, secrets); ok {
+			checks = append(checks, check)
+		}
+	}
+	return checks
+}
+
+// A warning naming each literal environment value under `owner` whose
+// variable name suggests a credential.
+func plainTextCredentialCheck(owner string, environment *core.Environment, secrets string) (DoctorCheck, bool) {
+	sources := environment.Sources()
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		if !sources[name].IsReference() && core.LooksLikeCredential(name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return DoctorCheck{}, false
+	}
+	example := names[0]
+	return doctorCheckWarning(
+		fmt.Sprintf("%s.secrets", owner),
+		"Credentials in config.toml",
+		fmt.Sprintf(
+			"[%s.environment] holds %s as plain text; config.toml is copied into isolated instances and read as ordinary configuration",
+			owner, strings.Join(names, ", "),
+		),
+		fmt.Sprintf(
+			"Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.",
+			secrets, example, example, example, example,
+		),
+	), true
+}
+
+// Report the shared sub-agent limit and enabled-profile behavior.
+func subagentPolicyChecks(config configStatus) []DoctorCheck {
+	cfg, gap := harnessStatusConfig(config)
+	if gap != nil {
+		return nil
+	}
+	return []DoctorCheck{subagentPolicyCheck(cfg)}
+}
+
+// How many sub-agents a session may start, and on which profiles. Whether a
+// given session uses Mjolnir sub-agents at all is a per-session choice, not
+// a global policy, so this check only describes the shared limits.
+func subagentPolicyCheck(config *core.Config) DoctorCheck {
+	detail := fmt.Sprintf(
+		"Claude, Codex, DSH, and OpenCode sessions may opt in, up to %d sub-agents at once per session. Sub-agents may use any enabled profile that offers the configured model and effort.",
+		config.Subagents.MaxConcurrent,
+	)
+	return doctorCheckReady("subagents.policy", "Sub-agent policy", detail)
+}
+
+// Point an unauthenticated profile at `mj login`, which already knows how to
+// sign each harness in.
+//
+// The program and arguments below are named only for the reader's benefit;
+// the actual `mj login` path prefers ACP and uses this CLI command as its
+// fallback, so this text should mention both rather than claim only one.
+func harnessLoginRemediation(id string, profile *core.HarnessProfile) string {
+	program, arguments, err := core.LoginCommand(profile)
+	if err != nil {
+		// An API-key profile has no login to recommend; say what is missing
+		// instead. The authentication gate normally passes such a profile, so
+		// this text appears only when its configuration file is absent.
+		return fmt.Sprintf("%s Check %s.", core.ErrorChain(err)[0], profile.Home)
+	}
+	login := fmt.Sprintf(
+		"Run `mj login --profile %s`; it signs in through the harness's ACP flow or its CLI (`%s %s` against %s).",
+		id, program, strings.Join(arguments, " "), profile.Home,
+	)
+	if profile.Kind == core.HarnessKindOpenCode {
+		return fmt.Sprintf(
+			"%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `mj daemon restart`.",
+			login,
+		)
+	}
+	return login
+}
+
+// Host Podman prerequisites, then one image check per `local-podman` target.
+//
+// The image checks run only after the host preflight passes, because a broken
+// Podman installation already reports its own actionable check.
+func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool, platform *targets.ApplePlatform) []DoctorCheck {
+	cfg, gap := harnessStatusConfig(config)
+	var effective configStatus
+	explicit := false
+	if gap != nil {
+		effective = harnessStatusOf(nil, gap)
+	} else {
+		local := cfg.WithLocalTargets()
+		effective = harnessStatusOf(&local, nil)
+		for _, entry := range localPodmanTargets(cfg) {
+			if cfg.ConfiguresTarget(entry.V0) {
+				explicit = true
+				break
+			}
+		}
+	}
+	preflight := builtinTargetAvailability(
+		podmanCheck(effective, executor, platform),
+		explicit,
+		"Podman",
+		"podman",
+	)
+	preflightPassed := preflight.Status == CheckStatusReady
+	checks := []DoctorCheck{preflight}
+	if preflightPassed {
+		for _, entry := range podmanImageChecks(effective, executor, smoke) {
+			checks = append(checks, builtinImageCheck(config, entry.V0, entry.V1, smoke))
+		}
+	}
+	return checks
+}
+
+// An image check for a standard local target the user never configured.
+// The dashboard downloads that image itself when it starts, so a missing
+// image is a warning rather than a fault.
+func builtinImageCheck(config configStatus, targetID string, check DoctorCheck, smoke bool) DoctorCheck {
+	explicit := false
+	if cfg, gap := harnessStatusConfig(config); gap == nil {
+		explicit = cfg.ConfiguresTarget(targetID)
+	}
+	// A requested smoke test that fails is a runtime fault, not a missing
+	// image the dashboard would download (#1152).
+	if smoke || explicit || check.Status != CheckStatusFixable {
+		return check
+	}
+	remediation := ""
+	if check.Remediation != nil {
+		remediation = *check.Remediation
+	}
+	return doctorCheckWarning(
+		check.ID,
+		check.Title,
+		fmt.Sprintf(
+			"%s (built-in `%s` target; the dashboard downloads its image when it starts)",
+			check.Detail, targetID,
+		),
+		remediation,
+	)
+}
+
+// Doctor checks the same target set the dashboard lists: the configured
+// targets plus the standard local ones [`Config::with_local_targets`]
+// supplies whether or not their engine is installed. A standard target whose
+// engine is missing or not running is reported as unavailable, as the
+// dashboard's Targets pane marks it, rather than as a fault to fix: nobody
+// asked for it. A target the user configured keeps the fixable result; a
+// block that only repeats a standard target does not count as configured
+// ([`Config::configures_target`]).
+func builtinTargetAvailability(check DoctorCheck, explicit bool, engine string, targetID string) DoctorCheck {
+	if explicit || check.Status != CheckStatusFixable {
+		return check
+	}
+	return doctorCheckUnsupported(
+		check.ID,
+		check.Title,
+		fmt.Sprintf(
+			"%s is not available and no configured target uses it, so the built-in `%s` target is marked unavailable, which does not fail the check: %s",
+			engine, targetID, check.Detail,
+		),
+	)
+}
+
+func podmanCheck(config configStatus, executor core.CommandExecutor, platform *targets.ApplePlatform) DoctorCheck {
+	cfg, gap := harnessStatusConfig(config)
+	if gap != nil {
+		if newer, ok := gap.(configGapNewerVersion); ok {
+			return newerConfigSkip("runtime.podman", "Rootless Podman", newer.value)
+		}
+		return doctorCheckUnsupported(
+			"runtime.podman",
+			"Rootless Podman",
+			fmt.Sprintf("Podman prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
+		)
+	}
+	if platform.Kind != targets.ApplePlatformMacos && len(localPodmanTargets(cfg)) == 0 {
+		return doctorCheckUnsupported(
+			"runtime.podman",
+			"Rootless Podman",
+			"No local-podman target is configured.",
+		)
+	}
+	return LocalPodmanRuntimeCheck(executor, platform)
+}
+
+// Probe the local rootless Podman prerequisites and phrase the result as a
+// doctor check.
+//
+// This is the single source of truth for Podman availability wording and
+// remediation. Settings runtime discovery calls it directly so its runtime
+// list reports the same detail and fix that `mj doctor` would.
+func LocalPodmanRuntimeCheck(executor core.CommandExecutor, platform *targets.ApplePlatform) DoctorCheck {
+	if platform.Kind == targets.ApplePlatformMacos {
+		return doctorCheckUnsupported(
+			"runtime.podman",
+			"Podman",
+			targets.PodmanUnsupportedOnMacosMessage,
+		)
+	}
+	if platform.Kind != targets.ApplePlatformLinux {
+		return doctorCheckUnsupported(
+			"runtime.podman",
+			"Rootless Podman",
+			"Mjolnir's local Podman target requires Linux or WSL2.",
+		)
+	}
+	preflight, err := targets.VerifyLocalPodman(executor)
+	switch {
+	case err != nil:
+		return DoctorCheckFixable(
+			"runtime.podman",
+			"Rootless Podman",
+			podmanFailureDetail(err),
+			podmanRemediation(err),
+		)
+	case len(preflight.Warnings) != 0:
+		return doctorCheckWarning(
+			"runtime.podman",
+			"Rootless Podman",
+			fmt.Sprintf(
+				"Podman %s has a valid rootless UID map. %s",
+				preflight.Version, preflightWarningDetails(preflight.Warnings),
+			),
+			preflightWarningRemediations(preflight.Warnings),
+		)
+	default:
+		return doctorCheckReady(
+			"runtime.podman",
+			"Rootless Podman",
+			fmt.Sprintf("Podman %s has a valid rootless UID map.", preflight.Version),
+		)
+	}
+}
+
+func localPodmanTargets(config *core.Config) []struct {
+	V0 string
+	V1 *core.ContainerTemplate
+} {
+	var found []struct {
+		V0 string
+		V1 *core.ContainerTemplate
+	}
+	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
+		if template, ok := config.Targets[id].(core.TargetTemplateLocalPodman); ok {
+			container := template.ContainerTemplate
+			found = append(found, struct {
+				V0 string
+				V1 *core.ContainerTemplate
+			}{id, &container})
+		}
+	}
+	return found
+}
+
+func podmanImageChecks(config configStatus, executor core.CommandExecutor, smoke bool) []struct {
+	V0 string
+	V1 DoctorCheck
+} {
+	cfg, gap := harnessStatusConfig(config)
+	if gap != nil {
+		return nil
+	}
+	var checks []struct {
+		V0 string
+		V1 DoctorCheck
+	}
+	for _, entry := range localPodmanTargets(cfg) {
+		checks = append(checks, struct {
+			V0 string
+			V1 DoctorCheck
+		}{entry.V0, podmanImageCheck(entry.V0, entry.V1.Image, executor, smoke)})
+	}
+	return checks
+}
+
+func podmanImageCheck(id string, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
+	checkID := fmt.Sprintf("runtime.podman.image.%s", id)
+	title := fmt.Sprintf("Podman image for target %s", id)
+	if smoke {
+		target := core.TargetsTargetTemplate{
+			Kind: core.TargetsTargetTemplateLocalPodman,
+			Container: &core.TargetsContainerTemplate{
+				Image:        image,
+				PullPolicy:   core.ImagePullPolicyAuto,
+				ExtraRunArgs: []string{},
+			},
+		}
+		if _, err := targets.RunSetupSmokeTest(&target, doctorSmokeID(), executor); err != nil {
+			return DoctorCheckFixable(
+				checkID,
+				title,
+				fmt.Sprintf(
+					"Disposable run/exec/remove smoke test failed for image %s: %s",
+					image, strings.Join(core.ErrorChain(err), ": "),
+				),
+				"Fix the configured image or Podman runtime, then run `mj doctor --json --smoke` again.",
+			)
+		}
+		return doctorCheckReady(
+			checkID,
+			title,
+			fmt.Sprintf("Disposable run/exec/remove smoke test passed for image %s.", image),
+		)
+	}
+
+	command := core.NewCommandSpec("podman", []string{"image", "inspect", image}).
+		WithPurpose("check Podman image presence")
+	output, err := executor.Execute(&command)
+	switch {
+	case err != nil:
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			fmt.Sprintf(
+				"Could not check whether image %s is present in local Podman storage: %s",
+				image, core.ErrorChain(err)[0],
+			),
+			missingImageRemediation(image),
+		)
+	case output.Status == 0:
+		return doctorCheckReady(
+			checkID,
+			title,
+			fmt.Sprintf(
+				"Image %s is present in local Podman storage.%s",
+				image, imageWorkerSummary(output.Stdout),
+			),
+		)
+	default:
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			fmt.Sprintf("Image %s is not present in local Podman storage.", image),
+			missingImageRemediation(image),
+		)
+	}
+}
+
+// What an image's inspection says about the worker baked into it, as a
+// sentence to append, or nothing when the inspection cannot be read.
+// Sessions decide by asking the worker itself; this reads the label the
+// image build verified against it.
+func imageWorkerSummary(inspection []byte) string {
+	// `serde_json::from_slice::<Vec<Value>>` fails for anything but an array.
+	images, ok := harnessJSONArray(inspection)
+	if !ok || len(images) == 0 {
+		return ""
+	}
+	build, found := workerstaging.ImageWorkerLabel(inspection)
+	switch {
+	case !found:
+		return " It carries no Mjolnir worker, so sessions install the host worker."
+	case build == core.WorkerBuildID() && core.ReleaseImageCarriesWorker():
+		return fmt.Sprintf(
+			" It carries this Mjolnir's worker (build %s), which sessions run directly.",
+			build,
+		)
+	case build == core.WorkerBuildID():
+		// A development build's identity covers committed inputs only, so it
+		// prefers the worker it was built with (see `WorkerInstall::for_target`).
+		return fmt.Sprintf(
+			" It carries worker build %s, which this development build runs only when it has no worker of its own.",
+			build,
+		)
+	default:
+		return fmt.Sprintf(
+			" It carries worker build %s, not this Mjolnir's %s, so sessions install the host worker.",
+			build, core.WorkerBuildID(),
+		)
+	}
+}
+
+func missingImageRemediation(image string) string {
+	return fmt.Sprintf(
+		"Pull it with `podman pull %s` or run `mj doctor --json --smoke` to verify the full pull-and-run path.",
+		image,
+	)
+}
+
+// Host Docker prerequisites, then one image check per `local-docker` target.
+func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool) []DoctorCheck {
+	cfg, gap := harnessStatusConfig(config)
+	if gap != nil {
+		if newer, ok := gap.(configGapNewerVersion); ok {
+			return []DoctorCheck{newerConfigSkip("runtime.docker", "Docker", newer.value)}
+		}
+		return []DoctorCheck{doctorCheckUnsupported(
+			"runtime.docker",
+			"Docker",
+			fmt.Sprintf("Docker prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
+		)}
+	}
+	explicit := false
+	for _, entry := range localDockerTargets(cfg) {
+		if cfg.ConfiguresTarget(entry.V0) {
+			explicit = true
+			break
+		}
+	}
+	effective := cfg.WithLocalTargets()
+	dockerTargets := localDockerTargets(&effective)
+	if len(dockerTargets) == 0 {
+		return []DoctorCheck{doctorCheckUnsupported(
+			"runtime.docker",
+			"Docker",
+			"No local-docker target is configured.",
+		)}
+	}
+	preflight := builtinTargetAvailability(
+		LocalDockerRuntimeCheck(executor),
+		explicit,
+		"Docker",
+		"docker",
+	)
+	if preflight.Status != CheckStatusReady && preflight.Status != CheckStatusWarning {
+		return []DoctorCheck{preflight}
+	}
+	checks := []DoctorCheck{preflight}
+	for _, entry := range dockerTargets {
+		checks = append(checks, builtinImageCheck(
+			config,
+			entry.V0,
+			dockerImageCheck(entry.V0, entry.V1.Image, executor, smoke),
+			smoke,
+		))
+	}
+	return checks
+}
+
+func LocalDockerRuntimeCheck(executor core.CommandExecutor) DoctorCheck {
+	preflight, err := targets.VerifyLocalDocker(executor)
+	if err != nil {
+		var problem targets.DockerUnavailable
+		if errors.As(err, &problem) {
+			return DoctorCheckFixable(
+				"runtime.docker",
+				"Docker",
+				problem.Error(),
+				problem.Remediation(),
+			)
+		}
+		return DoctorCheckFixable(
+			"runtime.docker",
+			"Docker",
+			strings.Join(core.ErrorChain(err), ": "),
+			"Install and start Docker, then make sure `docker info` succeeds as the user running mj.",
+		)
+	}
+	check := doctorCheckReady(
+		"runtime.docker",
+		"Docker",
+		fmt.Sprintf("Docker %s is connected to a Linux daemon.", preflight.Version),
+	)
+	return check.withPreflightWarnings(preflight.Warnings)
+}
+
+func localDockerTargets(config *core.Config) []struct {
+	V0 string
+	V1 *core.ContainerTemplate
+} {
+	var found []struct {
+		V0 string
+		V1 *core.ContainerTemplate
+	}
+	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
+		if template, ok := config.Targets[id].(core.TargetTemplateLocalDocker); ok {
+			container := template.ContainerTemplate
+			found = append(found, struct {
+				V0 string
+				V1 *core.ContainerTemplate
+			}{id, &container})
+		}
+	}
+	return found
+}
+
+func dockerImageCheck(id string, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
+	checkID := fmt.Sprintf("runtime.docker.image.%s", id)
+	title := fmt.Sprintf("Docker image for target %s", id)
+	if smoke {
+		target := core.TargetsTargetTemplate{
+			Kind: core.TargetsTargetTemplateLocalDocker,
+			Container: &core.TargetsContainerTemplate{
+				Image:        image,
+				PullPolicy:   core.ImagePullPolicyAuto,
+				ExtraRunArgs: []string{},
+			},
+		}
+		mode, err := targets.RunSetupSmokeTest(&target, doctorSmokeID(), executor)
+		if err != nil {
+			return DoctorCheckFixable(
+				checkID,
+				title,
+				fmt.Sprintf(
+					"Disposable run/exec/remove smoke test failed for image %s: %s",
+					image, strings.Join(core.ErrorChain(err), ": "),
+				),
+				"Fix the configured image or Docker runtime, then run `mj doctor --json --smoke` again.",
+			)
+		}
+		if mode != nil && mode.ReadOnly {
+			return doctorCheckReady(
+				checkID,
+				title,
+				fmt.Sprintf(
+					"Disposable run/exec/remove and read-only attachment smoke test passed for image %s. %s.",
+					image, mode.Reason,
+				),
+			)
+		}
+		return doctorCheckReady(
+			checkID,
+			title,
+			fmt.Sprintf(
+				"Disposable run/exec/remove and OverlayFS attachment smoke test passed for image %s.",
+				image,
+			),
+		)
+	}
+	command := core.NewCommandSpec("docker", []string{"image", "inspect", image}).
+		WithPurpose("check Docker image presence")
+	output, err := executor.Execute(&command)
+	switch {
+	case err != nil:
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			fmt.Sprintf("Could not inspect Docker image %s: %s", image, core.ErrorChain(err)[0]),
+			fmt.Sprintf("Make sure `docker info` succeeds, then run `docker pull %s`.", image),
+		)
+	case output.Status == 0:
+		return doctorCheckReady(
+			checkID,
+			title,
+			fmt.Sprintf("Image %s is present in Docker storage.%s", image, imageWorkerSummary(output.Stdout)),
+		)
+	default:
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			fmt.Sprintf("Image %s is not present in Docker storage.", image),
+			fmt.Sprintf("Pull it with `docker pull %s`, or run `mj doctor --json --smoke`.", image),
+		)
+	}
+}
+
+// harnessStatusConfig splits a configStatus into the configuration, or the
+// gap that explains why there is none (a configStatus's Err is always a
+// [configGap]). Exactly one is non-nil.
+func harnessStatusConfig(status configStatus) (*core.Config, configGap) {
+	if status.Err != nil {
+		gap, ok := status.Err.(configGap)
+		if !ok {
+			panic(fmt.Sprintf("a configStatus error must be a configGap: %T", status.Err))
+		}
+		return nil, gap
+	}
+	return status.Value, nil
+}
+
+// harnessStatusOf is the configStatus holding config, or gap when gap is
+// not nil.
+func harnessStatusOf(config *core.Config, gap configGap) configStatus {
+	if gap != nil {
+		return configStatus{Err: gap}
+	}
+	return configStatus{Value: config}
+}
+
+// harnessJSONArray reports whether inspection is a JSON array, as
+// `serde_json::from_slice::<Vec<Value>>` accepts it, with its elements.
+func harnessJSONArray(inspection []byte) ([]json.RawMessage, bool) {
+	var images []json.RawMessage
+	if err := json.Unmarshal(inspection, &images); err != nil {
+		return nil, false
+	}
+	return images, true
+}

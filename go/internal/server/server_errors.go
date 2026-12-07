@@ -1,0 +1,111 @@
+// Port of mj-server/src/server/errors.rs.
+
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// errorBody is the JSON every phone-surface failure carries: `{"error": ..,
+// "code": ..}`, the code left out when there is none.
+type errorBody struct {
+	Error string `json:"error"`
+	// Code names a refusal's reason for a client that chooses its own remedy.
+	Code *string `json:"code,omitempty"`
+}
+
+// apiError is a phone-surface failure.
+//
+// Most messages here are fixed strings, because this surface answers a
+// browser and its raw failures would name profile homes and SSH hosts. A
+// refused action is the exception: its sentence was written for the caller at
+// the place the failure was produced, so the message is borrowed or owned.
+type apiError struct {
+	status  int
+	message string
+	code    *string
+}
+
+func newApiError(status int, message string) *apiError {
+	return &apiError{status: status, message: message}
+}
+
+func (e *apiError) withCode(code *string) *apiError {
+	e.code = code
+	return e
+}
+
+func apiErrorUnauthorized() *apiError {
+	return newApiError(http.StatusUnauthorized, "unauthorized")
+}
+
+func apiErrorBadRequest(message string) *apiError {
+	return newApiError(http.StatusBadRequest, message)
+}
+
+func apiErrorNotFound(message string) *apiError {
+	return newApiError(http.StatusNotFound, message)
+}
+
+func apiErrorControllerUnavailable() *apiError {
+	return newApiError(http.StatusServiceUnavailable, "controller unavailable")
+}
+
+// Error makes *apiError an error; the text is the message.
+func (e *apiError) Error() string { return e.message }
+
+// apiErrorFromFailure is `From<ApiFailure> for ApiError`.
+func apiErrorFromFailure(failure *ApiFailure) *apiError {
+	return newApiError(failure.Status, failure.Message).withCode(failure.Code)
+}
+
+// IntoResponse is `{"error": message[, "code": code]}` with the status. The
+// handoff code answers as ApiFailure does, with its retry marks.
+func (e *apiError) IntoResponse() *Response {
+	if e.code != nil && *e.code == DaemonHandoffCode {
+		return apiFailureFromApiError(e).IntoResponse()
+	}
+	return JSONResponse(e.status, errorBody{Error: e.message, Code: e.code})
+}
+
+// namedBodyLimit is a request body limit whose refusal says what the limit
+// is.
+//
+// Axum refuses an oversized body with a bare plain-text "length limit
+// exceeded", which leaves a caller to guess how much would have fit (#1556).
+// The refusal is recognized by its status and plain-text type, so a 413 a
+// handler writes itself, which is JSON, passes through untouched, and so does
+// an inner limit's refusal under an outer one. In Go the limit is the request
+// context's body limit, which ExtractBytes enforces, and the refusal is
+// rewritten here.
+func namedBodyLimit(limit int) Middleware {
+	limiter := bodyLimit(limit)
+	return func(state *serverState, r *http.Request, next Next) (*Response, error) {
+		response, err := limiter(state, r, next)
+		if err != nil {
+			return nil, err
+		}
+		plainText := strings.HasPrefix(response.Header.Get("Content-Type"), "text/plain")
+		if response.Status != http.StatusRequestEntityTooLarge || !plainText {
+			return response, nil
+		}
+		// Only the body and its type change. Headers the layers inside added,
+		// such as `mj-api-version`, which a client checks before it reads a
+		// refusal, stay.
+		if response.Body != nil {
+			response.Body.Close()
+		}
+		refusal := newApiError(
+			http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("the request body is larger than this request accepts (%d bytes)", limit),
+		).IntoResponse()
+		response.Header.Del("Content-Length")
+		if contentType := refusal.Header.Get("Content-Type"); contentType != "" {
+			response.Header.Set("Content-Type", contentType)
+		}
+		response.Body = refusal.Body
+		return response, nil
+	}
+}

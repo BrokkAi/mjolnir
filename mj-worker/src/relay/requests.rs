@@ -118,13 +118,11 @@ pub(crate) fn quiesced_request(request: &RelayRequest) -> QuiescedRequest {
     }
 }
 
-#[cfg(unix)]
 pub(crate) struct RequestMutationGuard {
     guard: Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
     spoil_on_drop: Option<Arc<RelayCell>>,
 }
 
-#[cfg(unix)]
 impl Drop for RequestMutationGuard {
     fn drop(&mut self) {
         if let (Some(relay), Some(guard)) = (self.spoil_on_drop.take(), self.guard.take()) {
@@ -138,7 +136,6 @@ impl Drop for RequestMutationGuard {
     }
 }
 
-#[cfg(unix)]
 impl RelayCell {
     /// Admit a non-relay archived-state mutation under `mutation_gate` and
     /// invalidate any live checkpoint cut on drop before releasing the gate.
@@ -195,7 +192,6 @@ impl RelayCell {
 
 impl DurableRelay {
     /// Validate the authoritative scan and reserve its idle state under one lock.
-    #[cfg(unix)]
     pub(crate) fn reserve_idle_after_antigravity_refresh(
         &mut self,
         envelope: RelayRequestEnvelope,
@@ -869,36 +865,47 @@ impl DurableRelay {
             }
             RelayRequest::ReserveIdle { command_id } => {
                 let already_accepted = self.snapshot.handled_commands.contains_key(command_id);
-                let idle = self
-                    .verdict_harness
-                    .is_some_and(|harness| self.operational_state().safe_to_replace(harness));
-                if !self.active_monitors.is_empty()
-                    || !self.reviewer_admissions.is_empty()
-                    || (!already_accepted && !idle)
-                {
+                // Monitors and reviewer work are part of the one idle verdict.
+                // A repeated command id confirms a barrier already accepted
+                // without asking again whether the session is idle, but live
+                // monitors and reviewer work still refuse it.
+                let refused = match self.verdict_harness {
+                    Some(harness) => {
+                        let context = mj_core::activity::IdleContext::new(
+                            harness,
+                            mj_core::activity::WorkerReplacement::Other,
+                        )
+                        .with_worker_admissions(
+                            self.active_monitors.len(),
+                            self.reviewer_admissions.len(),
+                        );
+                        if already_accepted {
+                            context.worker_admissions_block()
+                        } else {
+                            !self
+                                .operational_state()
+                                .idle_for(&context, epoch_millis())
+                                .is_idle()
+                        }
+                    }
+                    // Without a harness there is no verdict.
+                    None => {
+                        !already_accepted
+                            || !self.active_monitors.is_empty()
+                            || !self.reviewer_admissions.is_empty()
+                    }
+                };
+                if refused {
                     RelayResponsePayload::IdleReservation { ordinal: None }
                 } else {
-                    // Confirming a barrier the controller already submitted
-                    // (its legacy-goal path) repeats that exact command under
-                    // its ID. A fresh reservation takes the shape this
-                    // protocol allows: only a controller that can carry an
-                    // uncertain steer may checkpoint over one.
-                    let barrier = match self.snapshot.dispatches.get(command_id) {
-                        Some(dispatch)
-                            if already_accepted
-                                && matches!(
-                                    dispatch.command,
-                                    RelayCommand::BeginCheckpoint { .. }
-                                ) =>
-                        {
-                            dispatch.command.clone()
-                        }
-                        _ => RelayCommand::BeginCheckpoint {
-                            reason: Some("idle worker replacement".into()),
-                            preserves_uncertain_steering: envelope.protocol_version
-                                >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL,
-                        },
-                    };
+                    let accepted = self
+                        .snapshot
+                        .dispatches
+                        .get(command_id)
+                        .filter(|_| already_accepted)
+                        .map(|dispatch| &dispatch.command);
+                    let barrier =
+                        mj_core::activity::reservation_barrier(accepted, envelope.protocol_version);
                     match self.submit_command(command_id, barrier)? {
                         Ok(RelayResponsePayload::Accepted { ordinal, .. }) => {
                             RelayResponsePayload::IdleReservation {
@@ -1107,7 +1114,6 @@ impl DurableRelay {
         self.checkpoint_only || matches!(preparation, Some(HarnessPreparation::Failed { .. }))
     }
 
-    #[cfg(any(unix, test))]
     pub(super) fn suspend_busy_reason(
         &self,
         preparation: Option<&HarnessPreparation>,
@@ -1180,7 +1186,15 @@ impl DurableRelay {
         if !no_live_harness
             && (state.background_work_known == Some(false)
                 || self.verdict_harness.is_some_and(|h| {
-                    !state.safe_to_replace_for(h, mj_core::activity::WorkerReplacement::Other)
+                    !state
+                        .idle_for(
+                            &mj_core::activity::IdleContext::new(
+                                h,
+                                mj_core::activity::WorkerReplacement::Other,
+                            ),
+                            now_ms,
+                        )
+                        .is_idle()
                         && matches!(
                             mj_core::activity::quiet_at(&facts, now_ms),
                             mj_core::activity::Quiet::Yes

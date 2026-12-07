@@ -2163,13 +2163,18 @@ async fn run_session_actor_inner(
                         }
                         // Decide before taking the control channel or cancelling
                         // reviewers. A stale idle observation must not hold steering.
+                        let lease_decided_at_ms = mj_core::clock::epoch_millis();
                         if matches!(&mode, LeaseMode::IdleReplacement(harness, replacement) if {
                             !connection
                                 .as_ref()
                                 .expect("synced connection")
                                 .snapshot()
                                 .operational
-                                .safe_to_replace_for(*harness, *replacement)
+                                .idle_for(
+                                    &mj_core::activity::IdleContext::new(*harness, *replacement),
+                                    lease_decided_at_ms,
+                                )
+                                .is_idle()
                         }) {
                             if reply
                                 .send(Err(super::handle::SessionNotIdle.into()))
@@ -2836,15 +2841,20 @@ pub async fn drive_reviewer(
 ) -> Result<ReviewerOutcome> {
     let role = role.as_deref();
     Ok(match action {
-        ReviewerAction::CaptureDelta { repositories } => ReviewerOutcome::Delta {
-            repositories: client.capture_review_delta(role, repositories).await?,
+        ReviewerAction::CaptureDelta {
+            repositories,
+            default_base,
+        } => ReviewerOutcome::Delta {
+            repositories: client
+                .capture_review_delta(role, repositories, default_base)
+                .await?,
         },
-        ReviewerAction::RecordReviewed { trees } => {
-            client.record_reviewed(role, trees).await?;
+        ReviewerAction::RecordReviewed { trees, stacked } => {
+            client.record_reviewed(role, trees, stacked).await?;
             ReviewerOutcome::BaselineAdvanced
         }
-        ReviewerAction::RecordOverridden { trees } => {
-            client.record_overridden(role, trees).await?;
+        ReviewerAction::RecordOverridden { trees, stacked } => {
+            client.record_overridden(role, trees, stacked).await?;
             ReviewerOutcome::BaselineAdvanced
         }
         ReviewerAction::SetReviewBase { path, commit } => {

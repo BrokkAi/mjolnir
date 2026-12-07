@@ -36,6 +36,7 @@ pub enum HostEvent {
     StartPush {
         session_id: String,
         scope: super::reviewer::ReviewScope,
+        default_base: bool,
         reply: oneshot::Sender<Result<serde_json::Value, StartRefusal>>,
     },
     OverridePush {
@@ -543,6 +544,7 @@ pub struct ReviewOpenSync {
 pub struct Preparation {
     pub session_id: String,
     pub scope: super::reviewer::ReviewScope,
+    pub default_base: bool,
     /// The one record of whether the review was cancelled before it opened.
     /// Preparation races it, so cancelling stops whichever step is running.
     pub cancel: tokio_util::sync::CancellationToken,

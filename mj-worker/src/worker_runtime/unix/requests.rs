@@ -24,7 +24,7 @@ pub(super) fn is_empty_drain(relay: &RelayCell, envelope: &RelayRequestEnvelope)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn handle_request(
     relay: &Arc<RelayCell>,
     envelope: RelayRequestEnvelope,
@@ -350,9 +350,15 @@ pub(crate) async fn review_capture_response(
 ) -> RelayResponseEnvelope {
     let body = match capture {
         Some(capture) => {
-            let RelayRequest::Reviewer { request, .. } = envelope.request else {
+            let RelayRequest::Reviewer { mut request, .. } = envelope.request else {
                 unreachable!("review_capture_response only serves capture requests");
             };
+            if envelope.protocol_version < mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL
+                && let mj_core::relay::ReviewerRequest::CaptureDelta { default_base, .. } =
+                    &mut request
+            {
+                *default_base = true;
+            }
             match capture.handle(request).await {
                 Ok(body) => body,
                 Err(error) => compaction_error(RelayErrorCode::InvalidState, &format!("{error:#}")),
@@ -1271,7 +1277,7 @@ pub(crate) fn apply_project_memory_request(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn apply_credential_request(
     endpoint: &CredentialEndpoint,
     request: &RelayRequest,
@@ -1450,7 +1456,7 @@ pub(crate) fn github_token_state_payload(
 }
 
 pub(crate) async fn write_response(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     response: &RelayResponseEnvelope,
 ) -> Result<()> {
     let encoded = encode_response(response)?;
@@ -1473,7 +1479,7 @@ fn encode_response(response: &RelayResponseEnvelope) -> Result<Vec<u8>> {
 /// boundary so every request route (including credentials and old
 /// protocol methods) gets the same session and operation context.
 pub(crate) async fn write_logged_response(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut mj_core::local_sockets::LocalWriteHalf,
     response: &RelayResponseEnvelope,
     session_id: &str,
     operation: &str,
@@ -1483,7 +1489,7 @@ pub(crate) async fn write_logged_response(
 }
 
 pub(crate) fn try_write_logged_response(
-    writer: &tokio::net::unix::OwnedWriteHalf,
+    writer: &mj_core::local_sockets::LocalWriteHalf,
     response: &RelayResponseEnvelope,
     session_id: &str,
     operation: &str,

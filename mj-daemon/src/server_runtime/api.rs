@@ -230,6 +230,7 @@ pub trait ExportRuntime: Send + Sync {
         &self,
         _session_id: String,
         _paths: Vec<String>,
+        _default_base: bool,
     ) -> BoxFuture<'_, Result<serde_json::Value>> {
         Box::pin(async { bail!("push review is unavailable") })
     }
@@ -725,11 +726,12 @@ impl ExportRuntime for RuntimeState {
         &self,
         session_id: String,
         paths: Vec<String>,
+        default_base: bool,
     ) -> BoxFuture<'_, Result<serde_json::Value>> {
         Box::pin(async move {
             let accepted = self
                 .review_host()
-                .begin_push(
+                .begin_push_with_base(
                     &session_id,
                     if paths.is_empty() {
                         crate::review_host::ReviewScope::WorkingDirectory
@@ -738,6 +740,7 @@ impl ExportRuntime for RuntimeState {
                             paths.into_iter().map(PathBuf::from).collect(),
                         )
                     },
+                    default_base,
                 )
                 .await
                 .map_err(|error| anyhow!("request_review refused: {}", error.0))?;
@@ -1899,9 +1902,12 @@ impl ApiBackend {
                     serde_json::from_slice(&output).context("decode the saved fetch")?;
                 Ok(serde_json::to_value(saved)?)
             }
-            SubagentToolAction::RequestReview { paths } => {
+            SubagentToolAction::RequestReview {
+                paths,
+                default_base,
+            } => {
                 self.exports
-                    .request_review(parent_session_id.to_owned(), paths.clone())
+                    .request_review(parent_session_id.to_owned(), paths.clone(), *default_base)
                     .await
             }
             SubagentToolAction::AskOracle { message } => {

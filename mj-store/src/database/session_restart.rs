@@ -506,18 +506,22 @@ pub fn prepare_container_upgrade(
     })
 }
 
-/// Child startup and replacement share the database writer's decision. A
+/// Whether a member of the parent's environment is recreating its container.
+/// Child startup and replacement share the database writer's decision: a
 /// parked child's stale target cannot be woken after replacement commits.
+pub(super) fn container_parent_upgrading(connection: &Connection, member: &str) -> Result<bool> {
+    Ok(environment_peers(connection, member)?
+        .iter()
+        .any(|peer| peer.upgrade_phase.as_deref() == Some("recreating_container")))
+}
+
 pub(super) fn ensure_container_parent_available(
     connection: &Connection,
     member: &str,
 ) -> Result<()> {
-    ensure!(
-        !environment_peers(connection, member)?
-            .iter()
-            .any(|peer| peer.upgrade_phase.as_deref() == Some("recreating_container")),
-        "the parent container is being upgraded; retry after it reconnects"
-    );
+    if container_parent_upgrading(connection, member)? {
+        return Err(mj_core::state::borrow_machine::BorrowRefusal::ContainerUpgrading.into());
+    }
     Ok(())
 }
 

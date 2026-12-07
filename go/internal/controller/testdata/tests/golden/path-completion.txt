@@ -1,0 +1,17 @@
+=== POST /api/v1/paths/complete: local-bare (JSON) ===
+{
+  "candidates": [
+    "/fixture/projects/"
+  ],
+  "insert": "/fixture/projects/",
+  "truncated": false
+}
+
+=== POST /api/v1/paths/complete: ec2 (JSON) ===
+{
+  "candidates": [
+    "/fixture/projects/"
+  ],
+  "insert": "/fixture/projects/",
+  "truncated": false
+}

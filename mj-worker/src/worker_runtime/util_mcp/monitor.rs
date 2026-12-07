@@ -78,10 +78,11 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
         .current_dir(&s.cwd)
         .env_clear()
         .envs(&*s.environment.lock().unwrap())
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = match mj_core::subprocess::spawn_async_child(&mut cmd) {
         Ok(child) => child,
         Err(error) => {
@@ -323,7 +324,7 @@ pub(super) async fn stop(s: &Service, id: &str) -> Result<Value> {
     Ok(json!({"task_id":id,"stopped":true}))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

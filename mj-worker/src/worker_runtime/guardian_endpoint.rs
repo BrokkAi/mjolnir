@@ -45,12 +45,10 @@ impl GuardianEndpoint {
         self.pending.lock().expect("guardian queue poisoned").len()
     }
 
-    #[cfg(unix)]
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn requests(&self) -> Vec<GuardianReviewRequest> {
         let now = Instant::now();
         self.pending
@@ -62,7 +60,6 @@ impl GuardianEndpoint {
             .collect()
     }
 
-    #[cfg(any(unix, test))]
     pub(crate) fn complete(&self, result: GuardianReviewResult) {
         let pending = self
             .pending
