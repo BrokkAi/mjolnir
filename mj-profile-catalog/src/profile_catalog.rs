@@ -2190,8 +2190,13 @@ fn poll_home_files(
                     .is_ok_and(|age| age < RECENT_EDIT_WINDOW)
             })
         });
-        let input = if !recently_written && previous_input.is_some_and(|input| input.stat == stat) {
-            previous_input.expect("checked above").clone()
+        // A present file whose earlier read failed has no hash to reuse: it
+        // is read again, so fixing its permissions is seen though its stat
+        // never changes. An absent file has none by nature.
+        let reusable = previous_input
+            .filter(|input| input.stat == stat && (stat.is_none() || input.hash.is_some()));
+        let input = if !recently_written && let Some(previous_input) = reusable {
+            previous_input.clone()
         } else {
             WatchedInput {
                 hash: hash_home_input(&path, stat.is_some()),
@@ -2973,6 +2978,38 @@ mod tests {
                 .digest,
             "a deleted input is an edit"
         );
+    }
+
+    #[test]
+    fn home_watch_rereads_a_present_input_whose_earlier_read_failed() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path();
+        let patch = home.join(mj_core::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH);
+        std::fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        std::fs::write(&patch, "plugins: []\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&patch)
+            .unwrap()
+            .set_modified(SystemTime::now() - 2 * RECENT_EDIT_WINDOW)
+            .unwrap();
+        let read = poll_home_files(home, HarnessKind::Dsh, None).unwrap();
+        let index = HarnessKind::Dsh
+            .catalog_input_paths()
+            .iter()
+            .position(|name| *name == mj_core::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH)
+            .unwrap();
+        assert!(read.inputs[index].hash.is_some());
+
+        // The state an unreadable pass left: the stat matches, no hash. The
+        // file is old, so only the missing hash can bring it back.
+        let mut unreadable = read.clone();
+        unreadable.inputs[index].hash = None;
+        unreadable.digest = home_digest(HarnessKind::Dsh, &unreadable.inputs);
+        let repaired = poll_home_files(home, HarnessKind::Dsh, Some(&unreadable)).unwrap();
+        assert_eq!(repaired.inputs[index].hash, read.inputs[index].hash);
+        assert_ne!(repaired.digest, unreadable.digest);
+        assert_eq!(repaired.digest, read.digest);
     }
 
     // Hard-won: d9efe7006: Windows timestamp fixtures need writable handles.
