@@ -78,6 +78,7 @@ struct LifecycleAdmissionOptions {
     queued: bool,
     mode: AdmissionMode,
     acceptance: Option<LifecycleAcceptance>,
+    permanent_close_hold: bool,
 }
 
 /// A lifecycle's work with its closure and future types erased. The
@@ -252,6 +253,7 @@ impl RuntimeState {
             start,
             None,
             AdmissionMode::Replay,
+            false,
             boxed_lifecycle_work(work),
         )
         .await
@@ -276,6 +278,36 @@ impl RuntimeState {
             start,
             acceptance,
             AdmissionMode::FreshRequest,
+            false,
+            boxed_lifecycle_work(work),
+        )
+        .await
+    }
+
+    pub(super) async fn admit_permanent_close_lifecycle<F, Fut>(
+        self: &Arc<Self>,
+        session_id: String,
+        kind: LifecycleKind,
+        start: LifecycleStart,
+        acceptance: Option<LifecycleAcceptance>,
+        replay: bool,
+        work: F,
+    ) -> Result<StartedLifecycle>
+    where
+        F: FnOnce(Arc<Self>, String, LifecycleControl, SessionAdmission) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<DaemonLifecycleResult>> + Send + 'static,
+    {
+        self.admit_lifecycle_mode(
+            session_id,
+            kind,
+            start,
+            acceptance,
+            if replay {
+                AdmissionMode::Replay
+            } else {
+                AdmissionMode::FreshRequest
+            },
+            true,
             boxed_lifecycle_work(work),
         )
         .await
@@ -283,6 +315,7 @@ impl RuntimeState {
 
     // A typed future breaks the supervision cycle: a completed lifecycle may
     // start its deferred cleanup through this same admission entry.
+    #[allow(clippy::too_many_arguments)]
     fn admit_lifecycle_mode(
         self: &Arc<Self>,
         session_id: String,
@@ -290,6 +323,7 @@ impl RuntimeState {
         start: LifecycleStart,
         acceptance: Option<LifecycleAcceptance>,
         mode: AdmissionMode,
+        permanent_close_hold: bool,
         work: LifecycleWork,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<StartedLifecycle>> + Send + '_>>
     {
@@ -392,6 +426,7 @@ impl RuntimeState {
                                     queued: waited && yields_to_drain,
                                     mode,
                                     acceptance,
+                                    permanent_close_hold,
                                 },
                                 work,
                             );
@@ -438,6 +473,7 @@ impl RuntimeState {
                                 queued: waited && yields_to_drain,
                                 mode,
                                 acceptance,
+                                permanent_close_hold,
                             },
                             work,
                         );
@@ -517,6 +553,7 @@ impl RuntimeState {
             queued,
             mode,
             acceptance,
+            permanent_close_hold,
         } = options;
         let LifecycleStart {
             origin,
@@ -622,7 +659,7 @@ impl RuntimeState {
                 }
             }
             if let Some(active) = lifecycle
-                .get(&session_id)
+                .get_mut(&session_id)
                 .filter(|_| !completed_other_request)
             {
                 active.check_request(
@@ -641,6 +678,9 @@ impl RuntimeState {
                             .clone()
                     })
                     .flatten();
+                if permanent_close_hold && active.permanent_close == PermanentClose::None {
+                    active.permanent_close = PermanentClose::PendingPromotion;
+                }
                 (
                     active.result.clone(),
                     LifecycleReceipt {
@@ -773,6 +813,11 @@ impl RuntimeState {
                 lifecycle.insert(
                     session_id.clone(),
                     ActiveLifecycle {
+                        permanent_close: if permanent_close_hold {
+                            PermanentClose::PendingPromotion
+                        } else {
+                            PermanentClose::None
+                        },
                         origin,
                         move_operation_id: move_operation_id.clone(),
                         restart_intent: None,
@@ -1235,18 +1280,55 @@ impl RuntimeState {
                     } else {
                         None
                     };
-                    {
-                        let mut owner = state.owner();
-                        owner.complete_lifecycle(
-                            &operation_session_id,
-                            &operation_reference,
-                            result.clone(),
-                        );
-                        // Waiters and state readers cross the same completion
-                        // boundary; the channel is notification, not ownership.
-                        drop(park_memory_guard);
-                        drop(foreground_hold);
-                        result_tx.send_replace(Some(result));
+                    // Promote any permanent close joined before completion while
+                    // this lifecycle still holds foreground admission, before
+                    // dropping ownership under the same lock.
+                    loop {
+                        {
+                            let mut owner = state.owner();
+                            let needs_promote = kind == LifecycleKind::Suspend
+                                && result.is_ok()
+                                && owner.lifecycle.get(&operation_session_id).is_some_and(
+                                    |active| {
+                                        active.permanent_close == PermanentClose::PendingPromotion
+                                    },
+                                );
+                            if !needs_promote {
+                                owner.complete_lifecycle(
+                                    &operation_session_id,
+                                    &operation_reference,
+                                    result.clone(),
+                                );
+                                // Waiters and state readers cross the same completion
+                                // boundary; the channel is notification, not ownership.
+                                drop(park_memory_guard);
+                                drop(foreground_hold);
+                                result_tx.send_replace(Some(result));
+                                break;
+                            }
+                        }
+                        let id = operation_session_id.clone();
+                        match blocking(move || {
+                            mj_controller::database::promote_durable_close_kind_if_closing(&id)
+                        })
+                        .await
+                        {
+                            Ok(true) => {
+                                if let Err(error) = state.reload_controller().await {
+                                    result = Err(LifecycleFailure::internal(format!(
+                                        "reload daemon state after promoting permanent close for {operation_session_id}: {error:#}"
+                                    )));
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                result = Err(LifecycleFailure::of(&error));
+                            }
+                        }
+                        if let Some(active) = state.owner().lifecycle.get_mut(&operation_session_id)
+                        {
+                            active.permanent_close = PermanentClose::Persisted;
+                        }
                     }
                     drop(_startup_enqueue);
                     // Keep the notice under upgrade admission, but publish the
@@ -1361,6 +1443,7 @@ impl RuntimeState {
                 start,
                 None,
                 AdmissionMode::HousekeepingPark,
+                false,
                 boxed_lifecycle_work(work),
             )
             .await?

@@ -1050,6 +1050,7 @@ async fn workspace_deletion_guard_ignores_global_client_presence() {
     state.owner().lifecycle.insert(
         "session-a".into(),
         ActiveLifecycle {
+            permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -1081,6 +1082,7 @@ async fn checkpoint_lifecycle_guard_is_per_session() {
     state.owner().lifecycle.insert(
         "session-b".into(),
         ActiveLifecycle {
+            permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -3854,6 +3856,7 @@ async fn only_a_shutdown_cancel_reports_that_the_daemon_stopped() {
     let operation = |kind: LifecycleKind, control: LifecycleControl| {
         let (_completed, result) = tokio::sync::watch::channel(None);
         ActiveLifecycle {
+            permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -3995,6 +3998,7 @@ async fn completed_stop_stays_visible_until_cleanup_takes_ownership() {
     state.owner().lifecycle.insert(
         "cleanup-gap".into(),
         ActiveLifecycle {
+            permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -4078,6 +4082,58 @@ async fn session_projection_reads_lifecycles_without_relocking_the_controller() 
     assert_eq!(visible, 1);
     release.notify_one();
     RuntimeState::wait_lifecycle_result(running).await.unwrap();
+}
+
+#[tokio::test]
+async fn permanent_close_join_promotes_suspend_intent() {
+    use mj_core::state::move_machine::CloseKind;
+    let state = test_runtime_state();
+    let control = LifecycleControl::default();
+    let task_control = control.clone();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (kind_tx, kind_rx) = tokio::sync::oneshot::channel();
+    let started = state
+        .admit_prepared_lifecycle(
+            "joined-close".into(),
+            LifecycleKind::Suspend,
+            super::lifecycle::LifecycleStart::request("same".into(), None, Some(control)),
+            None,
+            move |state, id, _, _| async move {
+                ready_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                kind_tx
+                    .send(state.effective_lifecycle_close_kind(
+                        &id,
+                        &task_control,
+                        CloseKind::Suspend,
+                    ))
+                    .unwrap();
+                Ok(DaemonLifecycleResult::Done)
+            },
+        )
+        .await
+        .unwrap();
+    ready_rx.await.unwrap();
+    let joined = state
+        .admit_permanent_close_lifecycle(
+            "joined-close".into(),
+            LifecycleKind::Suspend,
+            super::lifecycle::LifecycleStart::request("same".into(), None, None),
+            None,
+            true,
+            |_, _, _, _| async { panic!("join must not start work") },
+        )
+        .await
+        .unwrap();
+    release_tx.send(()).unwrap();
+    assert_eq!(kind_rx.await.unwrap(), CloseKind::Close);
+    RuntimeState::wait_lifecycle_result(started.result)
+        .await
+        .unwrap();
+    RuntimeState::wait_lifecycle_result(joined.result)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -14620,6 +14676,7 @@ async fn move_destination_ownership_is_typed_and_survives_cancellation() {
     state.owner().lifecycle.insert(
         "moving".into(),
         ActiveLifecycle {
+            permanent_close: PermanentClose::None,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,

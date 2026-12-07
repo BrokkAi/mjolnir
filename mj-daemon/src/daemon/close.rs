@@ -5,6 +5,7 @@ pub(super) enum SuspendInvocation {
     Standalone,
     Workspace,
     Parent,
+    PermanentClose,
     Recovery,
 }
 
@@ -105,6 +106,34 @@ async fn acquire_suspend_blocker_lease(
 }
 
 impl RuntimeState {
+    pub(super) fn effective_lifecycle_close_kind(
+        &self,
+        session_id: &str,
+        control: &LifecycleControl,
+        kind: mj_core::state::move_machine::CloseKind,
+    ) -> mj_core::state::move_machine::CloseKind {
+        let mut owner = self.owner();
+        if let Some(active) = owner.lifecycle.get_mut(session_id)
+            && Arc::ptr_eq(&active.control.state, &control.state)
+            && (active.permanent_close != PermanentClose::None
+                || kind == mj_core::state::move_machine::CloseKind::Close)
+        {
+            active.permanent_close = PermanentClose::Persisted;
+            return mj_core::state::move_machine::CloseKind::Close;
+        }
+        kind
+    }
+
+    fn lifecycle_is_permanent_close(&self, session_id: &str, control: &LifecycleControl) -> bool {
+        self.owner()
+            .lifecycle
+            .get(session_id)
+            .is_some_and(|active| {
+                Arc::ptr_eq(&active.control.state, &control.state)
+                    && active.permanent_close != PermanentClose::None
+            })
+    }
+
     pub fn request_close(&self, session_id: &str) {
         self.owner().close_requested.insert(session_id.to_owned());
         self.publish_revision();
@@ -143,9 +172,16 @@ impl RuntimeState {
                 &ProcessExecutor,
             )
             .await?;
-        self.persist_suspension_intent(session_id, None, Default::default(), false, None)
-            .await
-            .map(drop)
+        self.persist_suspension_intent(
+            session_id,
+            None,
+            Default::default(),
+            false,
+            None,
+            mj_core::state::move_machine::CloseKind::Suspend,
+        )
+        .await
+        .map(drop)
     }
 
     pub async fn resolve_suspend_blockers(
@@ -322,7 +358,7 @@ impl RuntimeState {
         .await
     }
 
-    async fn persist_suspension_intent(
+    pub(super) async fn persist_suspension_intent(
         self: &Arc<Self>,
         session_id: &str,
         consent: Option<&mj_core::suspend_consent::SuspendConsent>,
@@ -332,6 +368,7 @@ impl RuntimeState {
         >,
         require_idle_queues: bool,
         resume_with_parent: Option<bool>,
+        close_kind: mj_core::state::move_machine::CloseKind,
     ) -> Result<SessionRecord> {
         let consent = consent.cloned();
         let previous = blocking({
@@ -351,13 +388,25 @@ impl RuntimeState {
                     .with_context(|| format!("unknown session {session_id}"))?;
                 let previous = record.clone();
                 let ready_move = mj_controller::controller::move_session::move_destination_before_close(record)?;
-                if matches!(
+                if record.state == SessionState::Parked
+                    && !owns_environment
+                    && close_kind == mj_core::state::move_machine::CloseKind::Close
+                {
+                    record.state = SessionState::Destroying;
+                    record.last_error = None;
+                    record.updated_at = chrono::Utc::now().to_rfc3339();
+                } else if matches!(
                     record.state,
                     SessionState::Running
                         | SessionState::Disconnected
                         | SessionState::Checkpointing
-                ) || (record.state == SessionState::Parked && owns_environment
-                    && record.target.is_some() && consent.as_ref().is_some_and(|consent| !consent.without_checkpoint))
+                ) || (record.state == SessionState::Parked
+                    && owns_environment
+                    && record.target.is_some()
+                    && consent.as_ref().map_or(
+                        close_kind == mj_core::state::move_machine::CloseKind::Close,
+                        |consent| !consent.without_checkpoint,
+                    ))
                 {
                     record.state = SessionState::Closing;
                     record.last_error = None;
@@ -372,6 +421,7 @@ impl RuntimeState {
                     accepted_origins,
                     require_idle_queues,
                     resume_with_parent,
+                    close_kind,
                 )?;
                 Ok(previous)
             }
@@ -476,21 +526,23 @@ impl RuntimeState {
                 !control.cancelled.load(Ordering::Acquire),
                 "phone action cancelled"
             );
-            let key = if invocation == SuspendInvocation::Parent {
+            let key = if matches!(
+                invocation,
+                SuspendInvocation::Parent | SuspendInvocation::PermanentClose
+            ) {
                 serde_json::to_string(&(&consent, invocation))?
             } else {
                 serde_json::to_string(&consent)?
             };
             let (accepted, acceptance) = tokio::sync::watch::channel(None);
-            self.admit_prepared_lifecycle(
-                session_id,
-                LifecycleKind::Suspend,
-                super::lifecycle::LifecycleStart {
-                    origin,
-                    ..super::lifecycle::LifecycleStart::request(key, None, Some(control.clone()))
-                },
-                Some(acceptance),
-                move |state, session_id, _, session_admission| async move {
+            let start = super::lifecycle::LifecycleStart {
+                origin,
+                ..super::lifecycle::LifecycleStart::request(key, None, Some(control.clone()))
+            };
+            let work = move |state: Arc<Self>,
+                             session_id: String,
+                             _,
+                             session_admission: mj_controller::recovery_gate::SessionAdmission| async move {
                     let result = async {
                         let mut accepted_origins = if invocation == SuspendInvocation::Recovery {
                             let id = session_id.clone();
@@ -637,7 +689,7 @@ impl RuntimeState {
                         }
                         let resume_with_parent = if invocation == SuspendInvocation::Parent {
                             Some(true)
-                        } else if owned_child && invocation == SuspendInvocation::Standalone {
+                        } else if invocation == SuspendInvocation::PermanentClose || (owned_child && invocation == SuspendInvocation::Standalone) {
                             Some(false)
                         } else {
                             None
@@ -645,11 +697,35 @@ impl RuntimeState {
                         if fresh_admission && let Some(reservation) = &mut held_reservation {
                             reservation.confirm_idle().await?;
                         }
+                        let requested_close_kind = if resume_with_parent == Some(false) {
+                            mj_core::state::move_machine::CloseKind::Close
+                        } else {
+                            mj_core::state::move_machine::CloseKind::Suspend
+                        };
+                        let close_kind = state.effective_lifecycle_close_kind(
+                            &session_id,
+                            &control,
+                            requested_close_kind,
+                        );
+                        let resume_with_parent = if close_kind
+                            == mj_core::state::move_machine::CloseKind::Close
+                            && controller.state.subagents.contains_key(&session_id)
+                        {
+                            Some(false)
+                        } else {
+                            resume_with_parent
+                        };
                         let accepted_record = state
-                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent)
+                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent, close_kind)
                             .await?;
                         state.request_close(&session_id);
                         drop(_startup_enqueue);
+                        if close_kind != mj_core::state::move_machine::CloseKind::Close
+                            && state.lifecycle_is_permanent_close(&session_id, &control)
+                        {
+                            let id = session_id.clone();
+                            blocking(move || mj_controller::database::promote_durable_close_kind_if_closing(&id)).await?;
+                        }
                         #[cfg(all(test, unix))]
                         super::tests::suspend_after_closing_test_hook().await;
                         if origin == super::lifecycle::LifecycleOrigin::Person
@@ -698,10 +774,10 @@ impl RuntimeState {
                         let outcome = Box::pin(state.suspend_admitted(
                             &session_admission,
                             session_id.clone(),
-                            control,
+                            control.clone(),
                             consent,
                             Some(accepted_record),
-                            matches!(invocation, SuspendInvocation::Standalone | SuspendInvocation::Recovery),
+                            matches!(invocation, SuspendInvocation::Standalone | SuspendInvocation::PermanentClose | SuspendInvocation::Recovery),
                             held_reservation,
                         ))
                         .await;
@@ -732,9 +808,27 @@ impl RuntimeState {
                             .await;
                     }
                     result
-                },
-            )
-            .await
+                };
+            if invocation == SuspendInvocation::PermanentClose {
+                self.admit_permanent_close_lifecycle(
+                    session_id,
+                    LifecycleKind::Suspend,
+                    start,
+                    Some(acceptance),
+                    false,
+                    work,
+                )
+                .await
+            } else {
+                self.admit_prepared_lifecycle(
+                    session_id,
+                    LifecycleKind::Suspend,
+                    start,
+                    Some(acceptance),
+                    work,
+                )
+                .await
+            }
         })
     }
 
@@ -1123,7 +1217,12 @@ impl RuntimeState {
             ..Default::default()
         };
         let started = self
-            .start_suspend_session(session_id.clone(), consent)
+            .start_suspend_session_origin(
+                session_id.clone(),
+                consent,
+                LifecycleControl::default(),
+                SuspendInvocation::PermanentClose,
+            )
             .await?;
         let result = Self::wait_lifecycle_result(started.result).await?;
         let deferred = matches!(result, DaemonLifecycleResult::DeferredCleanup);
@@ -1183,21 +1282,30 @@ impl RuntimeState {
     ) -> Result<()> {
         let key = serde_json::to_string(&(parent_session_id, request_id))?;
         let control = LifecycleControl::default();
-        let result = self
-            .admit_lifecycle(
+        let started = self
+            .admit_permanent_close_lifecycle(
                 session_id,
                 LifecycleKind::Suspend,
                 super::lifecycle::LifecycleStart::request(key, None, Some(control.clone()))
                     .automatic(),
+                None,
+                true,
                 move |state, session_id, _cancelled, session_admission| async move {
-                    let id = session_id.clone();
-                    blocking(move || {
-                        if mj_controller::database::session_owns_environment(&id)? {
-                            mj_controller::database::set_subagent_resume_with_parent(&id, false)?;
-                        }
-                        Ok(())
-                    })
-                    .await?;
+                    state.effective_lifecycle_close_kind(
+                        &session_id,
+                        &control,
+                        mj_core::state::move_machine::CloseKind::Close,
+                    );
+                    state
+                        .persist_suspension_intent(
+                            &session_id,
+                            None,
+                            Default::default(),
+                            false,
+                            Some(false),
+                            mj_core::state::move_machine::CloseKind::Close,
+                        )
+                        .await?;
                     state
                         .suspend_admitted(
                             &session_admission,
@@ -1212,8 +1320,8 @@ impl RuntimeState {
                 },
             )
             .await?;
-        let completed = result.clone();
-        let outcome = Self::wait_lifecycle_result(result).await;
+        let completed = started.result.clone();
+        let outcome = Self::wait_lifecycle_result(started.result).await;
         self.remove_completed_lifecycle(&completed);
         outcome?;
         Ok(())

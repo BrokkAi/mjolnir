@@ -1091,6 +1091,7 @@ pub(in crate::database) mod tests {
             .collect(),
             false,
             None,
+            mj_core::state::move_machine::CloseKind::Suspend,
         )
         .unwrap();
         assert!(move_has_close_request(&session.id, "move-second").unwrap());

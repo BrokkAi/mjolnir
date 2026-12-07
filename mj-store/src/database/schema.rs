@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = COMMAND_RESULTS_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = CLOSE_KIND_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4344,6 +4344,20 @@ PRAGMA user_version=171;"#)?;
         ))?;
         transaction.commit()?;
     }
+    // Breaking: older writers cannot preserve close intent through lifecycle changes.
+    if version < CLOSE_KIND_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN close_kind TEXT;
+            UPDATE sessions SET close_kind = 'close' WHERE state IN ('stopped', 'destroying') AND session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 0);
+            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'stopped' AND close_kind IS NULL;
+            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'destroying' AND close_kind IS NULL AND EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id = sessions.session_id);
+            UPDATE sessions SET close_kind = 'close' WHERE state = 'destroying' AND close_kind IS NULL AND NOT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id = sessions.session_id);
+            UPDATE schema_compatibility SET minimum_compatible_version = {CLOSE_KIND_REVISION} WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES ({CLOSE_KIND_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version={CLOSE_KIND_REVISION};"))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -5474,6 +5488,10 @@ mod reader_tests {
             "subtle": { "model": "preserved", "effort": "high" }
         });
         let transaction = connection.transaction().unwrap();
+        // The current session writer references the later close-kind column.
+        transaction
+            .execute_batch("ALTER TABLE sessions ADD COLUMN close_kind TEXT;")
+            .unwrap();
         for (id, policy, enabled) in [
             ("mjolnir", Some(mjolnir.clone()), true),
             ("disabled", Some(mjolnir.clone()), false),
@@ -5509,6 +5527,9 @@ mod reader_tests {
                     .unwrap();
             }
         }
+        transaction
+            .execute_batch("ALTER TABLE sessions DROP COLUMN close_kind;")
+            .unwrap();
         transaction
             .execute_batch(
                 "CREATE TRIGGER interrupt_152 BEFORE INSERT ON schema_migrations WHEN NEW.version=152
@@ -6440,7 +6461,7 @@ mod reader_tests {
         restore_github_v84_schema(&connection);
         restore_pre101_subagent_preference(&connection);
         restore_review_state_schema(&connection, 63);
-        connection.execute_batch("DROP TABLE retained_move_sources; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version>=64; UPDATE schema_compatibility SET minimum_compatible_version=63 WHERE singleton=1; DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version=63;").unwrap();
+        connection.execute_batch("DROP TABLE retained_move_sources; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=64; UPDATE schema_compatibility SET minimum_compatible_version=63 WHERE singleton=1; DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version=63;").unwrap();
         drop(connection);
         forget_verified_schema(&path);
         let upgraded = open_writer(&path).unwrap();
@@ -6619,7 +6640,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("170.sqlite3");
         let connection = open_writer(&path).unwrap();
-        connection.execute_batch("DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version>=170; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=169;").unwrap();
+        connection.execute_batch("DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=170; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=169;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
@@ -6679,12 +6700,57 @@ mod reader_tests {
     }
 
     #[test]
+    fn close_kind_migration_backfills_stopped_and_destroying_sessions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("close-kind.sqlite3");
+        for id in [
+            "parent",
+            "resumable",
+            "closed",
+            "destroying",
+            "destroying-suspend",
+            "destroying-closed-child",
+            "destroying-archive",
+            "running",
+        ] {
+            save_session_to(&path, &super::super::tests::session(id, "project")).unwrap();
+        }
+        stamp_schema_version(&path, COMMAND_RESULTS_REVISION);
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("DELETE FROM session_checkpoints; UPDATE sessions SET state='stopped' WHERE session_id IN ('parent','resumable','closed'); UPDATE sessions SET state='destroying' WHERE session_id IN ('destroying','destroying-suspend','destroying-closed-child','destroying-archive'); UPDATE sessions SET state='running' WHERE session_id='running'; INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('resumable','parent','r','{\"resume_with_parent\":true}'), ('closed','parent','c','{}'), ('destroying-closed-child','parent','dc','{}'); INSERT INTO session_suspend_generations(session_id, generation) VALUES ('destroying-suspend', 1), ('destroying-closed-child', 1); INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('destroying-archive', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1);").unwrap();
+        migrate_schema(&connection, None).unwrap();
+        for (id, expected) in [
+            ("parent", Some("suspend")),
+            ("resumable", Some("suspend")),
+            ("closed", Some("close")),
+            ("destroying", Some("close")),
+            ("destroying-suspend", Some("suspend")),
+            ("destroying-closed-child", Some("close")),
+            ("destroying-archive", None),
+            ("running", None),
+        ] {
+            let actual: Option<String> = connection
+                .query_row(
+                    "SELECT close_kind FROM sessions WHERE session_id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(actual.as_deref(), expected, "{id}");
+        }
+        assert_eq!(
+            read_schema_state(&connection).unwrap().minimum_compatible,
+            Some(CLOSE_KIND_REVISION)
+        );
+    }
+
+    #[test]
     fn migration_168_preserves_sessions_and_refuses_revision_167() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("168.sqlite3");
         save_session_to(&path, &super::super::tests::session("kept", "project")).unwrap();
         let connection = Connection::open(&path).unwrap();
-        connection.execute_batch("DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version>=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;").unwrap();
+        connection.execute_batch("DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
@@ -6723,7 +6789,7 @@ mod reader_tests {
             INSERT INTO materialized_sessions(session_id,applied_event_ordinal) VALUES ('creator',42) ON CONFLICT(session_id) DO UPDATE SET applied_event_ordinal=42;
             INSERT INTO mailbox_reset_frontiers VALUES ('creator',12) ON CONFLICT(session_id) DO UPDATE SET through_ordinal=12;
             DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks;
-            DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version>=167;
+            DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version>=167;
             UPDATE schema_compatibility SET minimum_compatible_version=165;
             PRAGMA user_version=166;").unwrap();
         migrate_schema(&c, None).unwrap();
@@ -6937,7 +7003,7 @@ mod reader_tests {
                             ('acme','repo',11,'follower','pull_request','not interested','https://example.com/11','c',0,0);
                  INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at)
                      VALUES ('queued','creator','{}',1,'c');
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 130;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 130;
                  UPDATE schema_compatibility SET minimum_compatible_version = 126;
                  PRAGMA user_version = 129;",
             )
@@ -7286,7 +7352,7 @@ mod reader_tests {
                  CREATE INDEX prompt_history_recent ON prompt_history(history_id DESC);
                  ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json;
                  ALTER TABLE session_turn_selections DROP COLUMN profile;
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 77;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 77;
                  UPDATE schema_compatibility SET minimum_compatible_version = 74;
                  PRAGMA user_version = 76;",
             )
@@ -8300,6 +8366,13 @@ mod reader_tests {
             return;
         }
         let connection = Connection::open(path).unwrap();
+        if version < CLOSE_KIND_REVISION
+            && legacy_schema::table_has_column(&connection, "sessions", "close_kind").unwrap()
+        {
+            connection
+                .execute_batch("ALTER TABLE sessions DROP COLUMN close_kind;")
+                .unwrap();
+        }
         if version < COMMAND_RESULTS_REVISION {
             restore_pre185_materialized_sessions(&connection);
         }
@@ -8848,7 +8921,7 @@ mod reader_tests {
              ALTER TABLE sessions DROP COLUMN oracle;
              DROP TABLE oracle_preference;
              ALTER TABLE turn_review_state DROP COLUMN declined_findings;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 111;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 111;
              UPDATE schema_compatibility SET minimum_compatible_version = 110 WHERE singleton = 1;
              PRAGMA user_version = 110;",
             )
@@ -8898,7 +8971,7 @@ mod reader_tests {
              UPDATE sessions SET mjolnir_subagents = 0 WHERE session_id = 'native';
              ALTER TABLE sessions DROP COLUMN subagents;
              DROP TABLE subagent_preference;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 56;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 56;
              UPDATE schema_compatibility SET minimum_compatible_version = 55;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 55;",
             )
@@ -9120,7 +9193,7 @@ mod reader_tests {
         restore_review_state_schema(&connection, 47);
         connection
             .execute_batch(
-                "DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 48;
+                "DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 48;
              UPDATE schema_compatibility SET minimum_compatible_version = 47;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 47;",
             )
@@ -9160,7 +9233,7 @@ mod reader_tests {
         connection
             .execute_batch(
                 "ALTER TABLE sessions DROP COLUMN target_runtime_json;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 46;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 46;
              UPDATE schema_compatibility SET minimum_compatible_version = 44;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 45;",
             )
@@ -9202,7 +9275,7 @@ mod reader_tests {
              DROP TABLE native_agent_transcript;
              DROP TABLE native_agents;
              DROP TABLE native_agent_replay;
-             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 39;
+             DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 39;
              UPDATE schema_compatibility SET minimum_compatible_version = 32;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 38;
              COMMIT;",
@@ -10178,7 +10251,7 @@ mod reader_tests {
         connection
             .execute_batch(
                 "ALTER TABLE sessions DROP COLUMN no_github_credentials;
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 116;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 116;
                  UPDATE schema_compatibility SET minimum_compatible_version = 114;
                  PRAGMA user_version = 115;",
             )
@@ -10317,7 +10390,7 @@ mod reader_tests {
         connection
             .execute_batch(
                 "ALTER TABLE sessions DROP COLUMN no_github_credentials;
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 117;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 117;
                  UPDATE schema_compatibility SET minimum_compatible_version = 114;
                  PRAGMA user_version = 116;",
             )
@@ -10840,7 +10913,7 @@ mod reader_tests {
                 .execute_batch(
                     "ALTER TABLE sessions DROP COLUMN closing_consent;
                      UPDATE schema_compatibility SET minimum_compatible_version = 146 WHERE singleton = 1;
-                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 147;
+                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 147;
                      PRAGMA user_version = 146;",
                 )
                 .unwrap();
@@ -10877,7 +10950,7 @@ mod reader_tests {
                 .execute_batch(
                     "DROP TABLE host_snapshot_cache;
                      UPDATE schema_compatibility SET minimum_compatible_version = 147 WHERE singleton = 1;
-                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 148;
+                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 148;
                      PRAGMA user_version = 147;",
                 )
                 .unwrap();
@@ -10913,7 +10986,7 @@ mod reader_tests {
                     "DROP TABLE ec2_move_grants;
                      DROP TABLE daemon_instance_metadata;
                      UPDATE schema_compatibility SET minimum_compatible_version = 147 WHERE singleton = 1;
-                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 149;
+                     DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 149;
                      PRAGMA user_version = 148;",
                 )
                 .unwrap();
@@ -10981,7 +11054,7 @@ mod reader_tests {
             .execute_batch(
                 "ALTER TABLE sessions DROP COLUMN staged_aws_profile;
                  ALTER TABLE worker_restart_intents DROP COLUMN staged_aws_profile;
-                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; DELETE FROM schema_migrations WHERE version >= 155;
+                 DROP TRIGGER IF EXISTS temp.mj_observe_materialized_sessions_UPDATE; ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json; ALTER TABLE sessions DROP COLUMN close_kind; DELETE FROM schema_migrations WHERE version >= 155;
                  UPDATE schema_compatibility SET minimum_compatible_version = 153 WHERE singleton = 1;
                  PRAGMA user_version = 154;
                  CREATE TRIGGER abort_v155 BEFORE INSERT ON schema_migrations WHEN NEW.version = 155

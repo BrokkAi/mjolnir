@@ -1207,6 +1207,10 @@ fn save_resumed_session_in_environment_to(
         )?;
     }
     update_lifecycle_fields(&tx, session)?;
+    tx.execute(
+        "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
+        [&session.id],
+    )?;
     if let Some(requests) = requests {
         super::state_io::update_container_requests(
             &tx,
@@ -1278,6 +1282,10 @@ pub fn save_checkpoint_rollback(session: &SessionRecord) -> Result<()> {
         validate_session_record(&session)?;
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         update_lifecycle_fields(&tx, &session)?;
+        tx.execute(
+            "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
+            [&session.id],
+        )?;
         tx.execute(
             "DELETE FROM session_suspend_generations WHERE session_id=?1",
             [&session.id],
@@ -1661,6 +1669,7 @@ pub fn save_suspension_intent(
         Default::default(),
         false,
         None,
+        mj_core::state::move_machine::CloseKind::Suspend,
     )
 }
 
@@ -1671,7 +1680,12 @@ pub fn save_suspension_intent_with_origins(
     accepted_origins: std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>,
     require_idle_queues: bool,
     resume_with_parent: Option<bool>,
+    close_kind: mj_core::state::move_machine::CloseKind,
 ) -> Result<()> {
+    ensure!(
+        close_kind != mj_core::state::move_machine::CloseKind::Restart,
+        "restart is not a durable close kind"
+    );
     let mut session = session.clone();
     let ready_move = ready_move.cloned();
     if let Some(consent) = consent {
@@ -1720,6 +1734,7 @@ pub fn save_suspension_intent_with_origins(
         }
         validate_session_record(&session)?;
         update_lifecycle_fields(&tx, &session)?;
+        combine_close_kind(&tx, &session.id, close_kind)?;
         if let Some(resume_with_parent) = resume_with_parent {
             set_subagent_resume_with_parent_with(&tx, &session.id, resume_with_parent)?;
         }
@@ -1786,6 +1801,10 @@ pub fn rollback_suspension_acceptance(previous: &SessionRecord, parent: bool) ->
         )?;
         ensure!(state == "closing", "suspension no longer owns the session");
         update_lifecycle_fields(&tx, &previous)?;
+        tx.execute(
+            "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
+            [&previous.id],
+        )?;
         tx.execute(
             "UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1",
             [&previous.id],
@@ -1855,6 +1874,76 @@ pub fn save_failed_close(
     })
 }
 
+/// Permanently close a session if it is already closing, stopped, or destroying.
+pub fn promote_durable_close_kind_if_closing(session_id: &str) -> Result<bool> {
+    let session_id = session_id.to_owned();
+    submit_database_write("mark permanent close", move |connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE sessions SET close_kind='close' WHERE session_id=?1 AND state IN ('closing','stopped','destroying')",
+            [&session_id],
+        )?;
+        if changed == 1 {
+            tx.execute(
+                "UPDATE subagent_sessions
+                     SET record_json = json_remove(record_json, '$.resume_with_parent')
+                     WHERE child_session_id = ?1",
+                [&session_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
+    })
+}
+
+/// Permanently close a session whose lifecycle admission has succeeded.
+pub fn promote_durable_close_kind(session_id: &str) -> Result<()> {
+    ensure!(
+        promote_durable_close_kind_if_closing(session_id)?,
+        "session {session_id} is not closing, stopped, or destroying"
+    );
+    Ok(())
+}
+
+fn combine_close_kind(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    requested: mj_core::state::move_machine::CloseKind,
+) -> Result<()> {
+    use mj_core::state::move_machine::{CloseKind, request_close_kind};
+    let existing: Option<String> = tx.query_row(
+        "SELECT close_kind FROM sessions WHERE session_id=?1",
+        [session_id],
+        |row| row.get(0),
+    )?;
+    let existing = existing
+        .map(|value| CloseKind::from_stored(&value).context("invalid stored close kind"))
+        .transpose()?;
+    let kind = request_close_kind(existing, requested);
+    tx.execute(
+        "UPDATE sessions SET close_kind=?2 WHERE session_id=?1",
+        params![session_id, kind.as_str()],
+    )?;
+    Ok(())
+}
+
+fn settle_close_kind(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
+    use mj_core::state::move_machine::CloseKind;
+    let closed_child: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1 AND COALESCE(json_extract(record_json, '$.resume_with_parent'),0)=0)",
+        [session_id], |row| row.get(0),
+    )?;
+    combine_close_kind(
+        tx,
+        session_id,
+        if closed_child {
+            CloseKind::Close
+        } else {
+            CloseKind::Suspend
+        },
+    )
+}
+
 /// A verified close of a restored destination also ends its cancelled Move.
 /// Check the old placement before publishing the terminal lifecycle state.
 pub fn save_closed_session(session: &SessionRecord) -> Result<()> {
@@ -1917,6 +2006,9 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
             }
         }
         update_lifecycle_fields(&tx, &session)?;
+        if session.state == SessionState::Stopped {
+            settle_close_kind(&tx, &session.id)?;
+        }
         if let Some(operation) = ready_move {
             super::session_move::resolve_cancelled_move_for_close_with(
                 &tx,
@@ -1953,6 +2045,7 @@ pub fn save_suspended_session(session: &SessionRecord) -> Result<()> {
     submit_database_write("settle suspend", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         update_lifecycle_fields(&tx, &session)?;
+        settle_close_kind(&tx, &session.id)?;
         tx.execute(
             "DELETE FROM session_suspend_generations WHERE session_id=?1",
             [&session.id],
@@ -2818,7 +2911,7 @@ pub(super) fn mark_session_worker_connected_with(
 ) -> Result<()> {
     let changed = tx.execute(
         "UPDATE sessions
-         SET state = 'running',
+         SET state = 'running', close_kind = NULL,
              native_session_id = coalesce(?2, native_session_id),
              updated_at = ?3,
              last_error = NULL
@@ -2858,7 +2951,7 @@ pub(super) fn recover_interrupted_checkpointing_sessions_to(
             Some("Checkpoint operation interrupted by controller restart".into()),
         )?;
     }
-    let changed = tx.execute("UPDATE sessions SET state = 'running', updated_at = ?1, last_checkpoint_error = ?2 WHERE state = 'checkpointing'",
+    let changed = tx.execute("UPDATE sessions SET state = 'running', close_kind = NULL, updated_at = ?1, last_checkpoint_error = ?2 WHERE state = 'checkpointing'",
         params![updated_at, "checkpointing was interrupted by a controller restart; the target was left running"])?;
     tx.commit()?;
     Ok(changed)

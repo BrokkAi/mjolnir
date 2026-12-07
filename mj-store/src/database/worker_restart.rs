@@ -68,7 +68,7 @@ fn begin_worker_restart_for(
         if unpark {
             ensure!(
                 tx.execute(
-                    "UPDATE sessions SET state='running', last_error=NULL, updated_at=?2,
+                    "UPDATE sessions SET state='running', close_kind=NULL, last_error=NULL, updated_at=?2,
                          last_profile=COALESCE(?3, last_profile)
                      WHERE session_id=?1 AND state='parked'
                        AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)",

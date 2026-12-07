@@ -769,6 +769,7 @@ pub(super) fn insert_session_with_parent(
              last_profile = excluded.last_profile,
              target_template_id = excluded.target_template_id,
              state = excluded.state,
+             close_kind = CASE WHEN excluded.state IN ('running', 'provisioning', 'disconnected', 'checkpointing', 'parked') THEN NULL ELSE sessions.close_kind END,
              native_session_id = excluded.native_session_id,
              acp_session_title = excluded.acp_session_title,
              session_title_override = excluded.session_title_override,
@@ -962,6 +963,7 @@ pub(super) fn update_lifecycle_fields(tx: &Transaction<'_>, session: &SessionRec
              oracle = ?17,
              oracle_choice = ?18,
              staged_aws_profile = ?19,
+             close_kind = CASE WHEN ?6 IN ('running', 'provisioning', 'disconnected', 'checkpointing', 'parked') THEN NULL ELSE close_kind END,
              closing_consent = CASE WHEN ?6 = 'closing' THEN closing_consent ELSE NULL END
          WHERE session_id = ?1",
         params![

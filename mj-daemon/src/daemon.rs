@@ -650,7 +650,15 @@ impl LifecycleProgress {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PermanentClose {
+    None,
+    PendingPromotion,
+    Persisted,
+}
+
 struct ActiveLifecycle {
+    permanent_close: PermanentClose,
     origin: lifecycle::LifecycleOrigin,
     move_operation_id: Option<String>,
     /// Durable intent bound by Restart admission; cleanup names this exact owner.
