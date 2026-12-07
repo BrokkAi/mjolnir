@@ -83,7 +83,6 @@ func TestInputAwareWaitIsOptInAndRespectsCompletedTurnsAndStopping(t *testing.T)
 }
 
 func TestInputAwareWaitReturnsTheFormWithoutNeedingATurnSummary(t *testing.T) {
-	defer skipIfUnported(t)
 	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		firstSession(snapshot).PendingElicitations = []core.ElicitationRequest{permissionRequest(t)}
 	})
