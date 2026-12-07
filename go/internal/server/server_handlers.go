@@ -1354,16 +1354,21 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 	// The channel holds one event, as `mpsc::channel(1)` does; the publisher
 	// ends with the request, the server's shutdown or a failure, and ending
 	// the stream is closing the channel.
+	streamCtx, cancel := context.WithCancel(ctx)
+	stopOnShutdown := context.AfterFunc(state.shutdown, cancel)
 	events := make(chan SSEEvent, 1)
 	send := func(event SSEEvent) bool {
 		select {
 		case events <- event:
 			return true
-		case <-ctx.Done():
-			return false
-		case <-state.shutdown.Done():
+		case <-streamCtx.Done():
 			return false
 		}
+	}
+	finish := func() {
+		stopOnShutdown()
+		cancel()
+		close(events)
 	}
 	if query.Format != nil && *query.Format == "changes" {
 		var requestedCursor *client.RuntimeCursor
@@ -1377,27 +1382,27 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 		}
 		source := state.browser
 		go func() {
-			defer close(events)
-			publishBrowserChanges(ctx, state, source, requestedCursor, send)
+			defer finish()
+			publishBrowserChanges(streamCtx, state, source, requestedCursor, send)
 		}()
-		return SSEResponse(ctx, events, 15), nil
+		return SSEResponse(streamCtx, events, 15), nil
 	}
 	snapshots := state.snapshotRx.Clone()
 	go func() {
-		defer close(events)
+		defer finish()
 		defer snapshots.Close()
 		initial := snapshots.Borrow().Revision
 		if !send(SSEEvent{Event: "revision", Data: strconv.FormatUint(initial, 10)}) {
 			return
 		}
-		for snapshots.Changed(ctx) == nil {
+		for snapshots.Changed(streamCtx) == nil {
 			revision := snapshots.BorrowAndUpdate().Revision
 			if !send(SSEEvent{Event: "revision", Data: strconv.FormatUint(revision, 10)}) {
 				return
 			}
 		}
 	}()
-	return SSEResponse(ctx, events, 15), nil
+	return SSEResponse(streamCtx, events, 15), nil
 }
 
 // publishBrowserChanges is the `changes` stream's publisher: it encodes each

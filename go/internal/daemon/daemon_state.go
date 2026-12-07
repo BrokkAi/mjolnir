@@ -356,7 +356,7 @@ func (r *RuntimeState) childReview(ctx context.Context, childID string) childRev
 		}
 		return childReviewClosed
 	}
-	var unknown *reviewhost.OpenReviewUnknown
+	var unknown reviewhost.OpenReviewUnknown
 	if !errors.As(err, &unknown) {
 		// Not an answer the host can give: treat the review as undecided.
 		slog.Warn("could not ask the review host whether the child's review is open", "child_session_id", childID, "error", err)
@@ -1843,7 +1843,7 @@ func spawnRoleSync(path string, owner *controller.Mutex[runtimeStateOwner]) (*co
 func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, cancel context.Context) bool {
 	// Admission orders durable insertion and the empty-queue decision.
 	// No pending payload list or notification can lose an earlier row.
-	if !lockUnlessDone(cancel, &r.startupEnqueue) {
+	if _, locked := lockUnlessDone(cancel, &r.startupEnqueue); !locked {
 		return false
 	}
 	step, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(sessionID) })
@@ -2126,27 +2126,32 @@ func initLocked[T any](m *controller.Mutex[T], value T) {
 	m.Unlock()
 }
 
-// lockUnlessDone takes the lock, or gives up as soon as ctx ends (tokio's
-// `select!` between `cancelled()` and `lock()`). A lock acquired after the
-// caller gave up is released at once.
-func lockUnlessDone(ctx context.Context, m *controller.Mutex[struct{}]) bool {
+// lockUnlessDone takes the lock and returns the value it guards, or gives up
+// as soon as ctx ends (tokio's biased `select!` between `cancelled()` and
+// `lock()`). A lock acquired after the caller gave up is released at once.
+func lockUnlessDone[T any](ctx context.Context, m *controller.Mutex[T]) (*T, bool) {
 	if ctx.Err() != nil {
-		return false
+		return nil, false
 	}
+	var held *T
 	acquired := make(chan struct{})
 	go func() {
-		m.Lock()
+		held = m.Lock()
 		close(acquired)
 	}()
 	select {
 	case <-acquired:
-		return true
+		if ctx.Err() != nil {
+			m.Unlock()
+			return nil, false
+		}
+		return held, true
 	case <-ctx.Done():
 		go func() {
 			<-acquired
 			m.Unlock()
 		}()
-		return false
+		return nil, false
 	}
 }
 
@@ -2222,4 +2227,18 @@ func runRoleSyncRequest(path string, owner *controller.Mutex[runtimeStateOwner],
 		}
 		request.ack.Send(outcome)
 	}
+}
+
+// goLogged runs work on its own goroutine, as Rust's `spawn` does, and logs a
+// panic instead of losing it: nothing joins these tasks, so a failure that
+// is not reported here is not reported at all.
+func goLogged(what string, work func()) {
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("a background task panicked", "task", what, "panic", recovered, "stack", string(debug.Stack()))
+			}
+		}()
+		work()
+	}()
 }

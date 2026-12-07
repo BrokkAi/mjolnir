@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +37,8 @@ type viewerCompletePathCall struct {
 }
 
 type viewerDiscoverProjectsCall struct {
+	// ctx ends when the request that asked is abandoned.
+	ctx   context.Context
 	reply *oneshotSender[InnerResult[core.ProjectDiscovery, string]]
 }
 
@@ -117,7 +120,7 @@ func (b *callBackend) DiscoverProjects(ctx context.Context, _ core.ProjectDiscov
 		return InnerResult[core.ProjectDiscovery, string]{}, apiErrorControllerUnavailable()
 	}
 	return captureViewerCall(ctx, *b.preflights, func(reply *oneshotSender[InnerResult[core.ProjectDiscovery, string]]) viewerPreflightCall {
-		return viewerPreflightCall{discover: &viewerDiscoverProjectsCall{reply: reply}}
+		return viewerPreflightCall{discover: &viewerDiscoverProjectsCall{ctx: ctx, reply: reply}}
 	})
 }
 
@@ -269,4 +272,38 @@ func awaitResponse(t *testing.T, done <-chan *httptest.ResponseRecorder) *httpte
 // bodyJSON is the response body as a JSON value of any shape.
 func bodyText(response *httptest.ResponseRecorder) string {
 	return strings.TrimSpace(response.Body.String())
+}
+
+// streamRecorder is a response writer for a stream that does not end: it keeps
+// what was written and says when the first write came.
+type streamRecorder struct {
+	mu         sync.Mutex
+	header     http.Header
+	body       strings.Builder
+	firstWrite chan struct{}
+	once       sync.Once
+}
+
+func newStreamRecorder() *streamRecorder {
+	return &streamRecorder{header: http.Header{}, firstWrite: make(chan struct{})}
+}
+
+func (r *streamRecorder) Header() http.Header { return r.header }
+
+func (r *streamRecorder) WriteHeader(int) {}
+
+func (r *streamRecorder) Flush() {}
+
+func (r *streamRecorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	r.body.Write(p)
+	r.mu.Unlock()
+	r.once.Do(func() { close(r.firstWrite) })
+	return len(p), nil
+}
+
+func (r *streamRecorder) text() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.body.String()
 }
