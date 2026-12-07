@@ -1186,7 +1186,7 @@ func preferredEncoding(values []string) string {
 				if err != nil || parsed < 0 || parsed > 1 {
 					continue
 				}
-				quality = int(parsed*1000 + 0.5)
+				quality = int(float64(parsed*1000) + 0.5)
 			}
 			if quality == 0 {
 				continue
