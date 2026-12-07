@@ -334,11 +334,6 @@ fn pane_size_controls_are_styled_registered_and_clickable_without_moving_focus()
     terminal
         .draw(|frame| render(frame, &mut dashboard))
         .expect("draw controls");
-    // With no cards the pane hides itself; an explicit size choice is kept.
-    dashboard.set_pane_size(SupportPane::Notifications, PaneSize::Standard);
-    terminal
-        .draw(|frame| render(frame, &mut dashboard))
-        .expect("draw controls with Notifications chosen");
 
     let expected_control_count = [
         SupportPane::Sessions,
@@ -387,7 +382,13 @@ fn pane_size_controls_are_styled_registered_and_clickable_without_moving_focus()
                 PaneSize::Maximized => "□",
             };
             assert_eq!(cell.symbol(), glyph);
-            if size == PaneSize::Standard {
+            // With no cards, Notifications is drawn minimized.
+            let active = if pane == SupportPane::Notifications {
+                PaneSize::Minimized
+            } else {
+                PaneSize::Standard
+            };
+            if size == active {
                 assert_eq!(Some(cell.bg), theme::active_control().bg);
                 assert_eq!(cell.fg, theme::palette().accent);
                 assert!(cell.modifier.contains(Modifier::BOLD));

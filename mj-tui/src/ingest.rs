@@ -576,14 +576,6 @@ impl DashboardState {
     /// conversation it has already read. Call after anything that changes
     /// either input.
     pub(crate) fn refresh_notification_cards(&mut self) -> bool {
-        let changed = self.derive_notification_cards();
-        // The pane's size follows the cards here, not only when a frame is
-        // drawn, so attachment reconciliation sees the pane a card opens.
-        self.sync_notification_visibility_now();
-        changed
-    }
-
-    fn derive_notification_cards(&mut self) -> bool {
         let cards = self.published_cards.as_ref().map(|published| {
             let mut cards = published.clone();
             for (id, card) in published.iter() {
@@ -652,7 +644,6 @@ impl DashboardState {
             self.served_attention
                 .insert(session_id.to_owned(), attention);
             self.rebuild_resume_rows();
-            self.sync_notification_visibility_now();
         }
     }
     pub fn set_form_holders(
@@ -702,7 +693,6 @@ impl DashboardState {
         if self.served_attention != attention {
             *self.served_attention = attention;
             self.rebuild_resume_rows();
-            self.sync_notification_visibility_now();
         }
     }
     pub fn set_workspace_names(&mut self, names: BTreeMap<String, String>) {
