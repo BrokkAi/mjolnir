@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+// Hard-won: 91163d55: A failed reconnect must not load a large projection before the cheap connection check.
 func TestConnectingToAnAbsentWorkerNeverReadsTheProjection(t *testing.T) {
 	const child = "MJ_TEST_UNREADABLE_PROJECTION_CHILD"
 	if _, ok := os.LookupEnv(child); !ok {
