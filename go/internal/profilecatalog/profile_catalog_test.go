@@ -21,18 +21,20 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// sameChoices is ProfileConfig's derived PartialEq, written out so the tests
-// do not use the catalog's own comparison.
+// sameChoiceList is Vec<SessionConfigChoice>'s derived PartialEq, written out
+// so the tests do not use the catalog's own comparison.
+func sameChoiceList(a, b []core.SessionConfigChoice) bool {
+	return slices.EqualFunc(a, b, func(a, b core.SessionConfigChoice) bool {
+		return a.Value == b.Value && a.Name == b.Name &&
+			(a.Description == nil) == (b.Description == nil) &&
+			(a.Description == nil || *a.Description == *b.Description)
+	})
+}
+
+// sameChoices is ProfileConfig's derived PartialEq.
 func sameChoices(a, b core.ProfileConfig) bool {
 	sameModel := (a.Model == nil) == (b.Model == nil) && (a.Model == nil || *a.Model == *b.Model)
-	sameList := func(a, b []core.SessionConfigChoice) bool {
-		return slices.EqualFunc(a, b, func(a, b core.SessionConfigChoice) bool {
-			return a.Value == b.Value && a.Name == b.Name &&
-				(a.Description == nil) == (b.Description == nil) &&
-				(a.Description == nil || *a.Description == *b.Description)
-		})
-	}
-	return sameModel && sameList(a.Models, b.Models) && sameList(a.Efforts, b.Efforts) && a.ObservedAt == b.ObservedAt
+	return sameModel && sameChoiceList(a.Models, b.Models) && sameChoiceList(a.Efforts, b.Efforts) && a.ObservedAt == b.ObservedAt
 }
 
 // Hard-won: 8c88175f7: reads rebuilt the entire unchanged model catalog.
@@ -469,6 +471,21 @@ func TestFailuresAreReportedAndOnlyTheOwnerRetriesAfterBackoff(t *testing.T) {
 	})
 }
 
+// requestWhileHeld is `catalog.fetch_settled(&config, "parent", None).await`
+// for a request that claims the entry's first probe: the request runs in its
+// own goroutine, and the probe is released once the request waits for it (see
+// heldProbe).
+func requestWhileHeld(ctx context.Context, catalog *ProfileCatalog, config *core.Config, hold *gate) error {
+	request := make(chan error, 1)
+	go func() {
+		_, err := catalog.fetchSettled(ctx, config, "parent", nil)
+		request <- err
+	}()
+	synctest.Wait()
+	hold.send(true)
+	return <-request
+}
+
 // Hard-won: 18ef04c19: a retryable failure kept a disabled profile's supervisor probing in the background.
 func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
@@ -476,13 +493,14 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		calls := newCalls()
 		failing := new(atomic.Bool)
 		failing.Store(true)
-		catalog := withProbe(shutdown, flagProbe(failing, calls))
+		hold := newGate(false)
+		catalog := withProbe(shutdown, heldProbe(hold, flagProbe(failing, calls)))
 		config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
 		parent := config.Profiles["parent"]
 		parent.Enabled = false
 		config.Profiles["parent"] = parent
 		catalog.SyncNow(ctx, &config)
-		if _, err := catalog.fetchSettled(ctx, &config, "parent", nil); err == nil {
+		if err := requestWhileHeld(ctx, catalog, &config, hold); err == nil {
 			t.Fatal("a failing probe answered")
 		}
 		expectCalls(t, calls, 1, "the request probed once")
@@ -505,13 +523,14 @@ func TestReEnablingAProfileRetriesItsFailedDiscovery(t *testing.T) {
 		calls := newCalls()
 		failing := new(atomic.Bool)
 		failing.Store(true)
-		catalog := withProbe(shutdown, flagProbe(failing, calls))
+		hold := newGate(false)
+		catalog := withProbe(shutdown, heldProbe(hold, flagProbe(failing, calls)))
 		config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
 		parent := config.Profiles["parent"]
 		parent.Enabled = false
 		config.Profiles["parent"] = parent
 		catalog.SyncNow(ctx, &config)
-		if _, err := catalog.fetchSettled(ctx, &config, "parent", nil); err == nil {
+		if err := requestWhileHeld(ctx, catalog, &config, hold); err == nil {
 			t.Fatal("a failing probe answered")
 		}
 		time.Sleep(600 * time.Second)
@@ -570,9 +589,7 @@ func TestADiscoveryNoRetryCanFixWaitsForASessionToReportChoices(t *testing.T) {
 		if options == nil || len(options.Unavailable) != 0 {
 			t.Fatalf("%+v", options)
 		}
-		if want := TestChoices("parent").Models; !slices.EqualFunc(options.Models, want, func(a, b core.SessionConfigChoice) bool {
-			return a.Value == b.Value && a.Name == b.Name && a.Description == nil && b.Description == nil
-		}) {
+		if want := TestChoices("parent").Models; !sameChoiceList(options.Models, want) {
 			t.Fatalf("models %+v, want %+v", options.Models, want)
 		}
 	})
