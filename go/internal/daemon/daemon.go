@@ -269,7 +269,7 @@ type RuntimeState struct {
 	// the backend's ExportRuntime reference does not form an Arc cycle.
 	reportBackend         controller.Mutex[*ApiBackend]
 	rejectedLogins        *controller.Mutex[core.RejectedLogins]
-	credentialTargets     *sessionruntime.WatchSender[[]core.CredentialSyncTarget]
+	credentialTargets     *core.Watch[[]core.CredentialSyncTarget]
 	feed                  controller.Mutex[runtimeHistory]
 	browser               controller.Mutex[browserState]
 	availabilityField     controller.Mutex[availability]
@@ -603,7 +603,7 @@ func durableSessionState(controllerArg *controller.Controller, sessionID string)
 
 // One supervised drain per session. Pending payloads stay in SQLite.
 type startupQueue struct {
-	identity  struct{}
+	identity  *arcIdentity
 	lastError *string
 	cancel    context.Context
 	task      *core.JoinHandle[struct{}]

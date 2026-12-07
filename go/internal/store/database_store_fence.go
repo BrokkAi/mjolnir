@@ -72,6 +72,12 @@ func (r *StoreFenceRecord) validate() error {
 	return nil
 }
 
+// ReadStoreFence is the fence row read through connection (Rust
+// read_store_fence), or nil when the store is not fenced.
+func ReadStoreFence(connection Queryer) (*StoreFenceRecord, error) {
+	return readStoreFence(connection)
+}
+
 // readStoreFence is the fence row, or nil when the store is not fenced or
 // predates the store_fence table (a store without the table is unfenced).
 func readStoreFence(connection Queryer) (*StoreFenceRecord, error) {

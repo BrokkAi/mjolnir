@@ -118,13 +118,11 @@ pub(crate) fn quiesced_request(request: &RelayRequest) -> QuiescedRequest {
     }
 }
 
-#[cfg(unix)]
 pub(crate) struct RequestMutationGuard {
     guard: Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
     spoil_on_drop: Option<Arc<RelayCell>>,
 }
 
-#[cfg(unix)]
 impl Drop for RequestMutationGuard {
     fn drop(&mut self) {
         if let (Some(relay), Some(guard)) = (self.spoil_on_drop.take(), self.guard.take()) {
@@ -138,7 +136,6 @@ impl Drop for RequestMutationGuard {
     }
 }
 
-#[cfg(unix)]
 impl RelayCell {
     /// Admit a non-relay archived-state mutation under `mutation_gate` and
     /// invalidate any live checkpoint cut on drop before releasing the gate.
@@ -195,7 +192,6 @@ impl RelayCell {
 
 impl DurableRelay {
     /// Validate the authoritative scan and reserve its idle state under one lock.
-    #[cfg(unix)]
     pub(crate) fn reserve_idle_after_antigravity_refresh(
         &mut self,
         envelope: RelayRequestEnvelope,
@@ -1118,7 +1114,6 @@ impl DurableRelay {
         self.checkpoint_only || matches!(preparation, Some(HarnessPreparation::Failed { .. }))
     }
 
-    #[cfg(any(unix, test))]
     pub(super) fn suspend_busy_reason(
         &self,
         preparation: Option<&HarnessPreparation>,
