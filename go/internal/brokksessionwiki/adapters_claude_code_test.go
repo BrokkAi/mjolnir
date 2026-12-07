@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -260,10 +261,12 @@ func TestClaudeUsesLiteralPrimaryCwdAndCompletedEditsPerLog(t *testing.T) {
 		result("dupe", false),
 		cdaObject{"type": "user", "message": cdaObject{"content": "child-only prompt"}},
 	)
-	outside := filepath.Join(tmp, "escape.jsonl")
-	cdaWriteLines(t, outside, cdaObject{"type": "file-history-delta", "trackingPath": "/symlink"})
-	if err := os.Symlink(outside, filepath.Join(filepath.Dir(child), "escape.jsonl")); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		outside := filepath.Join(tmp, "escape.jsonl")
+		cdaWriteLines(t, outside, cdaObject{"type": "file-history-delta", "trackingPath": "/symlink"})
+		if err := os.Symlink(outside, filepath.Join(filepath.Dir(child), "escape.jsonl")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s, err := adapter.Parse(log)
 	if err != nil {
