@@ -147,3 +147,26 @@ func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T
 		}
 	}
 }
+
+// The variants that carry sealed-interface members read back as they were
+// written.
+func TestControllerActionsWithInterfaceMembersRoundTrip(t *testing.T) {
+	for _, action := range []ControllerAction{
+		ControllerActionDismissNotification{SessionID: "s", Target: core.NotificationDismissalReadThrough{Value: 5}},
+		ControllerActionTurnControl{SessionID: "s", Command: core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetQueuedRestart{CommandID: "restart-1"},
+		}},
+	} {
+		encoded, err := json.Marshal(action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := DecodeControllerAction(encoded)
+		if err != nil {
+			t.Fatalf("%s: %v", encoded, err)
+		}
+		if !reflect.DeepEqual(decoded, action) {
+			t.Fatalf("%s read back as %#v, want %#v", encoded, decoded, action)
+		}
+	}
+}
