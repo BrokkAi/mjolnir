@@ -4,25 +4,433 @@ package reviewhost
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
 )
 
 // Handle processes one event and reports true once shutdown has drained
 // persistence and the host loop may stop.
 func (s *HostState) Handle(ctx context.Context, event HostEvent) bool {
-	panic("unported: mj-review-host/src/review_host/dispatch.rs HostState::handle")
+	if closed, isClose := event.(HostEventChildClosed); isClose {
+		// Rust's host loop reads the close tasks beside its events and hands
+		// each to `child_closed` directly, outside `handle`.
+		s.ChildClosed(closed.ID, closed.Result, closed.Stopped)
+		return false
+	}
+	stopped := s.dispatch(ctx, event)
+	// Every handling path can open, close, prepare or cancel a review.
+	// Reconciling here catches all of them, including recovery settling.
+	s.SyncAllReviewOpen()
+	return stopped
 }
 
 func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
-	panic("unported: mj-review-host/src/review_host/dispatch.rs HostState::dispatch")
+	if s.StartupFailure == nil {
+		return s.handleWithoutStartupFailure(ctx, event)
+	}
+	reason := *s.StartupFailure
+	// A group restored before recovery failed still runs: its events, and
+	// questions about whether it is open, are answered as usual.
+	var activeOwner *string
+	switch event := event.(type) {
+	case HostEventReviewerFinished:
+		activeOwner = &event.SessionID
+	case HostEventResolve:
+		activeOwner = &event.SessionID
+	case HostEventHasOpenReview:
+		activeOwner = &event.SessionID
+	}
+	if activeOwner != nil && s.HasSlot(*activeOwner) {
+		return s.handleWithoutStartupFailure(ctx, event)
+	}
+	switch event := event.(type) {
+	case HostEventRecordSupervisorCheckin:
+		slog.Warn("dropping review check-in after startup failure", "session_id", event.SessionID, "reason", reason)
+		return false
+	case HostEventStartPush:
+		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+		return false
+	case HostEventOverridePush:
+		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+		return false
+	case HostEventSetPushBase:
+		event.Reply.Send(Result[any]{Err: StartRefusal(reason)})
+		return false
+	case HostEventReviewerFinished:
+		event.Reply.Send(errors.New(reason))
+		return false
+	case HostEventResolve:
+		event.Reply.Send(errors.New(reason))
+		return false
+	case HostEventQuestionTarget:
+		event.Reply.Send(nil)
+		return false
+	// A session recovery did not restore is missing from the maps, so "no
+	// review" cannot be answered truthfully. (Restored ones were answered
+	// above as active owners.)
+	case HostEventHasOpenReview:
+		event.Reply.Send(Result[bool]{Err: OpenReviewUnknownRecoveryFailed(reason)})
+		return false
+	}
+	return s.handleWithoutStartupFailure(ctx, event)
 }
 
 func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostEvent) bool {
-	panic("unported: mj-review-host/src/review_host/dispatch.rs HostState::handle_without_startup_failure")
+	if !s.StartupReady {
+		switch event.(type) {
+		case HostEventRecordSupervisorCheckin, HostEventStartPush, HostEventOverridePush,
+			HostEventSetPushBase, HostEventResolve, HostEventQuestionTarget:
+			s.DeferredAdmissions = append(s.DeferredAdmissions, event)
+			return false
+		}
+	}
+	// These need the session's stored review state, which the host reads
+	// once and then owns. They wait for it.
+	var waitsFor *string
+	switch event := event.(type) {
+	case HostEventRecordSupervisorCheckin:
+		waitsFor = &event.SessionID
+	case HostEventStartPush:
+		waitsFor = &event.SessionID
+	case HostEventOverridePush:
+		waitsFor = &event.SessionID
+	case HostEventSetPushBase:
+		waitsFor = &event.SessionID
+	}
+	if waitsFor != nil {
+		if event = s.WhenLoaded(*waitsFor, event); event == nil {
+			return false
+		}
+	}
+	switch event := event.(type) {
+	case HostEventRecordSupervisorCheckin:
+		if owner, held := s.ReviewState[event.SessionID]; held && owner.Part.RecordSupervisorCheckin() {
+			if err := s.Persist(event.SessionID, nil); err != nil {
+				slog.Warn("could not persist review check-in", "session_id", event.SessionID, "error", err)
+			}
+		}
+	case HostEventView:
+		s.view(event)
+	case HostEventReviewOpenPublished:
+		s.reviewOpenPublished(event)
+		// `handle` reconciles after this event: a success sends any newer
+		// desired value in order, and a failure is not retried until a view
+		// reports the worker still disagrees.
+	case HostEventConfirmReviewOpen:
+		s.ConfirmReviewOpen(event.SessionID, event.Reply)
+	case HostEventRetain:
+		s.RetainSessions(event.Live)
+	case HostEventStartPush:
+		s.BeginPush(event.SessionID, event.Scope, event.Reply)
+	case HostEventOverridePush:
+		s.OverridePush(event.SessionID, event.Path, event.Overrides, event.Reply)
+	case HostEventSetPushBase:
+		s.SetPushBase(event.SessionID, event.Commit, event.Path, event.Reply)
+	case HostEventOperationRequest:
+		s.OperationRequest(event.Operation, event.Request, event.Reply)
+	case HostEventOperationFinished:
+		s.OperationFinished(event.Operation)
+	case HostEventPrepared:
+		s.prepared(event.Request, event.Prepared)
+	case HostEventSessionLoaded:
+		s.SessionLoaded(ctx, event.SessionID, event.Result)
+	case HostEventStateSaved:
+		s.StateSaved(event.SessionID, event.Completion, event.Result)
+	case HostEventChildRegistered:
+		s.ChildRegistered(event.SessionID, event.Epoch, event.Role, event.Result)
+	case HostEventRoleFailed:
+		s.RoleFailed(event.SessionID, event.Epoch, event.Role, event.ChildSessionID, event.Reason)
+	case HostEventReviewerEndNotSaved:
+		s.ReviewerEndNotSaved(event.ChildSessionID, event.Reason, event.Error)
+	case HostEventReviewerStandingUnread:
+		s.ReviewerStandingUnread(event.SessionID, event.Epoch, event.Role, event.Origin, event.Error)
+	case HostEventRetryReviewerStanding:
+		if key, found := s.KeyForEpoch(event.SessionID, event.Epoch); found {
+			switch origin := event.Origin.(type) {
+			case StandingReadRestored:
+				s.LaunchReviewerChild(key, event.Role, false)
+			case StandingReadEnded:
+				s.ChildEnded(origin.ChildSessionID, origin.Reason)
+			}
+		}
+	case HostEventRetryPushDelivery:
+		if key, found := s.KeyForEpoch(event.SessionID, event.Epoch); found {
+			if slot := s.Reviews[key]; !slot.Finishing {
+				s.Run(key, slot.Driver.RecoveryRequests())
+			}
+		}
+	case HostEventReviewerOutcomeSaved:
+		s.ReviewerOutcomeSaved(event.SessionID, event.Epoch, event.Requests, event.Result)
+	case HostEventQuestionTarget:
+		var target *QuestionTarget
+		if _, found := s.KeyForChild(event.SessionID, event.ChildSessionID); found {
+			target = &QuestionTarget{ChildSessionID: event.ChildSessionID, QuestionID: event.QuestionID}
+		}
+		event.Reply.Send(target)
+	// Never deferred: callers hold admissions or deliver other events while
+	// they ask, so before the startup sweep finishes a session it has not
+	// restored yet answers "not ready".
+	case HostEventHasOpenReview:
+		open := s.HasOpenWork(event.SessionID)
+		if open || s.StartupReady {
+			event.Reply.Send(Result[bool]{Value: open})
+		} else {
+			event.Reply.Send(Result[bool]{Err: OpenReviewUnknown{Kind: OpenReviewUnknownKindNotReady}})
+		}
+	case HostEventCloseChild:
+		s.CloseChild(event.ChildSessionID)
+	case HostEventChildEnded:
+		s.ChildEnded(event.ChildSessionID, event.Reason)
+	case HostEventReviewerFinished:
+		if !s.StartupReady && !s.HasSlot(event.SessionID) {
+			s.DeferredHandbacks = append(s.DeferredHandbacks, DeferredHandback{
+				SessionID: event.SessionID,
+				Handback:  ReviewerHandback{ChildSessionID: event.ChildSessionID, Report: event.Report, Reply: event.Reply},
+			})
+		} else {
+			s.ReviewerFinished(event.SessionID, event.ChildSessionID, event.Report, event.Reply)
+		}
+	case HostEventResolve:
+		event.Reply.Send(s.Resolve(event.SessionID, event.Resolution))
+	case HostEventStep:
+		s.Step(event.SessionID, event.Epoch, event.Step)
+	case HostEventInterrupted:
+		for _, sessionID := range event.Interrupted {
+			s.RecordNotice(sessionID, "Review was cancelled when Mjolnir restarted; request review again.")
+		}
+	case HostEventRestoreGroups:
+		return s.restoreGroups(ctx, event)
+	case HostEventStartupRecoveryFailed:
+		s.startupRecoveryFailed(event.Error)
+	case HostEventReviewOpenSessions:
+		event.Reply.Send(slices.Sorted(maps.Keys(s.ReviewOpen)))
+	case HostEventShutdown:
+		result := s.Shutdown(ctx)
+		event.Reply.Send(result)
+		return true
+	default:
+		panic(fmt.Sprintf("review host event %T has no handler", event))
+	}
+	return false
+}
+
+// view records one session's latest view.
+func (s *HostState) view(event HostEventView) {
+	sync, held := s.ReviewOpen[event.SessionID]
+	if held {
+		sync.Protocol = event.Protocol
+		sync.WorkerOpen = event.WorkerReviewOpen
+		// A fresh view is the retry trigger after a failed publication.
+		sync.FailedDesired = nil
+		// A disconnected worker reports no protocol: that is not evidence that
+		// it can never apply the command, so the caller keeps waiting. Only a
+		// worker that says it already holds the open review, or one that
+		// proves an older protocol, can release the confirmation here.
+		if sync.InFlight == nil &&
+			((event.WorkerReviewOpen != nil && *event.WorkerReviewOpen) ||
+				(event.Protocol != nil && *event.Protocol < core.RelayColocatedP2PProtocol)) {
+			ResolveConfirmOpenWaiters(sync)
+		}
+	} else {
+		s.ReviewOpen[event.SessionID] = &ReviewOpenSync{
+			Protocol:   event.Protocol,
+			WorkerOpen: event.WorkerReviewOpen,
+		}
+	}
+	s.Observe(event.SessionID, event.Snapshot, event.Protocol)
+}
+
+// reviewOpenPublished records how a `SetReviewOpen` publication ended.
+func (s *HostState) reviewOpenPublished(event HostEventReviewOpenPublished) {
+	stillDesired := s.DesiredReviewOpen(event.SessionID)
+	sync, held := s.ReviewOpen[event.SessionID]
+	if !held {
+		return
+	}
+	desired := event.Desired
+	if sync.InFlight != nil && *sync.InFlight == desired {
+		sync.InFlight = nil
+	}
+	if event.Result == nil {
+		sync.WorkerOpen = &desired
+		sync.FailedDesired = nil
+		// A close that committed while a review is open now must not release
+		// the caller: the next reconcile publishes `true` first.
+		if desired || !stillDesired {
+			ResolveConfirmOpenWaiters(sync)
+		}
+		return
+	}
+	sync.FailedDesired = &desired
+	switch {
+	case !stillDesired:
+		// The review closed or was cancelled while this publication ran; no
+		// caller is waiting for it any more.
+		slog.Debug("could not publish review-open; the review already closed",
+			"session_id", event.SessionID, "open", desired, "error", event.Result)
+		ResolveConfirmOpenWaiters(sync)
+	case !desired:
+		// A close failed while a review is open now. A failed close may still
+		// have reached the worker before the link broke, so forget the assumed
+		// open state and let the follow-up reconcile publish `true`; waiters
+		// keep waiting for that commit.
+		sync.WorkerOpen = nil
+		slog.Debug("could not publish a review close; publishing open again",
+			"session_id", event.SessionID, "open", desired, "error", event.Result)
+	default:
+		// The open itself failed. A RequestReview caller must keep waiting for
+		// a retry to commit: releasing it would clear the worker-side guard
+		// before the worker knows a review is open.
+		slog.Warn("could not publish review-open; RequestReview waits for the next view to retry",
+			"session_id", event.SessionID, "error", event.Result)
+	}
+}
+
+// restoreGroups restores the durable review groups the startup sweep found,
+// then ends the startup wait. It reports whether the host loop may stop,
+// which it never does.
+func (s *HostState) restoreGroups(ctx context.Context, event HostEventRestoreGroups) bool {
+	for _, group := range event.Groups {
+		state := group.State
+		s.Adopt(group.SessionID, &state)
+		// A review without a group was cut off before it opened; the sweep
+		// reported it and cleared it.
+		for _, review := range state.OpenReviews {
+			if review.ActiveGroup == nil {
+				continue
+			}
+			if err := s.RestoreGroup(group.SessionID, review); err != nil {
+				s.Handle(ctx, HostEventStartupRecoveryFailed{Error: err.Error()})
+				return false
+			}
+		}
+	}
+	s.SweepQueue = slices.Clone(event.AbandonedChildren)
+	for range SweepCloseWidth {
+		s.CloseNextSweptChild()
+	}
+	s.StartupReady = true
+	handbacks := s.DeferredHandbacks
+	s.DeferredHandbacks = nil
+	for _, deferred := range handbacks {
+		s.ReviewerFinished(deferred.SessionID, deferred.Handback.ChildSessionID, deferred.Handback.Report, deferred.Handback.Reply)
+	}
+	admissions := s.DeferredAdmissions
+	s.DeferredAdmissions = nil
+	for _, deferred := range admissions {
+		s.Handle(ctx, deferred)
+	}
+	return false
+}
+
+// startupRecoveryFailed ends the startup wait with a failure: nothing the
+// sweep did not restore can be answered, and what waited is refused.
+func (s *HostState) startupRecoveryFailed(reason string) {
+	failure := "review startup recovery failed: " + reason
+	s.StartupFailure = &failure
+	s.StartupReady = true
+	handbacks := s.DeferredHandbacks
+	s.DeferredHandbacks = nil
+	for _, deferred := range handbacks {
+		deferred.Handback.Reply.Send(errors.New(failure))
+	}
+	admissions := s.DeferredAdmissions
+	s.DeferredAdmissions = nil
+	for _, deferred := range admissions {
+		switch event := deferred.(type) {
+		case HostEventRecordSupervisorCheckin:
+			slog.Warn("dropping review check-in after startup failure", "session_id", event.SessionID, "error", reason)
+		case HostEventStartPush:
+			event.Reply.Send(Result[any]{Err: StartRefusal(failure)})
+		case HostEventOverridePush:
+			event.Reply.Send(Result[any]{Err: StartRefusal(failure)})
+		case HostEventSetPushBase:
+			event.Reply.Send(Result[any]{Err: StartRefusal(failure)})
+		case HostEventResolve:
+			event.Reply.Send(errors.New(failure))
+		// A group restored before the failure still runs.
+		case HostEventHasOpenReview:
+			if s.HasSlot(event.SessionID) {
+				event.Reply.Send(Result[bool]{Value: true})
+			} else {
+				event.Reply.Send(Result[bool]{Err: OpenReviewUnknownRecoveryFailed(failure)})
+			}
+		case HostEventQuestionTarget:
+			event.Reply.Send(nil)
+		default:
+			panic(fmt.Sprintf("review host event %T was never deferred", deferred))
+		}
+	}
 }
 
 // Step applies one asynchronous result to the review that asked for it.
 func (s *HostState) Step(sessionID string, epoch uint64, step ReviewStep) {
-	panic("unported: mj-review-host/src/review_host/dispatch.rs HostState::step")
+	// A result from a review that has since been cancelled, resolved, or
+	// replaced is not this review's business.
+	key, found := s.KeyForEpoch(sessionID, epoch)
+	if !found {
+		return
+	}
+	switch step := step.(type) {
+	case ReviewStepPushRecorded:
+		if step.Result.Err == nil {
+			s.Deliver(key, step.Result.Value)
+		} else {
+			s.DeliveryFailed(key, step.Result.Err.Error())
+		}
+	case ReviewStepPushDelivered:
+		if step.Result.Err != nil {
+			s.DeliveryFailed(key, step.Result.Err.Error())
+			return
+		}
+		if slot, held := s.Reviews[key]; held {
+			slot.DeliveryUndo = nil
+			if failed, isFailed := step.Result.Value.(core.ReviewVerdictFailed); isFailed {
+				slot.Driver.RequestFailed(failed.Reason)
+			}
+			slot.Driver.Complete()
+		}
+		s.CloseReviewerChild(key)
+		s.RunOne(key, core.ReviewRequestClose{})
+	case ReviewStepPushRetry:
+		s.RetryPushDelivery(key, step.Error)
+	case ReviewStepOwnerGone:
+		// Nothing to tell the person: the session is destroyed, and its
+		// review state went with its record.
+		slog.Info("dropping the review of a session that no longer exists",
+			"session_id", sessionID, "review_id", key.ReviewID)
+		s.CloseReviewerChild(key)
+		s.DropSlot(key)
+		s.Publish(sessionID)
+	case ReviewStepDelta:
+		var requests []core.ReviewRequest
+		if step.Result.Err != nil {
+			s.Fail(key, "the change could not be captured: "+step.Result.Err.Error())
+			return
+		}
+		deltas := step.Result.Value
+		if slot, held := s.Reviews[key]; held {
+			if review.TreesUnchanged(deltas) {
+				requests = slot.Driver.EmptyPushDeltaCaptured(deltas)
+			} else {
+				requests = slot.Driver.DeltaCaptured(deltas)
+			}
+		}
+		if slot, held := s.Reviews[key]; held {
+			slot.SyncGroup()
+			s.AwaitingCapturePersistence[key] = requests
+			if err := s.Persist(sessionID, PersistenceCompletionCaptured{ReviewID: key.ReviewID}); err != nil {
+				delete(s.AwaitingCapturePersistence, key)
+				s.Fail(key, err.Error())
+			}
+		}
+	}
 }
 
 // DropReviewIfOwnerGone is the one decision for "the requester is gone",
@@ -32,7 +440,35 @@ func (s *HostState) Step(sessionID string, epoch uint64, step ReviewStep) {
 // including when the lookup fails, otherwise (nil for none) is applied and the
 // caller's own retry stands. The lookup runs off the host loop.
 func (s *HostState) DropReviewIfOwnerGone(sessionID string, epoch uint64, otherwise ReviewStep) {
-	panic("unported: mj-review-host/src/review_host/dispatch.rs HostState::drop_review_if_owner_gone")
+	environment := s.Environment
+	events := s.Events
+	ctx := s.taskContext()
+	spawnTask("review owner lookup", func() {
+		type lookup struct {
+			exists bool
+			err    error
+		}
+		joined, joinErr := core.SpawnBlocking(func() lookup {
+			exists, err := environment.SessionExists(sessionID)
+			return lookup{exists, err}
+		}).Join(ctx)
+		var step ReviewStep
+		switch {
+		case joinErr != nil:
+			slog.Warn("the session lookup task failed; keeping the review", "session_id", sessionID, "error", joinErr)
+			step = otherwise
+		case joined.err != nil:
+			slog.Warn("could not check whether the review's session still exists; keeping the review", "session_id", sessionID, "error", joined.err)
+			step = otherwise
+		case !joined.exists:
+			step = ReviewStepOwnerGone{}
+		default:
+			step = otherwise
+		}
+		if step != nil {
+			_ = events.Send(HostEventStep{SessionID: sessionID, Epoch: epoch, Step: step})
+		}
+	})
 }
 
 // RetainSessions releases the retained last-view for every session no longer
@@ -40,5 +476,34 @@ func (s *HostState) DropReviewIfOwnerGone(sessionID string, epoch uint64, otherw
 // (its full transcript) does not linger. The in-flight review state in
 // `reviews`/`closing` is separate and keeps its own lifetime.
 func (s *HostState) RetainSessions(live map[string]struct{}) {
-	panic("unported: mj-review-host/src/review_host/dispatch.rs HostState::retain_sessions")
+	removed := map[string]struct{}{}
+	for key := range s.Reviews {
+		if _, isLive := live[key.SessionID]; !isLive {
+			removed[key.SessionID] = struct{}{}
+		}
+	}
+	for _, sessionID := range slices.Sorted(maps.Keys(removed)) {
+		if err := s.Resolve(sessionID, core.ResolutionCancelled); err != nil {
+			slog.Debug("review was already committing when its session was removed", "session_id", sessionID, "error", err)
+		}
+	}
+	for sessionID := range s.Sessions {
+		if _, isLive := live[sessionID]; !isLive {
+			delete(s.Sessions, sessionID)
+		}
+	}
+	// A removed session's publication state is only worth keeping until its
+	// last in-flight command finishes or a caller is still waiting on it; the
+	// next retain drops it then. Dropping an entry drops any waiting oneshot
+	// cleanly when a session is removed or destroyed; only an actual
+	// publication keeps it.
+	for sessionID, sync := range s.ReviewOpen {
+		if _, isLive := live[sessionID]; !isLive && sync.InFlight == nil {
+			for _, waiter := range sync.ConfirmOpenWaiters {
+				waiter.Drop()
+			}
+			delete(s.ReviewOpen, sessionID)
+		}
+	}
+	s.ReleaseIdleState(live)
 }
