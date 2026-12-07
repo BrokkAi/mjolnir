@@ -4297,6 +4297,13 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
         ordinal
     );
     let gate = crate::database::test_fixtures::worker_test_gate();
+    assert!(
+        connection.is_none(),
+        "settled mailbox events need no relay connection"
+    );
+    sync_actor_connection(&gate, &target, &mut connection)
+        .await
+        .unwrap();
     let hold = gate.acquire_close_kind(
         LEASED_RELAY_SESSION,
         mj_core::state::move_machine::CloseKind::Close,
@@ -4438,6 +4445,146 @@ async fn broken_delegation_transport_preserves_worker_control_and_idle_reservati
         .await
         .expect("control sync must remain usable");
     connection.detach().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn actor_retry_fenced_after_reconnect_keeps_connection() {
+    const CHILD: &str = "MJ_TEST_RETRY_RECONNECT_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "actor_retry_fenced_after_reconnect_keeps_connection");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let relay = Arc::new(Mutex::new(
+        mj_worker::relay::DurableRelay::open(root.path(), LEASED_RELAY_SESSION, "test").unwrap(),
+    ));
+    let mut target = leased_relay_target(root.path());
+    target.spec.args[1] = format!(
+        "touch \"$MJ_TEST_RECONNECT_READY\"; while [ ! -e \"$MJ_TEST_RECONNECT_RELEASE\" ]; do sleep 0.01; done; {}",
+        target.spec.args[1]
+    );
+    let ready = root.path().join("ready");
+    let release = root.path().join("release");
+    target.spec.env.insert(
+        "MJ_TEST_RECONNECT_READY".into(),
+        ready.to_string_lossy().into_owned(),
+    );
+    target.spec.env.insert(
+        "MJ_TEST_RECONNECT_RELEASE".into(),
+        release.to_string_lossy().into_owned(),
+    );
+    let (client, peer) = relay_ack_race_peer(relay, None);
+    let mut connection = Some(
+        StandaloneSession::connect_inner(&target, Some(client), None)
+            .await
+            .unwrap(),
+    );
+    peer.abort();
+    let _ = peer.await;
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let mut repair_waiting = None;
+    let command = RelayCommand::Prompt {
+        prompt: vec!["retry".into()],
+    };
+    let race = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let hold = gate.acquire_close_kind(
+            LEASED_RELAY_SESSION,
+            mj_core::state::move_machine::CloseKind::Close,
+        );
+        std::fs::write(&release, "go").unwrap();
+        hold
+    };
+    let (result, hold) = tokio::join!(
+        actor::submit_actor_command(
+            &gate,
+            &target,
+            &mut connection,
+            "retry",
+            &command,
+            &mut repair_waiting
+        ),
+        race
+    );
+    let error = result.unwrap_err();
+    assert!(error.downcast_ref::<actor::SubmissionFenced>().is_some());
+    assert!(error.downcast_ref::<actor::NotSent>().is_none());
+    assert!(!actor::submission_drops_connection(&error));
+    assert!(connection.is_some());
+    drop(hold);
+    connection.take().unwrap().detach().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn actor_preconnect_fence_does_not_start_worker() {
+    const CHILD: &str = "MJ_TEST_PRECONNECT_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "actor_preconnect_fence_does_not_start_worker");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let mut target = leased_relay_target(root.path());
+    target.spec = CommandSpec::new("sh", ["-c", "touch \"$MJ_TEST_DIAL_MARKER\""]);
+    target.spec.env.insert(
+        "MJ_TEST_DIAL_MARKER".into(),
+        root.path().join("dialed").to_string_lossy().into_owned(),
+    );
+    let mut record = crate::database::load_session_record(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    record.state = mj_core::state::SessionState::Closing;
+    crate::database::save_session(&record).unwrap();
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let mut connection = None;
+    let mut repair_waiting = None;
+    let command = RelayCommand::Prompt {
+        prompt: vec!["not sent".into()],
+    };
+    let error = actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        "closing",
+        &command,
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.downcast_ref::<actor::NotSent>().is_some());
+    assert!(!root.path().join("dialed").exists());
+    assert!(connection.is_none());
+    record.state = mj_core::state::SessionState::Running;
+    crate::database::save_session(&record).unwrap();
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let error = actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        "held",
+        &command,
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.downcast_ref::<actor::NotSent>().is_some());
+    assert!(!root.path().join("dialed").exists());
+    assert!(connection.is_none());
+    drop(hold);
 }
 
 #[cfg(unix)]

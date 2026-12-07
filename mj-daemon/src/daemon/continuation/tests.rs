@@ -1467,7 +1467,7 @@ fn lifecycle_entry(kind: LifecycleKind) -> ActiveLifecycle {
     let (_completed, result) = tokio::sync::watch::channel(None);
     ActiveLifecycle {
         close_hold: None,
-        permanent_close: PermanentClose::None,
+        permanent_close: false,
         origin: super::super::lifecycle::LifecycleOrigin::Person,
         acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
         move_operation_id: None,

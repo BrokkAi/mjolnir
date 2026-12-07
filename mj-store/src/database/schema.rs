@@ -4349,10 +4349,10 @@ PRAGMA user_version=171;"#)?;
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN close_kind TEXT;
-            UPDATE sessions SET close_kind = 'close' WHERE state IN ('stopped', 'destroying') AND session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 0);
+            UPDATE sessions SET close_kind = 'close' WHERE state IN ('closing', 'stopped', 'destroying') AND session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 0);
             UPDATE sessions SET close_kind = 'suspend' WHERE state = 'stopped' AND close_kind IS NULL;
-            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'destroying' AND close_kind IS NULL AND EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id = sessions.session_id);
-            UPDATE sessions SET close_kind = 'close' WHERE state = 'destroying' AND close_kind IS NULL AND NOT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id = sessions.session_id);
+            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'destroying' AND close_kind IS NULL AND (EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id = sessions.session_id) OR (EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id = sessions.session_id) AND NOT EXISTS(SELECT 1 FROM environments WHERE owner_session_id = sessions.session_id AND phase = 'retiring')));
+            UPDATE sessions SET close_kind = 'close' WHERE state = 'destroying' AND close_kind IS NULL;
             UPDATE schema_compatibility SET minimum_compatible_version = {CLOSE_KIND_REVISION} WHERE singleton = 1;
             INSERT INTO schema_migrations(version, applied_at) VALUES ({CLOSE_KIND_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             PRAGMA user_version={CLOSE_KIND_REVISION};"))?;
@@ -5331,11 +5331,20 @@ pub(super) fn restore_pre145_review_columns(connection: &Connection) {
         .unwrap();
 }
 
-/// Rewinds the `materialized_sessions` column added at revision 185, so a
-/// historical fixture has the shape pre-185 builds wrote. Does nothing to a
-/// store that already has that shape.
+#[cfg(test)]
+pub(super) fn restore_pre186_close_kind(connection: &Connection) {
+    if legacy_schema::table_has_column(connection, "sessions", "close_kind").unwrap() {
+        connection
+            .execute_batch("ALTER TABLE sessions DROP COLUMN close_kind;")
+            .unwrap();
+    }
+}
+
+/// Rewinds the revision 185 and 186 columns for historical fixtures.
+/// Does nothing to a store that already has that shape.
 #[cfg(test)]
 pub(super) fn restore_pre185_materialized_sessions(connection: &Connection) {
+    restore_pre186_close_kind(connection);
     if !legacy_schema::table_has_column(
         connection,
         "materialized_sessions",
@@ -6711,13 +6720,16 @@ mod reader_tests {
             "destroying-suspend",
             "destroying-closed-child",
             "destroying-archive",
+            "destroying-with-checkpoint-retiring",
+            "closing-closed",
+            "closing-resumable",
             "running",
         ] {
             save_session_to(&path, &super::super::tests::session(id, "project")).unwrap();
         }
         stamp_schema_version(&path, COMMAND_RESULTS_REVISION);
         let connection = Connection::open(&path).unwrap();
-        connection.execute_batch("DELETE FROM session_checkpoints; UPDATE sessions SET state='stopped' WHERE session_id IN ('parent','resumable','closed'); UPDATE sessions SET state='destroying' WHERE session_id IN ('destroying','destroying-suspend','destroying-closed-child','destroying-archive'); UPDATE sessions SET state='running' WHERE session_id='running'; INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('resumable','parent','r','{\"resume_with_parent\":true}'), ('closed','parent','c','{}'), ('destroying-closed-child','parent','dc','{}'); INSERT INTO session_suspend_generations(session_id, generation) VALUES ('destroying-suspend', 1), ('destroying-closed-child', 1); INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('destroying-archive', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1);").unwrap();
+        connection.execute_batch("DELETE FROM session_checkpoints; UPDATE sessions SET state='stopped' WHERE session_id IN ('parent','resumable','closed'); UPDATE sessions SET state='destroying' WHERE session_id IN ('destroying','destroying-suspend','destroying-closed-child','destroying-archive','destroying-with-checkpoint-retiring'); UPDATE sessions SET state='closing' WHERE session_id IN ('closing-closed','closing-resumable'); UPDATE sessions SET state='running' WHERE session_id='running'; INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('resumable','parent','r','{\"resume_with_parent\":true}'), ('closed','parent','c','{}'), ('destroying-closed-child','parent','dc','{}'), ('closing-closed','parent','cc','{}'), ('closing-resumable','parent','cr','{\"resume_with_parent\":true}'); INSERT INTO session_suspend_generations(session_id, generation) VALUES ('destroying-suspend', 1), ('destroying-closed-child', 1); INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('destroying-archive', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1), ('destroying-with-checkpoint-retiring', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1); INSERT INTO environments(environment_id, owner_session_id, phase, placement_json) VALUES ('retiring-env','destroying-with-checkpoint-retiring','retiring','{}');").unwrap();
         migrate_schema(&connection, None).unwrap();
         for (id, expected) in [
             ("parent", Some("suspend")),
@@ -6726,7 +6738,10 @@ mod reader_tests {
             ("destroying", Some("close")),
             ("destroying-suspend", Some("suspend")),
             ("destroying-closed-child", Some("close")),
-            ("destroying-archive", None),
+            ("destroying-archive", Some("suspend")),
+            ("destroying-with-checkpoint-retiring", Some("close")),
+            ("closing-closed", Some("close")),
+            ("closing-resumable", None),
             ("running", None),
         ] {
             let actual: Option<String> = connection
@@ -8366,12 +8381,8 @@ mod reader_tests {
             return;
         }
         let connection = Connection::open(path).unwrap();
-        if version < CLOSE_KIND_REVISION
-            && legacy_schema::table_has_column(&connection, "sessions", "close_kind").unwrap()
-        {
-            connection
-                .execute_batch("ALTER TABLE sessions DROP COLUMN close_kind;")
-                .unwrap();
+        if version < CLOSE_KIND_REVISION {
+            restore_pre186_close_kind(&connection);
         }
         if version < COMMAND_RESULTS_REVISION {
             restore_pre185_materialized_sessions(&connection);

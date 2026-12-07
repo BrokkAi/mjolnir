@@ -2418,9 +2418,7 @@ pub async fn deliver_submit(
         );
     }
     if let Err(error) = result.as_ref()
-        && !is_final_rejection(error)
-        && error.downcast_ref::<MailboxAdmissionDeferred>().is_none()
-        && error.downcast_ref::<SubmissionFenced>().is_none()
+        && submission_drops_connection(error)
     {
         *connection = None;
     }
@@ -2497,7 +2495,7 @@ impl std::fmt::Display for NotSent {
 impl std::error::Error for NotSent {}
 
 #[derive(Debug)]
-struct SubmissionFenced;
+pub(super) struct SubmissionFenced;
 
 impl std::fmt::Display for SubmissionFenced {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2519,6 +2517,12 @@ impl std::fmt::Display for MailboxAdmissionDeferred {
 }
 
 impl std::error::Error for MailboxAdmissionDeferred {}
+
+pub(super) fn submission_drops_connection(error: &anyhow::Error) -> bool {
+    !is_final_rejection(error)
+        && error.downcast_ref::<MailboxAdmissionDeferred>().is_none()
+        && error.downcast_ref::<SubmissionFenced>().is_none()
+}
 
 pub fn submit_failure(error: &anyhow::Error) -> SubmitFailure {
     let failure = client_submit_failure(error);
@@ -2602,16 +2606,6 @@ pub async fn submit_actor_command(
 ) -> Result<u64> {
     let mut first_error = None;
     for attempt in 1..=2 {
-        if (connection.is_none() || matches!(command, RelayCommand::DeliverMailboxEvent { .. }))
-            && let Err(error) =
-                sync_actor_connection_with_repair(gate, target, connection, repair_waiting).await
-        {
-            return Err(if attempt == 1 {
-                error.context(NotSent)
-            } else {
-                error
-            });
-        }
         let mailbox_key = match command {
             RelayCommand::DeliverMailboxEvent { event } => Some(event.key.clone()),
             _ => None,
@@ -2630,6 +2624,7 @@ pub async fn submit_actor_command(
                 anyhow::anyhow!(
                     "relay command {command_id} fenced on reconnect ({detail}) after: {prior}"
                 )
+                .context(SubmissionFenced)
             }
         };
         if let mj_core::state::move_machine::SubmissionFenceDecision::Refuse(reason) =
@@ -2644,56 +2639,77 @@ pub async fn submit_actor_command(
                 format!("{reason:?}"),
             ));
         }
-        let session_id = target.session_id.clone();
-        let key = mailbox_key.clone();
-        let snapshot = match mj_core::runtime::spawn_blocking(move || {
-            crate::database::actor_submission_check(&session_id, key.as_deref())
-        })
-        .await
-        .context("actor submission reader failed")
-        .and_then(|result| result)
-        {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
+        for before_connect in [true, false] {
+            if before_connect && connection.is_some() {
+                continue;
+            }
+            if !before_connect
+                && (connection.is_none()
+                    || matches!(command, RelayCommand::DeliverMailboxEvent { .. }))
+                && let Err(error) =
+                    sync_actor_connection_with_repair(gate, target, connection, repair_waiting)
+                        .await
+            {
                 return Err(if attempt == 1 {
                     error.context(NotSent)
                 } else {
                     error
                 });
             }
-        };
-        if let Some(status) = &snapshot.mailbox {
-            match status {
-                crate::database::MailboxSubmissionState::Accepted(ordinal) => return Ok(*ordinal),
-                crate::database::MailboxSubmissionState::Pending => {}
-                other => {
-                    return Err(fenced_error(
-                        "session lifecycle or mailbox state prevents submission",
-                        format!("{other:?}"),
-                    ));
+            let session_id = target.session_id.clone();
+            let key = mailbox_key.clone();
+            let snapshot = match mj_core::runtime::spawn_blocking(move || {
+                crate::database::actor_submission_check(&session_id, key.as_deref())
+            })
+            .await
+            .context("actor submission reader failed")
+            .and_then(|result| result)
+            {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    return Err(if attempt == 1 {
+                        error.context(NotSent)
+                    } else {
+                        error
+                    });
+                }
+            };
+            if let Some(status) = &snapshot.mailbox {
+                match status {
+                    crate::database::MailboxSubmissionState::Accepted(ordinal) => {
+                        return Ok(*ordinal);
+                    }
+                    crate::database::MailboxSubmissionState::Pending => {}
+                    other => {
+                        return Err(fenced_error(
+                            "session lifecycle or mailbox state prevents submission",
+                            format!("{other:?}"),
+                        ));
+                    }
                 }
             }
-        }
-        if matches!(command, RelayCommand::DeliverMailboxEvent { .. })
-            && connection
-                .as_ref()
-                .expect("synchronized relay connection")
-                .operational
-                .clear_context_started_at_ms
-                .is_some()
-        {
-            return Err(fenced_error(
-                "the worker reports a /clear in progress",
-                "/clear in progress".to_owned(),
-            ));
-        }
-        if let mj_core::state::move_machine::SubmissionFenceDecision::Refuse(reason) =
-            submission_fence_for_snapshot(gate, &target.session_id, &snapshot, command)
-        {
-            return Err(fenced_error(
-                "session lifecycle or mailbox state prevents submission",
-                format!("{reason:?}"),
-            ));
+            if !before_connect
+                && matches!(command, RelayCommand::DeliverMailboxEvent { .. })
+                && connection
+                    .as_ref()
+                    .expect("synchronized relay connection")
+                    .operational
+                    .clear_context_started_at_ms
+                    .is_some()
+            {
+                return Err(fenced_error(
+                    "the worker reports a /clear in progress",
+                    "/clear in progress".to_owned(),
+                ));
+            }
+            if let mj_core::state::move_machine::SubmissionFenceDecision::Refuse(reason) =
+                submission_fence_for_snapshot(gate, &target.session_id, &snapshot, command)
+            {
+                return Err(fenced_error(
+                    "session lifecycle or mailbox state prevents submission",
+                    format!("{reason:?}"),
+                ));
+            }
         }
         let result = connection
             .as_mut()

@@ -78,7 +78,7 @@ struct LifecycleAdmissionOptions {
     queued: bool,
     mode: AdmissionMode,
     acceptance: Option<LifecycleAcceptance>,
-    permanent_close_hold: bool,
+    permanent_close: bool,
 }
 
 /// A lifecycle's work with its closure and future types erased. The
@@ -323,7 +323,7 @@ impl RuntimeState {
         start: LifecycleStart,
         acceptance: Option<LifecycleAcceptance>,
         mode: AdmissionMode,
-        permanent_close_hold: bool,
+        permanent_close: bool,
         work: LifecycleWork,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<StartedLifecycle>> + Send + '_>>
     {
@@ -403,6 +403,7 @@ impl RuntimeState {
                                     start.request_key.as_deref(),
                                     start.resume_workspace_id.as_deref(),
                                     child_close,
+                                    permanent_close,
                                 )
                                 .is_ok();
                         use mj_core::state::move_machine::{
@@ -426,7 +427,7 @@ impl RuntimeState {
                                     queued: waited && yields_to_drain,
                                     mode,
                                     acceptance,
-                                    permanent_close_hold,
+                                    permanent_close,
                                 },
                                 work,
                             );
@@ -473,7 +474,7 @@ impl RuntimeState {
                                 queued: waited && yields_to_drain,
                                 mode,
                                 acceptance,
-                                permanent_close_hold,
+                                permanent_close,
                             },
                             work,
                         );
@@ -553,7 +554,7 @@ impl RuntimeState {
             queued,
             mode,
             acceptance,
-            permanent_close_hold,
+            permanent_close,
         } = options;
         let LifecycleStart {
             origin,
@@ -635,7 +636,8 @@ impl RuntimeState {
                     active.is_running(),
                     mode == AdmissionMode::FreshRequest,
                     active.kind == kind,
-                    active.request_key == request_key,
+                    active.request_key == request_key
+                        && (!permanent_close || active.permanent_close),
                     matches!(
                         kind,
                         LifecycleKind::Unpark | LifecycleKind::UpgradeContainer
@@ -666,7 +668,7 @@ impl RuntimeState {
                 }
             }
             if let Some(active) = lifecycle
-                .get_mut(&session_id)
+                .get(&session_id)
                 .filter(|_| !completed_other_request)
             {
                 active.check_request(
@@ -675,6 +677,7 @@ impl RuntimeState {
                     request_key.as_deref(),
                     resume_workspace_id.as_deref(),
                     child_close,
+                    permanent_close,
                 )?;
                 let destroy_admission = (kind == LifecycleKind::ForceDestroy)
                     .then(|| {
@@ -685,9 +688,6 @@ impl RuntimeState {
                             .clone()
                     })
                     .flatten();
-                if permanent_close_hold && active.permanent_close == PermanentClose::None {
-                    active.permanent_close = PermanentClose::PendingPromotion;
-                }
                 (
                     active.result.clone(),
                     LifecycleReceipt {
@@ -812,6 +812,7 @@ impl RuntimeState {
                 let operation_control = control.clone();
                 let cancelled = control.cancelled.clone();
                 let (result_tx, result_rx) = tokio::sync::watch::channel(None);
+                let immediate_acceptance = acceptance.is_none();
                 let acceptance =
                     acceptance.unwrap_or_else(|| tokio::sync::watch::channel(Some(Ok(()))).1);
                 let stall_progress_changed = (watch_create_stall || kind == LifecycleKind::Unpark)
@@ -820,6 +821,12 @@ impl RuntimeState {
                     session_id.clone(),
                     ActiveLifecycle {
                         close_hold: match kind {
+                            LifecycleKind::Suspend if permanent_close && immediate_acceptance => {
+                                Some(self.session_gate.acquire_close_kind(
+                                    &session_id,
+                                    mj_core::state::move_machine::CloseKind::Close,
+                                ))
+                            }
                             LifecycleKind::Restart => Some(self.session_gate.acquire_close_kind(
                                 &session_id,
                                 mj_core::state::move_machine::CloseKind::Restart,
@@ -835,11 +842,7 @@ impl RuntimeState {
                             }
                             _ => None,
                         },
-                        permanent_close: if permanent_close_hold {
-                            PermanentClose::PendingPromotion
-                        } else {
-                            PermanentClose::None
-                        },
+                        permanent_close,
                         origin,
                         move_operation_id: move_operation_id.clone(),
                         restart_intent: None,
@@ -1296,55 +1299,17 @@ impl RuntimeState {
                     } else {
                         None
                     };
-                    // Promote any permanent close joined before completion while
-                    // this lifecycle still holds foreground admission, before
-                    // dropping ownership under the same lock.
-                    loop {
-                        {
-                            let mut owner = state.owner();
-                            let needs_promote = kind == LifecycleKind::Suspend
-                                && result.is_ok()
-                                && owner.lifecycle.get(&operation_session_id).is_some_and(
-                                    |active| {
-                                        active.permanent_close == PermanentClose::PendingPromotion
-                                    },
-                                );
-                            if !needs_promote {
-                                owner.complete_lifecycle(
-                                    &operation_session_id,
-                                    &operation_reference,
-                                    result.clone(),
-                                );
-                                // Waiters and state readers cross the same completion
-                                // boundary; the channel is notification, not ownership.
-                                drop(park_memory_guard);
-                                drop(foreground_hold);
-                                result_tx.send_replace(Some(result));
-                                break;
-                            }
-                        }
-                        let id = operation_session_id.clone();
-                        match blocking(move || {
-                            mj_controller::database::promote_durable_close_kind_if_closing(&id)
-                        })
-                        .await
-                        {
-                            Ok(true) => {
-                                if let Err(error) = state.reload_controller().await {
-                                    result = Err(LifecycleFailure::internal(format!(
-                                        "reload daemon state after promoting permanent close for {operation_session_id}: {error:#}"
-                                    )));
-                                }
-                            }
-                            Ok(false) => {}
-                            Err(error) => {
-                                result = Err(LifecycleFailure::of(&error));
-                            }
-                        }
-                        if let Some(active) = state.owner().lifecycle.get_mut(&operation_session_id)
-                        {
-                            active.permanent_close = PermanentClose::Persisted;
-                        }
+                    {
+                        let mut owner = state.owner();
+                        owner.complete_lifecycle(
+                            &operation_session_id,
+                            &operation_reference,
+                            result.clone(),
+                        );
+                        // Waiters and state readers cross the same completion boundary.
+                        drop(park_memory_guard);
+                        drop(foreground_hold);
+                        result_tx.send_replace(Some(result));
                     }
                     state.publish_revision();
                     drop(_startup_enqueue);

@@ -67,7 +67,7 @@ pub fn in_progress_close_kind(
         None | Some(Stopped | DestroyedWithDataLoss | Lost) => None,
         Some(Closing) => Some(durable_close_kind.unwrap_or(CloseKind::Suspend)),
         Some(Destroying) => Some(durable_close_kind.unwrap_or(CloseKind::Close)),
-        _ => durable_close_kind,
+        _ => None,
     };
     active_close_kind(durable.into_iter().chain(in_flight_close_kind))
 }
@@ -85,28 +85,18 @@ pub fn recipient_disposition(
     let Some(state) = state else {
         return ClosedForGood;
     };
-    if durable_close_kind == Some(CloseKind::Close)
-        || in_flight_close_kind == Some(CloseKind::Close)
+    if in_flight_close_kind == Some(CloseKind::Close)
+        || durable_close_kind == Some(CloseKind::Close)
         || matches!(state, DestroyedWithDataLoss | Lost)
-        || (archived
-            && matches!(state, Error | StartupCleanup)
-            && durable_close_kind != Some(CloseKind::Suspend))
+        || (archived && matches!(state, Error | StartupCleanup))
     {
         return ClosedForGood;
     }
     match state {
-        Stopped => match durable_close_kind {
-            Some(CloseKind::Close) => ClosedForGood,
-            None if is_subagent && !resume_with_parent => ClosedForGood,
-            _ => Resumable,
-        },
-        Closing => {
-            if durable_close_kind == Some(CloseKind::Close) {
-                ClosedForGood
-            } else {
-                Resumable
-            }
+        Stopped if durable_close_kind.is_none() && is_subagent && !resume_with_parent => {
+            ClosedForGood
         }
+        Stopped | Closing => Resumable,
         Destroying => {
             if durable_close_kind == Some(CloseKind::Suspend)
                 || in_flight_close_kind == Some(CloseKind::Suspend)
@@ -116,7 +106,7 @@ pub fn recipient_disposition(
                 ClosedForGood
             }
         }
-        _ if durable_close_kind.is_some() || in_flight_close_kind.is_some() => Resumable,
+        _ if in_flight_close_kind.is_some() => Resumable,
         Error | StartupCleanup => Resumable,
         Provisioning | Running | Disconnected | Checkpointing | Parked => Live,
         DestroyedWithDataLoss | Lost => ClosedForGood,
@@ -303,11 +293,14 @@ pub fn admit_join(
     same_request: bool,
     same_operation: bool,
     same_workspace: bool,
+    permanent_close_compatible: bool,
 ) -> JoinDecision {
     if !child_close && !same_request {
         JoinDecision::DifferentRequest
     } else if !same_operation {
         JoinDecision::DifferentOperation
+    } else if !permanent_close_compatible {
+        JoinDecision::DifferentRequest
     } else if !same_workspace {
         JoinDecision::DifferentWorkspace
     } else {

@@ -2866,7 +2866,7 @@ impl Model for FenceModel {
     type State = FenceState;
     type Action = FenceAction;
     fn init_states(&self) -> Vec<Self::State> {
-        (0..13)
+        (0..8)
             .flat_map(|recipient_case| {
                 [CloseKind::Close, CloseKind::Suspend, CloseKind::Restart]
                     .into_iter()
@@ -2956,35 +2956,7 @@ impl Model for FenceModel {
                         true,
                         false,
                     ),
-                    7 => (None, None, false, false, false),
-                    8 => (
-                        Some(SessionState::Running),
-                        Some(CloseKind::Suspend),
-                        false,
-                        false,
-                        false,
-                    ),
-                    9 => (
-                        Some(SessionState::Parked),
-                        Some(CloseKind::Suspend),
-                        false,
-                        false,
-                        false,
-                    ),
-                    10 => (
-                        Some(SessionState::Error),
-                        Some(CloseKind::Close),
-                        false,
-                        false,
-                        false,
-                    ),
-                    _ => (
-                        Some(SessionState::Error),
-                        Some(CloseKind::Suspend),
-                        n.recipient_case == 12,
-                        false,
-                        false,
-                    ),
+                    _ => (None, None, false, false, false),
                 };
                 if self.mutant == FenceMutant::DestroyingOverwritesSuspend
                     && state == Some(SessionState::Destroying)
@@ -2993,7 +2965,7 @@ impl Model for FenceModel {
                 }
                 let mut disposition =
                     recipient_disposition(state, durable, close, archived, child, resume);
-                if matches!(n.recipient_case, 5 | 8 | 9 | 11 | 12)
+                if n.recipient_case == 5
                     && close != Some(CloseKind::Close)
                     && disposition != RecipientDisposition::Resumable
                 {
@@ -3034,6 +3006,36 @@ impl Model for FenceModel {
         ]
     }
 }
+#[test]
+fn durable_close_dominates_suspend_and_live_state() {
+    for state in [SessionState::Destroying, SessionState::Running] {
+        assert_eq!(
+            recipient_disposition(
+                Some(state),
+                Some(CloseKind::Close),
+                Some(CloseKind::Suspend),
+                false,
+                true,
+                false
+            ),
+            RecipientDisposition::ClosedForGood
+        );
+    }
+}
+#[test]
+fn permanent_close_join_requires_compatible_owner() {
+    use super::{JoinDecision, admit_join};
+    assert_eq!(
+        admit_join(true, true, true, true, false),
+        JoinDecision::DifferentRequest
+    );
+    assert_eq!(
+        admit_join(true, true, false, true, false),
+        JoinDecision::DifferentOperation
+    );
+    assert_eq!(admit_join(true, true, true, true, true), JoinDecision::Join);
+}
+
 #[test]
 fn close_holds_and_submission_fence_model() {
     let model = FenceModel {

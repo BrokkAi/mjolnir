@@ -1051,7 +1051,7 @@ async fn workspace_deletion_guard_ignores_global_client_presence() {
         "session-a".into(),
         ActiveLifecycle {
             close_hold: None,
-            permanent_close: PermanentClose::None,
+            permanent_close: false,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -1084,7 +1084,7 @@ async fn checkpoint_lifecycle_guard_is_per_session() {
         "session-b".into(),
         ActiveLifecycle {
             close_hold: None,
-            permanent_close: PermanentClose::None,
+            permanent_close: false,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -3859,7 +3859,7 @@ async fn only_a_shutdown_cancel_reports_that_the_daemon_stopped() {
         let (_completed, result) = tokio::sync::watch::channel(None);
         ActiveLifecycle {
             close_hold: None,
-            permanent_close: PermanentClose::None,
+            permanent_close: false,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -4002,7 +4002,7 @@ async fn completed_stop_stays_visible_until_cleanup_takes_ownership() {
         "cleanup-gap".into(),
         ActiveLifecycle {
             close_hold: None,
-            permanent_close: PermanentClose::None,
+            permanent_close: false,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -4155,55 +4155,209 @@ async fn refused_permanent_close_does_not_publish_close_hold() {
 }
 
 #[tokio::test]
-async fn permanent_close_join_promotes_suspend_intent() {
-    use mj_core::state::move_machine::CloseKind;
-    let state = test_runtime_state();
-    let control = LifecycleControl::default();
-    let task_control = control.clone();
+async fn permanent_close_does_not_join_non_permanent_suspend() {
+    use super::lifecycle::LifecycleStart;
+    let mut controller = Controller {
+        config: Config::default(),
+        state: mj_core::state::State::default(),
+    };
+    for id in ["waiting-child", "permanent-child"] {
+        controller
+            .state
+            .subagents
+            .insert(id.into(), runtime_test_subagent(id, "parent").into());
+    }
+    let state = test_runtime_state_with(controller);
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let (kind_tx, kind_rx) = tokio::sync::oneshot::channel();
-    let started = state
+    let first = state
         .admit_prepared_lifecycle(
-            "joined-close".into(),
+            "waiting-child".into(),
             LifecycleKind::Suspend,
-            super::lifecycle::LifecycleStart::request("same".into(), None, Some(control)),
+            LifecycleStart::request("same".into(), None, None),
             None,
-            move |state, id, _, _| async move {
+            move |_, _, _, _| async move {
                 ready_tx.send(()).unwrap();
                 release_rx.await.unwrap();
-                kind_tx
-                    .send(state.effective_lifecycle_close_kind(
-                        &id,
-                        &task_control,
-                        CloseKind::Suspend,
-                    ))
-                    .unwrap();
                 Ok(DaemonLifecycleResult::Done)
             },
         )
         .await
         .unwrap();
     ready_rx.await.unwrap();
-    let joined = state
+    let refused = state
         .admit_permanent_close_lifecycle(
-            "joined-close".into(),
+            "waiting-child".into(),
             LifecycleKind::Suspend,
-            super::lifecycle::LifecycleStart::request("same".into(), None, None),
+            LifecycleStart::request("same".into(), None, None).automatic(),
             None,
             true,
-            |_, _, _, _| async { panic!("join must not start work") },
+            |_, _, _, _| async { panic!("automatic close must be refused") },
+        )
+        .await;
+    assert!(refused.is_err());
+    let (ran_tx, ran_rx) = tokio::sync::oneshot::channel();
+    let waiting = state.admit_permanent_close_lifecycle(
+        "waiting-child".into(),
+        LifecycleKind::Suspend,
+        LifecycleStart::request("same".into(), None, None),
+        None,
+        true,
+        move |_, _, _, _| async move {
+            ran_tx.send(()).unwrap();
+            Ok(DaemonLifecycleResult::Done)
+        },
+    );
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
+    release_tx.send(()).unwrap();
+    RuntimeState::wait_lifecycle_result(first.result)
+        .await
+        .unwrap();
+    let second = waiting.await.unwrap();
+    ran_rx.await.unwrap();
+    RuntimeState::wait_lifecycle_result(second.result)
+        .await
+        .unwrap();
+
+    let mut controller = Controller {
+        config: Config::default(),
+        state: mj_core::state::State::default(),
+    };
+    controller.state.subagents.insert(
+        "permanent-child".into(),
+        runtime_test_subagent("permanent-child", "parent").into(),
+    );
+    let state = test_runtime_state_with(controller);
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let permanent = state
+        .admit_permanent_close_lifecycle(
+            "permanent-child".into(),
+            LifecycleKind::Suspend,
+            LifecycleStart::request("permanent".into(), None, None),
+            None,
+            true,
+            move |_, _, _, _| async move {
+                ready_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Ok(DaemonLifecycleResult::Done)
+            },
         )
         .await
         .unwrap();
+    ready_rx.await.unwrap();
+    let parent_suspend = state
+        .admit_prepared_lifecycle(
+            "permanent-child".into(),
+            LifecycleKind::Suspend,
+            LifecycleStart::request("parent".into(), None, None).automatic(),
+            None,
+            |_, _, _, _| async { panic!("parent suspend must join") },
+        )
+        .await
+        .unwrap();
+    let second_close = state
+        .admit_permanent_close_lifecycle(
+            "permanent-child".into(),
+            LifecycleKind::Suspend,
+            LifecycleStart::request("other close".into(), None, None).automatic(),
+            None,
+            true,
+            |_, _, _, _| async { panic!("permanent close must join") },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        permanent.receipt.operation_id,
+        parent_suspend.receipt.operation_id
+    );
+    assert_eq!(
+        permanent.receipt.operation_id,
+        second_close.receipt.operation_id
+    );
     release_tx.send(()).unwrap();
-    assert_eq!(kind_rx.await.unwrap(), CloseKind::Close);
-    RuntimeState::wait_lifecycle_result(started.result)
+    for result in [permanent.result, parent_suspend.result, second_close.result] {
+        RuntimeState::wait_lifecycle_result(result).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn permanent_child_close_fences_running_session_until_completion() {
+    use mj_core::state::move_machine::{
+        CloseKind, RecipientDisposition, SubmissionFenceDecision, submission_fence,
+    };
+    let state = test_runtime_state();
+    state.owner().edit_sessions(|sessions| {
+        sessions.insert(
+            "child".into(),
+            runtime_test_session("child", "workspace", SessionState::Running),
+        );
+    });
+    let (reached, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let close = state
+        .admit_permanent_close_lifecycle(
+            "child".into(),
+            LifecycleKind::Suspend,
+            super::lifecycle::LifecycleStart::request("close-child".into(), None, None).automatic(),
+            None,
+            true,
+            move |_, _, _, _| async move {
+                reached.send(()).unwrap();
+                wait.await.unwrap();
+                Ok(DaemonLifecycleResult::Done)
+            },
+        )
         .await
         .unwrap();
-    RuntimeState::wait_lifecycle_result(joined.result)
+    ready.await.unwrap();
+    assert!(state.close_is_requested("child"));
+    assert_eq!(
+        state.session_gate.close_kind("child"),
+        Some(CloseKind::Close)
+    );
+    assert!(matches!(
+        submission_fence(
+            RecipientDisposition::Live,
+            state.session_gate.close_kind("child"),
+            &mj_core::relay::RelayCommand::ClearContext
+        ),
+        SubmissionFenceDecision::Refuse(_)
+    ));
+    release.send(()).unwrap();
+    RuntimeState::wait_lifecycle_result(close.result)
         .await
         .unwrap();
+    assert!(!state.close_is_requested("child"));
+    assert_eq!(state.session_gate.close_kind("child"), None);
+}
+
+#[tokio::test]
+async fn held_close_projection_preserves_missing_and_terminal_sessions() {
+    let state = test_runtime_state();
+    let hold = state
+        .session_gate
+        .acquire_close_kind("missing", mj_core::state::move_machine::CloseKind::Close);
+    assert_eq!(state.session_state("missing"), None);
+    drop(hold);
+    for (id, session_state) in [
+        ("stopped", SessionState::Stopped),
+        ("lost", SessionState::Lost),
+        ("destroying", SessionState::Destroying),
+    ] {
+        state.owner().edit_sessions(|sessions| {
+            sessions.insert(
+                id.into(),
+                runtime_test_session(id, "workspace", session_state),
+            );
+        });
+        let hold = state
+            .session_gate
+            .acquire_close_kind(id, mj_core::state::move_machine::CloseKind::Close);
+        assert_eq!(state.session_state(id), Some(session_state));
+        drop(hold);
+    }
 }
 
 #[tokio::test]
@@ -4375,10 +4529,7 @@ async fn close_waits_for_cancelled_or_committed_provisioning_to_release_ownershi
             "cleanup must wait for the owning operation"
         );
         assert_eq!(control.cancelled.load(Ordering::Acquire), !committed);
-        assert_eq!(
-            state.session_state("close-race"),
-            Some(SessionState::Closing)
-        );
+        assert_eq!(state.session_state("close-race"), None);
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), waiter)
             .await
@@ -13618,17 +13769,47 @@ async fn exercise_child_close_with_a_nested_workspace(
         );
         state.review_host.shutdown().await.unwrap();
     } else {
-        tokio::time::timeout(
-            Duration::from_secs(60),
-            state.close_subagent_request(
-                LATCH_RELAY_SESSION.into(),
-                parent_id.into(),
-                "close-child".into(),
-            ),
-        )
+        let foreground = state.session_gate.reserve(LATCH_RELAY_SESSION);
+        let close = mj_core::runtime::spawn({
+            let state = state.clone();
+            async move {
+                state
+                    .close_subagent_request(
+                        LATCH_RELAY_SESSION.into(),
+                        parent_id.into(),
+                        "close-child".into(),
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !state.close_is_requested(LATCH_RELAY_SESSION) {
+                tokio::task::yield_now().await;
+            }
+        })
         .await
-        .unwrap()
         .unwrap();
+        assert_eq!(
+            mj_controller::database::load_session_state(LATCH_RELAY_SESSION).unwrap(),
+            Some(SessionState::Running)
+        );
+        let kind = state.session_gate.close_kind(LATCH_RELAY_SESSION);
+        assert_eq!(kind, Some(mj_core::state::move_machine::CloseKind::Close));
+        assert!(matches!(
+            mj_core::state::move_machine::submission_fence(
+                mj_core::state::move_machine::RecipientDisposition::Live,
+                kind,
+                &mj_core::relay::RelayCommand::ClearContext
+            ),
+            mj_core::state::move_machine::SubmissionFenceDecision::Refuse(_)
+        ));
+        drop(foreground);
+        tokio::time::timeout(Duration::from_secs(60), close)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(state.session_gate.close_kind(LATCH_RELAY_SESSION).is_none());
     }
     channels.shutdown.shutdown().await.unwrap();
     let stored = mj_controller::database::load_state().unwrap();
@@ -14749,7 +14930,7 @@ async fn move_destination_ownership_is_typed_and_survives_cancellation() {
         "moving".into(),
         ActiveLifecycle {
             close_hold: None,
-            permanent_close: PermanentClose::None,
+            permanent_close: false,
             origin: super::lifecycle::LifecycleOrigin::Person,
             acceptance: tokio::sync::watch::channel(Some(Ok(()))).1,
             move_operation_id: None,
@@ -19924,14 +20105,14 @@ async fn close_refuses_pending_mail_before_persisting_intent() {
 }
 
 #[tokio::test]
-async fn failed_error_suspend_clears_durable_close_intent() {
+async fn error_suspend_never_persists_close_intent() {
     const CHILD: &str = "MJ_TEST_FAILED_ERROR_SUSPEND_FENCE";
     if std::env::var_os(CHILD).is_none() {
         let directory = tempfile::tempdir().unwrap();
         mj_controller::controller::test_support::IsolatedTest::new(
             mj_controller::controller::test_support::test_name(
                 module_path!(),
-                "failed_error_suspend_clears_durable_close_intent",
+                "error_suspend_never_persists_close_intent",
             ),
         )
         .env(CHILD, "1")
@@ -19955,7 +20136,13 @@ async fn failed_error_suspend_clears_durable_close_intent() {
         )
         .await
         .unwrap();
-    assert!(state.close_is_requested(id));
+    assert!(!state.close_is_requested(id));
+    assert!(
+        !mj_controller::database::load_state()
+            .unwrap()
+            .close_kinds
+            .contains_key(id)
+    );
     mj_controller::database::save_failed_close(&record, false).unwrap();
     state.reload_controller().await.unwrap();
     assert!(
@@ -20817,6 +21004,16 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
         )
         .unwrap();
     }
+    if name == "suspend_recovery_preserves_durable_suspend" {
+        let connection =
+            rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        connection
+            .execute(
+                "UPDATE sessions SET close_kind='suspend' WHERE session_id=?1",
+                [id],
+            )
+            .unwrap();
+    }
     let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
     if initial != SessionState::Disconnected && name != "suspend_dead_error_owner" {
         channels
@@ -20878,6 +21075,33 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
             mj_controller::database::load_session_state(id).unwrap(),
             Some(SessionState::Stopped)
         );
+        if name == "suspend_dead_borrower_standalone" || recovery {
+            use mj_core::state::move_machine::{
+                CloseKind, RecipientDisposition, recipient_disposition,
+            };
+            let snapshot = mj_controller::database::actor_submission_check(id, None).unwrap();
+            let expected = if name == "suspend_recovery_preserves_durable_suspend" {
+                CloseKind::Suspend
+            } else {
+                CloseKind::Close
+            };
+            assert_eq!(snapshot.close_kind, Some(expected));
+            assert_eq!(
+                recipient_disposition(
+                    snapshot.state,
+                    snapshot.close_kind,
+                    None,
+                    snapshot.archived,
+                    snapshot.is_subagent,
+                    snapshot.resume_with_parent
+                ),
+                if expected == CloseKind::Suspend {
+                    RecipientDisposition::Resumable
+                } else {
+                    RecipientDisposition::ClosedForGood
+                }
+            );
+        }
     }
 }
 
@@ -20911,6 +21135,17 @@ async fn suspend_disconnected_alive_borrower() {
 async fn suspend_dead_borrower_recovery() {
     dead_borrower_suspend_case(
         "suspend_dead_borrower_recovery",
+        SessionState::Closing,
+        true,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_recovery_preserves_durable_suspend() {
+    dead_borrower_suspend_case(
+        "suspend_recovery_preserves_durable_suspend",
         SessionState::Closing,
         true,
     )
