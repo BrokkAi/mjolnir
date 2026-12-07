@@ -321,7 +321,7 @@ func normalizeStoredTags(conn store.Queryer) error {
 // decomposed form (macOS IME, some CJK inputs) matches on add, filter, and
 // remove alike.
 func normTag(tag string) string {
-	return NFC(strings.ToLower(strings.TrimSpace(tag)))
+	return NFC(strToLowercase(strings.TrimSpace(tag)))
 }
 
 // runDurableMigrations applies migrations whose version exceeds the stored
