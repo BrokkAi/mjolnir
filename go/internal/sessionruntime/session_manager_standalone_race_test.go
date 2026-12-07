@@ -8,12 +8,14 @@ package sessionruntime
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +90,42 @@ type delayedAck struct {
 // client attached from. The returned channel delivers them when the client
 // hangs up.
 func relayAckRacePeer(t *testing.T, relay *lockedRelay, delay *delayedAck) (*RelayClient, <-chan []core.RelayCursor) {
+	return relayRecordingPeer(t, relay, delay, nil)
+}
+
+// relayCallLog is the methods a recording peer saw, in order.
+type relayCallLog struct {
+	mu      sync.Mutex
+	methods []string
+}
+
+func (l *relayCallLog) add(method string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.methods = append(l.methods, method)
+}
+
+func (l *relayCallLog) contains(method string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Contains(l.methods, method)
+}
+
+func (l *relayCallLog) clear() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.methods = nil
+}
+
+func (l *relayCallLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.methods)
+}
+
+// relayRecordingPeer is relayAckRacePeer that also logs each request's method
+// in calls, when there is one.
+func relayRecordingPeer(t *testing.T, relay *lockedRelay, delay *delayedAck, calls *relayCallLog) (*RelayClient, <-chan []core.RelayCursor) {
 	t.Helper()
 	controller, peerConn := bufferedDuplex(t)
 	attachments := make(chan []core.RelayCursor, 1)
@@ -104,6 +142,15 @@ func relayAckRacePeer(t *testing.T, relay *lockedRelay, delay *delayedAck) (*Rel
 			if err := json.Unmarshal(line, &request); err != nil {
 				t.Errorf("decode relay request: %v", err)
 				return
+			}
+			if calls != nil {
+				calls.add(core.RelayRequestMethodName(request.Request))
+				if _, history := request.Request.(core.RelayRequestHistoryRequests); history {
+					buffered, _ := reader.Peek(reader.Buffered())
+					if !bytes.Contains(buffered, []byte(`"attach"`)) {
+						t.Errorf("history and attach must arrive before either response")
+					}
+				}
 			}
 			relay.mu.Lock()
 			if attach, ok := request.Request.(core.RelayRequestAttach); ok {
