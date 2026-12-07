@@ -4464,6 +4464,7 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 		Git:                 core.GitCaptureBorrowed{},
 		GitOrdinal:          nil,
 		GitOrdinals:         map[string]uint64{},
+		GitCaptureTimes:     nil,
 		GitNotices:          []string{},
 	}
 	mirror.Files[0].ChunkHashes = []string{sha(log)}

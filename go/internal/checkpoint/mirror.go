@@ -31,7 +31,10 @@ type Manifest struct {
 	// GitOrdinals is the relay ordinal of each repository's Git capture, by
 	// repository ID.
 	GitOrdinals map[string]uint64 `json:"git_ordinals" serde:"default"`
-	GitNotices  []string          `json:"git_notices"`
+	// GitCaptureTimes: capture times remain unchanged when Git parts are
+	// inherited. nil denotes a legacy manifest.
+	GitCaptureTimes *map[string]string `json:"git_capture_times" serde:"default"`
+	GitNotices      []string           `json:"git_notices"`
 }
 
 // MarshalJSON writes empty lists as [], as serde does.
@@ -47,6 +50,10 @@ func (m Manifest) MarshalJSON() ([]byte, error) {
 	if value.GitOrdinals == nil {
 		value.GitOrdinals = map[string]uint64{}
 	}
+	if value.GitCaptureTimes != nil && *value.GitCaptureTimes == nil {
+		empty := map[string]string{}
+		value.GitCaptureTimes = &empty
+	}
 	if value.GitNotices == nil {
 		value.GitNotices = []string{}
 	}
@@ -54,20 +61,21 @@ func (m Manifest) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON decodes as serde's derive does: every field but
-// repositories_covered, primary_repository and git_ordinals (which default)
-// and git_ordinal (an Option) is required, and git goes through its variant
-// decoder.
+// repositories_covered, primary_repository, git_ordinals and
+// git_capture_times (which default) and git_ordinal (an Option) is required,
+// and git goes through its variant decoder.
 func (m *Manifest) UnmarshalJSON(data []byte) error {
 	var decoded struct {
-		Files               []ManifestFile    `json:"files"`
-		RepositoriesCovered []string          `json:"repositories_covered" serde:"default"`
-		PrimaryRepository   *string           `json:"primary_repository" serde:"default"`
-		WorkerFieldsOrdinal uint64            `json:"worker_fields_ordinal"`
-		Trigger             string            `json:"trigger"`
-		Git                 json.RawMessage   `json:"git"`
-		GitOrdinal          *uint64           `json:"git_ordinal"`
-		GitOrdinals         map[string]uint64 `json:"git_ordinals" serde:"default"`
-		GitNotices          []string          `json:"git_notices"`
+		Files               []ManifestFile     `json:"files"`
+		RepositoriesCovered []string           `json:"repositories_covered" serde:"default"`
+		PrimaryRepository   *string            `json:"primary_repository" serde:"default"`
+		WorkerFieldsOrdinal uint64             `json:"worker_fields_ordinal"`
+		Trigger             string             `json:"trigger"`
+		Git                 json.RawMessage    `json:"git"`
+		GitOrdinal          *uint64            `json:"git_ordinal"`
+		GitOrdinals         map[string]uint64  `json:"git_ordinals" serde:"default"`
+		GitCaptureTimes     *map[string]string `json:"git_capture_times" serde:"default"`
+		GitNotices          []string           `json:"git_notices"`
 	}
 	if err := core.SerdeDecodeStruct(data, &decoded, false); err != nil {
 		return err
@@ -85,6 +93,7 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 		Git:                 git,
 		GitOrdinal:          decoded.GitOrdinal,
 		GitOrdinals:         decoded.GitOrdinals,
+		GitCaptureTimes:     decoded.GitCaptureTimes,
 		GitNotices:          decoded.GitNotices,
 	}
 	return nil
