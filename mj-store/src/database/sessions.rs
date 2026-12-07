@@ -2020,6 +2020,15 @@ fn combine_close_kind(
 
 fn settle_close_kind(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
     use mj_core::state::move_machine::CloseKind;
+    let existing: Option<String> = tx.query_row(
+        "SELECT close_kind FROM sessions WHERE session_id=?1",
+        [session_id],
+        |row| row.get(0),
+    )?;
+    if let Some(value) = existing {
+        CloseKind::from_stored(&value).context("invalid stored close kind")?;
+        return Ok(());
+    }
     let closed_child: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1 AND COALESCE(json_extract(record_json, '$.resume_with_parent'),0)=0)",
         [session_id], |row| row.get(0),

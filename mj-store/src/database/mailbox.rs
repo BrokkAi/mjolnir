@@ -1113,6 +1113,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kind.as_deref(), Some("suspend"));
+        // Even if SuspendPending cleared resume_with_parent before recovery settled
+        // the child, save_closed_session preserves the persisted durable Suspend.
+        set_subagent_resume_with_parent("target", false).unwrap();
         let mut suspended = session.clone();
         suspended.state = SessionState::Stopped;
         save_closed_session(&suspended).unwrap();
@@ -1124,6 +1127,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kind.as_deref(), Some("suspend"));
+        set_subagent_resume_with_parent("target", true).unwrap();
         promote_durable_close_kind("target").unwrap();
         assert!(!resume());
         let mut stopped = session.clone();
