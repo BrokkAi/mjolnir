@@ -60,6 +60,8 @@ enum Mutant {
     NoActorRecovery,
     /// The park control accepts a cancel its work then ignores.
     ParkCancellable,
+    /// The coordinator never asks again after a refused park.
+    ParkNeverRetries,
     /// A lagging projection reads as `Busy`: the failure is never published.
     ProjectionBehindAsBusy,
     /// #1744 item 3, reading only the last finished turn: a later turn hides
@@ -185,6 +187,16 @@ enum Lc {
     },
 }
 
+/// The reason a park ended without parking: the coordinator retries once it
+/// no longer holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Blocker {
+    /// The parent's message for the child was undelivered.
+    Mail,
+    /// The worker was not idle at the barrier.
+    Work,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Bg {
     None,
@@ -276,7 +288,9 @@ struct State {
     /// The coordinator parked the child's last finished turn. It judges
     /// again only after a new turn ends or the daemon restarts.
     coord_settled: bool,
-    attempts: u8,
+    /// Why the coordinator's last park of this child ended without parking it.
+    /// It asks again once that reason no longer holds, as `RetryPark` does.
+    park_block: Option<Blocker>,
     // Bookkeeping.
     used: u16,
     ghost: u32,
@@ -535,7 +549,17 @@ impl Child {
         n.late_write = false;
         n.awaiting_projection = false;
         n.coord_settled = false;
-        n.attempts = 0;
+        n.park_block = None;
+    }
+
+    /// The coordinator's retry: asked again once the last refusal's reason is gone.
+    fn park_may_retry(&self, s: &State) -> bool {
+        match s.park_block {
+            None => true,
+            _ if self.mutant == Mutant::ParkNeverRetries => false,
+            Some(Blocker::Mail) => !s.mail,
+            Some(Blocker::Work) => Self::idle(s),
+        }
     }
 
     /// A foreground lifecycle enters the recovery gate: it preempts background
@@ -593,7 +617,7 @@ impl Model for Child {
             awaiting_projection: false,
             retries: 0,
             coord_settled: false,
-            attempts: 0,
+            park_block: None,
             used: 0,
             ghost: 0,
         };
@@ -749,7 +773,7 @@ impl Model for Child {
             && s.brief == Brief::Done
             && s.group == Group::Accepted
             && s.worker == Worker::Alive
-            && s.attempts < 3
+            && self.park_may_retry(s)
             && !s.close_req
             && (!s.coord_settled || self.mutant == Mutant::ReparksSettledTurn)
             && (self.admission(s) == ParkAdmission::Admit
@@ -1093,10 +1117,10 @@ impl Model for Child {
                 if self.admission(s) != ParkAdmission::Admit {
                     // A deferral must leave the registry's retained result
                     // and its durable Restart owner alone.
-                    n.attempts += 1;
                     n.ghost |= DEFER_TOUCHED_REGISTRY;
                     return Some(n);
                 }
+                n.park_block = None;
                 n.lc = Lc::Park {
                     failure: false,
                     step: PStep::Admitted,
@@ -1125,7 +1149,7 @@ impl Model for Child {
                 match park_precheck(s.close_req, failure, mail) {
                     Some(decision) => {
                         n.lc = Lc::None;
-                        n.attempts += 1;
+                        n.park_block = (!failure && mail).then_some(Blocker::Mail);
                         n.stop_outcome = failure.then(|| decision.outcome().unwrap());
                     }
                     None => {
@@ -1188,7 +1212,9 @@ impl Model for Child {
                     }
                     other => {
                         n.lc = Lc::None;
-                        n.attempts += 1;
+                        n.park_block = (!failure
+                            && matches!(other, ParkDecision::Busy(BusyReason::WorkerBusy)))
+                        .then_some(Blocker::Work);
                         n.stop_outcome = failure.then(|| other.outcome().unwrap());
                     }
                 }
@@ -1255,8 +1281,9 @@ impl Model for Child {
                 let Lc::Park { failure, .. } = s.lc else {
                     return None;
                 };
+                // A lost reply is a fault, charged to its own budget: the
+                // coordinator asks again at once.
                 n.lc = Lc::None;
-                n.attempts += 1;
                 n.stop_outcome = failure.then_some(ParkOutcome::Busy);
             }
             Action::ParkRelease => {
@@ -1690,7 +1717,6 @@ fn properties() -> Vec<Property<Child>> {
                     && !s.mail
                     && s.inp != Inp::Waiting
                     && s.ghost & WOKE == 0)
-                || s.attempts >= 3
                 || s.close_req
         }),
         // A woken child whose input never arrives stays running: the coordinator
@@ -1705,7 +1731,6 @@ fn properties() -> Vec<Property<Child>> {
                     && !s.mail
                     && s.inp != Inp::Waiting
                     && s.ghost & WOKE != 0)
-                || s.attempts >= 3
                 || s.close_req
         }),
         Property::always("wake_never_stops_a_live_worker", |_, s: &State| {
@@ -1977,6 +2002,9 @@ mutants! {
     lagging_projection_read_as_busy_drops_the_rejection_mutant
         : ProjectionBehindAsBusy, Starting, REJECT_LEGIT | PROJECTION_LAG
         => "rejection_never_dropped";
+    // RetryPark: a refused park is asked again once its reason is gone.
+    coordinator_never_retries_a_refused_park_mutant
+        : ParkNeverRetries, Finished, MAIL => "finished_child_is_parked";
     // 64701b233
     teardown_leaves_the_boot_intent_mutant
         : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";
