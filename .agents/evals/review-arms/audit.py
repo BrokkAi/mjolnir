@@ -135,6 +135,62 @@ def rollout_mcp_calls(paths):
     return calls
 
 
+def rollout_mcp_details(paths):
+    """Index completed MCP calls, rejecting ambiguous or malformed arguments."""
+    if not paths:
+        return {ROLLOUT_UNREADABLE: True}
+    calls, conflicts = {}, set()
+    try:
+        for path in paths:
+            with path.open(encoding="utf-8") as rows:
+                for line in rows:
+                    entry = json.loads(line)
+                    event = entry.get("payload") or {}
+                    item = event.get("item") or {}
+                    if (entry.get("type") != "event_msg" or event.get("type") != "item_completed"
+                            or item.get("type") != "McpToolCall"):
+                        continue
+                    identifier, server, tool = item.get("id"), item.get("server"), item.get("tool")
+                    if not isinstance(identifier, str) or not identifier:
+                        continue
+                    arguments = item.get("arguments")
+                    if arguments is None:
+                        arguments = {}
+                    if (not isinstance(server, str) or not server or not isinstance(tool, str) or not tool
+                            or not isinstance(arguments, dict)):
+                        conflicts.add(identifier)
+                        continue
+                    record = (server, tool, arguments)
+                    if calls.setdefault(identifier, record) != record:
+                        conflicts.add(identifier)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {ROLLOUT_UNREADABLE: True}
+    for identifier in conflicts:
+        calls[identifier] = None
+    return calls
+
+
+def hydrate_trimmed_mcp_call(item, call, mcp_details, rollout):
+    body = item.get("body") or {}
+    presentation = body.get("presentation") or {}
+    identifier = call.get("toolCallId")
+    if (call.get("rawInput") is not None
+            or not (item.get("tool_detail_trimmed") is True or presentation.get("detail_trimmed") is True)
+            or call.get("kind") != "execute" or call.get("name") is not None
+            or not isinstance(identifier, str) or not identifier
+            # Without a readable shell-command index the id could be a trimmed shell call.
+            or rollout is None or ROLLOUT_UNREADABLE in rollout or identifier in rollout
+            or mcp_details is None or ROLLOUT_UNREADABLE in mcp_details):
+        return call
+    details = mcp_details.get(identifier)
+    if details is None:
+        return call
+    server, tool, arguments = details
+    if call.get("title") != f"mcp.{server}.{tool}" or not isinstance(arguments, dict):
+        return call
+    return {**call, "rawInput": {"server": server, "tool": tool, "arguments": arguments}}
+
+
 def rollout_file_changes(paths):
     """Index Codex's durable FileChange IDs for ACP Editing files cards."""
     edits, conflicts = {}, set()
@@ -337,7 +393,7 @@ def tool_succeeded(call, body, rollout_exit):
 
 
 def scan(pages, own_workspace, *, commits=None, allow_rql=False, bifrost_tools=(), single_commit=False, cwd=None, home=None,
-         rollout=None, rollout_mcp=None, rollout_files=None, host_queries=None, host_bifrost=None, allow_in_place_edits=False,
+         rollout=None, rollout_mcp=None, rollout_mcp_details=None, rollout_files=None, host_queries=None, host_bifrost=None, allow_in_place_edits=False,
          tracked_symlinks=None, tracked_paths=None, engine=False, antigravity=False, tracked_head=None,
          tracked_symlink_targets=None, claude_code_version=None):
     first_page = pages[0] if pages else {}
@@ -352,7 +408,7 @@ def scan(pages, own_workspace, *, commits=None, allow_rql=False, bifrost_tools=(
     unfinished_bifrost = list(host_bifrost or [])
     for page in pages:
         for item in page["items"]:
-            call = (item.get("body") or {}).get("call") or {}
+            call = hydrate_trimmed_mcp_call(item, (item.get("body") or {}).get("call") or {}, rollout_mcp_details, rollout)
             if bifrost_call(call, bifrost_tools, rollout_mcp, rollout):
                 consume_bifrost_call(call, unfinished_bifrost)
     if allow_rql and rollout_mcp is not None and ROLLOUT_UNREADABLE not in rollout_mcp and unfinished_host_queries:
@@ -360,7 +416,7 @@ def scan(pages, own_workspace, *, commits=None, allow_rql=False, bifrost_tools=(
             for item in page["items"]:
                 if item.get("role") != "tool":
                     continue
-                call = (item.get("body") or {}).get("call") or {}
+                call = hydrate_trimmed_mcp_call(item, (item.get("body") or {}).get("call") or {}, rollout_mcp_details, rollout)
                 raw = call.get("rawInput")
                 if (call.get("title") == "mcp.rql.rql_query" and call.get("kind") == "execute"
                         and call.get("name") is None and isinstance(raw, dict)
@@ -386,7 +442,7 @@ def scan(pages, own_workspace, *, commits=None, allow_rql=False, bifrost_tools=(
             if item["role"] not in ("tool", "terminal"):
                 continue
             body = item.get("body") or {}
-            call = body.get("call") or {}
+            call = hydrate_trimmed_mcp_call(item, body.get("call") or {}, rollout_mcp_details, rollout)
             if not engine and commits is not None and not call and not (antigravity and item["role"] == "tool"):
                 # Standalone terminal_output rows contain output only. The
                 # originating command is recorded as its own tool call.
@@ -3319,6 +3375,7 @@ def audit_pilot(transcript_path, own_workspace, *, commits=(), allow_rql=False, 
                       tracked_paths=None if before.get("status") or before.get("ignored") else before.get("tracked_paths"),
                       rollout=rollout_commands(rollout_paths),
                       rollout_mcp=rollout_mcp_calls(rollout_paths),
+                      rollout_mcp_details=rollout_mcp_details(rollout_paths),
                       rollout_files=rollout_file_changes(rollout_paths),
                       host_bifrost=host_bifrost_calls(transcript_path.with_name(f"queries-{own_workspace}.jsonl"), own_workspace),
                       host_queries=host_rql_queries(transcript_path.with_name(f"queries-{own_workspace}.jsonl"),

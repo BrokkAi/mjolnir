@@ -23,6 +23,60 @@ def audit_call(tmp_path, call, **kwargs):
     return audit_pilot(transcript, OWN, commits=[PIN], **kwargs)
 
 
+@pytest.mark.parametrize(('server', 'tool', 'arguments'), [
+    ('bifrost', 'query_code', {'match': {'kind': 'callable'}}),
+    ('rql', 'rql_query', {'query': '(function)', 'page': 1}),
+])
+def test_trimmed_mcp_recovers_completed_call_without_reusing_host_receipt(tmp_path, server, tool, arguments):
+    transcript = tmp_path / 'transcript.json'
+    rollout_dir = tmp_path / 'codex-rollout'
+    rollout_dir.mkdir()
+    rollout = rollout_dir / 'rollout-fixture.jsonl'
+    row = {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': {
+        'type': 'McpToolCall', 'id': 'exec-done', 'server': server, 'tool': tool, 'arguments': arguments}}}
+    rollout.write_text(json.dumps(row) + '\n')
+    host = {'session': OWN, 'tool': tool, 'arguments': arguments, 'status': 'forwarded'} if server == 'bifrost' else {
+        'session': OWN, 'query': arguments['query'], 'page': 1, 'status': 'ok'}
+    (tmp_path / f'queries-{OWN}.jsonl').write_text(json.dumps(host) + '\n')
+    completed = {'seq': 1, 'role': 'tool', 'tool_detail_trimmed': True, 'body': {'call': {
+        'toolCallId': 'exec-done', 'title': f'mcp.{server}.{tool}', 'kind': 'execute', 'status': 'completed'}}}
+    unfinished = {'seq': 2, 'role': 'tool', 'body': {'call': {
+        'toolCallId': 'exec-other', 'title': f'mcp.{server}.{tool}', 'kind': 'execute', 'status': 'in_progress',
+        'rawInput': {'server': server, 'tool': tool, 'arguments': arguments}, '_meta': {'is_mcp_tool_call': True}}}}
+    def check(items):
+        transcript.write_text(json.dumps([{'items': items}]))
+        return audit_pilot(transcript, OWN, commits=[PIN], allow_rql=True, bifrost_tools={'query_code'})
+    assert check([completed])['passed']
+    assert not check([completed, unfinished])['passed']
+    completed.pop('tool_detail_trimmed')
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    completed['body']['presentation'] = {'detail_trimmed': True}
+    assert check([completed])['passed']
+    completed['body']['call']['title'] = 'mcp.wrong.tool'
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    completed['body']['call']['title'] = f'mcp.{server}.{tool}'
+    command = {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': {
+        'type': 'CommandExecution', 'id': 'exec-done', 'command': ['pwd'], 'cwd': '/workspace'}}}
+    rollout.write_text(json.dumps(row) + '\n' + json.dumps(command) + '\n')
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    rollout.write_text(json.dumps(row) + '\n' + json.dumps({**row, 'payload': {**row['payload'], 'item': {
+        **row['payload']['item'], 'arguments': {'conflict': True}}}}) + '\n')
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    row['payload']['item']['arguments'] = 'invalid'
+    rollout.write_text(json.dumps(row) + '\n')
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    row['payload']['item']['arguments'] = None
+    rollout.write_text(json.dumps(row) + '\n')
+    assert check([completed])['passed']
+    del row['payload']['item']['arguments']
+    rollout.write_text(json.dumps(row) + '\n')
+    assert check([completed])['passed']
+    rollout.write_text('{invalid\n')
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    rollout.unlink()
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+
+
 @pytest.fixture
 def antigravity_cards():
     # Scrubbed ACP cards from 6dd20fb9, fa36c417, d4fa8e03 and f4896f4e.
