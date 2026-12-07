@@ -1,0 +1,389 @@
+// Port of mj-setup/src/setup/machines/tests.rs and the `#[cfg(test)]`
+// `machine_probe_fixture` of mj-setup/src/setup/machines.rs.
+
+package setup
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// machineProbeResult is one `(&str, i32, &[u8], &str)` of Rust's
+// `machine_probe_fixture`.
+type machineProbeResult struct {
+	name   string
+	code   int
+	stdout []byte
+	stderr string
+}
+
+// machineProbeFixture is what the machine probe's batch prints for the given
+// results, named `platform`, `podman`, `docker`, `macos`, `container-version`
+// and `container-status`. Tests across this crate stand in for a remote host,
+// so they need the real framing rather than a second description of it.
+func machineProbeFixture(results ...machineProbeResult) []byte {
+	names := []string{"platform", "podman", "docker", "macos", "container-version", "container-status"}
+	frames := machineProbeFrames
+	var output []byte
+	for _, result := range results {
+		index := slices.Index(names, result.name)
+		if index < 0 {
+			panic(fmt.Sprintf("no machine probe is named %q", result.name))
+		}
+		output = append(output, fmt.Sprintf("%s %d.stderr\n%s\n%s\n", frames.Begin, index, result.stderr, frames.End)...)
+		output = append(output, fmt.Sprintf("%s %d.stdout\n", frames.Begin, index)...)
+		output = append(output, strings.TrimSuffix(string(result.stdout), "\n")...)
+		output = append(output, fmt.Sprintf("\n%s\n%s %d %d\n", frames.End, frames.Status, index, result.code)...)
+	}
+	return output
+}
+
+func sshMachine(host string) core.Machine {
+	user := "dev"
+	return core.MachineSsh{
+		SSH:             core.SshConnection{Host: host, User: &user, ExtraArgs: []string{}},
+		WorkspacePrefix: core.DefaultWorkspacePrefix,
+	}
+}
+
+func foundRuntime(kind RuntimeKind, status CheckStatus) RuntimeProbe {
+	return RuntimeProbe{Kind: kind, Status: status}
+}
+
+func mustMachineID(t *testing.T, id string) core.MachineID {
+	t.Helper()
+	machineID, err := core.NewMachineID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return machineID
+}
+
+// answered is what a probe of `machine` found: a worker platform and Docker,
+// no Podman.
+func answered(t *testing.T, machineID string, machine core.Machine) MachineProbe {
+	return MachineProbe{
+		MachineID: mustMachineID(t, machineID),
+		Machine:   machine,
+		Outcome: MachineProbeOutcomeAnswered{Value: []RuntimeProbe{
+			foundRuntime(RuntimeKindBare, CheckStatusReady),
+			foundRuntime(RuntimeKindPodman, CheckStatusFixable),
+			foundRuntime(RuntimeKindDocker, CheckStatusReady),
+		}},
+	}
+}
+
+// The probe runs outside the configuration lock and the decision inside it,
+// so what a probe found reaches the file only for a machine that is still
+// the host that was probed, only for the kinds it does not run yet, and
+// only once however many clients probe it.
+func TestProbedRuntimesAreAddedOnceAndOnlyToTheMachineThatWasProbed(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.toml")
+	builder := sshMachine("builder.example.test")
+	moved := sshMachine("moved.example.test")
+	busy := sshMachine("busy.example.test")
+	if _, _, err := core.ConfigUpdateTo(path, func(config *core.Config) (struct{}, error) {
+		config.Machines[mustMachineID(t, "builder")] = builder
+		config.Machines[mustMachineID(t, "moved")] = moved
+		config.Machines[mustMachineID(t, "busy")] = busy
+		// An existing runtime takes the id the bare runtime would like.
+		config.Targets["builder"] = core.TargetTemplateLocalBare{}
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	probes := []MachineProbe{
+		answered(t, "builder", builder),
+		answered(t, "moved", moved),
+		answered(t, "busy", busy),
+	}
+
+	// While they were probed, one machine moved to another host and another
+	// gained its Podman runtime from a different client, which it keeps.
+	if _, _, err := core.ConfigUpdateTo(path, func(config *core.Config) (struct{}, error) {
+		config.Machines[mustMachineID(t, "moved")] = sshMachine("elsewhere.example.test")
+		id, podman, ok := machineRuntime("busy", busy, RuntimeKindPodman)
+		if !ok {
+			t.Fatal("busy runs Podman")
+		}
+		config.Targets[id] = podman
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	added, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[core.MachineID][]string{}
+	for machine, runtimes := range added {
+		ids := []string{}
+		for id := range runtimes {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		got[machine] = ids
+	}
+	want := map[core.MachineID][]string{
+		mustMachineID(t, "builder"): {"builder-2", "builder-docker"},
+		mustMachineID(t, "busy"):    {"busy", "busy-docker"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%v != %v", got, want)
+	}
+	for machine, ids := range want {
+		if !slices.Equal(got[machine], ids) {
+			t.Fatalf("%v != %v", got, want)
+		}
+	}
+	text := string(mustReadFile(t, path))
+	for _, entry := range [][2]string{{"builder-2", "bare"}, {"builder-docker", "docker"}} {
+		id, kind := entry[0], entry[1]
+		_, after, found := strings.Cut(text, fmt.Sprintf("[targets.%s]\n", id))
+		if !found {
+			t.Fatalf("%s is written:\n%s", id, text)
+		}
+		table, _, _ := strings.Cut(after, "\n[")
+		if !strings.Contains(table, fmt.Sprintf("kind = \"%s\"", kind)) {
+			t.Fatal(table)
+		}
+		if !strings.Contains(table, "machine = \"builder\"") {
+			t.Fatal(table)
+		}
+	}
+	config := mustLoadConfig(t, path)
+	count := 0
+	for range config.MachineRuntimes(mustMachineID(t, "moved")) {
+		count++
+	}
+	if count != 0 {
+		t.Fatalf("%d", count)
+	}
+	busyIDs := []string{}
+	for id := range config.MachineRuntimes(mustMachineID(t, "busy")) {
+		busyIDs = append(busyIDs, id)
+	}
+	if !slices.Equal(busyIDs, []string{"busy", "busy-docker", "busy-podman"}) {
+		t.Fatalf("%v", busyIDs)
+	}
+
+	// A second client's probe of the same machine adds nothing and leaves
+	// the file as it is.
+	again, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != 0 {
+		t.Fatalf("%v", again)
+	}
+	if got := string(mustReadFile(t, path)); got != text {
+		t.Fatalf("%q != %q", got, text)
+	}
+}
+
+// shellHost is a remote host played by this machine's own `sh`: the SSH
+// command's remote command line runs locally with stub programs first on
+// `PATH`, so the real batch script, its quoting and its framing are what is
+// tested.
+type shellHost struct {
+	executorFunc
+	stubs    string
+	sshCalls atomic.Int64
+}
+
+func newShellHost(t *testing.T, stubs ...[2]string) *shellHost {
+	t.Helper()
+	directory := t.TempDir()
+	for _, stub := range stubs {
+		path := filepath.Join(directory, stub[0])
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+stub[1]+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := &shellHost{stubs: directory}
+	host.run = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "ssh" {
+			t.Errorf("program %q", command.Program)
+		}
+		host.sshCalls.Add(1)
+		remote := command.Args[len(command.Args)-1]
+		local := core.NewCommandSpec("/bin/sh", []string{"-c", remote})
+		local.Env = map[string]string{"PATH": host.stubs + ":/usr/bin:/bin"}
+		return core.ProcessExecutor{}.Execute(&local)
+	}
+	return host
+}
+
+// A machine is probed with one SSH call whose answers every runtime check
+// reads, even when one probe's output is far larger than a pipe buffer: the
+// probes after it are still framed and judged.
+func TestOneSSHCallAnswersEveryRuntimeCheckIncludingAStoppedAppleContainer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	mac := newShellHost(t,
+		[2]string{"uname", "echo 'Darwin  aarch64'"},
+		[2]string{"podman", `touch "${0%/*}/podman-invoked"; exit 1`},
+		// Keep the later Apple results visible after more than a pipe buffer.
+		[2]string{"docker", `i=0; while [ $i -lt 2048 ]; do printf '%050d\n' $i >&2; i=$((i+1)); done
+echo '{"ServerVersion":"27.3.1","OSType":"linux"}'`},
+		[2]string{"sw_vers", "echo 26.1"},
+		[2]string{"container", `case "$*" in --version) echo 'container 1.2.3';; 'system status --format json') echo '{"status":"unregistered"}'; exit 1;; *) exit 64;; esac`},
+	)
+	probe, ok := ProbeMachine(mustMachineID(t, "mac"), sshMachine("mac.example.test"), mac)
+	if !ok {
+		t.Fatal("an SSH machine is probed")
+	}
+	if got := mac.sshCalls.Load(); got != 1 {
+		t.Fatalf("the machine is asked once: %d", got)
+	}
+	status := func(kind RuntimeKind) (CheckStatus, string) {
+		for found := range probe.Usable() {
+			if found.Kind == kind {
+				return found.Status, found.Detail
+			}
+		}
+		for found := range probe.Rejected() {
+			if found.Kind == kind {
+				return found.Status, found.Detail
+			}
+		}
+		t.Fatalf("no %s runtime", kind.Name())
+		return "", ""
+	}
+	if got, _ := status(RuntimeKindBare); got != CheckStatusReady {
+		t.Fatalf("%v", got)
+	}
+	if got, _ := status(RuntimeKindPodman); got != CheckStatusUnsupported {
+		t.Fatalf("%v", got)
+	}
+	if _, err := os.Stat(filepath.Join(mac.stubs, "podman-invoked")); !os.IsNotExist(err) {
+		t.Fatalf("podman ran: %v", err)
+	}
+	dockerStatus, dockerDetail := status(RuntimeKindDocker)
+	if dockerStatus != CheckStatusReady || dockerDetail != "Docker 27.3.1 is available." {
+		t.Fatalf("%v %q", dockerStatus, dockerDetail)
+	}
+	appleStatus, appleDetail := status(RuntimeKindAppleContainer)
+	if appleStatus != CheckStatusWarning {
+		t.Fatalf("%v: %s", appleStatus, appleDetail)
+	}
+	if !strings.Contains(appleDetail, "starts it automatically") {
+		t.Fatal(appleDetail)
+	}
+	var id string
+	var target core.TargetTemplate
+	for _, candidate := range probe.Runtimes() {
+		if _, apple := candidate.Target.(core.TargetTemplateSshAppleContainer); apple {
+			id, target = candidate.ID, candidate.Target
+			break
+		}
+	}
+	if target == nil {
+		t.Fatal("the runtime resolves to a target on that machine")
+	}
+	if id != "mac-apple-container" {
+		t.Fatalf("%q", id)
+	}
+	if got := core.RuntimeKindName(target); got != "apple-container" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A Linux host is told why it cannot run Apple container, and is never
+// asked for a `container` command it cannot have.
+func TestALinuxMachineIsNeverAskedForAppleContainer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust: #[cfg(unix)]")
+	}
+	asked := t.TempDir()
+	marker := filepath.Join(asked, "asked")
+	linux := newShellHost(t,
+		[2]string{"uname", "echo 'Linux x86_64'"},
+		[2]string{"container", fmt.Sprintf("touch '%s'", marker)},
+		[2]string{"sw_vers", fmt.Sprintf("touch '%s'", marker)},
+	)
+	probe, ok := ProbeMachine(mustMachineID(t, "builder"), sshMachine("builder.example.test"), linux)
+	if !ok {
+		t.Fatal("an SSH machine is probed")
+	}
+	var rejected *RuntimeProbe
+	for found := range probe.Rejected() {
+		if found.Kind == RuntimeKindAppleContainer {
+			rejected = found
+			break
+		}
+	}
+	if rejected == nil {
+		t.Fatal("a Linux host is told why it cannot run Apple container")
+	}
+	if rejected.Status != CheckStatusUnsupported {
+		t.Fatalf("%v", rejected.Status)
+	}
+	if !strings.Contains(rejected.Detail, "macOS only") {
+		t.Fatal(rejected.Detail)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a Linux host ran a container command: %v", err)
+	}
+}
+
+// When SSH itself fails, the one call's failure is classified as the
+// connectivity check always classified it.
+func TestAMachineWhoseSSHFailsIsUnreachableWithTheSSHError(t *testing.T) {
+	refused := func(stderr *string) core.CommandExecutor {
+		return &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
+			if stderr != nil {
+				return core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte(*stderr)}, nil
+			}
+			return core.CommandOutput{}, &core.CommandTimedOut{
+				Program: "ssh",
+				Purpose: "verify SSH connectivity",
+				Timeout: 15 * time.Second,
+			}
+		}}
+	}
+	text := func(value string) *string { return &value }
+	for _, tc := range []struct {
+		stderr                  *string
+		expectedDetail          string
+		expectedAnsweredNothing bool
+	}{
+		{text("ssh: connect to host nas port 22: Connection refused\n"), "Connection refused", false},
+		{text("Permission denied (publickey)."), "Permission denied", false},
+		{text("Host key verification failed."), "Host key verification failed", false},
+		{text("Connection timed out"), "Connection timed out", true},
+		{text("ssh: connect to host nas port 22: Operation timed out"), "Operation timed out", true},
+		// Hard-won: bd97f0dc1: a stalled check on a reachable host read as "did not answer"
+		{nil, "did not finish within 15 seconds", false},
+	} {
+		probe, ok := ProbeMachine(mustMachineID(t, "nas"), sshMachine("nas"), refused(tc.stderr))
+		if !ok {
+			t.Fatal("an SSH machine is probed")
+		}
+		unreachable, isUnreachable := probe.Outcome.(MachineProbeOutcomeUnreachable)
+		if !isUnreachable {
+			t.Fatalf("%#v", probe.Outcome)
+		}
+		if !strings.Contains(unreachable.Detail, tc.expectedDetail) {
+			t.Fatal(unreachable.Detail)
+		}
+		if unreachable.AnsweredNothing != tc.expectedAnsweredNothing {
+			t.Fatalf("%v: %s", unreachable.AnsweredNothing, unreachable.Detail)
+		}
+	}
+}
