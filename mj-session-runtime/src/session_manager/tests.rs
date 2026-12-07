@@ -4660,6 +4660,72 @@ async fn reconnect_skips_notification_pruning_when_durably_closing() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn reconnect_skips_notification_pruning_when_fence_lookup_fails() {
+    const CHILD: &str = "MJ_TEST_RECONNECT_PRUNE_LOOKUP_FAILURE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "reconnect_skips_notification_pruning_when_fence_lookup_fails",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let target = leased_relay_target(root.path());
+    let mut first = StandaloneSession::connect(&target).await.unwrap();
+    let ordinal = first
+        .submit_accepted(
+            "prune-lookup-setup".into(),
+            RelayCommand::Prompt {
+                prompt: vec!["hello".into()],
+            },
+        )
+        .await
+        .unwrap();
+    first.detach().await.unwrap();
+    let mut record = crate::database::load_session_record(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    record.viewed_through_event_ordinal = ordinal;
+    crate::database::save_session(&record).unwrap();
+    // Corrupt only the uncached lookup input, leaving the committed view and
+    // every other part of relay attachment readable.
+    let db = rusqlite::Connection::open(crate::database::database_path()).unwrap();
+    db.execute(
+        "UPDATE sessions SET close_kind='invalid' WHERE session_id=?1",
+        [LEASED_RELAY_SESSION],
+    )
+    .unwrap();
+    assert!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, None).is_err());
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let mut connection = None;
+    sync_actor_connection(&gate, &target, &mut connection)
+        .await
+        .expect("lookup failure must not prevent attachment");
+    let connected = connection
+        .as_ref()
+        .expect("the healthy connection is retained");
+    assert!(
+        notifications_read(connected.operational(), ordinal).is_some(),
+        "a read-notification prune was eligible"
+    );
+    assert_eq!(
+        connected.operational().notifications_read_through,
+        0,
+        "lookup failure must fail closed for pruning"
+    );
+    assert!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, None).is_err());
+    db.execute(
+        "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
+        [LEASED_RELAY_SESSION],
+    )
+    .unwrap();
+    connection.take().unwrap().detach().await.unwrap();
+}
+
+#[cfg(unix)]
 // Hard-won: AFK review #1/#2: equal availability hid missed transitions on reconnect.
 #[tokio::test]
 async fn reconnect_retries_subagent_admission_after_lost_open_reply() {

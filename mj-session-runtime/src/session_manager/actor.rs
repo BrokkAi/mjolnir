@@ -2994,15 +2994,21 @@ async fn sync_actor_connection_reads(
                     crate::database::actor_submission_check(&session_id, None)
                 })
                 .await
-                .context("actor submission reader failed")??;
-                match submission_fence_for_snapshot(gate, &target.session_id, &snapshot, &command) {
-                    mj_core::state::move_machine::SubmissionFenceDecision::Allow => {
-                        if let Err(error) = fresh.submit_accepted(command_id, command).await {
-                            tracing::warn!(session_id = %target.session_id, %error, "could not prune read notifications on relay attachment");
+                .context("actor submission reader failed")
+                .and_then(|result| result);
+                match snapshot {
+                    Ok(snapshot) => match submission_fence_for_snapshot(gate, &target.session_id, &snapshot, &command) {
+                        mj_core::state::move_machine::SubmissionFenceDecision::Allow => {
+                            if let Err(error) = fresh.submit_accepted(command_id, command).await {
+                                tracing::warn!(session_id = %target.session_id, %error, "could not prune read notifications on relay attachment");
+                            }
                         }
-                    }
-                    mj_core::state::move_machine::SubmissionFenceDecision::Refuse(reason) => {
-                        tracing::debug!(session_id = %target.session_id, ?reason, "skipped read-notification pruning on fenced relay attachment");
+                        mj_core::state::move_machine::SubmissionFenceDecision::Refuse(reason) => {
+                            tracing::debug!(session_id = %target.session_id, ?reason, "skipped read-notification pruning on fenced relay attachment");
+                        }
+                    },
+                    Err(error) => {
+                        tracing::warn!(session_id = %target.session_id, %error, "could not check submission fence before pruning read notifications on relay attachment");
                     }
                 }
             }
