@@ -464,10 +464,10 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		if err != nil {
 			slog.Warn("could not admit lifecycle failure clear", "session_id", sessionID, "error", err)
 		} else {
-			go func() {
+			goLogged("lifecycle failure clear", func() {
 				defer upgradeTask.Release()
 				r.ClearRecordedLifecycleFailure(ctx, sessionID, *recordedError)
-			}()
+			})
 		}
 	}
 	if err := reachTestHook(ctx, "relay_projection_before_revision_publication"); err != nil {
@@ -539,7 +539,7 @@ func (r *RuntimeState) deliverOperatorAway(ctx context.Context, ids []string) {
 	var deliveries sync.WaitGroup
 	for _, id := range ids {
 		deliveries.Add(1)
-		go func() {
+		goLogged("operator away delivery", func() {
 			defer deliveries.Done()
 			delivered := func() error {
 				timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -556,7 +556,7 @@ func (r *RuntimeState) deliverOperatorAway(ctx context.Context, ids []string) {
 			if delivered != nil {
 				slog.Warn("could not synchronize operator away setting; reconnect will retry", "session_id", id, "result", delivered)
 			}
-		}()
+		})
 	}
 	deliveries.Wait()
 }
