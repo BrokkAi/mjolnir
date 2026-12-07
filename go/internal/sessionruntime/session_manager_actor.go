@@ -697,6 +697,12 @@ func (a *sessionActor) beginPass() bool {
 
 // nextEvent waits for the loop's next event.
 func (a *sessionActor) nextEvent() actorEvent {
+	// An aborted actor takes no further event. Rust drops the aborted task at
+	// its next await, so nothing it has queued runs afterwards; a select
+	// below would pick at random between the abort and a ready command.
+	if a.ctx.Err() != nil {
+		return evAborted{}
+	}
 	for len(a.late) > 0 {
 		event := a.late[0]
 		a.late = a.late[1:]
