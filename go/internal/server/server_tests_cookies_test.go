@@ -101,7 +101,6 @@ func TestRejectedCookiesAreNotRenewedAndBearerAuthDoesNotMintACookie(t *testing.
 }
 
 func TestBookmarkedQrLoginSurvivesRestartAndIsRevokedWithTheKey(t *testing.T) {
-	requireViewerRoutes(t)
 	path := filepath.Join(t.TempDir(), "phone-cookie-key")
 	original := detachedOptions(t)
 	key, err := targets.LoadOrCreateCookieKey(path)
