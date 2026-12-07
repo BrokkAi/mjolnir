@@ -1,0 +1,636 @@
+// Port of the viewer handler tests of mj-server/src/server/tests.rs: the
+// routes of handlers.rs reached through the router with a capturing backend.
+
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func cookieHeader(cookie string) map[string]string { return map[string]string{"Cookie": cookie} }
+
+func bearerHeader(token string) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + token}
+}
+
+// jsonValue decodes a body as any JSON value.
+func jsonValue(t *testing.T, text string) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatalf("%q is not JSON: %v", text, err)
+	}
+	return value
+}
+
+func TestBundleEndpointAuthenticatesAndForwardsTheSource(t *testing.T) {
+	app := newBundleViewerApp(t)
+	unauthorized := postJSON(app.handler, "/api/v1/bundles", nil, `{"source":"example/app"}`)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", unauthorized.Code)
+	}
+	if !noCall(app.bundles) {
+		t.Fatal("an unauthenticated request reached the controller")
+	}
+
+	cookie := loginCookie(t, app.handler)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/bundles",
+		map[string]string{"Content-Type": "application/json", "Cookie": cookie}, `{"source":"example/app"}`)
+	call := receiveCall(t, app.bundles, "the bundle request")
+	if call.Source != "example/app" {
+		t.Fatalf("source = %q, want example/app", call.Source)
+	}
+	call.Reply.Send(InnerOk[CreateBundleResponse, BundleFailure](CreateBundleResponse{BundleID: "app"}))
+	response := awaitResponse(t, done)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.Code)
+	}
+	if got := response.Body.String(); got != `{"bundle_id":"app"}` {
+		t.Fatalf("body = %s", got)
+	}
+}
+
+func TestBundleEndpointRejectsEmptyAndOversizedSourcesBeforeDispatch(t *testing.T) {
+	for _, source := range []string{"", strings.Repeat("x", maxBundleSourceChars+1)} {
+		app := newBundleViewerApp(t)
+		cookie := loginCookie(t, app.handler)
+		encoded, err := json.Marshal(map[string]string{"source": source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := postJSON(app.handler, "/api/v1/bundles", cookieHeader(cookie), string(encoded))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", response.Code)
+		}
+		if !noCall(app.bundles) {
+			t.Fatal("a refused source reached the controller")
+		}
+	}
+}
+
+func TestViewerSnapshotRejectsUnauthenticatedRequestsAndAcceptsACookie(t *testing.T) {
+	app := newPlainViewerApp(t)
+	unauthorized := request(app.handler, http.MethodGet, "/api/v1/snapshot", nil, "")
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", unauthorized.Code)
+	}
+	if got := unauthorized.Header().Get(APIVersionHeader); got != "1" {
+		t.Fatalf("%s = %q, want 1", APIVersionHeader, got)
+	}
+	if got := unauthorized.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("cache-control = %q, want no-store", got)
+	}
+	if _, ok := jsonBody(t, unauthorized)["error"].(string); !ok {
+		t.Fatalf("body %s has no error text", unauthorized.Body)
+	}
+
+	cookie := loginCookie(t, app.handler)
+	authorized := request(app.handler, http.MethodGet, "/api/v1/snapshot", cookieHeader(cookie), "")
+	if authorized.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", authorized.Code)
+	}
+}
+
+// Hard-won: bbe5c1a01: retained questions intercepted live forms on the compatibility endpoint.
+func TestNotificationMessageReadsOnlyTheCurrentFormIdentity(t *testing.T) {
+	for _, form := range []struct{ holder, requestID string }{
+		{"session-1", "elicitation-1"},
+		{"session-2", "child-approval"},
+		{"session-1", "review-verdict.reviewer.findings"},
+	} {
+		holder, requestID := form.holder, form.requestID
+		app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+			session := snapshot.Sessions.Rows.GetMut("session-1")
+			session.NotificationCard = &client.NotificationCard{
+				Badge:  core.NotificationKindNeedsInput,
+				Holder: &holder,
+				Form: &client.CardForm{
+					Source:     client.CardFormSourceElicitation,
+					RaisedAtMs: 42,
+					RequestID:  requestID,
+					Message:    "Approve this action?",
+				},
+			}
+		}, nil)
+		cookie := loginCookie(t, app.handler)
+		query := fmt.Sprintf("holder=%s&request_id=%s&raised_at_ms=42", holder, requestID)
+		response := request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?"+query, cookieHeader(cookie), "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", response.Code, response.Body)
+		}
+		want := map[string]any{"session_id": holder, "text": "Approve this action?"}
+		if got := jsonValue(t, response.Body.String()); !reflect.DeepEqual(got, want) {
+			t.Fatalf("body = %v, want %v", got, want)
+		}
+		for _, stale := range []string{
+			fmt.Sprintf("holder=wrong&request_id=%s&raised_at_ms=42", requestID),
+			fmt.Sprintf("holder=%s&request_id=stale&raised_at_ms=42", holder),
+			fmt.Sprintf("holder=%s&request_id=%s&raised_at_ms=41", holder, requestID),
+		} {
+			response := request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?"+stale, cookieHeader(cookie), "")
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("%s: status = %d, want 404", stale, response.Code)
+			}
+		}
+		missing := request(app.handler, http.MethodGet, "/api/v1/sessions/unknown-session/notification-message?"+query, cookieHeader(cookie), "")
+		if missing.Code != http.StatusNotFound {
+			t.Fatalf("an unknown session: status = %d, want 404", missing.Code)
+		}
+	}
+}
+
+func withPendingElicitation(t *testing.T) func(*ViewerSnapshot) {
+	return func(snapshot *ViewerSnapshot) {
+		snapshot.Sessions.Rows.GetMut("session-1").PendingElicitations = []core.ElicitationRequest{sampleElicitation(t)}
+	}
+}
+
+func TestElicitationAnswerIsTypedAndForwarded(t *testing.T) {
+	app := newViewerApp(t, nil, withPendingElicitation(t), nil)
+	cookie := loginCookie(t, app.handler)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions",
+		map[string]string{"Cookie": cookie, "Content-Type": "application/json"},
+		`{"action":"respond-elicitation","session_id":"session-1","elicitation_id":"elicitation-1","response":{"action":"accept","content":{"question_0":"reusable"}}}`)
+	action := receiveAction(t, app.actions)
+	want := ControllerActionRespondElicitation{
+		SessionID:     "session-1",
+		ElicitationID: "elicitation-1",
+		Response:      accept([2]string{"question_0", "reusable"}),
+	}
+	if got, ok := action.Action.(ControllerActionRespondElicitation); !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("action = %#v, want %#v", action.Action, want)
+	}
+	action.Reply.Send(AcceptedOutcome())
+	if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", response.Code)
+	}
+}
+
+func TestElicitationAnswerForAnUnknownRequestIsRefusedWithoutReachingTheController(t *testing.T) {
+	app := newViewerApp(t, nil, withPendingElicitation(t), nil)
+	cookie := loginCookie(t, app.handler)
+	response := postJSON(app.handler, "/api/v1/actions", cookieHeader(cookie),
+		`{"action":"respond-elicitation","session_id":"session-1","elicitation_id":"elicitation-9","response":{"action":"cancel"}}`)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", response.Code)
+	}
+	if !noAction(app.actions) {
+		t.Fatal("the answer reached the controller")
+	}
+}
+
+// The viewer renders a control because a capability says so. An action whose
+// capability is false is refused at the boundary, so a forged request gets the
+// same answer a well-behaved viewer would never ask for.
+func TestActionsAreRefusedWhenTheirCapabilityIsFalse(t *testing.T) {
+	for _, test := range []struct{ body, capability string }{
+		{`{"action":"destroy","session_id":"session-1"}`, "typed destroy route"},
+		{`{"action":"interrupt-turn","session_id":"session-1"}`, "cancel_turn"},
+		{`{"action":"set-plan-mode","session_id":"session-1","active":true}`, "set_plan_mode"},
+		{`{"action":"set-config","session_id":"session-1","key":"model","value":"x"}`, "set_config"},
+		{`{"action":"change-workspace","session_id":"session-1","workspace_id":"workspace-2"}`, "change_workspace"},
+		{`{"action":"set-container-settings","session_id":"session-1","cpus":"2","memory":"4g","mounts":[{"source":"/srv/data","destination":"/data","read_only":true}]}`, "container_settings"},
+		{`{"action":"restart","session_id":"session-1"}`, "restart"},
+		{`{"action":"interrupt-all","session_id":"session-1"}`, "interrupt_all"},
+	} {
+		app := newPlainViewerApp(t)
+		for _, credential := range []map[string]string{cookieHeader(testViewerCookie()), bearerHeader("test-api-token")} {
+			response := postJSON(app.handler, "/api/v1/actions", credential, test.body)
+			if response.Code < 400 || response.Code >= 500 {
+				t.Fatalf("%s was accepted: %d", test.capability, response.Code)
+			}
+			if !noAction(app.actions) {
+				t.Fatalf("%s reached the controller", test.capability)
+			}
+		}
+	}
+}
+
+func TestOperatorAwayActionIsSessionlessAndReachesController(t *testing.T) {
+	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) { snapshot.Sessions = ViewerSessions{} }, nil)
+	cookie := loginCookie(t, app.handler)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions",
+		map[string]string{"Cookie": cookie, "Content-Type": "application/json"}, `{"action":"set-operator-away","away":true}`)
+	action := receiveAction(t, app.actions)
+	if got, ok := action.Action.(ControllerActionSetOperatorAway); !ok || !got.Away {
+		t.Fatalf("action = %#v, want SetOperatorAway{Away: true}", action.Action)
+	}
+	action.Reply.Send(AcceptedOutcome())
+	if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", response.Code)
+	}
+}
+
+func TestOperatorActivityActionIsSessionlessAndReachesController(t *testing.T) {
+	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) { snapshot.Sessions = ViewerSessions{} }, nil)
+	cookie := loginCookie(t, app.handler)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions",
+		map[string]string{"Cookie": cookie, "Content-Type": "application/json"}, `{"action":"record-operator-activity"}`)
+	action := receiveAction(t, app.actions)
+	if _, ok := action.Action.(ControllerActionRecordOperatorActivity); !ok {
+		t.Fatalf("action = %#v, want RecordOperatorActivity", action.Action)
+	}
+	action.Reply.Send(AcceptedOutcome())
+	if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", response.Code)
+	}
+}
+
+// selectConfigOption is `SessionConfigOption::select` as the schema reads it.
+func selectConfigOption(t *testing.T, id, name, current, category string, values ...string) acpschema.SessionConfigOption {
+	t.Helper()
+	options := make([]map[string]any, len(values))
+	for i, value := range values {
+		options[i] = map[string]any{"value": value, "name": value}
+	}
+	wire := map[string]any{"id": id, "name": name, "type": "select", "currentValue": current, "options": options}
+	if category != "" {
+		wire["category"] = category
+	}
+	encoded, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var option acpschema.SessionConfigOption
+	if err := json.Unmarshal(encoded, &option); err != nil {
+		t.Fatalf("the fixture describes a select the schema accepts: %v", err)
+	}
+	return option
+}
+
+func TestGuardianPermissionModeIsHiddenAndRefusedByApi(t *testing.T) {
+	// Muse container images built before muse-acp 0.10 carry the approval
+	// policy on `mode` instead of `approval_mode`; the worker enforces it
+	// there, so that is the selector the policy owns.
+	autoReview := func() acpschema.SessionConfigOption {
+		return selectConfigOption(t, "auto_review", "Auto review", "on", "", "on", "off")
+	}
+	for _, test := range []struct {
+		harness core.HarnessKind
+		raw     []acpschema.SessionConfigOption
+		value   string
+	}{
+		{core.HarnessKindClaude, []acpschema.SessionConfigOption{
+			selectConfigOption(t, "mode", "Mode", "auto", "mode", "default", "auto", "bypassPermissions"),
+		}, "bypassPermissions"},
+		{core.HarnessKindMuse, []acpschema.SessionConfigOption{
+			selectConfigOption(t, "mode", "Mode", "promptUnmatched", "mode", "promptUnmatched", "allowAll"),
+			autoReview(),
+		}, "allowAll"},
+	} {
+		enforcement, ok := test.harness.ResolveExecutionEnforcement(core.ExecutionPolicyConfiguredApprovals, core.ApprovalChoices{})
+		var enforcementPointer *core.ExecutionEnforcement
+		if ok {
+			enforcementPointer = &enforcement
+		}
+		app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+			session := snapshot.Sessions.Rows.GetMut("session-1")
+			session.HarnessKind = test.harness.ID()
+			session.Capabilities.SetConfig = true
+			session.ExecutionEnforcement = enforcementPointer
+			facts := core.AcpSessionFactsFromOperational(test.harness, nil, test.raw, nil)
+			session.ConfigOptions = ViewerConfigOptions(test.raw, &facts)
+			session.PolicyConfigKeys = FilterPolicyConfigOptions(&session.ConfigOptions, enforcementPointer, test.raw)
+			if len(session.ConfigOptions) != 0 {
+				t.Fatalf("%v: config options = %v, want none", test.harness, session.ConfigOptions)
+			}
+		}, nil)
+		response := request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/row", cookieHeader(testViewerCookie()), "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%v: status = %d, want 200", test.harness, response.Code)
+		}
+		row := jsonBody(t, response)["row"].(map[string]any)
+		if options, present := row["config_options"]; present && len(options.([]any)) != 0 {
+			t.Fatalf("%v: the row publishes config options %v", test.harness, options)
+		}
+		response = postAction(app.handler, testViewerCookie(),
+			fmt.Sprintf(`{"action":"set-config","session_id":"session-1","key":"mode","value":"%s"}`, test.value))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%v: status = %d, want 400", test.harness, response.Code)
+		}
+		if !strings.Contains(response.Body.String(), "permission policy") {
+			t.Fatalf("%v: body %s does not name the permission policy", test.harness, response.Body)
+		}
+		if !noAction(app.actions) {
+			t.Fatalf("%v: the action reached the controller", test.harness)
+		}
+	}
+}
+
+// A setting the harness never advertised is not a setting. Forwarding one asks
+// the agent to refuse something the viewer should never have offered.
+func TestAConfigKeyTheHarnessNeverAdvertisedIsRefused(t *testing.T) {
+	capable := func(snapshot *ViewerSnapshot) {
+		session := snapshot.Sessions.Rows.GetMut("session-1")
+		session.Capabilities.SetConfig = true
+		session.ConfigOptions = []ViewerConfigOption{{
+			Key:     "model",
+			Label:   "model",
+			Choices: []ViewerConfigChoice{{Value: "sonnet", Name: "Sonnet"}},
+		}}
+	}
+	for _, test := range []struct{ body, why string }{
+		{`{"action":"set-config","session_id":"session-1","key":"effort","value":"high"}`, "an unadvertised key"},
+		{`{"action":"set-config","session_id":"session-1","key":"model","value":"gpt-9"}`, "an unoffered value"},
+	} {
+		app := newViewerApp(t, nil, capable, nil)
+		response := postAction(app.handler, testViewerCookie(), test.body)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s was accepted: %d", test.why, response.Code)
+		}
+		if !noAction(app.actions) {
+			t.Fatalf("%s reached the controller", test.why)
+		}
+	}
+
+	// The value the harness did advertise is forwarded unchanged.
+	app := newViewerApp(t, nil, capable, nil)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions",
+		map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"},
+		`{"action":"set-config","session_id":"session-1","key":"model","value":"sonnet"}`)
+	action := receiveAction(t, app.actions)
+	if got, ok := action.Action.(ControllerActionSetConfig); !ok || got.Key != "model" || got.Value != "sonnet" {
+		t.Fatalf("the advertised value was not forwarded unchanged: %#v", action.Action)
+	}
+	action.Reply.Send(AcceptedOutcome())
+	if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", response.Code)
+	}
+}
+
+// A dirty-worktree acknowledgement names the repositories the person was
+// shown. A bare yes could be replayed against a set they never saw.
+func TestADirtyAcknowledgementIsBoundedAndNamesRepositories(t *testing.T) {
+	names := make([]string, 40)
+	for i := range names {
+		names[i] = fmt.Sprintf(`"repo-%d"`, i)
+	}
+	for _, test := range []struct{ ack, why string }{
+		{strings.Join(names, ","), "an unbounded acknowledgement"},
+		{`""`, "an empty repository name"},
+	} {
+		app := newPlainViewerApp(t)
+		body := fmt.Sprintf(`{"action":"new","workspace_id":"default","profile_id":"codex-1","bundle_id":"hel","target_id":"podman","dirty_ack":[%s]}`, test.ack)
+		response := postAction(app.handler, testViewerCookie(), body)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400", test.why, response.Code)
+		}
+		if !noAction(app.actions) {
+			t.Fatalf("%s reached the controller", test.why)
+		}
+	}
+}
+
+// A composer is for a prompt. The bound exists so one viewer cannot fill the
+// daemon's database with text it never sent.
+func TestAnOversizedDraftIsRefusedWithAStableCode(t *testing.T) {
+	stored := make(chan struct{}, 1)
+	app := newViewerApp(t, nil, nil, &callBackend{stored: stored})
+	encoded, err := json.Marshal(map[string]string{"draft": strings.Repeat("x", maxDraftBytes+1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(app.handler, http.MethodPut, "/api/v1/sessions/session-1/draft",
+		map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"}, string(encoded))
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", response.Code)
+	}
+	if !noValue(stored) {
+		t.Fatal("an oversized draft was stored")
+	}
+}
+
+// A search that is not a search is refused before it reaches a database.
+func TestPromptHistoryRefusesAnUnknownScope(t *testing.T) {
+	stored := make(chan struct{}, 1)
+	app := newViewerApp(t, nil, nil, &callBackend{stored: stored})
+	response := request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/prompt-history?q=ship&scope=everything",
+		cookieHeader(testViewerCookie()), "")
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
+	}
+	if !noValue(stored) {
+		t.Fatal("the search reached the controller")
+	}
+}
+
+// newPreflight is `new_preflight`: every preflight test in this module asks
+// about a new session.
+func newPreflight(t *testing.T, call viewerPreflightCall) *viewerNewPreflightCall {
+	t.Helper()
+	if call.newSession == nil {
+		t.Fatalf("expected a new-session preflight, got %+v", call)
+	}
+	return call.newSession
+}
+
+// The browser's mount JSON must survive both HTTP boundaries unchanged,
+// including the legacy read_only representation for copy-on-write.
+func TestNewSessionMountsCrossPreflightAndCreationBoundaries(t *testing.T) {
+	const mounts = `[
+		{"source": "/srv/reference", "destination": "/reference", "read_only": true},
+		{"source": "/srv/cache", "destination": "/cache", "read_only": false},
+		{"source": "/srv/work", "destination": "/work", "read_only": false, "access": "rw"}
+	]`
+	var expected []core.AdditionalMount
+	if err := json.Unmarshal([]byte(mounts), &expected); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"profile_id":"codex-1","bundle_id":"hel","target_id":"podman","additional_mounts":%s}`, mounts)
+	app := newPlainViewerApp(t)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/new",
+		map[string]string{"Authorization": "Bearer test-api-token", "Content-Type": "application/json"}, body)
+	call := newPreflight(t, receiveCall(t, app.preflights, "the preflight"))
+	if !reflect.DeepEqual(call.additionalMounts, expected) {
+		t.Fatalf("mounts = %#v, want %#v", call.additionalMounts, expected)
+	}
+	call.reply.Send(InnerErr[client.PreflightNew, PreflightFailure](PreflightFailureInvalidMount{}))
+	response := awaitResponse(t, done)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
+	}
+	want := map[string]any{"error": "attached directory validation failed; check that each host directory exists and is accessible on the selected target's host"}
+	if got := jsonValue(t, response.Body.String()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("body = %v, want %v", got, want)
+	}
+
+	app = newPlainViewerApp(t)
+	actionBody := strings.Replace(body, `{"profile_id"`, `{"action":"new","profile_id"`, 1)
+	done = startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions",
+		map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"}, actionBody)
+	action := receiveAction(t, app.actions)
+	created, ok := action.Action.(ControllerActionNew)
+	if !ok {
+		t.Fatalf("action = %#v, want New", action.Action)
+	}
+	if !reflect.DeepEqual(created.AdditionalMounts, expected) {
+		t.Fatalf("mounts = %#v, want %#v", created.AdditionalMounts, expected)
+	}
+	if !created.RememberLaunchChoices {
+		t.Fatal("the viewer's new session does not remember its launch choices")
+	}
+	created2 := "created"
+	action.Reply.Send(ActionOutcomeAccepted{ID: &created2})
+	if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", response.Code)
+	}
+}
+
+// Refuse unsafe or unsupported mounts before either endpoint asks the daemon
+// to inspect a host or launch a session.
+func TestNewSessionMountBoundariesRefuseUnsafeAndUnsupportedPaths(t *testing.T) {
+	for _, endpoint := range []string{"/api/v1/preflight/new", "/api/v1/actions"} {
+		for _, test := range []struct {
+			target, directory, mounts string
+		}{
+			{"raw", `"/project"`, `[{"source": "/srv/data", "destination": "/data", "read_only": true}]`},
+			{"podman", `null`, `[{"source": "relative", "destination": "/data", "read_only": true}]`},
+			{"podman", `null`, `[{"source": "/srv/data", "destination": "/data/../private", "read_only": true}]`},
+			{"podman", `null`, `[{"source": "/srv/one", "destination": "/data", "read_only": true}, {"source": "/srv/two", "destination": "/data", "read_only": false}]`},
+		} {
+			app := newPlainViewerApp(t)
+			action := ""
+			if endpoint == "/api/v1/actions" {
+				action = `"action":"new",`
+			}
+			body := fmt.Sprintf(`{%s"profile_id":"codex-1","bundle_id":"hel","target_id":%q,"project_directory":%s,"additional_mounts":%s}`,
+				action, test.target, test.directory, test.mounts)
+			response := postJSON(app.handler, endpoint, cookieHeader(testViewerCookie()), body)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("%s: %s: status = %d, want 400", endpoint, body, response.Code)
+			}
+			if !noAction(app.actions) {
+				t.Fatalf("%s: the action reached the controller", endpoint)
+			}
+			if !noCall(app.preflights) {
+				t.Fatalf("%s: the preflight reached the controller", endpoint)
+			}
+		}
+	}
+}
+
+// A session the projection does not have never reaches the controller.
+func TestAResumePreflightForAnUnknownSessionIsRefusedWithoutTheController(t *testing.T) {
+	app := newPlainViewerApp(t)
+	response := postJSON(app.handler, "/api/v1/preflight/resume", cookieHeader(testViewerCookie()),
+		`{"session_id":"missing","target_id":"podman"}`)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", response.Code)
+	}
+	if !noCall(app.preflights) {
+		t.Fatal("the preflight reached the controller")
+	}
+}
+
+func TestABarePreflightValidationFailureIsActionableWithoutItsDetails(t *testing.T) {
+	app := newPlainViewerApp(t)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/new",
+		map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"},
+		`{"profile_id":"codex-1","bundle_id":"hel","target_id":"raw","project_directory":"/private/project"}`)
+	call := newPreflight(t, receiveCall(t, app.preflights, "the controller to be asked"))
+	call.reply.Send(InnerErr[client.PreflightNew, PreflightFailure](PreflightFailureValidation{}))
+	response := awaitResponse(t, done)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
+	}
+	want := map[string]any{"error": "project validation failed; check that the directory exists and is accessible, and that Git can inspect it if it is a Git project"}
+	if got := jsonValue(t, response.Body.String()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("body = %v, want %v", got, want)
+	}
+	if strings.Contains(response.Body.String(), "/private/project") {
+		t.Fatalf("the answer names the project: %s", response.Body)
+	}
+}
+
+func TestABundlePreflightControllerFailureKeepsTheGenericServiceError(t *testing.T) {
+	app := newPlainViewerApp(t)
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/new",
+		map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"},
+		`{"profile_id":"codex-1","bundle_id":"hel","target_id":"podman"}`)
+	call := newPreflight(t, receiveCall(t, app.preflights, "the controller to be asked"))
+	call.reply.Send(InnerErr[client.PreflightNew, PreflightFailure](PreflightFailureController{Message: "private /source/hel details"}))
+	response := awaitResponse(t, done)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", response.Code)
+	}
+	want := map[string]any{"error": "the controller could not check this project"}
+	if got := jsonValue(t, response.Body.String()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("body = %v, want %v", got, want)
+	}
+	if strings.Contains(response.Body.String(), "/source/hel") {
+		t.Fatalf("the answer names the source: %s", response.Body)
+	}
+}
+
+// Neither an unknown target nor an implausible prefix is worth a shell.
+func TestAPathCompletionRejectsUnknownTargetsAndOversizedPrefixes(t *testing.T) {
+	encoded, err := json.Marshal(map[string]string{"prefix": strings.Repeat("/", 4097)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ body, why string }{
+		{`{"target_id":"missing","prefix":"/srv/"}`, "an unknown target"},
+		{string(encoded), "an oversized prefix"},
+	} {
+		app := newPlainViewerApp(t)
+		response := postJSON(app.handler, "/api/v1/paths/complete", cookieHeader(testViewerCookie()), test.body)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400", test.why, response.Code)
+		}
+		if !noCall(app.preflights) {
+			t.Fatalf("%s reached the controller", test.why)
+		}
+	}
+}
+
+// Directory completion must authenticate the caller before asking the
+// controller.
+func TestAPathCompletionRequiresAuthenticationBeforeDispatch(t *testing.T) {
+	app := newPlainViewerApp(t)
+	const body = `{"prefix":"/srv/"}`
+	response := postJSON(app.handler, "/api/v1/paths/complete", nil, body)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", response.Code)
+	}
+	if !noCall(app.preflights) {
+		t.Fatal("an unauthenticated request reached the controller")
+	}
+
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/paths/complete",
+		map[string]string{"Authorization": "Bearer test-api-token", "Content-Type": "application/json"}, body)
+	call := receiveCall(t, app.preflights, "the path completion")
+	if call.completePath == nil {
+		t.Fatalf("expected path completion, got %+v", call)
+	}
+	if call.completePath.prefix != "/srv/" {
+		t.Fatalf("prefix = %q, want /srv/", call.completePath.prefix)
+	}
+	call.completePath.reply.Send(InnerOk[core.PathCompletion, string](core.PathCompletion{}))
+	if response := awaitResponse(t, done); response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.Code)
+	}
+}
+
+// An invalid Git identity reaches validation only after authentication.
+func TestSavingTheGitIdentityValidatesAfterAuthentication(t *testing.T) {
+	app := newPlainViewerApp(t)
+	const body = `{"name":"","email":""}`
+	response := postJSON(app.handler, "/api/v1/git-identity", nil, body)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", response.Code)
+	}
+	response = postJSON(app.handler, "/api/v1/git-identity", bearerHeader("test-api-token"), body)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422", response.Code)
+	}
+}
