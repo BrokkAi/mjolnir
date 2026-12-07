@@ -138,7 +138,7 @@ func TestLiveSyncSqliteDirectHoldsSnapshotDuringWalCommit(t *testing.T) {
 	// before it reads a page.
 	proceed := make(chan struct{})
 	committed := make(chan error, 1)
-	writerDB, err := sql.Open("sqlite", sqliteURI(db, "_pragma=busy_timeout(5000)"))
+	writerDB, err := sql.Open("sqlite", core.SQLiteFileURI(db, "_pragma=busy_timeout(5000)"))
 	checkpointNoError(t, err)
 	defer writerDB.Close()
 	go func() {

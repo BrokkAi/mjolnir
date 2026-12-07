@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -1099,7 +1098,7 @@ const (
 // copy and moves any log the copy keeps into its file.
 func sqliteCopyInto(source string, destination string, label string, edit func(*sql.Conn) error) error {
 	ctx := context.Background()
-	sourceDB, err := sql.Open("sqlite", sqliteURI(source, "mode=ro"))
+	sourceDB, err := sql.Open("sqlite", core.SQLiteFileURI(source, "mode=ro"))
 	if err != nil {
 		return err
 	}
@@ -1123,7 +1122,7 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 		if !ok {
 			return errors.New("the SQLite driver cannot back up a database")
 		}
-		backup, err := backuper.NewBackup(sqliteURI(destination, ""))
+		backup, err := backuper.NewBackup(core.SQLiteFileURI(destination, ""))
 		if err != nil {
 			return err
 		}
@@ -1168,7 +1167,7 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 
 	// Rust's bundled SQLite enforces foreign keys on every connection; an
 	// edit that must not (OpenCode's retain_session) turns them off itself.
-	copyDB, err := sql.Open("sqlite", sqliteURI(destination, "_pragma=foreign_keys(1)"))
+	copyDB, err := sql.Open("sqlite", core.SQLiteFileURI(destination, "_pragma=foreign_keys(1)"))
 	if err != nil {
 		return err
 	}
@@ -1190,32 +1189,6 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 		return err
 	}
 	return copyDB.Close()
-}
-
-// sqliteURI names a database file as the SQLite URI the driver opens, so
-// that no character of the path is read as a query or as a driver option.
-func sqliteURI(path string, query string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for i := 0; i < len(slashed); i++ {
-		b := slashed[i]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
-	if query != "" {
-		uri.WriteByte('?')
-		uri.WriteString(query)
-	}
-	return uri.String()
 }
 
 func kimiSessionArtifact(relative string, sessionID string) bool {

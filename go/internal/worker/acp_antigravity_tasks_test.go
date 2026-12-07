@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func antigravityVarint(n uint64, out *[]byte) {
@@ -54,7 +56,7 @@ func antigravityDirs(t *testing.T, root string) string {
 // Connection::open does.
 func antigravityOpenWriter(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", codexGoalURI(path, "mode=rwc"))
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, "mode=rwc"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -139,7 +139,7 @@ func TestExclusiveWALBlocksOtherConnectionsWithoutSHM(t *testing.T) {
 	conn := dbMust(relayDBOpenConnection(root))
 	defer conn.Close()
 	dbNoErr(relayDBCreateSchema(conn))
-	competing := dbMust(sql.Open("sqlite", relayDBURI(filepath.Join(root, "relay.db"), "mode=rwc")))
+	competing := dbMust(sql.Open("sqlite", core.SQLiteFileURI(filepath.Join(root, "relay.db"), "mode=rwc")))
 	defer competing.Close()
 	_, err := competing.Exec("CREATE TABLE other (x INTEGER)")
 	var failure *sqlite.Error
@@ -1218,7 +1218,7 @@ func TestNewerDatabaseSchemaWithChangedMetaColumnsIsNotOverwritten(t *testing.T)
 		t.Fatalf("newer schema_version must be refused even when schema-1 columns are absent: %v", err)
 	}
 	// Database must remain intact (still schema_version 2, not overwritten).
-	check := dbMust(sql.Open("sqlite", relayDBURI(filepath.Join(root1, core.RelayDBFile), "mode=rwc")))
+	check := dbMust(sql.Open("sqlite", core.SQLiteFileURI(filepath.Join(root1, core.RelayDBFile), "mode=rwc")))
 	defer check.Close()
 	var version uint32
 	dbNoErr(check.QueryRow("SELECT schema_version FROM meta WHERE id=1").Scan(&version))

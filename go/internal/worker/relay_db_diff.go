@@ -469,13 +469,19 @@ func relayDBLoadSnapshot(conn relayDBExecer) (core.RelaySnapshot, error) {
 			return core.RelaySnapshot{}, err
 		}
 		if part == "native_session" {
+			// serde's `Value::as_bool` takes only `true` and `false`;
+			// json.Unmarshal into a bool also takes `null`, as false.
+			var flag any
 			present, ok := fields["replay_present"]
-			var flag bool
-			if !ok || json.Unmarshal(present, &flag) != nil {
+			if ok {
+				ok = json.Unmarshal(present, &flag) == nil
+			}
+			replayPresentFlag, isBool := flag.(bool)
+			if !ok || !isBool {
 				rows.Close()
 				return core.RelaySnapshot{}, errors.New("missing replay presence")
 			}
-			replayPresent = flag
+			replayPresent = replayPresentFlag
 			delete(fields, "replay_present")
 		}
 		for key, value := range fields {
