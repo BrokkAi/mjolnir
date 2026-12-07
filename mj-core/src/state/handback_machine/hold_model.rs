@@ -1,4 +1,5 @@
 //! A held child is re-evaluated after a daemon restart.
+use super::fault_budget::{Fault, FaultBudget};
 use super::*;
 use crate::state::{MaterializedTurnOutcome, TurnOutcomeKind};
 use crate::subagent::{Liveness, SubagentReport, report_state};
@@ -8,37 +9,34 @@ use stateright::{Checker, Model, Property};
 struct State {
     alive: bool,
     expired: bool,
-    crashed: bool,
-    worker_crashed: bool,
+    faults: FaultBudget,
     daemon_up: bool,
     worker_up: bool,
     observed: bool,
     observed_alive: bool,
     query_alive: bool,
     query_reply: bool,
-    query_lost: bool,
     accepted: bool,
     followup_reply: bool,
-    followup_lost: bool,
     sent: bool,
     forgotten: bool,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Action {
-    ExitProcess,
-    Expire,
-    Crash,
-    RestartDaemon,
-    WorkerCrash,
-    RestartWorker,
-    Query,
-    Recheck,
-    QueryReply,
-    LoseQueryReply,
-    SendFollowUp,
-    FollowUpReply,
-    LoseFollowUpReply,
+macro_rules! hold_actions {
+    ($($action:ident => [$($fault:ident),*]),* $(,)?) => {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum Action { $($action),* }
+        impl Action {
+            fn all() -> &'static [Self] { &[$(Self::$action),*] }
+            fn required_faults(&self) -> &'static [Fault] { match self { $(Self::$action => &[$(Fault::$fault),*]),* } }
+        }
+    };
 }
+hold_actions! {
+    ExitProcess => [], Expire => [], Crash => [DaemonCrash], RestartDaemon => [],
+    WorkerCrash => [WorkerCrash], RestartWorker => [], Query => [Query], Recheck => [],
+    QueryReply => [], LoseQueryReply => [], SendFollowUp => [FollowUp], FollowUpReply => [], LoseFollowUpReply => [],
+}
+
 struct HoldModel {
     forget_on_crash: bool,
 }
@@ -46,21 +44,22 @@ impl Model for HoldModel {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
+        let required = Action::all()
+            .iter()
+            .flat_map(Action::required_faults)
+            .fold(0, |mask, fault| mask | fault.bit());
         vec![State {
+            faults: FaultBudget::new(required, required),
             alive: true,
             expired: false,
-            crashed: false,
-            worker_crashed: false,
             daemon_up: true,
             worker_up: true,
             observed: false,
             observed_alive: false,
             query_alive: false,
             query_reply: false,
-            query_lost: false,
             accepted: false,
             followup_reply: false,
-            followup_lost: false,
             sent: false,
             forgotten: false,
         }]
@@ -72,13 +71,13 @@ impl Model for HoldModel {
         if !s.expired {
             out.push(Action::Expire);
         }
-        if s.daemon_up && !s.crashed {
+        if s.daemon_up && s.faults.available(Fault::DaemonCrash) {
             out.push(Action::Crash);
         }
         if !s.daemon_up {
             out.push(Action::RestartDaemon);
         }
-        if s.worker_up && !s.worker_crashed {
+        if s.worker_up && s.faults.available(Fault::WorkerCrash) {
             out.push(Action::WorkerCrash);
         }
         if !s.worker_up {
@@ -98,7 +97,7 @@ impl Model for HoldModel {
         }
         if s.daemon_up && s.query_reply {
             out.push(Action::QueryReply);
-            if !s.query_lost {
+            if s.faults.available(Fault::Query) {
                 out.push(Action::LoseQueryReply);
             }
         }
@@ -107,7 +106,7 @@ impl Model for HoldModel {
         }
         if s.daemon_up && s.followup_reply {
             out.push(Action::FollowUpReply);
-            if !s.followup_lost {
+            if s.faults.available(Fault::FollowUp) {
                 out.push(Action::LoseFollowUpReply);
             }
         }
@@ -118,7 +117,7 @@ impl Model for HoldModel {
             Action::ExitProcess => n.alive = false,
             Action::Expire => n.expired = true,
             Action::Crash => {
-                n.crashed = true;
+                n.faults.fire(Fault::DaemonCrash);
                 n.daemon_up = false;
                 n.observed = false;
                 n.query_reply = false;
@@ -129,7 +128,7 @@ impl Model for HoldModel {
             }
             Action::RestartDaemon => n.daemon_up = true,
             Action::WorkerCrash => {
-                n.worker_crashed = true;
+                n.faults.fire(Fault::WorkerCrash);
                 n.worker_up = false;
             }
             Action::RestartWorker => n.worker_up = true,
@@ -161,7 +160,7 @@ impl Model for HoldModel {
             }
             Action::LoseQueryReply => {
                 n.query_reply = false;
-                n.query_lost = true;
+                n.faults.fire(Fault::Query);
             }
             Action::SendFollowUp => {
                 if s.forgotten || !matches!(self.decision(s), ReminderDecision::FollowUp { .. }) {
@@ -185,22 +184,44 @@ impl Model for HoldModel {
                     return None;
                 }
                 n.followup_reply = false;
-                n.followup_lost = true;
+                n.faults.fire(Fault::FollowUp);
                 n.observed = false;
             }
         }
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![
-            Property::always("held_child_settles", |m, s: &State| {
-                !crate::model_check::is_terminal(m, s) || s.sent
-            }),
-            Property::sometimes("daemon_crash_reachable", |_, s: &State| s.crashed),
-            Property::sometimes("worker_crash_reachable", |_, s: &State| s.worker_crashed),
-            Property::sometimes("query_loss_reachable", |_, s: &State| s.query_lost),
-            Property::sometimes("followup_loss_reachable", |_, s: &State| s.followup_lost),
-        ]
+        let mut properties = vec![Property::always("held_child_settles", |m, s: &State| {
+            s.sent || !crate::model_check::is_terminal(m, s)
+        })];
+        for action in Action::all() {
+            for fault in action.required_faults() {
+                properties.push(match fault {
+                    Fault::DaemonCrash => {
+                        Property::sometimes("daemon_crash_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::DaemonCrash)
+                        })
+                    }
+                    Fault::WorkerCrash => {
+                        Property::sometimes("worker_crash_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::WorkerCrash)
+                        })
+                    }
+                    Fault::Query => {
+                        Property::sometimes("query_reply_loss_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::Query)
+                        })
+                    }
+                    Fault::FollowUp => {
+                        Property::sometimes("followup_reply_loss_reachable", |_, s: &State| {
+                            s.faults.fired(Fault::FollowUp)
+                        })
+                    }
+                    _ => unreachable!("fault is not used in held-child scenario"),
+                });
+            }
+        }
+        properties
     }
 }
 impl HoldModel {
