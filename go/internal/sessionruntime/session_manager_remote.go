@@ -136,6 +136,12 @@ func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands 
 	// The queue closes and drains when the actor ends, as dropping it does.
 	defer commands.Close()
 	for {
+		// A cancelled actor takes no further command: what is queued stays
+		// queued until the queue drains, as it does when Rust drops the
+		// actor's future.
+		if ctx.Err() != nil {
+			return
+		}
 		command, ok := commands.Receiver().Recv(ctx)
 		if !ok {
 			return
