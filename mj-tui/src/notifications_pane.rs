@@ -473,31 +473,33 @@ impl DashboardState {
             })
     }
 
+    /// Every displayable card, in no particular order.
+    fn displayable_notification_entries(&self) -> Box<dyn Iterator<Item = NotificationEntry> + '_> {
+        match &self.notification_cards {
+            Some(cards) => Box::new(cards.keys().filter_map(|id| {
+                let card = cards.get_shared(id)?;
+                let level = match card.badge {
+                    NotificationKind::NeedsInput => AttentionLevel::Waiting,
+                    NotificationKind::Important => AttentionLevel::Important,
+                };
+                self.notification_entry(id, level, card.dismissal.clone(), Some(card))
+            })),
+            None => Box::new(self.served_attention.keys().filter_map(|id| {
+                let level = self.attention_level(id);
+                if !matches!(level, AttentionLevel::Waiting | AttentionLevel::Important) {
+                    return None;
+                }
+                self.notification_entry(id, level, self.notification_dismissal_target(id), None)
+            })),
+        }
+    }
+
+    pub(crate) fn has_notification_entries(&self) -> bool {
+        self.displayable_notification_entries().next().is_some()
+    }
+
     pub(crate) fn notification_entries(&self) -> Vec<NotificationEntry> {
-        let mut entries: Vec<_> = match &self.notification_cards {
-            Some(cards) => cards
-                .keys()
-                .filter_map(|id| {
-                    let card = cards.get_shared(id)?;
-                    let level = match card.badge {
-                        NotificationKind::NeedsInput => AttentionLevel::Waiting,
-                        NotificationKind::Important => AttentionLevel::Important,
-                    };
-                    self.notification_entry(id, level, card.dismissal.clone(), Some(card))
-                })
-                .collect(),
-            None => self
-                .served_attention
-                .keys()
-                .filter_map(|id| {
-                    let level = self.attention_level(id);
-                    if !matches!(level, AttentionLevel::Waiting | AttentionLevel::Important) {
-                        return None;
-                    }
-                    self.notification_entry(id, level, self.notification_dismissal_target(id), None)
-                })
-                .collect(),
-        };
+        let mut entries: Vec<_> = self.displayable_notification_entries().collect();
         entries.sort_by(|a, b| {
             let rank = |entry: &NotificationEntry| {
                 self.notifications
@@ -659,7 +661,7 @@ impl DashboardState {
     /// touched by cards coming and going: with no card there is nothing to
     /// show, so the pane is drawn minimized whatever that choice is.
     pub(crate) fn notifications_size(&self) -> PaneSize {
-        if self.notification_entries().is_empty() {
+        if !self.has_notification_entries() {
             PaneSize::Minimized
         } else {
             self.notifications.size
