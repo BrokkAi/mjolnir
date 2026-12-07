@@ -277,8 +277,20 @@ def main():
                 proxy.close()
                 original_socket.unlink(missing_ok=True)
                 saved_socket.rename(original_socket)
-            # Deliver to the real target, then lose its acknowledgement. The
-            # route and uncertainty must be reported separately at claim.
+            # Finish accepted peer delivery before simulating a lost submit.
+            before_close = uuid.uuid4().hex
+            source_sockets = []
+            for ident in (before_close,):
+                request = {"request_id": ident, "created_at_ms": int(time.time() * 1000), "action": {"action": "send_message", "params": {"child_session_id": child, "message": "gated " + ident}}}
+                conn = socket.socket(socket.AF_UNIX)
+                conn.settimeout(120)
+                conn.connect(str(root / "subagents.sock"))
+                conn.sendall(json.dumps(request).encode() + b"\n")
+                source_sockets.append(conn)
+                wait_for(lambda: peer_accepted(root, ident), "peer acknowledgement")
+
+            # Drop the submit at the transport boundary. The sender cannot
+            # know whether the target saw it, so claim must report uncertainty.
             original_socket.rename(saved_socket)
             proxy = socket.socket(socket.AF_UNIX)
             try:
@@ -294,9 +306,8 @@ def main():
                         real = target.makefile("rb")
                         target.sendall(source.readline())
                         incoming.sendall(real.readline())
-                        target.sendall(source.readline())
-                        reply = json.loads(real.readline())
-                        assert reply["result"] == "ok", reply
+                        submit = json.loads(source.readline())
+                        assert submit["request"]["method"] == "submit_peer_mailbox", submit
                         delivered.set()
                 def guarded_lost_ack():
                     try:
@@ -312,7 +323,7 @@ def main():
                     conn.settimeout(120)
                     conn.connect(str(root / "subagents.sock"))
                     conn.sendall(json.dumps(lost_request).encode() + b"\n")
-                    assert delivered.wait(30), "target did not accept lost-ack message"
+                    assert delivered.wait(30), "lost-ack proxy did not receive the submit"
                     lost_thread.join(timeout=30)
                     if proxy_errors:
                         raise proxy_errors[0]
@@ -330,24 +341,13 @@ def main():
                     data = lost_claim["data"]
                     assert lost_id in data["peer_accepted_request_ids"], lost_claim
                     assert lost_id in data["peer_may_have_delivered_request_ids"], lost_claim
-                    relay.request("complete_subagent_request", {"result": {"request_id": lost_id, "completed_at_ms": int(time.time() * 1000), "is_error": False, "message": json.dumps({"status": "accepted"})}})
             finally:
                 proxy.close()
                 original_socket.unlink(missing_ok=True)
                 saved_socket.rename(original_socket)
             protocol = relay.protocol
-            # Complete peer delivery before starting the daemon. Keep only the
-            # tool calls open; no peer acknowledgement socket is held.
-            gates = {uuid.uuid4().hex: threading.Event() for _ in range(2)}
-            source_sockets = []
-            for ident in gates:
-                request = {"request_id": ident, "created_at_ms": int(time.time() * 1000), "action": {"action": "send_message", "params": {"child_session_id": child, "message": "gated " + ident}}}
-                conn = socket.socket(socket.AF_UNIX)
-                conn.settimeout(120)
-                conn.connect(str(root / "subagents.sock"))
-                conn.sendall(json.dumps(request).encode() + b"\n")
-                source_sockets.append(conn)
-                wait_for(lambda: peer_accepted(root, ident), "peer acknowledgement")
+            gates = {ident: threading.Event() for ident in (before_close, lost_id)}
+            after_close = lost_id
 
             wake_queue, close_gate = relay_gate(root, gates, source_sockets)
             try:
@@ -356,27 +356,29 @@ def main():
                 run("sessions", "--json")  # Start the daemon; the target cannot acknowledge catch-up.
                 def row_for(ident):
                     with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-                        return db.execute("SELECT o.failure,a.uncertain_reason FROM mailbox_outbox o JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?", ("subagent-message-" + ident,)).fetchone()
+                        return db.execute("SELECT o.failure,a.uncertain_reason,o.accepted_ordinal FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?", ("subagent-message-" + ident,)).fetchone()
                 first = wait_for(lambda: row_for(request_id), "catch-up before suspend")
-                assert first == (None, None), first
+                assert first == (None, None, None), first
                 run("suspend", "--session", child, "--without-checkpoint", "--yes", "--interrupt")
                 def state():
                     with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
                         return db.execute("SELECT state,close_kind FROM sessions WHERE session_id=?", (child,)).fetchone()
                 wait_for(lambda: state() == ("closing", None), "suspend intent")
-                before_close, after_close = gates
                 gates[before_close].set()
                 wake_queue()
                 pending = wait_for(lambda: row_for(before_close), "catch-up during suspend")
-                assert pending == (None, None), pending
+                assert pending == (None, None, None), pending
                 os.kill(paused_pid, signal.SIGCONT)
                 paused_pid = None
                 wait_for(lambda: state() == ("stopped", "close"), "permanent child close")
+                def accepted(ident):
+                    row = row_for(ident)
+                    return row if row and row[0] is None and row[1] is None and row[2] is not None else None
+                wait_for(lambda: accepted(request_id), "projected acceptance before close")
+                wait_for(lambda: accepted(before_close), "projected acceptance during close")
                 def uncertain(ident):
                     row = row_for(ident)
-                    return row if row and row[0] is None and row[1] is not None else None
-                wait_for(lambda: uncertain(request_id), "settlement of first attempt")
-                wait_for(lambda: uncertain(before_close), "settlement of second attempt")
+                    return row if row and row[0] is None and row[1] is not None and row[2] is None else None
                 assert row_for(after_close) is None, "last catch-up ran before close"
                 gates[after_close].set()
                 wake_queue()
@@ -394,13 +396,44 @@ def main():
         run("daemon", "stop")
         p_before = uuid.uuid4().hex
         parent_sockets = []
-        for ident in (p_before,):
+        # Keep this peer attempt genuinely unconfirmed: the parent worker
+        # never receives the submit, so journal replay cannot settle it.
+        parent_control = root / "control.sock"
+        parent_saved = root / "control-test-real.sock"
+        parent_control.rename(parent_saved)
+        proxy = socket.socket(socket.AF_UNIX)
+        proxy_errors = []
+        try:
+            proxy.bind(str(parent_control))
+            proxy.listen(1)
+            proxy.settimeout(30)
+            def drop_parent_submit():
+                try:
+                    with proxy.accept()[0] as incoming, socket.socket(socket.AF_UNIX) as target:
+                        target.connect(str(parent_saved))
+                        source = incoming.makefile("rb")
+                        real = target.makefile("rb")
+                        target.sendall(source.readline())
+                        incoming.sendall(real.readline())
+                        submit = json.loads(source.readline())
+                        assert submit["request"]["method"] == "submit_peer_mailbox", submit
+                except Exception as error:
+                    proxy_errors.append(error)
+            drop_thread = threading.Thread(target=drop_parent_submit, daemon=True)
+            drop_thread.start()
             conn = socket.socket(socket.AF_UNIX)
             conn.settimeout(120)
             conn.connect(str(child2_root / "subagents.sock"))
-            conn.sendall(json.dumps({"request_id": ident, "created_at_ms": int(time.time() * 1000), "action": {"action": "send_message", "params": {"child_session_id": parent, "message": "suspend " + ident}}}).encode() + b"\n")
+            conn.sendall(json.dumps({"request_id": p_before, "created_at_ms": int(time.time() * 1000), "action": {"action": "send_message", "params": {"child_session_id": parent, "message": "suspend " + p_before}}}).encode() + b"\n")
             parent_sockets.append(conn)
-            wait_for(lambda: peer_accepted(child2_root, ident), "parent peer acknowledgement")
+            drop_thread.join(timeout=30)
+            assert not drop_thread.is_alive(), "parent peer proxy did not receive submit"
+            if proxy_errors:
+                raise proxy_errors[0]
+        finally:
+            proxy.close()
+            parent_control.unlink(missing_ok=True)
+            parent_saved.rename(parent_control)
         suspend_gates = {p_before: threading.Event()}
         wake_queue, close_gate = relay_gate(child2_root, suspend_gates, parent_sockets)
         try:
@@ -433,7 +466,7 @@ def main():
             close_gate()
             for conn in parent_sockets:
                 conn.close()
-        print(json.dumps({"result": "passed", "protocol": protocol, "peer_accepted": True, "peer_refused": True, "peer_unconfirmed": True, "suspend": "peer attempt pending across suspension", "permanent_close": "uncertain in both orders"}), flush=True)
+        print(json.dumps({"result": "passed", "protocol": protocol, "peer_accepted": True, "peer_refused": True, "peer_unconfirmed": True, "suspend": "unconfirmed peer attempt pending across suspension", "permanent_close": "projected receipts accepted; unconfirmed catch-up uncertain"}), flush=True)
 
     finally:
         errors = []

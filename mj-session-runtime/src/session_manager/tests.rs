@@ -4292,6 +4292,9 @@ async fn mailbox_fenced_receipt_waits_for_reconnect_clear() {
     let mut repair_waiting = None;
     let mut connection = Some(StandaloneSession::connect(&target).await.unwrap());
     let command_id = crate::mailbox_outbox::mailbox_command_id(&event.key);
+    assert!(
+        crate::database::begin_mailbox_attempt(&event.key, &command_id, "test-attempt").unwrap()
+    );
     let ordinal = submit_actor_command(
         &gate,
         &target,
@@ -4305,7 +4308,13 @@ async fn mailbox_fenced_receipt_waits_for_reconnect_clear() {
     .await
     .unwrap();
     connection.as_mut().unwrap().sync().await.unwrap();
-    record_mailbox_receipt(&event.key, &command_id, ordinal).unwrap();
+    crate::database::mark_mailbox_event_accepted_for_attempt(
+        &event.key,
+        &command_id,
+        ordinal,
+        "test-attempt",
+    )
+    .unwrap();
     assert!(
         matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
         Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
@@ -4432,6 +4441,9 @@ async fn mailbox_submission_check_failure_waits_for_reconnect_clear() {
     let mut repair_waiting = None;
     let mut connection = Some(StandaloneSession::connect(&target).await.unwrap());
     let command_id = crate::mailbox_outbox::mailbox_command_id(&event.key);
+    assert!(
+        crate::database::begin_mailbox_attempt(&event.key, &command_id, "test-attempt").unwrap()
+    );
     let ordinal = submit_actor_command(
         &gate,
         &target,
@@ -4445,7 +4457,13 @@ async fn mailbox_submission_check_failure_waits_for_reconnect_clear() {
     .await
     .unwrap();
     connection.as_mut().unwrap().sync().await.unwrap();
-    record_mailbox_receipt(&event.key, &command_id, ordinal).unwrap();
+    crate::database::mark_mailbox_event_accepted_for_attempt(
+        &event.key,
+        &command_id,
+        ordinal,
+        "test-attempt",
+    )
+    .unwrap();
     assert!(
         matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
         Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
