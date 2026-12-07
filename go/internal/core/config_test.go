@@ -3619,6 +3619,19 @@ func TestContainerGpuAndShmParsing(t *testing.T) {
 			t.Fatalf("%q parsed", invalid)
 		}
 	}
+	// serde_json reads the unit variant from its map form too, with null.
+	for _, input := range []string{`"All"`, `{"All":null}`} {
+		var gpus ContainerGpus
+		if err := json.Unmarshal([]byte(input), &gpus); err != nil || !gpus.All || len(gpus.Devices) != 0 {
+			t.Fatalf("%s decoded as %+v, %v", input, gpus, err)
+		}
+	}
+	for _, invalid := range []string{`{"All":[]}`, `{"All":false}`, `{"All":null,"Devices":["0"]}`, `{"Devices":null}`} {
+		var gpus ContainerGpus
+		if err := json.Unmarshal([]byte(invalid), &gpus); err == nil {
+			t.Fatalf("%s decoded as %+v", invalid, gpus)
+		}
+	}
 	if size, err := ContainerShmSize("16g"); err != nil || size != int64(16)<<30 {
 		t.Fatalf("16g = %d, %v", size, err)
 	}

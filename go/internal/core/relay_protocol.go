@@ -1910,7 +1910,7 @@ type RelayRequest interface {
 }
 
 // RelayRequestPrepareSync asks the worker for the changes to its live sync
-// files since what the daemon mirror already holds. Protocol 103.
+// files since what the daemon mirror already holds. Protocol 104.
 type RelayRequestPrepareSync struct {
 	Known        []KnownFile      `json:"known"`
 	Repositories []SyncRepository `json:"repositories"`
