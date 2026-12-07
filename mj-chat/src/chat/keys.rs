@@ -1,6 +1,79 @@
 use super::*;
 
 impl ChatState {
+    /// Handles one key while the host's keyboard focus is on the transcript.
+    ///
+    /// The composer keeps its draft and a pending dialog keeps its state: each
+    /// key either scrolls the transcript, opens the earlier-message reader, or
+    /// moves focus. `None` means the host may offer the key to another
+    /// surface.
+    pub fn handle_transcript_key(&mut self, key: KeyEvent) -> Option<ChatAction> {
+        if key.kind != KeyEventKind::Press && key.kind != KeyEventKind::Repeat {
+            return None;
+        }
+        let (code, modifiers) = normalize_key(key.code, key.modifiers);
+        if self.earlier_reader_has_focus() {
+            self.earlier_key(code);
+            return Some(ChatAction::None);
+        }
+        if code == KeyCode::Tab {
+            return Some(ChatAction::CycleFocus { reverse: false });
+        }
+        if code == KeyCode::BackTab {
+            return Some(ChatAction::CycleFocus { reverse: true });
+        }
+        // Ctrl+PageUp opens the earlier-message reader from the transcript
+        // just as it does from the composer.
+        if code == KeyCode::PageUp && modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_earlier_messages();
+            return Some(ChatAction::None);
+        }
+        let page = self.last_viewport_height.max(1);
+        let half_page = page.div_ceil(2).max(1);
+        let plain =
+            !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        match code {
+            KeyCode::Up | KeyCode::Char('k') if plain => {
+                self.scroll_history_up(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') if plain => {
+                self.scroll_history_down(1);
+            }
+            KeyCode::PageUp if modifiers.contains(KeyModifiers::ALT) => {
+                self.jump_to_user_message(false);
+            }
+            KeyCode::PageDown if modifiers.contains(KeyModifiers::ALT) => {
+                self.jump_to_user_message(true);
+            }
+            KeyCode::PageUp if plain => {
+                self.scroll_history_up(page);
+            }
+            KeyCode::PageDown if plain => {
+                self.scroll_history_down(page);
+            }
+            KeyCode::Home if plain => {
+                self.set_anchor(TranscriptAnchor::Row { entry: 0, row: 0 });
+            }
+            KeyCode::End if plain => {
+                self.set_anchor(TranscriptAnchor::Bottom);
+            }
+            KeyCode::Char('g') if plain => {
+                self.set_anchor(TranscriptAnchor::Row { entry: 0, row: 0 });
+            }
+            KeyCode::Char('G') if plain => {
+                self.set_anchor(TranscriptAnchor::Bottom);
+            }
+            KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.scroll_history_up(half_page);
+            }
+            KeyCode::Char('d') if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.scroll_history_down(half_page);
+            }
+            _ => return None,
+        }
+        Some(ChatAction::None)
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> ChatAction {
         if key.kind != KeyEventKind::Press && key.kind != KeyEventKind::Repeat {
             return ChatAction::None;

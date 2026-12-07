@@ -361,7 +361,7 @@ func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) er
 	if !isSteer || steer.ActivePromptID != operation.ActivePromptID || steer.QueuedPromptID != operation.QueuedPromptID {
 		return errors.New("boundary steer command changed before its turn ended")
 	}
-	if lease := r.snapshot.MailboxHookLease; lease != nil && lease.Steering != nil &&
+	if lease := r.hookLease(); lease != nil && lease.Steering != nil &&
 		lease.Steering.CommandID == operation.CommandID &&
 		lease.Steering.ActivePromptID == operation.ActivePromptID &&
 		lease.Steering.QueuedPromptID == operation.QueuedPromptID {
@@ -1820,7 +1820,7 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 	// Claim the events into the durable queue before dispatch, so a hook,
 	// retry, restart or idle wake cannot also deliver them.
 	_, codexSteering := r.automaticSteerActivePrompt()
-	if (r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil) ||
+	if (r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil && r.activeHookLease == nil) ||
 		(r.snapshot.InPlaceMoveHold == nil && r.codexParentSteering() && len(r.snapshot.QueuedPrompts) == 0 && codexSteering) {
 		var partition *bool
 		if r.isCodex() {
@@ -2995,8 +2995,8 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		if r.mailboxWakeIsAllowed() {
 			var parentOnly *bool
 			if r.isCodex() {
-				if index := slices.IndexFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake }); index >= 0 {
-					parent := r.snapshot.PendingMailboxEvents[index].IsParentMessage()
+				if event, found := r.firstUnleasedWakeEvent(); found {
+					parent := event.IsParentMessage()
 					parentOnly = &parent
 				}
 			}
@@ -3028,17 +3028,10 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 }
 
 func (r *DurableRelay) mailboxWakeIsAllowed() bool {
-	if r.snapshot.MailboxHookLease != nil {
+	if r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
 		return false
 	}
-	wake := false
-	for _, event := range r.snapshot.PendingMailboxEvents {
-		if event.Wake {
-			wake = true
-			break
-		}
-	}
-	if !wake {
+	if _, wake := r.firstUnleasedWakeEvent(); !wake {
 		return false
 	}
 	facts := r.ActivityFacts()
@@ -3085,12 +3078,56 @@ func (r *DurableRelay) mailboxCommandCanSteer(id string, command core.RelayComma
 // selects them all.
 func (r *DurableRelay) pendingMailboxPartition(parentPartition *bool) []core.MailboxEvent {
 	var events []core.MailboxEvent
-	for _, event := range r.snapshot.PendingMailboxEvents {
+	for _, event := range r.unleasedPendingMailboxEvents() {
 		if parentPartition == nil || event.IsParentMessage() == *parentPartition {
 			events = append(events, core.DeepClone(event))
 		}
 	}
 	return events
+}
+
+// hookLease is the lease a tool hook holds: the process-local one, or a
+// legacy one a revision-35 snapshot carries.
+func (r *DurableRelay) hookLease() *core.MailboxHookLease {
+	if r.activeHookLease != nil {
+		return r.activeHookLease
+	}
+	return r.snapshot.MailboxHookLease
+}
+
+// unleasedPendingMailboxEvents are the pending events no hook lease holds.
+// The result is read-only: with no lease it is the snapshot's own slice.
+func (r *DurableRelay) unleasedPendingMailboxEvents() []core.MailboxEvent {
+	if r.activeHookLease == nil && r.snapshot.MailboxHookLease == nil {
+		return r.snapshot.PendingMailboxEvents
+	}
+	leasedKeys := map[string]struct{}{}
+	for _, lease := range []*core.MailboxHookLease{r.activeHookLease, r.snapshot.MailboxHookLease} {
+		if lease == nil {
+			continue
+		}
+		for _, leased := range lease.Events {
+			leasedKeys[leased.Key] = struct{}{}
+		}
+	}
+	var events []core.MailboxEvent
+	for _, event := range r.snapshot.PendingMailboxEvents {
+		if _, leased := leasedKeys[event.Key]; !leased {
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
+// firstUnleasedWakeEvent is the first unleased pending event that wakes the
+// session.
+func (r *DurableRelay) firstUnleasedWakeEvent() (core.MailboxEvent, bool) {
+	for _, event := range r.unleasedPendingMailboxEvents() {
+		if event.Wake {
+			return event, true
+		}
+	}
+	return core.MailboxEvent{}, false
 }
 
 func (r *DurableRelay) enqueueMailboxWake(parentPartition *bool) error {
@@ -3180,6 +3217,9 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		return nil, errors.New("unsupported mailbox hook event")
 	}
 	empty := core.RelayResponsePayloadMailboxDrained{}
+	if gate := r.drainGateSnapshot(); !drainNeedsLock(&gate, hookEvent, conversationID) {
+		return empty, nil
+	}
 	if conversationID != nil && *conversationID != "" &&
 		r.snapshot.NativeSessionID != nil && *conversationID != *r.snapshot.NativeSessionID {
 		return empty, nil
@@ -3189,18 +3229,21 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 			return nil, err
 		}
 	}
-	if r.acpCanSteerMailboxWake() &&
-		slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake }) {
+	if _, wake := r.firstUnleasedWakeEvent(); r.acpCanSteerMailboxWake() && wake {
 		return empty, nil
 	}
 	if hookEvent == "PostToolUse" &&
 		(r.mailboxDeliveryMode == nil || *r.mailboxDeliveryMode != core.MailboxDeliveryModeToolBoundary) {
 		return empty, nil
 	}
+	if r.hasLiveCheckpointCut() || r.ClosePending() ||
+		r.snapshot.Execution == core.RelayExecutionStateClosing || r.snapshot.Execution == core.RelayExecutionStateClosed {
+		return empty, nil
+	}
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
 		return nil, err
 	}
-	if r.snapshot.MailboxHookLease != nil {
+	if r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
 		return empty, nil
 	}
 	reserveParent := hookEvent == "PostToolUse" && r.codexParentSteering()
@@ -3247,9 +3290,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 	if steering {
 		count++
 	}
-	if _, err := r.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{Lease: lease}); err != nil {
-		return nil, err
-	}
+	r.activeHookLease = &lease
 	hookContexts := make([]core.MailboxHookContext, 0, len(events))
 	for _, event := range events {
 		hookContexts = append(hookContexts, core.MailboxHookContext{
@@ -3267,7 +3308,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 }
 
 func (r *DurableRelay) ackMailbox(leaseID string) (core.RelayResponsePayload, error) {
-	lease := r.snapshot.MailboxHookLease
+	lease := r.activeHookLease
 	if lease == nil || lease.LeaseID != leaseID {
 		return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: false}, nil
 	}
@@ -3285,13 +3326,12 @@ func (r *DurableRelay) ackMailbox(leaseID string) (core.RelayResponsePayload, er
 		id := copied.CommandID
 		commandID = &id
 	}
-	acknowledged := leaseID
-	if _, err := r.appendRelayEvent(commandID, core.RelayObservationMailboxEventsDelivered{
+	if _, err := r.appendHookAck(commandID, core.RelayObservationMailboxEventsDelivered{
 		EventKeys: eventKeys,
 		Path:      core.MailboxDeliveryPathToolHook,
 		HookEvent: &hookEvent,
 		Events:    events,
-		LeaseID:   &acknowledged,
+		LeaseID:   nil,
 		Steering:  steering,
 	}); err != nil {
 		return nil, err
@@ -3300,14 +3340,14 @@ func (r *DurableRelay) ackMailbox(leaseID string) (core.RelayResponsePayload, er
 }
 
 func (r *DurableRelay) expireMailboxHookLeaseAt(nowMs int64) error {
-	if lease := r.snapshot.MailboxHookLease; lease != nil && lease.ExpiresAtMs <= nowMs {
+	if lease := r.hookLease(); lease != nil && lease.ExpiresAtMs <= nowMs {
 		return r.returnMailboxHookLease(core.MailboxHookLeaseReturnReasonTimeout)
 	}
 	return nil
 }
 
 func (r *DurableRelay) MailboxHookLeaseDeadline() (int64, bool) {
-	if lease := r.snapshot.MailboxHookLease; lease != nil {
+	if lease := r.hookLease(); lease != nil {
 		return lease.ExpiresAtMs, true
 	}
 	return 0, false
@@ -3329,6 +3369,7 @@ func (r *DurableRelay) ExpireMailboxHookLeaseAndPromote(nowMs int64) (bool, erro
 }
 
 func (r *DurableRelay) returnMailboxHookLease(reason core.MailboxHookLeaseReturnReason) error {
+	r.activeHookLease = nil
 	lease := r.snapshot.MailboxHookLease
 	if lease == nil {
 		return nil

@@ -358,11 +358,11 @@ func TestALostDrainResponseKeepsMailboxEventsForARestartedWorker(t *testing.T) {
 	}
 	relay = <-lost
 	events := relayEvents(t, relay, "inspect-lost-lease")
-	if !slices.ContainsFunc(events, func(record core.RelayEvent) bool {
+	if slices.ContainsFunc(events, func(record core.RelayEvent) bool {
 		_, ok := record.Observation.(core.RelayObservationMailboxHookLeaseCreated)
 		return ok
 	}) {
-		t.Fatal("no lease was journaled")
+		t.Fatal("a lease was journaled")
 	}
 	if slices.ContainsFunc(events, func(record core.RelayEvent) bool {
 		return isToolHookDelivery(record.Observation, nil, nil)
@@ -502,14 +502,18 @@ func TestMailboxPostToolUseHookStaysEmptyAndTurnBoundariesDeliver(t *testing.T) 
 			leases++
 		}
 	}
-	if leases != 1 {
-		t.Fatalf("only the turn-boundary drain may lease mailbox events: %d", leases)
+	if leases != 0 {
+		t.Fatalf("hook leases stay process-local without journal writes: %d", leases)
 	}
 	postToolBatch := "PostToolBatch"
-	if !slices.ContainsFunc(journal, func(record core.RelayEvent) bool {
-		return isToolHookDelivery(record.Observation, []string{"api:post-tool-use-guard"}, &postToolBatch)
-	}) {
-		t.Fatal("the turn boundary did not deliver")
+	deliveries := 0
+	for _, record := range journal {
+		if isToolHookDelivery(record.Observation, []string{"api:post-tool-use-guard"}, &postToolBatch) {
+			deliveries++
+		}
+	}
+	if deliveries != 1 {
+		t.Fatalf("only the turn-boundary drain may deliver mailbox events: %d", deliveries)
 	}
 }
 
@@ -545,11 +549,11 @@ func TestOpenaiCodexMailboxHookDeliversAtTheToolBoundary(t *testing.T) {
 	}
 	leases := 0
 	for _, record := range journal {
-		if created, ok := record.Observation.(core.RelayObservationMailboxHookLeaseCreated); ok && created.Lease.HookEvent == "PostToolUse" {
+		if _, ok := record.Observation.(core.RelayObservationMailboxHookLeaseCreated); ok {
 			leases++
 		}
 	}
-	if leases != 1 {
+	if leases != 0 {
 		t.Fatalf("PostToolUse leases %d", leases)
 	}
 }

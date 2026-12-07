@@ -1171,6 +1171,8 @@ fn render_combined_themed(
     ));
 
     let prompt_focused = dashboard.prompt_has_focus();
+    let transcript_focused = dashboard.transcript_has_focus();
+    let chat_focused = prompt_focused || transcript_focused;
     // A focused border only says anything when there is another pane to tell
     // it apart from, so the single-pane surface draws as it always has.
     let focus_borders = pane_bands.len() > 1;
@@ -1307,6 +1309,7 @@ fn render_combined_themed(
                         },
                         false,
                         false,
+                        false,
                     );
                 }
                 (None, None) => {
@@ -1359,7 +1362,7 @@ fn render_combined_themed(
                         transition,
                         failed,
                         pane_id,
-                        highlight_border: focus_borders,
+                        highlight_border: focus_borders || transcript_focused,
                         title_lead: crate::pane_controls::pane_chrome_width(
                             dashboard,
                             pane_id,
@@ -1367,7 +1370,7 @@ fn render_combined_themed(
                         ),
                     },
                 );
-                false
+                transcript_focused
             } else {
                 match focused_chat_session
                     .as_deref()
@@ -1403,7 +1406,7 @@ fn render_combined_themed(
                             ChatRegions {
                                 transcript: transcript_area,
                                 prompt: prompt_area,
-                                footer: prompt_focused.then_some(ChatFooter {
+                                footer: chat_focused.then_some(ChatFooter {
                                     area: footer_area,
                                     chords: &chords,
                                     chord_prefix: &chord_prefix,
@@ -1424,9 +1427,10 @@ fn render_combined_themed(
                                 pane_focused: focus_borders,
                             },
                             prompt_focused,
+                            transcript_focused,
                             transcript_selected,
                         );
-                        if prompt_focused {
+                        if chat_focused {
                             // Draw the text the chat fitted into each area, not
                             // the host's hint: the first chord carries the prefix.
                             for (index, command_area, text) in chat.footer_command_areas() {
@@ -1445,7 +1449,7 @@ fn render_combined_themed(
                         // surfaces join the frame's rather than replacing them:
                         // the navigator and the other panes stay selectable.
                         dashboard.frame_surfaces.append(chat.frame_surfaces());
-                        prompt_focused
+                        prompt_focused || transcript_focused
                     }
                     None => {
                         let opening = dashboard.opening_session().is_some();
@@ -1486,7 +1490,7 @@ fn render_combined_themed(
                                 transcript_area.width,
                                 title_controls(close_chip) + zoom_title_controls(zoom_chip),
                             ),
-                            focus_borders,
+                            focus_borders || transcript_focused,
                             dashboard.pane_shows_pin_hint(pane_id),
                         );
                         push_failure_surface(dashboard, pane_id, failure_body);

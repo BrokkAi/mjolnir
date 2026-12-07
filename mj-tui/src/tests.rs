@@ -234,6 +234,7 @@ fn escape_never_quits_the_combined_surface() {
         Focus::Sessions,
         Focus::Notifications,
         Focus::Prompt,
+        Focus::Transcript,
         Focus::Targets,
         Focus::Quota,
         Focus::Workspaces,
@@ -246,6 +247,26 @@ fn escape_never_quits_the_combined_surface() {
         );
         dashboard.handle_key(key(KeyCode::Tab));
     }
+}
+
+/// The transcript is the stop after the composer, so Tab reaches it without
+/// changing the composer's draft or moving any list selection.
+#[test]
+fn tab_reaches_the_transcript_without_taking_the_composer_away() {
+    let mut dashboard = dashboard_with_session(running_session());
+    dashboard.focus_prompt();
+
+    assert!(dashboard.cycle_focus(false));
+    assert_eq!(dashboard.focus, Focus::Transcript);
+    assert!(dashboard.transcript_has_focus());
+    assert!(!dashboard.prompt_has_focus());
+    assert_eq!(dashboard.focus_len_for(Focus::Transcript), 0);
+    assert!(!dashboard.focused_rows_visible());
+
+    assert!(dashboard.cycle_focus(true));
+    assert_eq!(dashboard.focus, Focus::Prompt);
+    assert!(dashboard.prompt_has_focus());
+    assert!(!dashboard.transcript_has_focus());
 }
 
 /// Builds `count` live sessions, `per_project` of them in each project,

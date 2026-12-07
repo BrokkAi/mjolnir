@@ -1700,9 +1700,19 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		result, joinErr := clientTask.Join(context.Background())
 		return acceptStopped(result, joinErr)
 	}
+	// flushRelay journals what the relay holds in memory before a clean
+	// exit or a suspend: buffered streamed text and the acknowledgement.
+	flushRelay := func() error {
+		guard := relay.Lock()
+		defer guard.Unlock()
+		return guard.flushForCleanShutdown()
+	}
 	finishSuspended := func(request core.SuspendRequest) error {
 		abortClients()
 		<-clientTask.Done()
+		if err := flushRelay(); err != nil {
+			return err
+		}
 		// The receipt tells the controller the checkout is quiet, so the
 		// preparation writers (already stopped on every path here) are
 		// joined before it is written. This order is a deliberate
@@ -1761,7 +1771,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	case <-stopping:
 		stopPreparation(ctx, preparationCancel, prepTask)
 		abortClients()
-		return nil
+		<-clientTask.Done()
+		return flushRelay()
 	}
 
 	var running *runningHarness
@@ -1800,7 +1811,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return clientStopped()
 		case <-stopping:
 			abortClients()
-			return nil
+			<-clientTask.Done()
+			return flushRelay()
 		}
 	default:
 		abortClients()
@@ -1902,6 +1914,14 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		// coordinator's typed startup failure ends the worker and reaches
 		// the exit record.
 		abortClients()
+		<-clientTask.Done()
+		flush := flushRelay()
+		if acpResult == nil {
+			return flush
+		}
+		if flush != nil {
+			slog.Warn("clean-shutdown relay flush failed after ACP error", "error", flush)
+		}
 		return acpResult
 	}
 	if acpResult != nil {
@@ -1917,7 +1937,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		return clientStopped()
 	case <-stopping:
 		abortClients()
-		return nil
+		<-clientTask.Done()
+		return flushRelay()
 	}
 }
 
@@ -3559,12 +3580,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	hasSubagentTools := runtime.hasSubagentTools
 	presence := runtime.presence
 
-	guard := relay.Lock()
-	relayRoot := guard.Root()
-	guard.Unlock()
-	guard = relay.Lock()
-	sessionID := guard.OperationalState().SessionID
-	guard.Unlock()
+	relayRoot, sessionID := relay.connectionIdentity()
 	// Closing this registration is the one place a link becomes
 	// disconnected.
 	var connectionID uint64
@@ -4297,9 +4313,12 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			case core.RelayRequestSubmit, core.RelayRequestSubmitPeerMailbox, core.RelayRequestReserveIdle,
 				core.RelayRequestReleaseInPlaceMoveDispatch:
 				wakesDispatch = true
-			case core.RelayRequestDrainMailbox, core.RelayRequestAckMailbox, core.RelayRequestAntigravityStop:
+			case core.RelayRequestAckMailbox, core.RelayRequestAntigravityStop:
 				hookActivityChanged = true
 			}
+			_, isDrain := envelope.Request.(core.RelayRequestDrainMailbox)
+			drainAntigravity := isDrain && relay.drainGateIsAntigravity()
+			emptyDrain := isEmptyDrain(relay, &envelope)
 			change := checkpointChange(envelope.Request)
 			operation := core.RelayRequestMethodName(envelope.Request)
 			// An attach's state carries the preparation before the relay
@@ -4353,7 +4372,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			} else if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
 				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
 			} else {
-				response, err = handleRequest(ctx, relay, envelope, attachPreparation)
+				response, err = handleRequestWithGate(ctx, relay, envelope, attachPreparation, emptyDrain)
 			}
 			if err != nil && ctx.Err() != nil {
 				// An aborted task is silent, as Rust's dropped future is.
@@ -4378,25 +4397,31 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			// handler completes checkpoint and Close commands itself, and a
 			// Close that sealed the relay cancels preparation so no bridge
 			// starts. Once Started is visible here, the coordinator owns them.
-			currentPreparation, err := func() (preparationSnapshot, error) {
-				guard := relay.Lock()
-				defer guard.Unlock()
-				var current preparationSnapshot
-				if preparation != nil {
-					current = preparation.Borrow()
-				}
-				if preparation != nil && current.isPending() {
+			var currentPreparation preparationSnapshot
+			if preparation != nil {
+				currentPreparation = preparation.Borrow()
+			}
+			if preparation != nil && currentPreparation.isPending() && !emptyDrain {
+				if err := func() error {
+					guard := relay.Lock()
+					defer guard.Unlock()
+					// Started is published under this lock, so the check
+					// that decides who owns the lifecycle work is repeated
+					// under it.
+					currentPreparation = preparation.Borrow()
+					if !currentPreparation.isPending() {
+						return nil
+					}
 					if err := guard.DispatchPreparationLifecycle(); err != nil {
-						return current, err
+						return err
 					}
 					if guard.SealedByClose() && preparationCancel != nil {
 						preparationCancel()
 					}
+					return nil
+				}(); err != nil {
+					return err
 				}
-				return current, nil
-			}()
-			if err != nil {
-				return err
 			}
 			if workerRootWasRemoved(response.Body, relayRoot) {
 				// One report is enough; the daemon is already winding down.
@@ -4422,7 +4447,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					delete(checkpointBarriers, change.Value)
 				}
 			}
-			if (wakesDispatch && accepted) || hookActivityChanged {
+			drainLeased := false
+			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
+				if drained, isDrained := ok.Payload.(core.RelayResponsePayloadMailboxDrained); isDrained {
+					drainLeased = drained.LeaseID != nil
+				}
+			}
+			if (wakesDispatch && accepted) || hookActivityChanged || drainLeased || drainAntigravity {
 				if err := wakeDispatch(relay, dispatchWake); err != nil {
 					return err
 				}
