@@ -338,8 +338,10 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 			t.Fatalf("%+v: defaultModel %v", policy, document["defaultModel"])
 		}
 		features := document["agents"].(map[string]any)["default"].(map[string]any)["features"].(map[string]any)
-		if features["delegation"] != !policy.SuppressesNative() {
-			t.Fatalf("%+v: delegation %v", policy, features["delegation"])
+		for _, feature := range []string{"delegation", "mavis"} {
+			if features[feature] != !policy.SuppressesNative() {
+				t.Fatalf("%s under %+v: %v", feature, policy, features[feature])
+			}
 		}
 	}
 }

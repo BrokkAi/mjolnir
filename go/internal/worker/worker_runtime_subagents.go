@@ -309,10 +309,12 @@ func configureDshNativeSubagents(root string, sessionID string, home string, sup
 }
 
 // configureMcodeNativeSubagents sets agents.default.features.delegation in
-// the session's private mcode config.yaml from the policy: off when the
-// session suppresses native delegation, on otherwise. mcode then stops
-// offering task and task_append; task_query, task_output and task_stop stay
-// because they also manage background shell commands. A home that is not the
+// the session's private mcode config.yaml from the policy, and
+// agents.default.features.mavis with it: off when the session suppresses
+// native delegation, on otherwise. mcode then stops offering task,
+// task_append, session_create, the assignment tools and cron/self_reminder
+// scheduling; task_query, task_output and task_stop stay because they also
+// manage background shell commands. A home that is not the
 // session's private staged profile may be the person's own and is left alone.
 //
 // Rust edits the document with yaml-rust2 and dumps it with its emitter; Go
@@ -360,8 +362,13 @@ func configureMcodeNativeSubagents(root string, sessionID string, home string, s
 	if node.Kind != yaml.MappingNode {
 		return errors.New("mcode features must be a mapping")
 	}
-	// Task control tools also manage background shell commands.
-	mcodeConfigSetBool(node, "delegation", !suppressNative)
+	// `delegation` gates task and task_append; `mavis` gates session_create,
+	// the assignment tools and cron/self_reminder scheduling, which start
+	// work outside Mjolnir's child lifecycle too. task_query, task_output and
+	// task_stop stay: they also manage background shell commands.
+	for _, feature := range []string{"delegation", "mavis"} {
+		mcodeConfigSetBool(node, feature, !suppressNative)
+	}
 	var output bytes.Buffer
 	encoder := yaml.NewEncoder(&output)
 	encoder.SetIndent(2)
