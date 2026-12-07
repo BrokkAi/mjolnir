@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,8 +22,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -1361,9 +1362,6 @@ func TestCatchUpPageStopsAtTheFrontierCapturedBeforeStreamGrowth(t *testing.T) {
 	}
 }
 
-var _ = json.Marshal
-var _ = io.EOF
-var _ = store.CheckpointTestSession
 
 // skipWhenUnported skips the test when the code it reaches is still a stub of
 // a unit that has not landed yet (its panic starts with "unported:"). The
@@ -2481,5 +2479,604 @@ func TestAStuckSessionDelaysOnlyItsOwnAwsInstall(t *testing.T) {
 	}
 	if !exists(filepath.Join(stuckRoot, "aws")) {
 		t.Fatal("the stuck session was not given credentials")
+	}
+}
+
+func TestAPullAndAPushInOnePassLeaveEverySessionOnTheNewestLogin(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	oldest, middle, newest := "2026-09-25T20:00:00.000Z", "2026-09-25T21:00:00.000Z", "2026-09-25T22:00:00.000Z"
+	// Canonical holds the middle login. One session is behind it and one is
+	// ahead of it, the one that is behind listed first.
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, middle)))
+	behindFile, aheadFile := filepath.Join(scratch, "behind"), filepath.Join(scratch, "ahead")
+	mustWrite(t, behindFile, string(codexLogin(t, oldest)))
+	mustWrite(t, aheadFile, string(codexLogin(t, newest)))
+	syncTargets := []core.CredentialSyncTarget{
+		codexSyncTarget(t, home, "behind", oldest, behindFile),
+		codexSyncTarget(t, home, "ahead", newest, aheadFile),
+	}
+
+	outcomes := reconcileProfile(context.Background(), syncTargets, nil)
+
+	for _, outcome := range outcomes {
+		if len(outcome.StepFailures) != 0 {
+			t.Fatalf("%#v", outcomes)
+		}
+	}
+	canonical, err := os.ReadFile(filepath.Join(home, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, codexLogin(t, newest), canonical, "the ahead session's login became canonical")
+	for _, file := range []string{behindFile, aheadFile} {
+		held, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, codexLogin(t, newest), held, file)
+	}
+}
+
+func TestAMatchingSecretWithoutAScopeRecordIsInstalledAgain(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(root)
+	// What the mint will return, already on the worker: installed before the
+	// worker could record a scope.
+	minted, err := core.AwsCredentialsFromAssumeRole("bedrock", recordedAssumeRole(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := minted.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aws"), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "upgraded", nil)
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+	storedBytes, err := os.ReadFile(filepath.Join(root, "aws-scope.json"))
+	if err != nil {
+		t.Fatalf("the scope was recorded on the replacement worker: %v", err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(storedBytes, &stored); err != nil {
+		t.Fatal(err)
+	}
+	scope := stored["scope"].(map[string]any)
+	if scope["role_session_name"] != "mj-upgraded" {
+		t.Fatalf("role session name: %v", scope["role_session_name"])
+	}
+	role := RoleConfig()
+	if scope["session_policy_fingerprint"] != role.SessionPolicyFingerprint() {
+		t.Fatalf("policy fingerprint: %v", scope["session_policy_fingerprint"])
+	}
+	pushed := false
+	for _, outcome := range outcomes {
+		if outcome.Failure == nil && slices.Contains(outcome.Actions, core.CredentialSyncActionAwsCredentialsPushed) {
+			pushed = true
+		}
+	}
+	if !pushed {
+		t.Fatalf("%#v", outcomes)
+	}
+}
+
+func TestACleanLaterPassReplacesTheFailureAnEarlierOneReported(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	newest := "2026-09-25T22:00:00.000Z"
+	old := "2026-09-25T20:00:00.000Z"
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, old)))
+	flakyFile, pullerFile := filepath.Join(scratch, "flaky"), filepath.Join(scratch, "puller")
+	mustWrite(t, flakyFile, string(codexLogin(t, newest)))
+	mustWrite(t, pullerFile, string(codexLogin(t, newest)))
+	// The first session's worker refuses its first connection, so the first
+	// pass fails it; the second session pulls, which runs a second pass, and
+	// that pass finds the first session fine and in agreement.
+	flaky := codexSyncTarget(t, home, "flaky", newest, flakyFile)
+	flaky.Spec.Args = append(flaky.Spec.Args, filepath.Join(scratch, "failed-once"))
+	puller := codexSyncTarget(t, home, "puller", newest, pullerFile)
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{flaky, puller}, nil)
+
+	find := func(sessionID string) core.CredentialSyncOutcome {
+		for _, outcome := range outcomes {
+			if outcome.SessionID == sessionID {
+				return outcome
+			}
+		}
+		t.Fatalf("no outcome for %s: %#v", sessionID, outcomes)
+		return core.CredentialSyncOutcome{}
+	}
+	flakyOutcome := find("flaky")
+	if flakyOutcome.Failure != nil || len(flakyOutcome.Actions) != 0 {
+		t.Fatalf("%#v", outcomes)
+	}
+	if len(flakyOutcome.StepFailures) != 0 {
+		t.Fatalf("%#v", flakyOutcome.StepFailures)
+	}
+	pullerOutcome := find("puller")
+	if pullerOutcome.Failure != nil {
+		t.Fatalf("%s", *pullerOutcome.Failure)
+	}
+	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionPulled}, pullerOutcome.Actions, "puller actions")
+}
+
+// claudeLogin is a Claude login as the sync sees it. A copy without refresh is
+// what a harness holds since #1490.
+func claudeLogin(t *testing.T, expiresAt int64, access string, refresh *string) []byte {
+	t.Helper()
+	oauth := map[string]any{
+		"accessToken": access,
+		"expiresAt":   expiresAt,
+		"scopes":      []any{"user:inference"},
+	}
+	if refresh != nil {
+		oauth["refreshToken"] = *refresh
+	}
+	encoded, err := core.SerdeJSON(map[string]any{"claudeAiOauth": oauth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func str(value string) *string { return &value }
+
+// claudeSyncTarget is codexSyncTarget for a Claude profile whose session holds
+// login, which the fixture serves back and records pushes over at received.
+func claudeSyncTarget(t *testing.T, home string, sessionID string, login []byte, received string) core.CredentialSyncTarget {
+	t.Helper()
+	target := codexSyncTarget(t, home, sessionID, "2026-09-25T20:00:00.000Z", received)
+	target.ProfileID = "claude1"
+	target.Harness = core.HarnessKindClaude
+	if err := os.WriteFile(received, login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := core.CredentialSnapshotOf(core.HarnessKindClaude, login)
+	target.Spec.Args[4] = session.Fingerprint
+	target.Spec.Args[5] = strconv.FormatInt(*session.FreshnessEpochMs, 10)
+	return target
+}
+
+// #1490: a session copy holds no refresh token, so the sync must converge a
+// copy that still holds the host's, never let a copy without one replace the
+// host, and adopt a copy that carries a newer login of its own, then hand it
+// back without the token.
+func TestClaudeSyncConvergesCopiesToTheHostsLoginWithoutItsRefreshToken(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	kind := core.HarnessKindClaude
+	hostLogin := claudeLogin(t, 2_000, "access-host", str("refresh-host"))
+	strippedHost := core.CredentialCopyForHarness(kind, hostLogin)
+	// (session copy, expected pushes, expected pulls, host after)
+	ownLogin := claudeLogin(t, 3_000, "access-own", str("refresh-own"))
+	strippedOwn := core.CredentialCopyForHarness(kind, ownLogin)
+	type scenario struct {
+		name         string
+		sessionLogin []byte
+		actions      []core.CredentialSyncAction
+		hostAfter    []byte
+		sessionAfter []byte
+	}
+	pushed := []core.CredentialSyncAction{core.CredentialSyncActionPushed}
+	cases := []scenario{
+		// (a) staged before the rule: the host's own bytes, token included.
+		{"pre-upgrade copy", hostLogin, pushed, hostLogin, strippedHost},
+		// Already converged.
+		{"converged copy", strippedHost, []core.CredentialSyncAction{}, hostLogin, strippedHost},
+		// An older copy catches up.
+		{"older copy", claudeLogin(t, 1_000, "access-old", nil), pushed, hostLogin, strippedHost},
+		// (b) later expiry but no refresh token: neither side changes.
+		{"later copy without a refresh token", claudeLogin(t, 9_000, "access-later", nil), []core.CredentialSyncAction{}, hostLogin, claudeLogin(t, 9_000, "access-later", nil)},
+		// (c) an in-session login: adopted, then returned without the token.
+		// The pull makes a second pass; the fixture's worker keeps reporting
+		// its first state, so that pass pushes again. The host holding the
+		// session's login proves the pull.
+		{"copy with its own newer login", ownLogin, pushed, ownLogin, strippedOwn},
+	}
+	for _, test := range cases {
+		home := t.TempDir()
+		scratch := t.TempDir()
+		received := filepath.Join(scratch, "session-login")
+		canonical := filepath.Join(home, ".credentials.json")
+		if err := os.WriteFile(canonical, hostLogin, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		target := claudeSyncTarget(t, home, "claude-session", test.sessionLogin, received)
+
+		session := "claude-session"
+		outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
+
+		var outcome *core.CredentialSyncOutcome
+		for index := range outcomes {
+			if outcomes[index].SessionID == "claude-session" {
+				outcome = &outcomes[index]
+			}
+		}
+		if outcome == nil || outcome.Failure != nil {
+			t.Fatalf("%s: %#v", test.name, outcomes)
+		}
+		requireEqual(t, test.actions, outcome.Actions, test.name+": actions")
+		host, err := os.ReadFile(canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, test.hostAfter, host, test.name+": host")
+		held, err := os.ReadFile(received)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, test.sessionAfter, held, test.name+": session")
+	}
+}
+
+// passLoginKeychain is the macOS Keychain, read once for the whole pass: every
+// session of the profile reconciles against the same item, and each read
+// spawns `security`. A read that is slightly stale by the time a late session
+// is reached is harmless: a pull rereads under the locks and installs only a
+// strictly newer login, and a push of an older login is refused by the
+// session for being older. (Rust's test-only `PassLogin::Keychain`.)
+type passLoginKeychain struct {
+	snapshot core.CredentialSnapshot
+	bytes    []byte
+	access   *LoginAccess
+}
+
+func (passLoginKeychain) isPassLogin() {}
+
+func (p passLoginKeychain) readLogin(target *core.CredentialSyncTarget) (*CanonicalLogin, error) {
+	return &CanonicalLogin{
+		Access:      p.access,
+		Credential:  p.snapshot,
+		Bytes:       slices.Clone(p.bytes),
+		profileHome: target.ProfileHome,
+		harness:     target.Harness,
+	}, nil
+}
+
+// macSyncPass is one macOS sync pass for one session whose copy is
+// sessionLogin, against a host whose login keychain holds, with claudeDir
+// standing for `~/.claude`. Returns the session's copy afterwards and what the
+// pass did.
+func macSyncPass(t *testing.T, keychain *accounts.FakeKeychain, claudeDir string, sessionLogin []byte) ([]byte, *SessionSync) {
+	t.Helper()
+	kind := core.HarnessKindClaude
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "session-login")
+	target := claudeSyncTarget(t, home, "claude-session", sessionLogin, received)
+	skills := CollectCanonicalSkills(&target)
+	snapshot, bytes := core.CredentialSnapshotAbsent(), []byte{}
+	login, err := accounts.ReadClaudeKeychainLogin(keychain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present, ok := login.(accounts.KeychainLoginPresent); ok {
+		snapshot, bytes = core.CredentialSnapshotOf(kind, present.Login), present.Login
+	}
+	access := NewLoginAccess(core.HarnessLoginStoreMacKeychain{}, keychain)
+	marker := filepath.Join(claudeDir, ".credentials.json")
+	access.lockMarker = &marker
+	pass := passLoginKeychain{snapshot: snapshot, bytes: bytes, access: access}
+	sync, err := ReconcileSession(context.Background(), SessionRelaysDirect{}, &target, skills, GithubSyncKnown{},
+		HostLogins{Slopcop: HostSlopcopLoginUnknown{}, Harness: pass}, NewJobHold(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sync == nil {
+		t.Fatal("the session was not reached")
+	}
+	if exists(filepath.Join(home, ".credentials.json")) {
+		t.Fatal("the profile home gains no login file")
+	}
+	held, err := os.ReadFile(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return held, sync
+}
+
+// #1491: a login the macOS Keychain holds reaches sessions as the stripped
+// copy. A session copy that is strictly newer and holds its own refresh token
+// (a pre-upgrade container or remote session that refreshed the shared grant,
+// so the spent token is the only one the host has left) is pulled into the
+// Keychain, with the secret on `security`'s stdin and never in its arguments,
+// and the session is handed the stripped copy back.
+//
+// Hard-won: #1491 review: a macOS session's refreshed login stayed in the session while the Keychain kept the spent token
+func TestKeychainLoginSyncPullsANewerSessionLoginIntoTheKeychainAndPushesItBackStripped(t *testing.T) {
+	kind := core.HarnessKindClaude
+	hostLogin := claudeLogin(t, 2_000, "access-host", str("refresh-host"))
+	strippedHost := core.CredentialCopyForHarness(kind, hostLogin)
+	ownLogin := claudeLogin(t, 3_000, "access-own", str("refresh-own"))
+	strippedOwn := core.CredentialCopyForHarness(kind, ownLogin)
+	strippedNewer := claudeLogin(t, 3_000, "access-stripped", nil)
+	claudeDir := t.TempDir()
+	// (name, session copy, expected actions, session after, Keychain after)
+	pushed := []core.CredentialSyncAction{core.CredentialSyncActionPushed}
+	for _, test := range []struct {
+		name          string
+		sessionLogin  []byte
+		actions       []core.CredentialSyncAction
+		sessionAfter  []byte
+		keychainAfter []byte
+	}{
+		{"pre-upgrade copy that still holds the host's refresh token", hostLogin, pushed, strippedHost, hostLogin},
+		{"converged copy", strippedHost, []core.CredentialSyncAction{}, strippedHost, hostLogin},
+		{"older copy", claudeLogin(t, 1_000, "access-old", nil), pushed, strippedHost, hostLogin},
+		{"newer copy that holds its own refresh token", ownLogin,
+			[]core.CredentialSyncAction{core.CredentialSyncActionPulled, core.CredentialSyncActionPushed}, strippedOwn, ownLogin},
+		{"newer copy without a refresh token cannot become the host's login", strippedNewer, []core.CredentialSyncAction{}, strippedNewer, hostLogin},
+	} {
+		keychain := accounts.FakeKeychainHolding(hostLogin).RequiringLockIn(claudeDir)
+
+		session, sync := macSyncPass(t, keychain, claudeDir, test.sessionLogin)
+
+		if len(sync.Failures) != 0 {
+			t.Fatalf("%s: %v", test.name, sync.Failures)
+		}
+		requireEqual(t, test.actions, sync.Actions, test.name)
+		requireEqual(t, test.sessionAfter, session, test.name+": session")
+		requireEqual(t, test.keychainAfter, keychain.Login(), test.name+": Keychain")
+		for _, call := range keychain.Calls() {
+			for _, argument := range call.Args {
+				if strings.Contains(argument, "refresh-own") || strings.Contains(argument, "refresh-host") {
+					t.Fatalf("%s: %v", test.name, call.Args)
+				}
+			}
+			if slices.Equal(call.Args, []string{"-i"}) && call.Stdin == nil {
+				t.Fatalf("%s: the write comes on stdin", test.name)
+			}
+		}
+	}
+
+	// A Keychain that refuses the write fails the pull as a login step. The
+	// session keeps its login, and nothing is written to a file instead.
+	keychain := accounts.FakeKeychainHolding(hostLogin)
+	keychain.RefuseWrites()
+	session, sync := macSyncPass(t, keychain, claudeDir, ownLogin)
+	if len(sync.Failures) != 1 {
+		t.Fatalf("%v", sync.Failures)
+	}
+	if sync.Failures[0].Step != core.SyncStepHarnessLogin {
+		t.Fatalf("step: %v", sync.Failures[0].Step)
+	}
+	requireEqual(t, ownLogin, session, "the session keeps its login")
+	requireEqual(t, hostLogin, keychain.Login(), "the Keychain keeps its login")
+	if exists(filepath.Join(claudeDir, ".oauth_refresh.lock")) {
+		t.Fatal("the refresh lock was left behind")
+	}
+}
+
+// Hard-won: #1485: a credential read could overwrite a host login refreshed while the relay request was in flight.
+func TestCredentialSyncReconcilesNewerDestinationsBeforeReportingAuthRecovery(t *testing.T) {
+	for _, pushRace := range []bool{false, true} {
+		home := t.TempDir()
+		scratch := t.TempDir()
+		old := "2026-09-25T20:00:00.000Z"
+		worker := "2026-09-25T21:00:00.000Z"
+		latest := "2026-09-25T22:00:00.000Z"
+		canonical := filepath.Join(home, "auth.json")
+		readFrom := filepath.Join(scratch, "worker")
+		latestFile := filepath.Join(scratch, "latest")
+		pick := func(raceValue string, otherValue string) string {
+			if pushRace {
+				return raceValue
+			}
+			return otherValue
+		}
+		mustWrite(t, canonical, string(codexLogin(t, pick(worker, old))))
+		mustWrite(t, readFrom, string(codexLogin(t, pick(old, worker))))
+		mustWrite(t, latestFile, string(codexLogin(t, latest)))
+		target := codexSyncTarget(t, home, "login-race", pick(old, worker), readFrom)
+		target.Spec.Args = append(target.Spec.Args,
+			"",
+			pick("", canonical),
+			pick("", latestFile),
+			pick(latestFile, ""))
+
+		session := "login-race"
+		outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
+
+		for _, file := range []string{canonical, readFrom} {
+			held, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireEqual(t, codexLogin(t, latest), held, file)
+		}
+		var outcome *core.CredentialSyncOutcome
+		for index := range outcomes {
+			if outcomes[index].SessionID == "login-race" {
+				outcome = &outcomes[index]
+			}
+		}
+		if outcome == nil || outcome.Failure != nil {
+			t.Fatalf("%#v", outcomes)
+		}
+		expected := core.CredentialSyncActionPushed
+		if pushRace {
+			expected = core.CredentialSyncActionPulled
+		}
+		requireEqual(t, []core.CredentialSyncAction{expected}, outcome.Actions, fmt.Sprintf("%#v", outcomes))
+		result := core.CredentialSyncResult{
+			ProfileID: "codex",
+			Trigger: &core.CredentialSyncCause{
+				SessionID:        "login-race",
+				Ordinal:          1,
+				Reason:           core.CredentialSyncReasonAuthenticationFailure,
+				LoginFingerprint: nil,
+			},
+			Outcomes: outcomes,
+		}
+		profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+		var rejected core.RejectedLogins
+		rejected.Observe(&result, &profile)
+		if refusal, refused := rejected.Refusal("codex"); refused {
+			t.Fatalf("the login was refused: %s", refusal)
+		}
+	}
+}
+
+// shortLivedExecutor answers every command with assumed-role credentials that
+// expire in three seconds.
+type shortLivedExecutor struct {
+	core.CommandExecutorDefaults
+}
+
+func (shortLivedExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
+func (e shortLivedExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.CancellationRequested()
+}
+
+func (e shortLivedExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e shortLivedExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e shortLivedExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e shortLivedExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (shortLivedExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	var recorded map[string]any
+	if err := json.Unmarshal([]byte(targets.TestFixturesAssumeRole), &recorded); err != nil {
+		return core.CommandOutput{}, err
+	}
+	recorded["Credentials"].(map[string]any)["Expiration"] = time.Now().Add(3 * time.Second).UTC().Format("2006-01-02T15:04:05+00:00")
+	stdout, err := core.SerdeJSON(recorded)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
+}
+
+func TestTheCredentialCacheIsSweptOnTheScheduleEvenWithNoSessions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		role := RoleConfig()
+		source := core.AwsCredentialSource{
+			Environment: map[string]string{"AWS_PROFILE": "bedrock"},
+			Role:        &role,
+			Mints:       true,
+		}
+		cache := targets.AwsCredentialCacheShared()
+		if _, err := cache.CredentialsFor("swept-last-session", &source, shortLivedExecutor{}, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if !cache.Holds("swept-last-session") {
+			t.Fatal("the cache does not hold the credentials")
+		}
+		// Its credentials expire; no session is left to sync.
+		time.Sleep(3300 * time.Millisecond)
+		coordinator := SpawnCredentialSyncCoordinator(context.Background())
+		// Let the coordinator start its schedule before the clock moves.
+		time.Sleep(time.Millisecond)
+		time.Sleep(core.SyncInterval + time.Second)
+		time.Sleep(50 * time.Millisecond)
+		coordinator.Close()
+		synctest.Wait()
+		if cache.Holds("swept-last-session") {
+			t.Fatal("the expired credentials were not swept")
+		}
+	})
+}
+
+func TestAwsErrorsAreLabelledByTheBranchThatFailed(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	// The worker drops the connection when asked to install.
+	mustWrite(t, filepath.Join(root, "install-fails"), "")
+	granting := GrantingAwsCli(root)
+	installing := AwsSyncSession(home, root, token, granting)
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{installing}, nil)
+	failure, _ := outcomes[0].FailureText()
+	if !strings.Contains(failure, "AWS credentials install") {
+		t.Fatalf("%s", failure)
+	}
+	if strings.Contains(failure, "withdrawal") {
+		t.Fatalf("%s", failure)
+	}
+
+	// A refused role with a worker that cannot withdraw is the other label.
+	refusing := refusingAwsCli(t, root)
+	mustWrite(t, filepath.Join(root, "remove-fails"), "")
+	if err := os.WriteFile(filepath.Join(root, "aws"), []byte(`{"Version":1,"AccessKeyId":"AKIA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withdrawing := AwsSyncSession(home, root, token, refusing)
+	outcomes = reconcileProfile(context.Background(), []core.CredentialSyncTarget{withdrawing}, nil)
+	// The refused mint and the withdrawal that failed are both said, in one
+	// failure for the step, the withdrawal first.
+	failure, _ = outcomes[0].FailureText()
+	if len(outcomes[0].StepFailures) != 1 {
+		t.Fatalf("%s", failure)
+	}
+	withdrawal := strings.Index(failure, "AWS credentials withdrawal")
+	mint := strings.Index(failure, "AccessDenied")
+	if withdrawal < 0 || mint < 0 {
+		t.Fatalf("%s", failure)
+	}
+	if withdrawal >= mint {
+		t.Fatalf("%s", failure)
+	}
+}
+
+// slowCountingAwsCli is GrantingAwsCli that takes millis to answer and counts
+// its calls in `mints`, next to the stub.
+func slowCountingAwsCli(t *testing.T, dir string, millis uint32) string {
+	t.Helper()
+	bin := GrantingAwsCli(dir)
+	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\necho x >> %s\n/bin/sleep %v\nexec /bin/cat %s\n",
+		filepath.Join(dir, "mints"), float64(millis)/1000.0, filepath.Join(dir, "granted.json")))
+	return bin
+}
+
+func TestASessionThatIsNoLongerCurrentIsNotMintedFor(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	// The session records on disk decide: an empty instance of its own, so the
+	// developer's is never read.
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(scratch, "config"))
+	t.Setenv("MJ_DATA_DIR", filepath.Join(scratch, "data"))
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := slowCountingAwsCli(t, scratch, 0)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "gone-session", nil)
+	// No daemon says it is current, and nothing on disk lists it.
+	sessionsAreNotCurrent.Store(true)
+	defer sessionsAreNotCurrent.Store(false)
+
+	_, result := AwsCycle(context.Background(), directAccess(), &target, DefaultAwsCycleOptions())
+
+	if exists(filepath.Join(scratch, "mints")) {
+		t.Fatalf("AssumeRole was called: %v, %v", result.Value != nil, result.Err)
+	}
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials were installed")
 	}
 }
