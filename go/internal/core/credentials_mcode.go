@@ -258,18 +258,10 @@ func mcodeReadLocked(path string) ([]byte, error) {
 	if version, ok := jvUint64(jvGet(payload, "schemaVersion")); !ok || version != 1 {
 		return nil, errors.New("invalid mcode credential store")
 	}
-	key, err := mcodeRecordKey(path)
-	if err != nil {
-		return nil, err
-	}
-	records, _ := jvGet(payload, "records")
-	token, ok := jvGet(records, key)
-	if !ok {
-		return nil, errors.New("mcode credential record is not ready")
-	}
-	// Every reader and writer holds mcode's lock, so a record without a state
-	// is a write interrupted between its two renames (mcode itself writes the
-	// state first). Report it absent so the next install replaces it.
+	// Every reader and writer holds mcode's lock, so a store without a state
+	// is a write or staged copy interrupted between its two renames (mcode
+	// itself writes the state first). Report it absent so the next install
+	// replaces it.
 	stateBytes, err := os.ReadFile(mcodeStatePath(path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -280,6 +272,15 @@ func mcodeReadLocked(path string) ([]byte, error) {
 	state, err := jsonvalue.Parse(stateBytes)
 	if err != nil {
 		return nil, fmt.Errorf("parse mcode auth state: %w", err)
+	}
+	key, err := mcodeRecordKey(path)
+	if err != nil {
+		return nil, err
+	}
+	records, _ := jvGet(payload, "records")
+	token, ok := jvGet(records, key)
+	if !ok {
+		return nil, errors.New("mcode credential record is not ready")
 	}
 	status, _ := jvString(jvGet(state, "status"))
 	stateGeneration, stateHas := jvGet(state, "generation")
@@ -312,9 +313,10 @@ func mcodeFingerprint(bytes []byte) string {
 }
 
 // mcodeWriteLocked writes bytes as this data directory's record while the
-// caller holds the lock. soleRecord drops every other record in the same
-// write, for a staged copy re-keyed to a new path.
-func mcodeWriteLocked(lock *mcodeLock, path string, bytes []byte, soleRecord bool) error {
+// caller holds the lock. A namespace file belongs to one data directory,
+// whose path keys its record, so any other record is a copy's stale key from
+// another path and is dropped in the same write.
+func mcodeWriteLocked(lock *mcodeLock, path string, bytes []byte) error {
 	value, err := jsonvalue.Parse(bytes)
 	if err != nil {
 		return fmt.Errorf("parse mcode credentials: %w", err)
@@ -420,9 +422,7 @@ func mcodeWriteLocked(lock *mcodeLock, path string, bytes []byte, soleRecord boo
 		}
 		token.Set("generation", generation)
 	}
-	if soleRecord {
-		records = jsonvalue.Object{}
-	}
+	records = jsonvalue.Object{}
 	state := jsonvalue.Object{
 		{Key: "schemaVersion", Value: int64(2)},
 		{Key: "status", Value: "authenticated"},
@@ -521,7 +521,7 @@ func mcodeRelocateStaged(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := mcodeWriteLocked(lock, path, encoded, true); err != nil {
+	if err := mcodeWriteLocked(lock, path, encoded); err != nil {
 		return err
 	}
 	return lock.Check()

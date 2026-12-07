@@ -176,7 +176,18 @@ func TestCopiedLoginIsRekeyedForTheTargetDataDirectory(t *testing.T) {
 	if _, _, err := ReadCredentialFile(HarnessKindMcode, destination); err == nil {
 		t.Fatal("a copy keyed for another data directory must not read")
 	}
+	// A copy that lost its state on the way reads as absent under the
+	// source's key too, so the canonical login can repair it.
+	if err := os.Remove(filepath.Join(filepath.Dir(destination), "auth-state.json")); err != nil {
+		t.Fatal(err)
+	}
 	if err := mcodeRelocateStaged(destination); err != nil {
+		t.Fatal(err)
+	}
+	if absent, _, err := ReadCredentialFile(HarnessKindMcode, destination); err != nil || absent.Present {
+		t.Fatalf("a copy without its state must read as absent: present %v, err %v", absent.Present, err)
+	}
+	if err := WriteCredentialFile(HarnessKindMcode, destination, login); err != nil {
 		t.Fatal(err)
 	}
 	_, read, err := ReadCredentialFile(HarnessKindMcode, destination)

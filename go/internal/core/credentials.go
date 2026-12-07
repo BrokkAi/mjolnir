@@ -831,7 +831,7 @@ func WriteCredentialFile(kind HarnessKind, path string, bytes []byte) error {
 		if err := lock.Check(); err != nil {
 			return err
 		}
-		if err := mcodeWriteLocked(lock, path, bytes, false); err != nil {
+		if err := mcodeWriteLocked(lock, path, bytes); err != nil {
 			return err
 		}
 		return lock.Check()

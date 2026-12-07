@@ -235,7 +235,7 @@ func installMcodeCredentials(kind HarnessKind, path string, bytes []byte, policy
 		if err := lock.Check(); err != nil {
 			return CredentialInstall{}, err
 		}
-		if err := mcodeWriteLocked(lock, path, bytes, false); err != nil {
+		if err := mcodeWriteLocked(lock, path, bytes); err != nil {
 			return CredentialInstall{}, err
 		}
 		if err := lock.Check(); err != nil {
