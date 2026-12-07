@@ -1407,15 +1407,129 @@ fn recorded_origin(checkout: &Path, value: &str) -> Result<String> {
             .any(|component| component == std::path::Component::ParentDir)
     {
         // `..` must resolve as Git resolves it, through symlinks, and must not
-        // route through the clone that teardown removes. Spellings without
-        // `..` stay as configured, which keeps pushInsteadOf prefixes intact.
+        // route through the checkout that teardown removes. A spelling outside
+        // the checkout stays as configured so Git's transport and any
+        // insteadOf/pushInsteadOf prefix resolve the same repository at restore.
         // A path that doesn't exist here is not a local repository (Git may
         // rewrite it with insteadOf), so it keeps its configured spelling.
-        if let Ok(path) = fs::canonicalize(path) {
+        let anchor = if checkout.is_absolute() {
+            checkout.to_path_buf()
+        } else {
+            std::path::absolute(checkout)?
+        };
+        if path.starts_with(&anchor)
+            && let Ok(path) = fs::canonicalize(path)
+        {
             return redact_snapshot_url(path.to_str().context("Git origin is not UTF-8")?);
         }
     }
     redact_snapshot_url(&resolved)
+}
+
+/// A recorded snapshot origin after resolving which kind of source it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedOrigin {
+    /// A network Git URL, passed to Git as written.
+    Network(String),
+    /// A repository on the target's filesystem.
+    Local(LocalRecordedOrigin),
+}
+
+impl RecordedOrigin {
+    /// The string Git must receive for clone, fetch and transport probes.
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Network(url) => url,
+            Self::Local(origin) => &origin.url,
+        }
+    }
+}
+
+/// A local origin with two views of the same spelling: the string Git receives
+/// (which keeps `..` and file-URL spelling so transport and rewrite rules see
+/// what capture recorded) and the path used for direct object probes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalRecordedOrigin {
+    pub url: String,
+    pub path: PathBuf,
+}
+
+/// Resolve a recorded origin into the source Git will actually reach.
+///
+/// An absolute local path keeps its `.`/`..` spelling, so `git clone`,
+/// `git ls-remote` and a later `git fetch` resolve symlinks exactly as Git
+/// does. A relative legacy origin is anchored lexically at `checkout`: the
+/// checkout does not exist yet during a staging restore, and verification has
+/// always interpreted those spellings that way. File URLs keep their spelling
+/// as well; their filesystem path is decoded here without URL dot-segment
+/// normalization, which would disagree with Git (for example
+/// `file:///srv/session/../origin.git` resolves through a `session` symlink).
+pub fn resolve_recorded_origin(origin: &str, checkout: &Path) -> Result<RecordedOrigin> {
+    if mj_core::remote_git::validate_network_url(origin).is_ok() {
+        return Ok(RecordedOrigin::Network(origin.to_owned()));
+    }
+    if origin
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+    {
+        return Ok(RecordedOrigin::Local(LocalRecordedOrigin {
+            url: origin.to_owned(),
+            path: file_url_path(origin)?,
+        }));
+    }
+    if mj_core::target_path::is_absolute_on_host_or_target(Path::new(origin)) {
+        let path = PathBuf::from(origin);
+        return Ok(RecordedOrigin::Local(LocalRecordedOrigin {
+            url: origin.to_owned(),
+            path,
+        }));
+    }
+    if relative_local_remote(origin) {
+        // Generations published before absolute recording stored a path
+        // relative to the checkout. The checkout does not exist yet while a
+        // staging clone is restored, so anchor it lexically at the final
+        // location; verification has always interpreted these spellings this
+        // way. New generations record an absolute path and keep their `..`.
+        let joined = mj_core::target_path::join(checkout, Path::new(origin));
+        let url = mj_core::target_path::text(&mj_core::target_path::normalize(&joined));
+        let path = PathBuf::from(&url);
+        return Ok(RecordedOrigin::Local(LocalRecordedOrigin { url, path }));
+    }
+    mj_core::remote_git::validate_network_url(origin)?;
+    unreachable!("network URL validation either accepts or refuses an origin")
+}
+
+/// The filesystem path a `file://` URL names, keeping dot segments and the
+/// percent-decoding Git applies. A single-slash `file:` spelling is not a local
+/// URL to Git (it becomes an scp-like `file:` host), so only `file://` is read.
+fn file_url_path(origin: &str) -> Result<PathBuf> {
+    let rest = origin
+        .get(7..)
+        .context("a local Git file URL must use file://")?;
+    let slash = rest
+        .find('/')
+        .context("a local Git file URL must contain an absolute path")?;
+    let host = &rest[..slash];
+    let encoded = &rest[slash..];
+    let decoded = percent_encoding::percent_decode_str(encoded)
+        .decode_utf8()
+        .context("a local Git file URL path is not UTF-8")?;
+    #[cfg(windows)]
+    {
+        let bytes = decoded.as_bytes();
+        if decoded.starts_with('/')
+            && bytes.get(1).is_some_and(|byte| byte.is_ascii_alphabetic())
+            && bytes.get(2) == Some(&b':')
+        {
+            return Ok(PathBuf::from(&decoded[1..]));
+        }
+        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+            return Ok(PathBuf::from(format!("//{host}{decoded}")));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = host;
+    Ok(PathBuf::from(decoded.as_ref()))
 }
 /// Resolve .gitmodules URLs against the only remote restore recreates: origin.
 pub(crate) fn resolve_submodule_url(
@@ -4639,20 +4753,41 @@ pub fn restore_workspace_snapshot(
     snapshot: &WorkspaceSnapshot,
     destination: &Path,
 ) -> Result<Vec<String>> {
+    restore_workspace_snapshot_at(runner, snapshot, destination, destination)
+}
+
+/// [`restore_workspace_snapshot`] for a caller that restores into a staging
+/// directory and later publishes it at another path. `origin_base` anchors a
+/// relative recorded origin at the checkout's final location, so the seed,
+/// restore fetch and later fetches resolve the same repository.
+pub fn restore_workspace_snapshot_at(
+    runner: &dyn GitCommandRunner,
+    snapshot: &WorkspaceSnapshot,
+    destination: &Path,
+    origin_base: &Path,
+) -> Result<Vec<String>> {
+    let origin = snapshot
+        .origin_url
+        .as_deref()
+        .map(|origin| {
+            resolve_recorded_origin(origin, origin_base).with_context(|| {
+                format!(
+                    "resolve snapshot origin {origin:?} against {}",
+                    origin_base.display()
+                )
+            })
+        })
+        .transpose()?;
     if snapshot.history_cutoff {
         ensure!(
-            snapshot.origin_url.is_none(),
+            origin.is_none(),
             "history-cutoff snapshot must not record an origin"
         );
     } else {
-        ensure!(
-            snapshot.origin_url.is_some(),
-            "snapshot is in-place-only; resume its raw checkout without restoring Git state"
-        );
-        let origin = snapshot
-            .origin_url
-            .as_ref()
-            .context("snapshot has no origin")?;
+        let origin = origin.as_ref().context(
+            "snapshot is in-place-only; resume its raw checkout without restoring Git state",
+        )?;
+        let origin_url = origin.url();
         // Capture saved origin with credentials redacted; the seed keeps its URL
         // as configured. Compare both redacted, so an unchanged origin keeps the
         // seed's credentialed URL and its push settings.
@@ -4664,7 +4799,7 @@ pub fn restore_workspace_snapshot(
         )?;
         let origin_changed = seeded.status != 0
             || redact_snapshot_url(String::from_utf8_lossy(&seeded.stdout).trim_end())?
-                != origin.as_str();
+                != origin_url;
         if origin_changed {
             // The seed's push URL and tracking refs describe the seed's remote.
             // Keep neither under the session's origin: a push must not reach the
@@ -4711,7 +4846,7 @@ pub fn restore_workspace_snapshot(
                     "--local",
                     "--replace-all",
                     "remote.origin.url",
-                    origin,
+                    origin_url,
                 ],
             )?;
         }
@@ -4761,7 +4896,7 @@ pub fn restore_workspace_snapshot(
         fetch_prerequisites(runner, destination, &snapshot.prerequisites).with_context(|| {
             format!(
                 "restore snapshot prerequisites from origin {:?}",
-                snapshot.origin_url.as_deref().unwrap_or_default()
+                origin.as_ref().map(RecordedOrigin::url).unwrap_or_default()
             )
         })?;
     }
@@ -6648,6 +6783,82 @@ mod tests {
         let restored = r.provision("relative-restored");
         restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
     }
+
+    #[test]
+    fn recorded_origin_resolution_keeps_network_urls_verbatim() {
+        let checkout = Path::new("/srv/session/checkout");
+        let origin = "https://example.invalid/repo.git";
+        assert_eq!(
+            resolve_recorded_origin(origin, checkout).unwrap(),
+            RecordedOrigin::Network(origin.to_owned())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recorded_origin_resolution_preserves_file_url_dot_segments() {
+        let checkout = Path::new("/srv/session/checkout");
+        let origin = "file:///srv/session/../origin.git";
+        let resolved = resolve_recorded_origin(origin, checkout).unwrap();
+        let RecordedOrigin::Local(resolved) = resolved else {
+            panic!("expected a local origin")
+        };
+        assert_eq!(resolved.url, origin);
+        assert_eq!(resolved.path, PathBuf::from("/srv/session/../origin.git"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recorded_origin_resolution_normalizes_a_legacy_relative_path() {
+        let checkout = Path::new("/srv/a/b/final");
+        let resolved = resolve_recorded_origin("../../../origin.git", checkout).unwrap();
+        let RecordedOrigin::Local(resolved) = resolved else {
+            panic!("expected a local origin")
+        };
+        assert_eq!(resolved.url, "/srv/origin.git");
+        assert_eq!(resolved.path, PathBuf::from("/srv/origin.git"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recorded_origin_preserves_a_spelling_outside_the_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        let real = temp.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::create_dir(real.join("origin.git")).unwrap();
+        std::os::unix::fs::symlink(&real, temp.path().join("link")).unwrap();
+        let spelling = format!("{}/link/../real/origin.git", temp.path().display());
+        assert_eq!(recorded_origin(&checkout, &spelling).unwrap(), spelling);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_anchors_a_legacy_relative_origin_at_the_final_checkout() {
+        let r = Repo::new();
+        let mut snapshot = r.capture(&CheckoutOwnership::Managed);
+        // This generation predates absolute recording. The checkout does not
+        // exist yet while the staging clone is restored, so resolution must be
+        // anchored at the path where the clone will be published.
+        snapshot.metadata.origin_url = Some("../../../origin.git".into());
+        let final_root = r.temp.path().join("a/b/final");
+        let staging = r.temp.path().join("stage");
+        git(
+            r.temp.path(),
+            &["init", "--quiet", staging.to_str().unwrap()],
+        );
+        restore_workspace_snapshot_at(&FileGit, &snapshot, &staging, &final_root).unwrap();
+        assert_eq!(
+            git(&staging, &["config", "--get", "remote.origin.url"]),
+            r.temp.path().join("origin.git").to_string_lossy()
+        );
+        assert_eq!(
+            git(&staging, &["rev-parse", "HEAD"]),
+            snapshot.head.commit()
+        );
+    }
+
     #[test]
     fn live_capture_uses_accepted_origin_after_remote_is_removed() {
         let r = Repo::new();

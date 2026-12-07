@@ -1,0 +1,140 @@
+//go:build unix
+
+// Port of the Unix-only tests in mj-checkpoint/src/archive/git.rs
+// (review_record_tests).
+
+package checkpoint
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// Hard-won: #1762: a locked external worktree can have an inaccessible parent.
+func TestWorktreeLockedExternalInaccessibleParentIsSkipped(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "repo")
+	parent := filepath.Join(temp, "parent")
+	for _, directory := range []string{root, parent} {
+		if err := os.Mkdir(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := gitBytes(SystemGit{}, root, []string{"init", "-q"}, nil, "init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitBytes(SystemGit{}, root, []string{
+		"-c", "user.name=Test", "-c", "user.email=test@example.test",
+		"commit", "--allow-empty", "-m", "initial",
+	}, nil, "commit"); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(parent, "locked-wt")
+	for _, verb := range []string{"add", "lock"} {
+		output, err := SystemGit{}.Run(root, &GitCommand{Arguments: []string{"worktree", verb, outside}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status != 0 {
+			t.Fatalf("worktree %s: status %d: %s", verb, output.Status, output.Stderr)
+		}
+	}
+	if err := os.Chmod(parent, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	_, canonicalizeErr := core.Canonicalize(outside)
+	accessible := canonicalizeErr == nil
+	var worktrees []linkedWorktreeDirectory
+	var discoverErr error
+	if !accessible {
+		worktrees, discoverErr = discoverLinkedWorktreesScoped(SystemGit{}, root, worktreeScopeIncludeExternalRoot)
+	}
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !accessible {
+		if discoverErr != nil {
+			t.Fatal(discoverErr)
+		}
+		if len(worktrees) != 0 {
+			t.Fatalf("worktrees = %v", worktrees)
+		}
+	}
+}
+
+// legacyGit answers `worktree list -z` as a Git older than 2.36 does.
+type legacyGit struct{}
+
+func (legacyGit) Run(repository string, command *GitCommand) (GitOutput, error) {
+	if slices.Equal(command.Arguments, []string{"worktree", "list", "--porcelain", "-z"}) {
+		return GitOutput{Status: 129}, nil
+	}
+	return SystemGit{}.Run(repository, command)
+}
+
+// Hard-won: #1762: locked external worktrees do not require legacy Git to represent their paths.
+func TestLegacyGitLockedExternalNewlineWorktreeIsIgnored(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "repo")
+	if err := os.Mkdir(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitBytes(SystemGit{}, root, []string{"init", "-q"}, nil, "init"); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := EmptyTreeID(SystemGit{}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env [][2]string
+	for _, key := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
+		env = append(env, [2]string{key, "test@example.test"})
+	}
+	commit, err := SystemGit{}.Run(root, &GitCommand{
+		Arguments: []string{"commit-tree", tree, "-m", "initial"},
+		Env:       env,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commit.Status != 0 {
+		t.Fatalf("commit-tree status %d: %s", commit.Status, commit.Stderr)
+	}
+	commitID := strings.TrimSpace(string(commit.Stdout))
+	if _, err := gitBytes(SystemGit{}, root, []string{"update-ref", "refs/heads/main", commitID}, nil, "update ref"); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(temp, "line\nbreak")
+	add, err := SystemGit{}.Run(root, &GitCommand{
+		Arguments: []string{"worktree", "add", "--detach", outside, commitID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if add.Status != 0 {
+		t.Fatalf("worktree add status %d: %s", add.Status, add.Stderr)
+	}
+	_, err = discoverLinkedWorktreesScoped(legacyGit{}, root, worktreeScopeIncludeExternalRoot)
+	if err == nil || !strings.Contains(err.Error(), "upgrade Git to 2.36 or newer") {
+		t.Fatalf("error = %v", err)
+	}
+	lock, err := SystemGit{}.Run(root, &GitCommand{Arguments: []string{"worktree", "lock", outside}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock.Status != 0 {
+		t.Fatalf("worktree lock status %d: %s", lock.Status, lock.Stderr)
+	}
+	worktrees, err := discoverLinkedWorktreesScoped(legacyGit{}, root, worktreeScopeIncludeExternalRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(worktrees) != 0 {
+		t.Fatalf("worktrees = %v", worktrees)
+	}
+}
