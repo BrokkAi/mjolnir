@@ -5849,12 +5849,26 @@ async fn destroying_preserves_worker_mailbox_acceptance() {
         true,
     )
     .unwrap();
+    assert!(
+        mj_controller::database::begin_mailbox_attempt(
+            &event.key,
+            "worker-receipt",
+            "test-attempt"
+        )
+        .unwrap()
+    );
     let mut child = mj_controller::database::load_session_record("child-1")
         .unwrap()
         .unwrap();
     child.state = SessionState::Destroying;
     mj_controller::database::save_lifecycle_session(&child).unwrap();
-    record_mailbox_receipt(&event.key, "worker-receipt", 42).unwrap();
+    mj_controller::database::mark_mailbox_event_accepted_for_attempt(
+        &event.key,
+        "worker-receipt",
+        42,
+        "test-attempt",
+    )
+    .unwrap();
     assert_eq!(
         mj_controller::database::mailbox_delivery_state("child-1", &event.key).unwrap(),
         mj_controller::database::MailboxDeliveryState::Accepted(42)
@@ -7458,9 +7472,6 @@ async fn outbox_prunes_pending_messages_for_stopped_children_only() {
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
     store_parent_and_child("child-1");
-    let mut stopped_child = parent_record("child-1", "helper");
-    stopped_child.state = SessionState::Stopped;
-    mj_controller::database::save_session(&stopped_child).unwrap();
     let mut stopped_parent = parent_record("parent-1", "parent");
     stopped_parent.state = SessionState::Stopped;
     mj_controller::database::save_session(&stopped_parent).unwrap();
@@ -7484,9 +7495,12 @@ async fn outbox_prunes_pending_messages_for_stopped_children_only() {
         )
         .unwrap();
     };
-    enqueue("subagent-message-pending", "child-1", "parent", true);
     enqueue("subagent-message-delivered", "child-1", "parent", true);
     record_mailbox_receipt("subagent-message-delivered", "mailbox-delivered", 1).unwrap();
+    let mut stopped_child = parent_record("child-1", "helper");
+    stopped_child.state = SessionState::Stopped;
+    mj_controller::database::save_session(&stopped_child).unwrap();
+    enqueue("subagent-message-pending", "child-1", "parent", true);
     enqueue("api:parent-1:keep-for-resume", "parent-1", "api", false);
 
     assert_eq!(

@@ -3470,7 +3470,14 @@ pub fn save_startup_cleanup_outcome(session: &SessionRecord, archive: bool) -> R
             super::mailbox::settle_recipient_mailbox_with(
                 &tx,
                 &session.id,
-                "child startup failed and was archived; queued message was not delivered",
+                &super::mailbox::terminal_parent_message_failure(
+                    session.state,
+                    session.last_error.as_deref(),
+                    true,
+                )
+                .unwrap_or_else(|| {
+                    "child startup failed and was archived; queued message was not delivered".into()
+                }),
                 mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail,
             )?;
         }

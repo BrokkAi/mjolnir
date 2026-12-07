@@ -12316,17 +12316,11 @@ fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
             connection.execute("UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id=?1", [id]).unwrap();
         }
         record_permanent_child_close_intent(id).unwrap();
-        let expected_kind = if matches!(
-            initial,
-            SessionState::Disconnected
-                | SessionState::Checkpointing
-                | SessionState::Error
-                | SessionState::Closing
-                | SessionState::Parked
-        ) {
-            None
-        } else {
+        let expected_kind = if matches!(expected, SessionState::Destroying | SessionState::Stopped)
+        {
             Some(mj_core::state::move_machine::CloseKind::Close)
+        } else {
+            None
         };
         for _ in 0..2 {
             let snapshot = actor_submission_check(id, None).unwrap();

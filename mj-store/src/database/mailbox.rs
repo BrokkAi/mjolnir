@@ -433,9 +433,10 @@ fn enqueue_mailbox_event_with_attempt(
                         | SessionState::Lost,
                     ),
                 ) => Some("target session cannot receive messages"),
-                (_, Some(SessionState::Error | SessionState::StartupCleanup)) => {
-                    Some("target session is unavailable and cannot receive messages")
-                }
+                (
+                    mj_core::mailbox::MailboxEventBody::SessionMessage { .. },
+                    Some(SessionState::Error | SessionState::StartupCleanup),
+                ) => Some("target session is unavailable and cannot receive messages"),
                 _ => None,
             };
             if let Some(reason) = reason {
@@ -796,7 +797,7 @@ pub(super) fn settle_recipient_mailbox_with(
     Ok(removed)
 }
 
-fn terminal_parent_message_failure(
+pub(super) fn terminal_parent_message_failure(
     state: SessionState,
     error: Option<&str>,
     archived: bool,
@@ -820,7 +821,10 @@ fn settle_failed_parent_messages_with(
     settle_recipient_mailbox_with(
         connection,
         &session.id,
-        "child startup failed",
+        &terminal_parent_message_failure(session.state, session.last_error.as_deref(), true)
+            .unwrap_or_else(|| {
+                "child startup failed and was archived; queued message was not delivered".into()
+            }),
         mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail,
     )?;
     Ok(())
@@ -1161,6 +1165,61 @@ mod tests {
     use mj_core::relay::{
         RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation, relay_event_digest,
     };
+
+    #[test]
+    fn mailbox_startup_failure_receipt_preserves_cause_in_both_orders() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        const CHILD: &str = "MJ_TEST_STARTUP_FAILURE_RECEIPT_ORDER";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mailbox_startup_failure_receipt_preserves_cause_in_both_orders",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        for state in [SessionState::Error, SessionState::StartupCleanup] {
+            for cleanup_first in [false, true] {
+                let id = format!("child-{state:?}-{cleanup_first}");
+                let mut session = super::super::tests::session(&id, "project");
+                session.state = SessionState::Provisioning;
+                save_session(&session).unwrap();
+                let event = mj_core::mailbox::MailboxEvent {
+                    key: format!("subagent-message-{id}"),
+                    source: "parent".into(),
+                    wake: true,
+                    created_at_ms: 1,
+                    body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                        text: "hello".into(),
+                    },
+                };
+                let json = serde_json::to_string(&event).unwrap();
+                let enqueue = || enqueue_mailbox_event(&event.key, &id, &json, true, true);
+                if !cleanup_first {
+                    assert_eq!(enqueue().unwrap(), Enqueued::Inserted);
+                }
+                session.state = state;
+                session.last_error = Some("checkout missing".into());
+                save_startup_cleanup_outcome(&session, true).unwrap();
+                if cleanup_first {
+                    assert!(
+                        enqueue()
+                            .unwrap_err()
+                            .to_string()
+                            .contains("child startup failed: checkout missing")
+                    );
+                }
+                assert_eq!(
+                    mailbox_delivery_state(&id, &event.key).unwrap(),
+                    MailboxDeliveryState::Failed("child startup failed: checkout missing".into())
+                );
+            }
+        }
+    }
 
     #[test]
     fn mailbox_attempt_admission_serializes_with_permanent_close() {
