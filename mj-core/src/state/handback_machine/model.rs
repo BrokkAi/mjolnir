@@ -594,6 +594,7 @@ fn settlement_properties_with_retention_eviction() {
     checker.assert_properties();
 }
 
+// Known defect: #1808: daemon and local handbacks can produce different reports for one turn.
 #[test]
 fn known_defect_daemon_then_local_retry_can_use_two_reports() {
     let started = std::time::Instant::now();
@@ -612,6 +613,7 @@ fn known_defect_daemon_then_local_retry_can_use_two_reports() {
     println!("{:?}", checker.assert_any_discovery("one_handback_text"));
 }
 
+// Known defect: #1809: a lost peer acknowledgement can outlive both dedup windows.
 #[test]
 fn known_defect_lost_ack_after_retention_can_deliver_twice() {
     let started = std::time::Instant::now();

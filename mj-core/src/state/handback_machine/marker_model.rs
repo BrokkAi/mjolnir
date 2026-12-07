@@ -125,6 +125,7 @@ impl Model for MarkerModel {
         ]
     }
 }
+// #1810: a conditional same-ordinal marker replacement can skip a stale correction.
 #[test]
 fn same_ordinal_marker_replacement_can_skip_a_stale_correction() {
     let started = std::time::Instant::now();
