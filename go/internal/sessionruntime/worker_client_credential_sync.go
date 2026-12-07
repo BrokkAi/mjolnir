@@ -249,11 +249,11 @@ type profileObservation struct {
 
 func NewCredentialWakes() *CredentialWakes {
 	// Rust's `watch::channel(..).0` keeps no receiver: both are read by
-	// whoever subscribes.
-	events, eventsRx := NewWatch(map[string]struct{}{})
-	eventsRx.Close()
-	updates, updatesRx := NewWatch(uint64(0))
-	updatesRx.Close()
+	// whoever subscribes. The first receiver is left unclosed rather than
+	// dropped: closing the last receiver of a Go watch ends the senders'
+	// "no receivers" signal for good, and these are subscribed to later.
+	events, _ := NewWatch(map[string]struct{}{})
+	updates, _ := NewWatch(uint64(0))
 	return &CredentialWakes{events: events, profileUpdates: updates, profiles: map[string]*profileOwnership{}}
 }
 
@@ -2426,8 +2426,7 @@ type ProfileLogin struct {
 // NewProfileLogin makes a profile's login owner. events is where it reports
 // a pull (nil: nowhere).
 func NewProfileLogin(events *core.Unbounded[PassEvent], rejected *DeliveryRegistry) *ProfileLogin {
-	current, receiver := NewWatch[*Result[*CanonicalLogin]](nil)
-	receiver.Close()
+	current, _ := NewWatch[*Result[*CanonicalLogin]](nil)
 	return &ProfileLogin{
 		decide:   make(chan struct{}, 1),
 		current:  current,
