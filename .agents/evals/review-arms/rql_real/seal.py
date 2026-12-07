@@ -6,9 +6,9 @@ from pathlib import Path
 import subprocess
 
 try:
-    from .settings import child_environment, host_settings
+    from .bifrost import host_settings, launch
 except ImportError:  # Standalone CLI.
-    from settings import child_environment, host_settings
+    from bifrost import host_settings, launch
 
 
 def git(root, *args, check=True):
@@ -51,18 +51,27 @@ def seal(mirror, root, intro, fix, binary, cache, *, settings=None):
 def prewarm(root, intro, binary, cache, *, settings=None):
     # Step 1 saw 24/52 calls reach 60 seconds; 300 seconds completed them.
     # Prewarming uses 600 seconds unless the host explicitly supplies a budget.
-    env = child_environment(cache, host_settings() if settings is None else settings, '600')
+    settings = host_settings() if settings is None else settings
     def run_query(query):
-        result = subprocess.run([str(binary), '--root', str(root), '--tool', 'query_code',
-                                 '--args', json.dumps(query)], env=env, check=True,
-                                stdout=subprocess.PIPE, text=True)
-        payload = json.loads(result.stdout)
+        process = launch(binary, ['--root', str(root), '--tool', 'query_code', '--args', json.dumps(query)],
+                         cache, settings, '600', stdout=subprocess.PIPE, text=True)
+        stdout, _ = process.communicate()
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, process.args, output=stdout)
+        payload = json.loads(stdout)
         if payload.get('isError'):
-            raise RuntimeError(f"Bifrost prewarm query failed: {result.stdout}")
+            raise RuntimeError(f"Bifrost prewarm query failed: {stdout}")
 
     run_query({'match': {'kind': 'callable'}, 'limit': 1})
     changed = git(root, 'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', intro).stdout
-    rust_file = next((name for name in changed.split('\0') if name.endswith('.rs') and (root / name).is_file()), None)
+    rust_files = [name for name in changed.split('\0') if name.endswith('.rs') and (root / name).is_file()]
+    def is_test_file(name):
+        path = Path(name)
+        return ('tests' in path.parts or path.name == 'tests.rs' or path.name.endswith('_test.rs')
+                or path.name.startswith('test_'))
+    rust_file = next((name for name in rust_files if not is_test_file(name)), None)
+    if rust_file is None and rust_files:
+        rust_file = rust_files[0]
     if rust_file:
         query = {'where': [rust_file], 'match': {'kind': 'callable'},
                  'steps': [{'op': 'procedure_of'}, {'op': 'guarded_paths', 'event': 'call', 'depth': 0}],

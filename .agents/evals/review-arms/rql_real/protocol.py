@@ -75,7 +75,7 @@ def reply(request_id, result=None, *, error=None):
         callback(True)
 
 
-def mcp_preflight(command, *, env=None, readiness=False, startup_seconds=60, readiness_seconds=600,
+def mcp_preflight(command=None, *, process=None, env=None, readiness=False, startup_seconds=60, readiness_seconds=600,
                   readiness_id="__review_arms_preflight__"):
     """Read the MCP handshake and optional readiness response before closing stdin."""
     messages = [
@@ -88,7 +88,8 @@ def mcp_preflight(command, *, env=None, readiness=False, startup_seconds=60, rea
         {"id": 2, "method": "tools/list"},
     ]
     request = "".join(json.dumps({"jsonrpc": "2.0", **message}) + "\n" for message in messages)
-    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    if process is None:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
     replies = {}

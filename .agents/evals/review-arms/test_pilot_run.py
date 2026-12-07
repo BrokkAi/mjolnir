@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -1664,7 +1665,8 @@ if not (attempt / "recover").exists():
                   "binary_version": "test", "bifrost_environment": {
                       "BIFROST_OPEN_SEMANTIC_PACK_BUNDLE": "/host/bundle",
                       "BIFROST_POLICY_PACK_ROOT": "/host/policies",
-                      "BIFROST_OPEN_PACKS_DISABLE": "1"}}
+                      "BIFROST_OPEN_PACKS_DISABLE": "1",
+                      "BIFROST_SEMANTIC_PACK_CATALOG": "/host/catalog"}}
         with unittest.mock.patch.dict(os.environ, {"RQL_TRANSPORT_CONFIG": str(transport),
                                                    "RQL_AUTHORIZED_KEYS": str(authorized)}):
             key = installer.host_assignment(record, revoke=False)
@@ -1672,14 +1674,13 @@ if not (attempt / "recover").exists():
             host_entry = json.loads(transport.read_text())["sessions"][sid]
             self.assertEqual(host_entry["root"], record["root"])
             self.assertEqual(host_entry["bifrost_environment"], record["bifrost_environment"])
-            fake_systemd = self.root / "systemd-run"
-            command_log = self.root / "systemd-argv.json"
-            fake_systemd.write_text(f'#!/usr/bin/env python3\nimport json, pathlib, sys\npathlib.Path({str(command_log)!r}).write_text(json.dumps(sys.argv[1:]))\n')
-            fake_systemd.chmod(0o755)
-            subprocess.run([sys.executable, str(script.with_name("serve.py")), str(transport), sid],
-                           check=True, env={**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]})
-            argv = json.loads(command_log.read_text())
+            with unittest.mock.patch.object(sys, "argv", [str(script.with_name("serve.py")), str(transport), sid]), \
+                 unittest.mock.patch("os.execvp", side_effect=RuntimeError("intercepted")) as executed:
+                with self.assertRaisesRegex(RuntimeError, "intercepted"):
+                    runpy.run_path(str(script.with_name("serve.py")), run_name="__main__")
+            argv = executed.call_args.args[1]
             self.assertEqual(json.loads(argv[argv.index("--bifrost-environment") + 1]), record["bifrost_environment"])
+            self.assertNotIn("systemd-run", argv)
             self.assertIn("serve-bifrost.sh", authorized.read_text())
             self.assertIn(sid, authorized.read_text())
             installer.host_assignment(record, revoke=True)
@@ -1795,10 +1796,10 @@ for line in sys.stdin:
         if any(event & select.POLLHUP for _, event in poller.poll(0)):
             sys.exit(42)
         result = {'tools': [{'name': name, 'description': 'x' * 5000}
-                            for name in json.loads(os.environ['TEST_TOOLS'])]}
+                            for name in json.loads(os.environ['BIFROST_TEST_TOOLS'])]}
     elif method == 'tools/call':
         count += 1
-        if os.environ['TEST_MODE'] == 'never':
+        if os.environ['BIFROST_TEST_MODE'] == 'never':
             continue
         result = {'structuredContent': {'results': []}}
     else:
@@ -1810,9 +1811,9 @@ for line in sys.stdin:
                    '--root', str(self.root), '--cache', str(self.root / 'cache'), '--log', str(self.root / 'log'),
                    '--session', 'test', '--diff', 'test', '--base', 'base', '--intro', 'intro',
                    '--binary-sha256', 'test', '--binary-version', 'test']
-        with unittest.mock.patch.dict(os.environ, {"TEST_TOOLS": json.dumps(sorted(client.TOOLS)), "TEST_MODE": "ready"}):
+        with unittest.mock.patch.dict(os.environ, {"BIFROST_TEST_TOOLS": json.dumps(sorted(client.TOOLS)), "BIFROST_TEST_MODE": "ready"}):
             self.assertEqual(set(client.preflight(command, sorted(client.TOOLS))), client.TOOLS)
-        with unittest.mock.patch.dict(os.environ, {"TEST_TOOLS": json.dumps(sorted(client.TOOLS)), "TEST_MODE": "never"}):
+        with unittest.mock.patch.dict(os.environ, {"BIFROST_TEST_TOOLS": json.dumps(sorted(client.TOOLS)), "BIFROST_TEST_MODE": "never"}):
             with self.assertRaisesRegex(ValueError, "readiness probe timed out before writer admission"):
                 client.preflight(command, sorted(client.TOOLS))
 

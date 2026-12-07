@@ -402,7 +402,7 @@ def expected_tools(arm):
 def real_assignment(args, diff, *, prewarm_existing=True):
     from rql_real import seal
     from rql_real.protocol import mcp_preflight
-    from rql_real.settings import child_environment, host_settings
+    from rql_real.bifrost import host_settings, launch
     mirror = (args.mjolnir_clone if diff["repo"] == "mjolnir" else args.bifrost_clone).resolve()
     root = args.run_root / "sealed" / diff["repo"] / diff["id"]
     cache = args.run_root / "cache" / diff["repo"]
@@ -425,9 +425,9 @@ def real_assignment(args, diff, *, prewarm_existing=True):
                 tree = seal.seal(mirror, staged, diff["intro"], diff["fix"], args.bifrost_binary, cache,
                                  settings=bifrost_environment)
                 staged.rename(root)
-        env = child_environment(cache, bifrost_environment, "300")
-        replies = mcp_preflight([str(args.bifrost_binary), "--root", str(root), "--mcp", "extended|symbol|diff"],
-                                env=env)
+        process = launch(args.bifrost_binary, ["--root", str(root), "--mcp", "extended|symbol|diff"],
+                         cache, bifrost_environment, "300", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        replies = mcp_preflight(process=process)
         catalog = {"result": replies[2]}
         if bifrost_catalog_digest(catalog) != bifrost_catalog_hash(args.bifrost_catalog):
             raise ValueError("Bifrost live catalog differs from frozen catalog")

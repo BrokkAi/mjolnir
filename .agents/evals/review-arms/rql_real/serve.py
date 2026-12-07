@@ -17,8 +17,7 @@ binary = Path(entry['binary'])
 if hashlib.sha256(binary.read_bytes()).hexdigest() != entry['binary_sha256']:
     sys.exit('Bifrost binary hash changed')
 proxy = Path(__file__).resolve().with_name('proxy.py')
-command = ['systemd-run', '--user', '--scope', '-p', 'MemoryMax=48G',
-           sys.executable, '-B', str(proxy)]
+command = [sys.executable, '-B', str(proxy)]
 for name in ('binary', 'root', 'cache', 'log', 'diff', 'base', 'intro', 'binary_sha256', 'binary_version'):
     command.extend(['--' + name.replace('_', '-'), entry[name]])
 command.extend(['--session', session, '--bifrost-environment',

@@ -127,6 +127,11 @@ class PrewarmIntegration(unittest.TestCase):
             git(repo, 'add', '.')
             git(repo, 'commit', '-qm', 'base')
             source.write_text('pub fn intro() {}\n')
+            for name in ('a/tests.rs', 'b/test_example.rs', 'c/widget_test.rs', 'd/tests/integration.rs'):
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fn test_helper() {}\n')
+                git(repo, 'add', name)
             git(repo, 'commit', '-qam', 'intro')
             intro = git(repo, 'rev-parse', 'HEAD')
             source.write_text('pub fn fixed() {}\n')
@@ -176,3 +181,36 @@ print(json.dumps({{'isError': False}}))
             calls = [json.loads(line) for line in receipt.read_text().splitlines()]
             self.assertEqual(len(calls), 5)
             self.assertNotIn('steps', calls[-1]['args'])
+            (repo / 'a/tests.rs').write_text('fn changed_test() {}\n')
+            git(repo, 'commit', '-qam', 'test-only intro')
+            test_intro = git(repo, 'rev-parse', 'HEAD')
+            (repo / 'a/tests.rs').write_text('fn fixed_test() {}\n')
+            git(repo, 'commit', '-qam', 'test-only fix')
+            test_fix = git(repo, 'rev-parse', 'HEAD')
+            sealed_repository.seal(repo, root / 'tests-sealed', test_intro, test_fix, fake, root / 'cache', settings=settings)
+            calls = [json.loads(line) for line in receipt.read_text().splitlines()]
+            self.assertEqual(calls[-1]['args']['where'], ['a/tests.rs'])
+
+    def test_launcher_scope_and_frozen_environment(self):
+        from unittest.mock import patch
+        import bifrost
+        with patch.dict(os.environ, {'BIFROST_SEMANTIC_PACK_CATALOG': '/host/catalog',
+                                    'FOO': 'must-not-reach-child', 'RUSTUP_HOME': '/host/rustup',
+                                    'CARGO_HOME': '/host/cargo'}):
+            settings = bifrost.host_settings()
+            env = bifrost.child_environment('/host/cache', settings, '600')
+            self.assertEqual(settings['BIFROST_SEMANTIC_PACK_CATALOG'], '/host/catalog')
+            self.assertEqual(env['RUSTUP_HOME'], '/host/rustup')
+            self.assertEqual(env['CARGO_HOME'], '/host/cargo')
+            self.assertNotIn('FOO', env)
+            argv = bifrost.command('/host/bifrost', ['--version'], env)
+            self.assertEqual(argv[:8], ['systemd-run', '--user', '--scope', '-p', 'MemoryMax=48G',
+                                        '-p', 'MemorySwapMax=0', 'env'])
+            self.assertIn('BIFROST_SEMANTIC_PACK_CATALOG=/host/catalog', argv)
+            self.assertNotIn('FOO=must-not-reach-child', argv)
+            self.assertEqual(argv[-2:], ['/host/bifrost', '--version'])
+            with patch.dict(os.environ, {'REVIEW_ARMS_TEST_UNSCOPED': '0'}), \
+                 patch.object(bifrost.subprocess, 'Popen') as spawn:
+                bifrost.launch('/host/bifrost', ['--version'], '/host/cache', settings, '600')
+                self.assertEqual(spawn.call_args.args[0], argv)
+                self.assertIsNone(spawn.call_args.kwargs['env'])

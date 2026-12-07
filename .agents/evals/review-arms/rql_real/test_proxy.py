@@ -462,14 +462,16 @@ for line in sys.stdin:
     if m.get('method') != 'tools/call':
         continue
     keys = ('BIFROST_OPEN_SEMANTIC_PACK_BUNDLE', 'BIFROST_POLICY_PACK_ROOT',
-            'BIFROST_OPEN_PACKS_DISABLE', 'BIFROST_MCP_REQUEST_BUDGET_SECS')
+            'BIFROST_OPEN_PACKS_DISABLE', 'BIFROST_MCP_REQUEST_BUDGET_SECS',
+            'BIFROST_SEMANTIC_PACK_CATALOG', 'FOO')
     body = {'results': [], 'environment': {key: os.environ.get(key) for key in keys}}
     print(json.dumps({'jsonrpc':'2.0', 'id':m['id'], 'result':{'structuredContent':body}}), flush=True)
 ''')
             fake.chmod(0o755)
             settings = {'BIFROST_OPEN_SEMANTIC_PACK_BUNDLE': '/host/bundle',
                         'BIFROST_POLICY_PACK_ROOT': '/host/policies',
-                        'BIFROST_OPEN_PACKS_DISABLE': '1'}
+                        'BIFROST_OPEN_PACKS_DISABLE': '1',
+                        'BIFROST_SEMANTIC_PACK_CATALOG': '/host/catalog'}
             log = root / 'log'
             args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
                     '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
@@ -477,7 +479,7 @@ for line in sys.stdin:
                     '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test',
                     '--bifrost-environment', json.dumps(settings)]
             env = dict(os.environ, BIFROST_OPEN_SEMANTIC_PACK_BUNDLE='/wrong',
-                       BIFROST_MCP_REQUEST_BUDGET_SECS='999')
+                       BIFROST_MCP_REQUEST_BUDGET_SECS='999', FOO='must-not-reach-child')
             process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
             try:
                 process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_code"}}\n')
@@ -487,7 +489,7 @@ for line in sys.stdin:
                 self.assertTrue(selector.select(15), 'proxy did not respond')
                 response = json.loads(process.stdout.readline())
                 observed = response['result']['structuredContent']['environment']
-                self.assertEqual(observed, {**settings, 'BIFROST_MCP_REQUEST_BUDGET_SECS': '300'})
+                self.assertEqual(observed, {**settings, 'BIFROST_MCP_REQUEST_BUDGET_SECS': '300', 'FOO': None})
             finally:
                 process.stdin.close()
                 self.assertEqual(process.wait(timeout=10), 0, process.stderr.read().decode())
@@ -512,3 +514,60 @@ for line in sys.stdin:
                 self.assertEqual(process.wait(timeout=10), 0, process.stderr.read().decode())
                 process.stdout.close()
                 process.stderr.close()
+
+    def test_completeness_telemetry_from_recorded_real_responses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake = root / 'fake'
+            # Flow and incomplete diff are recorded from mjolnir; the complete
+            # diff is Bifrost's output for a tiny repository compared to itself.
+            fixture_dir = Path(__file__).with_name('fixtures')
+            fake.write_text(f'''#!/usr/bin/env python3
+import json, pathlib, sys
+root = pathlib.Path({str(fixture_dir)!r})
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('method') != 'tools/call':
+        continue
+    if m.get('id') == '__review_arms_readiness__':
+        result = {{'structuredContent': {{'results': []}}}}
+    else:
+        name = m['params']['arguments']['fixture']
+        source = name.replace('-unknown', '-complete')
+        result = json.loads((root / (source + '.json')).read_text())
+        if name == 'flow-unknown':
+            result['structuredContent']['results'] = []
+        if name == 'diff-unknown':
+            del result['structuredContent']['call_analysis']['target']['complete']
+    print(json.dumps({{'jsonrpc':'2.0', 'id':m['id'], 'result':result}}), flush=True)
+''')
+            fake.chmod(0o755)
+            log = root / 'log'
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(log), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            expected = {'flow-complete': 'complete', 'flow-incomplete': 'incomplete', 'flow-unknown': 'unknown',
+                        'diff-complete': 'complete', 'diff-incomplete': 'incomplete', 'diff-unknown': 'unknown'}
+            try:
+                selector = selectors.DefaultSelector()
+                selector.register(process.stdout, selectors.EVENT_READ)
+                for index, name in enumerate(expected, 1):
+                    tool = 'flow_query' if name.startswith('flow') else 'analyze_diff'
+                    request = {'jsonrpc':'2.0', 'id':index, 'method':'tools/call',
+                               'params':{'name':tool, 'arguments':{'fixture':name}}}
+                    process.stdin.write((json.dumps(request) + '\n').encode())
+                    process.stdin.flush()
+                    self.assertTrue(selector.select(15), name)
+                    self.assertEqual(json.loads(process.stdout.readline())['id'], index)
+            finally:
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=10), 0, process.stderr.read().decode())
+                process.stdout.close()
+                process.stderr.close()
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            actual = {row['arguments']['fixture']: row['completeness'] for row in rows
+                      if row.get('delivered') is True and isinstance(row.get('arguments'), dict)
+                      and 'fixture' in row['arguments']}
+            self.assertEqual(actual, expected)

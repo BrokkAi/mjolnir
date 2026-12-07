@@ -34,7 +34,11 @@ Set these variables in the host environment that launches `pilot_run.py` if
 local packs are available. The pilot records their exact values in the writer's
 `inputs.json` and host-owned assignment; the proxy records them in telemetry and
 passes the same settings to Bifrost. Paths are host paths, not writer mounts.
-Prewarming and the live proxy use the same explicit settings.
+Prewarming and the live proxy use the same explicit settings. The assignment
+captures every host `BIFROST_*` variable, along with `PATH`, `HOME`, `LANG`,
+`LC_*`, `TMPDIR`, `RUSTUP_HOME`, and `CARGO_HOME` when set. Other ambient
+variables do not reach Bifrost. Every Bifrost process runs in its own user
+systemd scope with `MemoryMax=48G` and `MemorySwapMax=0`.
 
 - `BIFROST_OPEN_SEMANTIC_PACK_BUNDLE` names an extracted native semantic-pack
   release bundle directory. Its root contains `index.json`, `rejects.json`,

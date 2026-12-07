@@ -13,7 +13,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from settings import child_environment, host_settings
+from bifrost import child_environment, host_settings, launch
 
 TOOLS = frozenset('query_code query_code_diagnostics flow_query analyze_diff blast_radius search_symbols get_symbol_locations get_symbol_sources get_summaries scan_usages_by_location get_declarations_by_location get_definitions_by_location get_type_by_location usage_graph get_symbol_ancestors list_function_sources'.split())
 # A transport buffer watermark, not a limit on a message or number of calls.
@@ -43,6 +43,9 @@ def completion(message, line, request, args):
         values = body.get('results', [])
         incomplete |= body.get('kind') in ('incomplete', 'unsupported')
         incomplete |= any(isinstance(v, dict) and isinstance(v.get('completeness'), dict) and v['completeness'].get('kind') != 'complete' for v in values)
+        complete = (body.get('kind') == 'answered' and isinstance(values, list) and bool(values)
+                    and all(isinstance(v, dict) and isinstance(v.get('completeness'), dict)
+                            and v['completeness'].get('kind') == 'complete' for v in values))
     if request['tool'] == 'blast_radius':
         analysis = body.get('analysis', {})
         if isinstance(analysis, dict):
@@ -52,7 +55,11 @@ def completion(message, line, request, args):
             incomplete |= bool(analysis.get('incomplete_reasons'))
     if request['tool'] == 'analyze_diff':
         analysis = body.get('call_analysis', {})
+        incomplete |= isinstance(analysis, dict) and analysis.get('status') == 'incomplete'
         incomplete |= any(isinstance(v, dict) and v.get('complete') is False for v in analysis.values()) if isinstance(analysis, dict) else False
+        complete = (isinstance(analysis, dict) and analysis.get('status') == 'complete'
+                    and all(isinstance(analysis.get(key), dict) and analysis[key].get('complete') is True
+                            for key in ('base', 'target')))
         endpoints = body.get('endpoints', {})
         incomplete |= any(isinstance(v, dict) and v.get('complete') is False for v in endpoints.values()) if isinstance(endpoints, dict) else False
         for reason in body.get('incomplete', []):
@@ -80,8 +87,9 @@ def main():
     settings = json.loads(args.bifrost_environment) if args.bifrost_environment is not None else host_settings()
     # Step 1 saw 24/52 queries reach 60 seconds; 300 seconds completed them.
     env = child_environment(args.cache, settings, '300')
-    child = subprocess.Popen([args.binary, '--root', args.root, '--mcp', 'extended|symbol|diff'],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True)
+    child = launch(args.binary, ['--root', args.root, '--mcp', 'extended|symbol|diff'],
+                   args.cache, settings, '300', stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                   start_new_session=True)
     client_in, client_out = sys.stdin.fileno(), sys.stdout.fileno()
     child_in, child_out = child.stdin.fileno(), child.stdout.fileno()
     fds = (client_in, client_out, child_in, child_out)
