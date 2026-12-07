@@ -10,6 +10,8 @@ package controller
 
 import (
 	"io"
+	"strings"
+	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -81,5 +83,29 @@ func (e *checkpointTestsExecutor) EndResumableWork(label string) error {
 func (e *checkpointTestsExecutor) StageStarted(stage core.ProvisionStage) {
 	if e.stageStarted != nil {
 		e.stageStarted(stage)
+	}
+}
+
+// skipUntilStubPorted skips t while probe still reaches a stub another unit
+// has to fill ("unported: ..."). It is for a test whose flow reaches the stub
+// on a goroutine of its own, where skipWhenUnported cannot catch the panic: the
+// probe calls the stub with empty arguments on the test's goroutine. Once the
+// stub has a body, the probe panics some other way, or returns, and the test
+// runs.
+func skipUntilStubPorted(t *testing.T, owner string, probe func()) {
+	t.Helper()
+	unported := ""
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if message, ok := recovered.(string); ok && strings.HasPrefix(message, "unported: ") {
+					unported = strings.TrimPrefix(message, "unported: ")
+				}
+			}
+		}()
+		probe()
+	}()
+	if unported != "" {
+		t.Skipf("needs %s (%s; not yet ported)", unported, owner)
 	}
 }

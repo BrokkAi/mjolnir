@@ -1,0 +1,418 @@
+// Port of the projection tests of mj-server/src/server/tests.rs: what the
+// viewer's snapshot publishes and what it keeps back.
+
+package server
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// firstViewerSession is `snapshot.sessions[0]`.
+func firstViewerSession(t *testing.T, snapshot *ViewerSnapshot) *ViewerSession {
+	t.Helper()
+	for session := range snapshot.Sessions.Iter() {
+		return session
+	}
+	t.Fatal("the snapshot has no session")
+	return nil
+}
+
+func marshalToString(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := core.SerdeJSON(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func reviewChoices(count int) []core.SubagentChoice {
+	effort := "private-review-effort"
+	choices := make([]core.SubagentChoice, count)
+	for i := range choices {
+		choices[i] = core.SubagentChoice{Model: "private-review-model", Effort: &effort}
+	}
+	return choices
+}
+
+const publicReviewConfig = `{"trigger":"push","reviewers":[{"model":"private-review-model","effort":"private-review-effort"},{"model":"private-review-model","effort":"private-review-effort"}]}`
+
+func TestPublicSnapshotOmitsHomesEnvironmentLocatorsAndRawErrors(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Review = core.ReviewConfig{Reviewers: reviewChoices(2)}
+
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 9)
+	text := marshalToString(t, snapshot)
+	var value map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(value["review_config"]); got != publicReviewConfig {
+		t.Fatalf("review_config = %s, want %s", got, publicReviewConfig)
+	}
+	for _, secret := range []string{"/highly/secret", "secret-token", "secret-target", "secret.registry", "native-secret-id"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("the snapshot publishes %q: %s", secret, text)
+		}
+	}
+	for _, public := range []string{"private-review-model", "private-review-effort", `"has_error":true`} {
+		if !strings.Contains(text, public) {
+			t.Fatalf("the snapshot does not publish %q: %s", public, text)
+		}
+	}
+}
+
+func TestPublicSnapshotKeepsRunningSessionsButOmitsDisabledProfiles(t *testing.T) {
+	config, state := sampleConfigState()
+	profile := config.Profiles["codex-1"]
+	profile.Enabled = false
+	config.Profiles["codex-1"] = profile
+
+	retired, err := core.UnmarshalTargetTemplateJSON([]byte(`{
+		"kind": "aws-ec2", "region": "us-east-1", "launch_template": "lt-old", "ssh_user": "ubuntu"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Targets["retired-ec2"] = retired
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 9)
+
+	for _, target := range snapshot.Targets {
+		if target.ID == "retired-ec2" {
+			t.Fatal("a retired target is published")
+		}
+	}
+	if len(snapshot.Profiles) != 0 {
+		t.Fatalf("profiles = %v, want none", snapshot.Profiles)
+	}
+	if snapshot.Sessions.Len() != 1 {
+		t.Fatalf("sessions = %d, want 1", snapshot.Sessions.Len())
+	}
+	if got := firstViewerSession(t, &snapshot).ProfileID; got != "codex-1" {
+		t.Fatalf("profile id = %q, want codex-1", got)
+	}
+}
+
+func TestTargetSnapshotUsesEachRawHostProjectHistoryAndLeavesManagedEmpty(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Targets["raw-local"] = core.TargetTemplateLocalBare{}
+	config.Targets["raw-builder"] = core.TargetTemplateSshBare{
+		SSH:             core.SshConnection{Host: "builder-a"},
+		Permissions:     core.PermissionModeGuardian,
+		WorkspacePrefix: "workspaces",
+	}
+	state.RememberProjectDirectory("local", "/work/local")
+	state.RememberProjectDirectory("builder-a", "/srv/builder")
+	state.RememberProjectDirectory("other-host", "/not-published")
+
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	target := func(id string) ViewerTarget {
+		for _, candidate := range snapshot.Targets {
+			if candidate.ID == id {
+				return candidate
+			}
+		}
+		t.Fatalf("no target %s", id)
+		return ViewerTarget{}
+	}
+	if got := target("raw-local").RecentProjectDirectories; !slices.Equal(got, []string{"/work/local"}) {
+		t.Fatalf("raw-local directories = %v", got)
+	}
+	if got := target("raw-builder").RecentProjectDirectories; !slices.Equal(got, []string{"/srv/builder"}) {
+		t.Fatalf("raw-builder directories = %v", got)
+	}
+	if got := target("podman").RecentProjectDirectories; len(got) != 0 {
+		t.Fatalf("podman directories = %v, want none", got)
+	}
+}
+
+func TestAParentListsItsReviewersApartFromItsOtherChildren(t *testing.T) {
+	config, state := sampleConfigState()
+	parent := *state.Sessions.GetShared("session-1")
+	for _, child := range []struct {
+		id   string
+		kind core.SubagentKind
+	}{{"worker", core.SubagentKindWorker}, {"reviewer", core.SubagentKindReviewer}} {
+		record := parent
+		record.ID = child.id
+		if child.id == "reviewer" {
+			record.State = core.SessionStateError
+		} else {
+			record.State = core.SessionStateStopped
+		}
+		state.EnvironmentOwners.Insert(child.id, parent.ID)
+		state.Sessions.Insert(child.id, record)
+		state.Subagents.Insert(child.id, core.SubagentMetadata{
+			Kind:            child.kind,
+			ChildSessionID:  child.id,
+			ParentSessionID: "session-1",
+			TaskName:        child.id,
+			ProfileID:       "codex-1",
+			RequestKey:      child.id,
+			CreatedAt:       "now",
+		})
+	}
+
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	row := func(snapshot *ViewerSnapshot, id string) *ViewerSession {
+		session, ok := snapshot.Sessions.Get(id)
+		if !ok {
+			t.Fatalf("no row %s", id)
+		}
+		return session
+	}
+	if got := row(&snapshot, "session-1").SubagentSessionIDs; !slices.Equal(got, []string{"reviewer", "worker"}) {
+		t.Fatalf("subagent ids = %v", got)
+	}
+	if got := row(&snapshot, "session-1").ReviewerSessionIDs; !slices.Equal(got, []string{"reviewer"}) {
+		t.Fatalf("reviewer ids = %v", got)
+	}
+	if got := row(&snapshot, "worker").ReviewerSessionIDs; len(got) != 0 {
+		t.Fatalf("worker reviewers = %v", got)
+	}
+	if !row(&snapshot, "reviewer").Active {
+		t.Fatal("the reviewer in the error state is not active")
+	}
+	if row(&snapshot, "worker").Active {
+		t.Fatal("the stopped worker is active")
+	}
+
+	if row(&snapshot, "worker").SubagentOrchestrator {
+		t.Fatal("the worker is an orchestrator")
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(marshalToString(t, row(&snapshot, "worker"))), &members); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := members["subagent_orchestrator"]; present {
+		t.Fatal("a worker publishes subagent_orchestrator")
+	}
+	worker := *state.Subagents.GetMut("worker")
+	worker.Orchestrator = true
+	state.Subagents.Insert("worker", worker)
+	orchestratorSnapshot := ViewerSnapshotFromConfigState(&config, &state, 2)
+	orchestrator := row(&orchestratorSnapshot, "worker")
+	if !orchestrator.SubagentOrchestrator {
+		t.Fatal("the orchestrator is not published as one")
+	}
+	if err := json.Unmarshal([]byte(marshalToString(t, orchestrator)), &members); err != nil {
+		t.Fatal(err)
+	}
+	if string(members["subagent_orchestrator"]) != "true" {
+		t.Fatalf("subagent_orchestrator = %s, want true", members["subagent_orchestrator"])
+	}
+
+	// The summary rows a compact client sees carry both lists, so Reviewers
+	// and Subagents never wait for a child's own record.
+	stopped := state
+	stoppedParent := *state.Sessions.GetShared("session-1")
+	stoppedParent.State = core.SessionStateStopped
+	stopped.Sessions = state.Sessions
+	stopped.Sessions.Insert("session-1", stoppedParent)
+	snapshot = ViewerSnapshotFromConfigState(&config, &stopped, 1)
+	wire, err := WireRowOf(row(&snapshot, "session-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail, _ := wire.Row.Get("detail"); detail != false {
+		t.Fatalf("detail = %v, want false", detail)
+	}
+	reviewers, _ := wire.Row.Get("reviewer_session_ids")
+	encoded, err := json.Marshal(reviewers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `["reviewer"]` {
+		t.Fatalf("reviewer_session_ids = %s, want [\"reviewer\"]", encoded)
+	}
+}
+
+func TestPublicSnapshotExposesOnlyReviewStatusConfiguration(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Review = core.ReviewConfig{Reviewers: reviewChoices(2)}
+
+	text := marshalToString(t, ViewerSnapshotFromConfigState(&config, &state, 9))
+	var value map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(value["review_config"]); got != publicReviewConfig {
+		t.Fatalf("review_config = %s, want %s", got, publicReviewConfig)
+	}
+	if !strings.Contains(text, "private-review-model") || !strings.Contains(text, "private-review-effort") {
+		t.Fatalf("the snapshot does not publish the review status configuration: %s", text)
+	}
+}
+
+func TestSessionReviewCountOverridesPhoneStatusProjection(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Review.Reviewers = []core.SubagentChoice{{Model: "model-a"}, {Model: "model-a"}}
+	session := *state.Sessions.GetShared("session-1")
+	var review core.SessionReview = core.SessionReviewPush{Reviewers: &[]core.SubagentChoice{{Model: "model-b"}}}
+	session.Review = &review
+	state.Sessions.Insert("session-1", session)
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 9)
+	if len(snapshot.ReviewConfig.Reviewers) != 2 {
+		t.Fatalf("review reviewers = %d, want 2", len(snapshot.ReviewConfig.Reviewers))
+	}
+	published, ok := snapshot.Sessions.Get("session-1")
+	if !ok {
+		t.Fatal("no session-1 row")
+	}
+	if published.ReviewTrigger != core.ReviewTriggerPush {
+		t.Fatalf("review trigger = %v, want push", published.ReviewTrigger)
+	}
+	if published.ReviewCount != 1 {
+		t.Fatalf("review count = %d, want 1", published.ReviewCount)
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(marshalToString(t, published)), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if string(wire["review_count"]) != "1" {
+		t.Fatalf("wire review_count = %s, want 1", wire["review_count"])
+	}
+}
+
+func TestViewerReportsConfigurationDriftWithoutExposingPrivateConfiguration(t *testing.T) {
+	config, state := sampleConfigState()
+	bundle := config.Bundles["hel"]
+	delete(config.Bundles, "hel")
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	first := firstViewerSession(t, &snapshot)
+	if !first.HasError {
+		t.Fatal("a session whose bundle is gone has no error")
+	}
+	if first.ConfigurationIssue == nil || !strings.Contains(*first.ConfigurationIssue, "missing bundle") {
+		t.Fatalf("configuration issue = %v, want one naming the missing bundle", first.ConfigurationIssue)
+	}
+	text := marshalToString(t, snapshot)
+	if strings.Contains(text, "secret-token") || strings.Contains(text, "/highly/secret") {
+		t.Fatalf("the snapshot publishes private configuration: %s", text)
+	}
+	config.Bundles["hel"] = bundle
+	repaired := ViewerSnapshotFromConfigState(&config, &state, 2)
+	if issue := firstViewerSession(t, &repaired).ConfigurationIssue; issue != nil {
+		t.Fatalf("configuration issue after the repair = %q, want none", *issue)
+	}
+}
+
+// The projection publishes what the browser needs to group and filter
+// without publishing what the redaction contract keeps back. A project key
+// groups two sessions in one project together and says nothing about where
+// that project lives.
+func TestTheProjectKeyGroupsWithoutNamingAPath(t *testing.T) {
+	config, state := sampleConfigState()
+	second := *state.Sessions.GetShared("session-1")
+	second.ID = "session-2"
+	state.EnvironmentOwners.Insert(second.ID, second.ID)
+	state.Sessions.Insert(second.ID, second)
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+
+	keys := map[string]struct{}{}
+	for session := range snapshot.Sessions.Iter() {
+		keys[session.ProjectKey] = struct{}{}
+	}
+	if len(keys) != 1 {
+		t.Fatalf("two sessions in one project did not group: %v", keys)
+	}
+	var key string
+	for candidate := range keys {
+		key = candidate
+	}
+	if key == "" {
+		t.Fatal("the project key is empty")
+	}
+	if strings.Contains(key, "/") || strings.Contains(key, "hel") {
+		t.Fatalf("the project key leaks its identity: %s", key)
+	}
+	if label := firstViewerSession(t, &snapshot).ProjectLabel; label != "hel" {
+		t.Fatalf("the project label should be a name a person recognises, got %q", label)
+	}
+}
+
+func TestWebProjectKeysFollowTheCompleteRepositorySet(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Bundles["other"] = core.ProjectBundle{
+		PrimaryRepo:  config.Bundles["hel"].PrimaryRepo,
+		Repositories: slices.Clone(config.Bundles["hel"].Repositories),
+	}
+
+	other := *state.Sessions.GetShared("session-1")
+	other.ID = "session-2"
+	other.BundleID = "other"
+	state.EnvironmentOwners.Insert(other.ID, other.ID)
+	state.Sessions.Insert(other.ID, other)
+
+	if config.Bundles["hel"].PrimaryRepo != config.Bundles["other"].PrimaryRepo {
+		t.Fatal("the bundles do not share a primary repository")
+	}
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	first, _ := snapshot.Sessions.Get("session-1")
+	second, _ := snapshot.Sessions.Get("session-2")
+	if first == nil || second == nil {
+		t.Fatal("a session is missing from the snapshot")
+	}
+
+	if first.ProjectLabel != "hel" || second.ProjectLabel != "hel" {
+		t.Fatalf("project labels = %q and %q, want hel", first.ProjectLabel, second.ProjectLabel)
+	}
+	if first.ProjectKey != second.ProjectKey {
+		t.Fatal("the same bundle contents did not group")
+	}
+
+	github := "owner/secondary"
+	secondary := core.ProjectRepository{ID: "secondary", Github: &github, Destination: "secondary"}
+	other2 := config.Bundles["other"]
+	other2.Repositories = append(other2.Repositories, secondary)
+	config.Bundles["other"] = other2
+	projectKeys := func(config *core.Config) []string {
+		var keys []string
+		snapshot := ViewerSnapshotFromConfigState(config, &state, 1)
+		for session := range snapshot.Sessions.Iter() {
+			keys = append(keys, session.ProjectKey)
+		}
+		return keys
+	}
+	keys := projectKeys(&config)
+	if keys[0] == keys[1] {
+		t.Fatal("an added repository must change the bundle identity")
+	}
+
+	firstBundle := config.Bundles["hel"]
+	firstBundle.Repositories = append([]core.ProjectRepository{secondary}, firstBundle.Repositories...)
+	firstBundle.PrimaryRepo = "secondary"
+	config.Bundles["hel"] = firstBundle
+	keys = projectKeys(&config)
+	if keys[0] != keys[1] {
+		t.Fatal("the same repository set must group together despite order or primary choice")
+	}
+}
+
+func TestViewerSessionAppliesAResolvedSourceWithoutPublishingIt(t *testing.T) {
+	config, state := sampleConfigState()
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	viewer := *firstViewerSession(t, &snapshot)
+	source := core.ProjectSourceIdentityGitRemote("git@github.com:BrokkAi/bifrost-dev.git", core.ShorthandAllowed)
+	if source == nil {
+		t.Fatal("not a GitHub source")
+	}
+
+	viewer.SetProjectSource(source)
+
+	if viewer.ProjectLabel != "bifrost-dev" {
+		t.Fatalf("project label = %q, want bifrost-dev", viewer.ProjectLabel)
+	}
+	if viewer.ProjectKey != projectKey(source.Key) {
+		t.Fatalf("project key = %q, want %q", viewer.ProjectKey, projectKey(source.Key))
+	}
+	text := marshalToString(t, viewer)
+	if strings.Contains(text, "BrokkAi") || strings.Contains(text, "github.com") {
+		t.Fatalf("the session publishes its source: %s", text)
+	}
+}

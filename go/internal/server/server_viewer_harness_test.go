@@ -1,0 +1,272 @@
+// The harness of the viewer tests ported from mj-server/src/server/tests.rs:
+// `app()` and its variants, the capturing backend (`ViewerBackend` there), the
+// plain cookie of `cookie()` and `post_action`.
+
+package server
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+)
+
+// viewerReceiptCall is the `mark_conversation_read` request a test answers
+// (`ReceiptCall`).
+type viewerReceiptCall struct {
+	sessionID string
+	through   uint64
+	reply     *oneshotSender[InnerResult[unit, string]]
+}
+
+type viewerNewPreflightCall struct {
+	additionalMounts []core.AdditionalMount
+	reply            *oneshotSender[InnerResult[client.PreflightNew, PreflightFailure]]
+}
+
+type viewerCompletePathCall struct {
+	prefix string
+	reply  *oneshotSender[InnerResult[core.PathCompletion, string]]
+}
+
+type viewerDiscoverProjectsCall struct {
+	reply *oneshotSender[InnerResult[core.ProjectDiscovery, string]]
+}
+
+// viewerPreflightCall is Rust's `PreflightCall`: exactly one member is set.
+type viewerPreflightCall struct {
+	newSession   *viewerNewPreflightCall
+	completePath *viewerCompletePathCall
+	discover     *viewerDiscoverProjectsCall
+}
+
+// callBackend is the `ViewerBackend` of tests.rs: a backend whose viewer calls
+// are captured on channels a test answers; every other call is the test
+// backend's.
+type callBackend struct {
+	viewerTestBackend
+	bundles    *sessionruntime.MpscSender[BundleCall]
+	receipts   *sessionruntime.MpscSender[viewerReceiptCall]
+	preflights *sessionruntime.MpscSender[viewerPreflightCall]
+	// stored is signalled by each stored-state call that reaches the backend.
+	stored chan struct{}
+}
+
+func (b *callBackend) SaveDraft(context.Context, string, string, string) (InnerResult[unit, string], error) {
+	if b.stored == nil {
+		return InnerResult[unit, string]{}, apiErrorControllerUnavailable()
+	}
+	b.stored <- struct{}{}
+	return InnerOk[unit, string](unit{}), nil
+}
+
+func (b *callBackend) PromptHistory(context.Context, string, string, string) (InnerResult[ViewerPromptHistory, string], error) {
+	if b.stored == nil {
+		return InnerResult[ViewerPromptHistory, string]{}, apiErrorControllerUnavailable()
+	}
+	b.stored <- struct{}{}
+	return InnerOk[ViewerPromptHistory, string](ViewerPromptHistory{}), nil
+}
+
+func (b *callBackend) CreateBundle(ctx context.Context, source string, _ *[]string, discovered, _ bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
+	defer admission.Release()
+	if b.bundles == nil {
+		return InnerResult[CreateBundleResponse, BundleFailure]{}, apiErrorControllerUnavailable()
+	}
+	return captureViewerCall(ctx, *b.bundles, func(reply *oneshotSender[InnerResult[CreateBundleResponse, BundleFailure]]) BundleCall {
+		return BundleCall{Source: source, Discovered: discovered, Reply: reply}
+	})
+}
+
+func (b *callBackend) MarkConversationRead(ctx context.Context, _ string, sessionID string, through uint64) (InnerResult[unit, string], error) {
+	if b.receipts == nil {
+		return InnerResult[unit, string]{}, apiErrorControllerUnavailable()
+	}
+	return captureViewerCall(ctx, *b.receipts, func(reply *oneshotSender[InnerResult[unit, string]]) viewerReceiptCall {
+		return viewerReceiptCall{sessionID: sessionID, through: through, reply: reply}
+	})
+}
+
+func (b *callBackend) PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, _ bool, admission *core.UpgradeWork, _ context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error) {
+	defer admission.Release()
+	if b.preflights == nil {
+		return InnerResult[client.PreflightNew, PreflightFailure]{}, apiErrorControllerUnavailable()
+	}
+	return captureViewerCall(ctx, *b.preflights, func(reply *oneshotSender[InnerResult[client.PreflightNew, PreflightFailure]]) viewerPreflightCall {
+		return viewerPreflightCall{newSession: &viewerNewPreflightCall{additionalMounts: request.AdditionalMounts, reply: reply}}
+	})
+}
+
+func (b *callBackend) CompletePath(ctx context.Context, _ core.CompletionHost, prefix string, _ core.CompletionKind) (InnerResult[core.PathCompletion, string], error) {
+	if b.preflights == nil {
+		return InnerResult[core.PathCompletion, string]{}, apiErrorControllerUnavailable()
+	}
+	return captureViewerCall(ctx, *b.preflights, func(reply *oneshotSender[InnerResult[core.PathCompletion, string]]) viewerPreflightCall {
+		return viewerPreflightCall{completePath: &viewerCompletePathCall{prefix: prefix, reply: reply}}
+	})
+}
+
+func (b *callBackend) DiscoverProjects(ctx context.Context, _ core.ProjectDiscoveryRequest) (InnerResult[core.ProjectDiscovery, string], error) {
+	if b.preflights == nil {
+		return InnerResult[core.ProjectDiscovery, string]{}, apiErrorControllerUnavailable()
+	}
+	return captureViewerCall(ctx, *b.preflights, func(reply *oneshotSender[InnerResult[core.ProjectDiscovery, string]]) viewerPreflightCall {
+		return viewerPreflightCall{discover: &viewerDiscoverProjectsCall{reply: reply}}
+	})
+}
+
+// viewerApp is `TestServer`: the router and the channels a test reads.
+type viewerApp struct {
+	handler    http.Handler
+	server     *testServer
+	actions    *sessionruntime.MpscReceiver[ControllerRequest]
+	receipts   *sessionruntime.MpscReceiver[viewerReceiptCall]
+	preflights *sessionruntime.MpscReceiver[viewerPreflightCall]
+	bundles    *sessionruntime.MpscReceiver[BundleCall]
+}
+
+// newViewerApp is `app_with_backend`: the sample snapshot adjusted by adjust,
+// the conversations the server publishes, and the backend (the capturing one
+// when nil).
+func newViewerApp(t *testing.T, conversations map[string]client.WebBrowserTranscript, adjust func(*ViewerSnapshot), backend SubagentBackend) viewerApp {
+	t.Helper()
+	snapshot := sampleSnapshot()
+	if adjust != nil {
+		adjust(&snapshot)
+	}
+	server := newTestServer(t, snapshot)
+	published := core.NewSnapshotMap[string, client.WebBrowserTranscript]()
+	for id, transcript := range conversations {
+		published.Insert(id, transcript)
+	}
+	_, server.options.ConversationRx = sessionruntime.NewWatch(published)
+	receiptTx, receipts := sessionruntime.NewMpsc[viewerReceiptCall](8)
+	preflightTx, preflights := sessionruntime.NewMpsc[viewerPreflightCall](8)
+	bundleTx, bundles := sessionruntime.NewMpsc[BundleCall](8)
+	app := viewerApp{
+		server:     server,
+		actions:    server.actions,
+		receipts:   receipts,
+		preflights: preflights,
+		bundles:    bundles,
+	}
+	if backend == nil {
+		backend = &callBackend{receipts: &receiptTx, preflights: &preflightTx, bundles: &bundleTx}
+	}
+	server.options.SetSubagentBackend(backend)
+	app.handler = serve(server.options)
+	return app
+}
+
+// newPlainViewerApp is `app()`.
+func newPlainViewerApp(t *testing.T) viewerApp { return newViewerApp(t, nil, nil, nil) }
+
+// newBundleViewerApp is `app_with_bundle_receiver`.
+func newBundleViewerApp(t *testing.T) viewerApp {
+	t.Helper()
+	app := newViewerApp(t, nil, nil, nil)
+	bundleTx, bundles := sessionruntime.NewMpsc[BundleCall](8)
+	app.bundles = bundles
+	app.server.options.SetSubagentBackend(&callBackend{bundles: &bundleTx})
+	app.handler = serve(app.server.options)
+	return app
+}
+
+// testViewerCookie is `cookie()`: a valid session cookie for the test server's
+// key. Most checks are about what an authenticated request does rather than
+// about how it authenticated, and going through the login route for each one
+// buys nothing.
+func testViewerCookie() string {
+	return CookieName + "=" + signedCookieValue([]byte(testCookieKey), "test-viewer", nowUnix()+3600)
+}
+
+// postAction is `post_action`.
+func postAction(handler http.Handler, cookie, body string) *httptest.ResponseRecorder {
+	return postJSON(handler, "/api/v1/actions", map[string]string{"Cookie": cookie}, body)
+}
+
+// startViewerRequest starts a request on its own goroutine, as the Rust tests spawn
+// the future, so the test can answer what the handler asks meanwhile.
+func startViewerRequest(handler http.Handler, method, target string, headers map[string]string, body string) <-chan *httptest.ResponseRecorder {
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request(handler, method, target, headers, body) }()
+	return done
+}
+
+// within is how long a test waits for something it expects to happen.
+const within = 10 * time.Second
+
+// receive waits for a value, failing the test when it does not come.
+func receive[T any](t *testing.T, channel <-chan T, what string) T {
+	t.Helper()
+	select {
+	case value := <-channel:
+		return value
+	case <-time.After(within):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	panic("unreachable")
+}
+
+// receiveCall is `receiver.recv().await.unwrap()`.
+func receiveCall[T any](t *testing.T, calls *sessionruntime.MpscReceiver[T], what string) T {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	call, ok := calls.Recv(ctx)
+	if !ok {
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	return call
+}
+
+// noCall is `receiver.try_recv().is_err()`.
+func noCall[T any](calls *sessionruntime.MpscReceiver[T]) bool {
+	_, ok, _ := calls.TryRecv()
+	return !ok
+}
+
+// receiveAction is `actions.recv().await.unwrap()`.
+func receiveAction(t *testing.T, actions *sessionruntime.MpscReceiver[ControllerRequest]) ControllerRequest {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	action, ok := actions.Recv(ctx)
+	if !ok {
+		t.Fatal("timed out waiting for an action")
+	}
+	return action
+}
+
+// noAction is `actions.try_recv().is_err()`.
+func noAction(actions *sessionruntime.MpscReceiver[ControllerRequest]) bool {
+	_, ok, _ := actions.TryRecv()
+	return !ok
+}
+
+// noValue is `receiver.try_recv().is_err()`.
+func noValue[T any](channel <-chan T) bool {
+	select {
+	case <-channel:
+		return false
+	default:
+		return true
+	}
+}
+
+// awaitResponse is `response.await.unwrap()` for a spawned request.
+func awaitResponse(t *testing.T, done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	return receive(t, done, "the response")
+}
+
+// bodyJSON is the response body as a JSON value of any shape.
+func bodyText(response *httptest.ResponseRecorder) string {
+	return strings.TrimSpace(response.Body.String())
+}
