@@ -5047,6 +5047,32 @@ PRAGMA user_version=171;`); err != nil {
 		}
 	}
 
+	// Revision 173 is breaking: once suspend stops writing archives, older
+	// daemons would see a mirror-only suspended session as having no
+	// checkpoint. The narrow sidecar keeps the seal separate from the large
+	// manifest and identifies its generation.
+	if version < mirrorSealRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_mirror_seals (
+            session_id TEXT PRIMARY KEY REFERENCES session_mirrors(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL
+        );
+        UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+        INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, mirrorSealRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
 	/// A watch the session created keeps going with no creator while another live

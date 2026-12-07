@@ -23,6 +23,9 @@ type SessionMirrorRecord struct {
 	PublishedAt    string
 	BuildDir       string
 	ManifestJSON   string
+	// IsSealed: the published generation is the one a lifecycle transition
+	// sealed as final.
+	IsSealed bool
 }
 
 // PublishOutcome is the result of publishing a generation: PublishOutcomePublished
@@ -90,6 +93,14 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 	return published, nil
 }
 
+// SealPublishedGeneration seals only the currently published generation, in
+// the lifecycle owner's transaction. False when generation is no longer the
+// published one.
+func SealPublishedGeneration(tx Queryer, sessionID string, generation int64) (bool, error) {
+	changed, err := changedRows(tx.Exec("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=?1 AND generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionID, generation))
+	return changed != 0, err
+}
+
 // LoadPublishedGeneration is the session's published mirror, if it has one.
 func LoadPublishedGeneration(sessionID string) (*SessionMirrorRecord, error) {
 	connection, err := openReader(DatabasePath())
@@ -98,8 +109,8 @@ func LoadPublishedGeneration(sessionID string) (*SessionMirrorRecord, error) {
 	}
 	defer connection.Close()
 	var record SessionMirrorRecord
-	err = connection.QueryRow("SELECT session_id, generation, capture_ordinal, published_at, build_dir, manifest_json FROM session_mirrors WHERE session_id=?1", sessionID).
-		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.ManifestJSON)
+	err = connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation) FROM session_mirrors m WHERE m.session_id=?1", sessionID).
+		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.ManifestJSON, &record.IsSealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
