@@ -1066,6 +1066,9 @@ impl MailboxDeliveryMode {
     }
 }
 
+pub const DESTROYED_DELIVERY_UNCERTAINTY: &str =
+    "target session was destroyed before delivery could be confirmed";
+
 pub fn mailbox_command_id(event_key: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(event_key.as_bytes());

@@ -2025,6 +2025,7 @@ impl SubagentBackend for FakeBackend {
                 note: None,
                 turn_id: None,
                 managed_child: false,
+                uncertain_reason: None,
             })
         })
     }

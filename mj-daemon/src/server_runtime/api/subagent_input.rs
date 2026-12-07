@@ -121,7 +121,7 @@ impl ApiBackend {
             mj_core::mailbox::delivery_machine::peer_bypasses_admission(peer_accepted);
         let requested_target_for_auth = requested_target_id.clone();
         let sender_for_auth = sender_session_id.clone();
-        let (target_session_id, own_child, managed_child, sender_title, target_state, moving) =
+        let (authorized, missing_child) =
             blocking("authorize session message", move || {
             let state = Controller::load()?.state;
             let sender = state.sessions.get(&sender_for_auth).ok_or_else(|| {
@@ -129,11 +129,29 @@ impl ApiBackend {
                     "sender session {sender_for_auth} does not exist"
                 )))
             })?;
-            let target_id = resolve_session_target(
+            let target_id = match resolve_session_target(
                 &state,
                 TargetResolutionScope::AgentPeer,
                 &requested_target_for_auth,
-            )?;
+            ) {
+                Ok(target) => target,
+                Err(error) => {
+                    if !peer_bypass {
+                        return Err(error);
+                    }
+                    let relation = mj_controller::database::load_subagent(&requested_target_for_auth)?;
+                    let matches_existing = state.sessions.keys().any(|id| session_id_matches(id, &requested_target_for_auth));
+                    if requested_target_for_auth != sender_for_auth
+                        && requested_target_for_auth.len() >= MIN_SESSION_ID_PREFIX_LENGTH
+                        && !matches_existing
+                        && !relation.as_ref().is_some_and(|r| r.kind.is_hidden_from_agents())
+                    {
+                        let own_child = relation.is_some_and(|r| r.parent_session_id == sender_for_auth);
+                        return Ok((None, own_child));
+                    }
+                    return Err(error);
+                }
+            };
             if mj_controller::database::load_subagent(&target_id)?
                 .is_some_and(|relation| relation.kind.is_hidden_from_agents())
             {
@@ -186,16 +204,32 @@ impl ApiBackend {
                     )));
                 },
             }
-            Ok((
+            Ok((Some((
                 target_id,
                 own_child,
                 managed_child,
                 sender.message_name(),
                 target.state,
                 moving,
-            ))
+            )), false))
         })
         .await?;
+        let Some((target_session_id, own_child, managed_child, sender_title, target_state, moving)) =
+            authorized
+        else {
+            return Ok(crate::server::api::SessionMessageResponse {
+                session_id: requested_target_id,
+                via: "mailbox".into(),
+                mailbox_delivery: None,
+                note: Some(format!(
+                    "{}; delivery is uncertain",
+                    mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY
+                )),
+                turn_id: None,
+                managed_child: missing_child,
+                uncertain_reason: Some(mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY.into()),
+            });
+        };
 
         if own_child {
             return self
@@ -272,6 +306,8 @@ impl ApiBackend {
                 mailbox_delivery,
                 turn_id: None,
                 managed_child: false,
+                uncertain_reason: target_gone
+                    .then(|| mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY.to_owned()),
             });
         }
 
@@ -294,6 +330,7 @@ impl ApiBackend {
                 note: None,
                 turn_id: Some(ordinal),
                 managed_child: false,
+                uncertain_reason: None,
             });
         }
 
@@ -332,6 +369,7 @@ impl ApiBackend {
                 mailbox_delivery,
                 turn_id: None,
                 managed_child: false,
+                uncertain_reason: None,
             });
         }
 
@@ -399,6 +437,7 @@ impl ApiBackend {
                 mailbox_delivery,
                 turn_id: None,
                 managed_child: false,
+                uncertain_reason: None,
             });
         }
 
@@ -413,6 +452,7 @@ impl ApiBackend {
             note: None,
             turn_id: Some(turn_id),
             managed_child: false,
+            uncertain_reason: None,
         })
     }
 
@@ -461,6 +501,8 @@ impl ApiBackend {
             mailbox_delivery,
             turn_id,
             managed_child: true,
+            uncertain_reason: uncertain
+                .then(|| mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY.to_owned()),
         })
     }
 
@@ -1081,6 +1123,15 @@ pub(in crate::server_runtime) enum TargetResolutionScope<'a> {
     AgentChild { owner: &'a str },
 }
 
+fn session_id_matches(id: &str, requested: &str) -> bool {
+    id == requested
+        || (requested.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && id
+                .get(..requested.len())
+                .is_some_and(|value| value.eq_ignore_ascii_case(requested)))
+}
+
 /// Resolve a target within the caller's visibility and authorization scope.
 pub(super) fn resolve_session_target(
     state: &mj_core::state::State,
@@ -1114,11 +1165,7 @@ pub(super) fn resolve_session_target(
     let mut refused_matches = Vec::new();
     if is_hex_prefix {
         for (id, record) in &state.sessions {
-            if !id.bytes().all(|byte| byte.is_ascii_hexdigit())
-                || !id
-                    .get(..requested_id.len())
-                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(requested_id))
-            {
+            if !session_id_matches(id, requested_id) {
                 continue;
             }
 
@@ -1190,6 +1237,7 @@ fn queued_session_message_response(
         mailbox_delivery: None,
         turn_id: None,
         managed_child: false,
+        uncertain_reason: None,
     }
 }
 

@@ -7246,7 +7246,12 @@ async fn subagent_message_result(
             }
         )
     });
-    let (accepted, uncertainty) = if let Some(key) = &event_key {
+    let (accepted, uncertainty) = if let Some(reason) = &delivery.uncertain_reason {
+        (
+            mj_controller::database::MailboxDeliveryState::Pending,
+            Some(reason.clone()),
+        )
+    } else if let Some(key) = &event_key {
         let session = delivery.session_id.clone();
         let key = key.clone();
         blocking("read mailbox receipt", move || {

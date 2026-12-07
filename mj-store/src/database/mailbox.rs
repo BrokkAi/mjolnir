@@ -54,7 +54,11 @@ pub fn actor_submission_check(
     let mailbox = mailbox_event_key
         .map(|key| -> Result<_> {
             let (accepted, ordinal, failure, uncertainty) =
-                mailbox_delivery_row_with(&tx, session_id, key)?;
+                mailbox_delivery_row_with(&tx, session_id, key)?
+                    .ok_or(rusqlite::Error::QueryReturnedNoRows)
+                    .with_context(|| {
+                        format!("read mailbox delivery {key} for session {session_id}")
+                    })?;
             Ok(match (failure, uncertainty, accepted) {
                 (Some(reason), _, _) if reason == MAILBOX_CLEARED_REASON => {
                     MailboxSubmissionState::Discarded
@@ -132,14 +136,14 @@ fn mailbox_delivery_row_with(
     connection: &Connection,
     session_id: &str,
     event_key: &str,
-) -> Result<MailboxDeliveryRow> {
+) -> Result<Option<MailboxDeliveryRow>> {
     connection.query_row(
         "SELECT o.accepted_at IS NOT NULL, o.accepted_ordinal, COALESCE(o.failure, s.discarded_reason), a.uncertain_reason
          FROM mailbox_outbox o LEFT JOIN mailbox_delivery_state s ON s.session_id=o.target_session_id AND s.event_key=o.event_key
          LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key
          WHERE o.event_key=?1 AND o.target_session_id=?2",
         params![event_key, session_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    ).with_context(|| format!("read mailbox delivery {event_key} for session {session_id}"))
+    ).optional().with_context(|| format!("read mailbox delivery {event_key} for session {session_id}"))
 }
 
 fn mailbox_delivery_state_and_uncertainty_with(
@@ -147,8 +151,19 @@ fn mailbox_delivery_state_and_uncertainty_with(
     session_id: &str,
     event_key: &str,
 ) -> Result<(MailboxDeliveryState, Option<String>)> {
-    let (accepted, ordinal, failure, uncertainty) =
-        mailbox_delivery_row_with(connection, session_id, event_key)?;
+    let row = mailbox_delivery_row_with(connection, session_id, event_key)?;
+    let Some((accepted, ordinal, failure, uncertainty)) = row else {
+        let (_, state, _) = recipient_disposition_with(connection, session_id)?;
+        if matches!(state, None | Some(SessionState::DestroyedWithDataLoss)) {
+            return Ok((
+                MailboxDeliveryState::Pending,
+                Some(mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY.into()),
+            ));
+        }
+        return Err(rusqlite::Error::QueryReturnedNoRows).with_context(|| {
+            format!("read mailbox delivery {event_key} for session {session_id}")
+        });
+    };
     let uncertainty =
         mj_core::mailbox::delivery_machine::settled_uncertainty(accepted, uncertainty.as_deref())
             .map(str::to_owned);
@@ -732,6 +747,9 @@ pub(super) fn settle_recipient_mailbox_with(
 ) -> Result<usize> {
     use mj_core::mailbox::delivery_machine::{RowDecision, settle_for_recipient};
     let (disposition, state, error) = recipient_disposition_with(connection, session_id)?;
+    if disposition != mj_core::state::move_machine::RecipientDisposition::ClosedForGood {
+        return Ok(0);
+    }
     let attempt_reason = if matches!(
         state,
         Some(SessionState::Error | SessionState::StartupCleanup)
@@ -743,7 +761,7 @@ pub(super) fn settle_recipient_mailbox_with(
         "recipient closed before delivery was confirmed".to_owned()
     };
     let rows = {
-        let mut query = connection.prepare("SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND (?2=0 OR (o.unpark=1 AND o.event_key LIKE 'subagent-message-%')) AND (?3=0 OR CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message'),0) ELSE 0 END)")?;
+        let mut query = connection.prepare("SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND a.uncertain_reason IS NULL AND (?4=0 OR a.attempt_id IS NOT NULL) AND (?2=0 OR (o.unpark=1 AND o.event_key LIKE 'subagent-message-%')) AND (?3=0 OR CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message'),0) ELSE 0 END)")?;
         let rows = query.query_map(
             params![
                 session_id,
@@ -754,6 +772,10 @@ pub(super) fn settle_recipient_mailbox_with(
                 matches!(
                     unattempted,
                     mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail
+                ),
+                matches!(
+                    unattempted,
+                    mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep
                 )
             ],
             |row| Ok((row.get::<_, String>(0)?, outbox_row(row, 1)?)),
@@ -1347,6 +1369,98 @@ mod tests {
             mailbox_delivery_state_and_uncertainty(&legacy.id, &event.key)
                 .unwrap()
                 .1
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn mailbox_settlement_preserves_history_and_resumable_rows() {
+        use mj_core::mailbox::delivery_machine::UnattemptedDisposition;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        let mut session = super::super::tests::session("settlement", "project");
+        session.state = SessionState::Running;
+        save_session_to(&path, &session).unwrap();
+        let connection = open(&path).unwrap();
+        for key in ["accepted", "uncertain", "pending", "attempted"] {
+            enqueue(&connection, &session.id, key);
+        }
+        record_test_receipt(&connection, "accepted", "command", 3).unwrap();
+        begin_mailbox_attempt_with(&connection, "uncertain", "command", "old").unwrap();
+        write_row_decision(
+            &connection,
+            "uncertain",
+            mj_core::mailbox::delivery_machine::RowDecision::Uncertain {
+                reason: "original".into(),
+            },
+        )
+        .unwrap();
+        begin_mailbox_attempt_with(&connection, "attempted", "command", "attempt").unwrap();
+        let before: Vec<_> = ["accepted", "uncertain", "pending", "attempted"]
+            .iter()
+            .map(|key| read_outbox_row(&connection, key).unwrap().unwrap())
+            .collect();
+        assert_eq!(
+            settle_recipient_mailbox_with(
+                &connection,
+                &session.id,
+                "closed",
+                UnattemptedDisposition::Keep
+            )
+            .unwrap(),
+            0
+        );
+        connection
+            .execute(
+                "UPDATE sessions SET state='stopped',close_kind='suspend' WHERE session_id=?1",
+                [&session.id],
+            )
+            .unwrap();
+        assert_eq!(
+            settle_recipient_mailbox_with(
+                &connection,
+                &session.id,
+                "closed",
+                UnattemptedDisposition::Keep
+            )
+            .unwrap(),
+            0
+        );
+        let after: Vec<_> = ["accepted", "uncertain", "pending", "attempted"]
+            .iter()
+            .map(|key| read_outbox_row(&connection, key).unwrap().unwrap())
+            .collect();
+        assert_eq!(before, after);
+        connection
+            .execute(
+                "UPDATE sessions SET close_kind='close' WHERE session_id=?1",
+                [&session.id],
+            )
+            .unwrap();
+        settle_recipient_mailbox_with(
+            &connection,
+            &session.id,
+            "closed",
+            UnattemptedDisposition::Keep,
+        )
+        .unwrap();
+        assert_eq!(
+            read_outbox_row(&connection, "accepted").unwrap().unwrap(),
+            before[0]
+        );
+        assert_eq!(
+            read_outbox_row(&connection, "uncertain").unwrap().unwrap(),
+            before[1]
+        );
+        assert_eq!(
+            read_outbox_row(&connection, "pending").unwrap().unwrap(),
+            before[2]
+        );
+        assert!(
+            read_outbox_row(&connection, "attempted")
+                .unwrap()
+                .unwrap()
+                .uncertain_reason
                 .is_some()
         );
     }
@@ -2570,10 +2684,20 @@ mod tests {
             )
             .unwrap();
         for gone in ["deleted", "destroyed", "never-existed"] {
+            let (state, reason) =
+                mailbox_delivery_state_and_uncertainty_with(&connection, gone, "missing").unwrap();
+            assert_eq!(state, MailboxDeliveryState::Pending);
+            assert_eq!(
+                reason.as_deref(),
+                Some(mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY)
+            );
             let count:i64=connection.query_row("SELECT (SELECT count(*) FROM mailbox_outbox WHERE target_session_id=?1)+(SELECT count(*) FROM github_watch_subscriptions WHERE session_id=?1)",[gone],|r|r.get(0)).unwrap();
             assert_eq!(count, 0);
             assert_eq!(connection.execute("INSERT INTO github_watch_subscriptions VALUES ('a','b',5,?1,'participant','c')",[gone]).unwrap(),0);
         }
+        assert!(
+            mailbox_delivery_state_and_uncertainty_with(&connection, "kept", "missing").is_err()
+        );
         assert_eq!(
             connection
                 .query_row("SELECT count(*) FROM github_watch_items", [], |r| r

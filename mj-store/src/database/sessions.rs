@@ -3398,10 +3398,10 @@ pub(super) fn save_lifecycle_session_to(path: &Path, session: &SessionRecord) ->
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     update_lifecycle_fields(&tx, session)?;
+    // The session_rows_destroyed trigger already purges outbox rows.
     if matches!(
         session.state,
         SessionState::Lost
-            | SessionState::DestroyedWithDataLoss
             | SessionState::Error
             | SessionState::StartupCleanup
             | SessionState::Stopped
