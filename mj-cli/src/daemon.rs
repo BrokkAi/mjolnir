@@ -3718,7 +3718,7 @@ fn upgrade_wait_notice(blockers: Option<&[String]>) -> String {
 /// A background observation scoped to one wait for the startup lock or handoff.
 #[derive(Default)]
 struct PendingBlockers {
-    task: Option<tokio::task::JoinHandle<Option<Vec<String>>>>,
+    task: Option<mj_core::runtime::JoinHandle<Option<Vec<String>>>>,
     latest: Option<Vec<String>>,
 }
 
@@ -3739,7 +3739,7 @@ impl PendingBlockers {
         if self
             .task
             .as_ref()
-            .is_some_and(tokio::task::JoinHandle::is_finished)
+            .is_some_and(mj_core::runtime::JoinHandle::is_finished)
         {
             let task = self.task.take().expect("finished blockers query");
             self.latest = match task.await {
@@ -4248,7 +4248,7 @@ pub enum DaemonPresence {
 
 /// The keep-alive task and what it reports about the daemon.
 pub struct Attachment {
-    pub task: tokio::task::JoinHandle<()>,
+    pub task: mj_core::runtime::JoinHandle<()>,
     pub presence: tokio::sync::watch::Receiver<DaemonPresence>,
 }
 
@@ -6265,7 +6265,7 @@ esac
         statuses: Vec<mj_client::web::WebViewerAccess>,
     ) -> (
         mj_client::http::HttpDaemonClient,
-        tokio::task::JoinHandle<()>,
+        mj_core::runtime::JoinHandle<()>,
     ) {
         use axum::{Json, Router, routing::get};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

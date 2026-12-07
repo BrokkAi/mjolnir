@@ -78,7 +78,7 @@ impl RuntimeState {
 pub(super) fn spawn(
     state: Arc<RuntimeState>,
     cancellation: CancellationToken,
-) -> tokio::task::JoinHandle<Result<()>> {
+) -> mj_core::runtime::JoinHandle<Result<()>> {
     mj_core::runtime::spawn(async move {
         loop {
             // Register before reading the clock, so activity cannot lose a wake.

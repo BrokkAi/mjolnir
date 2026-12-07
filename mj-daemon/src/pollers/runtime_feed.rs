@@ -170,7 +170,7 @@ pub enum RuntimeFeedUpdate {
 /// owns no writer or relay connection; blocking projection reads are bounded.
 pub struct RuntimeFeed {
     pub updates: tokio::sync::mpsc::Receiver<RuntimeFeedUpdate>,
-    pub(super) task: tokio::task::JoinHandle<()>,
+    pub(super) task: mj_core::runtime::JoinHandle<()>,
 }
 
 impl Drop for RuntimeFeed {

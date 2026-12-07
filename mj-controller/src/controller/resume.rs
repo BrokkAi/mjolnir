@@ -741,49 +741,81 @@ fn validate_snapshot_origin(
     let SnapshotOrigin::Configured(origin) = origin else {
         unreachable!()
     };
-    let network_error = match mj_core::remote_git::validate_network_url(origin) {
-        Ok(()) => return Ok(()),
-        Err(error) => error,
-    };
-    let path = if origin.starts_with("file:") {
-        url::Url::parse(origin)
-            .ok()
-            .and_then(|url| url.to_file_path().ok())
-    } else if Path::new(origin).is_absolute() || !origin.contains(':') {
-        Some(PathBuf::from(origin))
-    } else {
-        None
+    if mj_core::remote_git::validate_network_url(origin).is_ok() {
+        return Ok(());
     }
-    .ok_or(network_error)?;
     let worktree = worktree
         .context("this project has no network remote; resume on the target that holds it")?;
     let destination = destination
         .filter(|target| target.same_location(&worktree.target))
         .context("this project has no network remote; resume on the target that holds it")?;
-    let path = if path.is_absolute() {
-        path
-    } else {
-        mj_core::target_path::normalize(&worktree.worktree_root.join(path))
+    let origin = mj_checkpoint::snapshot::resolve_recorded_origin(origin, &worktree.worktree_root)?;
+    let mj_checkpoint::snapshot::RecordedOrigin::Local(origin) = origin else {
+        unreachable!("network origins return before this point")
     };
-    let check = |directory: &Path, args: &[&str]| -> Result<()> {
-        let command = super::worktree::managed_git_command(
+    // Probe through the clone transport, from the same working directory the
+    // restore clone uses. This applies Git's insteadOf rules and resolves `..`
+    // and file URLs exactly as the clone will; `rev-parse` could instead
+    // discover an enclosing repository when the origin path became a plain
+    // directory.
+    let command = crate::targets::managed_target_command(
+        SshTrafficClass::Control,
+        destination,
+        "git",
+        ["ls-remote", "--", origin.url.as_str()],
+    )
+    .purpose("check local checkpoint source");
+    let output = executor
+        .execute(&command)
+        .context("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy")?;
+    ensure!(
+        output.status == 0,
+        "checkpoint source {} is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy",
+        origin.path.display(),
+    );
+    if !prerequisites.is_empty() {
+        let mut command = super::worktree::managed_git_command(
             SshTrafficClass::Control,
             destination,
-            directory,
-            args,
-            "check local checkpoint source",
+            &origin.path,
+            ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            "check local checkpoint objects",
         );
-        let output = executor.execute(&command).context("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy")?;
+        command =
+            command.with_sensitive_stdin(format!("{}\n", prerequisites.join("\n")).into_bytes());
+        let output = executor
+            .execute(&command)
+            .context("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy")?;
         ensure!(
             output.status == 0,
             "checkpoint source {} is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy",
-            directory.display(),
+            origin.path.display(),
         );
-        Ok(())
-    };
-    check(&path, &["rev-parse", "--git-dir"])?;
-    for object in prerequisites {
-        check(&path, &["cat-file", "-e", object])?;
+        let answers = std::str::from_utf8(&output.stdout)
+            .context("decode git cat-file --batch-check output")?;
+        let answers = answers.lines().collect::<Vec<_>>();
+        ensure!(
+            answers.len() == prerequisites.len(),
+            "git cat-file answered {} of {} checkpoint objects",
+            answers.len(),
+            prerequisites.len()
+        );
+        let missing = answers
+            .iter()
+            .zip(prerequisites)
+            .filter_map(|(answer, object)| {
+                answer
+                    .strip_suffix(" missing")
+                    .or_else(|| answer.strip_suffix(" ambiguous"))
+                    .map(|_| object.clone())
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            missing.is_empty(),
+            "checkpoint source {} is missing required Git objects: {}; restore access or use --without-checkpoint or destroy",
+            origin.path.display(),
+            missing.join(", ")
+        );
     }
     Ok(())
 }
@@ -1914,7 +1946,7 @@ pub(super) struct RestoreIntoTarget<'a> {
     /// The compacted handoff a cross-harness restore installs as its first
     /// prompt context. Required whenever `native_continuity` is false.
     pub utility_handoff: Option<String>,
-    pub projection_build: Option<tokio::task::JoinHandle<Result<MaterializedSession>>>,
+    pub projection_build: Option<mj_core::runtime::JoinHandle<Result<MaterializedSession>>>,
     /// Conversation lines to record once the destination answers.
     pub resume_notices: Vec<String>,
     /// Refresh the retained-child roster immediately before prompt context and
@@ -1993,7 +2025,7 @@ pub(super) fn deferred_mail_commands_from_mailbox(
 async fn restore_archive_projection(
     session_id: &str,
     canonical_session: &Arc<CanonicalSessionSnapshot>,
-    projection_build: Option<tokio::task::JoinHandle<Result<MaterializedSession>>>,
+    projection_build: Option<mj_core::runtime::JoinHandle<Result<MaterializedSession>>>,
     discard_queued_prompts: bool,
     preserve_move_queue: bool,
 ) -> Result<()> {

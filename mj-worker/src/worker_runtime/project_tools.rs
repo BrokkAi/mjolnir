@@ -491,7 +491,7 @@ impl Install {
 /// The background installation, owned by the running harness: stopping or
 /// dropping it aborts the task, which terminates the running command's process
 /// group.
-pub(super) struct BackgroundInstall(tokio::task::JoinHandle<()>);
+pub(super) struct BackgroundInstall(mj_core::runtime::JoinHandle<()>);
 
 impl BackgroundInstall {
     pub(super) fn spawn(install: Install, worker_root: PathBuf, relay: Arc<RelayCell>) -> Self {

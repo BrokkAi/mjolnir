@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use mj_core::runtime::JoinHandle;
 use mj_tui::splash::{SplashFrame, SplashTimeline, render_splash};
 use ratatui::Frame;
 use ratatui::style::Color;
-use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
 
 use crate::daemon::StartupNoticeRoute;

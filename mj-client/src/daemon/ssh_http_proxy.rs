@@ -7,12 +7,14 @@ use hyper::client::conn::http1::{self, SendRequest};
 use hyper::header::{AUTHORIZATION, CONNECTION, HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Request, Response, StatusCode, service::service_fn};
 use hyper_util::rt::TokioIo;
+use mj_core::runtime::AbortOnDropHandle;
+use mj_core::runtime::JoinHandle;
 use std::{convert::Infallible, net::SocketAddr, sync::Arc};
 use subtle::ConstantTimeEq;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
-use tokio::task::{JoinHandle, JoinSet};
-use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 use crate::http::{HttpProof, MAX_PROOF_RESPONSE_BYTES, proof_nonce, verify_http_api_proof};
 

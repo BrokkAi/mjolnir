@@ -22,6 +22,7 @@ use mj_core::storage::{DetachedSessionDraft, RetiredDetachedDraft};
 
 #[cfg(test)]
 use mj_controller::controller::Controller;
+use mj_core::runtime::JoinHandle;
 use mj_core::state::ResumeRepositorySourcePreflight;
 use mj_tui::{
     DashboardAction, DetectScope, PreparedMaterializedSessionDetail,
@@ -30,7 +31,7 @@ use mj_tui::{
 };
 use mj_tui::{WorkspaceDraftEntry, WorkspaceManagementEntry};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::JoinError;
 
 use crate::daemon;
 use crate::dashboard::{CriticalOperationTracker, DashboardContext};

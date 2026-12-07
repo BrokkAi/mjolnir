@@ -101,7 +101,7 @@ struct Inner {
 pub struct GuardianClassifier {
     inner: Arc<Inner>,
     cancellation: CancellationToken,
-    supervisor: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    supervisor: Mutex<Option<mj_core::runtime::JoinHandle<()>>>,
     runtime: tokio::runtime::Handle,
 }
 

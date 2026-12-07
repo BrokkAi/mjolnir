@@ -5874,7 +5874,7 @@ enabled = false
         endpoint: &SubagentEndpoint,
         request: SubagentToolRequest,
     ) -> (
-        tokio::task::JoinHandle<Result<()>>,
+        mj_core::runtime::JoinHandle<Result<()>>,
         tokio::net::unix::OwnedReadHalf,
         tokio::net::unix::OwnedWriteHalf,
     ) {
@@ -7992,7 +7992,7 @@ pub(super) fn serve(
     let listener = UnixListener::from_std(listener)
         .with_context(|| format!("register sub-agent socket {}", path.display()))?;
     let service = endpoint.clone();
-    let task = runtime.spawn(async move {
+    let task = mj_core::runtime::spawn_on(runtime, async move {
         let mut tasks = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
@@ -8027,7 +8027,7 @@ pub(super) fn serve(
 }
 
 pub(super) struct SubagentSocketGuard {
-    task: tokio::task::JoinHandle<()>,
+    task: mj_core::runtime::JoinHandle<()>,
     socket: Option<mj_core::local_sockets::SocketGuard>,
 }
 
@@ -8789,7 +8789,7 @@ mod local_report_tests {
         endpoint: &SubagentEndpoint,
         request: SubagentToolRequest,
     ) -> (
-        tokio::task::JoinHandle<Result<()>>,
+        mj_core::runtime::JoinHandle<Result<()>>,
         tokio::net::unix::OwnedReadHalf,
         tokio::net::unix::OwnedWriteHalf,
     ) {
@@ -9903,7 +9903,7 @@ mod colocated_lifecycle_tests {
         endpoint: &SubagentEndpoint,
         request: SubagentToolRequest,
     ) -> (
-        tokio::task::JoinHandle<Result<()>>,
+        mj_core::runtime::JoinHandle<Result<()>>,
         tokio::net::unix::OwnedReadHalf,
         tokio::net::unix::OwnedWriteHalf,
     ) {
@@ -9945,7 +9945,7 @@ mod colocated_lifecycle_tests {
         relay: Arc<RelayCell>,
         endpoint: SubagentEndpoint,
         presence: Arc<DaemonPresence>,
-    ) -> tokio::task::JoinHandle<Result<()>> {
+    ) -> mj_core::runtime::JoinHandle<Result<()>> {
         let listener = UnixListener::bind(root.join("control.sock")).unwrap();
         mj_core::runtime::spawn(async move {
             let (wake, wake_receiver) = mpsc::channel(8);

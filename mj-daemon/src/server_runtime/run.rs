@@ -49,7 +49,7 @@ pub(crate) async fn start_api(
     worker_commands_tx: SessionManagerControl,
     daemon_runtime: Arc<RuntimeState>,
     services: crate::daemon::delegation::Services,
-) -> Result<(ServerOptions, tokio::task::JoinHandle<Result<()>>)> {
+) -> Result<(ServerOptions, mj_core::runtime::JoinHandle<Result<()>>)> {
     let bind = listener
         .local_addr()
         .context("read the loopback API address")?;
@@ -906,7 +906,7 @@ pub(crate) async fn serve_phone(
 /// while a session was provisioning and answered instantly on the next try.
 /// On its own task the listener is scheduled independently, so a slow turn in
 /// the control loop can only make an answer stale, never late.
-pub(crate) struct ViewerServer(tokio::task::JoinHandle<Result<()>>);
+pub(crate) struct ViewerServer(mj_core::runtime::JoinHandle<Result<()>>);
 
 impl ViewerServer {
     pub(crate) fn spawn(
