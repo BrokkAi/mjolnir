@@ -171,10 +171,11 @@ async fn probe_with_close_timeout(
     ));
     let discovery = tokio::time::timeout(Duration::from_secs(240), async {
         let mut warning = String::new();
+        let mut fault = String::new();
         let mut initial_models = None;
         loop {
             let Some(event) = updates.recv().await else {
-                return DiscoveryOutcome::HarnessStopped { warning };
+                return DiscoveryOutcome::HarnessStopped { warning, fault };
             };
             match event {
                 RuntimeEvent::SessionConfigured { config_options } if initial_models.is_none() => {
@@ -202,7 +203,7 @@ async fn probe_with_close_timeout(
                             })
                             .await;
                         if sent.is_err() {
-                            return DiscoveryOutcome::HarnessStopped { warning };
+                            return DiscoveryOutcome::HarnessStopped { warning, fault };
                         }
                     } else {
                         return DiscoveryOutcome::Ready(discovered(
@@ -229,10 +230,11 @@ async fn probe_with_close_timeout(
                         "discover model configuration: {message}"
                     ));
                 }
-                RuntimeEvent::Warning { message } | RuntimeEvent::SessionFault { message } => {
-                    warning = message
+                RuntimeEvent::Warning { message } => warning = message,
+                RuntimeEvent::SessionFault { message } => fault = message,
+                RuntimeEvent::Stopped => {
+                    return DiscoveryOutcome::HarnessStopped { warning, fault };
                 }
-                RuntimeEvent::Stopped => return DiscoveryOutcome::HarnessStopped { warning },
                 _ => {}
             }
         }
@@ -300,6 +302,9 @@ enum DiscoveryOutcome {
     /// is whatever the runtime task returned, so it is read from cleanup.
     HarnessStopped {
         warning: String,
+        /// The runtime's report of its own failure. When cleanup returns the
+        /// failure itself, this repeats it.
+        fault: String,
     },
 }
 
@@ -333,7 +338,7 @@ fn preserve_discovery(
             }
             Err(error)
         }
-        DiscoveryOutcome::HarnessStopped { warning } => match cleanup {
+        DiscoveryOutcome::HarnessStopped { warning, fault } => match cleanup {
             CleanupResult::Runtime(Err(cause)) => {
                 let mut reason = acp::worker_exit_reason(&cause);
                 if !warning.is_empty() && !reason.contains(&warning) {
@@ -345,13 +350,14 @@ fn preserve_discovery(
                 if let CleanupResult::TimedOut(error) = &cleanup {
                     warn_cleanup(false, error);
                 }
-                if warning.is_empty() {
+                let detail = if fault.is_empty() { warning } else { fault };
+                if detail.is_empty() {
                     Err(anyhow::anyhow!(
                         "discovery harness stopped before reporting choices"
                     ))
                 } else {
                     Err(anyhow::anyhow!(
-                        "discovery harness stopped before reporting choices: {warning}"
+                        "discovery harness stopped before reporting choices: {detail}"
                     ))
                 }
             }
@@ -508,6 +514,10 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("stopped before reporting choices"), "{text}");
+        // The cause and its stderr are reported once, not again as the
+        // runtime's own fault event.
+        assert_eq!(text.matches("ACP bridge stderr").count(), 1, "{text}");
+        assert!(!text.contains("ACP runtime failed:"), "{text}");
     }
 
     #[tokio::test]

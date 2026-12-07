@@ -218,6 +218,24 @@ impl Inner {
             .is_some()
     }
 
+    /// The failed entries a retry could still fix, each with the attempt that
+    /// failed. A reader of the home takes this before it reads the home, so
+    /// what it observed can only replace the failures it was observed
+    /// against, never a newer failure of a later attempt.
+    fn retryable_failures(&self) -> Vec<(CacheKey, Attempt)> {
+        self.entries
+            .iter()
+            .filter_map(|(key, entry)| match entry {
+                Entry::Failed {
+                    attempt,
+                    retry_at: Some(_),
+                    ..
+                } => Some((key.clone(), attempt.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether every non-Failed entry of `identity` carries a settled
     /// digest, all identical: the identity's served answers all describe
     /// one home state, so nothing is left retrying. A still-failing entry
@@ -966,7 +984,7 @@ impl ProfileCatalog {
     /// one that read it earlier records the old digest, and one that fails
     /// records nothing.
     fn watch_homes(self: &Arc<Self>) {
-        let (identities_by_home, stats, settled, served, failed) = {
+        let (identities_by_home, stats, settled, served, failed, observed_failures) = {
             let inner = self.lock();
             let mut identities_by_home: BTreeMap<(PathBuf, HarnessKind), BTreeSet<String>> =
                 BTreeMap::new();
@@ -1008,6 +1026,7 @@ impl ProfileCatalog {
                         _ => None,
                     })
                     .collect::<Vec<_>>(),
+                inner.retryable_failures(),
             )
         };
         let mut polled = BTreeMap::new();
@@ -1117,7 +1136,7 @@ impl ProfileCatalog {
         // go stale. One whose attempt read an older home than the edit just
         // observed is replaced now; an unchanged home leaves it to its
         // owner's backoff.
-        self.reprobe_edited_failures(&digest_by_identity);
+        self.reprobe_edited_failures(&observed_failures, &digest_by_identity);
         let mut inner = self.lock();
         for (home, files) in updates {
             inner.home_stats.insert(home, files);
@@ -1132,27 +1151,37 @@ impl ProfileCatalog {
             .retain(|key, _| watched.contains(key.0.as_str()));
     }
 
-    /// Replace every Failed entry whose attempt read a home other than the
-    /// one `current` records for its identity with a fresh probe, bypassing
+    /// Replace every `observed` Failed entry whose attempt read a home other
+    /// than the one `current` records for its identity with a fresh probe, bypassing
     /// the owner's backoff: the person fixed what failed. The home watch and
     /// the readers of a cached failure both come here, so one decision, made
     /// under the lock from the entries as they are, covers both. A re-probe
     /// that fails again records the digest it read, so an unchanged home is
     /// not re-probed until its backoff elapses. Returns whether any started.
-    fn reprobe_edited_failures(self: &Arc<Self>, current: &BTreeMap<String, [u8; 32]>) -> bool {
+    ///
+    /// `current` was read from the home after `observed` was taken from the
+    /// entries. An entry replaced since, by a probe that read a newer home,
+    /// no longer owns its observed attempt and is left to its own digest.
+    fn reprobe_edited_failures(
+        self: &Arc<Self>,
+        observed: &[(CacheKey, Attempt)],
+        current: &BTreeMap<String, [u8; 32]>,
+    ) -> bool {
         let mut started = Vec::new();
         {
             let mut inner = self.edit();
-            let keys = inner
-                .entries
+            let keys = observed
                 .iter()
-                .filter(|(key, entry)| {
+                .filter(|(key, attempt)| {
                     // A failure with no retry due is one no retry can fix, so
                     // an edit cannot either.
-                    matches!(entry, Entry::Failed { home_digest, retry_at: Some(_), .. }
-                        if current
-                            .get(&key.0)
-                            .is_some_and(|digest| *home_digest != Some(*digest)))
+                    inner.entries.get(key).is_some_and(|entry| {
+                        entry.owns(attempt)
+                            && matches!(entry, Entry::Failed { home_digest, retry_at: Some(_), .. }
+                                if current
+                                    .get(&key.0)
+                                    .is_some_and(|digest| *home_digest != Some(*digest)))
+                    })
                 })
                 .map(|(key, _)| key.clone())
                 .collect::<Vec<_>>();
@@ -1206,16 +1235,22 @@ impl ProfileCatalog {
         if *waited_for_probe {
             return Some(serve(false));
         }
-        let home = {
+        let (home, observed) = {
             let inner = self.lock();
-            inner
+            let observed = inner
+                .retryable_failures()
+                .into_iter()
+                .filter(|(observed_key, _)| observed_key.0 == key.0)
+                .collect::<Vec<_>>();
+            let home = inner
                 .definitions
                 .get(&key.0)
                 .filter(|definition| {
                     !definition.cancellation.is_cancelled()
                         && inner.probes_automatically(definition)
                 })
-                .and_then(definition_home_and_kind)
+                .and_then(definition_home_and_kind);
+            (home, observed)
         };
         let Some((home, kind)) = home else {
             return Some(serve(true));
@@ -1237,7 +1272,8 @@ impl ProfileCatalog {
         };
         // A sibling entry may be re-probed while this one stays as it was;
         // only this entry's own replacement means there is a probe to wait on.
-        let _ = self.reprobe_edited_failures(&BTreeMap::from([(key.0.clone(), current)]));
+        let _ =
+            self.reprobe_edited_failures(&observed, &BTreeMap::from([(key.0.clone(), current)]));
         let replaced = !self
             .lock()
             .entries
@@ -3987,6 +4023,47 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         catalog.watch_homes();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    // A home observation replaces only the failures it was observed against: a
+    // newer failure, from a probe that read a newer home, is left to its own
+    // backoff however old the observed digest is.
+    #[tokio::test]
+    async fn a_stale_home_observation_does_not_replace_a_newer_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write_dsh_patch(root, DSH_BROKEN_PATCH);
+        let calls = calls();
+        let (config, _) = homes_config(root, &[("dsh", HarnessKind::Dsh)]);
+        let catalog = ProfileCatalog::with_probe(dsh_patch_probe(root, calls.clone()));
+        catalog.sync_now(&config).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Observed while the first failure was current.
+        let observed = catalog.lock().retryable_failures();
+        assert_eq!(observed.len(), 1);
+        let identity = observed[0].0.0.clone();
+
+        // The owner's retry fails again against a newer home before the
+        // observer, which hashed the home earlier, takes the lock.
+        write_dsh_patch(root, "plugins: []\nmodel: @preset/newer\n");
+        catalog.reread_failed("dsh");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while calls.load(Ordering::SeqCst) < 2
+                || !matches!(
+                    catalog.lock().entries.get(&(identity.clone(), None)),
+                    Some(Entry::Failed { .. })
+                )
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the retry fails against the newer home");
+
+        let stale = BTreeMap::from([(identity, [0xAB; 32])]);
+        assert!(!catalog.reprobe_edited_failures(&observed, &stale));
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "no probe was started");
     }
 
     // Hard-won: 18ef04c19: a retryable failure kept a disabled profile's supervisor probing in the background.
