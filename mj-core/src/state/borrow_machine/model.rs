@@ -228,9 +228,6 @@ struct Borrow {
     /// separately loaded snapshot. `true` is the proposed fix: the commit
     /// decides.
     wake_cap_in_commit: bool,
-    /// Production: an upload fences only the session it writes to. `true` is
-    /// the proposed fix: it fences the checkout the way a repair does.
-    upload_fences_checkout: bool,
     /// Whether a stopped borrower can be resumed. Production appears to
     /// refuse it; see the report.
     resume_reachable: bool,
@@ -284,7 +281,6 @@ impl Borrow {
             harness: HarnessKind::Claude,
             cap: 1,
             wake_cap_in_commit: false,
-            upload_fences_checkout: false,
             resume_reachable: false,
             uploads: false,
             init,
@@ -355,7 +351,12 @@ impl Borrow {
         )
     }
 
-    /// A file upload next to a running sibling.
+    /// A file upload next to a running sibling. The upload's lease is scoped
+    /// to the target session: it keeps a file from appearing in the middle of
+    /// that session's own turn. Siblings see an upload like any other
+    /// concurrent edit, so the upload takes neither the registration gate nor
+    /// sibling leases, by design (fencing the checkout would refuse uploads
+    /// whenever any sibling runs).
     fn upload(mutant: Mutant) -> Self {
         let worker = SubagentKind::Worker;
         let mut model = Self::scenario(
@@ -631,14 +632,7 @@ impl Model for Borrow {
                         let running = store.rec[target]
                             .is_some_and(|rec| rec.state == SessionState::Running)
                             && w.alive[target];
-                        let free = if self.upload_fences_checkout {
-                            w.adm[0] == Adm::Free
-                                && !w.writer
-                                && (w.readers == 0 || self.mutant == Mutant::NoRegistrationGate)
-                        } else {
-                            w.adm[target] == Adm::Free
-                        };
-                        if running && free {
+                        if running && w.adm[target] == Adm::Free {
                             out.push(Action::EditBegin(Edit::Upload, target));
                         }
                     }
@@ -850,8 +844,7 @@ impl Model for Borrow {
             }
             Action::EditBegin(kind, target) => {
                 b.ops -= 1;
-                let fences_checkout = kind == Edit::Repair || self.upload_fences_checkout;
-                if fences_checkout {
+                if kind == Edit::Repair {
                     w.adm[0] = Adm::Edit;
                     w.writer = true;
                     let parent = store.rec[0]?;
@@ -1119,11 +1112,15 @@ impl Model for Borrow {
                     .is_none_or(|op| op.kind != Edit::Repair || op.phase != Phase::Editing)
                     || s.world.readers == 0
             }),
-            Property::always("repair_fences_checkout", |_, s: &State| {
-                edit_fenced(s, Edit::Repair)
-            }),
-            Property::always("upload_fences_checkout", |_, s: &State| {
-                edit_fenced(s, Edit::Upload)
+            Property::always("repair_fences_checkout", edit_fenced),
+            Property::always("upload_fences_its_target", |_, s: &State| {
+                let w = &s.world;
+                let Some(op) = &w.op else { return true };
+                if op.kind != Edit::Upload || op.phase != Phase::Editing {
+                    return true;
+                }
+                let target = usize::from(op.targets[0]);
+                w.adm[target] == Adm::Edit && w.lease[target] && !w.turn[target]
             }),
             Property::always("lease_implies_admission", |_, s: &State| {
                 (0..N).all(|index| {
@@ -1247,12 +1244,12 @@ impl Model for Borrow {
     }
 }
 
-/// While a repair edits (or an upload writes), every active member of the
-/// workspace is held still: its foreground admission is held by the edit, it
-/// is leased, parked or has no live worker, and none runs a turn.
-fn edit_fenced(s: &State, kind: Edit) -> bool {
+/// While a repair edits, every active member of the workspace is held
+/// still: its foreground admission is held by the repair, it is leased,
+/// parked or has no live worker, and none runs a turn.
+fn edit_fenced(_: &Borrow, s: &State) -> bool {
     let Some(op) = &s.world.op else { return true };
-    if op.kind != kind || op.phase != Phase::Editing {
+    if op.kind != Edit::Repair || op.phase != Phase::Editing {
         return true;
     }
     (0..N).all(|index| {
@@ -1296,9 +1293,9 @@ fn run(model: Borrow) -> impl Checker<Borrow> {
 
 /// Properties that production does not satisfy yet; each has a known-defect
 /// test below and a variant that fixes it.
-const KNOWN_DEFECTS: &[&str] = &["wake_within_cap", "upload_fences_checkout"];
+const KNOWN_DEFECTS: &[&str] = &["wake_within_cap"];
 
-/// Every property holds on every scenario, except the two known defects. The
+/// Every property holds on every scenario, except the known defect (the wake cap race). The
 /// reachability witnesses must each be reached by some scenario, so no
 /// property passes by never being exercised.
 #[test]
@@ -1470,20 +1467,6 @@ fn known_defect_wake_cap_race() {
     );
     model.wake_cap_in_commit = true;
     run(model).assert_no_discovery("wake_within_cap");
-}
-
-/// Known defect: a file upload leases and admits only the session it writes
-/// to, so the parent and the sibling borrowers that share the checkout are
-/// not held still. The variant that fences like a repair has no counterexample.
-#[test]
-fn known_defect_upload_sibling_gap() {
-    let mut model = Borrow::upload(Mutant::None);
-    println!(
-        "upload sibling gap: {:?}",
-        actions_of(run(model.clone()).assert_any_discovery("upload_fences_checkout"))
-    );
-    model.upload_fences_checkout = true;
-    run(model).assert_no_discovery("upload_fences_checkout");
 }
 
 /// Reproduced only if a stopped borrower can be resumed: resume takes neither
