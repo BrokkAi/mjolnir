@@ -20,8 +20,8 @@ use anyhow::{Context, Result, ensure};
 use mj_core::relay::WorkerHarnessStartupFailureKind;
 use mj_core::state::SessionState;
 use mj_core::state::child_park_machine::{
-    self, BarrierOutcome, BriefReceipt, Liveness, ParkDecision, ParkInput, UnparkDecision,
-    park_decision, unpark_decision,
+    self, BarrierOutcome, Liveness, ParkDecision, ParkInput, UnparkDecision, park_decision,
+    unpark_decision,
 };
 
 use super::worker_binary::{
@@ -267,10 +267,10 @@ impl Controller {
             // record of it is an acceptance. The live snapshot answers when the
             // brief is its last finished turn. A later turn (a mail wake, a
             // handback reminder) displaces it, and then the projection's turn
-            // history answers, provided it has applied the events the snapshot
-            // has: both are read in one transaction against the snapshot's
-            // applied ordinal.
-            let brief = match (&leased, brief_command) {
+            // history answers. The snapshot came from a live sync that persists
+            // each projection page first, so the projection is at or past the
+            // snapshot's ordinal; the read checks that and fails loudly if not.
+            let brief_accepted = match (&leased, brief_command) {
                 (Some((_, snapshot)), Some(command)) => {
                     let live = snapshot
                         .materialized
@@ -279,34 +279,27 @@ impl Controller {
                         .filter(|outcome| outcome.command_id == command)
                         .and_then(|outcome| outcome.accepted_ordinal);
                     match live {
-                        Some(ordinal) => BriefReceipt::Accepted(ordinal),
+                        Some(ordinal) => Some(ordinal),
                         None => {
                             let (id, command) = (session_id.to_owned(), command.to_owned());
                             let through = snapshot.materialized.applied_event_ordinal;
                             // A blocking SQLite read, off the async workers.
-                            match mj_core::runtime::spawn_blocking(move || {
-                                crate::database::load_prompt_receipt_through(&id, &command, through)
+                            mj_core::runtime::spawn_blocking(move || {
+                                crate::database::load_prompt_acceptance_through(
+                                    &id, &command, through,
+                                )
                             })
                             .await
                             .context("read the startup brief's receipt")??
-                            {
-                                crate::database::PromptReceipt::Behind => {
-                                    BriefReceipt::ProjectionBehind(through)
-                                }
-                                crate::database::PromptReceipt::Absent => BriefReceipt::Absent,
-                                crate::database::PromptReceipt::Accepted(ordinal) => {
-                                    BriefReceipt::Accepted(ordinal)
-                                }
-                            }
                         }
                     }
                 }
-                _ => BriefReceipt::Absent,
+                _ => None,
             };
             input.barrier = match &leased {
                 None => BarrierOutcome::Refused,
                 Some((_, snapshot)) => BarrierOutcome::Reached {
-                    brief,
+                    brief_accepted,
                     quota_declined: quota_ordinal.is_some_and(|ordinal| {
                         !snapshot.operational.assessment.as_ref().is_some_and(|a| {
                             use mj_core::assessment::{Action, Status};

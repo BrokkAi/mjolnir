@@ -673,50 +673,26 @@ pub fn load_prompt_acceptance(session_id: &str, command_id: &str) -> Result<Opti
     prompt_acceptance_in(&connection, session_id, command_id)
 }
 
-/// What the projection says about a command, judged against a worker snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptReceipt {
-    /// The projection has not applied events through the snapshot's ordinal, so
-    /// it cannot say whether the command was accepted.
-    Behind,
-    /// The projection is caught up and has no record of the command.
-    Absent,
-    Accepted(u64),
-}
-
-/// [`load_prompt_acceptance`] for a caller that holds a live worker snapshot at
-/// event ordinal `through`. The projection applies a page's turn rows and its
-/// `applied_event_ordinal` in one transaction (`apply_projection_page`), so a
-/// projection at or past `through` has every turn the snapshot has, and one
-/// behind it may not. Both reads share one reader transaction.
-pub fn load_prompt_receipt_through(
+/// [`load_prompt_acceptance`] for a caller that holds a barrier snapshot at
+/// event ordinal `through`. A barrier snapshot comes from a live sync that
+/// persists each projection page before it returns, so the projection has
+/// applied events through `through`. The check is an assertion of that: a
+/// projection behind the snapshot is a bug, not a state to wait out. Both reads
+/// share one reader transaction.
+pub fn load_prompt_acceptance_through(
     session_id: &str,
     command_id: &str,
     through: u64,
-) -> Result<PromptReceipt> {
-    load_prompt_receipt_through_from(&database_path(), session_id, command_id, through)
+) -> Result<Option<u64>> {
+    load_prompt_acceptance_through_from(&database_path(), session_id, command_id, through)
 }
 
-/// The event ordinal the projection has applied, for a caller that waits for
-/// it to reach a worker snapshot's ordinal. `None` when the session has no
-/// projection row.
-pub fn load_projection_applied_ordinal(session_id: &str) -> Result<Option<u64>> {
-    let connection = open_reader(&database_path())?;
-    Ok(connection
-        .query_row(
-            "SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .optional()?)
-}
-
-fn load_prompt_receipt_through_from(
+fn load_prompt_acceptance_through_from(
     path: &Path,
     session_id: &str,
     command_id: &str,
     through: u64,
-) -> Result<PromptReceipt> {
+) -> Result<Option<u64>> {
     let mut reader = open_reader(path)?;
     let connection = reader.transaction()?;
     let applied: Option<u64> = connection
@@ -726,15 +702,11 @@ fn load_prompt_receipt_through_from(
             |row| row.get(0),
         )
         .optional()?;
-    if applied.is_none_or(|applied| applied < through) {
-        return Ok(PromptReceipt::Behind);
-    }
-    Ok(
-        match prompt_acceptance_in(&connection, session_id, command_id)? {
-            Some(ordinal) => PromptReceipt::Accepted(ordinal),
-            None => PromptReceipt::Absent,
-        },
-    )
+    ensure!(
+        applied.is_some_and(|applied| applied >= through),
+        "projection behind the barrier snapshot: applied through {applied:?}, snapshot at {through}"
+    );
+    prompt_acceptance_in(&connection, session_id, command_id)
 }
 
 fn prompt_acceptance_in(
@@ -3653,7 +3625,7 @@ mod query_plan_tests {
     use super::*;
 
     #[test]
-    fn a_projection_behind_the_snapshot_cannot_vouch_for_a_brief() {
+    fn a_projection_behind_the_barrier_snapshot_is_an_error_not_an_answer() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mj.sqlite3");
         let id = "receipt";
@@ -3677,17 +3649,21 @@ mod query_plan_tests {
                 .unwrap();
         };
         let receipt = |command: &str, through: u64| {
-            load_prompt_receipt_through_from(&path, id, command, through).unwrap()
+            load_prompt_acceptance_through_from(&path, id, command, through)
         };
 
         apply_through(5);
-        assert_eq!(receipt("brief", 12), PromptReceipt::Behind);
-        assert_eq!(receipt("other", 12), PromptReceipt::Behind);
+        let behind = receipt("brief", 12).unwrap_err();
+        assert!(
+            format!("{behind:#}").contains("projection behind the barrier snapshot"),
+            "{behind:#}"
+        );
+        assert!(receipt("other", 12).is_err());
 
         apply_through(12);
-        assert_eq!(receipt("brief", 12), PromptReceipt::Accepted(7));
-        assert_eq!(receipt("other", 12), PromptReceipt::Absent);
-        assert_eq!(receipt("brief", 3), PromptReceipt::Accepted(7));
+        assert_eq!(receipt("brief", 12).unwrap(), Some(7));
+        assert_eq!(receipt("other", 12).unwrap(), None);
+        assert_eq!(receipt("brief", 3).unwrap(), Some(7));
     }
 
     #[test]

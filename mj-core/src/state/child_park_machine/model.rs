@@ -62,13 +62,9 @@ enum Mutant {
     ParkCancellable,
     /// The coordinator never asks again after a refused park.
     ParkNeverRetries,
-    /// A lagging projection reads as `Busy`: the failure is never published.
-    ProjectionBehindAsBusy,
     /// #1744 item 3, reading only the last finished turn: a later turn hides
     /// the brief.
     ReadsLastOutcomeOnly,
-    /// #1744 item 3, reading the projection without checking it caught up.
-    TrustsLaggingProjection,
     /// #1744 item 3 before its fix: the barrier ignores the brief's receipt.
     IgnoresBriefReceipt,
     /// 1319afce6: the coordinator re-parks a turn it already settled.
@@ -223,7 +219,6 @@ const WAKE_FAIL: u16 = 1 << 10;
 const PROBE_FAIL: u16 = 1 << 11;
 const REJECT_LEGIT: u16 = 1 << 12;
 const REPLY_LOST: u16 = 1 << 13;
-const PROJECTION_LAG: u16 = 1 << 14;
 
 // Ghost facts: set when an action does something a property forbids.
 const PREEMPTED_OWNER: u32 = 1 << 0;
@@ -261,8 +256,6 @@ struct State {
     brief: Brief,
     /// A turn finished after the brief's: the brief is no longer the last outcome.
     later_turn: bool,
-    /// The daemon's projection has not applied the worker's newest events.
-    lag: bool,
     /// A background task wrote project memory after the last sync.
     dirty: bool,
     // Volatile: dropped by a daemon crash or replacement.
@@ -283,9 +276,6 @@ struct State {
     /// The next liveness probe fails, once. Spent by the probe that reads it;
     /// a daemon restart drops it.
     probe_armed: bool,
-    /// A failed-start stop found the projection behind; it asks again once
-    /// the projection has caught up.
-    awaiting_projection: bool,
     /// Failed wakes of a mail delivery; the sender gives up after two.
     retries: u8,
     /// The coordinator parked the child's last finished turn. It judges
@@ -312,8 +302,6 @@ enum Action {
     BriefRefuse,
     MemoryWrite,
     MemorySync,
-    ProjectionLags,
-    ProjectionCatchesUp,
     DrainStart,
     HandoffComplete,
     SendInput,
@@ -517,26 +505,17 @@ impl Child {
     /// What the caller reads under the barrier about a failed start's brief:
     /// the live snapshot's last finished turn, else the projection's history
     /// if it has caught up.
-    fn brief_receipt(&self, s: &State, failure: bool) -> BriefReceipt {
-        if !failure || self.mutant == Mutant::IgnoresBriefReceipt {
-            return BriefReceipt::Absent;
-        }
+    fn brief_accepted(&self, s: &State, failure: bool) -> Option<u64> {
         let started = matches!(s.brief, Brief::Accepted | Brief::Done);
-        if started && !s.later_turn {
-            // The brief is the live snapshot's last finished turn.
-            BriefReceipt::Accepted(1)
-        } else if self.mutant == Mutant::ReadsLastOutcomeOnly
-            || (s.lag && self.mutant == Mutant::TrustsLaggingProjection)
-        {
-            BriefReceipt::Absent
-        } else if s.lag {
-            // The projection cannot say, whether or not the brief was accepted.
-            BriefReceipt::ProjectionBehind(1)
-        } else if started {
-            BriefReceipt::Accepted(1)
-        } else {
-            BriefReceipt::Absent
-        }
+        // Under the barrier the live snapshot shows the brief while it is the
+        // last finished turn. A later turn displaces it, and then the
+        // projection answers. The barrier's own sync persisted its pages, so
+        // the projection is never behind.
+        (failure
+            && started
+            && self.mutant != Mutant::IgnoresBriefReceipt
+            && (!s.later_turn || self.mutant != Mutant::ReadsLastOutcomeOnly))
+            .then_some(1)
     }
 
     fn release_world(n: &mut State) {
@@ -550,7 +529,6 @@ impl Child {
         n.rejecting = false;
         n.stop_outcome = None;
         n.late_write = false;
-        n.awaiting_projection = false;
         n.probe_armed = false;
         n.coord_settled = false;
         n.park_block = None;
@@ -606,7 +584,6 @@ impl Model for Child {
             queued: false,
             brief: Brief::Done,
             later_turn: false,
-            lag: false,
             dirty: false,
             up: true,
             lc: Lc::None,
@@ -618,7 +595,6 @@ impl Model for Child {
             rejecting: false,
             stop_outcome: None,
             late_write: false,
-            awaiting_projection: false,
             probe_armed: false,
             retries: 0,
             coord_settled: false,
@@ -679,12 +655,6 @@ impl Model for Child {
         }
         if self.fault(s, CRASH) {
             a.push(Action::DaemonCrash);
-        }
-        if self.fault(s, PROJECTION_LAG) && !s.lag {
-            a.push(Action::ProjectionLags);
-        }
-        if s.lag {
-            a.push(Action::ProjectionCatchesUp);
         }
         if s.dirty && s.worker == Worker::Alive && s.lc == Lc::None {
             a.push(Action::MemorySync);
@@ -768,12 +738,7 @@ impl Model for Child {
                 a.push(Action::StartupReject { stale: true });
             }
         }
-        if s.rejecting
-            && s.lc == Lc::None
-            && s.close_wait.is_none()
-            && s.stop_outcome.is_none()
-            && !(s.awaiting_projection && s.lag && s.rec == Rec::Running)
-        {
+        if s.rejecting && s.lc == Lc::None && s.close_wait.is_none() && s.stop_outcome.is_none() {
             a.push(Action::FailStart);
         }
         if s.rejecting && s.stop_outcome.is_some() && s.lc == Lc::None {
@@ -955,11 +920,6 @@ impl Model for Child {
                 n.dirty = true;
             }
             Action::MemorySync => n.dirty = false,
-            Action::ProjectionLags => {
-                n.used |= PROJECTION_LAG;
-                n.lag = true;
-            }
-            Action::ProjectionCatchesUp => n.lag = false,
             Action::DrainStart => {
                 n.used |= DRAIN;
                 n.draining = true;
@@ -1055,7 +1015,6 @@ impl Model for Child {
                 n.late_write = false;
             }
             Action::FailStart => {
-                n.awaiting_projection = false;
                 let record = Some((s.rec.st(), true));
                 let decision = startup_rejection(&StartupRejectionInput { record });
                 let decision = if self.mutant == Mutant::RejectionSkipsStop {
@@ -1091,17 +1050,6 @@ impl Model for Child {
                     (Mutant::FailureOnBusy, StartupSettlement::LeaveRunning) => {
                         StartupSettlement::PublishFailure
                     }
-                    (
-                        Mutant::ProjectionBehindAsBusy,
-                        StartupSettlement::RetryAfterProjection(_),
-                    ) => {
-                        // The lag reads as "the worker has work": the drain goes on
-                        // to observe a brief that was never accepted.
-                        if s.brief == Brief::Refused {
-                            n.ghost |= REJECTION_DROPPED;
-                        }
-                        StartupSettlement::LeaveRunning
-                    }
                     (_, settlement) => settlement,
                 };
                 n.rejecting = false;
@@ -1109,12 +1057,6 @@ impl Model for Child {
                 match settlement {
                     StartupSettlement::PublishFailure => n.group = Group::Failed,
                     StartupSettlement::LeaveRunning => n.group = Group::Accepted,
-                    StartupSettlement::RetryAfterProjection(_) => {
-                        // Nothing was stopped and nothing is implied about the
-                        // brief; the rejection stands and asks again.
-                        n.rejecting = true;
-                        n.awaiting_projection = true;
-                    }
                     StartupSettlement::ConfirmStopped => {
                         let stopped = startup_rejection(&StartupRejectionInput {
                             record: Some((s.rec.st(), true)),
@@ -1195,7 +1137,7 @@ impl Model for Child {
                     input.barrier = if Self::idle(s) {
                         BarrierOutcome::Reached {
                             quota_declined: false,
-                            brief: self.brief_receipt(s, failure),
+                            brief_accepted: self.brief_accepted(s, failure),
                         }
                     } else {
                         BarrierOutcome::Refused
@@ -1759,14 +1701,6 @@ fn properties() -> Vec<Property<Child>> {
             "a_failed_probe_is_retried_and_retires_the_intent",
             |_, s: &State| s.legacy_intent && s.intent.is_none() && s.used & PROBE_FAIL != 0,
         ),
-        Property::sometimes(
-            "a_lagging_projection_defers_a_real_rejection",
-            |_, s: &State| {
-                s.group == Group::Failed
-                    && s.brief == Brief::Refused
-                    && s.used & PROJECTION_LAG != 0
-            },
-        ),
         Property::sometimes("a_child_gets_parked", |_, s: &State| {
             s.rec == Rec::Parked && s.native
         }),
@@ -1892,9 +1826,8 @@ fn rejected_startup_stops_the_worker_and_fails_the_group() {
         "starting/rejection",
         Child::new(
             Scenario::Starting,
-            REJECT_LEGIT | REJECT_STALE | CRASH | WORKER_CRASH | CLOSE | MAIL | PROJECTION_LAG,
-        )
-        .witnessing(&["a_lagging_projection_defers_a_real_rejection"]),
+            REJECT_LEGIT | REJECT_STALE | CRASH | WORKER_CRASH | CLOSE | MAIL,
+        ),
     );
 }
 
@@ -2017,14 +1950,6 @@ mutants! {
     // #1744 item 3 with a second turn: the brief is no longer the last outcome.
     barrier_reads_only_the_last_finished_turn_mutant
         : ReadsLastOutcomeOnly, Starting, REJECT_STALE | MAIL => "started_child_never_fails_start";
-    // The projection can lag the snapshot, and then it cannot say.
-    barrier_trusts_a_lagging_projection_mutant
-        : TrustsLaggingProjection, Starting, REJECT_STALE | MAIL | PROJECTION_LAG
-        => "started_child_never_fails_start";
-    // A refused brief behind a lagging projection must still publish the failure.
-    lagging_projection_read_as_busy_drops_the_rejection_mutant
-        : ProjectionBehindAsBusy, Starting, REJECT_LEGIT | PROJECTION_LAG
-        => "rejection_never_dropped";
     // RetryPark: a refused park is asked again once its reason is gone.
     coordinator_never_retries_a_refused_park_mutant
         : ParkNeverRetries, Finished, MAIL => "finished_child_is_parked";

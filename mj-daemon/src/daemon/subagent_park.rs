@@ -154,9 +154,8 @@ impl RuntimeState {
     }
 
     /// Publish startup failure only after the child's worker has stopped.
-    /// A busy worker keeps ownership of its original input. A worker whose
-    /// brief the projection cannot yet vouch for is asked again after the
-    /// projection catches up (#1744 item 3).
+    /// A busy worker keeps ownership of its original input, and so does one
+    /// whose startup brief it already accepted (#1744 item 3).
     pub(super) async fn fail_subagent_start(
         self: &Arc<Self>,
         child_session_id: &str,
@@ -176,9 +175,7 @@ impl RuntimeState {
                 )
             })
             .unwrap_or((None, false));
-        // Each pass decides from the top. Only a receipt the projection cannot
-        // yet vouch for repeats it, once the projection has caught up.
-        while !startup_worker_stopped(child_session_id).await? {
+        if !startup_worker_stopped(child_session_id).await? {
             let outcome = self
                 .stop_idle_subagent(
                     child_session_id.to_owned(),
@@ -187,7 +184,7 @@ impl RuntimeState {
                 )
                 .await?;
             match child_park_machine::startup_settlement(outcome) {
-                StartupSettlement::PublishFailure => break,
+                StartupSettlement::PublishFailure => {}
                 StartupSettlement::LeaveRunning => {
                     tracing::info!(
                         session_id = child_session_id,
@@ -195,16 +192,10 @@ impl RuntimeState {
                     );
                     return Ok(false);
                 }
-                StartupSettlement::ConfirmStopped => {
-                    ensure!(
-                        startup_worker_stopped(child_session_id).await?,
-                        "child worker termination is still unconfirmed"
-                    );
-                    break;
-                }
-                StartupSettlement::RetryAfterProjection(through) => {
-                    self.wait_for_projection(child_session_id, through).await?;
-                }
+                StartupSettlement::ConfirmStopped => ensure!(
+                    startup_worker_stopped(child_session_id).await?,
+                    "child worker termination is still unconfirmed"
+                ),
             }
         }
 
@@ -226,40 +217,6 @@ impl RuntimeState {
             );
         }
         Ok(true)
-    }
-
-    /// Wait, with the barrier released, until the projection has applied the
-    /// worker's events through `through`, or the child stops being a running
-    /// record. The idle lease holds the session actor's connection and the
-    /// actor does not sync while it is leased, so the projection cannot advance
-    /// under the barrier; the wait has to follow the release. There is no
-    /// notifier on projection progress, so this polls with a growing delay. It
-    /// ends on a state change, never on a retry count.
-    async fn wait_for_projection(&self, child_session_id: &str, through: u64) -> Result<()> {
-        let mut polls = 0_u32;
-        loop {
-            let id = child_session_id.to_owned();
-            let (applied, record) = blocking(move || {
-                Ok((
-                    mj_controller::database::load_projection_applied_ordinal(&id)?,
-                    mj_controller::database::read_durable_session_record(&id)?,
-                ))
-            })
-            .await?;
-            if applied.is_some_and(|applied| applied >= through)
-                || record.is_none_or(|record| record.state != SessionState::Running)
-                || self.close_is_requested(child_session_id)
-            {
-                return Ok(());
-            }
-            polls = polls.saturating_add(1);
-            tokio::time::sleep(mj_controller::backoff::backoff_delay(
-                Duration::from_millis(100),
-                Duration::from_secs(2),
-                polls,
-            ))
-            .await;
-        }
     }
 
     /// The park lifecycle: stop an idle child's worker and record it
