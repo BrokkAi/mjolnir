@@ -4390,6 +4390,156 @@ async fn mailbox_fenced_receipt_waits_for_reconnect_clear() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn mailbox_submission_check_failure_waits_for_reconnect_clear() {
+    const CHILD: &str = "MJ_TEST_SUBMISSION_CHECK_ACCEPTED_MAILBOX_CLEAR";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "mailbox_submission_check_failure_waits_for_reconnect_clear",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let mut target = leased_relay_target(root.path());
+    target
+        .spec
+        .env
+        .insert(RELAY_SESSION_CONFIGURED.into(), "1".into());
+    target
+        .spec
+        .env
+        .insert(CLEAR_MAILBOX_CONTROL.into(), "1".into());
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "accepted-before-disconnected-clear".into(),
+        source: "test".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "old message".into(),
+        },
+    };
+    crate::database::enqueue_mailbox_event(
+        &event.key,
+        LEASED_RELAY_SESSION,
+        &serde_json::to_string(&event).unwrap(),
+        false,
+        false,
+    )
+    .unwrap();
+    let gate = crate::database::test_fixtures::worker_test_gate();
+    let mut repair_waiting = None;
+    let mut connection = Some(StandaloneSession::connect(&target).await.unwrap());
+    let command_id = crate::mailbox_outbox::mailbox_command_id(&event.key);
+    let ordinal = submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        &command_id,
+        &RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap();
+    connection.as_mut().unwrap().sync().await.unwrap();
+    record_mailbox_receipt(&event.key, &command_id, ordinal).unwrap();
+    assert!(
+        matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
+        Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
+    );
+    connection.take().unwrap().detach().await.unwrap();
+    // The worker completes /clear while the controller is disconnected,
+    // without importing the relay journal into SQLite.
+    {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.path().join("journal-owner.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        mj_worker::stand_in_relay::seed_context_clear(root.path(), "original", "replacement");
+    }
+    assert!(
+        matches!(crate::database::actor_submission_check(LEASED_RELAY_SESSION, Some(&event.key)).unwrap().mailbox,
+        Some(crate::database::MailboxSubmissionState::Accepted(value)) if value == ordinal)
+    );
+    use crate::mailbox_outbox::MailboxEventDelivery;
+    let db = rusqlite::Connection::open(crate::database::database_path()).unwrap();
+    db.execute(
+        "UPDATE sessions SET close_kind='invalid' WHERE session_id=?1",
+        [LEASED_RELAY_SESSION],
+    )
+    .unwrap();
+    let (commands, mut commands_rx) = mpsc::channel(8);
+    let (view_tx, view) = watch::channel(ManagedSessionView::default());
+    let (mut updates, _updates_rx) = coalesced_update_channel();
+    updates.session_gate = gate;
+    let handle = ManagedSessionHandle {
+        session_id: LEASED_RELAY_SESSION.into(),
+        commands,
+        releases: mpsc::unbounded_channel().0,
+        view,
+    };
+    // Drive the real submission path without an eager actor reconnect: the
+    // first delivery must see the stale receipt when the pre-connect check fails.
+    let actor = mj_core::runtime::spawn(async move {
+        while let Some(ActorCommand::Submit {
+            queued_at,
+            command_id,
+            command,
+            reply,
+        }) = commands_rx.recv().await
+        {
+            actor::deliver_submit(
+                &target,
+                &mut connection,
+                DeferredSubmit {
+                    queued_at,
+                    command_id,
+                    command,
+                    reply,
+                },
+                &view_tx,
+                &updates,
+                &mut repair_waiting,
+            )
+            .await;
+        }
+        if let Some(connection) = connection {
+            connection.detach().await.unwrap();
+        }
+    });
+    let MailboxEventDelivery::Pending(reason) =
+        handle.deliver_mailbox_event(event.clone()).await.unwrap()
+    else {
+        panic!("a failed pre-connect check must defer the stale receipt");
+    };
+    assert!(reason.contains("actor submission check failed"), "{reason}");
+    assert!(!reason.contains("submission fenced"), "{reason}");
+    assert!(matches!(
+        crate::database::mailbox_delivery_state(LEASED_RELAY_SESSION, &event.key).unwrap(),
+        crate::database::MailboxDeliveryState::Accepted(value) if value == ordinal
+    ));
+    db.execute(
+        "UPDATE sessions SET close_kind=NULL WHERE session_id=?1",
+        [LEASED_RELAY_SESSION],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(
+        handle.deliver_mailbox_event(event.clone()).await.unwrap(),
+        MailboxEventDelivery::Discarded
+    );
+    drop(handle);
+    actor.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn mailbox_fenced_terminal_outcomes_remain_visible() {
     use crate::mailbox_outbox::MailboxEventDelivery;
     const CHILD: &str = "MJ_TEST_FENCED_MAILBOX_TERMINAL";

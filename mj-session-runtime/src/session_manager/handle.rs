@@ -301,11 +301,8 @@ impl ManagedSessionHandle {
                     MailboxDeliveryState::Failed(reason) => {
                         Ok(MailboxEventDelivery::Failed(reason))
                     }
-                    // A fence can skip relay catch-up, so a stored receipt may
-                    // have been discarded by a /clear not yet imported.
-                    MailboxDeliveryState::Accepted(ordinal) if !failure.submission_fenced => {
-                        Ok(MailboxEventDelivery::Accepted(ordinal))
-                    }
+                    // Only the actor returns acceptance after relay catch-up;
+                    // an error may leave a pre-/clear receipt in SQLite.
                     MailboxDeliveryState::Accepted(_) | MailboxDeliveryState::Pending
                         if !failure.unconfirmed && !failure.refused =>
                     {
