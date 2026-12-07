@@ -589,7 +589,16 @@ func projectCommandQueued(
 		return nil
 	case core.RelayCommandClearContext:
 		setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: observation.CreatedAtMs})
-		pushSystem(mutation, event, "Clearing context…")
+		// Keyed by command id, not by ordinal: the command's completion
+		// reads this row's position as the acceptance ordinal that
+		// answers a caller waiting on it.
+		upsert(mutation, core.TranscriptItem{
+			StableID:        clearContextQueuedItemID(commandID),
+			Position:        event.Ordinal,
+			CreatedAtMs:     observation.CreatedAtMs,
+			LastChangedAtMs: observation.CreatedAtMs,
+			Body:            core.TranscriptBodySystem{Text: "Clearing context…"},
+		})
 		return nil
 	}
 	// Every command that carries a prompt starts a user turn, so the
@@ -1290,6 +1299,14 @@ func deliveredMessages(index *ProjectionIndex, delivery *core.RelayEvent, events
 
 func userShellItemID(commandID string) string {
 	return "shell:" + commandID
+}
+
+// clearContextQueuedItemID is the stable id of the transcript row that
+// records a queued `/clear`. Unlike the generic system rows, it is keyed by
+// command id, so the command's own completion can read back the acceptance
+// ordinal the row's position carries without a full transcript walk.
+func clearContextQueuedItemID(commandID string) string {
+	return "clear-queued:" + commandID
 }
 
 // PlanProposalItemID is the stable id of the captured plan proposal created

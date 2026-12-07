@@ -170,6 +170,7 @@ func HistoricalReferencesOf(events []core.RelayEvent) (HistoricalReferences, err
 // lifecycle events can address.
 func historicalCommandReferences(ids map[string]struct{}, commandID string) {
 	ids[userShellItemID(commandID)] = struct{}{}
+	ids[clearContextQueuedItemID(commandID)] = struct{}{}
 	ids["user:"+commandID] = struct{}{}
 }
 
@@ -481,7 +482,14 @@ func ProjectRelayEventIndexed(current *core.MaterializedSession, index *Projecti
 	if err := projectObservation(current, index, event, &mutation); err != nil {
 		return ProjectedRelayEvent{}, err
 	}
-	mutation.APIEvents = apiEventsDerive(current, event, &mutation)
+	mutation.APIEvents = apiEventsDerive(current, index, event, &mutation)
+	for _, apiEvent := range mutation.APIEvents {
+		if ended, ok := apiEvent.(core.ApiEventDataCommandEnded); ok && ended.Result.AcceptedOrdinal != nil {
+			result := ended.Result
+			mutation.LastCommandResult = &result
+			break
+		}
+	}
 	return ProjectedRelayEvent{Mutation: mutation}, nil
 }
 
@@ -600,6 +608,9 @@ func applyCommittedProjectionEventInner(current *core.MaterializedSession, event
 	}
 	if mutation.LastTurnOutcome != nil {
 		current.LastTurnOutcome = mutation.LastTurnOutcome
+	}
+	if mutation.LastCommandResult != nil {
+		current.LastCommandResult = mutation.LastCommandResult
 	}
 	if mutation.LastActivityAtMs != nil {
 		activity := *mutation.LastActivityAtMs
