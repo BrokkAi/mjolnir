@@ -63,6 +63,11 @@ def test_trimmed_mcp_recovers_completed_call_without_reusing_host_receipt(tmp_pa
     command['payload']['item']['command'] = 'not-a-list'
     rollout.write_text(json.dumps(row) + '\n' + json.dumps(command) + '\n')
     assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
+    # A shell command that started but never completed also blocks recovery.
+    command['payload']['type'] = 'item_started'
+    command['payload']['item']['command'] = ['pwd']
+    rollout.write_text(json.dumps(row) + '\n' + json.dumps(command) + '\n')
+    assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
     rollout.write_text(json.dumps(row) + '\n' + json.dumps({**row, 'payload': {**row['payload'], 'item': {
         **row['payload']['item'], 'arguments': {'conflict': True}}}}) + '\n')
     assert {hit['kind'] for hit in check([completed])['hits']} == {'needs-inspection'}
