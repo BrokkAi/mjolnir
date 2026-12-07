@@ -392,10 +392,10 @@ type antigravityDispatchCoordinator struct {
 	cancel context.CancelFunc
 }
 
-func antigravityDispatchSpawnCoordinator(t *testing.T, cwd string, relay *RelayCell, events <-chan core.RuntimeEvent, wakes *dispatchWakeChannel, commands *commandChannel, monitors *taskMonitors, antigravityRefresh *antigravityRefreshChannel) *antigravityDispatchCoordinator {
+func antigravityDispatchSpawnCoordinator(t *testing.T, cwd string, relay *RelayCell, events *runtimeEventReceiver, wakes *dispatchWakeChannel, commands *commandChannel, monitors *taskMonitors, antigravityRefresh *antigravityRefreshChannel) *antigravityDispatchCoordinator {
 	t.Helper()
 	shellEvents := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, shellEvents)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(shellEvents))
 	ctx, cancel := context.WithCancel(context.Background())
 	task := core.Spawn(func() error {
 		return runRelayCoordinator(ctx, relay, events, wakes, commands, shells, monitors, nil, nil, nil, antigravityRefresh, nil)
@@ -497,7 +497,7 @@ func TestAntigravityCoordinatorOrdersStopAfterBufferedOutputAndPreservesBackgrou
 	if err := events.send(antigravityDispatchConfiguredEvent()); err != nil {
 		t.Fatal(err)
 	}
-	coordinator := antigravityDispatchSpawnCoordinator(t, temp, relay, eventQueue.receiver(), wakes, commands,
+	coordinator := antigravityDispatchSpawnCoordinator(t, temp, relay, runtimeEventReceiverFrom(eventQueue), wakes, commands,
 		&taskMonitors{antigravity: newAntigravityTaskMonitor(kimiHome{path: temp})}, nil)
 	antigravityDispatchWaitState(t, relay, func(state *core.RelayOperationalState) bool { return state.NativeSessionIsReady() })
 	{
@@ -1242,7 +1242,7 @@ func startAntigravityReloadFixture(t *testing.T, root string, harness core.Harne
 	eventQueue := newRuntimeEventQueue(8)
 	wake := newDispatchWakeChannel()
 	commands := newCommandChannel(1)
-	coordinator := antigravityDispatchSpawnCoordinator(t, root, relay, eventQueue.receiver(), wake, commands,
+	coordinator := antigravityDispatchSpawnCoordinator(t, root, relay, runtimeEventReceiverFrom(eventQueue), wake, commands,
 		newTaskMonitors(harness, endpoint), nil)
 	fixture := &antigravityReloadFixture{
 		relay:       relay,
@@ -1707,7 +1707,7 @@ func TestAntigravityReserveIdleSocketRefreshesHooklessTasksAndFailsClosedOnLock(
 	wakes := newDispatchWakeChannel()
 	eventQueue := newRuntimeEventQueue(8)
 	commands := newCommandChannel(8)
-	coordinator := antigravityDispatchSpawnCoordinator(t, temp, relay, eventQueue.receiver(), wakes, commands,
+	coordinator := antigravityDispatchSpawnCoordinator(t, temp, relay, runtimeEventReceiverFrom(eventQueue), wakes, commands,
 		&taskMonitors{antigravity: monitor}, refresh)
 	runtime := defaultConnectionRuntime()
 	runtime.antigravityRefresh = refresh
@@ -1814,13 +1814,13 @@ func TestAntigravityReserveIdleRejectsIneligibleAndStaleEpochDecisions(t *testin
 	antigravityDispatchRefresh(t, monitor, relay)
 	envelope := antigravityDispatchReserveEnvelope("test-reserve")
 	relay.Write(func(guard *DurableRelay) {
-		if check := guard.reserveIdleAntigravityCheck("test-reserve"); check != reserveIdleRefreshFirst {
+		if check, _ := guard.reserveIdleAntigravityCheck("test-reserve", false, nil); check != reserveIdleRefreshFirst {
 
 			t.Fatalf("check %v", check)
 		}
 		scannedEpoch := guard.AntigravityHookEpoch()
 		antigravityDispatchStop(t, guard, new(antigravityDispatchNative), new(true), "END_TURN")
-		rejected := guard.reserveIdleAfterAntigravityRefresh(envelope, &scannedEpoch)
+		rejected := guard.reserveIdleAfterAntigravityRefresh(envelope, &scannedEpoch, nil)
 		if reservation := antigravityDispatchIdleReservation(t, rejected); reservation.Ordinal != nil {
 
 			t.Fatalf("a scan from before the Stop reserved idle at %d", *reservation.Ordinal)
@@ -1829,11 +1829,11 @@ func TestAntigravityReserveIdleRejectsIneligibleAndStaleEpochDecisions(t *testin
 
 			t.Fatal(err)
 		}
-		if check := guard.reserveIdleAntigravityCheck("test-reserve"); check != reserveIdleRejectNow {
+		if check, _ := guard.reserveIdleAntigravityCheck("test-reserve", false, nil); check != reserveIdleRejectNow {
 
 			t.Fatalf("check %v", check)
 		}
-		rejected = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+		rejected = guard.reserveIdleAfterAntigravityRefresh(envelope, nil, nil)
 		if reservation := antigravityDispatchIdleReservation(t, rejected); reservation.Ordinal != nil {
 
 			t.Fatalf("an unknown task state reserved idle at %d", *reservation.Ordinal)
@@ -1843,11 +1843,11 @@ func TestAntigravityReserveIdleRejectsIneligibleAndStaleEpochDecisions(t *testin
 	relay.Write(func(guard *DurableRelay) {
 
 		epoch := guard.AntigravityHookEpoch()
-		accepted := guard.reserveIdleAfterAntigravityRefresh(envelope, &epoch)
+		accepted := guard.reserveIdleAfterAntigravityRefresh(envelope, &epoch, nil)
 		if reservation := antigravityDispatchIdleReservation(t, accepted); reservation.Ordinal == nil {
 			t.Fatal("a current scan's reservation was refused")
 		}
-		duplicate := guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+		duplicate := guard.reserveIdleAfterAntigravityRefresh(envelope, nil, nil)
 		if left, right := antigravityDispatchJSONValue(t, accepted), antigravityDispatchJSONValue(t, duplicate); !reflect.DeepEqual(left, right) {
 			t.Fatalf("the retry answered %v, first %v", right, left)
 		}
@@ -1886,7 +1886,7 @@ func TestAntigravityBlockedScanKeepsCoordinatorEventsResponsiveAndCoalescesWaite
 	wake := newDispatchWakeChannel()
 	eventQueue := newRuntimeEventQueue(8)
 	commands := newCommandChannel(8)
-	coordinator := antigravityDispatchSpawnCoordinator(t, temp, relay, eventQueue.receiver(), wake, commands,
+	coordinator := antigravityDispatchSpawnCoordinator(t, temp, relay, runtimeEventReceiverFrom(eventQueue), wake, commands,
 		&taskMonitors{antigravity: monitor}, nil)
 	sendTestEvent(eventQueue, core.RuntimeEventSessionUpdate{Update: json.RawMessage(
 		`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Scan is blocked"}}`,
@@ -1990,7 +1990,7 @@ func TestAntigravityReserveIdleArrivalsRequireAScanStartedAfterTheRequest(t *tes
 				if commands := guard.OperationalState().BackgroundCommands; len(commands) != 1 {
 					t.Fatalf("background commands %+v", commands)
 				}
-				response := guard.reserveIdleAfterAntigravityRefresh(antigravityDispatchReserveEnvelope("fresh-scan"), second)
+				response := guard.reserveIdleAfterAntigravityRefresh(antigravityDispatchReserveEnvelope("fresh-scan"), second, nil)
 				if reservation := antigravityDispatchIdleReservation(t, response); reservation.Ordinal != nil {
 					t.Fatalf("reserved idle with a task the fresh scan found, at %d", *reservation.Ordinal)
 				}
@@ -2033,7 +2033,7 @@ func TestAntigravityReserveIdleRejectsInvalidEnvelopesBeforeScanning(t *testing.
 			}
 			var direct core.RelayResponseEnvelope
 			relay.Write(func(guard *DurableRelay) {
-				direct = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+				direct = guard.reserveIdleAfterAntigravityRefresh(envelope, nil, nil)
 			})
 			if _, isError := direct.Body.(core.RelayResponseBodyError); !isError {
 				t.Fatalf("unavailable %v, %q: direct answer %#v", unavailable, invalid.id, direct.Body)
@@ -2141,15 +2141,15 @@ func TestASettledAntigravityTurnTakesItsReportableFinish(t *testing.T) {
 			}
 		})
 	}()
-	queued := make(chan core.RuntimeEvent, 1)
+	queued := newRuntimeEventQueue(1)
 	shellEvents := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(temp, map[string]string{}, shellEvents)
+	shells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(shellEvents))
 	defer shells.Close()
 	// No monitor: the refresh is not what this test exercises, and it would
 	// reconcile the pending stop away before the settlement decision.
 	monitors := &taskMonitors{}
 	configuration := sessionConfigurationReady
-	if _, err := settleAntigravityTurn(context.Background(), relay, map[string]core.RelayCommand{}, queued,
+	if _, err := settleAntigravityTurn(context.Background(), relay, map[string]core.RelayCommand{}, runtimeEventReceiverFrom(queued),
 		&configuration, shells, monitors, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -235,7 +235,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			wakes := newDispatchWakeChannel()
 			commands := newCommandChannel(1)
 			shellEventsQueue := newRuntimeEventQueue(1)
-			shells := NewUserShellRegistry(temp, map[string]string{}, shellEventsQueue)
+			shells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 			if arrival == checkpointReady {
 				// Readiness arrived before expiry while the cut held writes;
 				// the owner cannot process that queued prefix until release.
@@ -269,7 +269,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			coordinatorCtx, abort := context.WithCancel(context.Background())
 			defer abort()
 			coordinator := core.Spawn(func() error {
-				return runRelayCoordinator(coordinatorCtx, relay, events, wakes, commands, shells, &taskMonitors{}, nil, nil, &startup, nil, nil)
+				return runRelayCoordinator(coordinatorCtx, relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands, shells, &taskMonitors{}, nil, nil, &startup, nil, nil)
 			})
 			nativeReady := func() bool {
 				return RelayWriteValue(relay, func(guard *DurableRelay) bool {
@@ -661,10 +661,9 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 	}
 	relay := NewRelayCell(durable)
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.receiver()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	userShells := NewUserShellRegistry(temp, map[string]string{}, eventsQueue)
+	userShells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	client, err := newVerdictClient(VerdictSourceHosted{Endpoint: endpoint})
 	if err != nil {
 		t.Fatal(err)
@@ -675,7 +674,7 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 	coordinatorCtx, abort := context.WithCancel(context.Background())
 	defer abort()
 	coordinator := core.Spawn(func() error {
-		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, events, wakes, commands, userShells, nil, client, nil)
+		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands, userShells, nil, client, nil)
 	})
 	joinCoordinator := func(description string) {
 		t.Helper()
@@ -1120,10 +1119,9 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 	}
 	relay := NewRelayCell(durable)
 	eventsQueue := newRuntimeEventQueue(4)
-	events := eventsQueue.receiver()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	userShells := NewUserShellRegistry(temp, map[string]string{}, eventsQueue)
+	userShells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	client, err := newVerdictClient(VerdictSourceHosted{Endpoint: endpoint})
 	if err != nil {
 		t.Fatal(err)
@@ -1131,7 +1129,7 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 	coordinatorCtx, abort := context.WithCancel(context.Background())
 	defer abort()
 	coordinator := core.Spawn(func() error {
-		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, events, wakes, commands, userShells, nil, client, nil)
+		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands, userShells, nil, client, nil)
 	})
 	if failed == nil {
 		sendTestEvent(eventsQueue, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})

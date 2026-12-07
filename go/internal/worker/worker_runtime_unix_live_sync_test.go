@@ -154,7 +154,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	prepare := func(known []core.KnownFile, repositories []core.SyncRepository) (*preparedSync, core.RelayResponsePayloadSyncPrepared) {
 		t.Helper()
 		lock.Lock()
-		prepared, reply, err := prepareLiveSync(root, known, repositories, fields, &id, newLiveSyncPermit(lock))
+		prepared, reply, err := prepareLiveSync(root, known, repositories, nil, fields, &id, newLiveSyncPermit(lock))
 		if err != nil {
 			t.Fatal(err)
 		}

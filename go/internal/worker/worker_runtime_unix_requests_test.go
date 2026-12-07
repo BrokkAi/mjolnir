@@ -24,7 +24,7 @@ import (
 // published drain gate whether the request is an empty drain.
 func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation) (core.RelayResponseEnvelope, error) {
 	emptyDrain := isEmptyDrain(relay, &envelope)
-	return handleRequestWithGate(ctx, relay, envelope, harnessPreparation, emptyDrain)
+	return handleRequestWithGate(ctx, relay, envelope, harnessPreparation, emptyDrain, nil)
 }
 
 // Hard-won: 1e7e59c0d: snapshot recovery could overwrite a foreground tool's edit.

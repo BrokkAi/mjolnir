@@ -175,7 +175,7 @@ func TestReloadAndMemoryRequestsShareTheReplicaPermit(t *testing.T) {
 		head := core.ProjectMemorySnapshot{}
 		return projectMemoryResponse(context.Background(), stagedReloadRequest(core.RelayRequestProjectMemoryTransfer{
 			Action: core.ProjectMemoryTransferActionBeginTurnSnapshot{Absorbed: nil, HeadVersion: head.Version()},
-		}), &requestEndpoint, &connectionProjectMemoryTransfer{}, "session-1", &core.ToolsInFlight{})
+		}), &requestEndpoint, &connectionProjectMemoryTransfer{}, "session-1", &core.ToolsInFlight{}, nil)
 	})
 	<-endpoint.ioRequested
 	if _, err := os.Stat(memory.BaselineRoot); !errors.Is(err, os.ErrNotExist) {
@@ -404,12 +404,12 @@ func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *test
 		}
 		harnessReload, applied := newHarnessReload(reload.OnRestart)
 		eventQueue := newRuntimeEventQueue(1)
-		shells := NewUserShellRegistry(root, map[string]string{}, eventQueue)
+		shells := NewUserShellRegistry(root, map[string]string{}, RuntimeEventSenderFrom(eventQueue))
 		configuration := sessionConfigurationReady
 		startup := newHarnessStartup()
 		if _, err := observeAndRecord(context.Background(), relay, map[string]core.RelayCommand{},
 			core.RuntimeEventHarnessRestarting{Message: "reload", Reload: harnessReload},
-			eventQueue.receiver(), &[]core.RuntimeEvent{}, &configuration, shells, &taskMonitors{}, nil, &startup, nil); err != nil {
+			runtimeEventReceiverFrom(eventQueue), &[]core.RuntimeEvent{}, &configuration, shells, &taskMonitors{}, nil, &startup, nil); err != nil {
 			return err
 		}
 		outcome := <-applied

@@ -777,12 +777,13 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 	if stop, err := prep.Join(context.Background()); err != nil || stop != nil {
 		t.Fatalf("preparation stopped with %#v, %v", stop, err)
 	}
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
+	events := eventsQueue.out
 	shellEventsQueue := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(root, map[string]string{}, shellEventsQueue)
+	shells := NewUserShellRegistry(root, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 	coordinatorCtx, abort := context.WithCancel(context.Background())
 	coordinator := core.Spawn(func() error {
-		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, events, dispatchWake, commands, shells, nil, nil, nil)
+		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, runtimeEventReceiverFrom(eventsQueue), dispatchWake, commands, shells, nil, nil, nil)
 	})
 	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
 	select {
