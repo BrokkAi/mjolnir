@@ -386,17 +386,17 @@ pub trait ExportRuntime: Send + Sync {
         Box::pin(async { anyhow::bail!("sub-agent close is unavailable") })
     }
 
-    /// Whether a park of this child is still running. A backend without a
-    /// daemon parks nothing.
-    fn subagent_park_running(&self, _session_id: &str) -> bool {
-        false
-    }
-
+    /// The child's record and whether it is parked or parking, read together.
+    /// A backend without a daemon parks nothing.
     fn child_park_snapshot(
         &self,
         session_id: &str,
-    ) -> (Option<mj_core::state::SessionRecord>, bool) {
-        (self.session_record(session_id), false)
+    ) -> Option<(
+        mj_core::state::SessionRecord,
+        mj_core::state::child_park_machine::ChildLife,
+    )> {
+        self.session_record(session_id)
+            .map(|record| crate::daemon::child_park_view(record, false))
     }
 
     /// Stop an idle child's worker and keep everything else, once its parent
@@ -919,14 +919,13 @@ impl ExportRuntime for RuntimeState {
         Box::pin(async move { self.suspend_session(session_id).await })
     }
 
-    fn subagent_park_running(&self, session_id: &str) -> bool {
-        RuntimeState::subagent_park_running(self, session_id)
-    }
-
     fn child_park_snapshot(
         &self,
         session_id: &str,
-    ) -> (Option<mj_core::state::SessionRecord>, bool) {
+    ) -> Option<(
+        mj_core::state::SessionRecord,
+        mj_core::state::child_park_machine::ChildLife,
+    )> {
         RuntimeState::child_park_snapshot(self, session_id)
     }
 
@@ -1135,7 +1134,7 @@ pub struct ApiBackend {
 
 struct ChildObservation {
     record: Option<mj_core::state::SessionRecord>,
-    parking: bool,
+    life: Option<ChildLife>,
     active: bool,
     view: Option<mj_client::session::ManagedSessionView>,
 }
@@ -2434,18 +2433,6 @@ impl ApiBackend {
         }
     }
 
-    /// The one answer to "is this child parked or parking": the record and
-    /// the lifecycle registry's park, read together by the caller's record.
-    fn child_life(
-        &self,
-        record: &mj_core::state::SessionRecord,
-    ) -> mj_core::state::child_park_machine::ChildLife {
-        mj_core::state::child_park_machine::ChildLife::of(
-            record.state,
-            self.exports.subagent_park_running(&record.id),
-        )
-    }
-
     /// Start a parked child's worker again and wait until its session can
     /// take a prompt. Returns whether there was a park to wait for or undo; a
     /// running child with no park in progress needs nothing and returns
@@ -2453,8 +2440,8 @@ impl ApiBackend {
     async fn unpark_child(&self, child_id: &str) -> Result<bool> {
         let parked = self
             .exports
-            .session_record(child_id)
-            .is_some_and(|record| self.child_life(&record).wants_wake());
+            .child_park_snapshot(child_id)
+            .is_some_and(|(_, life)| life.wants_wake());
         if !parked {
             return Ok(false);
         }
@@ -2537,7 +2524,10 @@ impl ApiBackend {
         // alive, so each child's liveness is read before its report is judged.
         let mut observations = Vec::with_capacity(ids.len());
         for id in &ids {
-            let (record, parking) = self.exports.child_park_snapshot(id);
+            let (record, life) = match self.exports.child_park_snapshot(id) {
+                Some((record, life)) => (Some(record), Some(life)),
+                None => (None, None),
+            };
             let active = record
                 .as_ref()
                 .is_some_and(|r| record_may_be_running(r.state));
@@ -2558,7 +2548,7 @@ impl ApiBackend {
                 .await?;
             observations.push(ChildObservation {
                 record,
-                parking,
+                life,
                 active,
                 view,
             });
@@ -2686,15 +2676,14 @@ impl ApiBackend {
             (id, _, progress),
             ChildObservation {
                 record,
-                parking,
+                life,
                 active,
                 view,
             },
         ) in children.iter_mut().zip(observations)
         {
             if record.as_ref().is_some_and(|record| {
-                record.state == SessionState::Parked
-                    && ChildLife::of(record.state, parking) == ChildLife::Parking
+                record.state == SessionState::Parked && life == Some(ChildLife::Parking)
             }) {
                 progress.state = ChildState::WaitingForWorker;
                 continue;

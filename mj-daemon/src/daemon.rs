@@ -991,6 +991,7 @@ pub(crate) mod startup_followup;
 mod state;
 pub(crate) use state::ChildReview;
 mod subagent_park;
+pub(crate) use subagent_park::child_park_view;
 mod support;
 pub(crate) mod ui_requests;
 mod views;

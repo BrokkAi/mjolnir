@@ -16,6 +16,16 @@ const UNPARK_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(super) use mj_core::state::child_park_machine::startup_worker_is_terminal;
 
+/// Classify a child's record with the registry's park fact read alongside it.
+/// This is the only production call of `ChildLife::of`.
+pub(crate) fn child_park_view(
+    record: SessionRecord,
+    park_running: bool,
+) -> (SessionRecord, ChildLife) {
+    let life = ChildLife::of(record.state, park_running);
+    (record, life)
+}
+
 async fn startup_worker_stopped(session_id: &str) -> Result<bool> {
     let id = session_id.to_owned();
     let record =
@@ -324,8 +334,8 @@ impl RuntimeState {
         // the park from failing.
         self.wait_for_subagent_park(&child_session_id).await;
         let parked = self
-            .session_state(&child_session_id)
-            .is_some_and(|state| ChildLife::of(state, false) == ChildLife::Parked);
+            .child_park_snapshot(&child_session_id)
+            .is_some_and(|(_, life)| life == ChildLife::Parked);
         if parked {
             self.run_lifecycle(
                 child_session_id.clone(),
@@ -351,17 +361,14 @@ impl RuntimeState {
         Ok(())
     }
 
-    pub(crate) fn child_park_snapshot(&self, child: &str) -> (Option<SessionRecord>, bool) {
+    /// The child's record and its [`ChildLife`], read together under the
+    /// runtime owner lock: the one place a child is classified as parked or
+    /// parking, so a caller never pairs a record with a registry read from a
+    /// different moment.
+    pub(crate) fn child_park_snapshot(&self, child: &str) -> Option<(SessionRecord, ChildLife)> {
         let owner = self.owner();
-        (
-            owner.controller().state.sessions.get(child).cloned(),
-            owner.subagent_park_running(child),
-        )
-    }
-
-    /// Whether a park of this child has started and not finished.
-    pub fn subagent_park_running(&self, child: &str) -> bool {
-        self.owner().subagent_park_running(child)
+        let record = owner.controller().state.sessions.get(child).cloned()?;
+        Some(child_park_view(record, owner.subagent_park_running(child)))
     }
 
     /// Wait for a park of this child that is still running, if there is one.
