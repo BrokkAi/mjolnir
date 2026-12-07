@@ -181,36 +181,69 @@ type relayOutboxPage struct {
 	throughDigest  string
 }
 
+// relayRawOutboxRow is one stored outbox row: the ordinal and digest the row
+// carries and the event's payload.
+type relayRawOutboxRow struct {
+	ordinal uint64
+	digest  string
+	payload []byte
+}
+
 // relayRawOutboxPage is a run of outbox rows as stored. Decoding and
 // validating them is left to the caller, off the writer.
 type relayRawOutboxPage struct {
-	payloads       [][]byte
+	payloads       []relayRawOutboxRow
 	throughOrdinal uint64
 	throughDigest  string
 }
 
-// decode parses each payload and validates it against the one before it,
-// starting from the cursor the page was read after.
+// unreadableRelayOutbox is an outbox that cannot be served as it stands:
+// recoverAfter is the ordinal after which a controller can resume past the
+// damage (see recoveryCursorAfter).
+type unreadableRelayOutbox struct {
+	recoverAfter uint64
+	detail       string
+}
+
+func (e *unreadableRelayOutbox) Error() string { return e.detail }
+
+// decode parses each row and validates it: its own digest, the ordinal and
+// digest the row carries, and the link to the event before it, starting from
+// the cursor the page was read after. A row that fails is an
+// unreadableRelayOutbox that names where to resume.
 func (p relayRawOutboxPage) decode(afterOrdinal uint64, afterDigest string) (relayOutboxPage, error) {
 	ordinal := afterOrdinal
 	digest := afterDigest
 	events := make([]core.RelayEvent, 0, len(p.payloads))
-	for _, payload := range p.payloads {
-		var event core.RelayEvent
-		if err := json.Unmarshal(payload, &event); err != nil {
-			return relayOutboxPage{}, err
+	for _, row := range p.payloads {
+		decoded := func() (core.RelayEvent, error) {
+			var event core.RelayEvent
+			if err := json.Unmarshal(row.payload, &event); err != nil {
+				return event, err
+			}
+			if err := core.ValidateRelayEventSelf(&event); err != nil {
+				return event, err
+			}
+			if event.Ordinal != row.ordinal || event.Digest != row.digest {
+				return event, errors.New("outbox row metadata mismatch")
+			}
+			if err := core.ValidateRelayEvent(ordinal, digest, &event); err != nil {
+				return event, err
+			}
+			return event, nil
 		}
-		if err := core.ValidateRelayEvent(ordinal, digest, &event); err != nil {
-			return relayOutboxPage{}, relayWithContext(err, "validate outbox event")
+		event, err := decoded()
+		if err != nil {
+			return relayOutboxPage{}, &unreadableRelayOutbox{
+				recoverAfter: row.ordinal,
+				detail:       fmt.Sprintf("unreadable outbox event: %v", err),
+			}
 		}
 		ordinal = event.Ordinal
 		digest = event.Digest
 		events = append(events, event)
 	}
-	if ordinal != p.throughOrdinal || digest != p.throughDigest {
-		return relayOutboxPage{}, errors.New("outbox page does not match stored frontier")
-	}
-	return relayOutboxPage{events: events, throughOrdinal: ordinal, throughDigest: digest}, nil
+	return relayOutboxPage{events: events, throughOrdinal: p.throughOrdinal, throughDigest: p.throughDigest}, nil
 }
 
 // relayInspectImage is the snapshot and the retained events a read-only
@@ -430,29 +463,50 @@ func (d *relayDB) digestAt(ordinal uint64) (string, bool, error) {
 	}
 }
 
-// recentOutboxEvents is the newest limit retained events, oldest first.
+// recentOutboxEvents is the newest limit retained events, oldest first. Each
+// is checked: its own digest, the ordinal and digest its row carries, the
+// committed frontier, and the link to the event before it.
 func (d *relayDB) recentOutboxEvents(limit int) ([]core.RelayEvent, error) {
-	rows, err := d.conn.Query("SELECT payload FROM outbox_events ORDER BY ordinal DESC LIMIT ?1", int64(limit))
+	rows, err := d.conn.Query("SELECT ordinal, digest, payload FROM outbox_events ORDER BY ordinal DESC LIMIT ?1", int64(limit))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var events []core.RelayEvent
+	var stored []relayRawOutboxRow
 	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
+		var row relayRawOutboxRow
+		if err := rows.Scan(&row.ordinal, &row.digest, &row.payload); err != nil {
 			return nil, err
 		}
-		var event core.RelayEvent
-		if err := json.Unmarshal(payload, &event); err != nil {
-			return nil, err
-		}
-		events = append(events, event)
+		stored = append(stored, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	slices.Reverse(events)
+	slices.Reverse(stored)
+	events := make([]core.RelayEvent, 0, len(stored))
+	for _, row := range stored {
+		var event core.RelayEvent
+		if err := json.Unmarshal(row.payload, &event); err != nil {
+			return nil, err
+		}
+		if err := core.ValidateRelayEventSelf(&event); err != nil {
+			return nil, err
+		}
+		if event.Ordinal != row.ordinal || event.Digest != row.digest {
+			return nil, errors.New("outbox row metadata mismatch")
+		}
+		if row.ordinal == d.committed.LatestOrdinal && row.digest != d.committed.LatestDigest {
+			return nil, errors.New("outbox frontier digest mismatch")
+		}
+		if count := len(events); count > 0 {
+			previous := &events[count-1]
+			if err := core.ValidateRelayEvent(previous.Ordinal, previous.Digest, &event); err != nil {
+				return nil, err
+			}
+		}
+		events = append(events, event)
+	}
 	return events, nil
 }
 
@@ -501,6 +555,7 @@ func (d *relayDB) readOutboxPageFor(afterOrdinal uint64, afterDigest string, min
 
 // readRawOutboxPageFor reads the stored rows of the page after a cursor and
 // checks that they run on from it, and reach the frontier or fill the page.
+// A page that does not is an unreadableRelayOutbox.
 func (d *relayDB) readRawOutboxPageFor(afterOrdinal uint64, afterDigest string, minRetained uint64, minDigest string, byteBudget int) (relayRawOutboxPage, error) {
 	snapshot := d.committed
 	if err := d.validateCursor(afterOrdinal, afterDigest, minRetained, minDigest, snapshot.LatestOrdinal, snapshot.LatestDigest); err != nil {
@@ -511,38 +566,74 @@ func (d *relayDB) readRawOutboxPageFor(afterOrdinal uint64, afterDigest string, 
 		return relayRawOutboxPage{}, err
 	}
 	defer rows.Close()
-	var payloads [][]byte
+	var payloads []relayRawOutboxRow
 	bytes := 0
 	ordinal := afterOrdinal
 	digest := afterDigest
 	pageFull := false
 	for rows.Next() {
-		var next uint64
-		var nextDigest string
-		var payload []byte
-		if err := rows.Scan(&next, &nextDigest, &payload); err != nil {
+		var row relayRawOutboxRow
+		if err := rows.Scan(&row.ordinal, &row.digest, &row.payload); err != nil {
 			return relayRawOutboxPage{}, err
 		}
-		if len(payloads) != 0 && core.SaturatingAddInt64(int64(bytes), int64(len(payload)+1)) > int64(byteBudget) {
+		if len(payloads) != 0 && core.SaturatingAddInt64(int64(bytes), int64(len(row.payload)+1)) > int64(byteBudget) {
 			pageFull = true
 			break
 		}
-		if ordinal == math.MaxUint64 || ordinal+1 != next {
-			return relayRawOutboxPage{}, fmt.Errorf("outbox history missing after %d", ordinal)
+		if ordinal == math.MaxUint64 || ordinal+1 != row.ordinal {
+			return relayRawOutboxPage{}, &unreadableRelayOutbox{
+				recoverAfter: ordinal + 1,
+				detail:       fmt.Sprintf("outbox history missing after %d", ordinal),
+			}
 		}
-		bytes += len(payload) + 1
-		ordinal = next
-		digest = nextDigest
-		payloads = append(payloads, payload)
+		bytes += len(row.payload) + 1
+		ordinal = row.ordinal
+		digest = row.digest
+		payloads = append(payloads, row)
 	}
 	if err := rows.Err(); err != nil {
 		return relayRawOutboxPage{}, err
 	}
 	if ordinal != snapshot.LatestOrdinal && !pageFull {
-		return relayRawOutboxPage{}, fmt.Errorf("outbox history missing after %d", ordinal)
+		return relayRawOutboxPage{}, &unreadableRelayOutbox{
+			recoverAfter: ordinal + 1,
+			detail:       fmt.Sprintf("outbox history missing after %d", ordinal),
+		}
 	}
 	if ordinal == snapshot.LatestOrdinal && digest != snapshot.LatestDigest {
-		return relayRawOutboxPage{}, errors.New("outbox frontier digest mismatch")
+		return relayRawOutboxPage{}, &unreadableRelayOutbox{
+			recoverAfter: ordinal,
+			detail:       "outbox frontier digest mismatch",
+		}
 	}
 	return relayRawOutboxPage{payloads: payloads, throughOrdinal: ordinal, throughDigest: digest}, nil
+}
+
+// recoveryCursorAfter is a resync cursor the controller can attach at to
+// recover history past an unreadable run of the outbox: the first readable,
+// self-valid event strictly after corruptOrdinal, whose row names its own
+// ordinal and digest. When nothing readable remains it resumes live at the
+// frontier.
+func (d *relayDB) recoveryCursorAfter(corruptOrdinal uint64) (uint64, string, error) {
+	snapshot := d.committed
+	rows, err := d.conn.Query("SELECT ordinal, digest, payload FROM outbox_events WHERE ordinal > ?1 AND ordinal <= ?2 ORDER BY ordinal", corruptOrdinal, snapshot.LatestOrdinal)
+	if err != nil {
+		return 0, "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row relayRawOutboxRow
+		if err := rows.Scan(&row.ordinal, &row.digest, &row.payload); err != nil {
+			return 0, "", err
+		}
+		var event core.RelayEvent
+		if json.Unmarshal(row.payload, &event) == nil && event.Ordinal == row.ordinal && event.Digest == row.digest &&
+			core.ValidateRelayEventSelf(&event) == nil {
+			return row.ordinal, row.digest, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, "", err
+	}
+	return snapshot.LatestOrdinal, snapshot.LatestDigest, nil
 }

@@ -175,6 +175,33 @@ func isEmptyDrain(relay *RelayCell, envelope *core.RelayRequestEnvelope) bool {
 	return false
 }
 
+// internalRelayError is the answer to a request that failed for a reason the
+// controller cannot fix: retryable, with the whole error chain as its message.
+func internalRelayError(err error) core.RelayProtocolError {
+	return core.RelayProtocolError{
+		Code:      core.RelayErrorCodeInternal,
+		Message:   err.Error(),
+		Retryable: true,
+	}
+}
+
+// attachFailure is the protocol error an attach that failed is answered with:
+// when the outbox is unreadable past its cursor, the Desynchronized refusal
+// naming where to resume, which desynchronized builds, and an internal error
+// otherwise or when that cannot be built.
+func attachFailure(err error, envelope *core.RelayRequestEnvelope, desynchronized func(afterOrdinal uint64, afterDigest string, corrupt *unreadableRelayOutbox) (core.RelayProtocolError, error)) core.RelayProtocolError {
+	var corrupt *unreadableRelayOutbox
+	attach, isAttach := envelope.Request.(core.RelayRequestAttach)
+	if !isAttach || !errors.As(err, &corrupt) {
+		return internalRelayError(err)
+	}
+	refusal, refusalErr := desynchronized(attach.AfterOrdinal, attach.AfterDigest, corrupt)
+	if refusalErr != nil {
+		return internalRelayError(refusalErr)
+	}
+	return refusal
+}
+
 // handleRequestWithGate answers one relay request, keeping the relay's
 // writer for exactly as long as the request needs it. emptyDrain says the
 // drain gate already decided the request is a drain that answers empty; it is
@@ -216,6 +243,7 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 		before, after relayTiming
 		waitedUs      uint64
 	}
+	attachEnvelope := envelope
 	lockStarted := time.Now()
 	taken := RelayWriteValue(relay, func(guard *DurableRelay) admitted {
 		waitedUs := uint64(time.Since(lockStarted).Microseconds())
@@ -223,15 +251,14 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 		raw, err := guard.takeRawAttach(&envelope, harnessPreparation)
 		switch {
 		case err != nil:
+			protocolError := attachFailure(err, &attachEnvelope, func(afterOrdinal uint64, afterDigest string, corrupt *unreadableRelayOutbox) (core.RelayProtocolError, error) {
+				return guard.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt.recoverAfter, corrupt.detail)
+			})
 			return admitted{
 				response: core.RelayResponseEnvelope{
 					RequestID:       envelope.RequestID,
 					ProtocolVersion: envelope.ProtocolVersion,
-					Body: core.RelayResponseBodyError{Error: core.RelayProtocolError{
-						Code:      core.RelayErrorCodeInternal,
-						Message:   err.Error(),
-						Retryable: true,
-					}},
+					Body:            core.RelayResponseBodyError{Error: protocolError},
 				},
 				before: before, after: guard.timing, waitedUs: waitedUs,
 			}
@@ -245,13 +272,30 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 	response := taken.response
 	if taken.raw != nil {
 		raw := taken.raw
-		finished, err := core.SpawnBlocking(func() core.RelayResponseEnvelope {
-			return raw.finish()
+		type finishedAttach struct {
+			response core.RelayResponseEnvelope
+			err      error
+		}
+		finished, err := core.SpawnBlocking(func() finishedAttach {
+			response, err := raw.finish()
+			return finishedAttach{response, err}
 		}).Join(ctx)
 		if err != nil {
 			return core.RelayResponseEnvelope{}, fmt.Errorf("assemble relay replay page: %w", err)
 		}
-		response = finished
+		response = finished.response
+		if finished.err != nil {
+			protocolError := attachFailure(finished.err, &attachEnvelope, func(afterOrdinal uint64, afterDigest string, corrupt *unreadableRelayOutbox) (core.RelayProtocolError, error) {
+				return RelayReadResult(relay, func(guard *DurableRelay) (core.RelayProtocolError, error) {
+					return guard.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt.recoverAfter, corrupt.detail)
+				})
+			})
+			response = core.RelayResponseEnvelope{
+				RequestID:       attachEnvelope.RequestID,
+				ProtocolVersion: attachEnvelope.ProtocolVersion,
+				Body:            core.RelayResponseBodyError{Error: protocolError},
+			}
+		}
 	}
 	before, after := taken.before, taken.after
 	totalUs := uint64(time.Since(started).Microseconds())

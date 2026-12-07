@@ -52,19 +52,41 @@ func (a *rawRelayAttach) finishPayload() (core.RelayResponsePayload, error) {
 
 // finish is blocking: it decodes and validates the page. Callers must run it
 // off the writer and any event loop.
-func (a *rawRelayAttach) finish() core.RelayResponseEnvelope {
-	var body core.RelayResponseBody
+func (a *rawRelayAttach) finish() (core.RelayResponseEnvelope, error) {
+	requestID := a.requestID
+	protocolVersion := a.protocolVersion
 	payload, err := a.finishPayload()
 	if err != nil {
-		body = core.RelayResponseBodyError{Error: core.RelayProtocolError{
-			Code:      core.RelayErrorCodeInternal,
-			Message:   err.Error(),
-			Retryable: true,
-		}}
-	} else {
-		body = core.RelayResponseBodyOk{Payload: payload}
+		return core.RelayResponseEnvelope{}, err
 	}
-	return core.RelayResponseEnvelope{RequestID: a.requestID, ProtocolVersion: a.protocolVersion, Body: body}
+	return core.RelayResponseEnvelope{
+		RequestID:       requestID,
+		ProtocolVersion: protocolVersion,
+		Body:            core.RelayResponseBodyOk{Payload: payload},
+	}, nil
+}
+
+// desynchronizedAfterUnreadableOutbox is the refusal an attach gets when the
+// outbox cannot be read past its cursor: the cursor to resume at, which skips
+// the damage.
+func (r *DurableRelay) desynchronizedAfterUnreadableOutbox(afterOrdinal uint64, afterDigest string, recoverAfter uint64, message string) (core.RelayProtocolError, error) {
+	earliestAvailable, earliestDigest, err := r.db.recoveryCursorAfter(recoverAfter)
+	if err != nil {
+		return core.RelayProtocolError{}, err
+	}
+	return core.NewRelayProtocolError(
+		core.RelayErrorCodeDesynchronized,
+		message,
+		false,
+		core.RelayErrorDetailDesynchronized{
+			RequestedAfter:    afterOrdinal,
+			RequestedDigest:   afterDigest,
+			EarliestAvailable: earliestAvailable,
+			EarliestDigest:    earliestDigest,
+			Latest:            r.snapshot.LatestOrdinal,
+			LatestDigest:      r.snapshot.LatestDigest,
+		},
+	), nil
 }
 
 func (r *DurableRelay) prepareRawAttach(requestID string, protocolVersion uint32, afterOrdinal uint64, afterDigest string, knownStateDigest *string, preparation core.HarnessPreparation) (*rawRelayAttach, error) {

@@ -105,6 +105,483 @@ func standInSubmits[T core.RelayCommand](request core.RelayRequest) bool {
 	return ok
 }
 
+// latchFrameOutcome is what the stand-in relay does after it served one
+// request.
+type latchFrameOutcome int
+
+const (
+	// latchFrameContinue goes on to the next request.
+	latchFrameContinue latchFrameOutcome = iota
+	// latchFrameBreak ends the connection.
+	latchFrameBreak
+	// latchFrameExitAfterFlush flushes the relay and ends the process: the
+	// reply is lost with it.
+	latchFrameExitAfterFlush
+	// latchFrameStallAndExit flushes the relay, keeps the reply back for
+	// three seconds, and then ends the process.
+	latchFrameStallAndExit
+)
+
+// latchRelayState is one stand-in relay: the journal it owns once the first
+// request needs it, and what its parent test asked of it.
+type latchRelayState struct {
+	root            string
+	resumeDiscarded bool
+	checkpointOnly  bool
+	relay           *DurableRelay
+	readyAt         time.Time
+	rejectRelease   bool
+	// lateWrite is the write the harness makes before a Close;
+	// journalsBeforeClose is whether the test asked for one.
+	lateWrite           string
+	journalsBeforeClose bool
+	running             bool
+	answerPrompts       bool
+	configured          bool
+}
+
+// drop flushes what the relay holds in memory only, as Rust's Drop for
+// LatchRelayState does when the state goes away.
+func (s *latchRelayState) drop() {
+	if s.relay != nil {
+		_ = s.relay.flushForCleanShutdown()
+	}
+}
+
+func latchRelayStateFromEnv(root string) *latchRelayState {
+	delayMs := uint64(0)
+	if value, ok := os.LookupEnv(core.LatchRelayStartupDelayMs); ok {
+		parsed, err := strconv.ParseUint(value, 10, 64)
+		standInMust(err, "parse the startup delay")
+		delayMs = parsed
+	}
+	_, checkpointOnly := os.LookupEnv(core.LatchCheckpointOnly)
+	_, rejectRelease := os.LookupEnv(core.LatchRelayRejectRelease)
+	lateWrite, journalsBeforeClose := os.LookupEnv(core.LatchRelayJournalsBeforeClose)
+	_, running := os.LookupEnv(core.LatchRelayRunning)
+	_, answerPrompts := os.LookupEnv(core.LatchRelayAnswerPrompts)
+	return &latchRelayState{
+		root:                root,
+		checkpointOnly:      checkpointOnly,
+		readyAt:             time.Now().Add(time.Duration(delayMs) * time.Millisecond),
+		rejectRelease:       rejectRelease,
+		lateWrite:           lateWrite,
+		journalsBeforeClose: journalsBeforeClose,
+		running:             running,
+		answerPrompts:       answerPrompts,
+	}
+}
+
+// handleRelayRequest answers one request that reaches the relay itself, and
+// then runs the one step the worker runtime performs for what it claimed.
+func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope, maxProtocol uint32, writer io.Writer) latchFrameOutcome {
+	root := s.root
+	checkpointOnly := s.checkpointOnly
+	readyAt := s.readyAt
+	rejectRelease := s.rejectRelease
+	lateWrite := s.lateWrite
+	journalsBeforeClose := s.journalsBeforeClose
+	running := s.running
+	answerPrompts := s.answerPrompts
+	if reserve, ok := request.Request.(core.RelayRequestReserveIdle); ok && standInExists(filepath.Join(root, "upgrade-goal-peer")) &&
+		maxProtocol < core.RelayIdleGoalIntentProtocol {
+		accepted := false
+		if s.relay != nil {
+			barrier := s.relay.OperationalState().CheckpointBarrier
+			accepted = barrier != nil && *barrier == reserve.CommandID
+		}
+		if !accepted {
+			panic("old worker's initial ReserveIdle rejects goal intent; only accepted-barrier confirmation is valid")
+		}
+	}
+	if s.relay == nil {
+		s.relay = openLatchRelay(root, checkpointOnly, running)
+	}
+	relay := s.relay
+	if command, commandID, ok := standInSubmitted(request.Request); ok && commandID == "discard-before-ready" {
+		if _, clear := command.(core.RelayCommandClearQueuedPrompts); clear {
+			s.resumeDiscarded = true
+		}
+	}
+	discardReady := !standInExists(filepath.Join(root, "resume-discard-before-ready")) || s.resumeDiscarded
+	if !checkpointOnly && !s.configured && !time.Now().Before(readyAt) && discardReady {
+		_, err := relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+		standInMust(err, "record the configured session")
+		s.configured = true
+	}
+	if standInSubmits[core.RelayCommandBeginCheckpoint](request.Request) {
+		state := relay.OperationalState()
+		if !checkpointOnly && !state.NativeSessionIsReady() {
+			panic("checkpoint submitted before current ACP startup finished")
+		}
+	}
+	if os.Getenv("MJ_TEST_QUOTA_BARRIER_RACE") == "1" {
+		_, holding := request.Request.(core.RelayRequestHoldInPlaceMoveDispatch)
+		if standInSubmits[core.RelayCommandBeginCheckpoint](request.Request) || holding {
+			_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()})
+			standInMust(err, "record a harness turn")
+		}
+		if standInSubmits[core.RelayCommandCancelTurn](request.Request) {
+			panic("automatic quota Move cancelled new work")
+		}
+	}
+	lateTurn := filepath.Join(root, "upgrade-late-turn")
+	if standInExists(lateTurn) {
+		switch request.Request.(type) {
+		case core.RelayRequestStatus, core.RelayRequestAttach:
+			standInMust(os.Remove(lateTurn), "remove the late turn marker")
+			_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()})
+			standInMust(err, "record a harness turn")
+			origin := "test autonomous completion"
+			_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{Origin: &origin, PromptInFlight: false})
+			standInMust(err, "settle a harness turn")
+		}
+	}
+	// The harness keeps talking while a checkpoint barrier holds: this
+	// lands one write of its own after the daemon's last look and before
+	// its Close, through the same relay calls the worker runtime uses.
+	if standInUnix && journalsBeforeClose && standInSubmits[core.RelayCommandClose](request.Request) {
+		switch lateWrite {
+		case core.LateHarnessNotification:
+			_, err := relay.RecordSessionUpdate(standInSessionUpdate(
+				`{"sessionUpdate":"session_info_update","title":"A title the harness chose after the turn"}`))
+			standInMust(err, "record a harness notification")
+		case core.LateHarnessQuestion:
+			_, err := relay.RecordObservation(core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{
+				ID:      "late-question",
+				Message: "May I continue?",
+				Fields:  []core.ElicitationField{},
+			}})
+			standInMust(err, "record a harness question")
+		default:
+			panic(fmt.Sprintf("unknown late write %s", strconv.Quote(lateWrite)))
+		}
+	}
+	if _, record := os.LookupEnv(core.LatchRecordSubagentAdmission); record {
+		if admission, ok := request.Request.(core.RelayRequestSetSubagentAdmission); ok {
+			recordTestSubagentAdmission(root, admission.Open)
+			marker := filepath.Join(root, "drop-admission-close-reply-once")
+			if _, drop := os.LookupEnv(core.LatchDropAdmissionCloseReply); !admission.Open && drop && !standInExists(marker) {
+				standInMust(os.WriteFile(marker, []byte("dropped"), 0o666), "record the dropped close reply")
+				return latchFrameBreak
+			}
+		}
+	}
+	var response core.RelayResponseEnvelope
+	_, reserving := request.Request.(core.RelayRequestReserveIdle)
+	_, operatorAway := request.Request.(core.RelayRequestSetOperatorAway)
+	readRetiredRequest, readRetired := request.Request.(core.RelayRequestReadRetiredLogins)
+	ackRetired, acknowledging := request.Request.(core.RelayRequestAckRetiredLogin)
+	restart, restarting := request.Request.(core.RelayRequestRestartHarnessInPlace)
+	_, holdingDispatch := request.Request.(core.RelayRequestHoldInPlaceMoveDispatch)
+	holdFault := holdingDispatch && (standInExists(filepath.Join(root, "lose-in-place-hold-reply")) ||
+		standInExists(filepath.Join(root, "internal-in-place-hold")) ||
+		standInExists(filepath.Join(root, "reject-in-place-hold")))
+	switch {
+	case reserving && standInExists(filepath.Join(root, "upgrade-held-reviewer")):
+		response = core.RelayResponseEnvelope{
+			RequestID:       request.RequestID,
+			ProtocolVersion: request.ProtocolVersion,
+			Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{}},
+		}
+	case rejectRelease && requestsCheckpointRelease(request):
+		response = unparseableRequestResponse(request)
+	case operatorAway:
+		response = core.RelayResponseEnvelope{
+			RequestID:       request.RequestID,
+			ProtocolVersion: request.ProtocolVersion,
+			Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: relay.OperationalState()}},
+		}
+	case readRetired || acknowledging:
+		workerRoot := root
+		if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
+			workerRoot = string(staged)
+		}
+		var payload core.RelayResponsePayload
+		if readRetired {
+			deferred := relay.inPlaceMoveHoldActive()
+			if !deferred {
+				walPending, err := retiredLoginsDeferred(workerRoot)
+				standInMust(err, "check for a pending reload")
+				deferred = walPending
+			}
+			logins, hasMore := []core.RetiredLoginSnapshot{}, false
+			if !deferred {
+				var err error
+				logins, hasMore, err = readRetiredLoginsPage(workerRoot, readRetiredRequest.After, core.RetiredLoginPageRawBytes)
+				standInMust(err, "read retired logins")
+			}
+			payload = core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore, Deferred: deferred}
+		} else {
+			standInMust(ackRetiredLogin(workerRoot, ackRetired.ID, ackRetired.Fingerprint), "acknowledge a retired login")
+			payload = core.RelayResponsePayloadRetiredLoginAcknowledged{}
+		}
+		response = core.RelayResponseEnvelope{
+			RequestID:       request.RequestID,
+			ProtocolVersion: request.ProtocolVersion,
+			Body:            core.RelayResponseBodyOk{Payload: payload},
+		}
+	case holdFault:
+		// Fault injection for the dispatch-hold reply. reject refuses
+		// before committing; the other two commit the hold in the worker
+		// journal and then either lose the reply with the transport or
+		// report Internal after the commit, as a failed snapshot persist
+		// does.
+		protocolVersion := min(maxProtocol, core.RelayProtocolVersion)
+		reject := filepath.Join(root, "reject-in-place-hold")
+		if standInExists(reject) {
+			standInMust(os.Remove(reject), "remove the hold rejection marker")
+			response = core.RelayResponseEnvelope{
+				RequestID:       request.RequestID,
+				ProtocolVersion: protocolVersion,
+				Body: core.RelayError(core.RelayErrorCodeInvalidState,
+					"dispatch is already held by another operation", false, nil),
+			}
+			break
+		}
+		response = relay.Handle(*request)
+		if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+			panic(fmt.Sprintf("the fault injection must commit the hold first: %#v", response))
+		}
+		lost := filepath.Join(root, "lose-in-place-hold-reply")
+		if standInExists(lost) {
+			standInMust(os.Remove(lost), "remove the lost hold reply marker")
+			return latchFrameExitAfterFlush
+		}
+		standInMust(os.Remove(filepath.Join(root, "internal-in-place-hold")), "remove the internal hold marker")
+		response.Body = core.RelayError(core.RelayErrorCodeInternal,
+			"persist relay snapshot failed after commit", true, nil)
+	case restarting:
+		var body core.RelayResponseBody
+		restarted := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}}
+		if standInExists(filepath.Join(root, "reject-in-place-restart")) {
+			body = core.RelayError(core.RelayErrorCodeInvalidState,
+				"cannot restart harness in place while a turn or effectful command is in progress", true, nil)
+		} else {
+			decision, refusal := relay.admitInPlaceHarnessRestart(restart.OperationID, restart.ExpectedStoreID)
+			switch {
+			case refusal != nil:
+				body = core.RelayResponseBodyError{Error: *refusal}
+			case decision == InPlaceHarnessRestartAlreadyRestarted:
+				body = restarted
+			default:
+				workerRoot := root
+				if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
+					workerRoot = string(staged)
+				}
+				promoted := func() error {
+					if restart.CandidateID != nil {
+						if _, err := validateReloadCandidate(workerRoot, *restart.CandidateID, restart.OperationID, restart.ExpectedStoreID); err != nil {
+							return err
+						}
+						pending := core.PendingInPlaceReload{
+							OperationID:     restart.OperationID,
+							ExpectedStoreID: restart.ExpectedStoreID,
+							CandidateID:     *restart.CandidateID,
+						}
+						if err := commitPendingReload(workerRoot, &pending); err != nil {
+							return err
+						}
+						if err := relay.markInPlaceHarnessCommitted(restart.OperationID, restart.ExpectedStoreID); err != nil {
+							return err
+						}
+						if _, err := applyCommittedReload(workerRoot, &pending); err != nil {
+							return err
+						}
+						// Mirror the worker's post-bridge GC: the apply
+						// retires the candidate, and cleanup is a separate
+						// worker-owned pass.
+						sweepRetiredCandidate(workerRoot, *restart.CandidateID)
+						return nil
+					}
+					return restart.LaunchConfig.Write(filepath.Join(workerRoot, "launch.json"))
+				}()
+				if promoted != nil {
+					panic(fmt.Sprintf("stand-in candidate promotion failed: %v", promoted))
+				}
+				if standInExists(filepath.Join(root, "fail-in-place-after-commit")) {
+					message := "replacement harness failed after commit"
+					standInMust(relay.markInPlaceHarnessFailedAfterCommit(restart.OperationID, restart.ExpectedStoreID, message),
+						"record the failure after commit")
+					exit, err := json.Marshal(struct {
+						Reason                string `json:"reason"`
+						HarnessStartupFailure struct {
+							Message string `json:"message"`
+						} `json:"harness_startup_failure"`
+					}{Reason: message, HarnessStartupFailure: struct {
+						Message string `json:"message"`
+					}{message}})
+					standInMust(err, "encode the worker exit")
+					standInMust(os.WriteFile(filepath.Join(workerRoot, core.WorkerExitFile), exit, 0o666), "write the worker exit")
+					body = core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInternal, message, false,
+						core.RelayErrorDetailReloadFailedAfterCommit{OperationID: restart.OperationID})}
+				} else if err := relay.markInPlaceHarnessRestarted(restart.OperationID, restart.ExpectedStoreID); err != nil {
+					body = core.RelayError(core.RelayErrorCodeInternal,
+						fmt.Sprintf("complete in-place harness restart: %v", err), false, nil)
+				} else {
+					lost := filepath.Join(root, "lose-in-place-restart-reply")
+					if standInExists(lost) {
+						standInMust(os.Remove(lost), "remove the lost reply marker")
+						return latchFrameExitAfterFlush
+					}
+					// The reply is still coming when the controller leaves.
+					stalled := filepath.Join(root, "stall-in-place-restart-reply")
+					if standInExists(stalled) {
+						standInMust(os.Remove(stalled), "remove the stalled reply marker")
+						return latchFrameStallAndExit
+					}
+					body = restarted
+				}
+			}
+		}
+		response = core.RelayResponseEnvelope{
+			RequestID:       request.RequestID,
+			ProtocolVersion: min(maxProtocol, core.RelayProtocolVersion),
+			Body:            body,
+		}
+	default:
+		if queued := subagentConnectionResponse(request); queued != nil {
+			response = *queued
+			break
+		}
+		// Run the current durable relay's behavior while speaking the
+		// older version negotiated by this test worker.
+		envelope := *request
+		envelope.ProtocolVersion = core.RelayProtocolVersion
+		response = relay.Handle(envelope)
+		response.ProtocolVersion = min(maxProtocol, core.RelayProtocolVersion)
+	}
+	standInWrite(writer, response, "answer a relay request")
+	if checkpointOnly {
+		standInMust(relay.DispatchCheckpointOnly(), "dispatch the checkpoint-only relay")
+	}
+	claimed, err := relay.ClaimPendingCommands(true)
+	standInMust(err, "claim relay commands")
+	for _, command := range claimed {
+		switch command.Command.(type) {
+		case core.RelayCommandBeginCheckpoint:
+			_, err := relay.RecordCheckpointReady(command.CommandID)
+			standInMust(err, "report the checkpoint barrier ready")
+		case core.RelayCommandPrompt:
+			if !standInUnix || !answerPrompts {
+				continue
+			}
+			_, err := relay.RecordSessionUpdate(standInSessionUpdate(fmt.Sprintf(
+				`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}`, strconv.Quote(core.LatchRelayAnswer))))
+			standInMust(err, "answer the prompt")
+			_, err = relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+			standInMust(err, "complete the answered prompt")
+		case core.RelayCommandClose:
+			if !standInUnix || !journalsBeforeClose {
+				continue
+			}
+			_, err := relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomeClosed{})
+			standInMust(err, "close the relay")
+		case core.RelayCommandCancelTurn:
+			if !standInUnix {
+				continue
+			}
+			active := relay.OperationalState().ActivePrompt
+			if active == nil {
+				panic("a prompt to cancel")
+			}
+			promptID := active.CommandID
+			_, err := relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomeCancelled{})
+			standInMust(err, "complete the cancellation")
+			if standInExists(filepath.Join(root, "unsettled-cancellation")) {
+				standInMust(os.WriteFile(filepath.Join(root, "cancellation-accepted"), []byte("accepted"), 0o666), "record the accepted cancellation")
+				continue
+			}
+			if steering := relay.OperationalState().Steering; steering != nil && steering.Status == core.SteeringStatusPending {
+				_, err = relay.RecordCommandCompleted(steering.CommandID, core.RelayCommandOutcomeSteeringReturned{
+					QueuedCommandID: steering.QueuedPromptID,
+				})
+				standInMust(err, "return the pending steer")
+			}
+			_, err = relay.RecordCommandCompleted(promptID, core.RelayCommandOutcomePrompt{StopReason: "cancelled"})
+			standInMust(err, "complete the cancelled prompt")
+		}
+	}
+	return latchFrameContinue
+}
+
+// latchMaxProtocol is the newest relay protocol the stand-in speaks.
+func latchMaxProtocol() uint32 {
+	if value, err := strconv.ParseUint(os.Getenv(core.LatchRelayMaxProtocol), 10, 32); err == nil {
+		return uint32(value)
+	}
+	return core.RelayChangeWaitProtocol
+}
+
+// handlePreRelayRequest logs the request for the parent test and answers the
+// ones that never reach the relay: the hello, the sub-agent queue requests
+// and the connection-only requests. It reports whether it answered.
+func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxProtocol uint32, writer io.Writer) bool {
+	if _, ok := os.LookupEnv(core.LatchRejectProjectMemory); ok &&
+		strings.Contains(core.RelayRequestMethodName(request.Request), "project_memory") {
+		panic("idle worker upgrade must not require a project-memory transfer")
+	}
+	if standInExists(filepath.Join(root, "upgrade-goal-peer")) {
+		name := core.RelayRequestMethodName(request.Request)
+		switch {
+		case standInSubmits[core.RelayCommandBeginCheckpoint](request.Request):
+			name = "begin_checkpoint"
+		case standInSubmits[core.RelayCommandCancelTurn](request.Request):
+			name = "cancel_turn"
+		}
+		standInAppendLine(filepath.Join(root, "upgrade-requests.log"), name, "log an upgrade request")
+	}
+	if _, record := os.LookupEnv("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS"); record {
+		name := ""
+		switch request.Request.(type) {
+		case core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestRestartHarnessInPlace,
+			core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestSubmitFront,
+			core.RelayRequestReleaseInPlaceMoveDispatch:
+			name = core.RelayRequestMethodName(request.Request)
+		}
+		if standInSubmits[core.RelayCommandInstallPromptContext](request.Request) {
+			name = "install_prompt_context"
+		}
+		if name != "" {
+			standInAppendLine(filepath.Join(root, "in-place-move-requests.log"), name, "log an in-place move request")
+		}
+	}
+	var payload core.RelayResponsePayload
+	switch hello := request.Request.(type) {
+	case core.RelayRequestHello:
+		payload = core.RelayResponsePayloadHello{
+			Negotiated: min(maxProtocol, hello.Supported.Max),
+			// The stand-in always negotiates down to its configured
+			// protocol, as the Rust one does.
+			RelayVersion: "older-protocol-test",
+			SessionID:    core.LatchRelaySession,
+		}
+	case core.RelayRequestPollSubagentQueue, core.RelayRequestWaitForChange, core.RelayRequestSubagentRequests:
+		if response := subagentConnectionResponse(request); response != nil {
+			payload = response.Body.(core.RelayResponseBodyOk).Payload
+		}
+	}
+	if payload != nil {
+		protocolVersion := request.ProtocolVersion
+		if hello, ok := payload.(core.RelayResponsePayloadHello); ok {
+			protocolVersion = hello.Negotiated
+		}
+		standInWrite(writer, core.RelayResponseEnvelope{
+			RequestID:       request.RequestID,
+			ProtocolVersion: protocolVersion,
+			Body:            core.RelayResponseBodyOk{Payload: payload},
+		}, "answer a queue or hello request")
+		return true
+	}
+	// Connection-only requests must not open another journal owner while
+	// the control connection holds the relay.
+	if refusal := connectionOnlyRefusal(request); refusal != nil {
+		standInWrite(writer, *refusal, "answer a connection-only request")
+		return true
+	}
+	return false
+}
+
 // ServeLatchRelay is the relay server half of the checkpoint latch test.
 //
 // A durable relay only reports a checkpoint barrier ready once a dispatch
@@ -116,432 +593,27 @@ func ServeLatchRelay() {
 	if !ok {
 		return
 	}
+	if runLatchRelayDaemonIfAsked(root) {
+		return
+	}
 	// With -test.v the test framework writes `=== RUN <name>` before the
 	// body runs. End that line first so it cannot glue itself onto the first
 	// protocol frame.
 	fmt.Println()
-	resumeDiscarded := false
-	_, checkpointOnly := os.LookupEnv(core.LatchCheckpointOnly)
-	// Queue-only connections never own or write the control journal.
-	var relay *DurableRelay
-	delayMs := uint64(0)
-	if value, ok := os.LookupEnv(core.LatchRelayStartupDelayMs); ok {
-		parsed, err := strconv.ParseUint(value, 10, 64)
-		standInMust(err, "parse the startup delay")
-		delayMs = parsed
-	}
-	readyAt := time.Now().Add(time.Duration(delayMs) * time.Millisecond)
-	_, rejectRelease := os.LookupEnv(core.LatchRelayRejectRelease)
-	lateWrite, journalsBeforeClose := os.LookupEnv(core.LatchRelayJournalsBeforeClose)
-	_, running := os.LookupEnv(core.LatchRelayRunning)
-	_, answerPrompts := os.LookupEnv(core.LatchRelayAnswerPrompts)
-	reader := bufio.NewReader(os.Stdin)
-	writer := os.Stdout
-	configured := false
-	for {
-		request, err := core.ReadRelayFrame(reader)
-		standInMust(err, "read a relay request")
-		if request == nil {
-			return
-		}
-		if _, ok := os.LookupEnv(core.LatchRejectProjectMemory); ok &&
-			strings.Contains(core.RelayRequestMethodName(request.Request), "project_memory") {
-			panic("idle worker upgrade must not require a project-memory transfer")
-		}
-		maxProtocol := core.RelayChangeWaitProtocol
-		if value, err := strconv.ParseUint(os.Getenv(core.LatchRelayMaxProtocol), 10, 32); err == nil {
-			maxProtocol = uint32(value)
-		}
-		if standInExists(filepath.Join(root, "upgrade-goal-peer")) {
-			name := core.RelayRequestMethodName(request.Request)
-			switch {
-			case standInSubmits[core.RelayCommandBeginCheckpoint](request.Request):
-				name = "begin_checkpoint"
-			case standInSubmits[core.RelayCommandCancelTurn](request.Request):
-				name = "cancel_turn"
-			}
-			standInAppendLine(filepath.Join(root, "upgrade-requests.log"), name, "log an upgrade request")
-			if reserve, ok := request.Request.(core.RelayRequestReserveIdle); ok && maxProtocol < core.RelayIdleGoalIntentProtocol {
-				accepted := false
-				if relay != nil {
-					barrier := relay.OperationalState().CheckpointBarrier
-					accepted = barrier != nil && *barrier == reserve.CommandID
-				}
-				if !accepted {
-					panic("old worker's initial ReserveIdle rejects goal intent; only accepted-barrier confirmation is valid")
-				}
-			}
-		}
-		if _, record := os.LookupEnv("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS"); record {
-			name := ""
-			switch request.Request.(type) {
-			case core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestRestartHarnessInPlace,
-				core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestSubmitFront,
-				core.RelayRequestReleaseInPlaceMoveDispatch:
-				name = core.RelayRequestMethodName(request.Request)
-			}
-			if standInSubmits[core.RelayCommandInstallPromptContext](request.Request) {
-				name = "install_prompt_context"
-			}
-			if name != "" {
-				standInAppendLine(filepath.Join(root, "in-place-move-requests.log"), name, "log an in-place move request")
-			}
-		}
-		var payload core.RelayResponsePayload
-		switch hello := request.Request.(type) {
-		case core.RelayRequestHello:
-			payload = core.RelayResponsePayloadHello{
-				Negotiated: min(maxProtocol, hello.Supported.Max),
-				// The stand-in always negotiates down to its configured
-				// protocol, as the Rust one does.
-				RelayVersion: "older-protocol-test",
-				SessionID:    core.LatchRelaySession,
-			}
-		case core.RelayRequestPollSubagentQueue, core.RelayRequestWaitForChange, core.RelayRequestSubagentRequests:
-			if response := subagentConnectionResponse(request); response != nil {
-				payload = response.Body.(core.RelayResponseBodyOk).Payload
-			}
-		}
-		if payload != nil {
-			protocolVersion := request.ProtocolVersion
-			if hello, ok := payload.(core.RelayResponsePayloadHello); ok {
-				protocolVersion = hello.Negotiated
-			}
-			standInWrite(writer, core.RelayResponseEnvelope{
-				RequestID:       request.RequestID,
-				ProtocolVersion: protocolVersion,
-				Body:            core.RelayResponseBodyOk{Payload: payload},
-			}, "answer a queue or hello request")
-			continue
-		}
-		// Connection-only requests must not open another journal owner while
-		// the control connection holds the relay.
-		if refusal := connectionOnlyRefusal(request); refusal != nil {
-			standInWrite(writer, *refusal, "answer a connection-only request")
-			continue
-		}
-		if relay == nil {
-			relay = openLatchRelay(root, checkpointOnly, running)
-		}
-		if command, commandID, ok := standInSubmitted(request.Request); ok && commandID == "discard-before-ready" {
-			if _, clear := command.(core.RelayCommandClearQueuedPrompts); clear {
-				resumeDiscarded = true
-			}
-		}
-		discardReady := !standInExists(filepath.Join(root, "resume-discard-before-ready")) || resumeDiscarded
-		if !checkpointOnly && !configured && !time.Now().Before(readyAt) && discardReady {
-			_, err := relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-			standInMust(err, "record the configured session")
-			configured = true
-		}
-		if standInSubmits[core.RelayCommandBeginCheckpoint](request.Request) {
-			state := relay.OperationalState()
-			if !checkpointOnly && !state.NativeSessionIsReady() {
-				panic("checkpoint submitted before current ACP startup finished")
-			}
-		}
-		if os.Getenv("MJ_TEST_QUOTA_BARRIER_RACE") == "1" {
-			_, holding := request.Request.(core.RelayRequestHoldInPlaceMoveDispatch)
-			if standInSubmits[core.RelayCommandBeginCheckpoint](request.Request) || holding {
-				_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()})
-				standInMust(err, "record a harness turn")
-			}
-			if standInSubmits[core.RelayCommandCancelTurn](request.Request) {
-				panic("automatic quota Move cancelled new work")
-			}
-		}
-		lateTurn := filepath.Join(root, "upgrade-late-turn")
-		if standInExists(lateTurn) {
-			switch request.Request.(type) {
-			case core.RelayRequestStatus, core.RelayRequestAttach:
-				standInMust(os.Remove(lateTurn), "remove the late turn marker")
-				_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()})
-				standInMust(err, "record a harness turn")
-				origin := "test autonomous completion"
-				_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{Origin: &origin, PromptInFlight: false})
-				standInMust(err, "settle a harness turn")
-			}
-		}
-		if standInUnix {
-			holdNamedRelayCommand(request.Request)
-		}
-		// The harness keeps talking while a checkpoint barrier holds: this
-		// lands one write of its own after the daemon's last look and before
-		// its Close, through the same relay calls the worker runtime uses.
-		if standInUnix && journalsBeforeClose && standInSubmits[core.RelayCommandClose](request.Request) {
-			switch lateWrite {
-			case core.LateHarnessNotification:
-				_, err := relay.RecordSessionUpdate(standInSessionUpdate(
-					`{"sessionUpdate":"session_info_update","title":"A title the harness chose after the turn"}`))
-				standInMust(err, "record a harness notification")
-			case core.LateHarnessQuestion:
-				_, err := relay.RecordObservation(core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{
-					ID:      "late-question",
-					Message: "May I continue?",
-					Fields:  []core.ElicitationField{},
-				}})
-				standInMust(err, "record a harness question")
-			default:
-				panic(fmt.Sprintf("unknown late write %s", strconv.Quote(lateWrite)))
-			}
-		}
-		if _, record := os.LookupEnv(core.LatchRecordSubagentAdmission); record {
-			if admission, ok := request.Request.(core.RelayRequestSetSubagentAdmission); ok {
-				recordTestSubagentAdmission(root, admission.Open)
-				marker := filepath.Join(root, "drop-admission-close-reply-once")
-				if _, drop := os.LookupEnv(core.LatchDropAdmissionCloseReply); !admission.Open && drop && !standInExists(marker) {
-					standInMust(os.WriteFile(marker, []byte("dropped"), 0o666), "record the dropped close reply")
-					return
-				}
-			}
-		}
-		var response core.RelayResponseEnvelope
-		_, reserving := request.Request.(core.RelayRequestReserveIdle)
-		_, operatorAway := request.Request.(core.RelayRequestSetOperatorAway)
-		readRetiredRequest, readRetired := request.Request.(core.RelayRequestReadRetiredLogins)
-		ackRetired, acknowledging := request.Request.(core.RelayRequestAckRetiredLogin)
-		restart, restarting := request.Request.(core.RelayRequestRestartHarnessInPlace)
-		_, holdingDispatch := request.Request.(core.RelayRequestHoldInPlaceMoveDispatch)
-		holdFault := holdingDispatch && (standInExists(filepath.Join(root, "lose-in-place-hold-reply")) ||
-			standInExists(filepath.Join(root, "internal-in-place-hold")) ||
-			standInExists(filepath.Join(root, "reject-in-place-hold")))
-		switch {
-		case reserving && standInExists(filepath.Join(root, "upgrade-held-reviewer")):
-			response = core.RelayResponseEnvelope{
-				RequestID:       request.RequestID,
-				ProtocolVersion: request.ProtocolVersion,
-				Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{}},
-			}
-		case rejectRelease && requestsCheckpointRelease(request):
-			response = unparseableRequestResponse(request)
-		case operatorAway:
-			response = core.RelayResponseEnvelope{
-				RequestID:       request.RequestID,
-				ProtocolVersion: request.ProtocolVersion,
-				Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: relay.OperationalState()}},
-			}
-		case readRetired || acknowledging:
-			workerRoot := root
-			if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
-				workerRoot = string(staged)
-			}
-			var payload core.RelayResponsePayload
-			if readRetired {
-				deferred := relay.inPlaceMoveHoldActive()
-				if !deferred {
-					walPending, err := retiredLoginsDeferred(workerRoot)
-					standInMust(err, "check for a pending reload")
-					deferred = walPending
-				}
-				logins, hasMore := []core.RetiredLoginSnapshot{}, false
-				if !deferred {
-					var err error
-					logins, hasMore, err = readRetiredLoginsPage(workerRoot, readRetiredRequest.After, core.RetiredLoginPageRawBytes)
-					standInMust(err, "read retired logins")
-				}
-				payload = core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore, Deferred: deferred}
-			} else {
-				standInMust(ackRetiredLogin(workerRoot, ackRetired.ID, ackRetired.Fingerprint), "acknowledge a retired login")
-				payload = core.RelayResponsePayloadRetiredLoginAcknowledged{}
-			}
-			response = core.RelayResponseEnvelope{
-				RequestID:       request.RequestID,
-				ProtocolVersion: request.ProtocolVersion,
-				Body:            core.RelayResponseBodyOk{Payload: payload},
-			}
-		case holdFault:
-			// Fault injection for the dispatch-hold reply. reject refuses
-			// before committing; the other two commit the hold in the worker
-			// journal and then either lose the reply with the transport or
-			// report Internal after the commit, as a failed snapshot persist
-			// does.
-			protocolVersion := min(maxProtocol, core.RelayProtocolVersion)
-			reject := filepath.Join(root, "reject-in-place-hold")
-			if standInExists(reject) {
-				standInMust(os.Remove(reject), "remove the hold rejection marker")
-				response = core.RelayResponseEnvelope{
-					RequestID:       request.RequestID,
-					ProtocolVersion: protocolVersion,
-					Body: core.RelayError(core.RelayErrorCodeInvalidState,
-						"dispatch is already held by another operation", false, nil),
-				}
-				break
-			}
-			response = relay.Handle(*request)
-			if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
-				panic(fmt.Sprintf("the fault injection must commit the hold first: %#v", response))
-			}
-			lost := filepath.Join(root, "lose-in-place-hold-reply")
-			if standInExists(lost) {
-				standInMust(os.Remove(lost), "remove the lost hold reply marker")
-				os.Exit(0)
-			}
-			standInMust(os.Remove(filepath.Join(root, "internal-in-place-hold")), "remove the internal hold marker")
-			response.Body = core.RelayError(core.RelayErrorCodeInternal,
-				"persist relay snapshot failed after commit", true, nil)
-		case restarting:
-			var body core.RelayResponseBody
-			restarted := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}}
-			if standInExists(filepath.Join(root, "reject-in-place-restart")) {
-				body = core.RelayError(core.RelayErrorCodeInvalidState,
-					"cannot restart harness in place while a turn or effectful command is in progress", true, nil)
-			} else {
-				decision, refusal := relay.admitInPlaceHarnessRestart(restart.OperationID, restart.ExpectedStoreID)
-				switch {
-				case refusal != nil:
-					body = core.RelayResponseBodyError{Error: *refusal}
-				case decision == InPlaceHarnessRestartAlreadyRestarted:
-					body = restarted
-				default:
-					workerRoot := root
-					if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
-						workerRoot = string(staged)
-					}
-					promoted := func() error {
-						if restart.CandidateID != nil {
-							if _, err := validateReloadCandidate(workerRoot, *restart.CandidateID, restart.OperationID, restart.ExpectedStoreID); err != nil {
-								return err
-							}
-							pending := core.PendingInPlaceReload{
-								OperationID:     restart.OperationID,
-								ExpectedStoreID: restart.ExpectedStoreID,
-								CandidateID:     *restart.CandidateID,
-							}
-							if err := commitPendingReload(workerRoot, &pending); err != nil {
-								return err
-							}
-							if err := relay.markInPlaceHarnessCommitted(restart.OperationID, restart.ExpectedStoreID); err != nil {
-								return err
-							}
-							if _, err := applyCommittedReload(workerRoot, &pending); err != nil {
-								return err
-							}
-							// Mirror the worker's post-bridge GC: the apply
-							// retires the candidate, and cleanup is a separate
-							// worker-owned pass.
-							sweepRetiredCandidate(workerRoot, *restart.CandidateID)
-							return nil
-						}
-						return restart.LaunchConfig.Write(filepath.Join(workerRoot, "launch.json"))
-					}()
-					if promoted != nil {
-						panic(fmt.Sprintf("stand-in candidate promotion failed: %v", promoted))
-					}
-					if standInExists(filepath.Join(root, "fail-in-place-after-commit")) {
-						message := "replacement harness failed after commit"
-						standInMust(relay.markInPlaceHarnessFailedAfterCommit(restart.OperationID, restart.ExpectedStoreID, message),
-							"record the failure after commit")
-						exit, err := json.Marshal(struct {
-							Reason                string `json:"reason"`
-							HarnessStartupFailure struct {
-								Message string `json:"message"`
-							} `json:"harness_startup_failure"`
-						}{Reason: message, HarnessStartupFailure: struct {
-							Message string `json:"message"`
-						}{message}})
-						standInMust(err, "encode the worker exit")
-						standInMust(os.WriteFile(filepath.Join(workerRoot, core.WorkerExitFile), exit, 0o666), "write the worker exit")
-						body = core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInternal, message, false,
-							core.RelayErrorDetailReloadFailedAfterCommit{OperationID: restart.OperationID})}
-					} else if err := relay.markInPlaceHarnessRestarted(restart.OperationID, restart.ExpectedStoreID); err != nil {
-						body = core.RelayError(core.RelayErrorCodeInternal,
-							fmt.Sprintf("complete in-place harness restart: %v", err), false, nil)
-					} else {
-						lost := filepath.Join(root, "lose-in-place-restart-reply")
-						if standInExists(lost) {
-							standInMust(os.Remove(lost), "remove the lost reply marker")
-							os.Exit(0)
-						}
-						// The reply is still coming when the controller leaves.
-						stalled := filepath.Join(root, "stall-in-place-restart-reply")
-						if standInExists(stalled) {
-							standInMust(os.Remove(stalled), "remove the stalled reply marker")
-							time.Sleep(3 * time.Second)
-							os.Exit(0)
-						}
-						body = restarted
-					}
-				}
-			}
-			response = core.RelayResponseEnvelope{
-				RequestID:       request.RequestID,
-				ProtocolVersion: min(maxProtocol, core.RelayProtocolVersion),
-				Body:            body,
-			}
-		default:
-			if queued := subagentConnectionResponse(request); queued != nil {
-				response = *queued
-				break
-			}
-			// Run the current durable relay's behavior while speaking the
-			// older version negotiated by this test worker.
-			envelope := *request
-			envelope.ProtocolVersion = core.RelayProtocolVersion
-			response = relay.Handle(envelope)
-			response.ProtocolVersion = min(maxProtocol, core.RelayProtocolVersion)
-		}
-		standInWrite(writer, response, "answer a relay request")
-		if checkpointOnly {
-			standInMust(relay.DispatchCheckpointOnly(), "dispatch the checkpoint-only relay")
-		}
-		claimed, err := relay.ClaimPendingCommands(true)
-		standInMust(err, "claim relay commands")
-		for _, command := range claimed {
-			switch command.Command.(type) {
-			case core.RelayCommandBeginCheckpoint:
-				_, err := relay.RecordCheckpointReady(command.CommandID)
-				standInMust(err, "report the checkpoint barrier ready")
-			case core.RelayCommandPrompt:
-				if !standInUnix || !answerPrompts {
-					continue
-				}
-				_, err := relay.RecordSessionUpdate(standInSessionUpdate(fmt.Sprintf(
-					`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}`, strconv.Quote(core.LatchRelayAnswer))))
-				standInMust(err, "answer the prompt")
-				_, err = relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
-				standInMust(err, "complete the answered prompt")
-			case core.RelayCommandClose:
-				if !standInUnix || !journalsBeforeClose {
-					continue
-				}
-				_, err := relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomeClosed{})
-				standInMust(err, "close the relay")
-			case core.RelayCommandCancelTurn:
-				if !standInUnix {
-					continue
-				}
-				active := relay.OperationalState().ActivePrompt
-				if active == nil {
-					panic("a prompt to cancel")
-				}
-				promptID := active.CommandID
-				_, err := relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomeCancelled{})
-				standInMust(err, "complete the cancellation")
-				if standInExists(filepath.Join(root, "unsettled-cancellation")) {
-					standInMust(os.WriteFile(filepath.Join(root, "cancellation-accepted"), []byte("accepted"), 0o666), "record the accepted cancellation")
-					continue
-				}
-				if steering := relay.OperationalState().Steering; steering != nil && steering.Status == core.SteeringStatusPending {
-					_, err = relay.RecordCommandCompleted(steering.CommandID, core.RelayCommandOutcomeSteeringReturned{
-						QueuedCommandID: steering.QueuedPromptID,
-					})
-					standInMust(err, "return the pending steer")
-				}
-				_, err = relay.RecordCommandCompleted(promptID, core.RelayCommandOutcomePrompt{StopReason: "cancelled"})
-				standInMust(err, "complete the cancelled prompt")
-			}
-		}
+	serveLatchRelayConnection(root, bufio.NewReader(os.Stdin), os.Stdout)
+}
+
+// recordLatchRelayStart records this start so a parent test can tell a
+// reconnect from a reused connection.
+func recordLatchRelayStart() {
+	if starts, ok := os.LookupEnv(core.LatchRelayStarts); ok {
+		standInAppendLine(starts, strconv.Itoa(os.Getpid()), "record this relay start")
 	}
 }
 
 // openLatchRelay opens the latch test's relay journal the first time a
 // request needs it, recording what a worker would have recorded by then.
 func openLatchRelay(root string, checkpointOnly, running bool) *DurableRelay {
-	// Record this start so a parent test can tell a reconnect from a
-	// reused connection.
-	if starts, ok := os.LookupEnv(core.LatchRelayStarts); ok {
-		standInAppendLine(starts, strconv.Itoa(os.Getpid()), "record this relay start")
-	}
 	var relay *DurableRelay
 	var err error
 	if checkpointOnly {
@@ -1404,4 +1476,81 @@ func standInGet(value any, key string) (any, bool) {
 		return member, ok
 	}
 	return nil, false
+}
+
+// inspectRelayWithLiveRetry inspects the relay in root, trying again while
+// a live stand-in relay holds the database for a moment.
+func inspectRelayWithLiveRetry(root string, includeEvents bool) (*relayInspectImage, error) {
+	for attempt := 0; ; attempt++ {
+		image, err := relayDBInspectReadOnly(root, includeEvents)
+		if err == nil {
+			return image, nil
+		}
+		var unsupported InspectUnsupportedError
+		switch {
+		case errors.As(err, &unsupported):
+			return nil, fmt.Errorf("unsupported relay schema version %d", unsupported.Version)
+		case errors.Is(err, ErrInspectRootInUse):
+			return nil, errors.New("relay root is in use")
+		}
+		if attempt < 9 && standInExists(filepath.Join(root, core.RelayDBFile)) {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		return nil, err
+	}
+}
+
+// ReadRelaySnapshot reads the authoritative relay snapshot from a worker root
+// (SQLite relay.db with read-only WAL copy support, falling back to legacy
+// relay-state.json).
+func ReadRelaySnapshot(root string) (core.RelaySnapshot, error) {
+	image, err := inspectRelayWithLiveRetry(root, false)
+	if err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	if image != nil {
+		return image.snapshot, nil
+	}
+	return readRelaySnapshot(filepath.Join(root, core.RelayStateFile))
+}
+
+// ReadRelayEvents reads the retained relay events from a worker root (SQLite
+// outbox_events with read-only WAL copy support, falling back to legacy
+// relay-journal/active.jsonl).
+func ReadRelayEvents(root string) ([]core.RelayEvent, error) {
+	image, err := inspectRelayWithLiveRetry(root, true)
+	if err != nil {
+		return nil, err
+	}
+	if image != nil {
+		return image.events, nil
+	}
+	text, err := os.ReadFile(filepath.Join(root, core.RelayJournalDir, "active.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	var events []core.RelayEvent
+	for _, line := range strings.Split(string(text), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var event core.RelayEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, nil
+}
+
+// MutateRelaySnapshot opens the relay at root, applies a test mutation to its
+// snapshot, and persists it durably through the active storage engine.
+func MutateRelaySnapshot(root, sessionID string, mutate func(*core.RelaySnapshot)) error {
+	relay, err := DurableRelayOpen(root, sessionID, "1.0.0")
+	if err != nil {
+		return err
+	}
+	defer relay.Shutdown()
+	return relay.mutateSnapshotForStandIn(mutate)
 }

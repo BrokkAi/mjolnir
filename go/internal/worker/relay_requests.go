@@ -498,11 +498,19 @@ func (r *DurableRelay) attach(afterOrdinal uint64, afterDigest string, knownStat
 		return nil, &refusal, nil
 	}
 	raw, err := r.prepareRawAttach("", 0, afterOrdinal, afterDigest, knownStateDigest, harnessPreparation)
-	if err != nil {
-		return nil, nil, err
+	var payload core.RelayResponsePayload
+	if err == nil {
+		payload, err = raw.finishPayload()
 	}
-	payload, err := raw.finishPayload()
 	if err != nil {
+		var corrupt *unreadableRelayOutbox
+		if errors.As(err, &corrupt) {
+			refusal, err := r.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt.recoverAfter, corrupt.detail)
+			if err != nil {
+				return nil, nil, err
+			}
+			return nil, &refusal, nil
+		}
 		return nil, nil, err
 	}
 	return payload, nil, nil

@@ -1504,6 +1504,18 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 					t.Fatalf("relay state names %q", secret)
 				}
 			}
+			snapshot := runtimeRelayStoredSnapshot(t, relayRoot)
+			persistedDB := runtimeRelayReadFile(t, filepath.Join(relayRoot, "relay.db"))
+			persistedWAL, _ := os.ReadFile(filepath.Join(relayRoot, "relay.db-wal"))
+			encodedSnapshot, err := core.SerdeJSON(snapshot)
+			runtimeRelayMust(t, err)
+			for _, secret := range []string{request.RequestID, "aws-initial", "secret-renewed", "slopcop-secret"} {
+				for _, stored := range [][]byte{persistedDB, persistedWAL, encodedSnapshot} {
+					if bytes.Contains(stored, []byte(secret)) {
+						t.Fatalf("relay storage names %q", secret)
+					}
+				}
+			}
 		})
 	}
 
@@ -10129,7 +10141,6 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 		t.Fatalf("claimed %#v, %v", claimed, err)
 	}
 	relay.Shutdown()
-	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	for _, entry := range [][2]string{{"compact-command", "/compact"}, {"slash-command", "/review"}} {
 		id, command := entry[0], entry[1]
@@ -10157,7 +10168,6 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	_, err := relay.RecordCommandInterrupted(second.CommandID, core.OutcomeReasonWorkerRestarted, "test restart")
 	runtimeRelayMust(t, err)
 	relay.Shutdown()
-	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	recovered := runtimeRelayClaimOne(t, relay)
 	expectOnce(recovered)
@@ -10497,7 +10507,6 @@ func TestPromptContextArrivingAfterStartWaitsForNextTurnAndReplays(t *testing.T)
 	}
 	runtimeRelayFinishPrompt(t, relay, "started-prompt", "end_turn")
 	relay.Shutdown()
-	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	runtimeRelayTestsSubmit(t, relay, "next-prompt", runtimeRelayTestsPrompt("second"))
 	second := runtimeRelayClaimOne(t, relay)

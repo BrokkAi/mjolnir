@@ -1677,3 +1677,108 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 		t.Fatalf("pure replay digest = %s, reopened %s", pureApplied.LatestDigest, reopenedLive.snapshot.LatestDigest)
 	}
 }
+
+func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
+	for _, corruption := range []string{"json", "payload", "metadata", "gap", "link", "latest"} {
+		root := t.TempDir()
+		relay := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
+		for index := 1; index <= 4; index++ {
+			dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: fmt.Sprintf("event %d", index)}))
+		}
+		events := dbMust(relay.db.recentOutboxEvents(4))
+		switch corruption {
+		case "json":
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 2")
+		case "payload":
+			event := events[1]
+			event.Observation = core.RelayObservationWarning{Message: "tampered"}
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
+		case "link":
+			event := events[1]
+			event.Format = core.RelayEventFormatV1
+			event.PreviousDigest = core.RelayEventGenesisDigest
+			event.Digest = dbMust(core.RelayEventDigest(&event))
+			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = ?1, payload = ?2 WHERE ordinal = 2", event.Digest, dbMust(core.SerdeJSON(event)))
+		case "metadata":
+			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = 'invalid' WHERE ordinal = 2")
+		case "gap":
+			dbExec(relay.db.conn, "DELETE FROM outbox_events WHERE ordinal = 2")
+		default:
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 4")
+		}
+		request := core.RelayRequestEnvelope{
+			RequestID:       "attach",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestAttach{
+				AfterOrdinal: 0,
+				AfterDigest:  core.RelayEventGenesisDigest,
+			},
+		}
+		expected := events[2]
+		if corruption == "latest" {
+			expected = events[3]
+		}
+		response := relay.Handle(request)
+		failure, isError := response.Body.(core.RelayResponseBodyError)
+		if !isError {
+			t.Fatalf("expected corruption: %s", corruption)
+		}
+		if failure.Error.Code != core.RelayErrorCodeDesynchronized {
+			t.Fatalf("%s: code %v", corruption, failure.Error.Code)
+		}
+		if failure.Error.Retryable {
+			t.Fatalf("%s: the refusal is retryable", corruption)
+		}
+		detail, isDetail := failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
+		if !isDetail {
+			t.Fatalf("%s: wrong detail %#v", corruption, failure.Error.Detail)
+		}
+		if detail.EarliestAvailable != expected.Ordinal || detail.EarliestDigest != expected.Digest {
+			t.Fatalf("%s: recovery cursor %d/%s, want %d/%s", corruption,
+				detail.EarliestAvailable, detail.EarliestDigest, expected.Ordinal, expected.Digest)
+		}
+		var attachErr error
+		raw, err := relay.takeRawAttach(&request, nil)
+		switch {
+		case err != nil:
+			attachErr = err
+		case raw != nil:
+			_, attachErr = raw.finishPayload()
+			if attachErr == nil {
+				t.Fatalf("%s: the corrupt page was served", corruption)
+			}
+		default:
+			t.Fatalf("%s: expected raw attach", corruption)
+		}
+		var corrupt *unreadableRelayOutbox
+		if !errors.As(attachErr, &corrupt) {
+			t.Fatalf("%s: %v is not an unreadable outbox", corruption, attachErr)
+		}
+		refusal := dbMust(relay.desynchronizedAfterUnreadableOutbox(0, core.RelayEventGenesisDigest, corrupt.recoverAfter, corrupt.detail))
+		refusalDetail, isDetail := refusal.Detail.(core.RelayErrorDetailDesynchronized)
+		if !isDetail || refusalDetail.EarliestAvailable != expected.Ordinal || refusalDetail.EarliestDigest != expected.Digest {
+			t.Fatalf("%s: refusal detail %#v", corruption, refusal.Detail)
+		}
+		if corruption != "latest" {
+			retry := relay.Handle(core.RelayRequestEnvelope{
+				RequestID:       "retry",
+				ProtocolVersion: core.RelayProtocolVersion,
+				Request: core.RelayRequestAttach{
+					AfterOrdinal: expected.Ordinal,
+					AfterDigest:  expected.Digest,
+				},
+			})
+			if _, isOk := retry.Body.(core.RelayResponseBodyOk); !isOk {
+				t.Fatalf("%s: the retry answered %#v", corruption, retry.Body)
+			}
+		}
+		if _, err := relay.db.recentOutboxEvents(4); err == nil {
+			t.Fatalf("%s: the damaged outbox warmed", corruption)
+		}
+		relay.Shutdown()
+		if reopened, err := DurableRelayOpen(root, "corrupt", "test"); err == nil {
+			reopened.Shutdown()
+			t.Fatalf("%s: the damaged root opened", corruption)
+		}
+	}
+}

@@ -90,6 +90,10 @@ func TestResumeCleanupClearsRelayStateOnlyForReusedBareRoots(t *testing.T) {
 		t.Fatal(script)
 	}
 
+	if !strings.Contains(script, fmt.Sprintf("'/var/lib/hel/workers/%s/relay.db'", testSession)) {
+		t.Fatal(script)
+	}
+
 	remote := clearRelayStateScript(t, sshBareLocator(".local/share/hel/workspaces/"+testSession))
 	if remote.Purpose != "stop a leaked remote Mjolnir worker and clear its relay state" {
 		t.Fatal(remote.Purpose)
@@ -186,6 +190,7 @@ func TestInPlaceWorkerResetPlanStopsDaemonClearsRelayStateAndOldProfileHome(t *t
 	for _, expected := range []string{
 		"worker stop --root",
 		fmt.Sprintf("rm -rf -- '%s/relay-state.json' '%s/relay-journal'", localRoot, localRoot),
+		fmt.Sprintf("'%s/relay.db'", localRoot),
 		fmt.Sprintf("rm -f -- '%s/hel' '%s/launch.json' '%s/ownership.json'", localRoot, localRoot, localRoot),
 		fmt.Sprintf("rm -rf -- '%s/profile'", localRoot),
 		fmt.Sprintf("mkdir -p -- '%s'", localRoot),

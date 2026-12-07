@@ -3186,6 +3186,14 @@ func (r *DurableRelay) digestAt(ordinal uint64) (string, bool, error) {
 	return r.db.digestAt(ordinal)
 }
 
+// mutateSnapshotForStandIn applies a test's change to a copy of the snapshot
+// and commits it through the active storage engine.
+func (r *DurableRelay) mutateSnapshotForStandIn(mutate func(*core.RelaySnapshot)) error {
+	next := r.snapshot.Clone()
+	mutate(&next)
+	return r.commitSnapshot(next)
+}
+
 // validateDBCursor checks the cursor against the retained history and the
 // latest frontier.
 func (r *DurableRelay) validateDBCursor(ordinal uint64, digest string) error {
