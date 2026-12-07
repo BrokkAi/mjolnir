@@ -1,0 +1,3082 @@
+// Port of mj-session-runtime/src/worker_client/tests.rs.
+
+package sessionruntime
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+// awsPushed is whether the result installed AWS credentials on the session.
+func awsPushed(result *core.CredentialSyncResult, sessionID string) bool {
+	for _, outcome := range result.Outcomes {
+		if outcome.SessionID == sessionID && outcome.Failure == nil &&
+			slices.Contains(outcome.Actions, core.CredentialSyncActionAwsCredentialsPushed) {
+			return true
+		}
+	}
+	return false
+}
+
+// directAccess is what a direct (no actor) reconciliation of one session
+// borrows (Rust's `access!` macro).
+func directAccess() *SessionAccess {
+	return &SessionAccess{Relays: SessionRelaysDirect{}}
+}
+
+// reconcileProfileGuarded is the profile's pass without a coordinator
+// (Rust's `reconcile_profile_guarded`).
+func reconcileProfileGuarded(ctx context.Context, access *SessionAccess, targets []core.CredentialSyncTarget, triggeredBy *string, slopcopLogin SlopcopLoginSource) []core.CredentialSyncOutcome {
+	return reconcileProfileObserved(ctx, access, targets, triggeredBy, slopcopLogin, syncLog{},
+		NewProfileLogin(nil, &DeliveryRegistry{}), nil)
+}
+
+// reconcileProfile is what the coordinator does over time, once: the
+// profile's pass, and one AWS cycle for each session with managed AWS
+// credentials (Rust's `reconcile_profile`). A panic of either half is raised
+// again on the caller's goroutine, where the test can see it.
+func reconcileProfile(ctx context.Context, syncTargets []core.CredentialSyncTarget, triggeredBy *string) []core.CredentialSyncOutcome {
+	access := directAccess()
+	var login []core.CredentialSyncOutcome
+	type cycle struct {
+		sessionID string
+		result    Result[*SessionSync]
+	}
+	var cycles []cycle
+	var panicked any
+	var mu sync.Mutex
+	var running sync.WaitGroup
+	guard := func() {
+		if recovered := recover(); recovered != nil {
+			mu.Lock()
+			panicked = recovered
+			mu.Unlock()
+		}
+		running.Done()
+	}
+	running.Add(1)
+	go func() {
+		defer guard()
+		login = reconcileProfileGuarded(ctx, access, syncTargets, triggeredBy, unknownSlopcopLogin)
+	}()
+	for index := range syncTargets {
+		if syncTargets[index].AwsCredentials == nil {
+			continue
+		}
+		target := &syncTargets[index]
+		running.Add(1)
+		go func() {
+			defer guard()
+			sessionID, result := AwsCycle(ctx, access, target, DefaultAwsCycleOptions())
+			mu.Lock()
+			cycles = append(cycles, cycle{sessionID: sessionID, result: result})
+			mu.Unlock()
+		}()
+	}
+	running.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
+	outcomes := map[string]*core.CredentialSyncOutcome{}
+	for index := range login {
+		outcomes[login[index].SessionID] = &login[index]
+	}
+	slices.SortFunc(cycles, func(a, b cycle) int { return strings.Compare(a.sessionID, b.sessionID) })
+	for _, cycle := range cycles {
+		mergeAwsCycle(outcomes, cycle.sessionID, cycle.result)
+	}
+	return outcomesInOrder(outcomes)
+}
+
+func TestRelayDecoderPreservesExplicitDesynchronization(t *testing.T) {
+	response := core.RelayResponseEnvelope{
+		RequestID:       "relay-1",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Body: core.RelayResponseBodyError{Error: core.RelayProtocolError{
+			Code:      core.RelayErrorCodeDesynchronized,
+			Message:   "journal gap",
+			Retryable: false,
+			Detail:    nil,
+		}},
+	}
+	encoded, err := core.SerdeJSON(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = DecodeRelayResponse(string(encoded), "relay-1", core.RelayProtocolVersion)
+	var rejected *RelayRejected
+	if !errors.As(err, &rejected) || !rejected.IsDesynchronized() {
+		t.Fatalf("not a desynchronization: %v", err)
+	}
+}
+
+func TestRelayDecoderRejectsCrossedRequestIds(t *testing.T) {
+	response := core.RelayResponseEnvelope{
+		RequestID:       "other",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAcknowledged{
+			ThroughOrdinal: 4,
+			ThroughDigest:  strings.Repeat("a", 64),
+		}},
+	}
+	encoded, err := core.SerdeJSON(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = DecodeRelayResponse(string(encoded), "wanted", core.RelayProtocolVersion)
+	if err == nil || !strings.Contains(err.Error(), "ID mismatch") {
+		t.Fatalf("crossed request ids: %v", err)
+	}
+}
+
+func TestCommandSpecPreservesArgvBoundaries(t *testing.T) {
+	spec := core.NewCommandSpec("ssh", []string{"host", "hel worker proxy --root '/odd path'"})
+	if spec.Program != "ssh" {
+		t.Fatalf("program: %q", spec.Program)
+	}
+	if len(spec.Args) != 2 {
+		t.Fatalf("args: %v", spec.Args)
+	}
+	if spec.Args[1] != "hel worker proxy --root '/odd path'" {
+		t.Fatalf("args[1]: %q", spec.Args[1])
+	}
+}
+
+// A host at its `MaxStartups` ceiling drops the surplus connection before
+// authentication. That says nothing about the worker, so connect retries
+// instead of reporting a dead relay and triggering worker recovery.
+//
+// Hard-won: e6ed54ed: sshd refusals during startup were reported as dead workers.
+func TestARelayProxyRefusedBySshdIsRetriedRatherThanReportedDead(t *testing.T) {
+	backoff := 5 * time.Millisecond
+	core.SetSSHRetryBackoffForTest(&backoff)
+	defer core.SetSSHRetryBackoffForTest(nil)
+	directory := t.TempDir()
+	counter := filepath.Join(directory, "attempts")
+	script := fmt.Sprintf(`
+count=$(cat %[1]s 2>/dev/null || echo 0)
+echo $((count + 1)) > %[1]s
+if [ "$count" -eq 0 ]; then
+  echo 'kex_exchange_identification: read: Connection reset by peer' >&2
+  exit 255
+fi
+IFS= read -r hello
+id=$(printf '%%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+printf '{"request_id":"%%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"retry-fixture","session_id":"%[2]s"}}}\n' "$id"
+while IFS= read -r request; do :; done
+`, counter, SessionID)
+	spec := core.NewCommandSpec("sh", []string{"-c", script}).
+		WithSSHDestination("build@10.0.0.1").
+		WithPurpose("refused relay fixture")
+
+	client, err := connectWithTimeout(context.Background(), &spec, SessionID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("a refused connection must be retried, not reported as a dead relay: %v", err)
+	}
+	defer client.Close()
+
+	if client.RelayVersion() != "retry-fixture" {
+		t.Fatalf("relay version: %q", client.RelayVersion())
+	}
+	attempts, err := os.ReadFile(counter)
+	if err != nil {
+		t.Fatalf("the fixture records its attempts: %v", err)
+	}
+	if strings.TrimSpace(string(attempts)) != "2" {
+		t.Fatalf("attempts: %q", attempts)
+	}
+}
+
+// relayProxyRefusedOnce is a relay proxy that the SSH server turns away once,
+// in the way `ssh` reports it, and then answers hello.
+func relayProxyRefusedOnce(directory string, refusal string) core.CommandSpec {
+	counter := filepath.Join(directory, "attempts")
+	script := fmt.Sprintf(`
+count=$(cat %[1]s 2>/dev/null || echo 0)
+echo $((count + 1)) > %[1]s
+if [ "$count" -eq 0 ]; then
+  printf '%[3]s' >&2
+  exit 255
+fi
+IFS= read -r hello
+id=$(printf '%%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+printf '{"request_id":"%%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"retry-fixture","session_id":"%[2]s"}}}\n' "$id"
+while IFS= read -r request; do :; done
+`, counter, SessionID, refusal)
+	return core.NewCommandSpec("sh", []string{"-c", script}).
+		WithSSHDestination("build@10.0.0.1").
+		WithPurpose("refused relay fixture")
+}
+
+const globalLogChildEnvironment = "MJ_WORKER_CLIENT_GLOBAL_LOG_TEST_CHILD"
+
+// globalLogInIsolatedChild runs the named test alone in a child process with
+// a global log handler, so the log also has what other goroutines say, such as
+// the one that reaps a dropped relay proxy. Returns the log in the child, and
+// nil in the parent once the child has passed.
+func globalLogInIsolatedChild(t *testing.T, test string) *core.CapturedLog {
+	t.Helper()
+	if os.Getenv(globalLogChildEnvironment) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker_client::tests", test)).
+			Env(globalLogChildEnvironment, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return nil
+	}
+	log := core.NewCapturedLog()
+	slog.SetDefault(slog.New(log))
+	return log
+}
+
+// connectAndLetReapersReport connects, then gives the goroutines that reap
+// dropped proxies time to report.
+func connectAndLetReapersReport(spec *core.CommandSpec) (*RelayClient, error) {
+	connected, err := connectWithTimeout(context.Background(), spec, SessionID, 10*time.Second)
+	time.Sleep(300 * time.Millisecond)
+	return connected, err
+}
+
+// R7-1: a shared SSH connection at `MaxSessions` refuses one more session
+// many times while sessions start, and the retry gets in. Neither the retry,
+// the proxy's own stderr, nor the reaping of the refused proxy is a warning
+// then; the refusal is logged once, at debug level, by the shared refusal
+// routine.
+//
+// Hard-won: 5c9afffd: successful MaxSessions retries produced four warning logs per session.
+func TestARelayProxyRefusedByMaxSessionsRetriesWithoutAWarning(t *testing.T) {
+	log := globalLogInIsolatedChild(t, "TestARelayProxyRefusedByMaxSessionsRetriesWithoutAWarning")
+	if log == nil {
+		return
+	}
+	backoff := 5 * time.Millisecond
+	core.SetSSHRetryBackoffForTest(&backoff)
+	spec := relayProxyRefusedOnce(t.TempDir(),
+		`mux_client_request_session: session request failed: Session open refused by peer\nConnection closed by UNKNOWN port 65535\n`)
+	client, err := connectAndLetReapersReport(&spec)
+	if err != nil {
+		t.Fatalf("the refused session is retried: %v", err)
+	}
+	defer client.Close()
+
+	warnings := log.AtOrAbove(slog.LevelWarn)
+	if len(warnings) != 0 {
+		t.Fatalf("no warning expected: %#v", warnings)
+	}
+	var retries []string
+	for _, text := range log.At(slog.LevelDebug) {
+		if strings.Contains(text, "(MaxSessions); retrying") {
+			retries = append(retries, text)
+		}
+	}
+	if len(retries) != 1 {
+		t.Fatalf("%#v", log.Events())
+	}
+	if !strings.Contains(retries[0], "Session open refused by peer") {
+		t.Fatalf("the retry keeps what ssh said: %s", retries[0])
+	}
+}
+
+// A connection dropped before authentication can mean a master died, so its
+// retry stays a warning, and it still names what ssh said.
+func TestARelayProxyDroppedBeforeAuthenticationStillWarns(t *testing.T) {
+	log := globalLogInIsolatedChild(t, "TestARelayProxyDroppedBeforeAuthenticationStillWarns")
+	if log == nil {
+		return
+	}
+	backoff := 5 * time.Millisecond
+	core.SetSSHRetryBackoffForTest(&backoff)
+	spec := relayProxyRefusedOnce(t.TempDir(),
+		`kex_exchange_identification: read: Connection reset by peer\n`)
+	client, err := connectAndLetReapersReport(&spec)
+	if err != nil {
+		t.Fatalf("the dropped connection is retried: %v", err)
+	}
+	defer client.Close()
+
+	warnings := log.AtOrAbove(slog.LevelWarn)
+	if len(warnings) != 1 {
+		t.Fatalf("%#v", warnings)
+	}
+	if !strings.Contains(warnings[0], "before authentication; retrying") || !strings.Contains(warnings[0], "kex_exchange_identification") {
+		t.Fatalf("%s", warnings[0])
+	}
+}
+
+// A proxy that fails for its own reasons is reported on the first attempt,
+// keeping the existing hello error and its stderr tail.
+func TestARelayProxyThatFailsForAnotherReasonIsNotRetried(t *testing.T) {
+	log := globalLogInIsolatedChild(t, "TestARelayProxyThatFailsForAnotherReasonIsNotRetried")
+	if log == nil {
+		return
+	}
+	backoff := 5 * time.Millisecond
+	core.SetSSHRetryBackoffForTest(&backoff)
+	directory := t.TempDir()
+	counter := filepath.Join(directory, "attempts")
+	script := fmt.Sprintf(`
+count=$(cat %[1]s 2>/dev/null || echo 0)
+echo $((count + 1)) > %[1]s
+# Read the hello before exiting so the fixture tests a lost response,
+# rather than racing the client's write and sometimes causing a broken pipe.
+IFS= read -r hello
+echo 'worker socket path is too long' >&2
+exit 1
+`, counter)
+	spec := core.NewCommandSpec("sh", []string{"-c", script}).
+		WithSSHDestination("build@10.0.0.1").
+		WithPurpose("broken relay fixture")
+
+	client, err := connectAndLetReapersReport(&spec)
+	if err == nil {
+		client.Close()
+		t.Fatal("a proxy that exits 1 is a real failure")
+	}
+	// The lifecycle/actor caller reports the failure, without a duplicate here.
+	if warnings := log.AtOrAbove(slog.LevelWarn); len(warnings) != 0 {
+		t.Fatalf("%#v", warnings)
+	}
+	var failed []string
+	for _, event := range log.At(slog.LevelDebug) {
+		if strings.Contains(event, "relay request failed") {
+			failed = append(failed, event)
+		}
+	}
+	if len(failed) != 1 {
+		t.Fatalf("%#v", failed)
+	}
+	if !strings.Contains(failed[0], "worker socket path is too long") || !strings.Contains(failed[0], "relay proxy disconnected during hello") {
+		t.Fatalf("%s", failed[0])
+	}
+
+	reported := err.Error()
+	if !strings.Contains(reported, "relay proxy disconnected during hello") {
+		t.Fatalf("unexpected error: %s", reported)
+	}
+	if !strings.Contains(reported, "worker socket path is too long") {
+		t.Fatalf("the stderr tail must survive: %s", reported)
+	}
+	attempts, readErr := os.ReadFile(counter)
+	if readErr != nil {
+		t.Fatalf("the fixture records its attempts: %v", readErr)
+	}
+	if strings.TrimSpace(string(attempts)) != "1" {
+		t.Fatalf("attempts: %q", attempts)
+	}
+}
+
+// workerSocketMissingText is what the worker's relay proxy prints, after its own
+// log line, when the worker has not bound its control socket yet.
+const workerSocketMissingText = `Error: connect worker socket /w/control.sock\n\nCaused by:\n    0: connect unix socket /w/control.sock\n    1: No such file or directory (os error 2)\n`
+
+// workerBindsAfterScript is the shell script of a relay proxy for a worker
+// that binds its control socket only after `misses` connection attempts, or
+// never when misses is nil.
+func workerBindsAfterScript(directory string, misses *uint32) string {
+	counter := filepath.Join(directory, "attempts")
+	limit := uint64(^uint32(0))
+	if misses != nil {
+		limit = uint64(*misses)
+	}
+	return fmt.Sprintf(`
+count=$(cat %[1]s 2>/dev/null || echo 0)
+echo $((count + 1)) > %[1]s
+if [ "$count" -lt %[2]d ]; then
+  printf '%[3]s' >&2
+  exit 1
+fi
+IFS= read -r hello
+id=$(printf '%%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+printf '{"request_id":"%%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"retry-fixture","session_id":"%[4]s"}}}\n' "$id"
+while IFS= read -r request; do :; done
+`, counter, limit, workerSocketMissingText, SessionID)
+}
+
+// relayProxyBeforeTheWorkerBinds is a local relay proxy for a worker that
+// binds its control socket only after `misses` connection attempts, or never
+// when misses is nil.
+func relayProxyBeforeTheWorkerBinds(directory string, misses *uint32) core.CommandSpec {
+	return core.NewCommandSpec("sh", []string{"-c", workerBindsAfterScript(directory, misses)}).
+		WithPurpose("starting worker relay fixture")
+}
+
+func relayProxyAttempts(t *testing.T, directory string) uint32 {
+	t.Helper()
+	attempts, err := os.ReadFile(filepath.Join(directory, "attempts"))
+	if err != nil {
+		t.Fatalf("the fixture records its attempts: %v", err)
+	}
+	count, err := strconv.ParseUint(strings.TrimSpace(string(attempts)), 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uint32(count)
+}
+
+func misses(count uint32) *uint32 { return &count }
+
+// R9-2: the daemon connects to a local worker about 34 ms after starting it,
+// before the worker has bound its control socket. Every start logged two
+// warnings for that ("relay request failed ... No such file or directory" and
+// "dropped relay proxy exited unsuccessfully") though every session started
+// normally. A socket that appears within the retry budget is a routine retry,
+// logged at debug level, and the exit of each proxy that found no socket is
+// not reported again when that proxy is reaped.
+//
+// Hard-won: b52a038c: normal worker starts logged two warnings before the socket appeared.
+func TestAWorkerSocketThatAppearsWithinTheRetryBudgetIsNotAWarning(t *testing.T) {
+	log := globalLogInIsolatedChild(t, "TestAWorkerSocketThatAppearsWithinTheRetryBudgetIsNotAWarning")
+	if log == nil {
+		return
+	}
+	directory := t.TempDir()
+	spec := relayProxyBeforeTheWorkerBinds(directory, misses(2))
+	// Hard-won: 583e6ea48: a stale socket after park returns ECONNREFUSED until the new worker binds.
+	for index, argument := range spec.Args {
+		spec.Args[index] = strings.ReplaceAll(argument, "No such file or directory", "Connection refused")
+	}
+
+	client, err := connectAndLetReapersReport(&spec)
+	if err != nil {
+		t.Fatalf("the connection is retried until the worker binds its socket: %v", err)
+	}
+	defer client.Close()
+	if client.RelayVersion() != "retry-fixture" {
+		t.Fatalf("relay version: %q", client.RelayVersion())
+	}
+	if attempts := relayProxyAttempts(t, directory); attempts != 3 {
+		t.Fatalf("attempts: %d", attempts)
+	}
+
+	if warnings := log.AtOrAbove(slog.LevelWarn); len(warnings) != 0 {
+		t.Fatalf("no warning expected: %#v", warnings)
+	}
+	retries := 0
+	for _, text := range log.At(slog.LevelDebug) {
+		if strings.Contains(text, "has not bound its control socket yet") {
+			retries++
+		}
+	}
+	if retries != 2 {
+		t.Fatalf("%#v", log.Events())
+	}
+}
+
+// A socket still missing after the retry budget returns the dead-transport
+// error to the caller that owns recovery and reachability warnings.
+func TestAWorkerSocketStillMissingReturnsTheFailureToItsOwner(t *testing.T) {
+	log := globalLogInIsolatedChild(t, "TestAWorkerSocketStillMissingReturnsTheFailureToItsOwner")
+	if log == nil {
+		return
+	}
+	directory := t.TempDir()
+	spec := relayProxyBeforeTheWorkerBinds(directory, nil)
+	client, err := connectAndLetReapersReport(&spec)
+	if err == nil {
+		client.Close()
+		t.Fatal("a worker that never binds its socket cannot be reached")
+	}
+	if !RelayTransportDeadMarksFailedHandshake(err) {
+		t.Fatalf("%v", err)
+	}
+	if !strings.Contains(err.Error(), "No such file or directory") {
+		t.Fatalf("%v", err)
+	}
+	if relayProxyAttempts(t, directory) <= 1 {
+		t.Fatal("a missing socket is retried before it is reported")
+	}
+
+	if warnings := log.AtOrAbove(slog.LevelWarn); len(warnings) != 0 {
+		t.Fatalf("%#v", warnings)
+	}
+	var still []string
+	for _, event := range log.At(slog.LevelDebug) {
+		if strings.Contains(event, "control socket is still missing") {
+			still = append(still, event)
+		}
+	}
+	if len(still) != 1 {
+		t.Fatalf("%#v", still)
+	}
+	if !strings.Contains(still[0], "control socket is still missing") || !strings.Contains(still[0], "No such file or directory") {
+		t.Fatalf("%s", still[0])
+	}
+}
+
+// The worker has not bound its socket yet: the SSH session ran, so its shard
+// accepted it, and only a refusal advances the walk. Each retry runs on the
+// same shard (the same control socket) instead of visiting, and maybe opening,
+// another master. The fixture is a fake `ssh` on the proxy's own `PATH`, and a
+// probe lease so no master is checked or opened.
+//
+// Hard-won: ca6580092: a retry after a missing worker socket reused a walk that had marked its shard visited, so each retry moved to another shard.
+func TestAMissingWorkerSocketRetriesOnTheSameShard(t *testing.T) {
+	const child = "MJ_WORKER_SOCKET_SHARD_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker_client::tests", "TestAMissingWorkerSocketRetriesOnTheSameShard")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	sockets, err := os.MkdirTemp("/tmp", "mj-sockets-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockets)
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDirectory, Directory: sockets})
+	defer core.SetSSHConnectionSharingForTest(nil)
+	directory := t.TempDir()
+	bin := filepath.Join(directory, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	used := filepath.Join(directory, "control-paths")
+	fakeSSH := filepath.Join(bin, "ssh")
+	body := fmt.Sprintf("#!/bin/sh\nfor arg in \"$@\"; do case \"$arg\" in ControlPath=*) echo \"$arg\" >> %s;; esac; done\n%s",
+		used, workerBindsAfterScript(directory, misses(4)))
+	if err := os.WriteFile(fakeSSH, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(fakeSSH, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := bin + ":" + os.Getenv("PATH")
+	target := core.SshTarget{Destination: "socket-shard-host", SSHArgs: []string{}}
+	spec := core.NewCommandSpec("ssh", []string{target.Destination, "worker-proxy"}).
+		SSHProbeSession(&target).
+		WithPurpose("starting worker relay fixture")
+	if spec.Env == nil {
+		spec.Env = map[string]string{}
+	}
+	spec.Env["PATH"] = path
+
+	client, err := connectWithTimeout(context.Background(), &spec, SessionID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("the connection is retried until the worker binds its socket: %v", err)
+	}
+	defer client.Close()
+
+	if client.RelayVersion() != "retry-fixture" {
+		t.Fatalf("relay version: %q", client.RelayVersion())
+	}
+	if attempts := relayProxyAttempts(t, directory); attempts != 5 {
+		t.Fatalf("attempts: %d", attempts)
+	}
+	usedText, err := os.ReadFile(used)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(usedText), "\n"), "\n")
+	distinct := map[string]struct{}{}
+	for _, line := range lines {
+		distinct[line] = struct{}{}
+	}
+	if len(lines) != 5 || len(distinct) != 1 {
+		t.Fatalf("every attempt used one control socket: %s", usedText)
+	}
+}
+
+// Hard-won: 0a278358: a new controller could not handshake with v1 workers after protocol 2 pinned the range.
+func TestControllerAcceptsNegotiatedProtocolV1(t *testing.T) {
+	script := fmt.Sprintf(`python3 -c '
+import json, sys
+session = %q
+req = json.loads(sys.stdin.readline())
+assert req["request"]["method"] == "hello"
+supported = req["request"]["params"]["supported"]
+assert supported["min"] <= 1 <= supported["max"]
+print(json.dumps({
+"request_id": req["request_id"],
+"protocol_version": 1,
+"result": "ok",
+"payload": {
+    "type": "hello",
+    "data": {
+        "negotiated": 1,
+        "relay_version": "v1-fixture",
+        "session_id": session,
+    },
+},
+}), flush=True)
+sys.stdin.read()
+'`, SessionID)
+	spec := core.NewCommandSpec("sh", []string{"-c", script}).WithPurpose("v1 relay fixture")
+	client, err := connectWithTimeout(context.Background(), &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatalf("protocol v1 hello must be accepted: %v", err)
+	}
+	defer client.Close()
+	if client.ProtocolVersion() != 1 {
+		t.Fatalf("protocol: %d", client.ProtocolVersion())
+	}
+	if client.RelayVersion() != "v1-fixture" {
+		t.Fatalf("relay version: %q", client.RelayVersion())
+	}
+}
+
+// The build a worker reports is what decides whether it is replaced, so a
+// controller has to read it from hello - and read a worker that reports none
+// as exactly that, rather than failing the handshake.
+func TestAHelloReportsTheWorkerBuildOrNoneFromAnOlderWorker(t *testing.T) {
+	hello := func(build *string) string {
+		data := `{"negotiated":1,"relay_version":"build-fixture","session_id":"%s"}`
+		if build != nil {
+			data = fmt.Sprintf(`{"negotiated":1,"relay_version":"build-fixture","session_id":"%%s","worker_build":"%s"}`, *build)
+		}
+		return fmt.Sprintf(`
+IFS= read -r hello
+id=$(printf '%%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+printf '{"request_id":"%%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":%s}}
+' "$id" "$1"
+while IFS= read -r request; do :; done
+`, data)
+	}
+	long := strings.Repeat("a", 64)
+	for _, reported := range []*string{nil, &long} {
+		spec := core.NewCommandSpec("sh", []string{"-c", hello(reported), "hel-relay-build-fixture", SessionID}).
+			WithPurpose("relay worker build fixture")
+		client, err := connectWithTimeout(context.Background(), &spec, SessionID, 5*time.Second)
+		if err != nil {
+			t.Fatalf("hello must be accepted with and without a worker build: %v", err)
+		}
+		requireEqual(t, reported, client.WorkerBuild(), "worker build")
+		client.Close()
+	}
+}
+
+func TestDroppingAClientDeliversEofBeforeStoppingItsProxyLauncher(t *testing.T) {
+	directory := t.TempDir()
+	eof := filepath.Join(directory, "proxy-saw-eof")
+	script := `
+IFS= read -r hello
+id=$(printf '%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+printf '{"request_id":"%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"eof-fixture","session_id":"%s"}}}\n' "$id" "$1"
+if IFS= read -r _; then exit 9; fi
+: > "$2"
+`
+	spec := core.NewCommandSpec("sh", []string{"-c", script, "hel-relay-eof-fixture", SessionID, eof}).
+		WithPurpose("relay proxy EOF fixture")
+	client, err := connectWithTimeout(context.Background(), &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rust drops the client; Go's Close is the shutdown-safe drop, which still
+	// gives the proxy a bounded chance to see stdin close.
+	client.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(eof); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("proxy launcher was killed before it observed stdin EOF")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestControllerRejectsNegotiatedProtocolOutsideSupportedRange(t *testing.T) {
+	futureProtocol := core.RelayProtocolVersion + 1
+	script := fmt.Sprintf(`python3 -c '
+import json, sys
+session = %[1]q
+req = json.loads(sys.stdin.readline())
+print(json.dumps({
+"request_id": req["request_id"],
+"protocol_version": %[2]d,
+"result": "ok",
+"payload": {
+    "type": "hello",
+    "data": {
+        "negotiated": %[2]d,
+        "relay_version": "future",
+        "session_id": session,
+    },
+},
+}), flush=True)
+sys.stdin.read()
+'`, SessionID, futureProtocol)
+	spec := core.NewCommandSpec("sh", []string{"-c", script}).WithPurpose("future relay fixture")
+	client, err := connectWithTimeout(context.Background(), &spec, SessionID, 5*time.Second)
+	if err == nil {
+		client.Close()
+		t.Fatal("a future protocol hello must be rejected")
+	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("negotiated unsupported protocol %d", futureProtocol)) {
+		t.Fatalf("%v", err)
+	}
+	// The transport carried the answer perfectly well; restarting the worker
+	// cannot make it speak a protocol it does not implement.
+	if RelayTransportDeadMarks(err) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A proxy that exits without answering is the ordinary shape of a dead
+// worker. Recovery hangs on this being typed rather than read.
+func TestAProxyThatExitsBeforeHelloReportsADeadTransport(t *testing.T) {
+	spec := core.NewCommandSpec("sh", []string{"-c", "exit 1"}).WithPurpose("exiting relay proxy")
+
+	client, err := connectWithTimeout(context.Background(), &spec, SessionID, 5*time.Second)
+	if err == nil {
+		client.Close()
+		t.Fatal("a proxy that exits cannot complete hello")
+	}
+
+	if !RelayTransportDeadMarks(err) {
+		t.Fatalf("%v", err)
+	}
+	if !RelayTransportDeadMarksFailedHandshake(err) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// The proxy explains failures the controller cannot observe itself, such as a
+// worker socket path longer than `sun_path`. Logging that line is not
+// enough: the error the caller reports must carry it too.
+//
+// Hard-won: d1744be0: long worker socket paths failed, but their stderr was missing from the launch error.
+func TestAHelloFailureCarriesTheProxyStderrTail(t *testing.T) {
+	const complaint = "connect worker socket /x/control.sock: path must be shorter than SUN_LEN"
+	// Hard-won: 583e6ea48: embedded worker ERROR lines and backtraces were pasted into daemon warnings.
+	stderr := fmt.Sprintf("2026-11-17T13:45:12Z ERROR mj_worker: worker failed\nError: %s\n\nCaused by:\n    0: connect unix socket /x/control.sock\n    1: path must be shorter than SUN_LEN", complaint)
+	spec := core.NewCommandSpec("sh", []string{"-c", fmt.Sprintf("printf '%%s\\n' '%s' >&2; exit 1", stderr)}).
+		WithPurpose("complaining relay proxy")
+
+	client, err := connectWithTimeout(context.Background(), &spec, SessionID, 5*time.Second)
+	if err == nil {
+		client.Close()
+		t.Fatal("a proxy that exits cannot complete hello")
+	}
+
+	if !strings.Contains(err.Error(), complaint) {
+		t.Fatalf("%v", err)
+	}
+	if strings.Contains(err.Error(), "\n") {
+		t.Fatalf("%v", err)
+	}
+	if strings.Contains(err.Error(), "ERROR mj_worker") {
+		t.Fatalf("%v", err)
+	}
+	// Added context must not hide the classification recovery reads.
+	if !RelayTransportDeadMarks(err) {
+		t.Fatalf("%v", err)
+	}
+	if !RelayTransportDeadMarksFailedHandshake(err) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestSilentProxyHandshakeHasABoundedDeadline(t *testing.T) {
+	spec := core.NewCommandSpec("sh", []string{"-c", "sleep 30"}).WithPurpose("test silent relay proxy")
+	started := time.Now()
+
+	client, err := connectWithTimeout(context.Background(), &spec, SessionID, 50*time.Millisecond)
+	if err == nil {
+		client.Close()
+		t.Fatal("silent relay must time out")
+	}
+
+	if !strings.Contains(err.Error(), "relay hello timed out") {
+		t.Fatalf("%v", err)
+	}
+	// The launcher is still alive. A loaded target can look exactly like this
+	// while starting its proxy, so worker recovery must not restart the native
+	// session merely because the deadline elapsed.
+	if RelayTransportDeadMarks(err) {
+		t.Fatalf("%v", err)
+	}
+	if RelayTransportDeadMarksFailedHandshake(err) {
+		t.Fatalf("%v", err)
+	}
+	if time.Since(started) >= 2*time.Second {
+		t.Fatalf("took %v", time.Since(started))
+	}
+}
+
+// stallingRelay is a relay that answers `hello` at once and then stalls,
+// replying to the next request long after any controller deadline. `$1` is
+// the session id.
+const stallingRelay = `
+IFS= read -r hello
+id=$(printf '%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+printf '{"request_id":"%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"stalling-fixture","session_id":"%s"}}}\n' "$id" "$1"
+IFS= read -r stalled
+id=$(printf '%s' "$stalled" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+sleep 5
+printf '{"request_id":"%s","protocol_version":1,"result":"error","error":{"code":"internal","message":"late reply","retryable":false}}\n' "$id"
+cat > /dev/null
+`
+
+func TestATimedOutCallAbandonsTheConnectionInsteadOfDesynchronizingIt(t *testing.T) {
+	ctx := context.Background()
+	spec := core.NewCommandSpec("sh", []string{"-c", stallingRelay, "hel-relay-fixture", SessionID}).
+		WithPurpose("stalling relay fixture")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("the fixture answers hello immediately: %v", err)
+	}
+	defer client.Close()
+
+	_, timedOut := client.CallWithTimeout(ctx, core.RelayRequestStatus{}, 500*time.Millisecond)
+	if timedOut == nil {
+		t.Fatal("the stalled status call must time out")
+	}
+	if !strings.Contains(timedOut.Error(), "relay status timed out") {
+		t.Fatalf("%v", timedOut)
+	}
+	// A busy worker that misses one deadline is not a dead transport: it
+	// answered the handshake, and killing it would be worse than waiting.
+	if RelayTransportDeadMarks(timedOut) {
+		t.Fatalf("%v", timedOut)
+	}
+
+	// The abandoned reply is still in flight. A later call must not read it as
+	// its own response, so it fails at once with the real cause. The normal
+	// request deadline is long enough that without this the controller would
+	// block on someone else's reply.
+	started := time.Now()
+	_, subsequent := client.Status(ctx)
+	elapsed := time.Since(started)
+	if subsequent == nil || !strings.Contains(subsequent.Error(), "relay connection abandoned after status timed out") {
+		t.Fatalf("%v", subsequent)
+	}
+	if elapsed >= 250*time.Millisecond {
+		t.Fatalf("an abandoned connection must fail fast, took %v", elapsed)
+	}
+
+	_, repeated := client.Status(ctx)
+	if repeated == nil || !strings.Contains(repeated.Error(), "relay connection abandoned after status timed out") {
+		t.Fatalf("the connection stays abandoned: %v", repeated)
+	}
+}
+
+func TestObservationDeadlineToleratesLoadAndDistinguishesEof(t *testing.T) {
+	slowReply := 25 * time.Second
+	for _, test := range []struct {
+		status bool
+		delay  time.Duration
+		reply  bool
+	}{
+		{true, slowReply, true},
+		{false, slowReply, true},
+		{false, slowReply, false},
+		{false, relayObservationTimeout + time.Second, false},
+	} {
+		status, delay, reply := test.status, test.delay, test.reply
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			controller, workerEnd := net.Pipe()
+			client := duplexRelayClient(controller, SessionID)
+			peer := make(chan error, 1)
+			go func() {
+				defer workerEnd.Close()
+				peer <- func() error {
+					request, err := readRequestFrame(bufio.NewReader(workerEnd))
+					if err != nil {
+						return err
+					}
+					var payload core.RelayResponsePayload
+					switch request.Request.(type) {
+					case core.RelayRequestStatus:
+						if !status {
+							return errors.New("unexpected request: status")
+						}
+						snapshot := core.NewRelaySnapshot(SessionID)
+						payload = core.RelayResponsePayloadStatus{State: snapshot.OperationalState()}
+					case core.RelayRequestPollSubagentQueue:
+						if status {
+							return errors.New("unexpected request: poll_subagent_queue")
+						}
+						payload = core.RelayResponsePayloadSubagentQueue{Page: core.SubagentQueuePage{
+							Sequence: 1, Changes: []core.SubagentQueueChange{}, HasMore: false, PeerAcceptedRequestIDs: []string{},
+						}}
+					default:
+						return fmt.Errorf("unexpected request: %s", core.RelayRequestMethodName(request.Request))
+					}
+					time.Sleep(delay)
+					if reply {
+						return writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+							RequestID:       request.RequestID,
+							ProtocolVersion: request.ProtocolVersion,
+							Body:            core.RelayResponseBodyOk{Payload: payload},
+						})
+					}
+					return nil
+				}()
+			}()
+			start := time.Now()
+			var result error
+			if status {
+				state, err := client.Status(ctx)
+				if err == nil && state.SessionID != SessionID {
+					t.Fatalf("session: %q", state.SessionID)
+				}
+				result = err
+			} else {
+				snapshot, err := client.SubagentRequests(ctx)
+				if err == nil && len(*snapshot.Requests.Get()) != 0 {
+					t.Fatalf("requests: %v", *snapshot.Requests.Get())
+				}
+				result = err
+			}
+			elapsed := time.Since(start)
+			expected := min(delay, relayObservationTimeout)
+			if elapsed < expected || elapsed >= expected+10*time.Millisecond {
+				t.Fatalf("%v", elapsed)
+			}
+			switch {
+			case reply:
+				if result != nil {
+					t.Fatal(result)
+				}
+			case delay < relayObservationTimeout:
+				if result == nil || !RelayTransportDeadMarks(result) {
+					t.Fatalf("%v", result)
+				}
+			default:
+				if result == nil || RelayTransportDeadMarks(result) {
+					t.Fatalf("%v", result)
+				}
+				_, err := client.SubagentRequests(ctx)
+				if err == nil || !strings.Contains(err.Error(), "connection abandoned") {
+					t.Fatalf("%v", err)
+				}
+				if time.Since(start) != elapsed {
+					t.Fatalf("the abandoned connection waited")
+				}
+			}
+			if err := <-peer; err != nil {
+				t.Fatal(err)
+			}
+			client.Close()
+		})
+	}
+}
+
+func TestCredentialSyncPushesARefreshedGithubTokenToARunningWorker(t *testing.T) {
+	ctx := context.Background()
+	script := `
+import base64, hashlib, json, sys
+session = sys.argv[1]
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {
+            "negotiated": 1, "relay_version": "github-token-test", "session_id": session
+        }}
+    elif method == "github_token_state":
+        payload = {"type": "github_token_state", "data": {"present": False, "fingerprint": ""}}
+    elif method == "install_github_token":
+        token = base64.b64decode(request["request"]["params"]["data"])
+        payload = {"type": "github_token_state", "data": {
+            "present": True, "fingerprint": hashlib.sha256(token).hexdigest()
+        }}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({
+        "request_id": request["request_id"], "protocol_version": 1,
+        "result": "ok", "payload": payload
+    }), flush=True)
+`
+	spec := core.NewCommandSpec("python3", []string{"-u", "-c", script, SessionID}).
+		WithPurpose("GitHub token sync test relay")
+	relay, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("test worker relay connects: %v", err)
+	}
+	defer relay.Close()
+	source := t.TempDir()
+	tokenPath := filepath.Join(source, "agent-pat")
+	github := core.DefaultGithubConfig()
+	github.SessionTokenPath = &tokenPath
+	target := core.CredentialSyncTarget{
+		SessionID:          SessionID,
+		ProfileID:          "codex",
+		Harness:            core.HarnessKindCodex,
+		ProfileHome:        "",
+		SkillSources:       core.SkillSourcesForHome(""),
+		AwsCredentials:     nil,
+		SkipsLoginFileSync: true,
+		SyncGithubToken:    true,
+		Github:             github,
+		SkillsScope:        core.SkillsScopeIsolated,
+		Spec:               spec,
+	}
+
+	for _, token := range []string{"initial-session-pat", "rotated-session-pat"} {
+		if err := os.WriteFile(tokenPath, []byte(token), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		selected, err := githubTokenOrSkip(t, ctx, target.SessionID, target.Github)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if selected == nil || *selected != token {
+			t.Fatalf("selected: %v", selected)
+		}
+		action, err := ReconcileGithubToken(ctx, relay, &target, selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if action == nil || *action != core.CredentialSyncActionGithubTokenPushed {
+			t.Fatalf("action: %v", action)
+		}
+	}
+}
+
+// slopcopLoginRelay plays a worker that speaks the protocol in its first
+// argument and keeps the slopcop login it is sent at the path in its third.
+// Any request it does not expect fails the exchange.
+const slopcopLoginRelay = `
+import base64, hashlib, json, os, sys
+protocol, session, stored = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+def state():
+    if not os.path.exists(stored):
+        return {"present": False, "fingerprint": "", "freshness_epoch_ms": None}
+    with open(stored, "rb") as copy:
+        return {"present": True, "fingerprint": hashlib.sha256(copy.read()).hexdigest(), "freshness_epoch_ms": None}
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": protocol, "relay_version": "slopcop-login-fixture", "session_id": session}}
+    elif method == "slopcop_login_state":
+        payload = {"type": "credential_state", "data": state()}
+    elif method == "install_slopcop_login":
+        with open(stored, "wb") as copy:
+            copy.write(base64.b64decode(req["request"]["params"]["data"]))
+        payload = {"type": "credential_state", "data": state()}
+    elif method == "remove_slopcop_login":
+        os.remove(stored)
+        payload = {"type": "credential_state", "data": state()}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+`
+
+func TestSlopcopLoginSyncConvergesCurrentWorkersAndNeverAsksOlderOnes(t *testing.T) {
+	ctx := context.Background()
+	scratch := t.TempDir()
+	stored := filepath.Join(scratch, "slopcop-login")
+	connect := func(protocol uint32) (*RelayClient, core.CredentialSyncTarget) {
+		spec := core.NewCommandSpec("python3", []string{"-c", slopcopLoginRelay,
+			strconv.FormatUint(uint64(protocol), 10), SessionID, stored}).
+			WithPurpose("slopcop login sync test relay")
+		target := SkillsSyncTarget(scratch)
+		target.SkillsScope = core.SkillsScopeIsolated
+		target.Spec = spec.Clone()
+		client, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
+		if err != nil {
+			t.Fatalf("test worker relay connects: %v", err)
+		}
+		t.Cleanup(client.Close)
+		return client, target
+	}
+	slopcopURL := "https://slopcop.example"
+	login, err := core.NewSlopcopLogin("first-token", &slopcopURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := core.NewSlopcopLogin("rotated-token", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A worker from before the login requests cannot decode them, so it is
+	// never sent one; it gets the login once the current worker replaces it.
+	client, target := connect(core.RelaySlopcopLoginProtocol - 1)
+	before := client.nextRequest
+	action, err := ReconcileSlopcopLogin(ctx, client, &target, HostSlopcopLoginSignedIn{Login: login})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action != nil {
+		t.Fatalf("action: %v", *action)
+	}
+	if client.nextRequest != before {
+		t.Fatal("a request was written to a worker that predates slopcop login sync")
+	}
+
+	client, target = connect(core.RelayProtocolVersion)
+	pushed := core.CredentialSyncActionSlopcopLoginPushed
+	removed := core.CredentialSyncActionSlopcopLoginRemoved
+	for _, test := range []struct {
+		host     HostSlopcopLogin
+		expected *core.CredentialSyncAction
+		copy     *core.SlopcopLogin
+	}{
+		{HostSlopcopLoginSignedIn{Login: login}, &pushed, &login},
+		{HostSlopcopLoginSignedIn{Login: login}, nil, &login},
+		{HostSlopcopLoginSignedIn{Login: rotated}, &pushed, &rotated},
+		// An unreadable host login is not a signed-out one.
+		{HostSlopcopLoginUnknown{}, nil, &rotated},
+		{HostSlopcopLoginSignedOut{}, &removed, nil},
+		{HostSlopcopLoginSignedOut{}, nil, nil},
+	} {
+		action, err := ReconcileSlopcopLogin(ctx, client, &target, test.host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, test.expected, action, fmt.Sprintf("%v", test.host))
+		var want []byte
+		if test.copy != nil {
+			want = test.copy.Encode()
+		}
+		got, readErr := os.ReadFile(stored)
+		if readErr != nil {
+			got = nil
+		}
+		if !slices.Equal(want, got) || (want == nil) != (got == nil) {
+			t.Fatalf("%v: stored %q, want %q", test.host, got, want)
+		}
+	}
+}
+
+func TestAnUnsupportedMethodAnswerStillReadsAsMissingSkillsSync(t *testing.T) {
+	// Workers that predate skills sync answer the unknown method with an
+	// `InvalidRequest` rejection, and so does a current worker's structured
+	// unsupported-method response. Both must skip the session quietly.
+	response := core.UnsupportedRelayMethodResponse("relay-1", core.RelayProtocolVersion, "skills_state")
+	encoded, err := core.SerdeJSON(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = DecodeRelayResponse(string(encoded), "relay-1", core.RelayProtocolVersion)
+	if err == nil || !SyncMethodUnsupported(err) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestPublishingNewTargetsStartsReconciliationWithoutWaitingForTheTick(t *testing.T) {
+	profile := t.TempDir()
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	coordinator.Handle.SetTargets([]core.CredentialSyncTarget{{
+		SessionID:          SessionID,
+		ProfileID:          "work",
+		Harness:            core.HarnessKindCodex,
+		ProfileHome:        profile,
+		SkillSources:       core.SkillSourcesForHome(profile),
+		SkipsLoginFileSync: false,
+		SyncGithubToken:    false,
+		Github:             core.DefaultGithubConfig(),
+		SkillsScope:        core.SkillsScopeLocalhost,
+		Spec:               core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
+	}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, ok := coordinator.Result(ctx)
+	if !ok {
+		t.Fatal("target publication must not wait for the 60-second periodic tick")
+	}
+	if result.ProfileID != "work" {
+		t.Fatalf("profile: %q", result.ProfileID)
+	}
+	if len(result.Outcomes) != 1 {
+		t.Fatalf("outcomes: %d", len(result.Outcomes))
+	}
+	if result.Outcomes[0].Failure == nil {
+		t.Fatal("the session's worker cannot be reached")
+	}
+}
+
+func TestPublishingChangedTargetsReconcilesOnlyTheAffectedProfile(t *testing.T) {
+	profile := t.TempDir()
+	target := func(session string, profileID string) core.CredentialSyncTarget {
+		return core.CredentialSyncTarget{
+			SessionID:    session,
+			ProfileID:    profileID,
+			Harness:      core.HarnessKindCodex,
+			ProfileHome:  profile,
+			SkillSources: core.SkillSourcesForHome(profile),
+			Github:       core.DefaultGithubConfig(),
+			SkillsScope:  core.SkillsScopeLocalhost,
+			Spec:         core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
+		}
+	}
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	work := target("work-session", "work")
+	other := target("other-session", "other")
+	handle.SetTargets([]core.CredentialSyncTarget{work, other})
+	next := func() core.CredentialSyncResult {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		result, ok := coordinator.Result(ctx)
+		if !ok {
+			t.Fatal("no result within the deadline")
+		}
+		return result
+	}
+	initial := map[string]struct{}{}
+	for range 2 {
+		initial[next().ProfileID] = struct{}{}
+	}
+	requireEqual(t, map[string]struct{}{"other": {}, "work": {}}, initial, "initial profiles")
+
+	child := target("child-session", "work")
+	for _, changedSpec := range []bool{false, true} {
+		if changedSpec {
+			child.Spec = core.NewCommandSpec("sh", []string{"-c", "exit 2"})
+		}
+		// Reverse the existing targets as well: ordering isn't a change.
+		handle.SetTargets([]core.CredentialSyncTarget{other, child, work})
+		changed := next()
+		if changed.ProfileID != "work" {
+			t.Fatalf("profile: %q", changed.ProfileID)
+		}
+		if changed.Trigger != nil {
+			t.Fatalf("trigger: %v", changed.Trigger)
+		}
+		if len(changed.Outcomes) != 1 {
+			t.Fatalf("outcomes: %v", changed.Outcomes)
+		}
+		if changed.Outcomes[0].SessionID != child.SessionID {
+			t.Fatalf("session: %q", changed.Outcomes[0].SessionID)
+		}
+
+		// Verify that the explicit authentication trigger still reaches the
+		// untouched profile.
+		handle.SyncProfileNow("other", &core.CredentialSyncCause{
+			SessionID:        other.SessionID,
+			Ordinal:          1,
+			Reason:           core.CredentialSyncReasonAuthenticationFailure,
+			LoginFingerprint: nil,
+		})
+		explicit := next()
+		if explicit.ProfileID != "other" {
+			t.Fatalf("profile: %q", explicit.ProfileID)
+		}
+		if explicit.Trigger == nil {
+			t.Fatal("unrelated profile was reconciled")
+		}
+	}
+}
+
+func TestResponseFrameLimitIsEnforcedBeforeNewline(t *testing.T) {
+	writer, readerEnd := net.Pipe()
+	written := make(chan error, 1)
+	go func() {
+		_, err := writer.Write([]byte("123456789\n"))
+		writer.Close()
+		written <- err
+	}()
+	reader := bufio.NewReader(readerEnd)
+
+	_, _, err := ReadBoundedFrameWithLimit(context.Background(), reader, 8, ExchangeKindCall)
+
+	if writeErr := <-written; writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "frame is too large") {
+		t.Fatalf("%v", err)
+	}
+	// An oversized frame is a protocol violation, not a dead transport: the
+	// same worker would send the same frame after a restart.
+	if RelayTransportDeadMarks(err) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestAHalfWrittenResponseFrameReportsADeadTransport(t *testing.T) {
+	writer, readerEnd := net.Pipe()
+	go func() {
+		_, _ = writer.Write([]byte(`{"partial":`))
+		writer.Close()
+	}()
+	reader := bufio.NewReader(readerEnd)
+
+	_, _, err := ReadBoundedFrame(context.Background(), reader, ExchangeKindCall)
+
+	if err == nil || !RelayTransportDeadMarks(err) {
+		t.Fatalf("%v", err)
+	}
+	if RelayTransportDeadMarksFailedHandshake(err) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestCatchUpPageStopsAtTheFrontierCapturedBeforeStreamGrowth(t *testing.T) {
+	relay, err := worker.DurableRelayOpen(t.TempDir(), SessionID, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range []string{"one", "two", "arrived concurrently"} {
+		if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := core.RelayCursor{Ordinal: all[0].Ordinal, Digest: all[0].Digest}
+	frontier := core.RelayCursor{Ordinal: all[1].Ordinal, Digest: all[1].Digest}
+	page := RelayEventPage{
+		Events:         slices.Clone(all[1:]),
+		ThroughOrdinal: all[2].Ordinal,
+		ThroughDigest:  all[2].Digest,
+	}
+	clipped, err := ClipCatchUpPage(page, &previous, &frontier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clipped.ThroughOrdinal != frontier.Ordinal {
+		t.Fatalf("through ordinal: %d", clipped.ThroughOrdinal)
+	}
+	if clipped.ThroughDigest != frontier.Digest {
+		t.Fatalf("through digest: %q", clipped.ThroughDigest)
+	}
+	if len(clipped.Events) != 1 {
+		t.Fatalf("events: %d", len(clipped.Events))
+	}
+	if clipped.Events[len(clipped.Events)-1].Ordinal != 2 {
+		t.Fatalf("last ordinal: %d", clipped.Events[len(clipped.Events)-1].Ordinal)
+	}
+}
+
+
+// skipWhenUnported skips the test when the code it reaches is still a stub of
+// a unit that has not landed yet (its panic starts with "unported:"). The
+// skip ends by itself once that unit fills the body in.
+func skipWhenUnported(t *testing.T) {
+	t.Helper()
+	if recovered := recover(); recovered != nil {
+		if text, ok := recovered.(string); ok && strings.HasPrefix(text, "unported:") {
+			t.Skipf("needs a module not yet ported: %s", text)
+		}
+		panic(recovered)
+	}
+}
+
+// githubTokenOrSkip is GithubTokenForSession, or a skip while github_app.rs
+// is not ported.
+func githubTokenOrSkip(t *testing.T, ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {
+	t.Helper()
+	defer skipWhenUnported(t)
+	return GithubTokenForSession(ctx, sessionID, github)
+}
+
+func TestMixedLocalhostAndIsolatedSessionsSyncDifferentSkillsFromOneProfile(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, "skills/review/SKILL.md"), "review")
+	mustWrite(t, filepath.Join(home, "skills/mj/SKILL.md"), "old mj")
+
+	for _, protocol := range []uint32{22, core.RelayProtocolVersion} {
+		scratch := t.TempDir()
+		var syncTargets []core.CredentialSyncTarget
+		// Put isolated first: cache construction must not decide scope for the
+		// other sessions sharing this profile.
+		for index, scope := range []core.SkillsScope{core.SkillsScopeIsolated, core.SkillsScopeLocalhost} {
+			target := SkillsSyncTarget(home)
+			target.SessionID = fmt.Sprintf("%032x", index)
+			target.SkillsScope = scope
+			target.SkipsLoginFileSync = true
+			target.Spec = core.NewCommandSpec("python3", []string{
+				"-c", skillsFormatRelay,
+				strconv.FormatUint(uint64(protocol), 10),
+				target.SessionID,
+				filepath.Join(scratch, target.SessionID),
+			})
+			syncTargets = append(syncTargets, target)
+		}
+		outcomes := reconcileProfile(context.Background(), syncTargets, nil)
+		if len(outcomes) != len(syncTargets) {
+			t.Fatalf("outcomes: %v", outcomes)
+		}
+		for _, outcome := range outcomes {
+			if outcome.Failure != nil {
+				t.Fatalf("outcome failed: %s", *outcome.Failure)
+			}
+			requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionSkillsPushed}, outcome.Actions, "actions")
+		}
+		for index := range syncTargets {
+			target := &syncTargets[index]
+			encoded, err := os.ReadFile(filepath.Join(scratch, target.SessionID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			archive, err := core.DecodeSkillsArchive(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			format := core.SkillsArchiveFormatGzip
+			if protocol == 22 {
+				format = core.SkillsArchiveFormatPlain
+			}
+			expected, err := CanonicalSessionSkills(target, format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireEqual(t, expected, archive, "the archive sent")
+			stage := t.TempDir()
+			// Sync removes an mj copy left behind by an earlier build.
+			mustWrite(t, filepath.Join(stage, "skills/mj/SKILL.md"), "old mj")
+			if err := core.InstallSkills(target.Harness, stage, &archive); err != nil {
+				t.Fatal(err)
+			}
+			localhost := target.SkillsScope == core.SkillsScopeLocalhost
+			if exists(filepath.Join(stage, "skills/mj/SKILL.md")) != localhost {
+				t.Fatalf("protocol %d scope %v: mj skill present: %v", protocol, target.SkillsScope, !localhost)
+			}
+			if exists(filepath.Join(stage, "skills/mj/references/configuration.md")) != localhost {
+				t.Fatalf("protocol %d scope %v: mj reference present: %v", protocol, target.SkillsScope, !localhost)
+			}
+			review, err := os.ReadFile(filepath.Join(stage, "skills/review/SKILL.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(review) != "review" {
+				t.Fatalf("review skill: %q", review)
+			}
+		}
+	}
+}
+
+func mustWrite(t *testing.T, path string, contents string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// A worker from before relay protocol 23 reads only the uncompressed
+// `HELSKIL1` archive, whose limits count raw bytes. The controller sends it
+// that format and leaves out the 2.3 MB page it could not take; a current
+// worker gets a compressed archive with the page. Either way the push
+// succeeds only if the worker's fingerprint of what it received matches the
+// controller's.
+//
+// Hard-won: 29894ad9: protocol-22 workers rejected the compressed skills archive sent by newer controllers.
+func TestSkillsArePushedInTheArchiveFormatTheWorkerReads(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, "skills/viz/SKILL.md"), "viz")
+	mustWrite(t, filepath.Join(home, "skills/viz/demos/sunspot-pretty.html"),
+		strings.Repeat("<tr><td>1749-01</td><td>96.7</td></tr>\n", 60_000))
+
+	for _, test := range []struct {
+		protocol     uint32
+		magic        string
+		carriesPage  bool
+		protocolText string
+	}{
+		{22, "HELSKIL1", false, "22"},
+		{core.RelayProtocolVersion, "HELSKIL2", true, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)},
+	} {
+		scratch := t.TempDir()
+		received := filepath.Join(scratch, "received")
+		target := SkillsSyncTarget(home)
+		target.SkipsLoginFileSync = true
+		target.Spec = core.NewCommandSpec("python3", []string{
+			"-c", skillsFormatRelay, test.protocolText, SessionID, received,
+		}).WithPurpose("skills archive format fixture")
+
+		skills := CollectCanonicalSkills(&target)
+		sync, err := ReconcileSession(context.Background(), SessionRelaysDirect{}, &target, skills, GithubSyncKnown{},
+			HostLogins{Slopcop: HostSlopcopLoginUnknown{}, Harness: PassLoginPerSession{}}, NewJobHold(nil, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sync == nil {
+			t.Fatalf("protocol %d: the session was not reached", test.protocol)
+		}
+		requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionSkillsPushed}, sync.Actions,
+			fmt.Sprintf("protocol %d", test.protocol))
+		archive, err := os.ReadFile(received)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(archive), test.magic) {
+			t.Fatalf("protocol %d: archive starts %q", test.protocol, archive[:8])
+		}
+		sent, err := core.DecodeSkillsArchive(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasEntry := func(path string) bool {
+			return slices.ContainsFunc(sent.Entries(), func(entry core.SkillsEntry) bool { return entry.Path == path })
+		}
+		if !hasEntry("skills/viz/SKILL.md") {
+			t.Fatalf("protocol %d: no SKILL.md", test.protocol)
+		}
+		if hasEntry("skills/viz/demos/sunspot-pretty.html") != test.carriesPage {
+			t.Fatalf("protocol %d: page carried: %v", test.protocol, !test.carriesPage)
+		}
+	}
+}
+
+func TestNegotiatedProtocolControlsInterruptSupportOnStatusAndAttach(t *testing.T) {
+	ctx := context.Background()
+	for _, protocol := range []uint32{16, 17} {
+		// Existing workers omit the new controller-supplied protocol field.
+		snapshot := core.NewRelaySnapshot(SessionID)
+		state := snapshot.OperationalState()
+		encodedState, err := core.SerdeJSON(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encodedState), "relay_protocol_version") {
+			t.Fatalf("the state carries the protocol: %s", encodedState)
+		}
+		script := strings.NewReplacer("@@STATE@@", strconv.Quote(string(encodedState)), "@@PROTOCOL@@", strconv.FormatUint(uint64(protocol), 10)).Replace(`
+import json, sys
+state = json.loads(@@STATE@@)
+protocol = @@PROTOCOL@@
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": protocol, "relay_version": "interrupt-fixture", "session_id": state["session_id"]}}
+    elif method == "status":
+        payload = {"type": "status", "data": state}
+    elif method == "attach":
+        payload = {"type": "attached", "data": {"state": state, "events": [], "through_ordinal": 0, "through_digest": state["latest_digest"]}}
+    elif method == "submit":
+        params = req["request"]["params"]
+        assert params["command"]["type"] == "cancel_turn"
+        payload = {"type": "accepted", "data": {"command_id": params["command_id"], "ordinal": 1}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+`)
+		spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("interrupt compatibility fixture")
+		client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reported, err := client.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, &protocol, reported.RelayProtocolVersion, "status protocol")
+		if reported.SupportsTargetedTurnControl() != (protocol >= 17) {
+			t.Fatalf("protocol %d: targeted turn control %v", protocol, reported.SupportsTargetedTurnControl())
+		}
+		attachment, err := client.Attach(ctx, 0, core.RelayEventGenesisDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attached := attachment.State.Get()
+		requireEqual(t, &protocol, attached.RelayProtocolVersion, "attach protocol")
+		if attached.SupportsTargetedTurnControl() != (protocol >= 17) {
+			t.Fatalf("protocol %d: attached targeted turn control %v", protocol, attached.SupportsTargetedTurnControl())
+		}
+		if protocol == 16 {
+			// A targeted command must still be rejected rather than silently
+			// losing its protection against cancelling a subsequent turn.
+			_, err := client.Submit(ctx, "targeted", core.RelayCommandCancelTurnFor{ActivePromptID: "active"})
+			if err == nil || !strings.Contains(err.Error(), "IncompatibleProtocol") {
+				t.Fatalf("a targeted cancel on protocol 16: %v", err)
+			}
+		}
+		ordinal, err := client.Submit(ctx, "interrupt", core.RelayCommandCancelTurn{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ordinal != 1 {
+			t.Fatalf("ordinal: %d", ordinal)
+		}
+		client.Close()
+	}
+}
+
+// codexLogin is a ChatGPT login as Codex writes it, refreshed at refreshed.
+func codexLogin(t *testing.T, refreshed string) []byte {
+	t.Helper()
+	encoded, err := core.SerdeJSON(map[string]any{
+		"auth_mode":    "chatgpt",
+		"tokens":       map[string]any{"access_token": "access-" + refreshed},
+		"last_refresh": refreshed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+// codexSyncTarget is a sync target for one session of the Codex profile in
+// home, whose worker is credentialRelay holding a login refreshed at
+// sessionRefreshed. A file the sync pushes lands at received.
+func codexSyncTarget(t *testing.T, home string, sessionID string, sessionRefreshed string, received string) core.CredentialSyncTarget {
+	t.Helper()
+	target := core.CredentialSyncTarget{
+		SessionID:    sessionID,
+		ProfileID:    "codex4",
+		Harness:      core.HarnessKindCodex,
+		ProfileHome:  home,
+		SkillSources: core.SkillSourcesForHome(home),
+		Github:       core.DefaultGithubConfig(),
+		SkillsScope:  core.SkillsScopeLocalhost,
+		Spec:         core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
+	}
+	archive, err := CanonicalSessionSkills(&target, core.SkillsArchiveFormatGzip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skills := archive.State().Fingerprint
+	session := core.CredentialSnapshotOf(core.HarnessKindCodex, codexLogin(t, sessionRefreshed))
+	var freshness int64
+	if session.FreshnessEpochMs != nil {
+		freshness = *session.FreshnessEpochMs
+	}
+	target.Spec = core.NewCommandSpec("python3", []string{
+		"-c", credentialRelay,
+		strconv.FormatUint(uint64(core.RelayProtocolVersion), 10),
+		sessionID,
+		session.Fingerprint,
+		strconv.FormatInt(freshness, 10),
+		skills,
+		received,
+	}).WithPurpose("credential sync fixture")
+	// Staged, as launch does, under the profile the host environment names in
+	// these tests.
+	mustWrite(t, received+".profile", "bedrock")
+	return target
+}
+
+// executableScript writes an executable stand-in program.
+func executableScript(t *testing.T, path string, contents string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func awsBedrockSource(bin string, extra map[string]string, role *core.AwsRoleConfig) *core.AwsCredentialSource {
+	environment := map[string]string{"PATH": bin, "AWS_PROFILE": "bedrock"}
+	for name, value := range extra {
+		environment[name] = value
+	}
+	return &core.AwsCredentialSource{Environment: environment, Role: role, Mints: true}
+}
+
+// waitForResult takes results until accept approves one, within the deadline.
+func waitForResult(t *testing.T, coordinator *CredentialSyncCoordinator, within time.Duration, description string, accept func(core.CredentialSyncResult) bool) core.CredentialSyncResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	for {
+		result, ok := coordinator.Result(ctx)
+		if !ok {
+			t.Fatal(description)
+		}
+		if accept(result) {
+			return result
+		}
+	}
+}
+
+// Hard-won: #1385: AWS reconciliation skipped credentials, and local sessions can share the same profile.
+func TestUnscopedAwsAuthWakeReexportsOnlyForTheIsolatedSession(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	bin := filepath.Join(scratch, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Recorded AWS process-format exports; the normal executor drains this
+	// helper's output while the coordinator and relay run as in production.
+	executableScript(t, filepath.Join(bin, "aws"), "#!/bin/sh\nexec /bin/cat \"$MJ_AWS_EXPORT_FIXTURE\"\n")
+	sourceFile := filepath.Join(scratch, "export.json")
+	localReceived := filepath.Join(scratch, "local")
+	remoteReceived := filepath.Join(scratch, "remote")
+	local := codexSyncTarget(t, home, "local", "2026-09-25T20:00:00Z", localReceived)
+	local.SkipsLoginFileSync = true
+	remote := codexSyncTarget(t, home, "remote", "2026-09-25T20:00:00Z", remoteReceived)
+	remote.SkipsLoginFileSync = true
+	remote.AwsCredentials = awsBedrockSource(bin, map[string]string{"MJ_AWS_EXPORT_FIXTURE": sourceFile}, nil)
+	syncTargets := []core.CredentialSyncTarget{local, remote}
+	writeExport := func(generation string) {
+		encoded, err := core.SerdeJSON(map[string]any{
+			"Version": 1, "AccessKeyId": "key-" + generation,
+			"SecretAccessKey": "secret-" + generation,
+			"SessionToken":    strings.Repeat("s", 70_000), "Expiration": "2099-01-01T00:00:00Z",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sourceFile, encoded, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receivedKey := func() string {
+		encoded, err := os.ReadFile(remoteReceived)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var received map[string]any
+		if err := json.Unmarshal(encoded, &received); err != nil {
+			t.Fatal(err)
+		}
+		return received["AccessKeyId"].(string)
+	}
+	writeExport("initial")
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	profileID := syncTargets[1].ProfileID
+	handle.SetTargets(slices.Clone(syncTargets))
+	waitForResult(t, coordinator, 20*time.Second, "initial export was installed", func(result core.CredentialSyncResult) bool {
+		return result.Partial && awsPushed(&result, "remote")
+	})
+	if key := receivedKey(); key != "key-initial" {
+		t.Fatalf("received key: %q", key)
+	}
+
+	writeExport("renewed")
+	cause := core.CredentialSyncCause{
+		SessionID:        "remote",
+		Ordinal:          1,
+		Reason:           core.CredentialSyncReasonAuthenticationFailure,
+		LoginFingerprint: nil,
+	}
+	causeCopy := cause
+	handle.SyncProfileNow(profileID, &causeCopy)
+	triggered := waitForResult(t, coordinator, 20*time.Second, "the authentication wake reported its new export", func(result core.CredentialSyncResult) bool {
+		return result.Trigger != nil
+	})
+	requireEqual(t, &cause, triggered.Trigger, "trigger")
+	if !awsPushed(&triggered, "remote") {
+		t.Fatalf("%#v", triggered)
+	}
+	if key := receivedKey(); key != "key-renewed" {
+		t.Fatalf("received key: %q", key)
+	}
+	if exists(localReceived) {
+		t.Fatal("the local session received credentials")
+	}
+}
+
+// accessDeniedReply is AWS's recorded refusal, as a file the stand-in `aws`
+// can print.
+func accessDeniedReply(t *testing.T, directory string) string {
+	t.Helper()
+	path := filepath.Join(directory, "access-denied.txt")
+	if err := os.WriteFile(path, []byte(targets.TestFixturesAccessDenied), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// recordedAssumeRole is the recorded `sts assume-role` output, expiring far in
+// the future.
+func recordedAssumeRole(t *testing.T) []byte {
+	t.Helper()
+	var recorded map[string]any
+	if err := json.Unmarshal([]byte(targets.TestFixturesAssumeRole), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	recorded["Credentials"].(map[string]any)["Expiration"] = "2099-01-01T00:00:00+00:00"
+	encoded, err := core.SerdeJSON(recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+// A profile with a role gives each session credentials assumed for it alone;
+// the host's unscoped export never reaches the session, not even when the
+// role cannot be assumed.
+func TestRoleScopedSessionsReceiveAssumedCredentialsAndNeverTheUnscopedExport(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	bin := filepath.Join(scratch, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(scratch, "calls")
+	// A stand-in for the AWS CLI: `configure export-credentials` is the
+	// unscoped export and must never run; `sts assume-role` prints the
+	// recorded output or the recorded AccessDenied line.
+	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\ncase \"$1\" in configure) echo unscoped export ran >&2; exit 99;; esac\n"+
+		"echo x >> %s\n"+
+		"if [ -f \"$MJ_AWS_ASSUME_FIXTURE\" ]; then exec /bin/cat \"$MJ_AWS_ASSUME_FIXTURE\"; fi\n"+
+		"/bin/cat %s >&2; exit 254\n", calls, accessDeniedReply(t, bin)))
+	// The recorded output, expiring far in the future so only the cache's
+	// half-lifetime rule could ask for another call (it does not here).
+	fixture := filepath.Join(scratch, "assumed.json")
+	if err := os.WriteFile(fixture, recordedAssumeRole(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	source := func(fixture string) *core.AwsCredentialSource {
+		role := RoleConfig()
+		return awsBedrockSource(bin, map[string]string{"MJ_AWS_ASSUME_FIXTURE": fixture}, &role)
+	}
+	grantedReceived := filepath.Join(scratch, "granted")
+	deniedReceived := filepath.Join(scratch, "denied")
+	granted := codexSyncTarget(t, home, "role-granted", "2026-09-25T20:00:00Z", grantedReceived)
+	granted.SkipsLoginFileSync = true
+	granted.AwsCredentials = source(fixture)
+	denied := codexSyncTarget(t, home, "role-denied", "2026-09-25T20:00:00Z", deniedReceived)
+	denied.SkipsLoginFileSync = true
+	denied.AwsCredentials = source(filepath.Join(scratch, "absent.json"))
+	syncTargets := []core.CredentialSyncTarget{granted, denied}
+
+	outcomes := reconcileProfile(context.Background(), syncTargets, nil)
+	find := func(outcomes []core.CredentialSyncOutcome, sessionID string) core.CredentialSyncOutcome {
+		t.Helper()
+		for _, outcome := range outcomes {
+			if outcome.SessionID == sessionID {
+				return outcome
+			}
+		}
+		t.Fatalf("no outcome for %s", sessionID)
+		return core.CredentialSyncOutcome{}
+	}
+	grantedOutcome := find(outcomes, "role-granted")
+	if grantedOutcome.Failure != nil {
+		t.Fatalf("granted outcome failed: %s", *grantedOutcome.Failure)
+	}
+	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionAwsCredentialsPushed}, grantedOutcome.Actions, "granted actions")
+	encoded, err := os.ReadFile(grantedReceived)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var received map[string]any
+	if err := json.Unmarshal(encoded, &received); err != nil {
+		t.Fatal(err)
+	}
+	if received["AccessKeyId"] != "ASIAEXAMPLEEXAMPLE00" {
+		t.Fatalf("access key: %v", received["AccessKeyId"])
+	}
+	if received["SessionToken"] != "example-session-token" {
+		t.Fatalf("session token: %v", received["SessionToken"])
+	}
+	// The refused session reports AWS's error and receives nothing.
+	deniedOutcome := find(outcomes, "role-denied")
+	failure, ok := deniedOutcome.FailureText()
+	if !ok {
+		t.Fatal("the refused session reports no failure")
+	}
+	if !strings.Contains(failure, "AccessDenied") || !strings.Contains(failure, "trust policy") {
+		t.Fatalf("%s", failure)
+	}
+	if strings.Contains(failure, "unscoped export ran") {
+		t.Fatalf("%s", failure)
+	}
+	if exists(deniedReceived) {
+		t.Fatal("the refused session received credentials")
+	}
+
+	// The next pass finds the cached credentials still fresh and installed: no
+	// new assume-role call and no push. The refused session retries.
+	callsBefore := countLines(t, calls)
+	again := reconcileProfile(context.Background(), syncTargets, nil)
+	for _, outcome := range again {
+		if outcome.SessionID != "role-denied" {
+			t.Fatalf("a pass without changes reported %s", outcome.SessionID)
+		}
+	}
+	if callsAfter := countLines(t, calls); callsAfter != callsBefore+1 {
+		t.Fatalf("assume-role calls: %d then %d", callsBefore, callsAfter)
+	}
+}
+
+func countLines(t *testing.T, path string) int {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(strings.Split(strings.TrimSuffix(string(contents), "\n"), "\n"))
+}
+
+func TestRoleScopedMintsForOneProfileRunTogether(t *testing.T) {
+	const sessions = 4
+	home := t.TempDir()
+	scratch := t.TempDir()
+	bin := filepath.Join(scratch, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	started := filepath.Join(scratch, "started")
+	// Each stand-in call announces itself and answers only once every
+	// session's call has started. Run one after another, the first call waits
+	// out its own bound and fails; run together, all four succeed.
+	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\necho x >> %[1]s\n"+
+		"tries=0\n"+
+		"while [ \"$(/usr/bin/wc -l < %[1]s)\" -lt %[2]d ]; do\n"+
+		"  tries=$((tries + 1)); [ $tries -gt 200 ] && exit 3; /bin/sleep 0.05\n"+
+		"done\n"+
+		"exec /bin/cat \"$MJ_AWS_ASSUME_FIXTURE\"\n", started, sessions))
+	fixture := filepath.Join(scratch, "assumed.json")
+	if err := os.WriteFile(fixture, recordedAssumeRole(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var syncTargets []core.CredentialSyncTarget
+	for index := range sessions {
+		target := codexSyncTarget(t, home, fmt.Sprintf("concurrent-%d", index), "2026-09-25T20:00:00Z",
+			filepath.Join(scratch, fmt.Sprintf("received-%d", index)))
+		target.SkipsLoginFileSync = true
+		role := RoleConfig()
+		target.AwsCredentials = awsBedrockSource(bin, map[string]string{"MJ_AWS_ASSUME_FIXTURE": fixture}, &role)
+		syncTargets = append(syncTargets, target)
+	}
+
+	outcomes := reconcileProfile(context.Background(), syncTargets, nil)
+
+	if len(outcomes) != sessions {
+		t.Fatalf("%#v", outcomes)
+	}
+	for _, outcome := range outcomes {
+		if outcome.Failure != nil || !core.ValueEqual(outcome.Actions, []core.CredentialSyncAction{core.CredentialSyncActionAwsCredentialsPushed}) {
+			t.Fatalf("%#v", outcomes)
+		}
+	}
+}
+
+func TestAFastSessionIsInstalledWhileASlowOneIsStillMinting(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	bin := filepath.Join(scratch, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The stand-in AWS CLI answers at once, except for a session that names a
+	// file to wait for: its call finishes only after that file exists. The
+	// test's own deadline bounds a regression that runs sessions serially.
+	executableScript(t, filepath.Join(bin, "aws"), "#!/bin/sh\n"+
+		"while [ -n \"$MJ_AWS_WAIT_FOR\" ] && [ ! -e \"$MJ_AWS_WAIT_FOR\" ]; do\n"+
+		"  /bin/sleep 0.05\n"+
+		"done\n"+
+		"exec /bin/cat \"$MJ_AWS_ASSUME_FIXTURE\"\n")
+	fixture := filepath.Join(scratch, "assumed.json")
+	if err := os.WriteFile(fixture, recordedAssumeRole(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fastReceived := filepath.Join(scratch, "fast-received")
+	target := func(session string, received string, waitFor *string) core.CredentialSyncTarget {
+		target := codexSyncTarget(t, home, session, "2026-09-25T20:00:00Z", received)
+		target.SkipsLoginFileSync = true
+		extra := map[string]string{"MJ_AWS_ASSUME_FIXTURE": fixture}
+		if waitFor != nil {
+			extra["MJ_AWS_WAIT_FOR"] = *waitFor
+		}
+		role := RoleConfig()
+		target.AwsCredentials = awsBedrockSource(bin, extra, &role)
+		return target
+	}
+	// The slow session is first in the list: a pass that waited for it, or took
+	// sessions in list order, would never install the fast one first.
+	syncTargets := []core.CredentialSyncTarget{
+		target("slow-session", filepath.Join(scratch, "slow-received"), &fastReceived),
+		target("fast-session", fastReceived, nil),
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	outcomes := reconcileProfile(ctx, syncTargets, nil)
+	if ctx.Err() != nil {
+		t.Fatal("the fast session completed while the slow one was still minting")
+	}
+
+	if len(outcomes) != 2 {
+		t.Fatalf("%#v", outcomes)
+	}
+	for _, outcome := range outcomes {
+		if outcome.Failure != nil || !core.ValueEqual(outcome.Actions, []core.CredentialSyncAction{core.CredentialSyncActionAwsCredentialsPushed}) {
+			t.Fatalf("%#v", outcomes)
+		}
+	}
+}
+
+// refusingAwsCli is an `aws` that refuses every `sts assume-role` with the
+// recorded AccessDenied line.
+func refusingAwsCli(t *testing.T, dir string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\n/bin/cat %s >&2\nexit 254\n", accessDeniedReply(t, bin)))
+	return bin
+}
+
+func TestASessionHoldingTheHostsCredentialsLosesThemWhenItsNewRoleFails(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "session-pat")
+	// Installed while the profile had no role: static host keys, no expiry.
+	hostKeys, err := core.SerdeJSON(map[string]any{"Version": 1, "AccessKeyId": "AKIAHOSTKEY", "SecretAccessKey": "host-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aws"), hostKeys, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cli := refusingAwsCli(t, root)
+	target := AwsSyncSession(home, root, token, cli)
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+	if len(outcomes) != 1 {
+		t.Fatalf("%#v", outcomes)
+	}
+	failure, ok := outcomes[0].FailureText()
+	if !ok || !strings.Contains(failure, "AccessDenied") {
+		t.Fatalf("%q", failure)
+	}
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("the host's credentials were left installed")
+	}
+}
+
+func TestAFailingMintDoesNotStopTheSessionsOtherSyncSteps(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "rotated-session-pat")
+	cli := refusingAwsCli(t, root)
+	target := AwsSyncSession(home, root, token, cli)
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+	// The AWS failure is reported next to what the session's other steps did,
+	// not instead of it...
+	if len(outcomes) != 1 {
+		t.Fatalf("%#v", outcomes)
+	}
+	if failure, _ := outcomes[0].FailureText(); !strings.Contains(failure, "AccessDenied") {
+		t.Fatalf("%#v", outcomes)
+	}
+	if outcomes[0].Failure != nil {
+		t.Fatalf("the whole sync failed: %s", *outcomes[0].Failure)
+	}
+	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionSkillsPushed, core.CredentialSyncActionGithubTokenPushed},
+		outcomes[0].Actions, "actions")
+	// ...so the counters and the failure list both see the session.
+	result := core.CredentialSyncResult{ProfileID: "work", Outcomes: slices.Clone(outcomes)}
+	if result.SkillsSessions() != 1 {
+		t.Fatalf("skills sessions: %d", result.SkillsSessions())
+	}
+	if result.GithubTokenPushedSessions() != 1 {
+		t.Fatalf("GitHub token sessions: %d", result.GithubTokenPushedSessions())
+	}
+	if len(result.Failures()) != 1 {
+		t.Fatalf("failures: %v", result.Failures())
+	}
+	// ...and the GitHub token and skills still converged.
+	github, err := os.ReadFile(filepath.Join(root, "github"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(github) != "rotated-session-pat" {
+		t.Fatalf("GitHub token: %q", github)
+	}
+	if !exists(filepath.Join(root, "skills")) {
+		t.Fatal("skills were not pushed")
+	}
+}
+
+func TestAFailedGithubLookupDoesNotStopTheAwsStep(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	missingToken := filepath.Join(home, "no-such-token-file")
+
+	// Scoped credentials are installed although the token cannot be read...
+	grantedRoot := t.TempDir()
+	cli := GrantingAwsCli(grantedRoot)
+	target := AwsSyncSession(home, grantedRoot, missingToken, cli)
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+	if !exists(filepath.Join(grantedRoot, "aws")) {
+		t.Fatalf("%#v", outcomes)
+	}
+	if failure, _ := outcomes[0].FailureText(); !strings.Contains(failure, "GitHub token") {
+		t.Fatalf("%#v", outcomes)
+	}
+
+	// ...and the host's credentials are withdrawn although it cannot.
+	refusedRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(refusedRoot, "aws"), []byte(`{"Version":1,"AccessKeyId":"AKIA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cli = refusingAwsCli(t, refusedRoot)
+	target = AwsSyncSession(home, refusedRoot, missingToken, cli)
+	outcomes = reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+	if exists(filepath.Join(refusedRoot, "aws")) {
+		t.Fatalf("%#v", outcomes)
+	}
+	failure, _ := outcomes[0].FailureText()
+	if !strings.Contains(failure, "GitHub token") || !strings.Contains(failure, "AccessDenied") {
+		t.Fatalf("%s", failure)
+	}
+}
+
+func TestTheSecretIsWithdrawnEvenWhenTheWorkerReportsTheCredentialsAbsent(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	if err := os.WriteFile(filepath.Join(root, "aws"), []byte(`{"Version":1,"AccessKeyId":"AKIA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// aws-config is gone: the worker says "absent" about a secret it still has.
+	mustWrite(t, filepath.Join(root, "provider-files-broken"), "")
+	cli := refusingAwsCli(t, root)
+	target := AwsSyncSession(home, root, token, cli)
+
+	reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("the secret file survived")
+	}
+}
+
+func TestASlowSessionDoesNotHoldUpAnotherSessionsInstall(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	fastRoot := filepath.Join(scratch, "fast")
+	slowRoot := filepath.Join(scratch, "slow")
+	for _, directory := range []string{fastRoot, slowRoot} {
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The slow session's worker answers only once the fast session holds its
+	// credentials, and fails the exchange if that never happens. It is first.
+	fastAws := filepath.Join(fastRoot, "aws")
+	syncTargets := []core.CredentialSyncTarget{
+		AwsSyncSessionNamed(home, slowRoot, token, cli, "slow-session", &fastAws),
+		AwsSyncSessionNamed(home, fastRoot, token, cli, "fast-session", nil),
+	}
+
+	outcomes := reconcileProfile(context.Background(), syncTargets, nil)
+
+	if len(outcomes) != 2 {
+		t.Fatalf("%#v", outcomes)
+	}
+	for _, outcome := range outcomes {
+		if len(outcome.StepFailures) != 0 || outcome.Failure != nil {
+			t.Fatalf("%#v", outcomes)
+		}
+	}
+	if !exists(filepath.Join(slowRoot, "aws")) {
+		t.Fatal("the slow session was not given credentials")
+	}
+}
+
+func TestTheWorkersRecordedScopeDecidesWhatAFailedRenewalKeeps(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	cli := refusingAwsCli(t, root)
+	target := AwsSyncSession(home, root, token, cli)
+	roleArn := "arn:aws:iam::123456789012:role/mj-bedrock"
+	sessionName := "mj-" + SessionID
+	role := RoleConfig()
+	policyFingerprint := role.SessionPolicyFingerprint()
+	// sign: made by the controller; unsigned is what a session could write.
+	issued := func(expiration string, name string, fingerprint string, sourceIdentity *string, sign bool) core.AwsCredentials {
+		var recorded map[string]any
+		if err := json.Unmarshal([]byte(targets.TestFixturesAssumeRole), &recorded); err != nil {
+			t.Fatal(err)
+		}
+		recorded["Credentials"].(map[string]any)["Expiration"] = expiration
+		encoded, err := core.SerdeJSON(recorded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		credentials, err := core.AwsCredentialsFromAssumeRole("bedrock", encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		credentials, err = credentials.IssuedFor(roleArn, name, fingerprint, sourceIdentity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sign {
+			credentials, err = credentials.SignScope(targets.SignScope)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return credentials
+	}
+	// What a restarted daemon has: no cache, only the configured scope.
+	unavailable := AwsSyncUnavailable{
+		Error:          "AWS refused AssumeRole",
+		ScopedRequired: true,
+		ExpectedScope: &ScopeExpectation{
+			RoleArn:                  roleArn,
+			RoleSessionName:          sessionName,
+			SessionPolicyFingerprint: policyFingerprint,
+		},
+	}
+	reconcileFor := func(aws AwsSync) *SessionSync {
+		t.Helper()
+		sync, err := RunOnSession(context.Background(), SessionRelaysDirect{}, &target, SyncWorkAws{Aws: aws}, NewJobHold(nil, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sync == nil {
+			t.Fatal("the session was not reached")
+		}
+		return sync
+	}
+	reconcile := func() *SessionSync { return reconcileFor(unavailable) }
+	// Install as a worker does, then move the files to where the relay fixture
+	// keeps them.
+	install := func(credentials core.AwsCredentials) {
+		t.Helper()
+		if _, err := credentials.Install(root, root); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(root, core.AwsCredentialsSharedCredentialsFile), filepath.Join(root, "aws")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(root, core.AwsCredentialsScopeFile), filepath.Join(root, "aws-scope.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removedAction := func(sync *SessionSync) bool {
+		return slices.Contains(sync.Actions, core.CredentialSyncActionAwsCredentialsRemoved)
+	}
+	far := "2099-01-01T00:00:00+00:00"
+
+	// Issued for this session's role and unexpired: kept, failure reported.
+	install(issued(far, sessionName, policyFingerprint, nil, true))
+	sync := reconcile()
+	if !exists(filepath.Join(root, "aws")) {
+		t.Fatal("matching credentials were withdrawn")
+	}
+	requireEqual(t, []core.StepFailure{{Step: core.SyncStepAws, Detail: "AWS credentials: AWS refused AssumeRole"}}, sync.Failures, "failures")
+	if removedAction(sync) {
+		t.Fatal("matching credentials were removed")
+	}
+
+	// Issued for another session's name: withdrawn.
+	install(issued(far, "mj-someone-else", policyFingerprint, nil, true))
+	sync = reconcile()
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials issued for another session were kept")
+	}
+	if !removedAction(sync) {
+		t.Fatalf("no removal: %v", sync.Actions)
+	}
+
+	// Issued under a broader policy than the one configured now: withdrawn.
+	install(issued(far, sessionName, "fingerprint-of-the-policy-before-it-was-narrowed", nil, true))
+	sync = reconcile()
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("broader credentials kept")
+	}
+	if !removedAction(sync) {
+		t.Fatalf("no removal: %v", sync.Actions)
+	}
+
+	// `source_identity` has been enabled since: credentials issued without it
+	// are withdrawn, and ones issued with it are kept.
+	wantsSourceIdentity := AwsSyncUnavailable{
+		Error:          "AWS refused AssumeRole",
+		ScopedRequired: true,
+		ExpectedScope: &ScopeExpectation{
+			RoleArn:                  roleArn,
+			RoleSessionName:          sessionName,
+			SessionPolicyFingerprint: policyFingerprint,
+			SourceIdentity:           &sessionName,
+		},
+	}
+	install(issued(far, sessionName, policyFingerprint, nil, true))
+	sync = reconcileFor(wantsSourceIdentity)
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials without the attribution now configured were kept")
+	}
+	if !removedAction(sync) {
+		t.Fatalf("no removal: %v", sync.Actions)
+	}
+	install(issued(far, sessionName, policyFingerprint, &sessionName, true))
+	reconcileFor(wantsSourceIdentity)
+	if !exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials with the attribution now configured were withdrawn")
+	}
+	// A record the session could have written itself, matching in every field
+	// but not made by the controller: withdrawn.
+	install(issued(far, sessionName, policyFingerprint, nil, false))
+	sync = reconcile()
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("a forged record vouched")
+	}
+	if !removedAction(sync) {
+		t.Fatalf("no removal: %v", sync.Actions)
+	}
+	// The same record with the controller's tag, then tampered with after
+	// signing, no longer verifies either.
+	install(issued(far, sessionName, policyFingerprint, nil, true))
+	stored := filepath.Join(root, "aws-scope.json")
+	storedBytes, err := os.ReadFile(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(storedBytes, &record); err != nil {
+		t.Fatal(err)
+	}
+	// A later expiry: every other field still matches, the tag no longer does.
+	scope := record["scope"].(map[string]any)
+	scope["expires_at_epoch_millis"] = int64(scope["expires_at_epoch_millis"].(float64)) + 1000
+	tampered, err := core.SerdeJSON(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stored, tampered, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sync = reconcile()
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("a tampered record vouched")
+	}
+	if !removedAction(sync) {
+		t.Fatalf("no removal: %v", sync.Actions)
+	}
+
+	// No scope record at all (the host's own, installed before the role):
+	// withdrawn.
+	install(issued(far, sessionName, policyFingerprint, nil, true))
+	if err := os.WriteFile(filepath.Join(root, "aws"), []byte(`{"Version":1,"AccessKeyId":"AKIA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sync = reconcile()
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials without a scope record were kept")
+	}
+	if !removedAction(sync) {
+		t.Fatalf("no removal: %v", sync.Actions)
+	}
+
+	// The controller cannot read its signing key, so it cannot tell whether the
+	// record is its own: that is no evidence of a forgery. The session keeps
+	// what it has, and the step says why it could not check.
+	install(issued(far, sessionName, policyFingerprint, nil, true))
+	targets.SigningKeyUnavailable.Store(true)
+	sync = reconcile()
+	targets.SigningKeyUnavailable.Store(false)
+	if !exists(filepath.Join(root, "aws")) {
+		t.Fatal("valid credentials were withdrawn on a key error")
+	}
+	if removedAction(sync) {
+		t.Fatal("valid credentials were removed on a key error")
+	}
+	if len(sync.Failures) != 1 {
+		t.Fatalf("%v", sync.Failures)
+	}
+	failure := sync.Failures[0].Detail
+	if !strings.Contains(failure, "could not verify the session's AWS scope record") || !strings.Contains(failure, "the signing key is unreadable") {
+		t.Fatalf("%s", failure)
+	}
+}
+
+func TestAStuckSessionDelaysOnlyItsOwnAwsInstall(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	stuckRoot, fastRoot := filepath.Join(scratch, "stuck"), filepath.Join(scratch, "fast")
+	for _, directory := range []string{stuckRoot, fastRoot} {
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The stuck session's worker answers about its AWS credentials only once
+	// this file exists, or fails the exchange after ten seconds.
+	release := filepath.Join(scratch, "release-the-stuck-session")
+	syncTargets := []core.CredentialSyncTarget{
+		AwsSyncSessionNamed(home, stuckRoot, token, cli, "stuck-session", &release),
+		AwsSyncSessionNamed(home, fastRoot, token, cli, "fast-session", nil),
+	}
+	type passResult struct {
+		outcomes []core.CredentialSyncOutcome
+		panicked any
+	}
+	pass := make(chan passResult, 1)
+	go func() {
+		var result passResult
+		defer func() {
+			result.panicked = recover()
+			pass <- result
+		}()
+		result.outcomes = reconcileProfile(context.Background(), slices.Clone(syncTargets), nil)
+	}()
+	// The fast session's credentials arrive while the pass is still waiting on
+	// the stuck session.
+	deadline := time.Now().Add(5 * time.Second)
+	for !exists(filepath.Join(fastRoot, "aws")) {
+		if time.Now().After(deadline) {
+			t.Fatal("the fast session waited for the stuck one")
+		}
+		select {
+		case result := <-pass:
+			if result.panicked != nil {
+				panic(result.panicked)
+			}
+			t.Fatal("the fast session waited for the stuck one")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	select {
+	case <-pass:
+		t.Fatal("the pass finished while the stuck session was still held")
+	default:
+	}
+
+	mustWrite(t, release, "")
+	result := <-pass
+	if result.panicked != nil {
+		panic(result.panicked)
+	}
+	if len(result.outcomes) != 2 {
+		t.Fatalf("%#v", result.outcomes)
+	}
+	if !exists(filepath.Join(stuckRoot, "aws")) {
+		t.Fatal("the stuck session was not given credentials")
+	}
+}
+
+func TestAPullAndAPushInOnePassLeaveEverySessionOnTheNewestLogin(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	oldest, middle, newest := "2026-09-25T20:00:00.000Z", "2026-09-25T21:00:00.000Z", "2026-09-25T22:00:00.000Z"
+	// Canonical holds the middle login. One session is behind it and one is
+	// ahead of it, the one that is behind listed first.
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, middle)))
+	behindFile, aheadFile := filepath.Join(scratch, "behind"), filepath.Join(scratch, "ahead")
+	mustWrite(t, behindFile, string(codexLogin(t, oldest)))
+	mustWrite(t, aheadFile, string(codexLogin(t, newest)))
+	syncTargets := []core.CredentialSyncTarget{
+		codexSyncTarget(t, home, "behind", oldest, behindFile),
+		codexSyncTarget(t, home, "ahead", newest, aheadFile),
+	}
+
+	outcomes := reconcileProfile(context.Background(), syncTargets, nil)
+
+	for _, outcome := range outcomes {
+		if len(outcome.StepFailures) != 0 {
+			t.Fatalf("%#v", outcomes)
+		}
+	}
+	canonical, err := os.ReadFile(filepath.Join(home, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, codexLogin(t, newest), canonical, "the ahead session's login became canonical")
+	for _, file := range []string{behindFile, aheadFile} {
+		held, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, codexLogin(t, newest), held, file)
+	}
+}
+
+func TestAMatchingSecretWithoutAScopeRecordIsInstalledAgain(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(root)
+	// What the mint will return, already on the worker: installed before the
+	// worker could record a scope.
+	minted, err := core.AwsCredentialsFromAssumeRole("bedrock", recordedAssumeRole(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := minted.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aws"), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "upgraded", nil)
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+	storedBytes, err := os.ReadFile(filepath.Join(root, "aws-scope.json"))
+	if err != nil {
+		t.Fatalf("the scope was recorded on the replacement worker: %v", err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(storedBytes, &stored); err != nil {
+		t.Fatal(err)
+	}
+	scope := stored["scope"].(map[string]any)
+	if scope["role_session_name"] != "mj-upgraded" {
+		t.Fatalf("role session name: %v", scope["role_session_name"])
+	}
+	role := RoleConfig()
+	if scope["session_policy_fingerprint"] != role.SessionPolicyFingerprint() {
+		t.Fatalf("policy fingerprint: %v", scope["session_policy_fingerprint"])
+	}
+	pushed := false
+	for _, outcome := range outcomes {
+		if outcome.Failure == nil && slices.Contains(outcome.Actions, core.CredentialSyncActionAwsCredentialsPushed) {
+			pushed = true
+		}
+	}
+	if !pushed {
+		t.Fatalf("%#v", outcomes)
+	}
+}
+
+func TestACleanLaterPassReplacesTheFailureAnEarlierOneReported(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	newest := "2026-09-25T22:00:00.000Z"
+	old := "2026-09-25T20:00:00.000Z"
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, old)))
+	flakyFile, pullerFile := filepath.Join(scratch, "flaky"), filepath.Join(scratch, "puller")
+	mustWrite(t, flakyFile, string(codexLogin(t, newest)))
+	mustWrite(t, pullerFile, string(codexLogin(t, newest)))
+	// The first session's worker refuses its first connection, so the first
+	// pass fails it; the second session pulls, which runs a second pass, and
+	// that pass finds the first session fine and in agreement.
+	flaky := codexSyncTarget(t, home, "flaky", newest, flakyFile)
+	flaky.Spec.Args = append(flaky.Spec.Args, filepath.Join(scratch, "failed-once"))
+	puller := codexSyncTarget(t, home, "puller", newest, pullerFile)
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{flaky, puller}, nil)
+
+	find := func(sessionID string) core.CredentialSyncOutcome {
+		for _, outcome := range outcomes {
+			if outcome.SessionID == sessionID {
+				return outcome
+			}
+		}
+		t.Fatalf("no outcome for %s: %#v", sessionID, outcomes)
+		return core.CredentialSyncOutcome{}
+	}
+	flakyOutcome := find("flaky")
+	if flakyOutcome.Failure != nil || len(flakyOutcome.Actions) != 0 {
+		t.Fatalf("%#v", outcomes)
+	}
+	if len(flakyOutcome.StepFailures) != 0 {
+		t.Fatalf("%#v", flakyOutcome.StepFailures)
+	}
+	pullerOutcome := find("puller")
+	if pullerOutcome.Failure != nil {
+		t.Fatalf("%s", *pullerOutcome.Failure)
+	}
+	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionPulled}, pullerOutcome.Actions, "puller actions")
+}
+
+// claudeLogin is a Claude login as the sync sees it. A copy without refresh is
+// what a harness holds since #1490.
+func claudeLogin(t *testing.T, expiresAt int64, access string, refresh *string) []byte {
+	t.Helper()
+	oauth := map[string]any{
+		"accessToken": access,
+		"expiresAt":   expiresAt,
+		"scopes":      []any{"user:inference"},
+	}
+	if refresh != nil {
+		oauth["refreshToken"] = *refresh
+	}
+	encoded, err := core.SerdeJSON(map[string]any{"claudeAiOauth": oauth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func str(value string) *string { return &value }
+
+// claudeSyncTarget is codexSyncTarget for a Claude profile whose session holds
+// login, which the fixture serves back and records pushes over at received.
+func claudeSyncTarget(t *testing.T, home string, sessionID string, login []byte, received string) core.CredentialSyncTarget {
+	t.Helper()
+	target := codexSyncTarget(t, home, sessionID, "2026-09-25T20:00:00.000Z", received)
+	target.ProfileID = "claude1"
+	target.Harness = core.HarnessKindClaude
+	if err := os.WriteFile(received, login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := core.CredentialSnapshotOf(core.HarnessKindClaude, login)
+	target.Spec.Args[4] = session.Fingerprint
+	target.Spec.Args[5] = strconv.FormatInt(*session.FreshnessEpochMs, 10)
+	return target
+}
+
+// #1490: a session copy holds no refresh token, so the sync must converge a
+// copy that still holds the host's, never let a copy without one replace the
+// host, and adopt a copy that carries a newer login of its own, then hand it
+// back without the token.
+func TestClaudeSyncConvergesCopiesToTheHostsLoginWithoutItsRefreshToken(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	kind := core.HarnessKindClaude
+	hostLogin := claudeLogin(t, 2_000, "access-host", str("refresh-host"))
+	strippedHost := core.CredentialCopyForHarness(kind, hostLogin)
+	// (session copy, expected pushes, expected pulls, host after)
+	ownLogin := claudeLogin(t, 3_000, "access-own", str("refresh-own"))
+	strippedOwn := core.CredentialCopyForHarness(kind, ownLogin)
+	type scenario struct {
+		name         string
+		sessionLogin []byte
+		actions      []core.CredentialSyncAction
+		hostAfter    []byte
+		sessionAfter []byte
+	}
+	pushed := []core.CredentialSyncAction{core.CredentialSyncActionPushed}
+	cases := []scenario{
+		// (a) staged before the rule: the host's own bytes, token included.
+		{"pre-upgrade copy", hostLogin, pushed, hostLogin, strippedHost},
+		// Already converged.
+		{"converged copy", strippedHost, []core.CredentialSyncAction{}, hostLogin, strippedHost},
+		// An older copy catches up.
+		{"older copy", claudeLogin(t, 1_000, "access-old", nil), pushed, hostLogin, strippedHost},
+		// (b) later expiry but no refresh token: neither side changes.
+		{"later copy without a refresh token", claudeLogin(t, 9_000, "access-later", nil), []core.CredentialSyncAction{}, hostLogin, claudeLogin(t, 9_000, "access-later", nil)},
+		// (c) an in-session login: adopted, then returned without the token.
+		// The pull makes a second pass; the fixture's worker keeps reporting
+		// its first state, so that pass pushes again. The host holding the
+		// session's login proves the pull.
+		{"copy with its own newer login", ownLogin, pushed, ownLogin, strippedOwn},
+	}
+	for _, test := range cases {
+		home := t.TempDir()
+		scratch := t.TempDir()
+		received := filepath.Join(scratch, "session-login")
+		canonical := filepath.Join(home, ".credentials.json")
+		if err := os.WriteFile(canonical, hostLogin, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		target := claudeSyncTarget(t, home, "claude-session", test.sessionLogin, received)
+
+		session := "claude-session"
+		outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
+
+		var outcome *core.CredentialSyncOutcome
+		for index := range outcomes {
+			if outcomes[index].SessionID == "claude-session" {
+				outcome = &outcomes[index]
+			}
+		}
+		if outcome == nil || outcome.Failure != nil {
+			t.Fatalf("%s: %#v", test.name, outcomes)
+		}
+		requireEqual(t, test.actions, outcome.Actions, test.name+": actions")
+		host, err := os.ReadFile(canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, test.hostAfter, host, test.name+": host")
+		held, err := os.ReadFile(received)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, test.sessionAfter, held, test.name+": session")
+	}
+}
+
+// passLoginKeychain is the macOS Keychain, read once for the whole pass: every
+// session of the profile reconciles against the same item, and each read
+// spawns `security`. A read that is slightly stale by the time a late session
+// is reached is harmless: a pull rereads under the locks and installs only a
+// strictly newer login, and a push of an older login is refused by the
+// session for being older. (Rust's test-only `PassLogin::Keychain`.)
+type passLoginKeychain struct {
+	snapshot core.CredentialSnapshot
+	bytes    []byte
+	access   *LoginAccess
+}
+
+func (passLoginKeychain) isPassLogin() {}
+
+func (p passLoginKeychain) readLogin(target *core.CredentialSyncTarget) (*CanonicalLogin, error) {
+	return &CanonicalLogin{
+		Access:      p.access,
+		Credential:  p.snapshot,
+		Bytes:       slices.Clone(p.bytes),
+		profileHome: target.ProfileHome,
+		harness:     target.Harness,
+	}, nil
+}
+
+// macSyncPass is one macOS sync pass for one session whose copy is
+// sessionLogin, against a host whose login keychain holds, with claudeDir
+// standing for `~/.claude`. Returns the session's copy afterwards and what the
+// pass did.
+func macSyncPass(t *testing.T, keychain *accounts.FakeKeychain, claudeDir string, sessionLogin []byte) ([]byte, *SessionSync) {
+	t.Helper()
+	kind := core.HarnessKindClaude
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "session-login")
+	target := claudeSyncTarget(t, home, "claude-session", sessionLogin, received)
+	skills := CollectCanonicalSkills(&target)
+	snapshot, bytes := core.CredentialSnapshotAbsent(), []byte{}
+	login, err := accounts.ReadClaudeKeychainLogin(keychain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present, ok := login.(accounts.KeychainLoginPresent); ok {
+		snapshot, bytes = core.CredentialSnapshotOf(kind, present.Login), present.Login
+	}
+	access := NewLoginAccess(core.HarnessLoginStoreMacKeychain{}, keychain)
+	marker := filepath.Join(claudeDir, ".credentials.json")
+	access.lockMarker = &marker
+	pass := passLoginKeychain{snapshot: snapshot, bytes: bytes, access: access}
+	sync, err := ReconcileSession(context.Background(), SessionRelaysDirect{}, &target, skills, GithubSyncKnown{},
+		HostLogins{Slopcop: HostSlopcopLoginUnknown{}, Harness: pass}, NewJobHold(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sync == nil {
+		t.Fatal("the session was not reached")
+	}
+	if exists(filepath.Join(home, ".credentials.json")) {
+		t.Fatal("the profile home gains no login file")
+	}
+	held, err := os.ReadFile(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return held, sync
+}
+
+// #1491: a login the macOS Keychain holds reaches sessions as the stripped
+// copy. A session copy that is strictly newer and holds its own refresh token
+// (a pre-upgrade container or remote session that refreshed the shared grant,
+// so the spent token is the only one the host has left) is pulled into the
+// Keychain, with the secret on `security`'s stdin and never in its arguments,
+// and the session is handed the stripped copy back.
+//
+// Hard-won: #1491 review: a macOS session's refreshed login stayed in the session while the Keychain kept the spent token
+func TestKeychainLoginSyncPullsANewerSessionLoginIntoTheKeychainAndPushesItBackStripped(t *testing.T) {
+	kind := core.HarnessKindClaude
+	hostLogin := claudeLogin(t, 2_000, "access-host", str("refresh-host"))
+	strippedHost := core.CredentialCopyForHarness(kind, hostLogin)
+	ownLogin := claudeLogin(t, 3_000, "access-own", str("refresh-own"))
+	strippedOwn := core.CredentialCopyForHarness(kind, ownLogin)
+	strippedNewer := claudeLogin(t, 3_000, "access-stripped", nil)
+	claudeDir := t.TempDir()
+	// (name, session copy, expected actions, session after, Keychain after)
+	pushed := []core.CredentialSyncAction{core.CredentialSyncActionPushed}
+	for _, test := range []struct {
+		name          string
+		sessionLogin  []byte
+		actions       []core.CredentialSyncAction
+		sessionAfter  []byte
+		keychainAfter []byte
+	}{
+		{"pre-upgrade copy that still holds the host's refresh token", hostLogin, pushed, strippedHost, hostLogin},
+		{"converged copy", strippedHost, []core.CredentialSyncAction{}, strippedHost, hostLogin},
+		{"older copy", claudeLogin(t, 1_000, "access-old", nil), pushed, strippedHost, hostLogin},
+		{"newer copy that holds its own refresh token", ownLogin,
+			[]core.CredentialSyncAction{core.CredentialSyncActionPulled, core.CredentialSyncActionPushed}, strippedOwn, ownLogin},
+		{"newer copy without a refresh token cannot become the host's login", strippedNewer, []core.CredentialSyncAction{}, strippedNewer, hostLogin},
+	} {
+		keychain := accounts.FakeKeychainHolding(hostLogin).RequiringLockIn(claudeDir)
+
+		session, sync := macSyncPass(t, keychain, claudeDir, test.sessionLogin)
+
+		if len(sync.Failures) != 0 {
+			t.Fatalf("%s: %v", test.name, sync.Failures)
+		}
+		requireEqual(t, test.actions, sync.Actions, test.name)
+		requireEqual(t, test.sessionAfter, session, test.name+": session")
+		requireEqual(t, test.keychainAfter, keychain.Login(), test.name+": Keychain")
+		for _, call := range keychain.Calls() {
+			for _, argument := range call.Args {
+				if strings.Contains(argument, "refresh-own") || strings.Contains(argument, "refresh-host") {
+					t.Fatalf("%s: %v", test.name, call.Args)
+				}
+			}
+			if slices.Equal(call.Args, []string{"-i"}) && call.Stdin == nil {
+				t.Fatalf("%s: the write comes on stdin", test.name)
+			}
+		}
+	}
+
+	// A Keychain that refuses the write fails the pull as a login step. The
+	// session keeps its login, and nothing is written to a file instead.
+	keychain := accounts.FakeKeychainHolding(hostLogin)
+	keychain.RefuseWrites()
+	session, sync := macSyncPass(t, keychain, claudeDir, ownLogin)
+	if len(sync.Failures) != 1 {
+		t.Fatalf("%v", sync.Failures)
+	}
+	if sync.Failures[0].Step != core.SyncStepHarnessLogin {
+		t.Fatalf("step: %v", sync.Failures[0].Step)
+	}
+	requireEqual(t, ownLogin, session, "the session keeps its login")
+	requireEqual(t, hostLogin, keychain.Login(), "the Keychain keeps its login")
+	if exists(filepath.Join(claudeDir, ".oauth_refresh.lock")) {
+		t.Fatal("the refresh lock was left behind")
+	}
+}
+
+// Hard-won: #1485: a credential read could overwrite a host login refreshed while the relay request was in flight.
+func TestCredentialSyncReconcilesNewerDestinationsBeforeReportingAuthRecovery(t *testing.T) {
+	for _, pushRace := range []bool{false, true} {
+		home := t.TempDir()
+		scratch := t.TempDir()
+		old := "2026-09-25T20:00:00.000Z"
+		worker := "2026-09-25T21:00:00.000Z"
+		latest := "2026-09-25T22:00:00.000Z"
+		canonical := filepath.Join(home, "auth.json")
+		readFrom := filepath.Join(scratch, "worker")
+		latestFile := filepath.Join(scratch, "latest")
+		pick := func(raceValue string, otherValue string) string {
+			if pushRace {
+				return raceValue
+			}
+			return otherValue
+		}
+		mustWrite(t, canonical, string(codexLogin(t, pick(worker, old))))
+		mustWrite(t, readFrom, string(codexLogin(t, pick(old, worker))))
+		mustWrite(t, latestFile, string(codexLogin(t, latest)))
+		target := codexSyncTarget(t, home, "login-race", pick(old, worker), readFrom)
+		target.Spec.Args = append(target.Spec.Args,
+			"",
+			pick("", canonical),
+			pick("", latestFile),
+			pick(latestFile, ""))
+
+		session := "login-race"
+		outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
+
+		for _, file := range []string{canonical, readFrom} {
+			held, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireEqual(t, codexLogin(t, latest), held, file)
+		}
+		var outcome *core.CredentialSyncOutcome
+		for index := range outcomes {
+			if outcomes[index].SessionID == "login-race" {
+				outcome = &outcomes[index]
+			}
+		}
+		if outcome == nil || outcome.Failure != nil {
+			t.Fatalf("%#v", outcomes)
+		}
+		expected := core.CredentialSyncActionPushed
+		if pushRace {
+			expected = core.CredentialSyncActionPulled
+		}
+		requireEqual(t, []core.CredentialSyncAction{expected}, outcome.Actions, fmt.Sprintf("%#v", outcomes))
+		result := core.CredentialSyncResult{
+			ProfileID: "codex",
+			Trigger: &core.CredentialSyncCause{
+				SessionID:        "login-race",
+				Ordinal:          1,
+				Reason:           core.CredentialSyncReasonAuthenticationFailure,
+				LoginFingerprint: nil,
+			},
+			Outcomes: outcomes,
+		}
+		profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+		var rejected core.RejectedLogins
+		rejected.Observe(&result, &profile)
+		if refusal, refused := rejected.Refusal("codex"); refused {
+			t.Fatalf("the login was refused: %s", refusal)
+		}
+	}
+}
+
+// shortLivedExecutor answers every command with assumed-role credentials that
+// expire in three seconds.
+type shortLivedExecutor struct {
+	core.CommandExecutorDefaults
+}
+
+func (shortLivedExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
+func (e shortLivedExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.CancellationRequested()
+}
+
+func (e shortLivedExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e shortLivedExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e shortLivedExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e shortLivedExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (shortLivedExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	var recorded map[string]any
+	if err := json.Unmarshal([]byte(targets.TestFixturesAssumeRole), &recorded); err != nil {
+		return core.CommandOutput{}, err
+	}
+	recorded["Credentials"].(map[string]any)["Expiration"] = time.Now().Add(3 * time.Second).UTC().Format("2006-01-02T15:04:05+00:00")
+	stdout, err := core.SerdeJSON(recorded)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
+}
+
+func TestTheCredentialCacheIsSweptOnTheScheduleEvenWithNoSessions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		role := RoleConfig()
+		source := core.AwsCredentialSource{
+			Environment: map[string]string{"AWS_PROFILE": "bedrock"},
+			Role:        &role,
+			Mints:       true,
+		}
+		cache := targets.AwsCredentialCacheShared()
+		if _, err := cache.CredentialsFor("swept-last-session", &source, shortLivedExecutor{}, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if !cache.Holds("swept-last-session") {
+			t.Fatal("the cache does not hold the credentials")
+		}
+		// Its credentials expire; no session is left to sync.
+		time.Sleep(3300 * time.Millisecond)
+		coordinator := SpawnCredentialSyncCoordinator(context.Background())
+		// Let the coordinator start its schedule before the clock moves.
+		time.Sleep(time.Millisecond)
+		time.Sleep(core.SyncInterval + time.Second)
+		time.Sleep(50 * time.Millisecond)
+		coordinator.Close()
+		synctest.Wait()
+		if cache.Holds("swept-last-session") {
+			t.Fatal("the expired credentials were not swept")
+		}
+	})
+}
+
+func TestAwsErrorsAreLabelledByTheBranchThatFailed(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	// The worker drops the connection when asked to install.
+	mustWrite(t, filepath.Join(root, "install-fails"), "")
+	granting := GrantingAwsCli(root)
+	installing := AwsSyncSession(home, root, token, granting)
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{installing}, nil)
+	failure, _ := outcomes[0].FailureText()
+	if !strings.Contains(failure, "AWS credentials install") {
+		t.Fatalf("%s", failure)
+	}
+	if strings.Contains(failure, "withdrawal") {
+		t.Fatalf("%s", failure)
+	}
+
+	// A refused role with a worker that cannot withdraw is the other label.
+	refusing := refusingAwsCli(t, root)
+	mustWrite(t, filepath.Join(root, "remove-fails"), "")
+	if err := os.WriteFile(filepath.Join(root, "aws"), []byte(`{"Version":1,"AccessKeyId":"AKIA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withdrawing := AwsSyncSession(home, root, token, refusing)
+	outcomes = reconcileProfile(context.Background(), []core.CredentialSyncTarget{withdrawing}, nil)
+	// The refused mint and the withdrawal that failed are both said, in one
+	// failure for the step, the withdrawal first.
+	failure, _ = outcomes[0].FailureText()
+	if len(outcomes[0].StepFailures) != 1 {
+		t.Fatalf("%s", failure)
+	}
+	withdrawal := strings.Index(failure, "AWS credentials withdrawal")
+	mint := strings.Index(failure, "AccessDenied")
+	if withdrawal < 0 || mint < 0 {
+		t.Fatalf("%s", failure)
+	}
+	if withdrawal >= mint {
+		t.Fatalf("%s", failure)
+	}
+}
+
+// slowCountingAwsCli is GrantingAwsCli that takes millis to answer and counts
+// its calls in `mints`, next to the stub.
+func slowCountingAwsCli(t *testing.T, dir string, millis uint32) string {
+	t.Helper()
+	bin := GrantingAwsCli(dir)
+	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\necho x >> %s\n/bin/sleep %v\nexec /bin/cat %s\n",
+		filepath.Join(dir, "mints"), float64(millis)/1000.0, filepath.Join(dir, "granted.json")))
+	return bin
+}
+
+func TestASessionThatIsNoLongerCurrentIsNotMintedFor(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	// The session records on disk decide: an empty instance of its own, so the
+	// developer's is never read.
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(scratch, "config"))
+	t.Setenv("MJ_DATA_DIR", filepath.Join(scratch, "data"))
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := slowCountingAwsCli(t, scratch, 0)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "gone-session", nil)
+	// No daemon says it is current, and nothing on disk lists it.
+	sessionsAreNotCurrent.Store(true)
+	defer sessionsAreNotCurrent.Store(false)
+
+	_, result := AwsCycle(context.Background(), directAccess(), &target, DefaultAwsCycleOptions())
+
+	if exists(filepath.Join(scratch, "mints")) {
+		t.Fatalf("AssumeRole was called: %v, %v", result.Value != nil, result.Err)
+	}
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials were installed")
+	}
+}
