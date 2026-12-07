@@ -219,26 +219,40 @@ var controllerActionDecoders = map[string]func(members taggedMembers) (Controlle
 	"remove-queued-prompt":              decodeActionStruct[ControllerActionRemoveQueuedPrompt],
 	"respond-elicitation":               decodeActionStruct[ControllerActionRespondElicitation],
 	"dismiss-notification": func(members taggedMembers) (ControllerAction, error) {
-		return decodeActionWith(members, []string{"target"}, func(value *ControllerActionDismissNotification, taken map[string]json.RawMessage) error {
-			raw, ok := taken["target"]
-			if !ok {
-				return errors.New("missing field `target`")
-			}
-			target, err := core.UnmarshalNotificationDismissal(raw)
-			value.Target = target
-			return err
-		})
+		var wire struct {
+			SessionID string          `json:"session_id"`
+			Target    json.RawMessage `json:"target"`
+		}
+		data, err := members.rest()
+		if err != nil {
+			return nil, err
+		}
+		if err := core.SerdeDecodeStruct(data, &wire, true); err != nil {
+			return nil, err
+		}
+		target, err := core.UnmarshalNotificationDismissal(wire.Target)
+		if err != nil {
+			return nil, err
+		}
+		return ControllerActionDismissNotification{SessionID: wire.SessionID, Target: target}, nil
 	},
 	"turn-control": func(members taggedMembers) (ControllerAction, error) {
-		return decodeActionWith(members, []string{"command"}, func(value *ControllerActionTurnControl, taken map[string]json.RawMessage) error {
-			raw, ok := taken["command"]
-			if !ok {
-				return errors.New("missing field `command`")
-			}
-			command, err := core.UnmarshalRelayCommandJSON(raw)
-			value.Command = command
-			return err
-		})
+		var wire struct {
+			SessionID string          `json:"session_id"`
+			Command   json.RawMessage `json:"command"`
+		}
+		data, err := members.rest()
+		if err != nil {
+			return nil, err
+		}
+		if err := core.SerdeDecodeStruct(data, &wire, true); err != nil {
+			return nil, err
+		}
+		command, err := core.UnmarshalRelayCommandJSON(wire.Command)
+		if err != nil {
+			return nil, err
+		}
+		return ControllerActionTurnControl{SessionID: wire.SessionID, Command: command}, nil
 	},
 	"new": func(members taggedMembers) (ControllerAction, error) {
 		return decodeActionWith(members, []string{"profile_id", "review", "resource_allocation"}, func(value *ControllerActionNew, taken map[string]json.RawMessage) error {
