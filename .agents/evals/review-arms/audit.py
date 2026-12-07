@@ -258,6 +258,7 @@ def host_bifrost_calls(path, session):
             entry = json.loads(line)
             if (entry.get("session") == session and entry.get("tool") in BIFROST_TOOLS
                     and entry.get("status") == "forwarded"
+                    and entry.get("rpc_id") != "__review_arms_preflight__"
                     and isinstance(entry.get("arguments"), dict)):
                 calls.append(entry)
     except (OSError, ValueError, AttributeError, TypeError):

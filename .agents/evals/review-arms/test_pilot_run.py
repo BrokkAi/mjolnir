@@ -1550,6 +1550,11 @@ if not (attempt / "recover").exists():
         log.write_text(json.dumps({"session": own, "tool": "query_code", "arguments": arguments,
                                    "status": "forwarded", "delivered": False}) + "\n")
         self.assertTrue(check([card("one")])["passed"])
+        log.write_text(json.dumps({"session": own, "rpc_id": "__review_arms_preflight__", "tool": "query_code",
+                                   "arguments": arguments, "status": "forwarded"}) + "\n")
+        self.assertFalse(check([card("one")])["passed"])
+        log.write_text(json.dumps({"session": own, "tool": "query_code", "arguments": arguments,
+                                   "status": "forwarded", "delivered": False}) + "\n")
         self.assertFalse(check([card("one"), card("two")])["passed"])
         self.assertFalse(check([card("one", tool="query_code_extra")])["passed"])
         self.assertFalse(check([card("one", server="bifrost-spoof")])["passed"])
@@ -1643,6 +1648,49 @@ if not (attempt / "recover").exists():
         self.assertNotEqual(subprocess.run(["git", "-C", identity["root"], "cat-file", "-e", fix],
                                            capture_output=True).returncode, 0)
         self.assertEqual(pilot.real_assignment(args, diff), identity)
+
+    def test_real_preflight_waits_for_proxy_readiness_and_times_out(self):
+        real = Path(pilot.__file__).parent / "rql_real"
+        sys.path.insert(0, str(real))
+        try:
+            spec = importlib.util.spec_from_file_location("real_preflight_client", real / "client.py")
+            client = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(client)
+        finally:
+            sys.path.remove(str(real))
+        client.READINESS_SECONDS = .5
+        fake = self.root / "fake-bifrost"
+        fake.write_text("""#!/usr/bin/env python3
+import json, os, sys
+count = 0
+for line in sys.stdin:
+    m = json.loads(line)
+    method, ident = m.get('method'), m.get('id')
+    if method == 'initialize':
+        result = {'serverInfo': {'name': 'bifrost'}}
+    elif method == 'ping':
+        result = {}
+    elif method == 'tools/list':
+        result = {'tools': [{'name': name} for name in json.loads(os.environ['TEST_TOOLS'])]}
+    elif method == 'tools/call':
+        count += 1
+        if os.environ['TEST_MODE'] == 'never':
+            continue
+        result = {'structuredContent': {'results': []}}
+    else:
+        continue
+    print(json.dumps({'jsonrpc': '2.0', 'id': ident, 'result': result}), flush=True)
+""")
+        fake.chmod(0o755)
+        command = [sys.executable, '-B', str(real / 'proxy.py'), '--binary', str(fake),
+                   '--root', str(self.root), '--cache', str(self.root / 'cache'), '--log', str(self.root / 'log'),
+                   '--session', 'test', '--diff', 'test', '--base', 'base', '--intro', 'intro',
+                   '--binary-sha256', 'test', '--binary-version', 'test']
+        with unittest.mock.patch.dict(os.environ, {"TEST_TOOLS": json.dumps(sorted(client.TOOLS)), "TEST_MODE": "ready"}):
+            self.assertEqual(set(client.preflight(command, sorted(client.TOOLS))), client.TOOLS)
+        with unittest.mock.patch.dict(os.environ, {"TEST_TOOLS": json.dumps(sorted(client.TOOLS)), "TEST_MODE": "never"}):
+            with self.assertRaisesRegex(ValueError, "readiness probe timed out before writer admission"):
+                client.preflight(command, sorted(client.TOOLS))
 
 
 if __name__ == "__main__":

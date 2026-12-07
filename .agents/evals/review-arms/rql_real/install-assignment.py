@@ -198,10 +198,17 @@ def publish(assignment):
         pin = known_host(environment["RQL_SSH_TARGET"])
         key = host_assignment(assignment, revoke=False)
         credentials.extend(((environment["RQL_SSH_KEY"], key), (environment["RQL_SSH_KNOWN_HOSTS"], pin)))
-    output = subprocess.run(
-        ["podman", "exec", "--interactive", container(sid)["container"], "python3", "-B", "-c", PUBLISH],
-        check=True, input=json.dumps([environment, local, credentials]), text=True, stdout=subprocess.PIPE,
-    )
+    try:
+        # The client allows 60 seconds for startup, 600 for readiness (over
+        # three measured cold builds), and up to 60 to stop its transport.
+        output = subprocess.run(
+            ["podman", "exec", "--interactive", container(sid)["container"], "python3", "-B", "-c", PUBLISH],
+            input=json.dumps([environment, local, credentials]), text=True, capture_output=True, timeout=730,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("Bifrost readiness admission timed out before the writer prompt") from error
+    if output.returncode:
+        raise RuntimeError("Bifrost readiness admission failed before the writer prompt: " + output.stderr.strip())
     preflight = json.loads(output.stdout)
     if (preflight.get("session_id") != sid
             or set(preflight.get("tools", [])) != (set() if arm == "none" else TOOLS)) :
@@ -224,7 +231,7 @@ def main():
             revoke(assignment)
         else:
             publish(assignment)
-    except (OSError, ValueError, KeyError, TypeError, AssertionError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, AssertionError, subprocess.SubprocessError) as error:
         sys.exit(f"install RQL assignment: {error}")
 
 

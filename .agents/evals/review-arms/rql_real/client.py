@@ -18,6 +18,10 @@ TOOLS = frozenset("query_code query_code_diagnostics flow_query analyze_diff bla
 # The overlay gives MCP startup this same timeout. The explicit preflight also
 # needs a deadline because it runs outside Codex.
 STARTUP_SECONDS = 60
+# A cold index was measured at 179 seconds; allow more than three cold builds
+# for the session-bound probe, including connection and scheduling time.
+READINESS_SECONDS = 600
+READINESS_ID = "__review_arms_preflight__"
 
 
 def assigned_arm(session):
@@ -78,6 +82,38 @@ def preflight(command, expected_tools):
                 response = json.loads(line)
                 if "id" in response:
                     replies[response["id"]] = response["result"]
+        if expected_tools:
+            probe = {"jsonrpc": "2.0", "id": READINESS_ID, "method": "tools/call",
+                     "params": {"name": "query_code", "arguments": {"match": {"kind": "function"}, "limit": 1}}}
+            process.stdin.write((json.dumps(probe) + "\n").encode())
+            process.stdin.flush()
+            deadline = time.monotonic() + READINESS_SECONDS
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise ValueError("Bifrost readiness probe timed out before writer admission")
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    raise ValueError("Bifrost connection closed during readiness probe")
+                buffer += chunk
+                found = False
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    response = json.loads(line)
+                    if response.get("id") != READINESS_ID:
+                        continue
+                    result = response.get("result", {})
+                    reasons = result.get("_meta", {}).get("io.bifrost/incomplete", {}).get("completion", {}).get("reasons", [])
+                    if "workspace_not_ready" in reasons:
+                        time.sleep(min(1, max(0, deadline - time.monotonic())))
+                        process.stdin.write((json.dumps(probe) + "\n").encode())
+                        process.stdin.flush()
+                    elif response.get("error") or result.get("isError"):
+                        raise ValueError("Bifrost readiness probe failed: " + json.dumps(response))
+                    else:
+                        found = True
+                if found:
+                    break
     finally:
         process.stdin.close()
         try:

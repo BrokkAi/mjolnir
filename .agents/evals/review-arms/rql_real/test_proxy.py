@@ -80,12 +80,12 @@ class ProxyIntegration(unittest.TestCase):
             self.assertEqual(forwarded['arguments'], {'patterns':['intro_function']})
             self.assertEqual(forwarded['tool'], 'search_symbols')
             self.assertEqual(next(row for row in rows if row.get('rpc_id') == 7 and row.get('status') == 'forwarded')['arguments'], {'base':base,'target':intro})
-            blast_row = next(row for row in rows if row.get('rpc_id') == 9 and row.get('status') != 'forwarded')
+            blast_row = next(row for row in rows if row.get('rpc_id') == 9 and row.get('delivered') is True)
             analysis = blast['result']['structuredContent']['analysis']
             incomplete = analysis['graph_completion'] == 'incomplete' or bool(analysis['paths_outside_file_graph']) or bool(analysis['incomplete_reasons'])
             self.assertEqual(blast_row['completeness'], 'incomplete' if incomplete else 'complete')
             self.assertEqual(blast_row['incomplete_reasons'], analysis['incomplete_reasons'])
-            first_row = next(row for row in rows if row.get('rpc_id') == 3 and row.get('status') != 'forwarded')
+            first_row = next(row for row in rows if row.get('rpc_id') == 3 and row.get('delivered') is True)
             self.assertEqual(first_row['status'], 'is_error' if first['result'].get('isError') else 'ok')
             self.assertTrue(first_row['delivered'])
             self.assertGreater(first_row['response_bytes'], 0)
@@ -134,7 +134,7 @@ for line in sys.stdin:
             self.assertEqual(process.returncode, 0, process.stderr.read().decode())
             self.assertEqual(len(response['result']['structuredContent']['results'][0]), 131072)
             rows = [json.loads(line) for line in log.read_text().splitlines()]
-            row = next(x for x in rows if x.get('rpc_id') == 1 and x.get('status') != 'forwarded')
+            row = next(x for x in rows if x.get('rpc_id') == 1 and x.get('delivered') is True)
             self.assertGreater(row['response_bytes'], 65536)
             self.assertTrue(row['delivered'])
 
@@ -293,7 +293,7 @@ for line in sys.stdin:
                 os.kill(pid, 0)
             rows = [json.loads(line) for line in log.read_text().splitlines()]
             if mode == 'delivery_failure':
-                row = next(row for row in rows if row.get('rpc_id') == 1 and row.get('status') != 'forwarded')
+                row = next(row for row in rows if row.get('rpc_id') == 1 and row.get('status') == 'disconnected')
                 self.assertEqual(row['status'], 'disconnected')
                 self.assertFalse(row['delivered'])
 
@@ -305,3 +305,75 @@ for line in sys.stdin:
 
     def test_failed_delivery_is_logged(self):
         self.exercise_delivery_shutdown('delivery_failure')
+
+    def test_unwritable_log_still_reaps_child(self):
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake, pidfile = root / 'fake', root / 'pid'
+            fake.write_text(f'#!/usr/bin/env python3\nimport os, pathlib, time\npathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))\ntime.sleep(60)\n')
+            fake.chmod(0o755)
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(root), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertNotEqual(process.wait(timeout=10), 0)
+            self.assertIn('telemetry', process.stderr.read().decode())
+            if pidfile.exists():
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(pidfile.read_text()), 0)
+            # If the child never reached its PID write, also check for an
+            # orphan that is still starting the unique executable.
+            for proc in Path('/proc').glob('[0-9]*/cmdline'):
+                try:
+                    self.assertNotIn(str(fake).encode(), proc.read_bytes().split(b'\0'))
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    pass
+            process.stdin.close()
+            process.stdout.close()
+            process.stderr.close()
+
+    def test_pipelined_requests_with_unread_stdout_disconnect(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake, pidfile = root / 'fake', root / 'pid'
+            fake.write_text(f'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('id') == '__review_arms_readiness__':
+        out = {{'structuredContent': {{'results': []}}}}
+    else:
+        out = {{'structuredContent': {{'results': ['x' * 131072]}}}}
+    print(json.dumps({{'jsonrpc':'2.0', 'id':m.get('id'), 'result':out}}), flush=True)
+''')
+            fake.chmod(0o755)
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(root / 'log'), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            os.set_blocking(process.stdin.fileno(), False)
+            written = 0
+            payload = b''.join((json.dumps({'jsonrpc':'2.0', 'id':i, 'method':'tools/call',
+                                          'params':{'name':'query_code', 'arguments':{}}}) + '\n').encode()
+                               for i in range(10000))
+            import time
+            deadline = time.monotonic() + 10
+            while written < len(payload) and time.monotonic() < deadline:
+                try:
+                    written += os.write(process.stdin.fileno(), payload[written:])
+                except BlockingIOError:
+                    time.sleep(.01)
+                    if written > 1024 * 1024:
+                        break
+            self.assertGreater(written, 1024 * 1024)
+            process.stdin.close()
+            self.assertEqual(process.wait(timeout=10), 0, process.stderr.read().decode())
+            if pidfile.exists():
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(pidfile.read_text()), 0)
+            process.stdout.close()
+            process.stderr.close()
