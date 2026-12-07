@@ -594,7 +594,9 @@ impl RuntimeState {
             // early answer: a close can register between the two.
             if kind == LifecycleKind::Unpark
                 && child_park_machine::unpark_admission(&UnparkAdmissionInput {
-                    close_requested: lifecycle_owner.close_requested.contains(&session_id),
+                    close_requested: lifecycle_owner
+                        .in_progress_close_kind(&session_id)
+                        .is_some(),
                 }) != UnparkAdmission::Admit
             {
                 return Err(Refusal::precondition(format!(
