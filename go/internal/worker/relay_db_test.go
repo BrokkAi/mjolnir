@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -988,7 +989,8 @@ func TestBusyDatabaseIsNotUnlinkedWhenLegacySourceExists(t *testing.T) {
 	if err == nil {
 		t.Fatal("second opener must fail with busy lock")
 	}
-	if !relayDBIsBusy(err) {
+	var failure *sqlite.Error
+	if !errors.As(err, &failure) || (failure.Code()&0xff != sqlite3.SQLITE_BUSY && failure.Code()&0xff != sqlite3.SQLITE_LOCKED) {
 		t.Fatalf("expected SQLITE_BUSY/LOCKED, got: %v", err)
 	}
 	dbClose(db)
@@ -1262,5 +1264,47 @@ func TestLegacyImportReplaysJournalWhenSnapshotIsAbsent(t *testing.T) {
 	page2 := dbMust(db2.readOutboxPage(seedBase.LatestOrdinal, seedBase.LatestDigest, 64*1024))
 	if len(page2.events) != 1 || page2.events[0].Ordinal != second.Ordinal {
 		t.Fatalf("page = %+v", page2)
+	}
+}
+
+func TestUnreadableExistingDatabaseIsNotOverwrittenOnOpenError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix only, as in Rust")
+	}
+	root := t.TempDir()
+	db, state := dbOpen(root)
+	preserved := "preserve-me"
+	state.StoreID = &preserved
+	dbCommit(db, &state, nil, nil)
+	dbClose(db)
+	// Replace fence with a legacy snapshot and make relay.db unwritable while
+	// leaving the directory writable. Opening fails before schema detection
+	// and must refuse rather than overwriting the existing database.
+	legacy := core.NewRelaySnapshot("test")
+	stale := "stale-legacy"
+	legacy.StoreID = &stale
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(legacy)), 0o666))
+	dbPath := filepath.Join(root, core.RelayDBFile)
+	dbNoErr(os.Chmod(dbPath, 0o400))
+	probe, err := os.OpenFile(dbPath, os.O_WRONLY, 0)
+	enforced := err != nil
+	if err == nil {
+		probe.Close()
+	}
+	if enforced {
+		_, _, result := relayDBOpenOrMigrate(root, "test")
+		dbNoErr(os.Chmod(dbPath, 0o600))
+		if result == nil {
+			t.Fatal("non-corruption open failure must refuse rather than overwrite relay.db")
+		}
+		// Verify original committed database survived untouched.
+		dbNoErr(os.Remove(filepath.Join(root, core.RelayStateFile)))
+		db2, reopened := dbOpen(root)
+		defer dbClose(db2)
+		if reopened.StoreID == nil || *reopened.StoreID != "preserve-me" {
+			t.Fatalf("store ID = %v", reopened.StoreID)
+		}
+	} else {
+		dbNoErr(os.Chmod(dbPath, 0o600))
 	}
 }

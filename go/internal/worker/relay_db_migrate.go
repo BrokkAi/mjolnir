@@ -159,15 +159,17 @@ func relayDBSortedEntries(dir string) ([]string, error) {
 	return paths, nil
 }
 
-// relayDBIsBusy is whether err says another connection owns the database
-// (SQLITE_BUSY or SQLITE_LOCKED), which is not a reason to discard it.
-func relayDBIsBusy(err error) bool {
+// relayDBIsCorrupt is whether err says the file is not a database or is
+// corrupt (SQLITE_NOTADB, SQLITE_CORRUPT): the only failures that justify
+// replacing an existing relay.db. A busy or locked database has another owner
+// and an unreadable one may be fine; both fail loudly.
+func relayDBIsCorrupt(err error) bool {
 	var failure *sqlite.Error
 	if !errors.As(err, &failure) {
 		return false
 	}
 	switch failure.Code() & 0xff {
-	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+	case sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT:
 		return true
 	}
 	return false
@@ -530,15 +532,15 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 			}
 		}
 	}
-	mayReinitialize := source != relayDBSourceNone || state == relayDBStateMissing
+	mayRecoverCorruptDB := source != relayDBSourceNone
 	var existing *relayDBConnection
 	if relayPathExists(dbPath) {
 		conn, err := relayDBOpenConnection(root)
 		switch {
 		case err == nil:
 			existing = conn
-		case mayReinitialize && !relayDBIsBusy(err):
-			slog.Warn(fmt.Sprintf("discarding unreadable partial relay database while recovery source exists: %v", err),
+		case mayRecoverCorruptDB && relayDBIsCorrupt(err):
+			slog.Warn(fmt.Sprintf("discarding corrupt partial relay database while recovery source exists: %v", err),
 				"session_id", sessionID, "root", root)
 		default:
 			return nil, core.RelaySnapshot{}, err
@@ -551,7 +553,7 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 		// read, so a newer database that alters `meta` is refused loudly
 		// rather than taken for a corrupt partial import.
 		discard := func(err error) error {
-			if mayReinitialize && !relayDBIsBusy(err) {
+			if mayRecoverCorruptDB && relayDBIsCorrupt(err) {
 				slog.Warn(fmt.Sprintf("discarding corrupt partial relay database while recovery source exists: %v", err),
 					"session_id", sessionID, "root", root)
 				return nil
