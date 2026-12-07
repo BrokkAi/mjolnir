@@ -22,5 +22,27 @@ import (
 // `None` means the state needs no reconciliation; callers exclude the owned
 // sessions before asking.
 func InterruptedLifecycleCause(session *core.SessionRecord) (string, bool) {
-	panic("unported: mj-controller/src/controller/interrupted.rs interrupted_lifecycle_cause")
+	switch session.State {
+	// Provisioning has no durable operation behind it. Whatever the dead
+	// provision created is not named by this record, so the resource is
+	// recovered through `mj recover scan`, which can see it again once the
+	// record is no longer in flight.
+	case core.SessionStateProvisioning:
+		return "the daemon stopped while this session was provisioning; anything it created " +
+			"is offered by `mj recover scan`", true
+	// An interrupted close or teardown that still holds its target is
+	// resumed rather than failed, so only the target-less residue reaches
+	// here: there is nothing left to tear down, and no relay through which
+	// to finish the close the record claims.
+	case core.SessionStateClosing:
+		return "the daemon stopped while this session was closing, and it has no target left " +
+			"to close", true
+	case core.SessionStateDestroying:
+		return "the daemon stopped while this session was being torn down, and it has no " +
+			"target left to remove", true
+	// A parked sub-agent is settled: its worker was stopped on purpose and
+	// it waits for its parent's next `send_message`.
+	default:
+		return "", false
+	}
 }
