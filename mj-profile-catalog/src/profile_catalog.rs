@@ -66,13 +66,34 @@ struct FileStat {
     size: u64,
 }
 
-/// One catalog input's observed state: its stat and the hash of its
-/// contents, taken when the stat last changed or the file may have been
-/// rewritten inside one mtime tick. Both are `None` for an absent file.
-#[derive(Clone, PartialEq, Debug)]
-struct WatchedInput {
-    stat: Option<FileStat>,
-    hash: Option<[u8; 32]>,
+/// One catalog input's observed state. A regular file carries its stat and
+/// the hash of its contents, taken when the stat last changed or the file may
+/// have been rewritten inside one mtime tick.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum WatchedInput {
+    Missing,
+    /// Present, but not a readable regular file: a directory, a FIFO or other
+    /// special file, or a file whose permissions forbid reading. Only regular
+    /// files are ever read, so a FIFO cannot stall a pass. It is never reused
+    /// from the stat cache, so a fixed permission is seen at once, and it
+    /// digests apart from both `Missing` and `Regular`.
+    Unreadable,
+    Regular {
+        stat: FileStat,
+        hash: [u8; 32],
+    },
+}
+
+impl WatchedInput {
+    /// Whether both are the same content. The stat is metadata: rewriting a
+    /// file with identical bytes is no edit.
+    fn content_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Missing, Self::Missing) | (Self::Unreadable, Self::Unreadable) => true,
+            (Self::Regular { hash, .. }, Self::Regular { hash: other, .. }) => hash == other,
+            _ => false,
+        }
+    }
 }
 
 /// The observed catalog-input state of one home. The digest compares content,
@@ -2131,34 +2152,21 @@ fn definition_home_and_kind(definition: &Definition) -> Option<(PathBuf, Harness
 /// watches what a probe will stage. Read paths never touch these; the home
 /// watch and the probes read them, from background tasks.
 fn hash_home_inputs(home: &Path, kind: HarnessKind) -> Option<Vec<WatchedInput>> {
-    let names = kind.catalog_input_paths();
-    let mut inputs = Vec::with_capacity(names.len());
-    for name in names {
-        let path = home.join(name);
-        let stat = match std::fs::metadata(&path) {
-            Ok(metadata) => Some(FileStat {
-                mtime: metadata.modified().ok(),
-                size: metadata.len(),
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return None,
-        };
-        inputs.push(WatchedInput {
-            hash: hash_home_input(&path, stat.is_some()),
-            stat,
-        });
-    }
-    Some(inputs)
+    kind.catalog_input_paths()
+        .iter()
+        .map(|name| read_watched_input(&home.join(name), None).ok())
+        .collect()
 }
 
 /// The current catalog-input state of `home`. `previous` is the state the
-/// last watch pass saw: an input whose stat is unchanged keeps its content
-/// hash, so a pass that no edit touched reads no file. An input whose mtime
-/// is recent is re-hashed even when its stat matches: filesystems with
+/// last watch pass saw: a regular input whose stat is unchanged keeps its
+/// content hash, so a pass that no edit touched reads no file. An input whose
+/// mtime is recent is re-hashed even when its stat matches: filesystems with
 /// one-second mtime granularity can hide a same-length rewrite inside an
-/// unchanged (mtime, size) pair. A hard I/O error (anything but a missing
-/// input) returns `None`; the home keeps its previous state and is retried
-/// on the next pass rather than being treated as edited.
+/// unchanged (mtime, size) pair. A hard I/O error on an input's metadata (an
+/// unreadable parent directory, say) returns `None`; the home keeps its
+/// previous state and is retried on the next pass rather than being treated
+/// as edited.
 fn poll_home_files(
     home: &Path,
     kind: HarnessKind,
@@ -2170,40 +2178,15 @@ fn poll_home_files(
     let mut inputs = Vec::with_capacity(names.len());
     let mut content_changed = previous.is_none();
     for (index, name) in names.iter().enumerate() {
-        let path = home.join(name);
-        let stat = match std::fs::metadata(&path) {
-            Ok(metadata) => Some(FileStat {
-                mtime: metadata.modified().ok(),
-                size: metadata.len(),
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        let previous_input = previous.map(|files| &files.inputs[index]);
+        let input = match read_watched_input(&home.join(name), previous_input) {
+            Ok(input) => input,
             Err(error) => {
                 tracing::debug!(home = %home.display(), input = %name, %error, "home catalog watch skipped this pass");
                 return None;
             }
         };
-        let previous_input = previous.map(|files| &files.inputs[index]);
-        let recently_written = stat.is_some_and(|stat| {
-            stat.mtime.is_some_and(|mtime| {
-                SystemTime::now()
-                    .duration_since(mtime)
-                    .is_ok_and(|age| age < RECENT_EDIT_WINDOW)
-            })
-        });
-        // A present file whose earlier read failed has no hash to reuse: it
-        // is read again, so fixing its permissions is seen though its stat
-        // never changes. An absent file has none by nature.
-        let reusable = previous_input
-            .filter(|input| input.stat == stat && (stat.is_none() || input.hash.is_some()));
-        let input = if !recently_written && let Some(previous_input) = reusable {
-            previous_input.clone()
-        } else {
-            WatchedInput {
-                hash: hash_home_input(&path, stat.is_some()),
-                stat,
-            }
-        };
-        content_changed |= previous_input.map(|input| input.hash) != Some(input.hash);
+        content_changed |= !previous_input.is_some_and(|previous| previous.content_eq(&input));
         inputs.push(input);
     }
     let digest = if content_changed {
@@ -2214,32 +2197,65 @@ fn poll_home_files(
     Some(HomeFiles { inputs, digest })
 }
 
-/// The content hash of one catalog input; `None` when the input is absent.
-/// A file that cannot be read races the directory scan and is observed as
-/// absent for this pass; a spurious re-probe from that is safe, and the next
-/// pass sees the file again.
-fn hash_home_input(path: &Path, present: bool) -> Option<[u8; 32]> {
-    if !present {
-        return None;
+/// One catalog input as it is now. Only a metadata error other than a
+/// missing file is an error. Anything present that is not a regular file is
+/// [`WatchedInput::Unreadable`] without being opened, so a FIFO cannot block
+/// the watch; a regular file that cannot be read is too. `previous` lets a
+/// regular file whose stat is unchanged and not recently written keep its
+/// hash without being read.
+fn read_watched_input(
+    path: &Path,
+    previous: Option<&WatchedInput>,
+) -> std::io::Result<WatchedInput> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(WatchedInput::Missing);
+        }
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() {
+        return Ok(WatchedInput::Unreadable);
     }
-    let bytes = std::fs::read(path).ok()?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    Some(hasher.finalize().into())
+    let stat = FileStat {
+        mtime: metadata.modified().ok(),
+        size: metadata.len(),
+    };
+    let recently_written = stat.mtime.is_some_and(|mtime| {
+        SystemTime::now()
+            .duration_since(mtime)
+            .is_ok_and(|age| age < RECENT_EDIT_WINDOW)
+    });
+    if !recently_written
+        && let Some(previous @ WatchedInput::Regular { stat: seen, .. }) = previous
+        && *seen == stat
+    {
+        return Ok(previous.clone());
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(WatchedInput::Regular {
+            stat,
+            hash: Sha256::digest(&bytes).into(),
+        }),
+        // Removed between the metadata and the read.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(WatchedInput::Missing),
+        Err(_) => Ok(WatchedInput::Unreadable),
+    }
 }
 
-/// The identity of a home's catalog inputs: every input's name and either an
-/// absent marker or its content hash.
+/// The identity of a home's catalog inputs: every input's name and either a
+/// marker for what is not a readable file or its content hash.
 fn home_digest(kind: HarnessKind, inputs: &[WatchedInput]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     for (name, input) in kind.catalog_input_paths().iter().zip(inputs.iter()) {
         hasher.update(name.as_bytes());
-        match input.hash {
-            Some(hash) => {
+        match input {
+            WatchedInput::Missing => hasher.update([0]),
+            WatchedInput::Regular { hash, .. } => {
                 hasher.update([1]);
                 hasher.update(hash);
             }
-            None => hasher.update([0]),
+            WatchedInput::Unreadable => hasher.update([2]),
         }
     }
     hasher.finalize().into()
@@ -2247,7 +2263,7 @@ fn home_digest(kind: HarnessKind, inputs: &[WatchedInput]) -> [u8; 32] {
 
 /// The error a reader returns for a failed entry. A failure served from the
 /// cache says so and how to get past it: the person fixes the profile, which
-/// the next read notices, or restarts the daemon, or waits for the owner's
+/// the home watch picks up, or restarts the daemon, or waits for the owner's
 /// next attempt. The refusal, when the failure carries one, travels with it.
 fn failed_entry_error(
     error: &str,
@@ -2981,7 +2997,7 @@ mod tests {
     }
 
     #[test]
-    fn home_watch_rereads_a_present_input_whose_earlier_read_failed() {
+    fn home_watch_tells_missing_unreadable_and_regular_inputs_apart() {
         let directory = tempfile::tempdir().unwrap();
         let home = directory.path();
         let patch = home.join(mj_core::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH);
@@ -2993,23 +3009,80 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() - 2 * RECENT_EDIT_WINDOW)
             .unwrap();
-        let read = poll_home_files(home, HarnessKind::Dsh, None).unwrap();
-        let index = HarnessKind::Dsh
+        let kind = HarnessKind::Dsh;
+        let index = kind
             .catalog_input_paths()
             .iter()
             .position(|name| *name == mj_core::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH)
             .unwrap();
-        assert!(read.inputs[index].hash.is_some());
+        let read = poll_home_files(home, kind, None).unwrap();
+        assert!(matches!(read.inputs[index], WatchedInput::Regular { .. }));
 
-        // The state an unreadable pass left: the stat matches, no hash. The
-        // file is old, so only the missing hash can bring it back.
+        // The state an unreadable pass left. The file is old and its stat
+        // matches, so only an unreadable input never being reused brings the
+        // content back once its permissions are fixed.
         let mut unreadable = read.clone();
-        unreadable.inputs[index].hash = None;
-        unreadable.digest = home_digest(HarnessKind::Dsh, &unreadable.inputs);
-        let repaired = poll_home_files(home, HarnessKind::Dsh, Some(&unreadable)).unwrap();
-        assert_eq!(repaired.inputs[index].hash, read.inputs[index].hash);
+        unreadable.inputs[index] = WatchedInput::Unreadable;
+        unreadable.digest = home_digest(kind, &unreadable.inputs);
+        let repaired = poll_home_files(home, kind, Some(&unreadable)).unwrap();
+        assert_eq!(repaired.inputs[index], read.inputs[index]);
         assert_ne!(repaired.digest, unreadable.digest);
         assert_eq!(repaired.digest, read.digest);
+
+        // A directory in the file's place is unreadable, digests apart from
+        // the file and from nothing at all, and stays so until it goes.
+        std::fs::remove_file(&patch).unwrap();
+        std::fs::create_dir(&patch).unwrap();
+        let directory_state = poll_home_files(home, kind, Some(&read)).unwrap();
+        assert_eq!(directory_state.inputs[index], WatchedInput::Unreadable);
+        assert_ne!(directory_state.digest, read.digest);
+        assert_eq!(
+            poll_home_files(home, kind, Some(&directory_state))
+                .unwrap()
+                .digest,
+            directory_state.digest
+        );
+        std::fs::remove_dir(&patch).unwrap();
+        let missing = poll_home_files(home, kind, Some(&directory_state)).unwrap();
+        assert_eq!(missing.inputs[index], WatchedInput::Missing);
+        assert_ne!(missing.digest, directory_state.digest);
+        assert_ne!(missing.digest, read.digest);
+    }
+
+    // A FIFO blocks a reader that opens it until a writer appears, so the
+    // watch must classify it from its metadata alone.
+    #[cfg(unix)]
+    #[test]
+    fn home_watch_never_opens_a_fifo_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().to_owned();
+        for name in [
+            "AGENTS.md",
+            mj_core::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH,
+        ] {
+            let path = home.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let made = std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(made.success(), "mkfifo {}", path.display());
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let hashed = hash_home_inputs(&home, HarnessKind::Dsh).unwrap();
+            let polled = poll_home_files(&home, HarnessKind::Dsh, None).unwrap();
+            let _ = sender.send((hashed, polled));
+        });
+        let (hashed, polled) = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a FIFO input must not block the home watch");
+        assert!(
+            hashed
+                .iter()
+                .chain(&polled.inputs)
+                .all(|input| *input == WatchedInput::Unreadable)
+        );
     }
 
     // Hard-won: d9efe7006: Windows timestamp fixtures need writable handles.
@@ -3019,7 +3092,10 @@ mod tests {
         let home = directory.path();
         std::fs::write(home.join("config.toml"), "model = \"one\"\n").unwrap();
         let first = poll_home_files(home, HarnessKind::Codex, None).unwrap();
-        let stored_mtime = first.inputs[0].stat.unwrap().mtime.unwrap();
+        let WatchedInput::Regular { stat, .. } = first.inputs[0] else {
+            panic!("the written file is a regular input");
+        };
+        let stored_mtime = stat.mtime.unwrap();
 
         // A rewrite that keeps the byte length and restores the mtime is
         // invisible to the stat; only the recency re-hash catches it, the
@@ -3032,7 +3108,9 @@ mod tests {
             .set_modified(stored_mtime)
             .unwrap();
         let rewritten = poll_home_files(home, HarnessKind::Codex, Some(&first)).unwrap();
-        assert_eq!(first.inputs[0].stat, rewritten.inputs[0].stat);
+        assert!(
+            matches!(rewritten.inputs[0], WatchedInput::Regular { stat: kept, .. } if kept == stat)
+        );
         assert_ne!(
             first.digest, rewritten.digest,
             "a same-size rewrite with an unchanged stat is still an edit"

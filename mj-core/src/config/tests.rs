@@ -548,6 +548,28 @@ fn a_dsh_profile_with_an_invalid_sdk_patch_is_refused_naming_the_file() {
     assert!(text.contains("not valid YAML at line 2, column"), "{text}");
     assert!(text.contains("fix the profile configuration"), "{text}");
 
+    // A directory, or a FIFO a read would wait on, is refused without a read.
+    fs::remove_file(&patch).expect("remove the patch");
+    fs::create_dir(&patch).expect("a directory in the patch's place");
+    let error = profile.ensure_ready("dsh").expect_err("a directory");
+    assert!(
+        format!("{error:#}").contains("not a regular file"),
+        "{error:#}"
+    );
+    fs::remove_dir(&patch).expect("remove the directory");
+    #[cfg(unix)]
+    {
+        let path = std::ffi::CString::new(patch.to_str().expect("UTF-8 path")).unwrap();
+        // SAFETY: `path` is a valid NUL-terminated path for the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let error = profile.ensure_ready("dsh").expect_err("a FIFO");
+        assert!(
+            format!("{error:#}").contains("not a regular file"),
+            "{error:#}"
+        );
+        fs::remove_file(&patch).expect("remove the FIFO");
+    }
+
     fs::write(&patch, "plugins: []\nmodel: \"@preset/example\"\n").expect("quote the model");
     profile.ensure_ready("dsh").expect("quoted model is valid");
 }

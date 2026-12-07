@@ -2566,13 +2566,26 @@ impl HarnessProfile {
         let home =
             crate::path_input::expand_local(&self.home).unwrap_or_else(|_| self.home.clone());
         let path = home.join(crate::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH);
+        let unreadable = |error: std::io::Error| {
+            anyhow::anyhow!(
+                "read DSH profile patch {}: {error}; fix the file's permissions or contents",
+                path.display()
+            )
+        };
+        // Look before reading: opening a FIFO would wait for a writer.
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => bail!(
+                "DSH profile patch {} is not a regular file; replace it with a regular YAML file",
+                path.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(unreadable(error)),
+        }
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => bail!(
-                "read DSH profile patch {}: {error}; fix the file's permissions or contents",
-                path.display()
-            ),
+            Err(error) => return Err(unreadable(error)),
         };
         if let Err(error) = yaml_rust2::YamlLoader::load_from_str(&text) {
             bail!(
