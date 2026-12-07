@@ -101,6 +101,11 @@ jobs:
   build:
     name: Build ${{ matrix.arch }}
     needs: generate
+    # A phase-boundary preparation merge may change session-image inputs, but
+    # it must not publish those bytes before the release is authorized.
+    if: >-
+      github.event_name != 'push' || github.ref != 'refs/heads/master' ||
+      !contains(github.event.head_commit.message || '', '[release-preflight]')
     permissions:
       contents: read
       packages: write

@@ -24,6 +24,12 @@ on:
           architectures, then uploads only short-lived Actions artifacts.
         type: string
         default: ''
+      preflight_commit:
+        description: >-
+          Exact commit to preflight with preflight_tag. Required for preflight
+          so a workflow dispatch cannot silently validate the wrong branch head.
+        type: string
+        default: ''
       notices_script_ref:
         description: >-
           Backfill only: generate the supplemental notices with the script
@@ -68,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.backfill_tag && format('refs/tags/{0}', inputs.backfill_tag) || github.sha }}
+          ref: ${{ inputs.backfill_tag && format('refs/tags/{0}', inputs.backfill_tag) || inputs.preflight_commit || github.sha }}
           persist-credentials: false
       # The planner belongs to this workflow; a backfilled tag predates it.
       - uses: actions/checkout@v6
@@ -77,6 +83,20 @@ jobs:
           sparse-checkout: scripts/plan-release.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - name: Validate exact preflight commit
+        if: inputs.preflight_tag != '' || inputs.preflight_commit != ''
+        shell: bash
+        env:
+          PREFLIGHT_TAG: ${{ inputs.preflight_tag }}
+          PREFLIGHT_COMMIT: ${{ inputs.preflight_commit }}
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+        run: |
+          set -euo pipefail
+          test -n "$PREFLIGHT_TAG"
+          test -z "$BACKFILL_TAG"
+          [[ "$PREFLIGHT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$PREFLIGHT_COMMIT"
 
       # A backfill reuses every part of the release that already exists: the
       # artifacts of the tag's completed release runs at this commit, the
@@ -235,6 +255,7 @@ jobs:
       contents: read
     with:
       force_platforms: ${{ inputs.preflight_tag != '' }}
+      commit: ${{ needs.verify-version.outputs.commit }}
 
   release-notices:
     name: Generate release notices

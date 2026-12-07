@@ -24,6 +24,16 @@ on:
           back.
         type: string
         default: ''
+      release_commit:
+        description: Exact commit for non-publishing package or authorization checks
+        required: false
+        type: string
+        default: ''
+      authorization_only:
+        description: Verify trusted-publisher authorization without packaging or publishing
+        required: false
+        default: false
+        type: boolean
 
 # Only the publish job may mint an OIDC token: the package job checks out a
 # caller-chosen ref and runs its scripts, which must not publish to npm.
@@ -34,16 +44,17 @@ jobs:
   package:
     name: Verify and package
     if: >-
-      github.event_name != 'workflow_run' ||
+      !inputs.authorization_only &&
+      (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
-      startsWith(github.event.workflow_run.head_branch, 'v'))
+      startsWith(github.event.workflow_run.head_branch, 'v')))
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name || github.event.workflow_run.head_branch }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ inputs.release_commit || env.RELEASE_TAG }}
 
       - uses: actions/setup-node@v6
         with:
@@ -115,6 +126,48 @@ jobs:
         with:
           name: npm-tarballs-${{ env.RELEASE_TAG }}
           path: npm/dist/*.tgz
+          if-no-files-found: error
+
+
+  authorize:
+    name: Verify npm trusted publishing
+    if: ${{ inputs.authorization_only }}
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      RELEASE_COMMIT: ${{ inputs.release_commit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_commit }}
+          persist-credentials: false
+
+      - name: Require the exact preflight commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_TAG"
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Verify every package's trusted publisher
+        run: >-
+          node scripts/verify-trusted-publishing.mjs npm
+          --evidence trusted-publishing-evidence.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-trusted-publishing-preflight-${{ env.RELEASE_TAG }}
+          path: trusted-publishing-evidence.json
           if-no-files-found: error
 
   publish:
