@@ -258,8 +258,10 @@ func waitForSuspend(ctx context.Context, signal *SuspendSignal) (core.SuspendReq
 }
 
 // finishSuspend stops every process of the session and its child sessions,
-// then publishes the receipt.
-func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest) error {
+// then publishes the receipt. relayFlushError is the failure to journal the
+// relay's in-memory state first, which the receipt reports with any failure
+// to stop the processes.
+func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest, relayFlushError *string) error {
 	sealSuspendSpawns()
 	written, joinErr := core.SpawnBlocking(func() error {
 		capture := core.SuspendCapture{
@@ -269,9 +271,19 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 		}
 		outcome := terminateSessionProcesses(root, sessionID, &capture, true)
 		receipt := core.SuspendReceipt{Operation: capture.Operation}
+		var terminate *string
 		if outcome != nil {
 			message := outcome.Error()
+			terminate = &message
+		}
+		switch {
+		case relayFlushError != nil && terminate != nil:
+			message := *relayFlushError + "; " + *terminate
 			receipt.Error = &message
+		case relayFlushError != nil:
+			receipt.Error = relayFlushError
+		default:
+			receipt.Error = terminate
 		}
 		return core.WorkerSuspendWrite(root, core.WorkerSuspendReceipt, receipt)
 	}).Join(ctx)

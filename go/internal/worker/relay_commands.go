@@ -3298,7 +3298,6 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		count++
 	}
 	r.activeHookLease = &lease
-	r.markDrainGateDirty()
 	hookContexts := make([]core.MailboxHookContext, 0, len(events))
 	for _, event := range events {
 		hookContexts = append(hookContexts, core.MailboxHookContext{
@@ -3378,7 +3377,6 @@ func (r *DurableRelay) ExpireMailboxHookLeaseAndPromote(nowMs int64) (bool, erro
 
 func (r *DurableRelay) returnMailboxHookLease(reason core.MailboxHookLeaseReturnReason) error {
 	r.activeHookLease = nil
-	r.markDrainGateDirty()
 	lease := r.snapshot.MailboxHookLease
 	if lease == nil {
 		return nil

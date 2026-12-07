@@ -9,8 +9,7 @@ import (
 )
 
 func init() {
-	// Rust asserts the published gate in debug builds; the tests audit every
-	// release that was not marked dirty.
+	// Rust's debug builds assert the drain gate's inputs; so do the tests.
 	drainGateAudit = true
 }
 
@@ -73,9 +72,6 @@ func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 		guard := relay.Lock()
 		_, err := guard.RecordObservation(core.RelayObservationSessionUpdate{Update: journalTestTextChunk("buffered")})
 		rtNoErr(err)
-		if guard.drainGateDirty {
-			t.Fatal("buffering text must not mark the gate dirty")
-		}
 		guard.Unlock()
 	}
 	if relay.publishedDrainGate() != before {
