@@ -790,21 +790,11 @@ pub(super) fn settle_recipient_mailbox_with(
     reason: &str,
     unattempted: mj_core::mailbox::delivery_machine::UnattemptedDisposition,
 ) -> Result<usize> {
-    use mj_core::mailbox::delivery_machine::{RowDecision, settle_for_recipient};
+    use mj_core::mailbox::delivery_machine::RowDecision;
     let (disposition, state, error) = recipient_disposition_with(connection, session_id)?;
     if disposition != mj_core::state::move_machine::RecipientDisposition::ClosedForGood {
         return Ok(0);
     }
-    let attempt_reason = if matches!(
-        state,
-        Some(SessionState::Error | SessionState::StartupCleanup)
-    ) {
-        error
-            .map(|error| format!("child startup failed: {error}"))
-            .unwrap_or_else(|| "recipient closed before delivery was confirmed".to_owned())
-    } else {
-        "recipient closed before delivery was confirmed".to_owned()
-    };
     let rows = {
         let mut query = connection.prepare("SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND a.uncertain_reason IS NULL AND (?4=0 OR a.attempt_id IS NOT NULL) AND (?2=0 OR a.attempt_id IS NOT NULL OR (o.unpark=1 AND o.event_key LIKE 'subagent-message-%')) AND (?3=0 OR a.attempt_id IS NOT NULL OR CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message'),0) ELSE 0 END)")?;
         let rows = query.query_map(
@@ -829,16 +819,78 @@ pub(super) fn settle_recipient_mailbox_with(
     };
     let mut removed = 0;
     for (key, row) in rows {
-        let reason = if row.attempt_id.is_some() {
-            attempt_reason.as_str()
-        } else {
-            reason
-        };
-        let decision = settle_for_recipient(&row, disposition, unattempted, reason.to_owned());
+        let decision = settle_recipient_row(
+            &row,
+            disposition,
+            state,
+            error.as_deref(),
+            unattempted,
+            reason,
+        );
         removed += usize::from(matches!(decision, RowDecision::Pruned));
         write_row_decision(connection, &key, decision)?;
     }
     Ok(removed)
+}
+
+fn settle_recipient_row(
+    row: &mj_core::mailbox::delivery_machine::OutboxRow,
+    disposition: mj_core::state::move_machine::RecipientDisposition,
+    state: Option<SessionState>,
+    error: Option<&str>,
+    unattempted: mj_core::mailbox::delivery_machine::UnattemptedDisposition,
+    reason: &str,
+) -> mj_core::mailbox::delivery_machine::RowDecision {
+    let reason = if row.attempt_id.is_some() {
+        if matches!(
+            state,
+            Some(SessionState::Error | SessionState::StartupCleanup)
+        ) {
+            error
+                .map(|error| format!("child startup failed: {error}"))
+                .unwrap_or_else(|| "recipient closed before delivery was confirmed".to_owned())
+        } else {
+            "recipient closed before delivery was confirmed".to_owned()
+        }
+    } else {
+        reason.to_owned()
+    };
+    mj_core::mailbox::delivery_machine::settle_for_recipient(row, disposition, unattempted, reason)
+}
+
+/// Settle one sweep refusal only if the recipient is still permanently closed.
+pub fn settle_mailbox_event_if_closed(
+    session_id: &str,
+    event_key: &str,
+    reason: &str,
+) -> Result<bool> {
+    let (session_id, event_key, reason) = (
+        session_id.to_owned(),
+        event_key.to_owned(),
+        reason.to_owned(),
+    );
+    submit_database_write("settle mailbox event if closed", move |connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (disposition, state, error) = recipient_disposition_with(&tx, &session_id)?;
+        if disposition != mj_core::state::move_machine::RecipientDisposition::ClosedForGood {
+            tx.commit()?;
+            return Ok(false);
+        }
+        let row = tx.query_row("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1 AND o.target_session_id=?2", params![event_key, session_id], |row| outbox_row(row, 0)).optional()?;
+        if let Some(row) = row {
+            let decision = settle_recipient_row(
+                &row,
+                disposition,
+                state,
+                error.as_deref(),
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail,
+                &reason,
+            );
+            write_row_decision(&tx, &event_key, decision)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    })
 }
 
 pub(super) fn terminal_parent_message_failure(
@@ -1256,6 +1308,93 @@ mod tests {
     use mj_core::relay::{
         RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation, relay_event_digest,
     };
+
+    #[test]
+    fn mailbox_closed_settlement_rechecks_recipient_and_preserves_attempt_uncertainty() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_CLOSED_MAILBOX_SETTLEMENT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mailbox_closed_settlement_rechecks_recipient_and_preserves_attempt_uncertainty",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        for mode in ["running", "provisioning", "closed", "attempted"] {
+            let mut session = super::super::tests::session(mode, "project");
+            session.state = SessionState::Running;
+            save_session(&session).unwrap();
+            let event = mj_core::mailbox::MailboxEvent {
+                key: format!("session-message-{mode}"),
+                source: "session_message".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::SessionMessage {
+                    from: mj_core::mailbox::Sender::Session {
+                        id: "sender".into(),
+                        title: "sender".into(),
+                    },
+                    text: "hello".into(),
+                },
+            };
+            enqueue_mailbox_event(
+                &event.key,
+                mode,
+                &serde_json::to_string(&event).unwrap(),
+                true,
+                false,
+            )
+            .unwrap();
+            session.state = SessionState::Stopped;
+            save_closed_session_with_close_kind(&session, CloseKind::Close).unwrap();
+            if mode == "attempted" {
+                let connection = open(&database_path()).unwrap();
+                assert!(
+                    begin_mailbox_attempt_with(&connection, &event.key, "command", "peer").unwrap()
+                );
+            }
+            if mode == "running" || mode == "provisioning" {
+                session.state = if mode == "running" {
+                    SessionState::Running
+                } else {
+                    SessionState::Provisioning
+                };
+                save_resumed_session(&session, None).unwrap();
+            }
+            let settled =
+                settle_mailbox_event_if_closed(mode, &event.key, "closed for good").unwrap();
+            let (state, uncertainty) =
+                mailbox_delivery_state_and_uncertainty(mode, &event.key).unwrap();
+            match mode {
+                "running" | "provisioning" => {
+                    assert!(!settled);
+                    assert_eq!(state, MailboxDeliveryState::Pending);
+                    assert!(uncertainty.is_none());
+                }
+                "closed" => {
+                    assert!(settled);
+                    assert_eq!(
+                        state,
+                        MailboxDeliveryState::Failed("closed for good".into())
+                    );
+                }
+                _ => {
+                    assert!(settled);
+                    assert_eq!(state, MailboxDeliveryState::Pending);
+                    assert!(uncertainty.is_some());
+                }
+            }
+            if mode == "closed" {
+                assert!(settle_mailbox_event_if_closed(mode, "missing", "closed").unwrap());
+            }
+        }
+    }
 
     #[test]
     fn mailbox_projected_peer_receipts_converge_in_both_orders() {

@@ -5640,6 +5640,118 @@ async fn failed_startup_settles_queued_parent_messages_without_attachment() {
 }
 
 #[tokio::test]
+async fn mailbox_delivery_closed_refusal_rechecks_resume_before_commit() {
+    if !isolated_parked_test("mailbox_delivery_closed_refusal_rechecks_resume_before_commit") {
+        return;
+    }
+    use mj_core::mailbox::delivery_machine::{self, DeliveryEffect, DeliveryEvent, DeliveryRow};
+    use mj_core::state::move_machine::{CloseKind, RecipientDisposition};
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    for reopen in [false, true] {
+        let id = if reopen {
+            "reopened-peer"
+        } else {
+            "closed-peer"
+        };
+        let mut session = parent_record(id, "peer");
+        session.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
+            archive_path: "fixture.hel.zip".into(),
+            sha256: "a".repeat(64),
+            created_at: "2026-08-09T12:00:00Z".into(),
+            event_frontier: 1,
+        }));
+        mj_controller::database::save_session(&session).unwrap();
+        let event = mj_core::mailbox::MailboxEvent {
+            key: format!("session-message-{id}"),
+            source: "session_message".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: mj_core::mailbox::MailboxEventBody::SessionMessage {
+                from: mj_core::mailbox::Sender::Session {
+                    id: "sender".into(),
+                    title: "sender".into(),
+                },
+                text: "hello".into(),
+            },
+        };
+        mj_controller::database::enqueue_mailbox_event(
+            &event.key,
+            id,
+            &serde_json::to_string(&event).unwrap(),
+            true,
+            false,
+        )
+        .unwrap();
+        session.state = SessionState::Stopped;
+        mj_controller::database::save_closed_session_with_close_kind(&session, CloseKind::Close)
+            .unwrap();
+        let mut machine = delivery_machine::recover(
+            id,
+            &[DeliveryRow {
+                key: event.key.clone(),
+            }],
+        );
+        delivery_machine::step(
+            &mut machine,
+            DeliveryEvent::Sweep {
+                attempt_id: "attempt".into(),
+            },
+        );
+        let ready = delivery_machine::step(
+            &mut machine,
+            DeliveryEvent::RecipientReady {
+                state: SessionState::Stopped,
+                disposition: RecipientDisposition::ClosedForGood,
+                refuse_closed: true,
+                failure: "closed".into(),
+            },
+        );
+        assert!(matches!(ready.as_slice(), [DeliveryEffect::Refuse(_)]));
+        if reopen {
+            session.state = SessionState::Running;
+            mj_controller::database::save_resumed_session(&session, None).unwrap();
+        }
+        assert_eq!(
+            crate::daemon::mailbox_delivery::commit_closed_refusal(&mut machine, id, "closed")
+                .await
+                .unwrap(),
+            !reopen
+        );
+        let state = mj_controller::database::mailbox_delivery_state(id, &event.key).unwrap();
+        if reopen {
+            assert_eq!(
+                state,
+                mj_controller::database::MailboxDeliveryState::Pending
+            );
+            assert!(matches!(
+                delivery_machine::step(
+                    &mut machine,
+                    DeliveryEvent::Sweep {
+                        attempt_id: "retry".into()
+                    }
+                )
+                .as_slice(),
+                [DeliveryEffect::PersistRow { .. }]
+            ));
+        } else {
+            assert_eq!(
+                state,
+                mj_controller::database::MailboxDeliveryState::Failed("closed".into())
+            );
+            assert!(
+                delivery_machine::step(
+                    &mut machine,
+                    DeliveryEvent::Sweep {
+                        attempt_id: "retry".into()
+                    }
+                )
+                .is_empty()
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn mailbox_delivery_keeps_peer_attempts_pending_for_recoverable_error() {
     if !isolated_parked_test("mailbox_delivery_keeps_peer_attempts_pending_for_recoverable_error") {
         return;

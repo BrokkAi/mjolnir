@@ -559,6 +559,7 @@ pub fn step(state: &mut RecipientDelivery, event: DeliveryEvent) -> Vec<Delivery
         DeliveryEvent::RowCommitFailed if state.phase == DeliveryPhase::Persisting => {
             state.phase = DeliveryPhase::Ready;
             state.blocked = Some(key.clone());
+            state.attempt_id = None;
             vec![DeliveryEffect::Wait { key }]
         }
         DeliveryEvent::AttemptResult(AttemptResult::Retry)

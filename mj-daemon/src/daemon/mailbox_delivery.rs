@@ -385,7 +385,7 @@ async fn deliver_session_events_with_machine(
         )
         .await
         {
-            Ok(MailboxEventDelivery::Accepted(ordinal)) => {
+            Ok(SweepDelivery::Delivery(MailboxEventDelivery::Accepted(ordinal))) => {
                 let DeliveryEffect::PersistRow {
                     key,
                     event:
@@ -429,7 +429,7 @@ async fn deliver_session_events_with_machine(
                     }
                 }
             }
-            Ok(MailboxEventDelivery::Pending(reason)) => {
+            Ok(SweepDelivery::Delivery(MailboxEventDelivery::Pending(reason))) => {
                 note_waiting(&session_id, &entry.event_key, created_at_ms, &reason, None);
                 let DeliveryEffect::Wait { key } = delivery_machine::step(
                     machine,
@@ -441,7 +441,7 @@ async fn deliver_session_events_with_machine(
                 };
                 return Some(key);
             }
-            Ok(MailboxEventDelivery::Discarded) => {
+            Ok(SweepDelivery::Delivery(MailboxEventDelivery::Discarded)) => {
                 delivery_machine::step(
                     machine,
                     DeliveryEvent::AttemptResult(AttemptResult::Discarded),
@@ -449,7 +449,28 @@ async fn deliver_session_events_with_machine(
                 tracing::debug!(%session_id, event_key = %entry.event_key, "mailbox event was discarded by /clear");
                 note_settled(&session_id, &entry.event_key, created_at_ms, "discarded");
             }
-            Ok(MailboxEventDelivery::Failed(reason)) => {
+            Ok(SweepDelivery::Closed(reason)) => {
+                match commit_closed_refusal(machine, &session_id, &reason).await {
+                    Ok(true) => {
+                        note_settled(&session_id, &entry.event_key, created_at_ms, "settled")
+                    }
+                    Ok(false) => {
+                        note_waiting(
+                            &session_id,
+                            &entry.event_key,
+                            created_at_ms,
+                            "recipient reopened; delivery will retry",
+                            None,
+                        );
+                        return Some(entry.event_key);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%session_id, event_key = %entry.event_key, %error, "closed recipient settlement failed; delivery will retry");
+                        return Some(entry.event_key);
+                    }
+                }
+            }
+            Ok(SweepDelivery::Delivery(MailboxEventDelivery::Failed(reason))) => {
                 let DeliveryEffect::PersistRow {
                     key,
                     event:
@@ -527,6 +548,43 @@ async fn deliver_session_events_with_machine(
     None
 }
 
+pub(crate) async fn commit_closed_refusal(
+    machine: &mut mj_core::mailbox::delivery_machine::RecipientDelivery,
+    session_id: &str,
+    reason: &str,
+) -> Result<bool> {
+    use mj_core::mailbox::delivery_machine::{
+        self, AttemptResult, DeliveryEffect, DeliveryEvent, RowEvent,
+    };
+    let Some(DeliveryEffect::PersistRow {
+        key,
+        event: RowEvent::Failed { reason, .. },
+    }) = delivery_machine::step(
+        machine,
+        DeliveryEvent::AttemptResult(AttemptResult::Failed(reason.to_owned())),
+    )
+    .pop()
+    else {
+        unreachable!("closed refusal must persist a row")
+    };
+    let session_id = session_id.to_owned();
+    let settled = mj_core::runtime::spawn_blocking(move || {
+        mj_controller::database::settle_mailbox_event_if_closed(&session_id, &key, &reason)
+    })
+    .await
+    .context("closed mailbox settlement task failed")
+    .and_then(|result| result);
+    delivery_machine::step(
+        machine,
+        if matches!(settled, Ok(true)) {
+            DeliveryEvent::RowCommitted
+        } else {
+            DeliveryEvent::RowCommitFailed
+        },
+    );
+    settled
+}
+
 /// Submit one durable event through the existing session actor. Callers may
 /// opt into unpark for deliberate parent-to-child messages; GitHub and the
 /// public events API always pass `false`.
@@ -570,6 +628,22 @@ pub(crate) async fn deliver_mailbox_event(
         (&command_id, &attempt_id),
     )
     .await
+    .map(|result| match result {
+        SweepDelivery::Delivery(delivery) => delivery,
+        SweepDelivery::Closed(reason) => MailboxEventDelivery::Failed(reason),
+    })
+}
+
+#[derive(Debug)]
+enum SweepDelivery {
+    Delivery(MailboxEventDelivery),
+    Closed(String),
+}
+
+impl From<MailboxEventDelivery> for SweepDelivery {
+    fn from(delivery: MailboxEventDelivery) -> Self {
+        Self::Delivery(delivery)
+    }
 }
 
 async fn deliver_mailbox_event_with_machine(
@@ -580,9 +654,9 @@ async fn deliver_mailbox_event_with_machine(
     unpark_parked: bool,
     machine: &mut mj_core::mailbox::delivery_machine::RecipientDelivery,
     (command_id, attempt_id): (&str, &str),
-) -> Result<MailboxEventDelivery> {
+) -> Result<SweepDelivery> {
     let Some(record) = state.session_record(session_id) else {
-        return Ok(pending("the daemon has no record of the session"));
+        return Ok(pending("the daemon has no record of the session").into());
     };
     let moving = if matches!(
         event.body,
@@ -608,14 +682,14 @@ async fn deliver_mailbox_event_with_machine(
         unpark: unpark_parked,
     };
     let (record, wake) = match delivery_machine::step(machine, observation).as_slice() {
-        [DeliveryEffect::HoldMoving] => return Ok(pending("the session is moving")),
-        [DeliveryEffect::HoldParked] => return Ok(pending("the session is parked")),
+        [DeliveryEffect::HoldMoving] => return Ok(pending("the session is moving").into()),
+        [DeliveryEffect::HoldParked] => return Ok(pending("the session is parked").into()),
         [DeliveryEffect::Unpark] => {
             let wake = std::sync::Arc::clone(&state)
                 .unpark_subagent(session_id.to_owned())
                 .await;
             let Some(record) = state.session_record(session_id) else {
-                return Ok(pending("the daemon has no record of the session"));
+                return Ok(pending("the daemon has no record of the session").into());
             };
             (record, wake)
         }
@@ -685,17 +759,19 @@ async fn deliver_mailbox_event_with_machine(
         },
     );
     if let [DeliveryEffect::Refuse(reason)] = readiness.as_slice() {
-        return Ok(MailboxEventDelivery::Failed(reason.clone()));
+        return Ok(SweepDelivery::Closed(reason.clone()));
     }
     wake?;
     match readiness.as_slice() {
-        [DeliveryEffect::Hold(reason)] => return Ok(MailboxEventDelivery::Pending(reason.clone())),
+        [DeliveryEffect::Hold(reason)] => {
+            return Ok(MailboxEventDelivery::Pending(reason.clone()).into());
+        }
         [DeliveryEffect::Proceed] => {}
         _ => unreachable!("recipient readiness has one effect"),
     }
 
     let Some(handle) = sessions.find_session(session_id.to_owned()).await? else {
-        return Ok(pending("the session manager does not hold the session"));
+        return Ok(pending("the session manager does not hold the session").into());
     };
     let view = handle.view();
     let protocol = published_worker_relay_protocol(&view);
@@ -717,9 +793,11 @@ async fn deliver_mailbox_event_with_machine(
     };
     match delivery_machine::step(machine, observed).as_slice() {
         [DeliveryEffect::Refuse(reason)] => {
-            return Ok(MailboxEventDelivery::Failed(reason.clone()));
+            return Ok(MailboxEventDelivery::Failed(reason.clone()).into());
         }
-        [DeliveryEffect::Hold(reason)] => return Ok(MailboxEventDelivery::Pending(reason.clone())),
+        [DeliveryEffect::Hold(reason)] => {
+            return Ok(MailboxEventDelivery::Pending(reason.clone()).into());
+        }
         [DeliveryEffect::Proceed] => {}
         _ => unreachable!("worker observation has one effect"),
     }
@@ -734,7 +812,7 @@ async fn deliver_mailbox_event_with_machine(
     .await
     .context("mailbox attempt task failed")??;
     if !started {
-        return Ok(MailboxEventDelivery::Discarded);
+        return Ok(MailboxEventDelivery::Discarded.into());
     }
     let [DeliveryEffect::Submit { .. }] =
         delivery_machine::step(machine, DeliveryEvent::AttemptRecorded).as_slice()
@@ -754,7 +832,7 @@ async fn deliver_mailbox_event_with_machine(
         .await
         .context("quota continuation acknowledgement timed out")?;
         return match result {
-            Ok(ordinal) => Ok(MailboxEventDelivery::Accepted(ordinal)),
+            Ok(ordinal) => Ok(MailboxEventDelivery::Accepted(ordinal).into()),
             Err(error)
                 if error
                     .downcast_ref::<mj_controller::session_manager::SubmitRefusalCode>()
@@ -764,14 +842,15 @@ async fn deliver_mailbox_event_with_machine(
             {
                 Ok(MailboxEventDelivery::Failed(
                     "The child's quota stop was superseded by newer work.".into(),
-                ))
+                )
+                .into())
             }
             Err(error) => Err(error),
         };
     }
     prepare_review_or_report(&mut event, protocol.expect("worker protocol was checked"));
     match tokio::time::timeout(DELIVERY_TIMEOUT, handle.deliver_mailbox_event(event)).await {
-        Ok(result) => result,
+        Ok(result) => result.map(Into::into),
         Err(_) => anyhow::bail!("mailbox command acknowledgement timed out"),
     }
 }
