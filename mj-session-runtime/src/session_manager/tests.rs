@@ -4389,6 +4389,101 @@ async fn mailbox_fenced_receipt_waits_for_reconnect_clear() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn mailbox_fenced_terminal_outcomes_remain_visible() {
+    use crate::mailbox_outbox::MailboxEventDelivery;
+    const CHILD: &str = "MJ_TEST_FENCED_MAILBOX_TERMINAL";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "mailbox_fenced_terminal_outcomes_remain_visible");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let target = leased_relay_target(root.path());
+    let gate = crate::database::test_fixtures::worker_test_gate();
+    let hold = gate.acquire_close_kind(
+        LEASED_RELAY_SESSION,
+        mj_core::state::move_machine::CloseKind::Close,
+    );
+    let (commands, mut commands_rx) = mpsc::channel(8);
+    let (view_tx, view) = watch::channel(ManagedSessionView::default());
+    let (mut updates, _updates_rx) = coalesced_update_channel();
+    updates.session_gate = gate;
+    let handle = ManagedSessionHandle {
+        session_id: LEASED_RELAY_SESSION.into(),
+        commands,
+        releases: mpsc::unbounded_channel().0,
+        view,
+    };
+    let actor = mj_core::runtime::spawn(async move {
+        let mut connection = None;
+        let mut repair_waiting = None;
+        while let Some(ActorCommand::Submit {
+            queued_at,
+            command_id,
+            command,
+            reply,
+        }) = commands_rx.recv().await
+        {
+            actor::deliver_submit(
+                &target,
+                &mut connection,
+                DeferredSubmit {
+                    queued_at,
+                    command_id,
+                    command,
+                    reply,
+                },
+                &view_tx,
+                &updates,
+                &mut repair_waiting,
+            )
+            .await;
+        }
+        assert!(connection.is_none());
+    });
+    for (key, reason, expected) in [
+        (
+            "discarded-event",
+            crate::database::MAILBOX_CLEARED_REASON,
+            MailboxEventDelivery::Discarded,
+        ),
+        (
+            "failed-event",
+            "unsupported by worker",
+            MailboxEventDelivery::Failed("unsupported by worker".into()),
+        ),
+    ] {
+        let event = mj_core::mailbox::MailboxEvent {
+            key: key.into(),
+            source: "test".into(),
+            wake: false,
+            created_at_ms: 1,
+            body: mj_core::mailbox::MailboxEventBody::PlainText { text: key.into() },
+        };
+        crate::database::enqueue_mailbox_event(
+            key,
+            LEASED_RELAY_SESSION,
+            &serde_json::to_string(&event).unwrap(),
+            false,
+            false,
+        )
+        .unwrap();
+        crate::database::mark_mailbox_event_failed(key, reason).unwrap();
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(5), handle.deliver_mailbox_event(event))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(outcome, expected);
+    }
+    drop(hold);
+    drop(handle);
+    actor.await.unwrap();
+}
+
+#[cfg(unix)]
 // Hard-won: 2b74434f9: stale delivery batches and reconnects could restore pre-clear mailbox messages.
 #[tokio::test]
 async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches() {

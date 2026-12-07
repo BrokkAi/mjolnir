@@ -289,13 +289,6 @@ impl ManagedSessionHandle {
             .await?;
         match pending.response.await.context("session manager stopped")? {
             Ok(ordinal) => Ok(MailboxEventDelivery::Accepted(ordinal)),
-            Err(failure) if failure.submission_fenced => {
-                if !failure.unconfirmed && !failure.refused {
-                    Ok(MailboxEventDelivery::Pending(failure.failure.message))
-                } else {
-                    Err(anyhow::anyhow!(failure.failure.message))
-                }
-            }
             Err(failure) => {
                 let session_id = self.session_id.clone();
                 let status = mj_core::runtime::spawn_blocking(move || {
@@ -308,13 +301,19 @@ impl ManagedSessionHandle {
                     MailboxDeliveryState::Failed(reason) => {
                         Ok(MailboxEventDelivery::Failed(reason))
                     }
-                    MailboxDeliveryState::Accepted(ordinal) => {
+                    // A fence can skip relay catch-up, so a stored receipt may
+                    // have been discarded by a /clear not yet imported.
+                    MailboxDeliveryState::Accepted(ordinal) if !failure.submission_fenced => {
                         Ok(MailboxEventDelivery::Accepted(ordinal))
                     }
-                    MailboxDeliveryState::Pending if !failure.unconfirmed && !failure.refused => {
+                    MailboxDeliveryState::Accepted(_) | MailboxDeliveryState::Pending
+                        if !failure.unconfirmed && !failure.refused =>
+                    {
                         Ok(MailboxEventDelivery::Pending(failure.failure.message))
                     }
-                    MailboxDeliveryState::Pending => Err(anyhow::anyhow!(failure.failure.message)),
+                    MailboxDeliveryState::Accepted(_) | MailboxDeliveryState::Pending => {
+                        Err(anyhow::anyhow!(failure.failure.message))
+                    }
                 }
             }
         }
