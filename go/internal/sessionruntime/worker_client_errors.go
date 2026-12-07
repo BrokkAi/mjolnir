@@ -3,6 +3,9 @@
 package sessionruntime
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -29,18 +32,35 @@ type RelayRejected struct {
 }
 
 func (e *RelayRejected) Error() string {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayRejected::fmt")
+	return fmt.Sprintf("relay rejected request (%s): %s", relayErrorCodeDebug(e.Err.Code), e.Err.Message)
+}
+
+// relayErrorCodeDebug is `{:?}` of a RelayErrorCode: the variant's name.
+func relayErrorCodeDebug(code core.RelayErrorCode) string {
+	switch code {
+	case core.RelayErrorCodeIncompatibleProtocol:
+		return "IncompatibleProtocol"
+	case core.RelayErrorCodeInvalidRequest:
+		return "InvalidRequest"
+	case core.RelayErrorCodeInvalidState:
+		return "InvalidState"
+	case core.RelayErrorCodeDesynchronized:
+		return "Desynchronized"
+	case core.RelayErrorCodeInternal:
+		return "Internal"
+	}
+	return string(code)
 }
 
 func (e *RelayRejected) IsDesynchronized() bool {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayRejected::is_desynchronized")
+	return e.Err.Code == core.RelayErrorCodeDesynchronized
 }
 
 // IsRetryable is whether the relay itself said the same request could
 // succeed later. Validation rejections say no; transient internal failures
 // say yes.
 func (e *RelayRejected) IsRetryable() bool {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayRejected::is_retryable")
+	return e.Err.Retryable
 }
 
 // LiveBaselineUnsupported is a capability refusal, contextualized differently
@@ -48,7 +68,7 @@ func (e *RelayRejected) IsRetryable() bool {
 type LiveBaselineUnsupported struct{}
 
 func (LiveBaselineUnsupported) Error() string {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs LiveBaselineUnsupported::fmt")
+	return "this worker cannot provide a live recovery baseline; restart that worker on the current binary, then adopt"
 }
 
 // RelayTransportDead is a relay transport that can no longer carry requests:
@@ -65,28 +85,29 @@ type RelayTransportDead struct {
 }
 
 func (e *RelayTransportDead) Error() string {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayTransportDead::fmt")
+	return e.Message
 }
 
 func NewRelayTransportDead(message string) *RelayTransportDead {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayTransportDead::new")
+	return &RelayTransportDead{Message: message}
 }
 
 // RelayTransportDeadFromIO marks an I/O failure on the relay's pipes. The
 // marker reports exactly what the I/O error reported, so it adds a type
 // without adding text.
 func RelayTransportDeadFromIO(err error, kind ExchangeKind) *RelayTransportDead {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayTransportDead::from_io")
+	return RelayTransportDeadDuringExchange(err.Error(), kind)
 }
 
 func RelayTransportDeadDuringExchange(message string, kind ExchangeKind) *RelayTransportDead {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayTransportDead::during_exchange")
+	return &RelayTransportDead{Message: message, HandshakeFailed: kind == ExchangeKindHandshake}
 }
 
 // RelayTransportDeadMarks is whether this error, or any cause behind it, is a
 // dead relay transport.
 func RelayTransportDeadMarks(err error) bool {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayTransportDead::marks")
+	var dead *RelayTransportDead
+	return errors.As(err, &dead)
 }
 
 // RelayTransportDeadMarksFailedHandshake is whether the worker was reachable
@@ -95,7 +116,8 @@ func RelayTransportDeadMarks(err error) bool {
 // proxy can be waiting on a loaded container runtime or filesystem, which
 // restarting only worsens.
 func RelayTransportDeadMarksFailedHandshake(err error) bool {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs RelayTransportDead::marks_failed_handshake")
+	var dead *RelayTransportDead
+	return errors.As(err, &dead) && dead.HandshakeFailed
 }
 
 // ExchangeKind is whether an exchange is the handshake that proves the
@@ -120,7 +142,7 @@ type ConnectFailure struct {
 }
 
 func PlainConnectFailure(err error) ConnectFailure {
-	panic("unported: mj-session-runtime/src/worker_client/errors.rs ConnectFailure::plain")
+	return ConnectFailure{Err: err}
 }
 
 // Error is the wrapped error's text, so a ConnectFailure is an error.
