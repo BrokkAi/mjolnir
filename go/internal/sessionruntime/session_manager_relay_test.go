@@ -707,7 +707,7 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 	defer writer.Shutdown()
 	RegisterLeasedRelaySession()
 	root := t.TempDir()
-	usage := core.SessionCpuUsage{RecentPermille: 230, HourlyPermille: 100, HourlyCoveredSecs: 20, OnlineCpus: 4}
+	usage := core.SessionCpuUsage{Scope: core.CpuSampleScopeProcessTree, RecentPermille: 230, HourlyPermille: 100, HourlyCoveredSecs: 20, OnlineCpus: 4}
 	encoded, err := core.SerdeJSON(usage)
 	if err != nil {
 		t.Fatal(err)
