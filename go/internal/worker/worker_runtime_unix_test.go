@@ -695,6 +695,7 @@ func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) 
 func preparationStartedServices(t *testing.T, root string, relay *RelayCell, commands *commandChannel) preparedConnectionServices {
 	return preparedConnectionServices{
 		commands: commands,
+		quiesce:  newQuiesceQueue(),
 		reviewer: &reviewCapture{
 			SessionID:             "preparation-test",
 			Cwd:                   root,
@@ -2066,6 +2067,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	preparation := core.NewWatch(preparationSnapshot{
 		services: &preparedConnectionServices{
 			commands: newCommandChannel(1),
+			quiesce:  newQuiesceQueue(),
 			reviewer: &reviewCapture{
 				SessionID:             "session-1",
 				Cwd:                   root,
@@ -2222,6 +2224,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		state: core.HarnessPreparationStarted{},
 		services: &preparedConnectionServices{
 			commands: commands,
+			quiesce:  newQuiesceQueue(),
 			reviewer: &reviewCapture{
 				SessionID:             "session-1",
 				Cwd:                   root,
@@ -2995,5 +2998,49 @@ func TestDaemonReturnWakeSeparatesRetryableAndUnknownOutcomeTools(t *testing.T) 
 	}
 	if !strings.Contains(text, "before retrying a mutation") {
 		t.Fatal(text)
+	}
+}
+
+func TestControlSocketModeAndLongPathGuardCleanup(t *testing.T) {
+	// The test changes the working directory, so it runs alone in a child
+	// process of the test binary, as the Rust test runs current_exe.
+	if _, inChild := quiesceChildModes(t, "TestControlSocketModeAndLongPathGuardCleanup",
+		"MJ_SOCKET_GUARD_TEST_CHILD", "1"); !inChild {
+		return
+	}
+	temp := t.TempDir()
+	if err := os.Chdir(temp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("control.sock", []byte("keep"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	root := temp
+	for len(root) < 200 {
+		root = filepath.Join(root, "nested-directory-component")
+	}
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(root, "control.sock")
+	listener, guard, err := publishControlSocket(root, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("mode %o", mode)
+	}
+	// The listener and the guard are dropped in Rust's order.
+	listener.Close()
+	guard.Drop()
+	if _, err := os.Stat(socket); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the socket outlived its guard: %v", err)
+	}
+	if kept, err := os.ReadFile("control.sock"); err != nil || string(kept) != "keep" {
+		t.Fatalf("the relative control.sock was touched: %q, %v", kept, err)
 	}
 }

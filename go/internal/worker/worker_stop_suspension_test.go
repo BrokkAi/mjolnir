@@ -351,9 +351,6 @@ func processAlive(child *exec.Cmd) bool {
 }
 
 func TestMismatchedCaptureRefusalKeepsUnrelatedMarkedProcessAlive(t *testing.T) {
-	if !suspendSupported() {
-		t.Skip("checkout quiescence needs a subreaper")
-	}
 	root := t.TempDir()
 	unrelated, err := core.NewSessionID()
 	if err != nil {

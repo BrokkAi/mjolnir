@@ -447,6 +447,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				})
 			}
 			if arrival == readyThenClear {
+				relay.Close()
 				replay, err := DurableRelayOpen(temp, "startup-race", "1.0.0")
 				if err != nil {
 					t.Fatal(err)
@@ -1098,6 +1099,7 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 		if err := durable.failTurnAssessment(pending.Revision, "classifier_failed"); err != nil {
 			t.Fatal(err)
 		}
+		durable.Shutdown()
 		durable, err = DurableRelayOpen(temp, verdictTestsSessionID, "test")
 		if err != nil {
 			t.Fatal(err)

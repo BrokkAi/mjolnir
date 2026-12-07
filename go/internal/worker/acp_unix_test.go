@@ -1114,6 +1114,7 @@ func assertUnusedNativeSessionIsReplaced(t *testing.T, harness core.HarnessKind,
 	if _, err := relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "missing-thread"}); err != nil {
 		t.Fatal(err)
 	}
+	relay.Shutdown()
 	statePath := filepath.Join(root, core.RelayStateFile)
 	contents, err := os.ReadFile(statePath)
 	if err != nil {
@@ -2417,7 +2418,7 @@ for line in sys.stdin:
         res = {"protocolVersion": 1}
     elif req["method"] == "session/new":
         Path("mcp.json").write_text(json.dumps(req["params"]["mcpServers"]))
-        res = {"sessionId": "reload-tools", "modes": {"currentModeId": "agent", "availableModes": [{"id": "auto", "name": "Auto"}, {"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}]}}
+        res = {"sessionId": "reload-tools", "configOptions": [{"id":"model", "name":"Model", "category":"model", "type":"select", "currentValue":"m:minimax:MiniMax-M4:v:", "options":[{"value":"m:minimax:MiniMax-M4:v:","name":"M4"},{"value":"m:minimax:MiniMax-M4:v:thinking","name":"M4 · thinking"}]}], "modes": {"currentModeId": "agent", "availableModes": [{"id": "auto", "name": "Auto"}, {"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}]}}
     else:
         res = {}
     print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
@@ -2430,13 +2431,14 @@ for line in sys.stdin:
 	socket := workerSocket(core.SubagentMcpRoleParent)
 	socket.ReviewTools = true
 	socket.ProfileRegistration = true
+	socket.Path = filepath.Join(temp, "mcp.sock")
 	initial := socket
 	spec.SubagentMCPSocket = &initial
 	requests := make(chan CommandRequest, 8)
 	eventsQueue := newRuntimeEventQueue(32)
 	events := eventsQueue.receiver()
 	runtime := acpTestsStartRun(spec, requests, eventsQueue)
-	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindAntigravity, core.HarnessKindCodex} {
+	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindAntigravity, core.HarnessKindCodex, core.HarnessKindMcode} {
 		if harness != core.HarnessKindClaude {
 			config := launchConfig(temp)
 			config.Cwd = temp
@@ -2455,7 +2457,7 @@ for line in sys.stdin:
 				Resolved:              newReloadAck(resolution),
 			}
 			if outcome := acpTestsAwaitResolution(t, resolution, "the reload did not resolve"); outcome.Kind != ReloadResolutionStarted {
-				t.Fatalf("%+v", outcome)
+				t.Fatalf("%s: %+v", harness, outcome)
 			}
 		}
 		for {
@@ -2463,7 +2465,18 @@ for line in sys.stdin:
 			if closed || timedOut {
 				t.Fatalf("%s: the session was not configured", harness)
 			}
-			if _, ok := event.(core.RuntimeEventSessionConfigured); ok {
+			if configured, ok := event.(core.RuntimeEventSessionConfigured); ok {
+				choices := core.SessionConfigChoices(configured.ConfigOptions, "model")
+				if len(choices) < 2 {
+					t.Fatalf("%s: model choices %+v", harness, choices)
+				}
+				if harness == core.HarnessKindMcode {
+					if choices[0].Name != "M4 · default" || choices[1].Name != "M4" {
+						t.Fatalf("%s: model names %q, %q", harness, choices[0].Name, choices[1].Name)
+					}
+				} else if choices[0].Name != "M4" || choices[1].Name != "M4 · thinking" {
+					t.Fatalf("%s: model names %q, %q", harness, choices[0].Name, choices[1].Name)
+				}
 				break
 			}
 		}
@@ -2483,7 +2496,7 @@ for line in sys.stdin:
 					break
 				}
 			}
-			if (server != nil) != (harness == core.HarnessKindAntigravity) {
+			if (server != nil) != (harness == core.HarnessKindAntigravity || harness == core.HarnessKindMcode) {
 				t.Fatalf("%s: %s offered %v: %s", harness, name, server != nil, written)
 			}
 			if harness != core.HarnessKindAntigravity {

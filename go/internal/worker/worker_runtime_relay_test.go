@@ -2298,6 +2298,7 @@ func TestKimiDiagnosticIsEnrichedBeforeDurableCompletion(t *testing.T) {
 			}
 		})
 	}
+	relay.Close()
 	reopened := runtimeRelayOpen(t, root, "1.0.0")
 	found := false
 	for _, event := range runtimeRelayEvents(t, reopened) {
@@ -2362,6 +2363,7 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 		runtimeRelayMust(t, err)
 	}
 
+	relay.Close()
 	reopened := runtimeRelayOpen(t, root, "1.0.0")
 	events := runtimeRelayEvents(t, reopened)
 	warnings := []string{}
@@ -2426,6 +2428,7 @@ func TestKimiTurnUsageIsRecordedFromNativeRecords(t *testing.T) {
 	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
 	_, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
 	runtimeRelayMust(t, err)
+	relay.Close()
 	reopened := runtimeRelayOpen(t, root, "1.0.0")
 	var usage *core.TokenUsage
 	for _, event := range runtimeRelayEvents(t, reopened) {
@@ -3495,6 +3498,7 @@ func TestARejectedSessionModeChangeReportsTheFailureAndLeavesTheModeAlone(t *tes
 	})
 }
 
+// Wait for the event: the serialized writer and durable SQLite commit have no time bound.
 func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testing.T) {
 	request := core.RelayRequestSubmit{CommandID: "restore-mode", Command: core.RelayCommandRestoreExecutionMode{}}
 	if core.RelayRequestSupportedAt(request, 27) {
@@ -3524,9 +3528,16 @@ func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testi
 		StopReason: "end_turn",
 		Usage:      nil,
 	})
-	restore, ok := runtimeRelayCommandWithin(t, commands, time.Second).(CommandRequestRestoreExecutionMode)
+	var observed CommandRequest
+	select {
+	case observed = <-commands.receiver():
+	case <-coordinator.Done():
+		result, _ := coordinator.Join(context.Background())
+		t.Fatalf("relay coordinator exited before restoring execution mode: %v", result)
+	}
+	restore, ok := observed.(CommandRequestRestoreExecutionMode)
 	if !ok || restore.RequestID != "restore-mode" {
-		t.Fatalf("expected the mode restoration, got %#v", restore)
+		t.Fatalf("expected the mode restoration, got %#v", observed)
 	}
 	runtimeRelayEmit(t, events, core.RuntimeEventConfigApplied{
 		RequestID:     "restore-mode",
@@ -3543,6 +3554,7 @@ func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testi
 	runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
 	events.close()
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
+	relay.Close()
 	reopened := runtimeRelayOpen(t, temp, "1.0.0")
 	if got := reopened.OperationalState().Config["mode"]; got != "auto" {
 		t.Fatalf("reopened mode = %q", got)
@@ -3703,6 +3715,7 @@ func TestTypedAcpObservationsAreJournaled(t *testing.T) {
 	if got := runtimeRelayOperationalState(relay).SteeringSupported; got != nil {
 		t.Fatalf("steering supported after readiness cleared = %v", *got)
 	}
+	relay.Close()
 	reopened := runtimeRelayOpen(t, temp, "1.0.0")
 	if got := reopened.OperationalState().SteeringSupported; got != nil {
 		t.Fatalf("reopened steering supported = %v", *got)
@@ -4262,12 +4275,13 @@ func TestHarnessExitDuringATurnReleasesHeldPromptAfterWorkerRecovery(t *testing.
 		t.Fatal("Stopped leaves recovery to close the turn")
 	}
 
+	relay.Close()
 	recovered := runtimeRelayOpen(t, temp, "1.0.0")
 	recovered.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
 	_, err := recovered.RecordObservation(core.RelayObservationSessionRestarted{})
 	runtimeRelayMust(t, err)
 	relay = newTestRelayCell(t, recovered)
-	events, eventRx = runtimeEventChannel()
+	events, _ = runtimeEventChannel()
 	wakes = newDispatchWakeChannel()
 	commands = newCommandChannel(4)
 	coordinator, stopRecovered := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
@@ -5496,6 +5510,7 @@ func TestDaemonRestartServesAClosedRelayWithoutStartingAcp(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayClosedRelay(t, temp, "barrier-before-restart-close", "closed restart test", "close-before-daemon-restart")
 	closedFrontier := durable.LatestOrdinal()
+	durable.Shutdown()
 
 	config := launchConfig("profile-home-that-must-not-be-used")
 	config.BridgeCommand = filepath.Join(temp, "missing-acp-bridge")
@@ -5567,6 +5582,7 @@ func TestDaemonRestartRecordsOneMarkerAfterRecoveringInFlightWork(t *testing.T) 
 		t.Fatalf("claimed = %#v", claimed)
 	}
 
+	relay.Shutdown()
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.Cwd = temp
 	expectDaemonLaunchFailure(t, root, config)
@@ -5711,6 +5727,8 @@ func TestARestoredNeverPromptedSessionMayReplaceItsNativeSession(t *testing.T) {
 			if got := relay.NativeSessionMayHaveHistory(); got != !nativeSessionUnused {
 				t.Fatalf("unused=%v: may have history = %v", nativeSessionUnused, got)
 			}
+			// The worker's relay goes out of scope when its start ends.
+			relay.Shutdown()
 		}
 
 		relay := runtimeRelayOpen(t, root, "1.0.0")
@@ -5778,6 +5796,7 @@ func TestACodexResumeLaunchesItsBridgeOnTheAcceptedModel(t *testing.T) {
 		[2]string{"deepseek-flash", "Flash"},
 		[2]string{"deepseek-v4-pro", "Pro"},
 	), "deepseek-flash")
+	relay.Shutdown()
 
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.Cwd = temp
@@ -5812,6 +5831,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 				[2]string{*accepted, "Accepted"},
 				[2]string{"gpt-6-luna", "Luna"},
 			), *accepted)
+			relay.Shutdown()
 		}
 		config := launchConfig(filepath.Join(temp, "profile"))
 		config.Cwd = temp
@@ -6588,7 +6608,9 @@ func TestAUsedNativeSessionIsReportedAsUsedAfterAWorkerRestart(t *testing.T) {
 	runtimeRelaySessionOpened(t, relay, "used", false)
 	// What the ACP layer reports when the agent sends content or a prompt is
 	// transmitted.
-	runtimeRelayRecord(t, newTestRelayCell(t, relay), map[string]core.RelayCommand{}, core.RuntimeEventNativeSessionUsed{})
+	cell := newTestRelayCell(t, relay)
+	runtimeRelayRecord(t, cell, map[string]core.RelayCommand{}, core.RuntimeEventNativeSessionUsed{})
+	cell.Close()
 	reopened := runtimeRelayOpen(t, temp, "1.0.0")
 	if !reopened.NativeSessionMayHaveHistory() {
 		t.Fatal("a used native session was forgotten across a restart")
@@ -7945,13 +7967,14 @@ func runtimeRelayOpenForCheckpoint(t *testing.T, root string) *DurableRelay {
 
 func TestCheckpointOnlyRestartReleasesAnAbandonedBarrierAndPreservesAnAcceptedClose(t *testing.T) {
 	temp := t.TempDir()
-	runtimeRelayOpen(t, temp, "1.0.0")
+	runtimeRelayOpen(t, temp, "1.0.0").Shutdown()
 	relay := runtimeRelayOpenForCheckpoint(t, temp)
 	runtimeRelayTestsSubmit(t, relay, "abandoned-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
 	runtimeRelayMust(t, relay.DispatchCheckpointOnly())
 	if relay.OperationalState().CheckpointReady == nil {
 		t.Fatal("the barrier is not ready")
 	}
+	relay.Shutdown()
 	relay = runtimeRelayOpenForCheckpoint(t, temp)
 	if relay.OperationalState().CheckpointReady != nil {
 		t.Fatal("a restart kept the abandoned barrier")
@@ -7970,6 +7993,7 @@ func TestCheckpointOnlyRestartReleasesAnAbandonedBarrierAndPreservesAnAcceptedCl
 	if got := relay.OperationalState().Execution; got != core.RelayExecutionStateClosing {
 		t.Fatalf("execution = %q", got)
 	}
+	relay.Shutdown()
 	relay = runtimeRelayOpenForCheckpoint(t, temp)
 	runtimeRelayMust(t, relay.DispatchCheckpointOnly())
 	if got := relay.OperationalState().Execution; got != core.RelayExecutionStateClosed {
@@ -8241,6 +8265,7 @@ func TestAWorkerBindsItsSocketsUnderARootLongerThanSunPath(t *testing.T) {
 	// record one observation to write it.
 	durable := runtimeRelayOpen(t, root, "1.0.0")
 	runtimeRelaySessionOpened(t, durable, "saved-native-session", true)
+	durable.Shutdown()
 
 	config := launchConfig("profile-home-that-must-not-be-used")
 	config.RunMode = core.WorkerRunModeCheckpointOnly
@@ -11849,6 +11874,8 @@ func TestLiveCkptSeedRunningPromptRestart(t *testing.T) {
 	}
 }
 
+// Hard-won: 538c97179: reading quiescence through the relay writer stalled an
+// empty hook drain behind a sync write.
 func TestInjectedSyncStallDoesNotBlockEmptyClaudeOrCodexHook(t *testing.T) {
 	for _, tc := range []struct {
 		policy HarnessTurnPolicy

@@ -553,6 +553,7 @@ func TestReloadCommitReadyAfterBootSettlesTheDurableHold(t *testing.T) {
 	if err := durable.markInPlaceHarnessCommitted("move", store); err != nil {
 		t.Fatal(err)
 	}
+	durable.Shutdown()
 	reopened, err := DurableRelayOpen(root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)

@@ -1304,6 +1304,7 @@ func (f *antigravityReloadFixture) finish(t *testing.T) {
 }
 
 // Hard-won: a5eed662d: switching in place left the task monitor bound to the startup harness.
+// Hard-won: 2cb09a6ef: the fixture switched to idle before the monitor saw running.
 func TestAntigravityInPlaceAttachesSqliteMonitorAndDropsItOnSwitchAway(t *testing.T) {
 	temp := antigravityDispatchTempDir(t)
 	databases := createAntigravityDispatchDatabases(t, temp)
@@ -1328,9 +1329,17 @@ func TestAntigravityInPlaceAttachesSqliteMonitorAndDropsItOnSwitchAway(t *testin
 		}
 	}
 	databases.setSummary(t, antigravityDispatchRunning, false)
-	antigravityDispatchWaitState(t, fixture.relay, func(state *core.RelayOperationalState) bool {
-		return state.BackgroundWorkKnown != nil && *state.BackgroundWorkKnown
-	})
+	// The monitor must see the running summary before idle replaces it.
+	sawRunning := func() bool {
+		var saw bool
+		fixture.relay.Read(func(guard *DurableRelay) { saw = guard.antigravityWork.harnessTurnSawRunning })
+		return saw
+	}
+	for deadline := time.Now().Add(5 * time.Second); !sawRunning(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("monitor did not observe the running summary")
+		}
+	}
 	databases.setSummary(t, antigravityDispatchIdle, false)
 	antigravityDispatchWaitState(t, fixture.relay, func(state *core.RelayOperationalState) bool { return state.HarnessTurn == nil })
 
@@ -1867,6 +1876,94 @@ func antigravityDispatchJSONValue(t *testing.T, value any) any {
 		t.Fatal(err)
 	}
 	return decoded
+}
+
+func TestAntigravityReserveSuspendPreservesTransientBusyDecision(t *testing.T) {
+	temp := antigravityDispatchTempDir(t)
+	createAntigravityDispatchDatabases(t, temp)
+	relay := antigravityDispatchRelay(t, filepath.Join(temp, "relay"))
+	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
+	defer monitor.close()
+	relay.Write(func(guard *DurableRelay) {
+		if err := guard.AntigravityTasksUnavailable(); err != nil {
+			t.Fatal(err)
+		}
+		if check, _ := guard.reserveIdleAntigravityCheck("suspend-command", true, nil); check != reserveIdleRefreshFirst {
+			t.Fatalf("check %v", check)
+		}
+	})
+	antigravityDispatchRefresh(t, monitor, relay)
+	relay.Write(func(guard *DurableRelay) {
+		if check, _ := guard.reserveIdleAntigravityCheck("suspend-command", true, nil); check != reserveIdleRefreshFirst {
+			t.Fatalf("check %v", check)
+		}
+		guard.noteTaskSettled()
+		check, reason := guard.reserveIdleAntigravityCheck("suspend-command", true, nil)
+		if _, running := reason.(core.SuspendBusyReasonRunningOrStartingTurn); check != reserveIdleRefuseSuspend || !running {
+			t.Fatalf("check %v, reason %#v", check, reason)
+		}
+	})
+}
+
+func TestAntigravityReserveSuspendSkipsRefreshWithoutLiveHarness(t *testing.T) {
+	var failed core.HarnessPreparation = core.HarnessPreparationFailed{
+		Step: "start-bridge", Error: "bridge failed to open", AtMs: 1,
+	}
+	for _, checkpointOnly := range []bool{true, false} {
+		temp := antigravityDispatchTempDir(t)
+		root := filepath.Join(temp, "relay")
+		var inner *DurableRelay
+		var err error
+		if checkpointOnly {
+			opened, openErr := DurableRelayOpen(root, session, "test")
+			if openErr != nil {
+				t.Fatal(openErr)
+			}
+			if err := opened.flushForCleanShutdown(); err != nil {
+				t.Fatal(err)
+			}
+			opened.Shutdown()
+			inner, err = DurableRelayOpenForCheckpoint(root, session, "test")
+		} else {
+			inner, err = DurableRelayOpen(root, session, "test")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		setVerdictHarness(t, inner, core.HarnessKindAntigravity)
+		inner.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
+		inner.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
+		relay := NewRelayCell(inner)
+		var preparation core.HarnessPreparation
+		if !checkpointOnly {
+			preparation = failed
+		}
+		relay.Write(func(guard *DurableRelay) {
+			guard.setAcpReady(false)
+			if err := guard.AntigravityTasksUnavailable(); err != nil {
+				t.Fatal(err)
+			}
+			for _, suspend := range []bool{true, false} {
+				if check, _ := guard.reserveIdleAntigravityCheck("suspend-command", suspend, preparation); check != reserveIdleProceedDirectly {
+					t.Fatalf("checkpoint_only=%v suspend=%v: check %v", checkpointOnly, suspend, check)
+				}
+			}
+			response := guard.handleWithPreparation(core.RelayRequestEnvelope{
+				RequestID:       "reserve",
+				ProtocolVersion: core.RelayProtocolVersion,
+				Request:         core.RelayRequestReserveSuspendIdle{CommandID: "suspend-command"},
+			}, nil, preparation)
+			ok, isOk := response.Body.(core.RelayResponseBodyOk)
+			var reservation core.RelayResponsePayloadSuspendReservation
+			if isOk {
+				reservation, isOk = ok.Payload.(core.RelayResponsePayloadSuspendReservation)
+			}
+			if !isOk || reservation.Ordinal == nil || reservation.Refused != nil {
+				t.Fatalf("checkpoint_only=%v: %#v", checkpointOnly, response)
+			}
+		})
+		relay.Close()
+	}
 }
 
 func TestAntigravityBlockedScanKeepsCoordinatorEventsResponsiveAndCoalescesWaiters(t *testing.T) {

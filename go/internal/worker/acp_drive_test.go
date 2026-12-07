@@ -28,11 +28,13 @@ import (
 func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) (SessionRestart, error) {
 	var firstReplacedUnusedNativeSessionID *string
 	var pendingReloadAck *reloadAck
+	mcodeStaleTurnRestarted := false
 	return driveBridge(ctx, transport, spec, requests, events, opened, BridgeSessionOpen{
 		replacingPreviousBridge:            replacingPreviousBridge,
 		replaceUnusedCodexThread:           shouldReplaceUnusedCodexThread(&spec),
 		firstReplacedUnusedNativeSessionID: &firstReplacedUnusedNativeSessionID,
 		pendingReloadAck:                   &pendingReloadAck,
+		mcodeStaleTurnRestarted:            &mcodeStaleTurnRestarted,
 	})
 }
 
