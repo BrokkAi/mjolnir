@@ -1,0 +1,212 @@
+// Port of mj-review-host/src/review_host/environment.rs.
+
+package reviewhost
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// ReviewEnvironment is the controller operations a review needs to select and
+// run its child.
+//
+// It is an interface so the host's own tests can drive a whole review without
+// a container, a harness, or the developer's own `config.toml`. The daemon
+// installs ControllerEnvironment, which loads the real controller.
+//
+// Every error is the String of Rust's `Result<_, String>`: a sentence for a
+// person or the log. Rust's trait has default bodies for some methods; Go's
+// interface lists them all, and an implementation embeds
+// ReviewEnvironmentDefaults for the defaults that stand alone and calls
+// DefaultSaveReviewerOutcome and DefaultCloseReview for the two that go
+// through SaveState.
+type ReviewEnvironment interface {
+	// Check refuses, with a sentence for a person, when this session cannot
+	// be reviewed under profile.
+	Check(sessionID, profile string) error
+
+	// ReviewRefusal refuses a session whose project source cannot be
+	// reviewed even before asking the worker to capture a delta. Blocking:
+	// production reads the accepted project snapshot from the controller
+	// database. Default: nil.
+	ReviewRefusal(sessionID string) error
+
+	// Resolve chooses the reviewers. A cancelled review ends ctx.
+	Resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, config core.ReviewConfig) ([]core.ResolvedReviewSettings, error)
+
+	// ResolveChoice resolves one model choice, such as the brief writer's,
+	// to a profile.
+	ResolveChoice(ctx context.Context, choice core.SubagentChoice) (core.ResolvedReviewSettings, error)
+
+	RegisterChild(sessionID string, reviewer *ReviewerIdentity, role core.ReviewChildRole, prompt string, requestKey string, workingDirectory *string) (string, error)
+
+	StartChild(ctx context.Context, child string) error
+
+	CloseChild(ctx context.Context, child string) error
+
+	// LoadState reads how far this session has been reviewed. Blocking: it
+	// reads the controller's database.
+	LoadState(sessionID string) (core.TurnReviewState, error)
+
+	// SaveState records how far this session has been reviewed. Blocking:
+	// the host routes it through its ordered persistence lane rather than
+	// calling it on the task that owns review state. Newly settled findings
+	// and their partial mailbox messages commit together while peers remain.
+	SaveState(sessionID string, state *core.TurnReviewState) error
+
+	// SaveReviewerOutcome records review state together with the text the
+	// host settled roles from.
+	//
+	// The host owns that decision, so the store must not re-derive it: a
+	// reviewer child's handback row can be replaced by a later command, and
+	// reading it here would pair unrelated text with a settled verdict.
+	// Default: DefaultSaveReviewerOutcome.
+	SaveReviewerOutcome(sessionID string, state *core.TurnReviewState, reports []store.AcceptedReport) error
+
+	// CloseReview writes state, which no longer lists the review reviewID,
+	// and records that review's per-role output, in one durable write. The
+	// default (DefaultCloseReview) keeps a test environment that has no
+	// store.
+	CloseReview(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution) error
+
+	// ClearInterrupted clears the in-flight flag of every review a restart
+	// interrupted, and reports whose they were. Baselines are deliberately
+	// left alone: the interrupted review never advanced one, so the next
+	// review covers the same change and nothing is lost.
+	ClearInterrupted() ([]string, error)
+
+	// ActiveGroups: durable groups are resumed rather than swept as
+	// interrupted reviews. Default: none.
+	ActiveGroups() ([]SessionReviewRow, error)
+
+	// EnqueueVerdict queues a verdict message. Default: the error "review
+	// verdict mailbox is unavailable".
+	EnqueueVerdict(sessionID string, event *core.MailboxEvent) error
+
+	// ReviewerChildren is the reviewer children the durable sub-agent index
+	// owns. Default: none.
+	ReviewerChildren() ([]ReviewerChildRelation, error)
+
+	// ReviewerChildStanding is what the store holds about one reviewer
+	// child: whether its session has ended, and the handback it recorded, if
+	// any. Blocking: production reads the controller's database. Default:
+	// the zero ChildStanding.
+	ReviewerChildStanding(child string) (ChildStanding, error)
+
+	// SessionExists reports whether the store still has this session's
+	// record. A destroyed session has none, and nothing about its reviews
+	// can be saved again. Blocking: production reads the controller's
+	// database. Default: true.
+	SessionExists(sessionID string) (bool, error)
+
+	// HoldBackgroundWork holds the session against background work for as
+	// long as a review needs its worker: waits until no recovery copy or
+	// worker upgrade is running (bounded by the caller's review preparation
+	// deadline), then keeps new ones from starting until the returned hold is
+	// released.
+	//
+	// A recovery copy takes the session's lease, which cancels reviewer
+	// actions in flight (R4-9), and a checkpoint or worker replacement makes
+	// the worker refuse reviewer work. Both are started by the same finished
+	// turn that starts the review, so waiting for them to settle was not
+	// enough: one could start a moment later, while the review chose its
+	// reviewer (Series 34 #3444, 2026-10-03). The hold closes that window. An
+	// environment with no background work holds nothing: it returns nil.
+	HoldBackgroundWork(ctx context.Context, sessionID string, deadline time.Time) BackgroundHold
+}
+
+// ReviewEnvironmentDefaults are the trait defaults that stand alone. Embed it
+// in a ReviewEnvironment and override what the environment really answers.
+type ReviewEnvironmentDefaults struct{}
+
+// ReviewRefusal is the default: no refusal.
+func (ReviewEnvironmentDefaults) ReviewRefusal(string) error { return nil }
+
+// ActiveGroups is the default: no groups.
+func (ReviewEnvironmentDefaults) ActiveGroups() ([]SessionReviewRow, error) { return nil, nil }
+
+// EnqueueVerdict is the default: the mailbox is unavailable.
+func (ReviewEnvironmentDefaults) EnqueueVerdict(string, *core.MailboxEvent) error {
+	return errors.New("review verdict mailbox is unavailable")
+}
+
+// ReviewerChildren is the default: none.
+func (ReviewEnvironmentDefaults) ReviewerChildren() ([]ReviewerChildRelation, error) {
+	return nil, nil
+}
+
+// ReviewerChildStanding is the default: nothing is known.
+func (ReviewEnvironmentDefaults) ReviewerChildStanding(string) (ChildStanding, error) {
+	return ChildStanding{}, nil
+}
+
+// SessionExists is the default: the session exists.
+func (ReviewEnvironmentDefaults) SessionExists(string) (bool, error) { return true, nil }
+
+// HoldBackgroundWork is the default: nothing is held.
+func (ReviewEnvironmentDefaults) HoldBackgroundWork(context.Context, string, time.Time) BackgroundHold {
+	return nil
+}
+
+// DefaultSaveReviewerOutcome is the trait's default SaveReviewerOutcome: it
+// saves the state and ignores the reports.
+func DefaultSaveReviewerOutcome(environment ReviewEnvironment, sessionID string, state *core.TurnReviewState) error {
+	return environment.SaveState(sessionID, state)
+}
+
+// DefaultCloseReview is the trait's default CloseReview: it saves the state
+// and ignores the review and its resolution.
+func DefaultCloseReview(environment ReviewEnvironment, sessionID string, state *core.TurnReviewState) error {
+	return environment.SaveState(sessionID, state)
+}
+
+// ReviewerChildRelation is a reviewer child the durable sub-agent index owns
+// before its ID reaches review state.
+type ReviewerChildRelation struct {
+	ParentSessionID string
+	RequestKey      string
+	ChildSessionID  string
+}
+
+// ChildStanding is what the store holds about a reviewer child, read at one
+// moment.
+type ChildStanding struct {
+	// Ended is why its session can no longer run, or nil while it still can.
+	Ended *string
+	// Handback is the report it handed back, whether or not the review has
+	// taken it yet.
+	Handback *core.SubagentHandback
+}
+
+// answerToStartup is the handback text, when the report answers the startup
+// prompt of the reviewer registered under requestKey; nil otherwise.
+func (s ChildStanding) answerToStartup(requestKey string) *string {
+	panic("unported: mj-review-host/src/review_host/environment.rs ChildStanding::answer_to_startup")
+}
+
+// AnswerTo is the handback text, when the report answers the turn commandID
+// names: the same rule delegation applies to a finished reviewer turn; nil
+// otherwise.
+func (s ChildStanding) AnswerTo(commandID string) *string {
+	panic("unported: mj-review-host/src/review_host/environment.rs ChildStanding::answer_to")
+}
+
+// BackgroundHold keeps background work off a session while a review needs its
+// worker. Releasing it lets recovery copies and worker upgrades start again.
+// Rust's `Box<dyn Send + Sync>` is released by dropping it; the holder
+// releases it wherever the Rust code drops the value that owns it.
+type BackgroundHold interface {
+	Release()
+}
+
+// SessionReviewRow is one session's stored review row (Rust's `(String,
+// TurnReviewState)` pair).
+type SessionReviewRow struct {
+	SessionID string
+	State     core.TurnReviewState
+}
