@@ -830,10 +830,6 @@ impl RuntimeState {
                                     mj_core::state::move_machine::CloseKind::Close,
                                 ))
                             }
-                            LifecycleKind::Restart => Some(self.session_gate.acquire_close_kind(
-                                &session_id,
-                                mj_core::state::move_machine::CloseKind::Restart,
-                            )),
                             LifecycleKind::ForceDestroy
                             | LifecycleKind::StopSubagent
                             | LifecycleKind::DestroyStopped

@@ -271,12 +271,6 @@ pub(super) fn projected_session_state(
 }
 
 impl RuntimeStateOwner {
-    pub(super) fn restart_is_running(&self, session_id: &str) -> bool {
-        self.lifecycle
-            .get(session_id)
-            .is_some_and(|active| active.kind == LifecycleKind::Restart && active.is_running())
-    }
-
     pub(super) fn in_progress_close_kind(
         &self,
         id: &str,

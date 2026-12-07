@@ -675,7 +675,6 @@ impl RuntimeState {
             }
         } else if active
             .is_some_and(|active| active.kind == LifecycleKind::Move && active.is_running())
-            || owner.restart_is_running(session_id)
             || operation.is_some_and(|operation| {
                 operation.is_active()
                     || (operation.queue_admission_started && !operation.queue_admission_finished)
@@ -1577,12 +1576,6 @@ impl RuntimeState {
                             }
                         }
                     }
-                    Err(error)
-                        if mj_controller::session_manager::is_submission_fenced(&error)
-                            && self.owner().restart_is_running(session_id) =>
-                    {
-                        continue;
-                    }
                     Err(error) => {
                         let refused = error
                             .downcast_ref::<mj_client::session::Refused>()
@@ -1912,28 +1905,14 @@ impl RuntimeState {
         session_id: &str,
         step: &StartupStep,
     ) -> Result<Option<String>> {
-        let terminal_reason = {
-            let owner = self.owner();
-            if owner.restart_is_running(session_id) {
-                None
-            } else {
-                let record = owner.controller().state.sessions.get(session_id);
-                let projected = record.map(|record| {
-                    super::owner::projected_session_state(
-                        record.state,
-                        owner.in_progress_close_kind(session_id),
-                    )
-                });
-                session_message_terminal_reason(projected).map(|reason| {
-                    match record.and_then(|record| record.last_error.as_deref()) {
-                        Some(error) => format!("{reason}: {error}"),
-                        None => reason,
-                    }
-                })
-            }
-        };
-        if terminal_reason.is_some() {
-            return Ok(terminal_reason);
+        if let Some(reason) = session_message_terminal_reason(self.session_state(session_id)) {
+            let detail = self
+                .session_record(session_id)
+                .and_then(|record| record.last_error);
+            return Ok(Some(match detail {
+                Some(error) => format!("{reason}: {error}"),
+                None => reason,
+            }));
         }
         let StartupStep::SessionMessage {
             waited_on_group: Some(group_id),
@@ -2547,249 +2526,7 @@ mod session_message_tests {
     use super::*;
 
     #[tokio::test]
-    async fn session_message_waits_for_restart_recovery_before_terminal_decision() {
-        let Some(_writer) = super::super::tests::isolated_test_store(
-            module_path!(),
-            "session_message_waits_for_restart_recovery_before_terminal_decision",
-        ) else {
-            return;
-        };
-        let targets = ["recover-closing", "recover-stopped", "failed-stopped"];
-        let mut manager = super::super::tests::TestRemoteManager::for_sessions(&targets).await;
-        let sender =
-            super::super::tests::runtime_test_session("sender", "default", SessionState::Running);
-        mj_controller::database::save_session(&sender).unwrap();
-        for (id, initial, _) in [
-            (targets[0], SessionState::Closing, true),
-            (targets[1], SessionState::Stopped, true),
-            (targets[2], SessionState::Stopped, false),
-        ] {
-            let record = super::super::tests::runtime_test_session(id, "default", initial);
-            mj_controller::database::save_session(&record).unwrap();
-            let mut view = super::super::tests::ready_startup_view();
-            view.snapshot
-                .as_mut()
-                .unwrap()
-                .operational
-                .relay_protocol_version = Some(mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL - 1);
-            manager.publisher.publish(id.into(), view).await.unwrap();
-        }
-        let state = super::super::tests::test_runtime_state_with_manager(&manager);
-        for (id, initial, succeeds) in [
-            (targets[0], SessionState::Closing, true),
-            (targets[1], SessionState::Stopped, true),
-            (targets[2], SessionState::Stopped, false),
-        ] {
-            let (started, ready) = tokio::sync::oneshot::channel();
-            let (release, wait) = tokio::sync::oneshot::channel();
-            let restart = state
-                .start_or_join_lifecycle(
-                    id.into(),
-                    LifecycleKind::Restart,
-                    move |_, _, _, _| async move {
-                        started.send(()).unwrap();
-                        wait.await.unwrap();
-                        if succeeds {
-                            Ok(DaemonLifecycleResult::Done)
-                        } else {
-                            anyhow::bail!("restart failed")
-                        }
-                    },
-                )
-                .await
-                .unwrap();
-            ready.await.unwrap();
-            assert_eq!(state.session_record(id).unwrap().state, initial);
-            let step = StartupStep::SessionMessage {
-                sender_id: "sender".into(),
-                sender_title: "Sender".into(),
-                text: "keep this".into(),
-                created_at_ms: 1,
-                waited_on_group: None,
-            };
-            assert_eq!(
-                state.session_message_block_reason(id, &step).await.unwrap(),
-                None
-            );
-            assert!(!state.startup_can_submit(id, None, None).unwrap());
-            let command_id =
-                mj_core::continuation::GeneratedPrompt::SessionMessageTurn.command_id(id);
-            state
-                .queue_startup_session_message(
-                    id,
-                    super::super::startup_followup::QueuedSessionMessage {
-                        request_id: id.into(),
-                        sender_id: "sender".into(),
-                        sender_title: "Sender".into(),
-                        text: "keep this".into(),
-                        created_at_ms: 1,
-                        waited_on_group: None,
-                    },
-                )
-                .await
-                .unwrap();
-            assert!(
-                tokio::time::timeout(Duration::from_millis(350), manager.next_submit())
-                    .await
-                    .is_err()
-            );
-            let pending = mj_controller::database::load_startup_delivery(&command_id)
-                .unwrap()
-                .unwrap();
-            assert_eq!(pending.phase, "pending");
-            assert!(pending.error.is_none());
-            if succeeds {
-                let mut record = mj_controller::database::load_session_record(id)
-                    .unwrap()
-                    .unwrap();
-                record.state = SessionState::Running;
-                mj_controller::database::save_session(&record).unwrap();
-            }
-            release.send(()).unwrap();
-            let result = RuntimeState::wait_lifecycle_result(restart).await;
-            assert_eq!(result.is_ok(), succeeds);
-            assert_eq!(
-                state.session_record(id).unwrap().state,
-                if succeeds {
-                    SessionState::Running
-                } else {
-                    SessionState::Stopped
-                }
-            );
-            if succeeds {
-                let (session_id, delivered_id, reply) = manager.next_submit().await;
-                assert_eq!(session_id, id);
-                assert_eq!(delivered_id, command_id);
-                reply.send(Ok(1)).unwrap();
-                tokio::time::timeout(Duration::from_secs(10), async {
-                    while mj_controller::database::load_startup_delivery(&command_id)
-                        .unwrap()
-                        .is_some()
-                    {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                })
-                .await
-                .expect("recovered session delivered the message");
-            } else {
-                tokio::time::timeout(Duration::from_secs(10), async {
-                    loop {
-                        let row =
-                            mj_controller::database::load_startup_delivery(&command_id).unwrap();
-                        let notice = mj_controller::database::pending_mailbox_events(10)
-                            .unwrap()
-                            .into_iter()
-                            .any(|event| {
-                                event.target_session_id == "sender"
-                                    && event.event_json.contains("was not delivered")
-                            });
-                        if row.is_some_and(|row| row.phase == "failed") && notice {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                })
-                .await
-                .expect("failed Restart reports the undelivered message");
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn startup_session_message_waits_for_restart_then_delivers() {
-        let Some(_writer) = super::super::tests::isolated_test_store(
-            module_path!(),
-            "startup_session_message_waits_for_restart_then_delivers",
-        ) else {
-            return;
-        };
-        let mut manager = super::super::tests::TestRemoteManager::for_session("session-1").await;
-        let record = super::super::tests::runtime_test_session(
-            "session-1",
-            "default",
-            SessionState::Running,
-        );
-        mj_controller::database::save_session(&record).unwrap();
-        let state = super::super::tests::test_runtime_state_with_manager(&manager);
-        let mut view = super::super::tests::ready_startup_view();
-        view.snapshot
-            .as_mut()
-            .unwrap()
-            .operational
-            .relay_protocol_version = Some(mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL - 1);
-        manager
-            .publisher
-            .publish("session-1".into(), view)
-            .await
-            .unwrap();
-        let (started, ready) = tokio::sync::oneshot::channel();
-        let (release, wait) = tokio::sync::oneshot::channel();
-        let restart = state
-            .start_or_join_lifecycle(
-                "session-1".into(),
-                LifecycleKind::Restart,
-                move |_, _, _, _| async move {
-                    started.send(()).unwrap();
-                    wait.await.unwrap();
-                    Ok(DaemonLifecycleResult::Done)
-                },
-            )
-            .await
-            .unwrap();
-        ready.await.unwrap();
-        assert!(!state.startup_can_submit("session-1", None, None).unwrap());
-        let request_id = "restart-peer";
-        let command_id =
-            mj_core::continuation::GeneratedPrompt::SessionMessageTurn.command_id(request_id);
-        state
-            .queue_startup_session_message(
-                "session-1",
-                super::super::startup_followup::QueuedSessionMessage {
-                    request_id: request_id.into(),
-                    sender_id: "sender".into(),
-                    sender_title: "Sender".into(),
-                    text: "preserve this".into(),
-                    created_at_ms: 1,
-                    waited_on_group: None,
-                },
-            )
-            .await
-            .unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1400), manager.next_submit())
-                .await
-                .is_err(),
-            "Restart must not consume delivery attempts"
-        );
-        let pending = mj_controller::database::load_startup_delivery(&command_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(pending.phase, "pending");
-        assert!(pending.error.is_none());
-        release.send(()).unwrap();
-        RuntimeState::wait_lifecycle_result(restart).await.unwrap();
-        let (session_id, delivered_id, reply) = manager.next_submit().await;
-        assert_eq!(session_id, "session-1");
-        assert_eq!(delivered_id, command_id);
-        reply.send(Ok(1)).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if mj_controller::database::load_startup_delivery(&command_id)
-                    .unwrap()
-                    .is_none()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("queued message settles after Restart");
-    }
-
-    #[tokio::test]
-    async fn session_message_remains_queued_during_restart() {
-        use mj_core::state::move_machine::CloseKind;
+    async fn session_message_is_not_blocked_by_unfenced_restart() {
         let state = super::super::tests::test_runtime_state();
         state.owner().edit_sessions(|sessions| {
             sessions.insert(
@@ -2816,11 +2553,9 @@ mod session_message_tests {
             .await
             .unwrap();
         ready.await.unwrap();
-        assert_eq!(
-            state.session_gate.close_kind("target"),
-            Some(CloseKind::Restart)
-        );
-        assert!(state.close_is_requested("target"));
+        assert_eq!(state.session_gate.close_kind("target"), None);
+        assert!(!state.close_is_requested("target"));
+        assert_eq!(state.session_state("target"), Some(SessionState::Running));
         let step = StartupStep::SessionMessage {
             sender_id: "sender".into(),
             sender_title: "Sender".into(),
