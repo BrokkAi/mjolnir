@@ -102,7 +102,9 @@ async fn run_override(
             &session_id,
             ReviewerAction::CaptureDelta {
                 repositories,
-                default_base: false,
+                default_base: findings.base_commits.is_empty()
+                    && findings.stacked.is_empty()
+                    && protocol >= mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL,
             },
         )
         .await
@@ -158,7 +160,12 @@ async fn run_override(
             "{}: {}..{} (tree {})\n",
             mj_review::bound_tail(&delta.root.to_string_lossy(), 1024, "repository path"),
             mj_review::bound_tail(
-                delta.base_commit.as_deref().unwrap_or("?"),
+                findings
+                    .base_commits
+                    .get(&delta.root)
+                    .map(String::as_str)
+                    .or(delta.base_commit.as_deref())
+                    .unwrap_or("?"),
                 128,
                 "base commit"
             ),

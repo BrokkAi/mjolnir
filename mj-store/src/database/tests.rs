@@ -5712,6 +5712,7 @@ fn old_review_rows_load_without_findings_and_recovery_keeps_new_findings() {
     assert!(state.push_findings.is_empty());
     assert!(state.open_reviews.is_empty());
     state.push_findings = vec![mj_core::storage::PushFindingsRecord {
+        base_commits: [(std::path::PathBuf::from("/workspace/app"), "base-1".into())].into(),
         stacked: Default::default(),
         review_id: "review-1".into(),
         trees: [(
@@ -5912,6 +5913,7 @@ fn review_state_migration_moves_the_open_review_and_findings_into_lists() {
     );
     let mut state = TurnReviewState {
         push_findings: vec![mj_core::storage::PushFindingsRecord {
+            base_commits: Default::default(),
             stacked: Default::default(),
             review_id: "earlier".into(),
             trees: [(PathBuf::from("/workspace"), ("tree".into(), "head".into()))].into(),

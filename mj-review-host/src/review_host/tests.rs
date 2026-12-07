@@ -2909,6 +2909,7 @@ async fn startup_restores_group_before_push_or_override_admission() {
     driver.delta_captured(vec![push_delta("/workspace/app", "newtree")]);
     let state = TurnReviewState {
         push_findings: vec![mj_core::storage::PushFindingsRecord {
+            base_commits: Default::default(),
             stacked: Default::default(),
             review_id: "older-verdict".into(),
             trees: [(
@@ -4926,6 +4927,7 @@ fn pending_push_findings(environment: &FakeEnvironment) {
             repositories: vec!["/workspace/app".into()],
         }],
         push_findings: vec![mj_core::storage::PushFindingsRecord {
+            base_commits: Default::default(),
             stacked: Default::default(),
             review_id: "review-1".into(),
             trees: [(
@@ -5419,6 +5421,41 @@ async fn publish_relay_protocol(manager: &FakeManager, session: &str, version: u
         .publish(session.to_owned(), older)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn legacy_override_recapture_uses_default_base_when_supported() {
+    for (version, expected) in [(107, false), (108, true)] {
+        let session = session_id(&format!("legacy-override-base-{version}"));
+        let mut manager = FakeManager::new(&session).await;
+        let environment = FakeEnvironment::new();
+        pending_push_findings(&environment);
+        publish_relay_protocol(&manager, &session, version).await;
+        let host = TurnReviewHost::spawn_in(manager.control.clone(), push_config(), environment);
+        let request = {
+            let host = host.clone();
+            let session = session.clone();
+            mj_core::runtime::spawn(async move {
+                host.override_push(&session, None, one_override("false positive"))
+                    .await
+            })
+        };
+        let (_, action, reply) = manager
+            .next_reviewer(|_, action| matches!(action, ReviewerAction::CaptureDelta { .. }))
+            .await;
+        assert!(
+            matches!(action, ReviewerAction::CaptureDelta { default_base, .. } if default_base == expected)
+        );
+        reply
+            .send(Ok(ReviewerOutcome::Delta {
+                repositories: vec![push_delta("/workspace/app", "newtree")],
+            }))
+            .unwrap();
+        let notice = finish_override_worker_actions(&mut manager, "false positive").await;
+        assert!(notice.contains("aaaaaaa123..bbbbbbb456"));
+        assert!(request.await.unwrap().is_ok());
+        host.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -7110,6 +7147,7 @@ async fn override_review_selects_the_verdict_by_path_and_keeps_the_others() {
         .unwrap()
         .push_findings
         .push(mj_core::storage::PushFindingsRecord {
+            base_commits: Default::default(),
             stacked: Default::default(),
             review_id: "review-2".into(),
             trees: [(
@@ -7158,6 +7196,7 @@ async fn a_verdict_for_one_root_leaves_the_findings_of_the_other_roots_of_an_old
     let mut manager = FakeManager::new(&session).await;
     let environment = FakeEnvironment::new();
     environment.state.lock().unwrap().push_findings = vec![mj_core::storage::PushFindingsRecord {
+        base_commits: Default::default(),
         stacked: Default::default(),
         review_id: "older".into(),
         trees: ["/workspace/a", "/workspace/b"]
@@ -7868,6 +7907,84 @@ async fn stacked_equal_base_and_head_suggests_default_base() {
         assert!(error.starts_with("nothing to review because base == HEAD"));
         host.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn override_notice_uses_reviewed_default_base_after_restart() {
+    let session = session_id("override-reviewed-base-restart");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    let host =
+        TurnReviewHost::spawn_in(manager.control.clone(), push_config(), environment.clone());
+    publish_running(&manager).await;
+    let request = begin_scoped(&host, &session, &["/workspace/app"]);
+    let (_, action, reply) = manager
+        .next_reviewer(|_, action| matches!(action, ReviewerAction::CaptureDelta { .. }))
+        .await;
+    assert!(matches!(
+        action,
+        ReviewerAction::CaptureDelta {
+            default_base: true,
+            ..
+        }
+    ));
+    let mut delta = push_delta("/workspace/app", "newtree");
+    delta.base_commit = Some("default-base".into());
+    reply
+        .send(Ok(ReviewerOutcome::Delta {
+            repositories: vec![delta.clone()],
+        }))
+        .unwrap();
+    assert_eq!(request.await.unwrap().unwrap()["accepted"], true);
+    let children = children_by_root(&environment, 1).await;
+    settle_review(
+        &mut manager,
+        &host,
+        &environment,
+        &session,
+        &children[&PathBuf::from("/workspace/app")],
+        "[P1] src/lib.rs:7 -- retry loses the request",
+    )
+    .await;
+    assert_eq!(
+        environment.state().push_findings[0].base_commits[&PathBuf::from("/workspace/app")],
+        "default-base"
+    );
+    host.shutdown().await.unwrap();
+    let state = environment.state();
+    *environment.state.lock().unwrap() =
+        serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    let host =
+        TurnReviewHost::spawn_in(manager.control.clone(), push_config(), environment.clone());
+    let request = {
+        let host = host.clone();
+        let session = session.clone();
+        mj_core::runtime::spawn(async move {
+            host.override_push(&session, None, one_override("false positive"))
+                .await
+        })
+    };
+    delta.base_commit = Some("prereq-base".into());
+    delta.stacked = Some("a".repeat(40));
+    answer_override_capture(&mut manager, vec![delta]).await;
+    match manager.next().await {
+        RemoteSessionRequest::Submit {
+            command: RelayCommand::RecordNotice { text },
+            reply,
+            ..
+        } => {
+            assert!(text.contains("default-base..bbbbbbb456"), "{text}");
+            assert!(!text.contains("prereq-base.."), "{text}");
+            reply.send(Ok(1)).unwrap();
+        }
+        other => panic!("expected override notice, got {}", other.session_id()),
+    }
+    let (_, action, reply) = manager
+        .next_reviewer(|_, action| matches!(action, ReviewerAction::RecordOverridden { .. }))
+        .await;
+    reply.send(answer_for(&action)).unwrap();
+    assert!(request.await.unwrap().is_ok());
+    host.shutdown().await.unwrap();
 }
 
 #[tokio::test]

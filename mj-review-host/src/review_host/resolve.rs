@@ -201,6 +201,15 @@ impl HostState {
                 .part
                 .replace_findings(mj_core::storage::PushFindingsRecord {
                     review_id: key.review_id.clone(),
+                    base_commits: deltas
+                        .iter()
+                        .filter_map(|delta| {
+                            delta
+                                .base_commit
+                                .as_ref()
+                                .map(|base| (delta.root.clone(), base.clone()))
+                        })
+                        .collect(),
                     trees: deltas
                         .iter()
                         .map(|delta| {

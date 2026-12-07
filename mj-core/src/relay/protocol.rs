@@ -2192,6 +2192,13 @@ mod stacked_review_protocol_tests {
         )
         .unwrap();
         assert!(record.stacked.is_empty());
+        assert!(record.base_commits.is_empty());
+        assert!(
+            serde_json::to_value(&record)
+                .unwrap()
+                .get("base_commits")
+                .is_none()
+        );
         assert!(
             serde_json::to_value(record)
                 .unwrap()

@@ -650,6 +650,8 @@ pub struct ReviewerRegistration {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PushFindingsRecord {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub base_commits: std::collections::BTreeMap<std::path::PathBuf, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     pub review_id: String,
     pub trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
