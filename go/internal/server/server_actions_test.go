@@ -1,0 +1,149 @@
+// Port of the tests of mj-server/src/server/actions.rs.
+
+package server
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestNewActionResourceAllocationRoundTripsAndRemainsOptional(t *testing.T) {
+	withAllocation := `{
+		"action": "new",
+		"profile_id": "codex",
+		"bundle_id": "project",
+		"target_id": "podman",
+		"remember_container_size": true,
+		"resource_allocation": {
+			"kind": "container",
+			"cpus": 4,
+			"memory_bytes": 8589934592
+		}
+	}`
+	action, err := DecodeControllerAction([]byte(withAllocation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, ok := action.(ControllerActionNew)
+	if !ok {
+		t.Fatalf("action = %T, want ControllerActionNew", action)
+	}
+	if !created.RememberContainerSize || created.ResourceAllocation == nil {
+		t.Fatalf("new action = %+v, want a remembered container size and an allocation", created)
+	}
+	if got, want := *created.ResourceAllocation, core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8589934592}); got != want {
+		t.Fatalf("allocation = %#v, want %#v", got, want)
+	}
+	encoded, err := json.Marshal(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeControllerAction(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, action) {
+		t.Fatalf("round trip = %#v, want %#v", decoded, action)
+	}
+
+	olderClient, err := DecodeControllerAction([]byte(`{
+		"action": "new",
+		"profile_id": "codex",
+		"bundle_id": "project",
+		"target_id": "podman"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, ok := olderClient.(ControllerActionNew)
+	if !ok {
+		t.Fatalf("action = %T, want ControllerActionNew", olderClient)
+	}
+	if older.RememberContainerSize || older.ResourceAllocation != nil {
+		t.Fatalf("older client's action = %+v, want no remembered size and no allocation", older)
+	}
+	encoded, err = json.Marshal(olderClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := members["resource_allocation"]; present {
+		t.Fatalf("an absent allocation was written: %s", encoded)
+	}
+}
+
+// Every variant a stored or posted action can take reads back as it was
+// written, with the tag first and the members in declaration order, and the
+// variants serde skips or refuses are refused.
+func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T) {
+	bodies := []string{
+		`{"action":"push-subscribe","subscription":{"endpoint":"https://push.example/1","keys":{"p256dh":"p","auth":"a"},"expirationTime":null}}`,
+		`{"action":"push-unsubscribe","endpoint":"https://push.example/1"}`,
+		`{"action":"push-test","endpoint":"https://push.example/1"}`,
+		`{"action":"set-session-notifications-ignored","session_id":"s","ignored":true}`,
+		`{"action":"record-operator-activity"}`,
+		`{"action":"set-operator-away","away":true}`,
+		`{"action":"new","create_managed_worktree":null,"subagents":null,"workspace_id":"","profile_id":"codex","bundle_id":"b","target_id":"t","title":null,"project_directory":null}`,
+		`{"action":"rename","session_id":"s","title":"New title"}`,
+		`{"action":"interrupt-turn","session_id":"s"}`,
+		`{"action":"set-config","session_id":"s","key":"model","value":"m"}`,
+		`{"action":"set-plan-mode","session_id":"s","active":true}`,
+		`{"action":"change-workspace","session_id":"s","workspace_id":"w"}`,
+		`{"action":"set-container-settings","session_id":"s","resource_allocation":null,"mounts":[]}`,
+		`{"action":"restart","session_id":"s"}`,
+		`{"action":"interrupt-all","session_id":"s"}`,
+		`{"action":"refresh-quota","profile_id":"p"}`,
+		`{"action":"check-availability"}`,
+		`{"action":"refresh-capacity","target_id":"t"}`,
+		`{"action":"resume","session_id":"s","workspace_id":"w","profile_id":"p","target_id":"t","queue":"keep","additional_mounts":null,"resource_allocation":null}`,
+		`{"action":"open","session_id":"s"}`,
+		`{"action":"prompt","session_id":"s","text":"hello"}`,
+		`{"action":"run-shell","session_id":"s","command":"ls"}`,
+		`{"action":"cancel-shell","session_id":"s","shell_command_id":"c"}`,
+		`{"action":"suspend","session_id":"s","discard_untracked":"None","abort_operations":"None","without_checkpoint":false}`,
+		`{"action":"cancel","session_id":"s"}`,
+		`{"action":"cancel-container-upgrade","session_id":"s"}`,
+		`{"action":"start-review","session_id":"s"}`,
+		`{"action":"remove-queued-prompt","session_id":"s","queue_id":"q"}`,
+	}
+	for _, body := range bodies {
+		action, err := DecodeControllerAction([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		encoded, err := json.Marshal(action)
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if string(encoded) != body {
+			t.Fatalf("wrote %s, want %s", encoded, body)
+		}
+	}
+
+	// `destroy` is `#[serde(skip)]`: a request cannot name it and it has no
+	// wire form.
+	_, err := DecodeControllerAction([]byte(`{"action":"destroy","session_id":"s"}`))
+	if err == nil || !strings.HasPrefix(err.Error(), "unknown variant `destroy`, expected one of `push-subscribe`, ") {
+		t.Fatalf("destroy decode error = %v, want an unknown variant", err)
+	}
+	if _, err := json.Marshal(ControllerActionDestroy{SessionID: "s"}); err == nil || !strings.Contains(err.Error(), "the enum variant ControllerAction::Destroy cannot be serialized") {
+		t.Fatalf("destroy encode error = %v, want the skipped-variant refusal", err)
+	}
+	for body, want := range map[string]string{
+		`{"session_id":"s"}`:                           "missing field `action`",
+		`{"action":"open"}`:                            "missing field `session_id`",
+		`{"action":"open","session_id":"s","extra":1}`: "unknown field `extra`, expected `session_id`",
+		`{"action":"new","bundle_id":"b","target_id":"t","remember_launch_choices":true}`: "unknown field `remember_launch_choices`",
+	} {
+		if _, err := DecodeControllerAction([]byte(body)); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("%s: error = %v, want %q", body, err, want)
+		}
+	}
+}
