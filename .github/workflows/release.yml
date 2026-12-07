@@ -1004,7 +1004,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify publishing credentials
-        if: needs.verify-version.outputs.publish_release == 'true'
+        if: inputs.preflight_tag != '' || needs.verify-version.outputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
