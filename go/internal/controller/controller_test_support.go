@@ -516,7 +516,7 @@ func (r *RefusingExecutor) Execute(command *core.CommandSpec) (core.CommandOutpu
 // Rust: #[cfg(unix)]
 func SeedDeadWorkerMoveHold(ctx context.Context, controller *Controller, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	id := operation.Selection.SessionID
-	backend, root, err := controller.workerPlacement(id)
+	backend, root, err := controller.workerPlacement(ctx, id)
 	if err != nil {
 		return err
 	}
