@@ -144,8 +144,8 @@ func epochSeconds() uint64 {
 	panic("unported: mj-daemon/src/daemon/support.rs epoch_seconds")
 }
 
-// Rust notes: const generic N
-func randomHex() (string, error) {
+// Rust notes: const generic N is the parameter n
+func randomHex(n int) (string, error) {
 	panic("unported: mj-daemon/src/daemon/support.rs random_hex")
 }
 

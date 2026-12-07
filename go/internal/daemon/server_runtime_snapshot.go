@@ -91,7 +91,7 @@ type viewerRecordSelection struct {
 }
 
 // Rust notes: param 4 pattern `(revision, now)`
-func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]client.ProfileQuota, views *phoneSessionViews, arg4 struct {
+func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]client.ProfileQuota, views *phoneSessionViews, revisionNow struct {
 	V0 uint64
 	V1 uint64
 }, selection viewerRecordSelection, capture *client.RuntimeProjection) server.ViewerSnapshot {
