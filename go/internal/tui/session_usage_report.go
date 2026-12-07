@@ -1598,6 +1598,14 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 	return lines, rowMap, keys
 }
 
+// usageBoolKey orders false before true, as Rust's bool does.
+func usageBoolKey(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
 // usageCheckboxRow is the row of the "Include suspended sessions" checkbox
 // below the filters: a short terminal drops the blank line between them,
 // unless the filters are stacked.
@@ -1979,8 +1987,10 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			{ID: UsageControlClose, Label: "Close", Enabled: true},
 		},
 	)
-	// Dropdown popups draw last so they own the cells and pointer surface
-	// beneath them.
+	// Draw the open menu last, including over the other field when stacked.
+	slices.SortStableFunc(filters, func(a, b usageFilter) int {
+		return cmp.Compare(usageBoolKey(a.expanded), usageBoolKey(b.expanded))
+	})
 	for _, filter := range filters {
 		options := make([]chat.Line, len(filter.options))
 		for index, option := range filter.options {
