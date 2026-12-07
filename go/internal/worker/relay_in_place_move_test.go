@@ -223,7 +223,7 @@ func TestInPlaceMovePreservesUncertainSteeringHold(t *testing.T) {
 
 func TestRelayStateVersion28WithoutInPlaceMoveHoldDecodesCleanly(t *testing.T) {
 	temp := t.TempDir()
-	inPlaceConfigured(t, temp)
+	exportLegacyRoot(inPlaceConfigured(t, temp))
 	statePath := filepath.Join(temp, core.RelayStateFile)
 	var saved map[string]any
 	if err := json.Unmarshal(rtMust(os.ReadFile(statePath)), &saved); err != nil {
@@ -271,6 +271,7 @@ func TestInPlaceHarnessRestartRequiresMatchingHoldAndIsIdempotentAfterMark(t *te
 	// Mark restarted durably; reopen verifies harness_restarted persists and
 	// repeat admission returns AlreadyRestarted idempotently.
 	rtNoErr(relay.markInPlaceHarnessRestarted("move-op-1", storeID))
+	relay.Shutdown()
 	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	decision, refusal = reopened.admitInPlaceHarnessRestart("move-op-1", storeID)
 	if refusal != nil {

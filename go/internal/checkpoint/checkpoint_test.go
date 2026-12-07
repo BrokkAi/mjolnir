@@ -127,7 +127,7 @@ func checkpointSamePaths(left, right []string) bool {
 // open write-ahead log hold for its whole life.
 func openTestDatabase(t testing.TB, path string) *sql.DB {
 	t.Helper()
-	db := checkpointMust(sql.Open("sqlite", sqliteURI(path, "")))(t)
+	db := checkpointMust(sql.Open("sqlite", core.SQLiteFileURI(path, "")))(t)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)

@@ -253,7 +253,7 @@ func codexGoalOpen(path string, readOnly bool, immediate bool) (*sql.DB, error) 
 	if immediate {
 		query += "&_txlock=immediate"
 	}
-	database, err := sql.Open("sqlite", codexGoalURI(path, query))
+	database, err := sql.Open("sqlite", core.SQLiteFileURI(path, query))
 	if err != nil {
 		return nil, err
 	}
@@ -263,30 +263,6 @@ func codexGoalOpen(path string, readOnly bool, immediate bool) (*sql.DB, error) 
 		return nil, err
 	}
 	return database, nil
-}
-
-// codexGoalURI is a `file:` URI naming path, with query appended, that
-// SQLite reads back as path whatever bytes it holds.
-func codexGoalURI(path string, query string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for i := 0; i < len(slashed); i++ {
-		b := slashed[i]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
-	uri.WriteByte('?')
-	uri.WriteString(query)
-	return uri.String()
 }
 
 // codexGoalCollect is the goal artifact for threadID; false when the home

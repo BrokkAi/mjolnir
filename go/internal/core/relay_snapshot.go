@@ -1,17 +1,18 @@
 // Port of mj-core/src/relay/snapshot.rs.
 //
 // The deterministic relay state machine: commands, events, observations, and
-// the snapshot they fold into. ApplyRelayEvent is the single place that turns
-// one more event into the next snapshot; everything else here is either a
-// type that shape describes, or the byte-budget/truncation and digest
-// machinery that keeps wire events verifiable and within budget. Nothing in
-// this module touches the filesystem.
+// the snapshot they fold into. Domain methods own state transitions;
+// `transition` classifies observations and applies stateful transitions. The
+// byte-budget and digest machinery keeps wire events verifiable and within
+// budget. Nothing in this module touches the filesystem.
 //
 // This file holds the command, event and snapshot types. The machinery that
 // works on them is split by responsibility: relay_snapshot_budget.go holds the
 // byte budgets and the truncation that keeps them, relay_snapshot_digest.go
-// the event digest chain and its validation, and relay_snapshot_apply.go the
-// fold of one event into the next snapshot.
+// the event digest chain and its validation, and relay_snapshot_transition.go
+// the stateful observation transitions (with relay_snapshot_assessment.go,
+// relay_snapshot_commands.go, relay_snapshot_mailbox.go and
+// relay_snapshot_session.go holding the domain methods they call).
 
 package core
 
@@ -416,6 +417,192 @@ func QueuedRelayPromptIDs(queue []QueuedRelayPrompt) iter.Seq[string] {
 func (o SteeringOperation) HoldsQueue() bool {
 	_, held := o.UncertainHeldPrompt()
 	return o.IsSettling() || held
+}
+
+// SteeringEvent is the steering transition one relay event carries, if any.
+//
+// The daemon's durable projection follows the worker-owned steering state so
+// a dead worker's hold is known at the projection's frontier. This is the
+// minimal shape a projection page needs: the full relay event, including a
+// prompt payload, is never retained for it. The worker's snapshot applies the
+// same events through its stateful transition path, and a differential test
+// keeps the two transitions in step.
+type SteeringEvent interface {
+	isSteeringEvent()
+}
+
+// SteeringEventQueued is Rust's SteeringEvent::Queued(SteeringOperation).
+type SteeringEventQueued struct{ Operation SteeringOperation }
+
+type SteeringEventApplied struct{ CommandID string }
+
+type SteeringEventReturned struct{ CommandID string }
+
+type SteeringEventResolveCompleted struct{}
+
+type SteeringEventFailed struct{ CommandID, Message string }
+
+type SteeringEventInterrupted struct{ CommandID, Message string }
+
+type SteeringEventDeliveryUnconfirmed struct{ CommandID, Message string }
+
+func (SteeringEventQueued) isSteeringEvent()              {}
+func (SteeringEventApplied) isSteeringEvent()             {}
+func (SteeringEventReturned) isSteeringEvent()            {}
+func (SteeringEventResolveCompleted) isSteeringEvent()    {}
+func (SteeringEventFailed) isSteeringEvent()              {}
+func (SteeringEventInterrupted) isSteeringEvent()         {}
+func (SteeringEventDeliveryUnconfirmed) isSteeringEvent() {}
+
+// SteeringEventOf is SteeringEvent::of: the steering transition the event
+// carries, if any.
+func SteeringEventOf(event *RelayEvent) (SteeringEvent, bool) {
+	switch observation := event.Observation.(type) {
+	case RelayObservationCommandQueued:
+		if steer, ok := observation.Command.(RelayCommandSteer); ok {
+			return SteeringEventQueued{Operation: SteeringOperation{
+				CommandID:      observation.CommandID,
+				ActivePromptID: steer.ActivePromptID,
+				QueuedPromptID: steer.QueuedPromptID,
+				Status:         SteeringStatusPending,
+				Message:        nil,
+			}}, true
+		}
+	case RelayObservationCommandCompleted:
+		if observation.Command == nil {
+			return nil, false
+		}
+		switch {
+		case *observation.Command == RelayCommandKindSteer && isSteered(observation.Outcome):
+			return SteeringEventApplied{CommandID: observation.CommandID}, true
+		case *observation.Command == RelayCommandKindSteer && isSteeringReturned(observation.Outcome):
+			return SteeringEventReturned{CommandID: observation.CommandID}, true
+		case *observation.Command == RelayCommandKindResolveSteering && isNoticeRecorded(observation.Outcome):
+			return SteeringEventResolveCompleted{}, true
+		}
+	case RelayObservationCommandRejected:
+		if observation.Command == RelayCommandKindSteer {
+			return SteeringEventFailed{CommandID: observation.CommandID, Message: observation.Message}, true
+		}
+	case RelayObservationCommandInterrupted:
+		if observation.Command == RelayCommandKindSteer {
+			return SteeringEventInterrupted{CommandID: observation.CommandID, Message: observation.Message}, true
+		}
+	case RelayObservationSteeringUnconfirmed:
+		return SteeringEventDeliveryUnconfirmed{CommandID: observation.CommandID, Message: observation.Message}, true
+	// A hook lease can deliver the steer itself; the worker marks the
+	// operation applied and removes the held prompt in the same cut.
+	case RelayObservationMailboxEventsDelivered:
+		if observation.Steering != nil {
+			return SteeringEventApplied{CommandID: observation.Steering.CommandID}, true
+		}
+	}
+	return nil, false
+}
+
+func isSteered(outcome RelayCommandOutcome) bool {
+	_, ok := outcome.(RelayCommandOutcomeSteered)
+	return ok
+}
+
+func isSteeringReturned(outcome RelayCommandOutcome) bool {
+	_, ok := outcome.(RelayCommandOutcomeSteeringReturned)
+	return ok
+}
+
+func isNoticeRecorded(outcome RelayCommandOutcome) bool {
+	_, ok := outcome.(RelayCommandOutcomeNoticeRecorded)
+	return ok
+}
+
+// SteeringEventApply folds the transition into the projected operation and
+// returns the result (nil for none). The operation current points at is never
+// modified: published snapshots may share it.
+func SteeringEventApply(event SteeringEvent, current *SteeringOperation) *SteeringOperation {
+	// matching is the operation when it is the one the event names.
+	matching := func(commandID string) *SteeringOperation {
+		if current == nil || current.CommandID != commandID {
+			return nil
+		}
+		steering := *current
+		return &steering
+	}
+	switch event := event.(type) {
+	case SteeringEventQueued:
+		operation := event.Operation
+		return &operation
+	case SteeringEventApplied:
+		if steering := matching(event.CommandID); steering != nil {
+			steering.Status = SteeringStatusApplied
+			steering.Message = nil
+			return steering
+		}
+	case SteeringEventReturned:
+		if steering := matching(event.CommandID); steering != nil {
+			steering.Status = SteeringStatusResolved
+			steering.Message = nil
+			return steering
+		}
+	case SteeringEventResolveCompleted:
+		// The worker keeps the last message on an explicit resolution; it
+		// only clears it when the steer was applied or returned.
+		if current != nil {
+			steering := *current
+			steering.Status = SteeringStatusResolved
+			return &steering
+		}
+	case SteeringEventFailed:
+		if steering := matching(event.CommandID); steering != nil {
+			steering.Status = SteeringStatusFailed
+			message := event.Message
+			steering.Message = &message
+			return steering
+		}
+	case SteeringEventInterrupted:
+		if steering := matching(event.CommandID); steering != nil {
+			steering.Status = SteeringStatusUnconfirmed
+			message := event.Message
+			steering.Message = &message
+			return steering
+		}
+	case SteeringEventDeliveryUnconfirmed:
+		if steering := matching(event.CommandID); steering != nil && steering.HoldsQueue() {
+			steering.Status = SteeringStatusUnconfirmed
+			message := event.Message
+			steering.Message = &message
+			return steering
+		}
+	default:
+		panic(fmt.Sprintf("unknown steering event %T", event))
+	}
+	return current
+}
+
+// SteeringEventFinalize resolves a hold whose queued prompt no longer exists,
+// as the worker's snapshot does after commands that change the queue.
+func SteeringEventFinalize(current *SteeringOperation, queuedPrompts []string) *SteeringOperation {
+	return steeringEventFinalizeWith(current, slices.Values(queuedPrompts))
+}
+
+func steeringEventFinalizeWith(current *SteeringOperation, queuedPrompts iter.Seq[string]) *SteeringOperation {
+	if steeringEventNeedsFinalization(current, queuedPrompts) {
+		steering := *current
+		steering.Status = SteeringStatusResolved
+		return &steering
+	}
+	return current
+}
+
+func steeringEventNeedsFinalization(current *SteeringOperation, queuedPrompts iter.Seq[string]) bool {
+	if current == nil || !(current.HoldsQueue() || current.Status == SteeringStatusFailed) {
+		return false
+	}
+	for id := range queuedPrompts {
+		if id == current.QueuedPromptID {
+			return false
+		}
+	}
+	return true
 }
 
 // QueuedRelayPrompt is the payload-free queue identity exposed in
@@ -1436,6 +1623,13 @@ func (s *RelayDispatchState) UnmarshalJSON(data []byte) error {
 type RelayDispatchRecord struct {
 	Command RelayCommand       `json:"command"`
 	State   RelayDispatchState `json:"state"`
+}
+
+// PromptMayHaveReachedAgent reports whether this prompt may already have
+// reached the harness, so the native session may hold its history.
+func (r *RelayDispatchRecord) PromptMayHaveReachedAgent() bool {
+	_, prompt := RelayCommandPromptBlocks(r.Command)
+	return prompt && r.State != RelayDispatchStateQueued && r.State != RelayDispatchStatePending
 }
 
 // UnmarshalJSON requires both fields, as serde does, and decodes Command

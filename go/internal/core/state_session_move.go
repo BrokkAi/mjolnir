@@ -199,6 +199,9 @@ type RawConversionPreview struct {
 	// HostCheckoutRetained is true when the session opened the user's own
 	// checkout, which stays on this machine untouched after the move.
 	HostCheckoutRetained bool `json:"host_checkout_retained"`
+	// CaptureDescription describes a captured checkout when live counts
+	// cannot be known.
+	CaptureDescription *string `json:"capture_description,omitempty"`
 }
 
 func (p *RawConversionPreview) UnmarshalJSON(data []byte) error {
@@ -228,6 +231,9 @@ func (p *RawConversionPreview) SummaryLine() string {
 // Every surface renders these in its own warning style, so the wording
 // lives here rather than in each of the TUI, the CLI, and the browser.
 func (p *RawConversionPreview) WarningLines() []string {
+	if p.CaptureDescription != nil {
+		return []string{*p.CaptureDescription}
+	}
 	var lines []string
 	dirty := p.StagedFiles + p.UnstagedFiles + p.UntrackedFiles
 	if dirty > 0 {
@@ -486,9 +492,12 @@ type MoveRecoveryNotice struct {
 	LiveCheckpoint bool   `json:"live_checkpoint"`
 }
 
+// UnmarshalJSON decodes as serde's derived Deserialize does for a type with
+// deny_unknown_fields and no defaults: both members are required, null is no
+// value, and member names match exactly.
 func (n *MoveRecoveryNotice) UnmarshalJSON(data []byte) error {
 	type plain MoveRecoveryNotice
-	return stateDecodeStrict(data, (*plain)(n))
+	return SerdeDecodeStruct(data, (*plain)(n), true)
 }
 
 // RecoveryHint explains how to recover a session whose source host is gone;
@@ -555,7 +564,12 @@ type MoveOutcome struct {
 	TargetTemplateID string  `json:"target_template_id"`
 	Outcome          string  `json:"outcome"`
 	Error            *string `json:"error"`
-	Recovery         *string `json:"recovery"`
+	// PublicError is the public sentence for a failed Move, captured when the
+	// Move finished so a later queued turn clearing the session's last_error
+	// cannot erase the notice. In-process only (serde-skipped): older clients
+	// reject unknown fields, so this must not join the wire shape.
+	PublicError *string `json:"-"`
+	Recovery    *string `json:"recovery"`
 }
 
 func (o *MoveOutcome) UnmarshalJSON(data []byte) error {
@@ -589,6 +603,17 @@ func (p *MovePhase) UnmarshalText(text []byte) error {
 	}
 	return serdeUnknownVariant(string(text), "capturing", "transferring", "restoring", "destination_starting",
 		"destination_owns", "source_retired", "queue_admitted", "dispatch_released", "completed", "failed", "cancelled")
+}
+
+// IsActive reports whether this phase represents a Move still being
+// executed.
+func (p MovePhase) IsActive() bool {
+	switch p {
+	case MovePhaseCapturing, MovePhaseTransferring, MovePhaseRestoring, MovePhaseDestinationStarting,
+		MovePhaseDestinationOwns, MovePhaseSourceRetired, MovePhaseQueueAdmitted, MovePhaseDispatchReleased:
+		return true
+	}
+	return false
 }
 
 // DestinationOwns is true once the cross-target Move has crossed its commit
@@ -1075,9 +1100,11 @@ func (s *InPlaceMoveState) AbortFence() {
 }
 
 type MoveOperation struct {
+	AcceptedOrigins map[string]AcceptedOrigin `json:"accepted_origins,omitempty"`
 	// QuotaStopReason is the daemon-owned continuation after an automatic
 	// quota profile switch.
 	QuotaStopReason         *string                  `json:"quota_stop_reason,omitempty"`
+	QuotaCompletedCommandID *string                  `json:"quota_completed_command_id,omitempty"`
 	QuotaContinuation       *QuotaMoveContinuation   `json:"quota_continuation,omitempty"`
 	PreparedDestination     *PreparedMoveDestination `json:"prepared_destination,omitempty"`
 	AcceptedPreparation     *MovePreparation         `json:"accepted_preparation,omitempty"`
@@ -1386,10 +1413,5 @@ func (o *MoveOperation) HoldsSourceEnvironment() bool {
 }
 
 func (o *MoveOperation) IsActive() bool {
-	switch o.Phase {
-	case MovePhaseCapturing, MovePhaseTransferring, MovePhaseRestoring, MovePhaseDestinationStarting,
-		MovePhaseDestinationOwns, MovePhaseSourceRetired, MovePhaseQueueAdmitted, MovePhaseDispatchReleased:
-		return true
-	}
-	return false
+	return o.Phase.IsActive()
 }

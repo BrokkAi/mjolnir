@@ -94,7 +94,7 @@ func OpenConnection(path string) (*Connection, error) {
 // compiled with SQLITE_DEFAULT_FOREIGN_KEYS=1 (libsqlite3-sys 0.40.0
 // build.rs:171), so every rusqlite connection does.
 func openConnectionWith(path string, query string) (*Connection, error) {
-	db, err := sql.Open("sqlite", sqliteURI(path, query+"&_txlock=immediate&_pragma=foreign_keys(1)"))
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, query+"&_txlock=immediate&_pragma=foreign_keys(1)"))
 	if err != nil {
 		return nil, err
 	}
@@ -105,30 +105,6 @@ func openConnectionWith(path string, query string) (*Connection, error) {
 		return nil, err
 	}
 	return &Connection{db: db, conn: conn}, nil
-}
-
-// sqliteURI is a `file:` URI naming path, with query appended, that SQLite
-// reads back as path whatever bytes it holds.
-func sqliteURI(path string, query string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for i := 0; i < len(slashed); i++ {
-		b := slashed[i]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
-	uri.WriteByte('?')
-	uri.WriteString(query)
-	return uri.String()
 }
 
 // Exec runs one or more statements without results: rusqlite's execute and

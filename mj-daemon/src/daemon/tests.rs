@@ -20583,6 +20583,7 @@ async fn parent_invoked_suspend_leaves_owned_grandchildren_running() {
     );
 }
 
+#[cfg(unix)]
 async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery: bool) {
     if !in_isolated_parked_test(name) {
         return;

@@ -14,54 +14,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// recoverNativeHistoryEvidence: older snapshots predate the evidence that
-// permits replacing an empty native session. Recover that evidence once,
-// without replaying historical commands over the live snapshot or changing
-// any journal frontiers.
-func (r *DurableRelay) recoverNativeHistoryEvidence() bool {
-	if r.snapshot.NativeUseEvidence != nil {
-		return false
-	}
-	var evidence NativeHistoryEvidence
-	var readErr error
-	if opened := r.snapshot.NativeSessionOpenedOrdinal; !r.snapshot.NativeSessionUsed &&
-		!(opened != nil && *opened > r.snapshot.RecoveryFloorOrdinal) {
-		readErr = r.visitLegacyEvidence(func(event core.RelayEvent) {
-			evidence.observe(event, r.snapshot.Dispatches)
-		})
-	}
-	return applyRecoveredNativeHistoryEvidence(&r.snapshot, evidence, readErr)
-}
-
-func (r *DurableRelay) recoverPendingElicitations() bool {
-	missing := missingLegacyElicitations(&r.snapshot)
-	if len(missing) == 0 {
-		return false
-	}
-	recovered := map[string]core.ElicitationRequest{}
-	for _, event := range r.hotEvents {
-		if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok {
-			if _, wanted := missing[requested.Request.ID]; wanted {
-				recovered[requested.Request.ID] = requested.Request
-			}
-		}
-	}
-	if len(recovered) != len(missing) {
-		if err := r.visitLegacyEvidence(func(event core.RelayEvent) {
-			if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok {
-				if _, wanted := missing[requested.Request.ID]; wanted {
-					recovered[requested.Request.ID] = requested.Request
-				}
-			}
-		}); err != nil {
-			slog.Warn(fmt.Sprintf("could not read legacy pending question history; preserving unavailable IDs: %v", err),
-				"session_id", r.snapshot.SessionID)
-		}
-	}
-	applyRecoveredPendingElicitations(&r.snapshot, missing, recovered)
-	return true
-}
-
 // missingLegacyElicitations are the assessment questions with no stored
 // pending elicitation.
 func missingLegacyElicitations(snapshot *core.RelaySnapshot) map[string]struct{} {
@@ -146,29 +98,6 @@ func applyRecoveredNativeHistoryEvidence(snapshot *core.RelaySnapshot, evidence 
 		snapshot.RecordNativeUse(core.NativeSessionUseUsed)
 	}
 	return true
-}
-
-func (r *DurableRelay) visitLegacyEvidence(visit func(core.RelayEvent)) error {
-	ordinal := min(r.snapshot.AcknowledgedThrough, r.snapshot.RecoveryFloorOrdinal)
-	digest := r.snapshot.RecoveryFloorDigest
-	if ordinal == r.snapshot.AcknowledgedThrough {
-		digest = r.snapshot.AcknowledgedDigest
-	}
-	plan := r.legacyNativeReplayPlan(ordinal, digest)
-	// Reuse bounded, digest-validated replay, including sealed segments.
-	// This runs during worker startup, before it serves any requests.
-	for ordinal < r.snapshot.LatestOrdinal {
-		page, err := plan.readEventsAfter(ordinal, digest, core.RelayReplayByteBudget)
-		if err != nil {
-			return err
-		}
-		for _, event := range page.events {
-			visit(event)
-		}
-		ordinal = page.throughOrdinal
-		digest = page.throughDigest
-	}
-	return nil
 }
 
 // nativeHistoryOpened is the native session a SessionOpened event named and

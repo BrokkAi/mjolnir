@@ -485,32 +485,7 @@ func codexColumnInteger(value any, index int) (int64, error) {
 // importSQLiteReadOnlyURI is the read-only SQLite URI of path, with
 // rusqlite's default busy_timeout of five seconds.
 func importSQLiteReadOnlyURI(path string) string {
-	return importSQLiteURI(path, "mode=ro&_pragma=busy_timeout(5000)")
-}
-
-// importSQLiteURI is the SQLite URI of the database file at path with the
-// given query, so no character of the path reads as a query.
-func importSQLiteURI(path string, query string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for i := 0; i < len(slashed); i++ {
-		b := slashed[i]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
-	if query != "" {
-		uri.WriteString("?" + query)
-	}
-	return uri.String()
+	return core.SQLiteFileURI(path, "mode=ro&_pragma=busy_timeout(5000)")
 }
 
 // collectCodexCandidatePaths collects the rollouts of one directory depth

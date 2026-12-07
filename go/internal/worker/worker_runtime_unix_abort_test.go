@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -43,25 +44,51 @@ func awaitAbortCondition(t *testing.T, what string, ready func() bool) {
 	}
 }
 
+// goroutineStacks returns the stack of every goroutine as text, one string
+// each, reusing buffer between calls.
+func goroutineStacks(buffer *[]byte) []string {
+	n := runtime.Stack(*buffer, true)
+	for n == len(*buffer) {
+		*buffer = make([]byte, 2*len(*buffer))
+		n = runtime.Stack(*buffer, true)
+	}
+	return strings.Split(string((*buffer)[:n]), "\n\n")
+}
+
 // awaitGoroutineParkedIn waits until a goroutine is parked in a select with
-// function (a "package.name(" fragment) on its stack: the observable state
-// that a connection has reached the wait inside that function.
-func awaitGoroutineParkedIn(t *testing.T, what string, function string) {
+// function (a "package.name(" fragment) and every fragment of within on its
+// stack: the observable state that a connection has reached the wait inside
+// that function.
+func awaitGoroutineParkedIn(t *testing.T, what string, function string, within ...string) {
 	t.Helper()
 	buffer := make([]byte, 1<<20)
 	awaitAbortCondition(t, what, func() bool {
-		n := runtime.Stack(buffer, true)
-		for n == len(buffer) {
-			buffer = make([]byte, 2*len(buffer))
-			n = runtime.Stack(buffer, true)
-		}
-		for _, stack := range strings.Split(string(buffer[:n]), "\n\n") {
+		for _, stack := range goroutineStacks(&buffer) {
 			header, _, _ := strings.Cut(stack, "\n")
-			if strings.Contains(header, "[select") && strings.Contains(stack, function) {
+			if !strings.Contains(header, "[select") || !strings.Contains(stack, function) {
+				continue
+			}
+			if !slices.ContainsFunc(within, func(fragment string) bool { return !strings.Contains(stack, fragment) }) {
 				return true
 			}
 		}
 		return false
+	})
+}
+
+// awaitNoGoroutineIn waits until no goroutine has function (a
+// "package.name(" fragment) on its stack: the work abandoned inside it has
+// ended.
+func awaitNoGoroutineIn(t *testing.T, what string, function string) {
+	t.Helper()
+	buffer := make([]byte, 1<<20)
+	awaitAbortCondition(t, what, func() bool {
+		for _, stack := range goroutineStacks(&buffer) {
+			if strings.Contains(stack, function) {
+				return false
+			}
+		}
+		return true
 	})
 }
 
@@ -77,8 +104,10 @@ func joinAbortedAcceptLoop(t *testing.T, server preparationControlServer) {
 	}
 }
 
-// makeAbortTestFifo puts a FIFO at path. Opening it for reading blocks until
-// a writer opens it, which holds a reader at a point the test can observe.
+// makeAbortTestFifo puts a FIFO at path. SQLite's open of a FIFO for reading
+// blocks until a writer opens it, which holds a reader at a point the test
+// controls: nothing the reader does after the open can happen until the test
+// lets it.
 func makeAbortTestFifo(t *testing.T, path string) {
 	t.Helper()
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -89,11 +118,13 @@ func makeAbortTestFifo(t *testing.T, path string) {
 	}
 }
 
-// awaitFifoReader waits until something opens the FIFO at path for reading,
-// and returns the write end it opened to observe that. The reader then waits
-// in read until the write end is closed. A non-blocking open for writing
-// fails with ENXIO while no reader has the FIFO open.
-func awaitFifoReader(t *testing.T, what string, path string) *os.File {
+// releaseFifoReader lets the reader blocked in its open of the FIFO at path
+// go on: it waits until something is opening the FIFO for reading, opens the
+// write end to let that open return, and closes it again. SQLite then fails
+// at once, because a FIFO cannot be read at an offset, so the reader's work
+// ends. A non-blocking open for writing fails with ENXIO while no reader has
+// the FIFO open, an open still blocked included.
+func releaseFifoReader(t *testing.T, what string, path string) {
 	t.Helper()
 	var writer *os.File
 	awaitAbortCondition(t, what, func() bool {
@@ -107,7 +138,9 @@ func awaitFifoReader(t *testing.T, what string, path string) *os.File {
 		writer = os.NewFile(uintptr(fd), path)
 		return true
 	})
-	return writer
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // relayReleaseCount is how many times the relay was released for a possible
@@ -267,7 +300,11 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 
 // An Antigravity Stop aborted while it samples the summary row applies no
 // baseline and does not release the relay: Rust drops it at the sample's
-// await.
+// await. The summary database is a FIFO, so the sample cannot finish before
+// the test opens its write end, which it does only after the abort: nothing
+// but the abort can end the Stop's wait. (Opening the write end first, to see
+// that the sample had started, let the sample fail at once, and the Stop then
+// raced the abort to the relay.)
 func TestAnAbortedAntigravityStopSampleLeavesTheRelayAlone(t *testing.T) {
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
@@ -294,22 +331,14 @@ func TestAnAbortedAntigravityStopSampleLeavesTheRelayAlone(t *testing.T) {
 		FullyIdle:         new(false),
 		TerminationReason: new("NO_TOOL_CALL"),
 	})
-	writer := awaitFifoReader(t, "the Stop to read the summary database", summary)
-	writerClosed := false
-	defer func() {
-		if !writerClosed {
-			_ = writer.Close()
-		}
-	}()
+	awaitGoroutineParkedIn(t, "the Stop to wait for the summary sample", "worker.handleAntigravityStop(", "(*JoinHandle[...]).Join(")
 	releases, ordinal := relayReleaseCount(relay), observedOrdinal(relay)
 
 	server.abort()
 	joinAbortedAcceptLoop(t, server)
-	// The abandoned read ends once the database it reads has ended.
-	writerClosed = true
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	// The abandoned sample ends once its open of the database is let go.
+	releaseFifoReader(t, "the abandoned sample to open the summary database", summary)
+	awaitNoGoroutineIn(t, "the abandoned sample to end", "worker.ReadSummaryRowDigest(")
 
 	if after := relayReleaseCount(relay); after != releases {
 		t.Fatalf("the aborted Stop released the relay: release %d became %d", releases, after)

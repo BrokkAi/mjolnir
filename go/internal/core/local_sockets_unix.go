@@ -1,0 +1,114 @@
+// Port of mj-core/src/local_sockets.rs: log_socket_operation, SocketGuard and
+// bind_owned_unix_listener, which exist only on Unix.
+
+//go:build unix
+
+package core
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// LogSocketOperation records what the filesystem says about a socket path
+// around an operation on it. It captures both sides: overlay filesystems can
+// report a successful operation while subsequent path lookup still exposes
+// an old inode.
+func LogSocketOperation(path, operation string, operationError error) {
+	info, lookupError := os.Lstat(path)
+	attributes := []any{
+		"socket", path,
+		"operation", operation,
+		"success", operationError == nil,
+		"errno", socketErrno(operationError),
+		"error", socketErrorText(operationError),
+	}
+	var stat *syscall.Stat_t
+	if lookupError == nil {
+		stat, _ = info.Sys().(*syscall.Stat_t)
+	}
+	if stat != nil {
+		attributes = append(attributes,
+			"inode", stat.Ino,
+			"links", uint64(stat.Nlink),
+			"mode", uint32(stat.Mode),
+			"device", uint64(stat.Dev),
+			"file_type", info.Mode().Type().String(),
+		)
+	} else {
+		attributes = append(attributes, "inode", nil, "links", nil, "mode", nil, "device", nil, "file_type", nil)
+	}
+	attributes = append(attributes,
+		"lookup_errno", socketErrno(lookupError),
+		"pid", os.Getpid(),
+	)
+	slog.Info("unix socket operation", attributes...)
+}
+
+// socketErrno is the OS error number behind err, or nil.
+func socketErrno(err error) any {
+	var errno syscall.Errno
+	if err != nil && errors.As(err, &errno) {
+		return int(errno)
+	}
+	return nil
+}
+
+func socketErrorText(err error) any {
+	if err == nil {
+		return nil
+	}
+	return err.Error()
+}
+
+// SocketGuard owns the filesystem entry for a bound listener. Call Drop when
+// the listener shuts down.
+type SocketGuard struct {
+	path string
+}
+
+// Path is the socket's filesystem path.
+func (g *SocketGuard) Path() string { return g.path }
+
+// Drop is Rust's Drop: unlink the socket, logging both sides of the unlink.
+func (g *SocketGuard) Drop() {
+	LogSocketOperation(g.path, "shutdown: before unlink", nil)
+	err := os.Remove(g.path)
+	LogSocketOperation(g.path, "shutdown: unlink", err)
+	if err != nil {
+		slog.Warn("unlink unix socket failed", "socket", g.path, "error", err)
+	}
+}
+
+// BindOwnedUnixListener binds an owner-only worker socket and retains its
+// full path for cleanup.
+func BindOwnedUnixListener(path string) (*net.UnixListener, *SocketGuard, error) {
+	if !filepath.IsAbs(path) {
+		directory, err := os.Getwd()
+		if err != nil {
+			return nil, nil, err
+		}
+		// PathBuf::join: appended as written, not cleaned.
+		if !strings.HasSuffix(directory, string(filepath.Separator)) {
+			directory += string(filepath.Separator)
+		}
+		path = directory + path
+	}
+	listener, err := BindUnixListener(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	guard := &SocketGuard{path: path}
+	if err := os.Chmod(guard.path, 0o600); err != nil {
+		_ = listener.Close()
+		guard.Drop()
+		return nil, nil, fmt.Errorf("restrict unix socket %s: %w", guard.path, err)
+	}
+	return listener, guard, nil
+}

@@ -7,28 +7,23 @@
 package worker
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"math"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// relayDBApplyOpWithRollback restores just the failed operation, preserving
-// earlier operations in a batch.
-func relayDBApplyOpWithRollback[T any](working *core.RelaySnapshot, op func(*core.RelaySnapshot) (T, error)) (T, error) {
-	before := working.Clone()
-	value, err := op(working)
-	if err != nil {
-		*working = before
-		var zero T
-		return zero, err
-	}
-	return value, nil
-}
 
 // relayDB is the relay database a writer owns: the connection with its
 // exclusive lock, and the snapshot last committed to it.
@@ -36,7 +31,9 @@ type relayDB struct {
 	root      string
 	conn      *relayDBConnection
 	committed *core.RelaySnapshot
-	// fault is the failure a test injects into the next commit.
+	// fault is the failure a test injects into the next commit (Rust's
+	// #[cfg(test)] field; a Go struct cannot leave a field out of a build, so
+	// only tests set it).
 	fault *relayCommitFault
 }
 
@@ -88,6 +85,14 @@ func relayDBCommitError(err error) *relayCommitError {
 		}
 	}
 	return &relayCommitError{kind: relayCommitWriteRolledBack, err: err}
+}
+
+// close releases the connection and with it the database's exclusive lock,
+// as dropping Rust's RelayDb does. It is safe to call more than once.
+func (d *relayDB) close() {
+	if d != nil && d.conn != nil {
+		_ = d.conn.Close()
+	}
 }
 
 func (d *relayDB) committedSnapshot() *core.RelaySnapshot {
@@ -176,67 +181,468 @@ type relayOutboxPage struct {
 	throughDigest  string
 }
 
-// readOutboxPage reads the retained events after a cursor, up to the byte
-// budget (always at least one), validating each against the one before it.
-func (d *relayDB) readOutboxPage(afterOrdinal uint64, afterDigest string, byteBudget int) (relayOutboxPage, error) {
-	snapshot := d.committed
-	retained := snapshot.RetainedThrough()
-	if afterOrdinal < retained || afterOrdinal > snapshot.LatestOrdinal {
-		return relayOutboxPage{}, errors.New("outbox cursor outside retained history")
+// relayRawOutboxRow is one stored outbox row: the ordinal and digest the row
+// carries and the event's payload.
+type relayRawOutboxRow struct {
+	ordinal uint64
+	digest  string
+	payload []byte
+}
+
+// relayRawOutboxPage is a run of outbox rows as stored. Decoding and
+// validating them is left to the caller, off the writer.
+type relayRawOutboxPage struct {
+	payloads       []relayRawOutboxRow
+	throughOrdinal uint64
+	throughDigest  string
+}
+
+// unreadableRelayOutbox is an outbox that cannot be served as it stands:
+// recoverAfter is the ordinal after which a controller can resume past the
+// damage (see recoveryCursorAfter).
+type unreadableRelayOutbox struct {
+	recoverAfter uint64
+	detail       string
+}
+
+func (e *unreadableRelayOutbox) Error() string { return e.detail }
+
+// decode parses each row and validates it: its own digest, the ordinal and
+// digest the row carries, and the link to the event before it, starting from
+// the cursor the page was read after. A row that fails is an
+// unreadableRelayOutbox that names where to resume.
+func (p relayRawOutboxPage) decode(afterOrdinal uint64, afterDigest string) (relayOutboxPage, error) {
+	ordinal := afterOrdinal
+	digest := afterDigest
+	events := make([]core.RelayEvent, 0, len(p.payloads))
+	for _, row := range p.payloads {
+		decoded := func() (core.RelayEvent, error) {
+			var event core.RelayEvent
+			if err := json.Unmarshal(row.payload, &event); err != nil {
+				return event, err
+			}
+			if err := core.ValidateRelayEventSelf(&event); err != nil {
+				return event, err
+			}
+			if event.Ordinal != row.ordinal || event.Digest != row.digest {
+				return event, errors.New("outbox row metadata mismatch")
+			}
+			if err := core.ValidateRelayEvent(ordinal, digest, &event); err != nil {
+				return event, err
+			}
+			return event, nil
+		}
+		event, err := decoded()
+		if err != nil {
+			return relayOutboxPage{}, &unreadableRelayOutbox{
+				recoverAfter: row.ordinal,
+				detail:       fmt.Sprintf("unreadable outbox event: %v", err),
+			}
+		}
+		ordinal = event.Ordinal
+		digest = event.Digest
+		events = append(events, event)
 	}
-	var actual string
-	switch afterOrdinal {
-	case retained:
-		actual = snapshot.RetainedDigest()
-	case snapshot.LatestOrdinal:
-		actual = snapshot.LatestDigest
+	return relayOutboxPage{events: events, throughOrdinal: p.throughOrdinal, throughDigest: p.throughDigest}, nil
+}
+
+// relayInspectImage is the snapshot and the retained events a read-only
+// inspection of the database found.
+type relayInspectImage struct {
+	snapshot core.RelaySnapshot
+	events   []core.RelayEvent
+}
+
+// relayDBInspectReadOnly inspects an idle worker without creating SQLite
+// sidecars in its root. It answers nil when the database does not stand for
+// the worker's state: absent, or still being imported from a legacy source.
+// A database with a WAL is read from a private copy, because recovering the
+// WAL writes; a clean one is opened immutable, which takes no lock and
+// writes nothing.
+func relayDBInspectReadOnly(root string, includeEvents bool) (*relayInspectImage, error) {
+	path := filepath.Join(root, core.RelayDBFile)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	sourceDigest, err := relayDBInspectionSourceDigest(root)
+	if err != nil {
+		return nil, err
+	}
+	wal := filepath.Join(root, core.RelayDBWALFile)
+	hasWAL := false
+	switch info, err := os.Stat(wal); {
+	case err == nil:
+		hasWAL = info.Size() > 0
+	case errors.Is(err, fs.ErrNotExist):
 	default:
-		if err := d.conn.QueryRow("SELECT digest FROM outbox_events WHERE ordinal=?1", afterOrdinal).Scan(&actual); err != nil {
-			return relayOutboxPage{}, fmt.Errorf("outbox cursor is not retained: %w", err)
+		return nil, err
+	}
+	var conn *relayDBConnection
+	if hasWAL {
+		temp, err := os.MkdirTemp("", "relay-inspect-")
+		if err != nil {
+			return nil, fmt.Errorf("create inspection directory: %w", err)
+		}
+		// Removed after the connection closes: deferred calls run last in,
+		// first out.
+		defer os.RemoveAll(temp)
+		copied := filepath.Join(temp, core.RelayDBFile)
+		if err := relayDBCopyFile(path, copied); err != nil {
+			return nil, fmt.Errorf("copy relay database for inspection: %w", err)
+		}
+		if err := relayDBCopyFile(wal, filepath.Join(temp, core.RelayDBWALFile)); err != nil {
+			return nil, fmt.Errorf("copy relay WAL for inspection: %w", err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(copied, 0o600); err != nil {
+				return nil, fmt.Errorf("make inspection copy writable: %w", err)
+			}
+		}
+		conn, err = relayDBOpenInspection(copied, "mode=rwc")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := conn.Exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA query_only = ON; PRAGMA busy_timeout = 0;"); err != nil {
+			conn.Close()
+			return nil, err
+		}
+	} else {
+		absolute, err := core.Canonicalize(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve relay database path: %w", err)
+		}
+		conn, err = relayDBOpenInspection(absolute, "mode=ro&immutable=1")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := conn.Exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 0;"); err != nil {
+			conn.Close()
+			return nil, err
 		}
 	}
-	if actual != afterDigest {
-		return relayOutboxPage{}, errors.New("outbox cursor digest mismatch")
+	defer conn.Close()
+	var userVersion uint32
+	if err := conn.QueryRow("PRAGMA user_version").Scan(&userVersion); err != nil {
+		if sourceDigest != nil && relayDBIsCorrupt(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	rows, err := d.conn.Query("SELECT payload FROM outbox_events WHERE ordinal > ?1 AND ordinal <= ?2 ORDER BY ordinal", afterOrdinal, snapshot.LatestOrdinal)
+	if userVersion > 1 {
+		return nil, InspectUnsupportedError{Version: userVersion}
+	}
+	var schemaVersion uint32
+	switch err := conn.QueryRow("SELECT schema_version FROM meta WHERE id=1").Scan(&schemaVersion); {
+	case err == nil:
+	case errors.Is(err, sql.ErrNoRows):
+		if sourceDigest != nil {
+			return nil, nil
+		}
+		return nil, errors.New("relay database is incomplete")
+	case sourceDigest != nil && strings.Contains(err.Error(), "no such table: meta"):
+		return nil, nil
+	default:
+		return nil, err
+	}
+	if schemaVersion > 1 {
+		return nil, InspectUnsupportedError{Version: schemaVersion}
+	}
+	var state string
+	var storedDigest *string
+	if err := conn.QueryRow("SELECT migration_state, import_source_digest FROM meta WHERE id=1").Scan(&state, &storedDigest); err != nil {
+		return nil, err
+	}
+	if state != "complete" || sourceDigest != nil && !relayDBOptionalStringEqual(sourceDigest, storedDigest) {
+		if sourceDigest != nil {
+			return nil, nil
+		}
+		return nil, errors.New("relay database migration is incomplete")
+	}
+	snapshot, err := relayDBLoadSnapshot(conn)
 	if err != nil {
-		return relayOutboxPage{}, err
+		return nil, err
+	}
+	var events []core.RelayEvent
+	if includeEvents {
+		events, err = relayDBReadValidatedOutboxEvents(conn, &snapshot)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &relayInspectImage{snapshot: snapshot, events: events}, nil
+}
+
+// relayDBReadValidatedOutboxEvents reads every retained event of an inspected
+// database and checks it: each one's own digest, the ordinal and digest the
+// row carries, the snapshot's frontier, and the link to the event before it.
+func relayDBReadValidatedOutboxEvents(conn *relayDBConnection, snapshot *core.RelaySnapshot) ([]core.RelayEvent, error) {
+	rows, err := conn.Query("SELECT ordinal, digest, payload FROM outbox_events ORDER BY ordinal")
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	var events []core.RelayEvent
+	for rows.Next() {
+		var ordinal uint64
+		var digest string
+		var payload []byte
+		if err := rows.Scan(&ordinal, &digest, &payload); err != nil {
+			return nil, err
+		}
+		var event core.RelayEvent
+		if err := json.Unmarshal(payload, &event); err != nil {
+			return nil, err
+		}
+		if err := core.ValidateRelayEventSelf(&event); err != nil {
+			return nil, relayWithContext(err, "validate exported outbox event")
+		}
+		if event.Ordinal != ordinal || event.Digest != digest {
+			return nil, fmt.Errorf("outbox event metadata mismatch at ordinal %d", ordinal)
+		}
+		if event.Ordinal == snapshot.LatestOrdinal && event.Digest != snapshot.LatestDigest {
+			return nil, fmt.Errorf("outbox event conflicts with snapshot at ordinal %d", event.Ordinal)
+		}
+		if count := len(events); count > 0 {
+			previous := &events[count-1]
+			if err := core.ValidateRelayEvent(previous.Ordinal, previous.Digest, &event); err != nil {
+				return nil, relayWithContext(err, "validate exported outbox event chain")
+			}
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// relayDBOptionalStringEqual is Rust's `==` on two Option<String>.
+func relayDBOptionalStringEqual(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
+}
+
+// relayDBCopyFile is std::fs::copy: the contents of source in a new
+// destination file with the source's permissions.
+func relayDBCopyFile(source, destination string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil {
+		return err
+	}
+	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(output, input); err != nil {
+		output.Close()
+		return err
+	}
+	return output.Close()
+}
+
+// digestAt is the digest of the retained event at ordinal, if there is one.
+func (d *relayDB) digestAt(ordinal uint64) (string, bool, error) {
+	var digest string
+	switch err := d.conn.QueryRow("SELECT digest FROM outbox_events WHERE ordinal = ?1", ordinal).Scan(&digest); {
+	case err == nil:
+		return digest, true, nil
+	case errors.Is(err, sql.ErrNoRows):
+		return "", false, nil
+	default:
+		return "", false, err
+	}
+}
+
+// recentOutboxEvents is the newest limit retained events, oldest first. Each
+// is checked: its own digest, the ordinal and digest its row carries, the
+// committed frontier, and the link to the event before it.
+func (d *relayDB) recentOutboxEvents(limit int) ([]core.RelayEvent, error) {
+	rows, err := d.conn.Query("SELECT ordinal, digest, payload FROM outbox_events ORDER BY ordinal DESC LIMIT ?1", int64(limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var stored []relayRawOutboxRow
+	for rows.Next() {
+		var row relayRawOutboxRow
+		if err := rows.Scan(&row.ordinal, &row.digest, &row.payload); err != nil {
+			return nil, err
+		}
+		stored = append(stored, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.Reverse(stored)
+	events := make([]core.RelayEvent, 0, len(stored))
+	for _, row := range stored {
+		var event core.RelayEvent
+		if err := json.Unmarshal(row.payload, &event); err != nil {
+			return nil, err
+		}
+		if err := core.ValidateRelayEventSelf(&event); err != nil {
+			return nil, err
+		}
+		if event.Ordinal != row.ordinal || event.Digest != row.digest {
+			return nil, errors.New("outbox row metadata mismatch")
+		}
+		if row.ordinal == d.committed.LatestOrdinal && row.digest != d.committed.LatestDigest {
+			return nil, errors.New("outbox frontier digest mismatch")
+		}
+		if count := len(events); count > 0 {
+			previous := &events[count-1]
+			if err := core.ValidateRelayEvent(previous.Ordinal, previous.Digest, &event); err != nil {
+				return nil, err
+			}
+		}
+		events = append(events, event)
+	}
+	if committed := d.committed; limit > 0 && committed.LatestOrdinal > committed.RetainedThrough() {
+		if len(events) == 0 {
+			return nil, fmt.Errorf("outbox missing committed frontier %d", committed.LatestOrdinal)
+		}
+		last := &events[len(events)-1]
+		if last.Ordinal != committed.LatestOrdinal || last.Digest != committed.LatestDigest {
+			return nil, fmt.Errorf("outbox frontier mismatch: expected %d, got %d", committed.LatestOrdinal, last.Ordinal)
+		}
+	}
+	return events, nil
+}
+
+// validateCursor checks that (ordinal, digest) names a position the retained
+// history can serve from: between the oldest retained cursor and the latest
+// one, and with the digest the history has there.
+func (d *relayDB) validateCursor(ordinal uint64, digest string, minRetained uint64, minDigest string, latestOrdinal uint64, latestDigest string) error {
+	if ordinal < minRetained || ordinal > latestOrdinal {
+		return errors.New("outbox cursor outside retained history")
+	}
+	var actual string
+	switch ordinal {
+	case minRetained:
+		actual = minDigest
+	case latestOrdinal:
+		actual = latestDigest
+	default:
+		if err := d.conn.QueryRow("SELECT digest FROM outbox_events WHERE ordinal=?1", ordinal).Scan(&actual); err != nil {
+			return relayWithContext(err, "outbox cursor is not retained")
+		}
+	}
+	if actual != digest {
+		return errors.New("outbox cursor digest mismatch")
+	}
+	return nil
+}
+
+// eventsAfter is every retained event after the cursor.
+func (d *relayDB) eventsAfter(afterOrdinal uint64, afterDigest string, minRetained uint64, minDigest string) ([]core.RelayEvent, error) {
+	page, err := d.readOutboxPageFor(afterOrdinal, afterDigest, minRetained, minDigest, math.MaxInt)
+	if err != nil {
+		return nil, err
+	}
+	return page.events, nil
+}
+
+// readOutboxPageFor reads the retained events after a cursor, up to the byte
+// budget (always at least one), validating each against the one before it.
+func (d *relayDB) readOutboxPageFor(afterOrdinal uint64, afterDigest string, minRetained uint64, minDigest string, byteBudget int) (relayOutboxPage, error) {
+	raw, err := d.readRawOutboxPageFor(afterOrdinal, afterDigest, minRetained, minDigest, byteBudget)
+	if err != nil {
+		return relayOutboxPage{}, err
+	}
+	return raw.decode(afterOrdinal, afterDigest)
+}
+
+// readRawOutboxPageFor reads the stored rows of the page after a cursor and
+// checks that they run on from it, and reach the frontier or fill the page.
+// A page that does not is an unreadableRelayOutbox.
+func (d *relayDB) readRawOutboxPageFor(afterOrdinal uint64, afterDigest string, minRetained uint64, minDigest string, byteBudget int) (relayRawOutboxPage, error) {
+	snapshot := d.committed
+	if err := d.validateCursor(afterOrdinal, afterDigest, minRetained, minDigest, snapshot.LatestOrdinal, snapshot.LatestDigest); err != nil {
+		return relayRawOutboxPage{}, err
+	}
+	rows, err := d.conn.Query("SELECT ordinal, digest, payload FROM outbox_events WHERE ordinal > ?1 AND ordinal <= ?2 ORDER BY ordinal", afterOrdinal, snapshot.LatestOrdinal)
+	if err != nil {
+		return relayRawOutboxPage{}, err
+	}
+	defer rows.Close()
+	var payloads []relayRawOutboxRow
 	bytes := 0
 	ordinal := afterOrdinal
 	digest := afterDigest
 	pageFull := false
 	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			return relayOutboxPage{}, err
+		var row relayRawOutboxRow
+		if err := rows.Scan(&row.ordinal, &row.digest, &row.payload); err != nil {
+			return relayRawOutboxPage{}, err
 		}
-		var event core.RelayEvent
-		if err := json.Unmarshal(payload, &event); err != nil {
-			return relayOutboxPage{}, err
-		}
-		if len(events) != 0 && core.SaturatingAddInt64(int64(bytes), int64(len(payload)+1)) > int64(byteBudget) {
+		if len(payloads) != 0 && core.SaturatingAddInt64(int64(bytes), int64(len(row.payload)+1)) > int64(byteBudget) {
 			pageFull = true
 			break
 		}
-		if err := core.ValidateRelayEvent(ordinal, digest, &event); err != nil {
-			return relayOutboxPage{}, fmt.Errorf("validate outbox event: %w", err)
+		if ordinal == math.MaxUint64 || ordinal+1 != row.ordinal {
+			return relayRawOutboxPage{}, &unreadableRelayOutbox{
+				recoverAfter: ordinal + 1,
+				detail:       fmt.Sprintf("outbox history missing after %d", ordinal),
+			}
 		}
-		bytes += len(payload) + 1
-		ordinal = event.Ordinal
-		digest = event.Digest
-		events = append(events, event)
+		bytes += len(row.payload) + 1
+		ordinal = row.ordinal
+		digest = row.digest
+		payloads = append(payloads, row)
 	}
 	if err := rows.Err(); err != nil {
-		return relayOutboxPage{}, err
+		return relayRawOutboxPage{}, err
 	}
 	if ordinal != snapshot.LatestOrdinal && !pageFull {
-		return relayOutboxPage{}, fmt.Errorf("outbox history missing after %d", ordinal)
+		return relayRawOutboxPage{}, &unreadableRelayOutbox{
+			recoverAfter: ordinal + 1,
+			detail:       fmt.Sprintf("outbox history missing after %d", ordinal),
+		}
 	}
 	if ordinal == snapshot.LatestOrdinal && digest != snapshot.LatestDigest {
-		return relayOutboxPage{}, errors.New("outbox frontier digest mismatch")
+		return relayRawOutboxPage{}, &unreadableRelayOutbox{
+			recoverAfter: ordinal,
+			detail:       "outbox frontier digest mismatch",
+		}
 	}
-	return relayOutboxPage{events: events, throughOrdinal: ordinal, throughDigest: digest}, nil
+	return relayRawOutboxPage{payloads: payloads, throughOrdinal: ordinal, throughDigest: digest}, nil
+}
+
+// recoveryCursorAfter is a resync cursor the controller can attach at to
+// recover history past an unreadable run of the outbox: the first readable,
+// self-valid event strictly after corruptOrdinal, whose row names its own
+// ordinal and digest. When nothing readable remains it resumes live at the
+// frontier.
+func (d *relayDB) recoveryCursorAfter(corruptOrdinal uint64) (uint64, string, error) {
+	snapshot := d.committed
+	rows, err := d.conn.Query("SELECT ordinal, digest, payload FROM outbox_events WHERE ordinal > ?1 AND ordinal <= ?2 ORDER BY ordinal", corruptOrdinal, snapshot.LatestOrdinal)
+	if err != nil {
+		return 0, "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row relayRawOutboxRow
+		if err := rows.Scan(&row.ordinal, &row.digest, &row.payload); err != nil {
+			return 0, "", err
+		}
+		var event core.RelayEvent
+		if json.Unmarshal(row.payload, &event) == nil && event.Ordinal == row.ordinal && event.Digest == row.digest &&
+			core.ValidateRelayEventSelf(&event) == nil {
+			return row.ordinal, row.digest, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, "", err
+	}
+	return snapshot.LatestOrdinal, snapshot.LatestDigest, nil
 }

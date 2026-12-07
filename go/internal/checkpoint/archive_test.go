@@ -4470,7 +4470,7 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 	mirror.Files[0].ChunkHashes = []string{sha(log)}
 	mirror.Files[1].ChunkHashes = []string{sha(compressed)}
 	dbPath := filepath.Join(root, "db")
-	db := archiveMust[*sql.DB](t)(sql.Open("sqlite", sqliteURI(dbPath, "")))
+	db := archiveMust[*sql.DB](t)(sql.Open("sqlite", core.SQLiteFileURI(dbPath, "")))
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	_, err := db.Exec("CREATE TABLE data (value TEXT); INSERT INTO data VALUES ('base');")
@@ -4530,7 +4530,7 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 	}
 	restoredDB := filepath.Join(root, "restored-db")
 	checkpointNoError(t, os.WriteFile(restoredDB, verified.Payloads["native/database"], 0o644))
-	restored := archiveMust[*sql.DB](t)(sql.Open("sqlite", sqliteURI(restoredDB, "")))
+	restored := archiveMust[*sql.DB](t)(sql.Open("sqlite", core.SQLiteFileURI(restoredDB, "")))
 	defer restored.Close()
 	var count int64
 	checkpointNoError(t, restored.QueryRow("SELECT count(*) FROM data").Scan(&count))

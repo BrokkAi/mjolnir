@@ -17,7 +17,7 @@ import (
 // database when it is missing.
 func codexGoalTestOpen(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	database, err := sql.Open("sqlite", codexGoalURI(path, "mode=rwc"))
+	database, err := sql.Open("sqlite", core.SQLiteFileURI(path, "mode=rwc"))
 	if err != nil {
 		t.Fatal(err)
 	}

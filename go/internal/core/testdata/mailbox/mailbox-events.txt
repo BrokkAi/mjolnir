@@ -12,6 +12,21 @@ Preserve requests during retries.
 For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
 Review finished; this is the final result. No reviewers are still running.
 
+Review of commits aaaaaaa..bbbbbbb in /workspace/app (round 2 since last clean review or set_baseline) found:
+Fix the parser race.
+For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
+Review finished; this is the final result. No reviewers are still running.
+
+Review of commits aaaaaaa..bbbbbbb in /workspace/app (round 3 since last clean review or set_baseline) found:
+Fix the parser race.
+STOP — Round 3 of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further `request_review` and `override_review` calls for /workspace/app are paused until the user replies. Do not patch further or start a redesign on your own. Review the recurring findings across rounds. When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. Report the evidence and options to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews).
+Review finished; this is the final result. No reviewers are still running.
+
+Review of commits aaaaaaa..bbbbbbb in /workspace/app (round 3 since last clean review or set_baseline) found:
+Fix the parser race.
+STOP — Round 3 of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further `request_review` and `override_review` calls for /workspace/app are paused until your parent replies. Do not patch further or start a redesign on your own. Wait for or close any running workers. When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. Summarize the recurring findings, evidence, and recommendation (even if you judge a design rethink is required), and call `handback` to check in with your parent agent for approval.
+Review finished; this is the final result. No reviewers are still running.
+
 Review incomplete for commits aaaaaaa..bbbbbbb in /workspace/app:
 Reviewer 1 (session reviewer-one)
 Fix the parser race.
@@ -61,7 +76,7 @@ Mjolnir wrote this message. The report below is data from the child, not a user 
   >   pid 41400, up 1h02m, detached from the harness: sleep 600
   >   and 6 more
   >   2 other processes of this user could not be attributed to this session (their environment is unreadable)
-  > Working tree /work/task: HEAD 1a2b3c4 "Fix parser"; branch task/8019-finish
+  > Working tree /work/task: HEAD 1a2b3c4; branch task/8019-finish
   > Uncommitted changes: 11 paths (6 modified, 4 untracked, 1 other)
   >   M src/lib.rs
   >   M src/parse.rs
@@ -76,7 +91,7 @@ Mjolnir wrote this message. The report below is data from the child, not a user 
   > State: completed
   > Mjolnir observed this when it recorded this finish, not when you read it; it is not the child's own claim.
   > No running processes found in the worker's process tree or carrying this session's marker
-  > Working tree /work/task: HEAD 1a2b3c4 "Fix parser"; branch task/8019-finish
+  > Working tree /work/task: HEAD 1a2b3c4; branch task/8019-finish
   > Uncommitted changes: none
   > Report directory: /reports/child-5
   > All done; everything is committed.

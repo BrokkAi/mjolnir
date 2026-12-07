@@ -164,11 +164,37 @@ type WorktreeFacts struct {
 }
 
 type HeadCommit struct {
-	Sha string `json:"sha"`
-	// Subject is the commit's subject, or why it is unavailable: it is read
-	// beside the status and is the subject of this commit only if Git still
-	// says HEAD is it.
-	Subject Observed[string] `json:"subject"`
+	Sha string
+	// legacySubject: old relay events hash this exact field, and older
+	// parent workers require it on completion reports. Preserve old values
+	// on replay; new observations carry only an unavailable marker, never
+	// collected subject text. It is the JSON member "subject", omitted when
+	// absent.
+	legacySubject *Observed[string]
+}
+
+// NewHeadCommit is HeadCommit::new.
+func NewHeadCommit(sha string) HeadCommit {
+	subject := ObservedUnavailable[string]("commit subjects are not collected")
+	return HeadCommit{Sha: sha, legacySubject: &subject}
+}
+
+type headCommitWire struct {
+	Sha     string            `json:"sha"`
+	Subject *Observed[string] `json:"subject,omitempty"`
+}
+
+func (h HeadCommit) MarshalJSON() ([]byte, error) {
+	return SerdeJSON(headCommitWire{Sha: h.Sha, Subject: h.legacySubject})
+}
+
+func (h *HeadCommit) UnmarshalJSON(data []byte) error {
+	var wire headCommitWire
+	if err := SerdeDecodeStruct(data, &wire, false); err != nil {
+		return err
+	}
+	*h = HeadCommit{Sha: wire.Sha, legacySubject: wire.Subject}
+	return nil
 }
 
 type ChangedPath struct {
@@ -296,8 +322,8 @@ func renderProcesses(processes *ProcessFacts) []string {
 }
 
 // displayText is text from the machine as a reader sees it: terminal
-// controls removed and a long value cut. Paths, branch names and subjects
-// are stored exactly as Git reported them; only this rendering changes them.
+// controls removed and a long value cut. Paths and branch names are stored
+// exactly as Git reported them; only this rendering changes them.
 func displayText(text string) string {
 	clean := SanitizeTerminalText(text)
 	clean = strings.NewReplacer("\n", " ", "\t", " ").Replace(clean)
@@ -314,11 +340,7 @@ func renderWorktree(tree *WorktreeFacts) []string {
 		if runes := []rune(short); len(runes) > 7 {
 			short = string(runes[:7])
 		}
-		if tree.Head.Subject.Value != nil {
-			head = fmt.Sprintf("HEAD %s %s", short, debugString(displayText(*tree.Head.Subject.Value)))
-		} else {
-			head = fmt.Sprintf("HEAD %s (subject unavailable: %s)", short, displayText(tree.Head.Subject.Reason))
-		}
+		head = fmt.Sprintf("HEAD %s", short)
 	} else {
 		head = "no commits yet"
 	}

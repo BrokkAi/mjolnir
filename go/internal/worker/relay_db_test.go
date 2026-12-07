@@ -3,6 +3,8 @@
 package worker
 
 import (
+	"bytes"
+	"compress/gzip"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -109,6 +111,154 @@ func dbPersist(conn *relayDBConnection, prev *core.RelaySnapshot, next *core.Rel
 	dbNoErr(tx.Commit())
 }
 
+// relayDBApplyOpWithRollback restores just the failed operation, preserving
+// earlier operations in a batch (Rust's #[cfg(test)] apply_op_with_rollback).
+func relayDBApplyOpWithRollback[T any](working *core.RelaySnapshot, op func(*core.RelaySnapshot) (T, error)) (T, error) {
+	before := working.Clone()
+	value, err := op(working)
+	if err != nil {
+		*working = before
+		var zero T
+		return zero, err
+	}
+	return value, nil
+}
+
+// setFault is the failure the next commit makes (Rust's #[cfg(test)]
+// RelayDb::set_fault).
+func (d *relayDB) setFault(fault relayCommitFault) {
+	d.fault = &fault
+}
+
+// readOutboxPage is read_outbox_page_for against the committed retained
+// frontier (Rust's #[cfg(test)] RelayDb::read_outbox_page).
+func (d *relayDB) readOutboxPage(afterOrdinal uint64, afterDigest string, byteBudget int) (relayOutboxPage, error) {
+	snapshot := d.committed
+	return d.readOutboxPageFor(afterOrdinal, afterDigest, snapshot.RetainedThrough(), snapshot.RetainedDigest(), byteBudget)
+}
+
+func TestLiveRelayRollsBackWriteFailureAndFencesSyncFailure(t *testing.T) {
+	root := t.TempDir()
+	relay := dbMust(DurableRelayOpen(root, "fault-test", "test"))
+	defer relay.Shutdown()
+	before := relay.LatestOrdinal()
+	relay.injectCommitWriteFault()
+	if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "write"}); err == nil {
+		t.Fatal("the write fault must fail the record")
+	}
+	if relay.LatestOrdinal() != before {
+		t.Fatalf("latest ordinal = %d, want %d", relay.LatestOrdinal(), before)
+	}
+	dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: "retry"}))
+	beforeSync := relay.LatestOrdinal()
+	relay.injectCommitSyncFault()
+	if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "sync"}); err == nil {
+		t.Fatal("the sync fault must fail the record")
+	}
+	if relay.LatestOrdinal() != beforeSync {
+		t.Fatalf("latest ordinal = %d, want %d", relay.LatestOrdinal(), beforeSync)
+	}
+	if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "fenced"}); err == nil {
+		t.Fatal("a sync failure must fence later writes")
+	}
+	if relay.LatestOrdinal() != beforeSync {
+		t.Fatalf("latest ordinal = %d, want %d", relay.LatestOrdinal(), beforeSync)
+	}
+}
+
+func TestAcknowledgementStaysInMemoryUntilADurableCommit(t *testing.T) {
+	root := t.TempDir()
+	relay := dbMust(DurableRelayOpen(root, "ack-test", "test"))
+	defer relay.Shutdown()
+	ordinal := dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: "event"}))
+	before := relay.db.committedSnapshot()
+	acknowledgeRelay(relay, "ack", ordinal)
+	if relay.snapshot.AcknowledgedThrough != ordinal {
+		t.Fatalf("acknowledged = %d, want %d", relay.snapshot.AcknowledgedThrough, ordinal)
+	}
+	if before != relay.db.committedSnapshot() {
+		t.Fatal("the acknowledgement replaced the committed snapshot")
+	}
+	dbNoErr(relay.flushForCleanShutdown())
+	if got := relay.db.committedSnapshot().AcknowledgedThrough; got != ordinal {
+		t.Fatalf("committed acknowledgement = %d, want %d", got, ordinal)
+	}
+}
+
+func TestRolledBackWritePreservesAcceptedNonSyncingAcknowledgement(t *testing.T) {
+	root := t.TempDir()
+	relay := dbMust(DurableRelayOpen(root, "ack-rollback-test", "test"))
+	ordinal := dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: "first"}))
+	digest := relay.LatestDigest()
+	acknowledgeRelay(relay, "ack", ordinal)
+	if relay.snapshot.AcknowledgedThrough != ordinal {
+		t.Fatalf("acknowledged = %d, want %d", relay.snapshot.AcknowledgedThrough, ordinal)
+	}
+	if got := relay.db.committedSnapshot().AcknowledgedThrough; got != 0 {
+		t.Fatalf("committed acknowledgement = %d", got)
+	}
+
+	// Recoverable write failure rolls back the failed write without discarding the accepted ACK.
+	relay.injectCommitWriteFault()
+	if _, err := relay.RecordObservation(core.RelayObservationWarning{Message: "failed"}); err == nil {
+		t.Fatal("the write fault must fail the record")
+	}
+	if relay.snapshot.AcknowledgedThrough != ordinal {
+		t.Fatalf("acknowledged = %d, want %d", relay.snapshot.AcknowledgedThrough, ordinal)
+	}
+	if relay.snapshot.AcknowledgedDigest != digest {
+		t.Fatalf("acknowledged digest = %s, want %s", relay.snapshot.AcknowledgedDigest, digest)
+	}
+
+	// Attaching below the accepted frontier must remain Desynchronized.
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "attach-below",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestAttach{
+			AfterOrdinal: 0,
+			AfterDigest:  core.RelayEventGenesisDigest,
+		},
+	})
+	failure, isError := response.Body.(core.RelayResponseBodyError)
+	if !isError || failure.Error.Code != core.RelayErrorCodeDesynchronized {
+		t.Fatalf("attach below the frontier answered %#v", response.Body)
+	}
+
+	// Once storage recovers, clean shutdown flushes the accepted acknowledgement durably.
+	dbNoErr(relay.flushForCleanShutdown())
+	if got := relay.db.committedSnapshot().AcknowledgedThrough; got != ordinal {
+		t.Fatalf("committed acknowledgement = %d, want %d", got, ordinal)
+	}
+	relay.Shutdown()
+
+	reopened := dbMust(DurableRelayOpen(root, "ack-rollback-test", "test"))
+	defer reopened.Shutdown()
+	if reopened.snapshot.AcknowledgedThrough != ordinal {
+		t.Fatalf("reopened acknowledgement = %d, want %d", reopened.snapshot.AcknowledgedThrough, ordinal)
+	}
+	if reopened.snapshot.AcknowledgedDigest != digest {
+		t.Fatalf("reopened digest = %s, want %s", reopened.snapshot.AcknowledgedDigest, digest)
+	}
+}
+
+func TestDatabaseAndWalAreOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file modes")
+	}
+	root := t.TempDir()
+	db, state := dbOpen(root)
+	defer dbClose(db)
+	nativeSessionID := "pending-in-wal"
+	state.NativeSessionID = &nativeSessionID
+	dbCommit(db, &state, nil, nil)
+	for _, name := range []string{"relay.db", "relay.db-wal"} {
+		info := dbMust(os.Stat(filepath.Join(root, name)))
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("%s mode = %o", name, mode)
+		}
+	}
+}
+
 func TestFailedOperationRestoresItsOwnSnapshotOnly(t *testing.T) {
 	snapshot := core.NewRelaySnapshot("test")
 	run := func(id string, fail bool) error {
@@ -139,7 +289,7 @@ func TestExclusiveWALBlocksOtherConnectionsWithoutSHM(t *testing.T) {
 	conn := dbMust(relayDBOpenConnection(root))
 	defer conn.Close()
 	dbNoErr(relayDBCreateSchema(conn))
-	competing := dbMust(sql.Open("sqlite", relayDBURI(filepath.Join(root, "relay.db"), "mode=rwc")))
+	competing := dbMust(sql.Open("sqlite", core.SQLiteFileURI(filepath.Join(root, "relay.db"), "mode=rwc")))
 	defer competing.Close()
 	_, err := competing.Exec("CREATE TABLE other (x INTEGER)")
 	var failure *sqlite.Error
@@ -199,16 +349,14 @@ func TestBatchFailurePreservesCommittedSnapshot(t *testing.T) {
 		}
 		return err.kind
 	}
-	fault := relayCommitFaultWrite
-	db.fault = &fault
+	db.setFault(relayCommitFaultWrite)
 	_, err := db.commitBatch(&next, nil, nil)
 	if kind(err) != relayCommitWriteRolledBack {
 		t.Fatalf("%v", err)
 	}
 	dbEqual(t, *db.committedSnapshot(), initial)
 	dbEqual(t, dbMust(relayDBLoadSnapshot(db.conn)), initial)
-	fault = relayCommitFaultSync
-	db.fault = &fault
+	db.setFault(relayCommitFaultSync)
 	_, err = db.commitBatch(&next, nil, nil)
 	if kind(err) != relayCommitFsyncFatal {
 		t.Fatalf("%v", err)
@@ -327,12 +475,12 @@ func TestDowngradeFenceRefusesTheLegacyWorker(t *testing.T) {
 	if snapshot.FormatVersion != 1036 {
 		t.Fatalf("format version = %d", snapshot.FormatVersion)
 	}
-	_, err := DurableRelayOpen(root, "test-session", "test")
-	if err == nil {
-		t.Fatal("legacy worker accepted downgrade fence")
-	}
-	if !strings.Contains(err.Error(), "relay state schema 1036 is newer than supported schema") {
-		t.Fatalf("%v", err)
+	dbNoErr(os.Remove(filepath.Join(root, "relay.db")))
+	dbMust(os.Create(filepath.Join(root, "worker.lock"))).Close()
+	_, err := InspectRoot(root, "summary", nil)
+	var unsupported InspectUnsupportedError
+	if !errors.As(err, &unsupported) || unsupported.Version != 1036 {
+		t.Fatalf("inspect = %v, want unsupported 1036", err)
 	}
 }
 
@@ -456,6 +604,21 @@ func TestCommittedOutboxPagesAndPruningSurviveReopen(t *testing.T) {
 	if len(next.events) != 1 || next.throughOrdinal != 2 {
 		t.Fatalf("next = %+v", next)
 	}
+	if recent := dbMust(db.recentOutboxEvents(1)); !core.ValueEqual(recent, next.events) {
+		t.Fatalf("recent = %+v, want %+v", recent, next.events)
+	}
+	if after := dbMust(db.eventsAfter(1, firstDigest, 1, firstDigest)); !core.ValueEqual(after, next.events) {
+		t.Fatalf("after = %+v, want %+v", after, next.events)
+	}
+	if _, err := db.readOutboxPageFor(0, genesis, 1, firstDigest, 1); err == nil {
+		t.Fatal("a cursor below the retained history must be refused")
+	}
+	if _, err := db.readOutboxPageFor(1, "incorrect", 1, firstDigest, 1); err == nil {
+		t.Fatal("a cursor with the wrong digest must be refused")
+	}
+	if page := dbMust(db.readOutboxPageFor(1, firstDigest, 1, firstDigest, 1)); !core.ValueEqual(page.events, next.events) {
+		t.Fatalf("page = %+v, want %+v", page.events, next.events)
+	}
 	state.AcknowledgedThrough = 1
 	state.AcknowledgedDigest = firstDigest
 	through := uint64(1)
@@ -480,11 +643,12 @@ func TestLegacyImportReplaysCrashTailAndIgnoresTornRecord(t *testing.T) {
 	root := t.TempDir()
 	relay := dbMust(DurableRelayOpen(root, "test-session", "test"))
 	path := filepath.Join(root, "relay-state.json")
-	before := dbMust(os.ReadFile(path))
+	before := dbMust(core.SerdeJSON(&relay.snapshot))
 	dbMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native"}))
 	expected := relay.snapshot.Clone()
 	expected.IdleSinceMs = nil
 	expected.ActivityWasIdle = nil
+	exportLegacyRoot(relay)
 	dbNoErr(os.WriteFile(path, before, 0o666))
 	journal := dbMust(os.OpenFile(filepath.Join(root, "relay-journal/active.jsonl"), os.O_WRONLY|os.O_APPEND, 0))
 	dbMust(journal.Write([]byte("{\"torn\":")))
@@ -1218,7 +1382,7 @@ func TestNewerDatabaseSchemaWithChangedMetaColumnsIsNotOverwritten(t *testing.T)
 		t.Fatalf("newer schema_version must be refused even when schema-1 columns are absent: %v", err)
 	}
 	// Database must remain intact (still schema_version 2, not overwritten).
-	check := dbMust(sql.Open("sqlite", relayDBURI(filepath.Join(root1, core.RelayDBFile), "mode=rwc")))
+	check := dbMust(sql.Open("sqlite", core.SQLiteFileURI(filepath.Join(root1, core.RelayDBFile), "mode=rwc")))
 	defer check.Close()
 	var version uint32
 	dbNoErr(check.QueryRow("SELECT schema_version FROM meta WHERE id=1").Scan(&version))
@@ -1331,5 +1495,404 @@ func TestUnreadableExistingDatabaseIsNotOverwrittenOnOpenError(t *testing.T) {
 		}
 	} else {
 		dbNoErr(os.Chmod(dbPath, 0o600))
+	}
+}
+
+func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *testing.T) {
+	// 1. Drive a multi-turn lifecycle through live DurableRelay (SQLite RelayDb).
+	liveRoot := t.TempDir()
+	live := dbMust(DurableRelayOpen(liveRoot, "diff-session", "1.0.0"))
+	live.setAcpReady(true)
+	if live.snapshot.StoreID == nil {
+		t.Fatal("store_id assigned")
+	}
+	storeID := *live.snapshot.StoreID
+
+	submitRelay(live, "config-01", core.RelayCommandSetConfig{Key: "model", Value: "claude-opus-4-6"})
+	claimed := dbMust(live.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands", len(claimed))
+	}
+	dbMust(live.RecordCommandCompleted("config-01", core.RelayCommandOutcomeConfigured{}))
+
+	submitRelay(live, "prompt-01", prompt("Explain the relay design"))
+	claimed = dbMust(live.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands", len(claimed))
+	}
+	for _, piece := range []string{"First ", "coalesced ", "chunk."} {
+		dbMust(live.RecordSessionUpdate(journalTestTextChunk(piece)))
+	}
+	question := dbMust(core.ElicitationRequestFromACPParams("elicit-1", json.RawMessage(`{
+		"mode": "form",
+		"sessionId": "diff-session",
+		"message": "Proceed?",
+		"requestedSchema": {"type": "object", "properties": {}}
+	}`)))
+	dbMust(live.RecordObservation(core.RelayObservationElicitationRequested{Request: question}))
+	reply := "yes"
+	dbMust(live.RecordObservation(core.RelayObservationElicitationResolved{
+		ElicitationID: "elicit-1",
+		Action:        "accept",
+		Reply:         &reply,
+	}))
+	dbMust(live.RecordCommandCompleted("prompt-01", core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+
+	// Mailbox enqueue -> hook lease drain -> ack.
+	mail := core.MailboxEvent{
+		Key:         "mail-1",
+		CreatedAtMs: 100,
+		Source:      "peer",
+		Wake:        false,
+		Body:        core.MailboxEventBodyParentMessage{Text: "check tests"},
+	}
+	submitRelay(live, "deliver-mail-01", core.RelayCommandDeliverMailboxEvent{Event: mail})
+	drained := live.Handle(relayRequest("drain-1", core.RelayRequestDrainMailbox{HookEvent: "PostToolBatch"}))
+	ok, isOk := drained.Body.(core.RelayResponseBodyOk)
+	if !isOk {
+		t.Fatalf("expected leased mailbox drain, got %#v", drained.Body)
+	}
+	leased, isLeased := ok.Payload.(core.RelayResponsePayloadMailboxDrained)
+	if !isLeased || leased.LeaseID == nil || leased.Count != 1 {
+		t.Fatalf("expected leased mailbox drain, got %#v", drained.Body)
+	}
+	live.Handle(relayRequest("ack-mail-1", core.RelayRequestAckMailbox{LeaseID: *leased.LeaseID}))
+
+	// Checkpoint cut and completion.
+	reason := "differential"
+	submitRelay(live, "checkpoint-01", core.RelayCommandBeginCheckpoint{Reason: &reason, PreservesUncertainSteering: false})
+	claimed = dbMust(live.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d commands", len(claimed))
+	}
+	dbMust(live.RecordCheckpointReady("checkpoint-01"))
+	submitRelay(live, "checkpoint-done-01", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "checkpoint-01"})
+
+	liveEvents := dbMust(live.EventsAfter(0, core.RelayEventGenesisDigest))
+	if len(liveEvents) == 0 {
+		t.Fatal("the live relay recorded no events")
+	}
+	liveStateBeforeAck := live.OperationalState()
+
+	// 2. Replay the exact event stream from genesis through the legacy JSONL
+	//    path (`ApplyRelayEvent` + `relay-state.json` + `active.jsonl`) and
+	//    import via `relayDBOpenOrMigrate`.
+	legacyRoot := t.TempDir()
+	genesisSnapshot := core.NewRelaySnapshot("diff-session")
+	genesisSnapshot.StoreID = &storeID
+	dbNoErr(os.WriteFile(filepath.Join(legacyRoot, core.RelayStateFile), dbMust(core.SerdeJSON(&genesisSnapshot)), 0o666))
+	journalDir := filepath.Join(legacyRoot, core.RelayJournalDir)
+	dbNoErr(os.MkdirAll(journalDir, 0o777))
+	var jsonl []byte
+	pureApplied := genesisSnapshot.Clone()
+	for index := range liveEvents {
+		event := &liveEvents[index]
+		jsonl = append(append(jsonl, dbMust(core.SerdeJSON(event))...), '\n')
+		dbNoErr(core.ApplyRelayEvent(&pureApplied, event))
+		pureApplied.LatestOrdinal = event.Ordinal
+		pureApplied.LatestDigest = event.Digest
+	}
+	dbNoErr(os.WriteFile(filepath.Join(journalDir, core.RelayActiveSegment), jsonl, 0o666))
+
+	importedDB, importedSnapshot, err := relayDBOpenOrMigrate(legacyRoot, "diff-session")
+	dbNoErr(err)
+	if importedSnapshot.LatestOrdinal != live.snapshot.LatestOrdinal {
+		t.Fatalf("imported ordinal = %d, live %d", importedSnapshot.LatestOrdinal, live.snapshot.LatestOrdinal)
+	}
+	if importedSnapshot.LatestDigest != live.snapshot.LatestDigest {
+		t.Fatalf("imported digest = %s, live %s", importedSnapshot.LatestDigest, live.snapshot.LatestDigest)
+	}
+	importedEvents := dbMust(importedDB.eventsAfter(0, core.RelayEventGenesisDigest, 0, core.RelayEventGenesisDigest))
+	if len(importedEvents) != len(liveEvents) {
+		t.Fatalf("imported %d events, live %d", len(importedEvents), len(liveEvents))
+	}
+	for index := range liveEvents {
+		liveEvent, importedEvent := liveEvents[index], importedEvents[index]
+		if liveEvent.Ordinal != importedEvent.Ordinal || liveEvent.Format != importedEvent.Format ||
+			liveEvent.PreviousDigest != importedEvent.PreviousDigest || liveEvent.Digest != importedEvent.Digest {
+			t.Fatalf("event %d differs: live %+v, imported %+v", index, liveEvent, importedEvent)
+		}
+	}
+
+	// Reopen both roots as DurableRelay and compare full operational state digests.
+	dbClose(importedDB)
+	midOrdinal := liveEvents[len(liveEvents)/2].Ordinal
+	acknowledgeRelay(live, "ack-live", midOrdinal)
+	dbNoErr(live.flushForCleanShutdown())
+	expectedLiveSnapshot := live.snapshot.Clone()
+	live.Shutdown()
+
+	reopenedImported := dbMust(DurableRelayOpen(legacyRoot, "diff-session", "1.0.0"))
+	reopenedImported.setAcpReady(true)
+	// Pure genesis replay has no pre-reopen live idle_since_ms timestamp; every
+	// event-derived field and digest must match bit-for-bit.
+	normalizedLive := liveStateBeforeAck
+	normalizedImported := reopenedImported.OperationalState()
+	normalizedLive.IdleSinceMs = nil
+	normalizedImported.IdleSinceMs = nil
+	normalizedLive.InferredIdleSinceMs = nil
+	normalizedImported.InferredIdleSinceMs = nil
+	normalizedLive.Activity = core.ActivityState{}
+	normalizedImported.Activity = core.ActivityState{}
+	if !core.ValueEqual(normalizedImported, normalizedLive) {
+		t.Fatalf("live SQLite engine and legacy JSONL replay/import must yield identical operational state\n imported %s\n live     %s",
+			dbMust(core.SerdeJSON(normalizedImported)), dbMust(core.SerdeJSON(normalizedLive)))
+	}
+	if got, want := dbMust(core.RelayStateDigest(&normalizedImported)), dbMust(core.RelayStateDigest(&normalizedLive)); got != want {
+		t.Fatalf("live SQLite engine and legacy JSONL replay/import must yield identical state digests: %s != %s", got, want)
+	}
+	acknowledgeRelay(reopenedImported, "ack-imp", midOrdinal)
+	dbNoErr(reopenedImported.flushForCleanShutdown())
+	reopenedImported.Shutdown()
+
+	reopenedLive := dbMust(DurableRelayOpen(liveRoot, "diff-session", "1.0.0"))
+	defer reopenedLive.Shutdown()
+	if reopenedLive.snapshot.LatestOrdinal != expectedLiveSnapshot.LatestOrdinal {
+		t.Fatalf("reopened ordinal = %d, want %d", reopenedLive.snapshot.LatestOrdinal, expectedLiveSnapshot.LatestOrdinal)
+	}
+	if reopenedLive.snapshot.LatestDigest != expectedLiveSnapshot.LatestDigest {
+		t.Fatalf("reopened digest = %s, want %s", reopenedLive.snapshot.LatestDigest, expectedLiveSnapshot.LatestDigest)
+	}
+	if reopenedLive.snapshot.AcknowledgedThrough != midOrdinal {
+		t.Fatalf("acknowledged = %d, want %d", reopenedLive.snapshot.AcknowledgedThrough, midOrdinal)
+	}
+	if !relayDBOptionalStringEqual(reopenedLive.snapshot.StoreID, expectedLiveSnapshot.StoreID) {
+		t.Fatalf("store id = %v, want %v", reopenedLive.snapshot.StoreID, expectedLiveSnapshot.StoreID)
+	}
+	reopenedImported = dbMust(DurableRelayOpen(legacyRoot, "diff-session", "1.0.0"))
+	defer reopenedImported.Shutdown()
+	liveReopenedState := reopenedLive.OperationalState()
+	importedReopenedState := reopenedImported.OperationalState()
+	liveReopenedState.IdleSinceMs = nil
+	importedReopenedState.IdleSinceMs = nil
+	liveReopenedState.InferredIdleSinceMs = nil
+	importedReopenedState.InferredIdleSinceMs = nil
+	liveReopenedState.Activity = core.ActivityState{}
+	importedReopenedState.Activity = core.ActivityState{}
+	if got, want := dbMust(core.RelayStateDigest(&liveReopenedState)), dbMust(core.RelayStateDigest(&importedReopenedState)); got != want {
+		t.Fatalf("reopened state digests differ: %s != %s", got, want)
+	}
+	if pureApplied.LatestOrdinal != reopenedLive.snapshot.LatestOrdinal {
+		t.Fatalf("pure replay ordinal = %d, reopened %d", pureApplied.LatestOrdinal, reopenedLive.snapshot.LatestOrdinal)
+	}
+	if pureApplied.LatestDigest != reopenedLive.snapshot.LatestDigest {
+		t.Fatalf("pure replay digest = %s, reopened %s", pureApplied.LatestDigest, reopenedLive.snapshot.LatestDigest)
+	}
+}
+
+func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
+	for _, corruption := range []string{"json", "payload", "metadata", "gap", "link", "latest", "missing_frontier"} {
+		root := t.TempDir()
+		relay := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
+		for index := 1; index <= 4; index++ {
+			dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: fmt.Sprintf("event %d", index)}))
+		}
+		events := dbMust(relay.db.recentOutboxEvents(4))
+		switch corruption {
+		case "json":
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 2")
+		case "payload":
+			event := events[1]
+			event.Observation = core.RelayObservationWarning{Message: "tampered"}
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
+		case "link":
+			event := events[1]
+			event.Format = core.RelayEventFormatV1
+			event.PreviousDigest = core.RelayEventGenesisDigest
+			event.Digest = dbMust(core.RelayEventDigest(&event))
+			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = ?1, payload = ?2 WHERE ordinal = 2", event.Digest, dbMust(core.SerdeJSON(event)))
+		case "metadata":
+			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = 'invalid' WHERE ordinal = 2")
+		case "gap":
+			dbExec(relay.db.conn, "DELETE FROM outbox_events WHERE ordinal = 2")
+		case "missing_frontier":
+			dbExec(relay.db.conn, "DELETE FROM outbox_events WHERE ordinal = 4")
+		default:
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 4")
+		}
+		request := core.RelayRequestEnvelope{
+			RequestID:       "attach",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestAttach{
+				AfterOrdinal: 0,
+				AfterDigest:  core.RelayEventGenesisDigest,
+			},
+		}
+		expected := events[2]
+		if corruption == "latest" || corruption == "missing_frontier" {
+			expected = events[3]
+		}
+		response := relay.Handle(request)
+		failure, isError := response.Body.(core.RelayResponseBodyError)
+		if !isError {
+			t.Fatalf("expected corruption: %s", corruption)
+		}
+		if failure.Error.Code != core.RelayErrorCodeDesynchronized {
+			t.Fatalf("%s: code %v", corruption, failure.Error.Code)
+		}
+		if failure.Error.Retryable {
+			t.Fatalf("%s: the refusal is retryable", corruption)
+		}
+		detail, isDetail := failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
+		if !isDetail {
+			t.Fatalf("%s: wrong detail %#v", corruption, failure.Error.Detail)
+		}
+		if detail.EarliestAvailable != expected.Ordinal || detail.EarliestDigest != expected.Digest {
+			t.Fatalf("%s: recovery cursor %d/%s, want %d/%s", corruption,
+				detail.EarliestAvailable, detail.EarliestDigest, expected.Ordinal, expected.Digest)
+		}
+		var attachErr error
+		raw, err := relay.takeRawAttach(&request, nil)
+		switch {
+		case err != nil:
+			attachErr = err
+		case raw != nil:
+			_, attachErr = raw.finishPayload()
+			if attachErr == nil {
+				t.Fatalf("%s: the corrupt page was served", corruption)
+			}
+		default:
+			t.Fatalf("%s: expected raw attach", corruption)
+		}
+		var corrupt *unreadableRelayOutbox
+		if !errors.As(attachErr, &corrupt) {
+			t.Fatalf("%s: %v is not an unreadable outbox", corruption, attachErr)
+		}
+		refusal := dbMust(relay.desynchronizedAfterUnreadableOutbox(0, core.RelayEventGenesisDigest, corrupt.recoverAfter, corrupt.detail))
+		refusalDetail, isDetail := refusal.Detail.(core.RelayErrorDetailDesynchronized)
+		if !isDetail || refusalDetail.EarliestAvailable != expected.Ordinal || refusalDetail.EarliestDigest != expected.Digest {
+			t.Fatalf("%s: refusal detail %#v", corruption, refusal.Detail)
+		}
+		if corruption != "latest" && corruption != "missing_frontier" {
+			retry := relay.Handle(core.RelayRequestEnvelope{
+				RequestID:       "retry",
+				ProtocolVersion: core.RelayProtocolVersion,
+				Request: core.RelayRequestAttach{
+					AfterOrdinal: expected.Ordinal,
+					AfterDigest:  expected.Digest,
+				},
+			})
+			if _, isOk := retry.Body.(core.RelayResponseBodyOk); !isOk {
+				t.Fatalf("%s: the retry answered %#v", corruption, retry.Body)
+			}
+		}
+		if _, err := relay.db.recentOutboxEvents(4); err == nil {
+			t.Fatalf("%s: the damaged outbox warmed", corruption)
+		}
+		relay.Shutdown()
+		// Startup validates outbox rows without letting a damaged warm-cache
+		// row strand an intact committed snapshot: reopen succeeds with an
+		// empty hot-event cache and Attach still reports the recovery cursor.
+		reopened := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
+		if len(reopened.hotEvents) != 0 {
+			t.Fatalf("corrupt outbox rows must never warm turn context: %s", corruption)
+		}
+		reopenedAttach := reopened.Handle(request)
+		failure, isError = reopenedAttach.Body.(core.RelayResponseBodyError)
+		var reopenedDetail core.RelayErrorDetailDesynchronized
+		if isError {
+			reopenedDetail, isDetail = failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
+		}
+		if !isError || failure.Error.Code != core.RelayErrorCodeDesynchronized || !isDetail ||
+			reopenedDetail.EarliestAvailable != expected.Ordinal || reopenedDetail.EarliestDigest != expected.Digest {
+			t.Fatalf("reopened attach must still offer recovery cursor: %s: %#v", corruption, reopenedAttach.Body)
+		}
+		reopened.Shutdown()
+	}
+}
+
+func TestLegacyImportOpensPastDamagedHistoricalSealedSegmentAndAttachRecovers(t *testing.T) {
+	root := t.TempDir()
+	snapshot := core.NewRelaySnapshot("damaged-sealed")
+	var events []core.RelayEvent
+	for index := uint64(1); index <= 6; index++ {
+		event := core.RelayEvent{
+			Ordinal:        index,
+			Format:         core.RelayEventFormatV1,
+			PreviousDigest: snapshot.LatestDigest,
+			RecordedAtMs:   int64(index),
+			Observation:    core.RelayObservationWarning{Message: fmt.Sprintf("event-%d", index)},
+		}
+		event.Digest = dbMust(core.RelayEventDigest(&event))
+		dbNoErr(core.ApplyRelayEvent(&snapshot, &event))
+		events = append(events, event)
+	}
+	// Snapshot covers ordinals 1..=5; ordinal 6 is an unpersisted crash tail.
+	persisted := core.NewRelaySnapshot("damaged-sealed")
+	for index := range events[:5] {
+		dbNoErr(core.ApplyRelayEvent(&persisted, &events[index]))
+	}
+	journal := filepath.Join(root, core.RelayJournalDir)
+	dbNoErr(os.MkdirAll(journal, 0o777))
+	// Corrupt sealed segment 1..=2 entirely before the snapshot frontier.
+	dbNoErr(os.WriteFile(filepath.Join(journal, "segment-00000000000000000001-00000000000000000002.jsonl.gz"), []byte("not a gzip stream"), 0o666))
+	// Intact sealed segment 3..=4 before the snapshot frontier.
+	var compressed bytes.Buffer
+	encoder := gzip.NewWriter(&compressed)
+	for index := range events[2:4] {
+		dbMust(fmt.Fprintf(encoder, "%s\n", dbMust(core.SerdeJSON(&events[2+index]))))
+	}
+	dbNoErr(encoder.Close())
+	dbNoErr(os.WriteFile(filepath.Join(journal, "segment-00000000000000000003-00000000000000000004.jsonl.gz"), compressed.Bytes(), 0o666))
+	// Active segment holds ordinal 5 (boundary) + ordinal 6 (unpersisted crash tail).
+	dbNoErr(os.WriteFile(filepath.Join(journal, core.RelayActiveSegment),
+		[]byte(fmt.Sprintf("%s\n%s\n", dbMust(core.SerdeJSON(&events[4])), dbMust(core.SerdeJSON(&events[5])))), 0o666))
+	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(&persisted)), 0o666))
+
+	// Opening must migrate cleanly, replay crash tail 6, and serve operational state.
+	relay := dbMust(DurableRelayOpen(root, "damaged-sealed", "1.0.0"))
+	defer relay.Shutdown()
+	if relay.LatestOrdinal() != 6 {
+		t.Fatalf("latest ordinal = %d", relay.LatestOrdinal())
+	}
+	if relay.LatestDigest() != events[5].Digest {
+		t.Fatalf("latest digest = %s", relay.LatestDigest())
+	}
+
+	// Attach from genesis reports Desynchronized pointing to the first readable
+	// event after the corrupt sealed segment (ordinal 3).
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "attach-corrupt",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestAttach{
+			AfterOrdinal: 0,
+			AfterDigest:  core.RelayEventGenesisDigest,
+		},
+	})
+	failure, isError := response.Body.(core.RelayResponseBodyError)
+	if !isError {
+		t.Fatalf("expected Desynchronized, got %#v", response)
+	}
+	if failure.Error.Code != core.RelayErrorCodeDesynchronized {
+		t.Fatalf("code = %v", failure.Error.Code)
+	}
+	detail, isDetail := failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
+	if !isDetail {
+		t.Fatalf("expected Desynchronized detail: %#v", failure.Error)
+	}
+	if detail.EarliestAvailable != 3 || detail.EarliestDigest != events[2].Digest || detail.Latest != 6 {
+		t.Fatalf("recovery cursor = %+v", detail)
+	}
+
+	// Re-attaching at the recovery cursor delivers events 4, 5, and 6 cleanly.
+	recovered := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "attach-recover",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestAttach{
+			AfterOrdinal: detail.EarliestAvailable,
+			AfterDigest:  detail.EarliestDigest,
+		},
+	})
+	ok, isOk := recovered.Body.(core.RelayResponseBodyOk)
+	attached, isAttached := ok.Payload.(core.RelayResponsePayloadAttached)
+	if !isOk || !isAttached {
+		t.Fatalf("expected recovered Attach payload, got %#v", recovered)
+	}
+	var ordinals []uint64
+	for _, event := range attached.Events {
+		ordinals = append(ordinals, event.Ordinal)
+	}
+	if !slices.Equal(ordinals, []uint64{4, 5, 6}) {
+		t.Fatalf("ordinals = %v", ordinals)
 	}
 }

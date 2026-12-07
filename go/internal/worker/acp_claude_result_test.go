@@ -28,6 +28,12 @@ func newClaudeProbe(t *testing.T) *claudeProbe {
 
 func openClaudeProbe(t *testing.T, replay bool, terminalOwner *weak.Pointer[RelayCell]) *claudeProbe {
 	t.Helper()
+	return openClaudeProbeOver(t, replay, terminalOwner, 64*1024)
+}
+
+// openClaudeProbeOver is openClaudeProbe over a duplex of capacity bytes.
+func openClaudeProbeOver(t *testing.T, replay bool, terminalOwner *weak.Pointer[RelayCell], capacity int) *claudeProbe {
+	t.Helper()
 	spec := acpDriveSpec("claude-probe", core.HarnessKindClaude, core.ExecutionPolicyConfiguredApprovals, "/workspace")
 	spec.TerminalOwner = terminalOwner
 	// These probes exercise the person's permission form.
@@ -37,7 +43,7 @@ func openClaudeProbe(t *testing.T, replay bool, terminalOwner *weak.Pointer[Rela
 		session := claudeSession
 		spec.ResumeSession = &session
 	}
-	probe := &claudeProbe{startACPProbe(t, spec, 64*1024)}
+	probe := &claudeProbe{startACPProbe(t, spec, capacity)}
 	initialize := probe.message()
 	if initialize["method"] != "initialize" {
 		t.Fatalf("first message = %v", initialize)

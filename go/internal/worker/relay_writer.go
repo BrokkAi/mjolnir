@@ -148,6 +148,9 @@ func (w *relayWriter) run(relay *DurableRelay, gate *atomic.Pointer[drainGateSna
 			slog.Error("relay writer stopped inside an operation")
 		}
 		w.queue.stopReceiving()
+		// Rust's writer thread owns the relay, so the relay drops when the
+		// thread ends: its database closes and releases its exclusive lock.
+		relay.Shutdown()
 	}()
 	for {
 		command, ok := w.queue.receive()

@@ -569,6 +569,9 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 	case HarnessKindAntigravity:
 		flag, _ := harness.LaunchFlagFor(policy)
 		return "sh", []string{"-c", fmt.Sprintf("if command -v agy >/dev/null 2>&1; then agy=agy; elif [ -x \"$HOME/.local/bin/agy\" ]; then agy=\"$HOME/.local/bin/agy\"; else echo 'Antigravity requires agy installed on this target (PATH or ~/.local/bin/agy)' >&2; exit 127; fi; exec \"$agy\" acp --gemini-dir \"$MJ_ANTIGRAVITY_HOME\" --disable-telemetry %s", flag)}
+	case HarnessKindMuseNative:
+		acp := strings.Join(harness.BridgeArgs(policy), " ")
+		return "sh", []string{"-c", fmt.Sprintf("if command -v muse >/dev/null 2>&1; then exec muse %s; elif [ -x \"$HOME/.local/bin/muse\" ]; then exec \"$HOME/.local/bin/muse\" %s; else echo 'Mjolnir needs Muse Code on PATH or a Mjolnir-managed installation' >&2; exit 127; fi", acp, acp)}
 	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse:
 		bridge, ok := NpmBridgeFor(harness)
 		if !ok {
@@ -777,6 +780,8 @@ func Pin(kind HarnessKind) HarnessPin {
 		return HarnessPin{InstallID: "antigravity-1.5.16", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
 		return HarnessPin{InstallID: "muse-acp-0.27.0_muse-1.4.25-R9361.1", DisplayVersion: "muse-acp 0.27.0 + Muse Code 1.4.25-R9361.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
+	case HarnessKindMuseNative:
+		return HarnessPin{InstallID: "muse-native-1.4.25-R9361.1", DisplayVersion: "Muse Code 1.4.25-R9361.1 (native ACP)", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:
 		// pkg2: require a runnable CLI even when npm reports success.
 		return HarnessPin{InstallID: "brokkai-codex-acp-1.15.1_codex-0.170.0_pkg2", DisplayVersion: "@brokkai/codex-acp 1.15.1 + codex 0.170.0", Entrypoint: "node_modules/.bin/codex-acp", CLIEntrypoint: CodexCLIEntrypoint}

@@ -7,8 +7,34 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestNativeMuseFallbackRunsTheMuseAcpSubcommand(t *testing.T) {
+	for _, tc := range []struct {
+		policy ExecutionPolicy
+		flag   string
+	}{
+		{ExecutionPolicyConfiguredApprovals, ""},
+		{ExecutionPolicyUnconstrained, " --disable-sandbox"},
+	} {
+		command, args := FallbackLaunch(HarnessKindMuseNative, tc.policy)
+		if command != "sh" {
+			t.Fatalf("command = %q, want sh", command)
+		}
+		script := args[1]
+		if !strings.Contains(script, "exec muse acp --trust-workspace"+tc.flag+";") {
+			t.Fatalf("%s", script)
+		}
+		if !IsFallbackLaunch(HarnessKindMuseNative, tc.policy, command, args) {
+			t.Fatal("the generated launch is not the fallback")
+		}
+		if IsFallbackLaunch(HarnessKindMuseNative, tc.policy, "muse", []string{"acp"}) {
+			t.Fatal("a custom launch was taken for the fallback")
+		}
+	}
+}
 
 func TestDshFallbackRecognizesPreviousGeneratedScripts(t *testing.T) {
 	for _, version := range []string{"0.8.1", "0.8.2", "0.9.0", "1.0.0"} {

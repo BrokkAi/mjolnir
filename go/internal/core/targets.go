@@ -3646,13 +3646,12 @@ type RepositorySpec struct {
 	GitRef      *string  `json:"git_ref"`
 	// Reference is a read-only bare repository mounted into the target for
 	// Git object reuse. For a host-only source the snapshot is required and
-	// serves the clone. With HistoryCutoff, it is instead a Git bundle in the
-	// target that holds only the cutoff history, and the checkout fetches
-	// from it.
+	// serves the clone. With HistoryCutoff, it holds only the cutoff commits
+	// and ancestors.
 	Reference *string `json:"reference,omitempty"`
 	// HistoryCutoff starts the checkout with these commits and their
-	// ancestors only. It is created by `git init` and a fetch by object ID
-	// instead of a clone, so it has no `origin` remote and no other refs.
+	// ancestors only. It has no `origin` remote and retains the base ref when
+	// present.
 	HistoryCutoff *HistoryCutoff `json:"history_cutoff,omitempty"`
 }
 
@@ -3681,12 +3680,8 @@ func (c *HistoryCutoff) UnmarshalJSON(data []byte) error {
 }
 
 // HistoryCutoffBaseRef is the ref the checkout keeps the base at, which is
-// also the base's name in a clone-cache cutoff bundle.
+// also the base's name in a clone-cache cutoff repository.
 const HistoryCutoffBaseRef = "refs/mj/base"
-
-// HistoryCutoffBundleHeadRef is the head's name in a clone-cache cutoff
-// bundle.
-const HistoryCutoffBundleHeadRef = "refs/mj/head"
 
 // Commits is Head, then the base when there is one.
 func (c *HistoryCutoff) Commits() []string {

@@ -389,7 +389,7 @@ func nativeTestJSON(t *testing.T, value any) string {
 // creating it, as rusqlite's Connection::open does.
 func nativeTestOpenSQLite(t *testing.T, path string) *sql.Conn {
 	t.Helper()
-	db, err := sql.Open("sqlite", importSQLiteURI(path, ""))
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, ""))
 	if err != nil {
 		t.Fatal(err)
 	}

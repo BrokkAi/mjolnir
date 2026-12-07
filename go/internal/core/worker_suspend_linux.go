@@ -9,15 +9,20 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 func workerIdentityIsAlive(w WorkerIdentity) (bool, error) {
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", w.Pid))
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	// A process caught mid-exit can yield an empty stat.
+	if len(stat) == 0 {
+		return false, nil
 	}
 	text := string(stat)
 	closing := strings.LastIndex(text, ")")

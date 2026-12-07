@@ -11,9 +11,11 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"runtime"
@@ -280,11 +282,12 @@ type MaterializedSessionMutation struct {
 	ClearTurnOutcome bool
 	// ClearMailbox discards pending mailbox delivery when a new conversation
 	// is adopted.
-	ClearMailbox    bool
-	LastTurnOutcome *MaterializedTurnOutcome
-	ConfigResults   []MaterializedConfigResult
-	ProviderCost    *ProviderCost
-	APIEvents       []ApiEventData
+	ClearMailbox      bool
+	LastTurnOutcome   *MaterializedTurnOutcome
+	LastCommandResult *CommandResult
+	ConfigResults     []MaterializedConfigResult
+	ProviderCost      *ProviderCost
+	APIEvents         []ApiEventData
 }
 
 // ClientSessionState is one viewer's stored state for one session.
@@ -477,6 +480,32 @@ func (r *FinishedReviewResolution) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("unknown variant `%s`, expected one of `completed`, `failed`, `cancelled`", text)
 }
 
+// ReviewCheckinInterval is the completed findings rounds between supervisor
+// check-ins.
+const ReviewCheckinInterval uint32 = 3
+
+// ReviewChainState counts the findings rounds of one repository root.
+type ReviewChainState struct {
+	Round               uint32  `json:"round"`
+	CheckedInRound      uint32  `json:"checked_in_round"`
+	LastCountedReviewID *string `json:"last_counted_review_id,omitempty"`
+	LastCountedArmed    bool    `json:"last_counted_armed,omitempty"`
+}
+
+// IsArmed reports whether enough rounds have passed since the last check-in
+// for the next one.
+func (c *ReviewChainState) IsArmed() bool {
+	return SaturatingSubUint32(c.Round, c.CheckedInRound) >= ReviewCheckinInterval
+}
+
+// SaturatingSubUint32 is u32::saturating_sub.
+func SaturatingSubUint32(a, b uint32) uint32 {
+	if a < b {
+		return 0
+	}
+	return a - b
+}
+
 // TurnReviewState is durable review work, findings and declined findings
 // for this session.
 //
@@ -484,6 +513,9 @@ func (r *FinishedReviewResolution) UnmarshalJSON(data []byte) error {
 // the session part (DeclinedFindings, PushFindings) in memory, adds the
 // reviews it has open, and saves the whole row in the order it decides.
 type TurnReviewState struct {
+	// ReviewChains is keyed by repository root, which Rust orders as a
+	// BTreeMap of PathBuf (MarshalJSON writes that order).
+	ReviewChains map[string]ReviewChainState `json:"review_chains,omitempty"`
 	// DeclinedFindings are findings the author declined to fix with
 	// `override_review`, newest last. Every before-push review of this
 	// session tells its reviewers not to report them again in those
@@ -542,12 +574,111 @@ func (r *OpenReview) IsStored() bool {
 func (s TurnReviewState) MarshalJSON() ([]byte, error) {
 	type plain TurnReviewState
 	s.DeclinedFindings = storageNonNilSlice(s.DeclinedFindings)
-	return json.Marshal(plain(s))
+	// The review chains go in the order of a BTreeMap<PathBuf, _>: by path
+	// components, which is not the byte order encoding/json sorts map keys in
+	// when one directory name extends another.
+	var chains json.RawMessage
+	if len(s.ReviewChains) > 0 {
+		roots := make([]string, 0, len(s.ReviewChains))
+		for root := range s.ReviewChains {
+			roots = append(roots, root)
+		}
+		slices.SortFunc(roots, storageComparePaths)
+		var body bytes.Buffer
+		body.WriteByte('{')
+		for index, root := range roots {
+			if index > 0 {
+				body.WriteByte(',')
+			}
+			key, err := SerdeJSON(root)
+			if err != nil {
+				return nil, err
+			}
+			value, err := SerdeJSON(s.ReviewChains[root])
+			if err != nil {
+				return nil, err
+			}
+			body.Write(key)
+			body.WriteByte(':')
+			body.Write(value)
+		}
+		body.WriteByte('}')
+		chains = body.Bytes()
+	}
+	s.ReviewChains = nil
+	return json.Marshal(struct {
+		ReviewChains json.RawMessage `json:"review_chains,omitempty"`
+		plain
+	}{chains, plain(s)})
+}
+
+// storageComparePaths orders paths as Rust's Path Ord does: component by
+// component, a component's kind before its text.
+func storageComparePaths(a, b string) int {
+	left, right := pathComponents(a), pathComponents(b)
+	for index := 0; index < len(left) && index < len(right); index++ {
+		if left[index].kind != right[index].kind {
+			return cmp.Compare(left[index].kind, right[index].kind)
+		}
+		if order := strings.Compare(left[index].text, right[index].text); order != 0 {
+			return order
+		}
+	}
+	return cmp.Compare(len(left), len(right))
 }
 
 // DeclinedFindingsBytes is how many bytes of declined findings and reasons
 // a session keeps. The oldest entries go first.
 const DeclinedFindingsBytes = 24 * 1024
+
+// RecordFindingsRound counts review reviewID as one findings round of each
+// root, once.
+func (s *TurnReviewState) RecordFindingsRound(roots []string, reviewID string) {
+	for _, root := range roots {
+		if s.ReviewChains == nil {
+			s.ReviewChains = map[string]ReviewChainState{}
+		}
+		chain := s.ReviewChains[root]
+		if chain.LastCountedReviewID == nil || *chain.LastCountedReviewID != reviewID {
+			chain.Round = saturatingAddUint32(chain.Round, 1)
+			chain.LastCountedReviewID = &reviewID
+			chain.LastCountedArmed = chain.IsArmed()
+		}
+		s.ReviewChains[root] = chain
+	}
+}
+
+// ArmedReviewRoot is a root whose chain has reached a check-in, with the
+// round it reached.
+type ArmedReviewRoot struct {
+	Root  string
+	Round uint32
+}
+
+// ArmedRoots is those of roots whose chain is armed for a check-in.
+func (s *TurnReviewState) ArmedRoots(roots []string) []ArmedReviewRoot {
+	armed := []ArmedReviewRoot{}
+	for _, root := range roots {
+		if chain, ok := s.ReviewChains[root]; ok && chain.IsArmed() {
+			armed = append(armed, ArmedReviewRoot{Root: root, Round: chain.Round})
+		}
+	}
+	return armed
+}
+
+// RecordSupervisorCheckin records a check-in at the round of every armed
+// chain, and reports whether there was one.
+func (s *TurnReviewState) RecordSupervisorCheckin() bool {
+	changed := false
+	for root, chain := range s.ReviewChains {
+		if chain.IsArmed() {
+			chain.CheckedInRound = chain.Round
+			s.ReviewChains[root] = chain
+			changed = true
+		}
+	}
+	return changed
+}
 
 // ReplaceFindings stores record as the outstanding verdict for its roots,
 // replacing every record that shares a root with it: the latest verdict for
@@ -582,6 +713,9 @@ func (s *TurnReviewState) AdvanceReviewBases(moved []string) {
 	if len(moved) == 0 {
 		return
 	}
+	maps.DeleteFunc(s.ReviewChains, func(root string, _ ReviewChainState) bool {
+		return slices.Contains(moved, root)
+	})
 	kept := s.DeclinedFindings[:0]
 	for _, entry := range s.DeclinedFindings {
 		entry.Repositories = slices.DeleteFunc(entry.Repositories, func(root string) bool {

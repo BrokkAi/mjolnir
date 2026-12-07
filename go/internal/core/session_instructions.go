@@ -17,7 +17,7 @@ var CodexReviewRubric string
 var BriefWriterInstructions string
 
 func DeliveredByStaging(harness HarnessKind) bool {
-	return harness == HarnessKindKimi || harness == HarnessKindOpenCode || harness == HarnessKindGrok
+	return harness == HarnessKindKimi || harness == HarnessKindOpenCode || harness == HarnessKindGrok || harness == HarnessKindMuseNative
 }
 
 type InstructionRole int

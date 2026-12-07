@@ -3587,7 +3587,7 @@ func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing
 	if mode.preparing || mode.preparation != nil {
 		t.Fatal("the failed preparation is neither running nor ready")
 	}
-	if mode.preparationError == nil || *mode.preparationError != "destination is unavailable" {
+	if mode.preparationError != PreparationIssueFailed("destination is unavailable") {
 		t.Fatalf("error %v", mode.preparationError)
 	}
 

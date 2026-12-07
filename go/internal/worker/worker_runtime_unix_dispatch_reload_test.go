@@ -238,13 +238,7 @@ func TestReloadCommitWalRenameIsPostcommitEvenWhenRelayPersistenceFails(t *testi
 		t.Fatal("the relay recorded the commit itself")
 	}
 	// Simulate failure persisting Committed, before the WAL directory sync.
-	statePath := filepath.Join(root, core.RelayStateFile)
-	if err := os.Remove(statePath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(statePath, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	relay.Write(func(guard *DurableRelay) { guard.injectCommitWriteFault() })
 	resolution, err := reloadFailureResolution(relay, "post-rename sync failure")
 	if err != nil {
 		t.Fatal(err)

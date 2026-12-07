@@ -185,6 +185,14 @@ type CommandResult struct {
 	Reason            *OutcomeReason    `json:"reason,omitempty"`
 	Message           *string           `json:"message,omitempty"`
 	RelatedCommandIDs []string          `json:"related_command_ids,omitempty"`
+	// AcceptedOrdinal is the relay acceptance ordinal of the command this
+	// result answers, when the command was accepted into the relay queue. A
+	// caller that submitted the command and was handed that ordinal (`mj
+	// prompt /clear`, which waits on the ordinal the relay accepted) can then
+	// find this result by it instead of by command id. Absent for commands
+	// that were never accepted, and for results written before this field
+	// existed.
+	AcceptedOrdinal *uint64 `json:"accepted_ordinal,omitempty"`
 }
 
 // CommandResultWorker is CommandResult::worker.

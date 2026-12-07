@@ -148,11 +148,39 @@ func TestInspectExportReadsSealedAndActiveEventsInOrderWithReceipts(t *testing.T
 	if _, err := relay.RecordObservation(opened("next")); err != nil {
 		t.Fatal(err)
 	}
-	journal := filepath.Join(root, core.RelayJournalDir)
-	active := filepath.Join(journal, "active.jsonl")
-	data, err := os.ReadFile(active)
+	relay.Shutdown()
+	// Reconstruct a legacy root to exercise inspection of both sealed and
+	// active JSONL segments, using the relay's authoritative state and events.
+	snapshot, err := worker.ReadRelaySnapshot(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	relayEvents, err := worker.ReadRelayEvents(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "relay.db")); err != nil {
+		t.Fatal(err)
+	}
+	encodedSnapshot, err := core.SerdeJSON(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.RelayStateFile), encodedSnapshot, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(root, core.RelayJournalDir)
+	if err := os.MkdirAll(journal, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	active := filepath.Join(journal, "active.jsonl")
+	var data []byte
+	for _, event := range relayEvents {
+		encoded, err := core.SerdeJSON(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(append(data, encoded...), '\n')
 	}
 	var expected []any
 	for _, line := range bytes.Split(data, []byte{'\n'}) {

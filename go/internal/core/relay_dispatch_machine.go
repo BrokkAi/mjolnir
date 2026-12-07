@@ -1,0 +1,722 @@
+// Port of mj-core/src/relay/dispatch_machine.rs.
+//
+// Pure decisions for durable relay dispatch.
+
+package core
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// RetryKind is the retry's worker-owned barriers, evaluated at the same
+// serialized cut.
+type RetryKind interface {
+	isRetryKind()
+}
+
+// RetryKindAuthentication is Rust's RetryKind::Authentication.
+type RetryKindAuthentication struct {
+	PendingCheckpoint bool
+}
+
+// RetryKindCapacity is Rust's RetryKind::Capacity.
+type RetryKindCapacity struct {
+	PendingClose  bool
+	DueDeadlineMs int64
+}
+
+func (RetryKindAuthentication) isRetryKind() {}
+func (RetryKindCapacity) isRetryKind()       {}
+
+type AutomaticSteerContext struct {
+	Enabled        bool
+	CheckpointOnly bool
+	HeldClaudeTurn bool
+	Antigravity    bool
+	HookTurnEnd    bool
+}
+
+// SteerValidation is the steer a caller wants to validate. Primary and
+// Interrupt are Rust's Option<RelayCommand>: nil for none.
+type SteerValidation struct {
+	Command   RelayCommand
+	Primary   RelayCommand
+	Interrupt RelayCommand
+}
+
+// QueuedTurnTarget selects the current active turn and queue head for the
+// advertised action; nil when there is no active prompt or no queued prompt.
+func QueuedTurnTarget(snapshot *RelaySnapshot, steer bool) RelayCommand {
+	if snapshot.ActivePrompt == nil || len(snapshot.QueuedPrompts) == 0 {
+		return nil
+	}
+	active := snapshot.ActivePrompt.CommandID
+	queued := snapshot.QueuedPrompts[0].CommandID
+	if steer {
+		return RelayCommandSteer{ActivePromptID: active, QueuedPromptID: queued}
+	}
+	return RelayCommandApplyQueuedFor{ActivePromptID: active, QueuedCommandID: queued}
+}
+
+// mayRetryDispatchNow reports whether an automatic retry may enter the queue
+// at this instant.
+func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind RetryKind, nowMs int64) bool {
+	if !SteeringOperationAllowsQueuedCommand(snapshot.Steering, nil) {
+		return false
+	}
+	switch kind := kind.(type) {
+	case RetryKindAuthentication:
+		return CanSubmit(&facts) && !DriverPresentAt(&facts, nowMs) && !kind.PendingCheckpoint
+	case RetryKindCapacity:
+		facts.CapacityRetryArmed = false
+		retry := snapshot.CapacityRetry
+		return retry != nil && !retry.Submitted && retry.RetryAtMs == kind.DueDeadlineMs &&
+			len(snapshot.AssessmentQuestions) == 0 &&
+			!snapshot.Goal.BudgetLimited() &&
+			!(snapshot.Goal.Snapshot != nil && snapshot.Goal.Snapshot.Status == "paused") &&
+			QuietAt(&facts, nowMs).IsYes() &&
+			!kind.PendingClose
+	}
+	panic(fmt.Sprintf("unknown retry kind %T", kind))
+}
+
+// QueuedDispatchHeld: an in-place move holds promotion of queued prompts and
+// configuration.
+func QueuedDispatchHeld(snapshot *RelaySnapshot) bool {
+	return snapshot.InPlaceMoveHold != nil
+}
+
+// DispatchSnapshot is Rust's Cow<'a, RelaySnapshot>: a snapshot the machine
+// either owns or only borrows. Taking ownership of a borrowed one copies it.
+type DispatchSnapshot struct {
+	snapshot *RelaySnapshot
+	owned    bool
+}
+
+// DispatchSnapshotOwned is Cow::Owned.
+func DispatchSnapshotOwned(snapshot RelaySnapshot) *DispatchSnapshot {
+	return &DispatchSnapshot{snapshot: &snapshot, owned: true}
+}
+
+// DispatchSnapshotBorrowed is Cow::Borrowed.
+func DispatchSnapshotBorrowed(snapshot *RelaySnapshot) *DispatchSnapshot {
+	return &DispatchSnapshot{snapshot: snapshot}
+}
+
+// intoOwned is Cow::into_owned. Rust moves an owned snapshot out and copies a
+// borrowed one; a Go RelaySnapshot passed by value still shares its maps and
+// slices with the caller's, so both are copied: a claim that fails to commit
+// must leave the caller's image as it was.
+func (c *DispatchSnapshot) intoOwned() RelaySnapshot {
+	return DeepClone(*c.snapshot)
+}
+
+func (c *DispatchSnapshot) clone() *DispatchSnapshot {
+	if c == nil {
+		return nil
+	}
+	if c.owned {
+		return &DispatchSnapshot{snapshot: ptrTo(DeepClone(*c.snapshot)), owned: true}
+	}
+	return &DispatchSnapshot{snapshot: c.snapshot}
+}
+
+func ptrTo[T any](value T) *T { return &value }
+
+// DispatchMachine is the state for an individual serialized dispatch
+// operation.
+type DispatchMachine struct {
+	committed *DispatchSnapshot
+	pending   *pendingCommit
+}
+
+// pendingCommit is Rust's PendingCommit: a claim (claims set) or a journal
+// write (journal true).
+type pendingCommit struct {
+	claims  []ClaimedRelayCommand
+	journal bool
+}
+
+// NewDispatchMachine is DispatchMachine::new.
+func NewDispatchMachine(committed RelaySnapshot) DispatchMachine {
+	return DispatchMachine{committed: DispatchSnapshotOwned(committed)}
+}
+
+// DispatchMachineBorrowed is DispatchMachine::borrowed.
+func DispatchMachineBorrowed(committed *RelaySnapshot) DispatchMachine {
+	return DispatchMachine{committed: DispatchSnapshotBorrowed(committed)}
+}
+
+func (m *DispatchMachine) snapshot() *RelaySnapshot {
+	if m.committed == nil {
+		panic("claim commit is pending")
+	}
+	return m.committed.snapshot
+}
+
+// Snapshot is the committed snapshot the machine decides against.
+func (m *DispatchMachine) Snapshot() *RelaySnapshot { return m.snapshot() }
+
+// Clone copies the machine: the copy owns its snapshot, so editing one never
+// shows in the other.
+func (m DispatchMachine) Clone() DispatchMachine {
+	clone := DispatchMachine{committed: m.committed.clone()}
+	if m.pending != nil {
+		pending := *m.pending
+		pending.claims = DeepClone(pending.claims)
+		clone.pending = &pending
+	}
+	return clone
+}
+
+// DetachClaim: the claim effect owns the staged image, so no snapshot borrow
+// survives across the worker's commit. The detached machine only accepts its
+// result.
+func (m DispatchMachine) DetachClaim() DispatchMachine {
+	if m.committed != nil || m.pending == nil || m.pending.journal {
+		panic("detach_claim requires a pending claim and no committed snapshot")
+	}
+	return DispatchMachine{pending: m.pending}
+}
+
+// DispatchEvent is an input to Step.
+type DispatchEvent interface {
+	isDispatchEvent()
+}
+
+type DispatchEventSubmit struct {
+	CommandID string
+	Command   RelayCommand
+}
+
+type DispatchEventClaimReady struct{ Claims []ClaimedRelayCommand }
+
+type DispatchEventRetryDue struct {
+	Facts ActivityFacts
+	Kind  RetryKind
+	NowMs int64
+}
+
+type DispatchEventQueuedDispatchHold struct{}
+
+// DispatchEventSteeringQueueAllowed carries Rust's Option<String> command id:
+// nil for none.
+type DispatchEventSteeringQueueAllowed struct{ CommandID *string }
+
+type DispatchEventValidateSteer struct{ Validation SteerValidation }
+
+type DispatchEventResolveSteer struct{ SteeringID string }
+
+type DispatchEventAutomaticSteer struct{ Context AutomaticSteerContext }
+
+type DispatchEventAutomaticSteerCheckpoint struct{ Pending bool }
+
+type DispatchEventAutomaticSteerClose struct{ Pending bool }
+
+type DispatchEventSteeringTransition struct{ Transition SteeringEvent }
+
+type DispatchEventFinalizeSteering struct{}
+
+// DispatchEventSelectClaims: MaxCheckpointOrdinal is Rust's Option<u64>.
+type DispatchEventSelectClaims struct {
+	Maximum              int
+	MaxCheckpointOrdinal *uint64
+	SteeringUsesAcp      bool
+}
+
+type DispatchEventInterrupt struct {
+	CommandID string
+	Reason    OutcomeReason
+	Message   string
+}
+
+type DispatchEventValidateCompletion struct{ CommandID string }
+
+type DispatchEventComplete struct {
+	CommandID string
+	Outcome   RelayCommandOutcome
+}
+
+type DispatchEventReject struct {
+	CommandID string
+	Reason    OutcomeReason
+	Message   string
+}
+
+type DispatchEventRecoverCommand struct{ CommandID string }
+
+type DispatchEventPreparedInterrupt struct{ Event RelayEvent }
+
+type DispatchEventCommitted struct{ Success bool }
+
+// DispatchEventJournalCommitted carries Rust's Option<Box<RelaySnapshot>>:
+// nil for none.
+type DispatchEventJournalCommitted struct{ Durable *RelaySnapshot }
+
+func (DispatchEventSubmit) isDispatchEvent()                   {}
+func (DispatchEventClaimReady) isDispatchEvent()               {}
+func (DispatchEventRetryDue) isDispatchEvent()                 {}
+func (DispatchEventQueuedDispatchHold) isDispatchEvent()       {}
+func (DispatchEventSteeringQueueAllowed) isDispatchEvent()     {}
+func (DispatchEventValidateSteer) isDispatchEvent()            {}
+func (DispatchEventResolveSteer) isDispatchEvent()             {}
+func (DispatchEventAutomaticSteer) isDispatchEvent()           {}
+func (DispatchEventAutomaticSteerCheckpoint) isDispatchEvent() {}
+func (DispatchEventAutomaticSteerClose) isDispatchEvent()      {}
+func (DispatchEventSteeringTransition) isDispatchEvent()       {}
+func (DispatchEventFinalizeSteering) isDispatchEvent()         {}
+func (DispatchEventSelectClaims) isDispatchEvent()             {}
+func (DispatchEventInterrupt) isDispatchEvent()                {}
+func (DispatchEventValidateCompletion) isDispatchEvent()       {}
+func (DispatchEventComplete) isDispatchEvent()                 {}
+func (DispatchEventReject) isDispatchEvent()                   {}
+func (DispatchEventRecoverCommand) isDispatchEvent()           {}
+func (DispatchEventPreparedInterrupt) isDispatchEvent()        {}
+func (DispatchEventCommitted) isDispatchEvent()                {}
+func (DispatchEventJournalCommitted) isDispatchEvent()         {}
+
+// DispatchEffect is an output of Step: what the caller must do next.
+type DispatchEffect interface {
+	isDispatchEffect()
+}
+
+// DispatchEffectReply is Reply(anyhow::Result<SubmitResult>): Err or Result.
+type DispatchEffectReply struct {
+	Result SubmitResult
+	Err    error
+}
+
+// DispatchEffectInterrupted is Interrupted(anyhow::Result<InterruptDecision>).
+type DispatchEffectInterrupted struct {
+	Decision InterruptDecision
+	Err      error
+}
+
+// DispatchEffectCompletionValidation is CompletionValidation(Result<()>): Err
+// nil means valid.
+type DispatchEffectCompletionValidation struct{ Err error }
+
+// DispatchEffectOutcome is Outcome(anyhow::Result<RelayObservation>).
+type DispatchEffectOutcome struct {
+	Observation RelayObservation
+	Err         error
+}
+
+// DispatchClaimable is one (accepted ordinal, command ID) pair.
+type DispatchClaimable struct {
+	Ordinal   uint64
+	CommandID string
+}
+
+type DispatchEffectClaimable struct{ Claims []DispatchClaimable }
+
+type DispatchEffectQueuedDispatchHeld struct{ Held bool }
+
+type DispatchEffectSteeringQueueAllowed struct{ Allowed bool }
+
+type DispatchEffectSteerValid struct{ Valid bool }
+
+// DispatchEffectSteerResolution is SteerResolution(Result<(), &'static str>):
+// Refusal empty means Ok.
+type DispatchEffectSteerResolution struct{ Refusal string }
+
+type DispatchEffectAutomaticSteerAllowed struct{ Allowed bool }
+
+type DispatchEffectAutomaticSteerNeedsCheckpoint struct{}
+
+type DispatchEffectAutomaticSteerNeedsClose struct{}
+
+// DispatchEffectSteeringState carries Option<SteeringOperation>: nil for none.
+type DispatchEffectSteeringState struct{ Steering *SteeringOperation }
+
+type DispatchEffectFinalizeSteering struct{ Resolve bool }
+
+type DispatchEffectRetryAllowed struct{ Allowed bool }
+
+type DispatchEffectRecoveryCommands struct{ CommandIDs []string }
+
+type DispatchEffectRecoveryCommand struct{ Command RecoveryCommand }
+
+type DispatchEffectPersistJournal struct{ Event RelayEvent }
+
+type DispatchEffectPersist struct{ Snapshot *RelaySnapshot }
+
+type DispatchEffectSendToHarness struct{ Claims []ClaimedRelayCommand }
+
+func (DispatchEffectReply) isDispatchEffect()                         {}
+func (DispatchEffectInterrupted) isDispatchEffect()                   {}
+func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
+func (DispatchEffectOutcome) isDispatchEffect()                       {}
+func (DispatchEffectClaimable) isDispatchEffect()                     {}
+func (DispatchEffectQueuedDispatchHeld) isDispatchEffect()            {}
+func (DispatchEffectSteeringQueueAllowed) isDispatchEffect()          {}
+func (DispatchEffectSteerValid) isDispatchEffect()                    {}
+func (DispatchEffectSteerResolution) isDispatchEffect()               {}
+func (DispatchEffectAutomaticSteerAllowed) isDispatchEffect()         {}
+func (DispatchEffectAutomaticSteerNeedsCheckpoint) isDispatchEffect() {}
+func (DispatchEffectAutomaticSteerNeedsClose) isDispatchEffect()      {}
+func (DispatchEffectSteeringState) isDispatchEffect()                 {}
+func (DispatchEffectFinalizeSteering) isDispatchEffect()              {}
+func (DispatchEffectRetryAllowed) isDispatchEffect()                  {}
+func (DispatchEffectRecoveryCommands) isDispatchEffect()              {}
+func (DispatchEffectRecoveryCommand) isDispatchEffect()               {}
+func (DispatchEffectPersistJournal) isDispatchEffect()                {}
+func (DispatchEffectPersist) isDispatchEffect()                       {}
+func (DispatchEffectSendToHarness) isDispatchEffect()                 {}
+
+// RecoveryCommand is how recovery treats an in-flight command.
+type RecoveryCommand int
+
+const (
+	RecoveryCommandRetryClose RecoveryCommand = iota
+	RecoveryCommandOther
+)
+
+// DispatchRecover selects in-flight work after relay-local and checkpoint
+// recovery have finished.
+func DispatchRecover(durable *DispatchSnapshot) (DispatchMachine, []DispatchEffect) {
+	var commands []DispatchClaimable
+	for id, dispatch := range durable.snapshot.Dispatches {
+		if dispatch.State != RelayDispatchStateInFlight {
+			continue
+		}
+		if handled, ok := durable.snapshot.HandledCommands[id]; ok {
+			commands = append(commands, DispatchClaimable{Ordinal: handled.AcceptedOrdinal, CommandID: id})
+		}
+	}
+	slices.SortFunc(commands, func(a, b DispatchClaimable) int {
+		switch {
+		case a.Ordinal != b.Ordinal:
+			if a.Ordinal < b.Ordinal {
+				return -1
+			}
+			return 1
+		default:
+			return strings.Compare(a.CommandID, b.CommandID)
+		}
+	})
+	ids := make([]string, len(commands))
+	for i, command := range commands {
+		ids[i] = command.CommandID
+	}
+	return DispatchMachine{committed: durable}, []DispatchEffect{DispatchEffectRecoveryCommands{CommandIDs: ids}}
+}
+
+// SubmitResult is the verdict on a submitted command ID.
+type SubmitResult interface {
+	isSubmitResult()
+}
+
+type SubmitResultNew struct{}
+
+type SubmitResultDuplicate struct{ Ordinal uint64 }
+
+type SubmitResultConflict struct{}
+
+func (SubmitResultNew) isSubmitResult()       {}
+func (SubmitResultDuplicate) isSubmitResult() {}
+func (SubmitResultConflict) isSubmitResult()  {}
+
+// InterruptDecision is what to do about an interrupted command.
+type InterruptDecision interface {
+	isInterruptDecision()
+}
+
+// InterruptDecisionAlreadyTerminal is AlreadyTerminal(u64).
+type InterruptDecisionAlreadyTerminal struct{ Ordinal uint64 }
+
+// InterruptDecisionRecord is Record(Box<RelayObservation>).
+type InterruptDecisionRecord struct{ Observation RelayObservation }
+
+func (InterruptDecisionAlreadyTerminal) isInterruptDecision() {}
+func (InterruptDecisionRecord) isInterruptDecision()          {}
+
+// debugAssert is Rust's debug_assert!: a programming error, checked where
+// Rust's debug builds check it (tests).
+func debugAssert(ok bool, message string) {
+	if !ok && testing.Testing() {
+		panic(message)
+	}
+}
+
+// DispatchStep applies one event to the machine and returns the effects the
+// caller must carry out.
+func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffect {
+	_, committed := event.(DispatchEventCommitted)
+	_, journalCommitted := event.(DispatchEventJournalCommitted)
+	debugAssert(machine.pending == nil || committed || journalCommitted,
+		"dispatch machine stepped with a commit pending")
+	switch event := event.(type) {
+	case DispatchEventRetryDue:
+		return []DispatchEffect{DispatchEffectRetryAllowed{Allowed: mayRetryDispatchNow(machine.snapshot(), event.Facts, event.Kind, event.NowMs)}}
+	case DispatchEventComplete:
+		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
+		if !ok {
+			panic(fmt.Sprintf("dispatch %s is not in the snapshot", event.CommandID))
+		}
+		var barrierCommandID *string
+		switch command := dispatch.Command.(type) {
+		case RelayCommandCompleteCheckpoint:
+			barrierCommandID = ptrTo(command.BarrierCommandID)
+		case RelayCommandReleaseCheckpoint:
+			barrierCommandID = ptrTo(command.BarrierCommandID)
+		}
+		kind := RelayCommandKindOf(dispatch.Command)
+		return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandCompleted{
+			BarrierCommandID: barrierCommandID,
+			Command:          &kind,
+			CommandID:        event.CommandID,
+			Outcome:          event.Outcome,
+		}}}
+	case DispatchEventReject:
+		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
+		if !ok {
+			return []DispatchEffect{DispatchEffectOutcome{Err: fmt.Errorf("unknown relay command %s", event.CommandID)}}
+		}
+		reason := event.Reason
+		return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandRejected{
+			Reason:    &reason,
+			CommandID: event.CommandID,
+			Command:   RelayCommandKindOf(dispatch.Command),
+			Message:   event.Message,
+		}}}
+	case DispatchEventQueuedDispatchHold:
+		return []DispatchEffect{DispatchEffectQueuedDispatchHeld{Held: QueuedDispatchHeld(machine.snapshot())}}
+	case DispatchEventSteeringQueueAllowed:
+		return []DispatchEffect{DispatchEffectSteeringQueueAllowed{
+			Allowed: SteeringOperationAllowsQueuedCommand(machine.snapshot().Steering, event.CommandID),
+		}}
+	case DispatchEventValidateSteer:
+		validation := event.Validation
+		var current RelayCommand
+		switch validation.Command.(type) {
+		case RelayCommandSteer:
+			current = QueuedTurnTarget(machine.snapshot(), true)
+		case RelayCommandApplyQueuedFor:
+			current = QueuedTurnTarget(machine.snapshot(), false)
+		default:
+			current = validation.Interrupt
+		}
+		valid := current != nil && RelayCommandsEqual(current, validation.Command) &&
+			((validation.Primary != nil && RelayCommandsEqual(validation.Primary, validation.Command)) ||
+				(validation.Interrupt != nil && RelayCommandsEqual(validation.Interrupt, validation.Command)))
+		return []DispatchEffect{DispatchEffectSteerValid{Valid: valid}}
+	case DispatchEventResolveSteer:
+		snapshot := machine.snapshot()
+		var refusal string
+		switch steering := snapshot.Steering; {
+		case steering == nil || steering.CommandID != event.SteeringID:
+			refusal = PublicRefusalSteeringChanged
+		default:
+			if _, held := steering.UncertainHeldPrompt(); !held || snapshot.ActivePrompt != nil {
+				refusal = PublicRefusalWaitOriginalTurn
+			}
+		}
+		return []DispatchEffect{DispatchEffectSteerResolution{Refusal: refusal}}
+	case DispatchEventAutomaticSteer:
+		snapshot := machine.snapshot()
+		context := event.Context
+		allowed := context.Enabled &&
+			!context.CheckpointOnly &&
+			!context.HeldClaudeTurn &&
+			!(context.Antigravity && len(snapshot.PendingElicitations) != 0) &&
+			!context.HookTurnEnd &&
+			snapshot.ActivePrompt != nil && func() bool {
+			prompt := snapshot.ActivePrompt
+			dispatch, ok := snapshot.Dispatches[prompt.CommandID]
+			if !ok || dispatch.State != RelayDispatchStateInFlight {
+				return false
+			}
+			if snapshot.CancellingPromptID != nil || snapshot.CheckpointBarrier != nil {
+				return false
+			}
+			steering := snapshot.Steering
+			return !(steering != nil && (steering.HoldsQueue() ||
+				(steering.ActivePromptID == prompt.CommandID && steering.Status != SteeringStatusApplied)))
+		}()
+		if allowed {
+			return []DispatchEffect{DispatchEffectAutomaticSteerNeedsCheckpoint{}}
+		}
+		return []DispatchEffect{DispatchEffectAutomaticSteerAllowed{Allowed: false}}
+	case DispatchEventAutomaticSteerCheckpoint:
+		if event.Pending {
+			return []DispatchEffect{DispatchEffectAutomaticSteerAllowed{Allowed: false}}
+		}
+		return []DispatchEffect{DispatchEffectAutomaticSteerNeedsClose{}}
+	case DispatchEventAutomaticSteerClose:
+		return []DispatchEffect{DispatchEffectAutomaticSteerAllowed{Allowed: !event.Pending}}
+	case DispatchEventSteeringTransition:
+		steering := SteeringEventApply(event.Transition, machine.snapshot().Steering)
+		return []DispatchEffect{DispatchEffectSteeringState{Steering: steering}}
+	case DispatchEventFinalizeSteering:
+		snapshot := machine.snapshot()
+		return []DispatchEffect{DispatchEffectFinalizeSteering{Resolve: steeringEventNeedsFinalization(
+			snapshot.Steering, QueuedRelayPromptIDs(snapshot.QueuedPrompts))}}
+	case DispatchEventValidateCompletion:
+		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
+		var err error
+		switch {
+		case !ok:
+			err = fmt.Errorf("unknown relay command %s", event.CommandID)
+		case dispatch.State != RelayDispatchStateInFlight:
+			err = fmt.Errorf("relay command %s is not in flight", event.CommandID)
+		default:
+			if _, barrier := dispatch.Command.(RelayCommandBeginCheckpoint); barrier {
+				err = errors.New("checkpoint barriers complete through record_checkpoint_ready")
+			}
+		}
+		return []DispatchEffect{DispatchEffectCompletionValidation{Err: err}}
+	case DispatchEventPreparedInterrupt:
+		machine.pending = &pendingCommit{journal: true}
+		return []DispatchEffect{DispatchEffectPersistJournal{Event: event.Event}}
+	case DispatchEventJournalCommitted:
+		if machine.pending == nil || !machine.pending.journal {
+			panic("journal commit result without pending journal write")
+		}
+		machine.pending = nil
+		if event.Durable != nil {
+			machine.committed = DispatchSnapshotOwned(*event.Durable)
+		}
+		return nil
+	case DispatchEventRecoverCommand:
+		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
+		if !ok {
+			panic(fmt.Sprintf("dispatch %s is not in the snapshot", event.CommandID))
+		}
+		disposition := RecoveryCommandOther
+		if _, closing := dispatch.Command.(RelayCommandClose); closing {
+			disposition = RecoveryCommandRetryClose
+		}
+		return []DispatchEffect{DispatchEffectRecoveryCommand{Command: disposition}}
+	case DispatchEventSelectClaims:
+		snapshot := machine.snapshot()
+		barrier := snapshot.CheckpointBarrier
+		var claimable []DispatchClaimable
+		ids := make([]string, 0, len(snapshot.Dispatches))
+		for id := range snapshot.Dispatches {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			dispatch := snapshot.Dispatches[id]
+			if dispatch.State != RelayDispatchStatePending {
+				continue
+			}
+			if _, steer := dispatch.Command.(RelayCommandSteer); !event.SteeringUsesAcp && steer {
+				continue
+			}
+			handled, ok := snapshot.HandledCommands[id]
+			if !ok {
+				continue
+			}
+			if barrier != nil {
+				if id != *barrier {
+					continue
+				}
+				if event.MaxCheckpointOrdinal == nil || handled.AcceptedOrdinal > *event.MaxCheckpointOrdinal {
+					continue
+				}
+			}
+			claimable = append(claimable, DispatchClaimable{Ordinal: handled.AcceptedOrdinal, CommandID: id})
+		}
+		slices.SortStableFunc(claimable, func(a, b DispatchClaimable) int {
+			switch {
+			case a.Ordinal < b.Ordinal:
+				return -1
+			case a.Ordinal > b.Ordinal:
+				return 1
+			}
+			return 0
+		})
+		if len(claimable) > event.Maximum {
+			claimable = claimable[:event.Maximum]
+		}
+		return []DispatchEffect{DispatchEffectClaimable{Claims: claimable}}
+	case DispatchEventInterrupt:
+		snapshot := machine.snapshot()
+		if event.Reason == OutcomeReasonWorkerRestarted {
+			if handled, ok := snapshot.HandledCommands[event.CommandID]; ok && handled.TerminalOrdinal != nil {
+				return []DispatchEffect{DispatchEffectInterrupted{Decision: InterruptDecisionAlreadyTerminal{Ordinal: *handled.TerminalOrdinal}}}
+			}
+		}
+		dispatch, ok := snapshot.Dispatches[event.CommandID]
+		if !ok {
+			return []DispatchEffect{DispatchEffectInterrupted{Err: fmt.Errorf("unknown relay command %s", event.CommandID)}}
+		}
+		command := RelayCommandKindOf(dispatch.Command)
+		var continuationID *string
+		if event.Reason == OutcomeReasonWorkerRestarted && command == RelayCommandKindPrompt &&
+			dispatch.State == RelayDispatchStateInFlight &&
+			(snapshot.CancellingPromptID == nil || *snapshot.CancellingPromptID != event.CommandID) {
+			continuationID = ptrTo(snapshot.RestartContinuationID(event.CommandID))
+		}
+		reason := event.Reason
+		return []DispatchEffect{DispatchEffectInterrupted{Decision: InterruptDecisionRecord{Observation: RelayObservationCommandInterrupted{
+			ContinuationID: continuationID,
+			Reason:         &reason,
+			CommandID:      event.CommandID,
+			Command:        command,
+			Message:        event.Message,
+		}}}}
+	case DispatchEventSubmit:
+		handled, ok := machine.snapshot().HandledCommands[event.CommandID]
+		if !ok {
+			return []DispatchEffect{DispatchEffectReply{Result: SubmitResultNew{}}}
+		}
+		var live RelayCommand
+		if dispatch, ok := machine.snapshot().Dispatches[event.CommandID]; ok {
+			live = dispatch.Command
+		}
+		matches, err := handled.MatchesCommand(live, event.Command)
+		switch {
+		case err != nil:
+			return []DispatchEffect{DispatchEffectReply{Err: err}}
+		case matches:
+			return []DispatchEffect{DispatchEffectReply{Result: SubmitResultDuplicate{Ordinal: handled.AcceptedOrdinal}}}
+		}
+		return []DispatchEffect{DispatchEffectReply{Result: SubmitResultConflict{}}}
+	case DispatchEventClaimReady:
+		if len(event.Claims) == 0 {
+			return nil
+		}
+		if machine.committed == nil {
+			panic("claim requires a snapshot")
+		}
+		next := machine.committed.intoOwned()
+		machine.committed = nil
+		nativePrompt := false
+		for _, claim := range event.Claims {
+			dispatch, ok := next.Dispatches[claim.CommandID]
+			if !ok {
+				panic("claimable command disappeared")
+			}
+			debugAssert(dispatch.State == RelayDispatchStatePending, "claimed a command that is not pending")
+			dispatch.State = RelayDispatchStateInFlight
+			next.Dispatches[claim.CommandID] = dispatch
+			if _, prompt := RelayCommandPromptBlocks(dispatch.Command); prompt {
+				nativePrompt = true
+			}
+		}
+		if nativePrompt && next.NativeUseEvidence != nil && next.NativeUseEvidence.Usage == NativeSessionUseUnused {
+			next.NativeSessionUsed = true
+			next.RecordNativeUse(NativeSessionUseUnknown)
+		}
+		machine.pending = &pendingCommit{claims: event.Claims}
+		return []DispatchEffect{DispatchEffectPersist{Snapshot: &next}}
+	case DispatchEventCommitted:
+		pending := machine.pending
+		machine.pending = nil
+		if pending == nil || pending.journal {
+			panic("claim commit result without pending claim")
+		}
+		if event.Success {
+			return []DispatchEffect{DispatchEffectSendToHarness{Claims: pending.claims}}
+		}
+		return nil
+	}
+	panic(fmt.Sprintf("unknown dispatch event %T", event))
+}

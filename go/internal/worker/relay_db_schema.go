@@ -58,30 +58,6 @@ func (c *relayDBConnection) Close() error {
 	return errors.Join(c.conn.Close(), c.db.Close())
 }
 
-// relayDBURI is the `file:` URI naming path, as SQLite reads it back as path
-// whatever bytes it holds.
-func relayDBURI(path string, query string) string {
-	slashed := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
-	}
-	var uri strings.Builder
-	uri.WriteString("file:")
-	for index := 0; index < len(slashed); index++ {
-		b := slashed[index]
-		switch {
-		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9',
-			b == '-', b == '_', b == '.', b == '~', b == '/', b == ':':
-			uri.WriteByte(b)
-		default:
-			fmt.Fprintf(&uri, "%%%02X", b)
-		}
-	}
-	uri.WriteByte('?')
-	uri.WriteString(query)
-	return uri.String()
-}
-
 // relayDBOpenConnection establishes exclusive WAL before issuing any other
 // SQL statement.
 func relayDBOpenConnection(root string) (*relayDBConnection, error) {
@@ -102,7 +78,9 @@ func relayDBOpenConnectionAt(path string) (*relayDBConnection, error) {
 		}
 	}
 	file.Close()
-	db, err := sql.Open("sqlite", relayDBURI(path, "mode=rwc&_txlock=immediate"))
+	// Rust's bundled SQLite enforces foreign keys on every connection; the
+	// option sets the flag when the connection opens, which reads no file.
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, "mode=rwc&_txlock=immediate&_pragma=foreign_keys(1)"))
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +109,23 @@ func relayDBOpenConnectionAt(path string) (*relayDBConnection, error) {
 		return fail(err)
 	}
 	return conn, nil
+}
+
+// relayDBOpenInspection opens the database file at path for an inspection:
+// one connection, with only the options in query (the modes `mode=rwc` and
+// `mode=ro&immutable=1`) and none of the relay's own settings.
+func relayDBOpenInspection(path string, query string) (*relayDBConnection, error) {
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, query))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	pinned, err := db.Conn(context.Background())
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &relayDBConnection{db: db, conn: pinned}, nil
 }
 
 func relayDBCreateSchema(conn relayDBExecer) error {

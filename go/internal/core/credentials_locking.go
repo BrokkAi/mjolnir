@@ -76,7 +76,7 @@ func CredentialWriteGuardAcquireWithin(ctx context.Context, kind HarnessKind, ma
 			return nil, err
 		}
 		guard.directories = append(guard.directories, lock)
-	case HarnessKindMuse:
+	case HarnessKindMuse, HarnessKindMuseNative:
 		// Muse serializes auth.json writes with an exclusive OS lock on
 		// .auth.json.lock (native acquisition waits up to 5s). Preserve
 		// Mjolnir's existing 10s acquisition budget.

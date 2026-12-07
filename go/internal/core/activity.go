@@ -740,10 +740,15 @@ func SubmitBlockers(facts *ActivityFacts) []string {
 // judgment, unlike in HasWorkInFlight, which asks whether killing the worker
 // loses work.
 func DriverPresent(facts *ActivityFacts) bool {
+	return DriverPresentAt(facts, EpochMillis())
+}
+
+// DriverPresentAt is the driver predicate at a caller-supplied instant.
+func DriverPresentAt(facts *ActivityFacts, nowMs int64) bool {
 	state := Classify(facts)
 	return state.Kind == ActivityStateGoal ||
 		state.HasWorkInFlight() ||
-		TurnImminent(facts, EpochMillis())
+		TurnImminent(facts, nowMs)
 }
 
 // IsQuiet reports whether nothing at all is happening, including no

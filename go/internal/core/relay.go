@@ -317,8 +317,14 @@ const (
 	// preserve uncertain steering at the cut.
 	RelayCheckpointUncertainSteeringProtocol uint32 = 103
 	// RelayLiveSyncProtocol: live checkpoint sync requests and reports.
-	RelayLiveSyncProtocol uint32 = 104
-	RelayProtocolVersion  uint32 = RelayLiveSyncProtocol
+	RelayLiveSyncProtocol              uint32 = 104
+	RelaySyncReportDirectoriesProtocol uint32 = 105
+	// RelayManagedWorktreeSyncProtocol: SyncRepository.managed enables
+	// in-place external linked worktree capture (#1762).
+	RelayManagedWorktreeSyncProtocol uint32 = RelayAtomicSuspendProtocol
+	RelayAtomicSuspendProtocol       uint32 = 106
+	RelayCutCheckedQuiesceProtocol   uint32 = 107
+	RelayProtocolVersion             uint32 = RelayCutCheckedQuiesceProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -507,9 +513,10 @@ const HiddenPromptContextURI = "mj://prompt-context"
 
 // StripHiddenPromptContext removes controller-only context that an ACP
 // harness copied into a user-facing prompt or title. Hidden context is
-// prepended as reserved XML-like blocks, or as codex-acp's wrapping of the
-// HiddenPromptContextURI resource; an unterminated reserved block is treated
-// as a truncated hidden value, not as text safe to display.
+// prepended as reserved XML-like blocks, mailbox events among them, or as
+// codex-acp's wrapping of the HiddenPromptContextURI resource; an
+// unterminated reserved block is treated as a truncated hidden value, not as
+// text safe to display.
 func StripHiddenPromptContext(text string) string {
 	for {
 		text = strings.TrimLeftFunc(text, unicode.IsSpace)
@@ -567,20 +574,27 @@ func afterHiddenContextResource(text string) (string, bool) {
 }
 
 func reservedHiddenContextPrefix(text string) bool {
-	return strings.HasPrefix(text, "hel-") || strings.HasPrefix(text, "mj-") || strings.HasPrefix(text, "user_shell_command")
+	return strings.HasPrefix(text, "hel-") ||
+		strings.HasPrefix(text, "mj-") ||
+		strings.HasPrefix(text, "user_shell_command") ||
+		strings.HasPrefix(text, UntrustedMailboxEventsTag)
 }
 
 func reservedHiddenContextTag(tag string) bool {
 	if strings.HasPrefix(tag, "hel-") || strings.HasPrefix(tag, "mj-") {
+		reserved := true
 		for i := 0; i < len(tag); i++ {
 			b := tag[i]
 			if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-') {
-				return tag == "user_shell_command"
+				reserved = false
+				break
 			}
 		}
-		return true
+		if reserved {
+			return true
+		}
 	}
-	return tag == "user_shell_command"
+	return tag == "user_shell_command" || tag == UntrustedMailboxEventsTag
 }
 
 // AcpActivityClock is the process-local clock for inbound ACP traffic. It

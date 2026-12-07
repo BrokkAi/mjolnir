@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -487,7 +488,7 @@ func antigravityOpenReadonly(path string) (*antigravityDatabase, error) {
 }
 
 func antigravityOpenReadonlyWithTimeout(path string, timeout time.Duration) (*antigravityDatabase, error) {
-	db, err := sql.Open("sqlite", codexGoalURI(path, fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)", timeout.Milliseconds())))
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)", timeout.Milliseconds())))
 	if err != nil {
 		return nil, fmt.Errorf("open Antigravity database %s: %w", path, err)
 	}

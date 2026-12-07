@@ -5,7 +5,6 @@ package worker
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -85,27 +84,6 @@ func stoppedSubagentsNote(t *testing.T) string {
 		t.Fatal("two stopped sub-agents make a note")
 	}
 	return note
-}
-
-// recordPagedHistory records a history large enough to seal several
-// segments and to overflow one replay page, so an attach against it really
-// does read and decompress.
-func recordPagedHistory(t *testing.T, relay *DurableRelay, events int) {
-	t.Helper()
-	for index := range events {
-		rtMust(relay.RecordObservation(core.RelayObservationWarning{
-			Message: fmt.Sprintf("%04d:%s", index, strings.Repeat("x", 64*1024)),
-		}))
-	}
-}
-
-func attachEnvelope(t *testing.T, relay *DurableRelay, requestID string, afterOrdinal uint64) core.RelayRequestEnvelope {
-	t.Helper()
-	return relayRequest(requestID, core.RelayRequestAttach{
-		AfterOrdinal:     afterOrdinal,
-		AfterDigest:      relayTestDigestAt(relay, afterOrdinal),
-		KnownStateDigest: nil,
-	})
 }
 
 func successfulShell(command, stdout string) core.UserShellResult {
@@ -654,6 +632,7 @@ func legacyStartupWithPrunedReceipt(t *testing.T, clear, omitWatermark, removed 
 	}
 	frontier := relay.LatestOrdinal()
 	rtNoErr(relay.persistSnapshot())
+	exportLegacyRoot(relay)
 	rtRewriteRelayState(t, temp, func(saved map[string]any) {
 		saved["format_version"] = 27
 		// Legacy collection pruned only after a checkpoint covered this ACK.
@@ -699,6 +678,7 @@ func TestStartupUpgradeCompletesOneOfTwoAcceptedCommandsExactlyOnce(t *testing.T
 		t.Fatal("no prompt was accepted")
 	}
 	rtNoErr(relay.persistSnapshot())
+	exportLegacyRoot(relay)
 	rtRewriteRelayState(t, temp, func(saved map[string]any) {
 		saved["format_version"] = 27
 		delete(saved, "initial_command_ids")
@@ -1788,10 +1768,8 @@ func TestAUsedNativeSessionStaysUsedAcrossPersistAndReplay(t *testing.T) {
 	if !relay.NativeSessionMayHaveHistory() {
 		t.Fatal("a used session may have history")
 	}
-	var saved map[string]any
-	rtNoErr(json.Unmarshal(rtMust(os.ReadFile(filepath.Join(temp, "relay-state.json"))), &saved))
-	if used, ok := saved["native_session_used"].(bool); !ok || !used {
-		t.Fatalf("native_session_used is %v", saved["native_session_used"])
+	if !relay.snapshot.NativeSessionUsed {
+		t.Fatal("native_session_used is false")
 	}
 }
 
@@ -1956,6 +1934,7 @@ func TestAcpActivityClockIsSharedWithOperationalStatusButNotPersisted(t *testing
 		t.Fatal("the mark is published")
 	}
 
+	relay.Shutdown()
 	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	if reopened.OperationalState().LastACPActivityAtMs != nil {
 		t.Fatal("ACP activity is not persisted")
@@ -2051,6 +2030,7 @@ func TestLegacySnapshotKeepsItsLiveTurnWhenActivityClocksAreUpgraded(t *testing.
 	legacy := rtJsonObject(relay.snapshot)
 	legacy["format_version"] = 4
 	delete(legacy, "activity_turn_started_at_ms")
+	exportLegacyRoot(relay)
 	rtWriteRelayState(temp, legacy)
 
 	relay = rtMust(DurableRelayOpen(temp, session, "test"))
@@ -2075,6 +2055,7 @@ func TestRevision15SnapshotReadsItsExistingJournalWhenUpgradedTo16(t *testing.T)
 	rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: "journal event from the older snapshot"}))
 	journalOrdinal := relay.LatestOrdinal()
 	journalDigest := relay.LatestDigest()
+	exportLegacyRoot(relay)
 
 	rtWriteRelayState(temp, revision15)
 	upgraded := rtMust(DurableRelayOpen(temp, session, "test"))
@@ -2147,8 +2128,7 @@ func TestIdleClockWaitsForBackgroundWorkAndPersistsItsCompletion(t *testing.T) {
 	var reattached core.RelayOperationalState
 	rtNoErr(json.Unmarshal(rtMust(json.Marshal(relay.OperationalState())), &reattached))
 	rtEqual(t, reattached.ActivityTurnStartedAtMs, turnStart)
-	var stored core.RelaySnapshot
-	rtNoErr(json.Unmarshal(rtMust(os.ReadFile(filepath.Join(temp, core.RelayStateFile))), &stored))
+	stored := relay.db.committedSnapshot()
 	rtEqual(t, stored.ActivityTurnStartedAtMs, turnStart)
 	nextTurn := *turnStart + 1_000
 	rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: nextTurn}))
@@ -2307,166 +2287,6 @@ func TestAnAttachSkipsAStateTheControllerAlreadyHolds(t *testing.T) {
 	}
 }
 
-// Hard-won: 08e2dde6: disk replay under the relay mutex stalled live event recording during catch-up.
-func TestADeferredAttachReadsItsPageWhileTheRelayKeepsRecording(t *testing.T) {
-	temp := t.TempDir()
-	var lock sync.Mutex
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	locked := func(body func()) {
-		if !lock.TryLock() {
-			t.Fatal("the relay lock is held by the pending replay")
-		}
-		defer lock.Unlock()
-		body()
-	}
-	locked(func() { recordPagedHistory(t, relay, 80) })
-	var plannedFrontier uint64
-	locked(func() { plannedFrontier = relay.LatestOrdinal() })
-
-	var deferred *DeferredRelayAttach
-	locked(func() {
-		envelope := attachEnvelope(t, relay, "catch-up", 0)
-		deferred = relay.TakeDeferredAttach(&envelope)
-	})
-	if deferred == nil {
-		t.Fatal("an attach is deferred off the relay lock")
-	}
-
-	// The catch-up page has not been assembled yet, and the relay is free.
-	for index := range 8 {
-		locked(func() {
-			rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: fmt.Sprintf("live-%d", index)}))
-		})
-	}
-	var liveFrontier uint64
-	locked(func() { liveFrontier = relay.LatestOrdinal() })
-	rtEqual(t, liveFrontier, plannedFrontier+8)
-
-	response := deferred.Finish()
-	attached, ok := rtOkPayload(t, response).(core.RelayResponsePayloadAttached)
-	if !ok {
-		t.Fatal("deferred attach failed")
-	}
-	if len(attached.Events) == 0 || attached.ThroughOrdinal >= plannedFrontier {
-		t.Fatalf("the history should not fit in one page: %d of %d", attached.ThroughOrdinal, plannedFrontier)
-	}
-	// The page is one unbroken run of the chain the cursor asked for, and
-	// it reports the frontier captured with the plan rather than the one
-	// the live appends moved it to.
-	cursor := core.RelayCursor{Ordinal: 0, Digest: core.RelayEventGenesisDigest}
-	for index := range attached.Events {
-		event := &attached.Events[index]
-		rtNoErr(core.ValidateRelayEvent(cursor.Ordinal, cursor.Digest, event))
-		cursor.Ordinal = event.Ordinal
-		cursor.Digest = event.Digest
-	}
-	rtEqual(t, cursor.Ordinal, attached.ThroughOrdinal)
-	rtEqual(t, cursor.Digest, attached.ThroughDigest)
-	rtEqual(t, attached.State.LatestOrdinal, plannedFrontier)
-}
-
-func TestAProvenReplayCursorDoesNotRereadItsOldSegment(t *testing.T) {
-	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	recordPagedHistory(t, relay, 80)
-	first := relay.Handle(attachEnvelope(t, relay, "first", 0))
-	attached, ok := rtOkPayload(t, first).(core.RelayResponsePayloadAttached)
-	if !ok {
-		t.Fatalf("first replay page failed: %#v", first.Body)
-	}
-	throughOrdinal := attached.ThroughOrdinal
-	if throughOrdinal >= relay.LatestOrdinal() {
-		t.Fatalf("the first page reached the frontier %d", throughOrdinal)
-	}
-	relay.RememberReplayCursor(&first)
-
-	oldSegment := ""
-	for _, span := range relay.journalSpans {
-		if throughOrdinal > span.afterOrdinal && throughOrdinal <= span.fileLastOrdinal {
-			oldSegment = span.path
-			break
-		}
-	}
-	if oldSegment == "" {
-		t.Fatal("the replay cursor belongs to a journal segment")
-	}
-	moved := strings.TrimSuffix(oldSegment, filepath.Ext(oldSegment)) + ".moved"
-	rtNoErr(os.Rename(oldSegment, moved))
-
-	digest, found, err := relay.digestAt(throughOrdinal)
-	rtNoErr(err)
-	if !found || digest != attached.ThroughDigest {
-		t.Fatalf("validating the returned cursor must not reopen its old segment: %q (%v)", digest, found)
-	}
-}
-
-// Hard-won: 0c505b8: ACK GC copied the entire live suffix under the relay owner lock.
-func TestAcknowledgementCollectsOnlyCoveredFilesAndPreservesLiveSegments(t *testing.T) {
-	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
-	recordPagedHistory(t, relay, 80)
-	spans := slices.Clone(relay.journalSpans)
-	if len(spans) < 4 {
-		t.Fatalf("only %d spans", len(spans))
-	}
-	through := spans[0].fileLastOrdinal
-	digest := relayTestDigestAt(relay, through)
-	frontier := relay.LatestOrdinal()
-	partial := spans[0].fileFirstOrdinal + 1
-	if partial >= through {
-		t.Fatalf("partial %d is not inside the first file ending at %d", partial, through)
-	}
-	partialDigest := relayTestDigestAt(relay, partial)
-	envelope := attachEnvelope(t, relay, "before-partial-ack", 0)
-	deferred := relay.TakeDeferredAttach(&envelope)
-	if deferred == nil {
-		t.Fatal("an attach from the start is deferred")
-	}
-	generation := deferred.JournalGeneration()
-
-	live := spans[2].path
-	saved := rtMust(os.ReadFile(live))
-	// A later unreadable segment cannot prevent collection of the covered prefix.
-	rtNoErr(os.WriteFile(live, []byte("unreadable live segment"), 0o600))
-	response := relay.Handle(relayRequest("collect-boundary-prefix", core.RelayRequestAcknowledge{
-		ThroughOrdinal: partial,
-		ThroughDigest:  partialDigest,
-	}))
-	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
-		t.Fatalf("%#v", response)
-	}
-	if _, err := os.Stat(spans[0].path); err != nil {
-		t.Fatalf("a straddling file is retained until completely covered: %v", err)
-	}
-	rtNoErr(relay.flushForCleanShutdown())
-	rtEqual(t, relay.journalSpans[0].afterOrdinal, partial)
-	if relay.JournalGeneration() == generation {
-		t.Fatal("logical collection invalidates prepared reads")
-	}
-	response = relay.Handle(relayRequest("collect-prefix", core.RelayRequestAcknowledge{
-		ThroughOrdinal: through,
-		ThroughDigest:  digest,
-	}))
-	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
-		t.Fatalf("%#v", response)
-	}
-	rtNoErr(relay.flushForCleanShutdown())
-	if _, err := os.Stat(spans[0].path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the covered file was not collected: %v", err)
-	}
-	for _, span := range spans[1:] {
-		if _, err := os.Stat(span.path); err != nil {
-			t.Fatalf("a fully live segment was replaced: %v", err)
-		}
-	}
-	rtEqual(t, rtMust(os.ReadFile(live)), []byte("unreadable live segment"))
-	rtNoErr(os.WriteFile(live, saved, 0o600))
-	relay = rtMust(DurableRelayOpen(temp, session, "reopened"))
-	events := rtMust(relay.EventsAfter(through, digest))
-	rtEqual(t, events[0].Ordinal, through+1)
-	rtEqual(t, events[len(events)-1].Ordinal, frontier)
-}
-
 // rtSealedSegments counts the compressed journal segments under a relay root.
 func rtSealedSegments(root string) int {
 	entries := rtMust(os.ReadDir(filepath.Join(root, core.RelayJournalDir)))
@@ -2477,108 +2297,6 @@ func rtSealedSegments(root string) int {
 		}
 	}
 	return count
-}
-
-func TestADeferredAttachRefusesAPageFromACollectedJournal(t *testing.T) {
-	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	recordPagedHistory(t, relay, 80)
-	if rtSealedSegments(temp) < 2 {
-		t.Fatal("history did not seal segments")
-	}
-
-	envelope := attachEnvelope(t, relay, "catch-up", 0)
-	deferred := relay.TakeDeferredAttach(&envelope)
-	if deferred == nil {
-		t.Fatal("an attach is deferred off the relay lock")
-	}
-	generation := deferred.JournalGeneration()
-
-	// Another controller acknowledges the whole history, which rewrites
-	// the journal and deletes every sealed segment this plan named.
-	frontier := relay.LatestOrdinal()
-	frontierDigest := relay.LatestDigest()
-	submitFloor(relay, "floor-command-0001", core.RelayCursor{Ordinal: frontier, Digest: frontierDigest})
-	acknowledgeRelay(relay, "ack-everything", frontier)
-	rtNoErr(relay.flushForCleanShutdown())
-	rtEqual(t, rtSealedSegments(temp), 0)
-
-	response := deferred.Finish()
-	failure, ok := response.Body.(core.RelayResponseBodyError)
-	if !ok {
-		t.Fatalf("a page read from a collected journal must not be served: %#v", response)
-	}
-	if !failure.Error.Retryable {
-		t.Fatalf("a collected journal is retryable, not a controller fault: %#v", failure.Error)
-	}
-	if relay.JournalGeneration() == generation {
-		t.Fatal("collection must mark captured replay plans stale")
-	}
-}
-
-// A replay page is assembled from files the relay lock no longer guards,
-// so a span whose file was pruned under the reader must fail the read.
-// Silently contributing nothing would answer a catch-up with a page that
-// claims to reach the frontier while carrying none of the events.
-func TestADeferredAttachNeverServesATornPageAfterItsSegmentsArePruned(t *testing.T) {
-	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	recordPagedHistory(t, relay, 80)
-	frontier := relay.LatestOrdinal()
-
-	envelope := attachEnvelope(t, relay, "catch-up", 0)
-	deferred := relay.TakeDeferredAttach(&envelope)
-	if deferred == nil {
-		t.Fatal("an attach is deferred off the relay lock")
-	}
-	journal := filepath.Join(temp, core.RelayJournalDir)
-	for _, entry := range rtMust(os.ReadDir(journal)) {
-		rtNoErr(os.Remove(filepath.Join(journal, entry.Name())))
-	}
-
-	response := deferred.Finish()
-	switch body := response.Body.(type) {
-	case core.RelayResponseBodyError:
-		if !body.Error.Retryable {
-			t.Fatalf("a pruned segment is retryable, not a controller fault: %#v", body.Error)
-		}
-	case core.RelayResponseBodyOk:
-		if attached, ok := body.Payload.(core.RelayResponsePayloadAttached); ok {
-			t.Fatalf("served %d events but claimed to reach event %d of %d", len(attached.Events), attached.ThroughOrdinal, frontier)
-		}
-		t.Fatalf("unexpected attach response: %#v", body)
-	default:
-		t.Fatalf("unexpected attach response: %#v", body)
-	}
-}
-
-func TestADeferredAttachRefusesAPageFromAResealedSegment(t *testing.T) {
-	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	// Fill the active segment without crossing its seal threshold.
-	recordPagedHistory(t, relay, 8)
-	envelope := attachEnvelope(t, relay, "catch-up", 0)
-	deferred := relay.TakeDeferredAttach(&envelope)
-	if deferred == nil {
-		t.Fatal("an attach is deferred off the relay lock")
-	}
-	generation := deferred.JournalGeneration()
-
-	// The next append seals the active segment, moving every event the
-	// plan expects to find in `active.jsonl` into a compressed file.
-	recordPagedHistory(t, relay, 12)
-	if relay.JournalGeneration() == generation {
-		t.Fatal("sealing must mark captured replay plans stale")
-	}
-
-	response := deferred.Finish()
-	failure, ok := response.Body.(core.RelayResponseBodyError)
-	if !ok {
-		t.Fatalf("a page read from a resealed segment must not be served: %#v", response)
-	}
-	if !failure.Error.Retryable {
-		t.Fatalf("a resealed segment is retryable: %#v", failure.Error)
-	}
 }
 
 func TestRelayRunsQueuedPromptsInOrderWithoutAController(t *testing.T) {
@@ -3621,6 +3339,7 @@ func TestUnansweredStopEndsAnAnnouncedClaudeTurnAndReleasesItsTask(t *testing.T)
 	if !ok {
 		t.Fatal("the applied stop is unanswered")
 	}
+	exportLegacyRoot(replay)
 	// A pre-revision-24 snapshot has only the legacy continuation field.
 	rtRewriteRelayState(t, replayTemp, func(legacy map[string]any) {
 		delete(legacy["harness_turn"].(map[string]any), "autonomous")
@@ -4648,7 +4367,7 @@ func TestAntigravityAdoptsToolAnnouncedBeforeItsAutonomousTurn(t *testing.T) {
 func TestRollingBackAToolJournalAppendLeavesTheLiveTrackerUntouched(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "test"))
-	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: false}
+	relay.injectCommitWriteFault()
 	if _, err := relay.RecordSessionUpdate(toolCallUpdate()); err == nil {
 		t.Fatal("the injected append fault fails the update")
 	}
@@ -4658,7 +4377,7 @@ func TestRollingBackAToolJournalAppendLeavesTheLiveTrackerUntouched(t *testing.T
 	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
 	rtEqual(t, len(relay.ToolsInFlight().Snapshot()), 1)
 
-	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: false}
+	relay.injectCommitWriteFault()
 	if _, err := relay.RecordObservation(core.RelayObservationSessionRestarted{}); err == nil {
 		t.Fatal("the injected append fault fails the restart")
 	}
@@ -5173,8 +4892,9 @@ func TestContinuationExpectationIsProcessLocalAndClearsWhenAHarnessTurnOpens(t *
 		t.Fatalf("expected an expectation since 1234, got %#v", activity)
 	}
 	rtEqual(t, relay.ActivityFacts(), state.Facts())
-	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	if reopened.ActivityFacts().ExpectedContinuation != nil {
+	relay.Shutdown()
+	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	if relay.ActivityFacts().ExpectedContinuation != nil {
 		t.Fatal("the expectation is process-local")
 	}
 	rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2_000}))
@@ -5227,8 +4947,9 @@ func TestNewPromptInvalidatesACompletedTurnVerdictAndResetsItsEvidence(t *testin
 	rtEqual(t, messages[len(messages)-1].Role, "user")
 	// A restart must retain the empty current reply rather than reconstructing
 	// it from the older question in authorization history.
-	recovered := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	rtEqual(t, recovered.OperationalState().Assessment.Evidence, &assessment)
+	relay.Shutdown()
+	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	rtEqual(t, relay.OperationalState().Assessment.Evidence, &assessment)
 	rtNoErr(relay.ExpectContinuation(3_000, "", oldGeneration))
 	if relay.ActivityFacts().ExpectedContinuation != nil {
 		t.Fatal("a stale generation sets no expectation")
@@ -5266,6 +4987,7 @@ func TestConfigurationNoticeIsRecordedOnlyAfterConfirmedCompletion(t *testing.T)
 		t.Fatal("no notice before completion")
 	}
 	rtMust(relay.RecordCommandCompleted("change-model", core.RelayCommandOutcomeConfigured{}))
+	relay.Shutdown()
 	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	notices := 0
 	for _, event := range rtMust(reopened.EventsAfter(0, core.RelayEventGenesisDigest)) {
@@ -6522,27 +6244,11 @@ func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *t
 	})
 	rtEqual(t, len(context.Messages), 5)
 
-	limit := uint64(1)
-	setSealByteLimitOverride(&limit)
-	_, sealed := relay.RecordObservation(core.RelayObservationNotice{Message: "Seal old prefix"})
-	setSealByteLimitOverride(nil)
-	rtNoErr(sealed)
-	if len(relay.journalSpans) == 0 {
-		t.Fatal("no sealed journal span")
-	}
-	pruned := relay.journalSpans[0].path
-	if _, err := os.Stat(pruned); err != nil {
-		t.Fatalf("the sealed segment exists: %v", err)
-	}
-
 	through := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
 	submitFloor(relay, "floor-upgrade", core.RelayCursor{Ordinal: through, Digest: digest})
 	acknowledgeRelay(relay, "ack-old-prefix", through)
 	rtNoErr(relay.flushForCleanShutdown())
-	if _, err := os.Stat(pruned); !os.IsNotExist(err) {
-		t.Fatalf("the sealed segment was pruned: %v", err)
-	}
 	rtEqual(t, relay.snapshot.RetainedThrough(), through)
 	if _, err := relay.EventsAfter(0, core.RelayEventGenesisDigest); err == nil {
 		t.Fatal("the pruned prefix cannot be replayed")
@@ -6560,6 +6266,7 @@ func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *t
 	if relay.LatestOrdinal() <= legacy.LatestOrdinal {
 		t.Fatalf("latest %d, legacy %d", relay.LatestOrdinal(), legacy.LatestOrdinal)
 	}
+	exportLegacyRoot(relay)
 	rtNoErr(persistRelaySnapshot(temp, &legacy))
 
 	restored := rtMust(DurableRelayOpen(temp, session, "new"))
@@ -6613,7 +6320,9 @@ func TestGuardianParentUpgradeReportsMissingLegacyEvidence(t *testing.T) {
 		finishPrompt(relay, "original-brief")
 		relay.snapshot.FormatVersion = 31
 		relay.snapshot.HandbackChecks.Context = core.DeepClone(tc.context)
-		rtNoErr(relay.persistSnapshot())
+		legacy := relay.snapshot.Clone()
+		exportLegacyRoot(relay)
+		rtNoErr(persistRelaySnapshot(temp, &legacy))
 
 		restored := rtMust(DurableRelayOpen(temp, session, "new"))
 		contents, omitted := restored.TurnContext().DelegatedParentInstructions()
@@ -6656,7 +6365,9 @@ func TestGuardianParentUpgradeRespectsARetainedClearReceipt(t *testing.T) {
 	expected := core.DeepClone(relay.snapshot.DelegatedParentInstructions)
 	relay.snapshot.FormatVersion = 31
 	relay.snapshot.DelegatedParentInstructions = nil
-	rtNoErr(relay.persistSnapshot())
+	legacy := relay.snapshot.Clone()
+	exportLegacyRoot(relay)
+	rtNoErr(persistRelaySnapshot(temp, &legacy))
 
 	restored := rtMust(DurableRelayOpen(temp, session, "new"))
 	rtEqual(t, len(expected), 1)
@@ -7829,9 +7540,7 @@ func TestUnusedNativeEvidenceSurvivesAckPruningAndWorkerRestart(t *testing.T) {
 	if _, err := relay.EventsAfter(0, core.RelayEventGenesisDigest); err == nil {
 		t.Fatal("the acknowledged history is collected")
 	}
-	if active := rtMust(os.ReadFile(filepath.Join(temp, core.RelayJournalDir, core.RelayActiveSegment))); len(active) != 0 {
-		t.Fatalf("the active segment holds %d bytes", len(active))
-	}
+	relay.Shutdown()
 	relay = rtMust(DurableRelayOpen(temp, session, "new"))
 	if relay.NativeSessionMayHaveHistory() {
 		t.Fatal("the unused evidence survives pruning")
@@ -8242,102 +7951,25 @@ func TestAdoptionCutWaitsForUnledgeredNativeResumeUntilItsTurnEnds(t *testing.T)
 func TestStartupCollectsAnAcknowledgedFullActiveSegmentBeforeAppending(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "old"))
-	active := filepath.Join(temp, core.RelayJournalDir, core.RelayActiveSegment)
-	payload := strings.Repeat("x", 64*1024)
-	activeLength := func() uint64 {
-		info, err := os.Stat(active)
-		if err != nil {
-			return 0
-		}
-		return uint64(info.Size())
-	}
-	for activeLength() < core.RelaySegmentByteLimit {
-		rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: payload}))
-	}
+	rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: "before acknowledgement"}))
 	frontier := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
 	// Crash between the durable ACK and physical active-file replacement.
 	relay.snapshot.AcknowledgedThrough = frontier
 	relay.snapshot.AcknowledgedDigest = digest
 	rtNoErr(relay.persistSnapshot())
+	relay.Shutdown()
 
 	relay = rtMust(DurableRelayOpen(temp, session, "new"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
 	rtEqual(t, relay.LatestOrdinal(), frontier+1)
+	relay.Shutdown()
 	relay = rtMust(DurableRelayOpen(temp, session, "newer"))
 	events := rtMust(relay.EventsAfter(frontier, digest))
 	rtEqual(t, len(events), 1)
 	if _, ok := events[0].Observation.(core.RelayObservationSessionRestarted); !ok {
 		t.Fatalf("%#v", events[0].Observation)
 	}
-}
-
-// Hard-won: 7a9a7ec: legacy duplicate sealed files lost cleanup eligibility before a later ACK covered them.
-func TestLaterAcknowledgementsCollectLegacyRewriteDuplicatesWithoutRestarting(t *testing.T) {
-	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "legacy"))
-	recordPagedHistory(t, relay, 80)
-	spans := slices.Clone(relay.journalSpans)
-	var sealed []string
-	for _, span := range spans {
-		if filepath.Ext(span.path) == ".gz" {
-			sealed = append(sealed, span.path)
-		}
-	}
-	if len(sealed) < 2 {
-		t.Fatalf("only %d sealed segments", len(sealed))
-	}
-	events := rtMust(relay.EventsAfter(0, core.RelayEventGenesisDigest))
-	partial := spans[0].fileLastOrdinal - 1
-	partialDigest := relayTestDigestAt(relay, partial)
-	frontier := relay.LatestOrdinal()
-	digest := relay.LatestDigest()
-	relay.snapshot.AcknowledgedThrough = partial
-	relay.snapshot.AcknowledgedDigest = partialDigest
-	rtNoErr(relay.persistSnapshot())
-	// A legacy rewrite installed its complete replacement active file and
-	// crashed before deleting the sealed originals it had copied.
-	var replacement []byte
-	for _, event := range events {
-		replacement = append(replacement, rtMust(json.Marshal(event))...)
-		replacement = append(replacement, '\n')
-	}
-	rtNoErr(os.WriteFile(filepath.Join(temp, core.RelayJournalDir, core.RelayActiveSegment), replacement, 0o600))
-	relay = rtMust(DurableRelayOpen(temp, session, "current"))
-	rtEqual(t, len(relay.journalSpans), 1)
-	if !relay.journalCleanupPending {
-		t.Fatal("the duplicates await cleanup")
-	}
-	for _, path := range sealed {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("a duplicate was removed before an ACK covered it: %v", err)
-		}
-	}
-	firstEnd := spans[0].fileLastOrdinal
-	acknowledgeRelay(relay, "first-duplicate-covered", firstEnd)
-	rtNoErr(relay.flushForCleanShutdown())
-	if _, err := os.Stat(sealed[0]); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the covered duplicate is collected: %v", err)
-	}
-	if !relay.journalCleanupPending {
-		t.Fatal("later duplicates still await cleanup")
-	}
-	acknowledgeRelay(relay, "all-duplicates-covered", frontier)
-	rtNoErr(relay.flushForCleanShutdown())
-	for _, path := range sealed {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("a covered duplicate is collected: %v", err)
-		}
-	}
-	if relay.journalCleanupPending {
-		t.Fatal("no cleanup is left")
-	}
-	if events := rtMust(relay.EventsAfter(frontier, digest)); len(events) != 0 {
-		t.Fatalf("%#v", events)
-	}
-	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
-	relay = rtMust(DurableRelayOpen(temp, session, "reopened"))
-	rtEqual(t, len(rtMust(relay.EventsAfter(frontier, digest))), 1)
 }
 
 // rtJudgeEvidence is the turn evidence a judge reads, with default facts.
@@ -9461,7 +9093,7 @@ func TestAckMailboxReleasesActiveLeaseOnlyAfterJournalCommit(t *testing.T) {
 	}
 
 	// Pre-commit journal write failure preserves the lease so retry works.
-	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: false}
+	relay.injectCommitWriteFault()
 	preCommitFail := relay.Handle(relayRequest("ack-pre-commit-fail", core.RelayRequestAckMailbox{LeaseID: *leaseID}))
 	if _, isError := preCommitFail.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a failed journal write must be an error: %#v", preCommitFail.Body)
@@ -9471,24 +9103,16 @@ func TestAckMailboxReleasesActiveLeaseOnlyAfterJournalCommit(t *testing.T) {
 	}
 	rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{first})
 
-	// Post-commit snapshot failure already published delivery, so the lease must clear.
-	statePath := filepath.Join(temp, core.RelayStateFile)
-	rtNoErr(os.Remove(statePath))
-	rtNoErr(os.Mkdir(statePath, 0o755))
-	postCommitFail := relay.Handle(relayRequest("ack-post-commit-fail", core.RelayRequestAckMailbox{LeaseID: *leaseID}))
-	if _, isError := postCommitFail.Body.(core.RelayResponseBodyError); !isError {
-		t.Fatalf("a failed snapshot write must be an error: %#v", postCommitFail.Body)
+	// A retry commits delivery and releases the lease.
+	committed := relay.Handle(relayRequest("ack-retry", core.RelayRequestAckMailbox{LeaseID: *leaseID}))
+	if _, isOk := committed.Body.(core.RelayResponseBodyOk); !isOk {
+		t.Fatalf("the retry must commit: %#v", committed.Body)
 	}
 	rtEqual(t, len(relay.snapshot.PendingMailboxEvents), 0)
-	if _, delivered := relay.snapshot.DeliveredMailboxEventKeys[first.Key]; !delivered {
-		t.Fatal("the committed acknowledgement must publish the delivery")
-	}
 	if relay.activeHookLease != nil {
-		t.Fatal("a post-commit failure must clear the lease")
+		t.Fatal("a committed acknowledgement must clear the lease")
 	}
 
-	// Restoring writability lets subsequent mail drain immediately without waiting for lease timeout.
-	rtNoErr(os.Remove(statePath))
 	second := mailboxFixtureEvent("ack-commit-second", false)
 	submitRelay(relay, "ack-commit-mail-2", core.RelayCommandDeliverMailboxEvent{Event: second})
 	_, nextCount, nextLease := requestMailboxDrainForTest(t, relay, "ack-commit-drain-2")

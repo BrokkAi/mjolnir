@@ -245,3 +245,29 @@ func TestTransitionsOwnTheHoldCommitAndHandoffStages(t *testing.T) {
 		t.Fatalf("%+v", state)
 	}
 }
+
+// MoveRecoveryNotice is deny_unknown_fields with no defaults: serde refuses
+// a missing member, a null for either member, a member in another case and a
+// member it does not declare.
+func TestMoveRecoveryNoticeDecodesAsSerdeDoes(t *testing.T) {
+	var notice MoveRecoveryNotice
+	if err := json.Unmarshal([]byte(`{"created_at":"now","live_checkpoint":true}`), &notice); err != nil {
+		t.Fatal(err)
+	}
+	if notice != (MoveRecoveryNotice{CreatedAt: "now", LiveCheckpoint: true}) {
+		t.Fatalf("%+v", notice)
+	}
+	for _, wire := range []string{
+		`{"live_checkpoint":true}`,
+		`{"created_at":"now"}`,
+		`{"created_at":null,"live_checkpoint":true}`,
+		`{"created_at":"now","live_checkpoint":null}`,
+		`{"CREATED_AT":"now","live_checkpoint":true}`,
+		`{"created_at":"now","live_checkpoint":true,"extra":1}`,
+	} {
+		var refused MoveRecoveryNotice
+		if err := json.Unmarshal([]byte(wire), &refused); err == nil {
+			t.Errorf("%s decoded as %+v", wire, refused)
+		}
+	}
+}
