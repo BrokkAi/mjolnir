@@ -1667,15 +1667,15 @@ func (d *DashboardState) NeedsFastTick() bool {
 	case ModeTargetActions:
 		dialogAnimates = mode.TargetActionsDialog != nil && mode.testing != nil
 	case ModeResumeDialog:
-		// The scan notice lives on the Import tab, so it animates only while
-		// that tab is the one on screen.
+		// The Import tab label carries a scan spinner whichever tab is on
+		// screen.
 		dialog := mode.ResumeDialog
 		_, wikiPending := dialog.wikiSearch.(WikiSearchStatePending)
 		_, wikiRefreshing := dialog.wikiSearch.(WikiSearchStateRefreshing)
 		_, livePending := dialog.liveSearch.(LiveSearchStatePending)
 		_, liveRefreshing := dialog.liveSearch.(LiveSearchStateRefreshing)
 		_, historyLoading := dialog.history.(HistoryLoadLoading)
-		dialogAnimates = (dialog.isScanning() && dialog.tab == ResumeTabImport) ||
+		dialogAnimates = dialog.isScanning() ||
 			dialog.sync.Scanning() ||
 			wikiPending || wikiRefreshing ||
 			(dialog.tab == ResumeTabLive && (livePending || liveRefreshing)) ||
