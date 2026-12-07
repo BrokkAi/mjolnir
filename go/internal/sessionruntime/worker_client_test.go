@@ -5,6 +5,7 @@ package sessionruntime
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +15,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -1362,7 +1364,6 @@ func TestCatchUpPageStopsAtTheFrontierCapturedBeforeStreamGrowth(t *testing.T) {
 		t.Fatalf("last ordinal: %d", clipped.Events[len(clipped.Events)-1].Ordinal)
 	}
 }
-
 
 // skipWhenUnported skips the test when the code it reaches is still a stub of
 // a unit that has not landed yet (its panic starts with "unported:"). The
@@ -4834,4 +4835,428 @@ func requireRequests(t *testing.T, want []core.SubagentToolRequest, got []core.S
 	if !core.ValueEqual(want, got) {
 		t.Fatalf("%s: %d requests, want %d, or their contents differ", description, len(got), len(want))
 	}
+}
+
+// memoryTransferResponse is a worker's answer to a project-memory transfer
+// action.
+func memoryTransferResponse(request core.RelayRequestEnvelope, result core.ProjectMemoryTransferResult) core.RelayResponseEnvelope {
+	return core.RelayResponseEnvelope{
+		RequestID:       request.RequestID,
+		ProtocolVersion: core.RelayProtocolVersion,
+		Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadProjectMemoryTransfer{Result: result}},
+	}
+}
+
+// Hard-won: 0d930fcd3: a pull-only delivery had no canonical handout acknowledgment for fencing.
+func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "canonical/memory")
+	base := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "old"}}
+	canonical := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "foreign"}}
+	state, err := core.ReadCanonicalState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := core.CommitCanonical(root, &state, "other", &canonical, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome != core.SwapOutcomeSwapped {
+		t.Fatalf("outcome: %v", outcome)
+	}
+	baseWire, err := core.ProjectMemoryWireTreeEncode(base, core.RelayProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeWire, err := core.ProjectMemoryWireTreeEncode(base, core.RelayProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := core.ProjectMemoryTurnSnapshot{Base: baseWire, ID: "pull-handout", Tree: treeWire}
+	encoded, err := core.SerdeJSON(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			for expected := range 5 {
+				request, err := readRequestFrame(reader)
+				if err != nil {
+					return err
+				}
+				transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+				if !ok {
+					return errors.New("unexpected request")
+				}
+				var reply core.ProjectMemoryTransferResult
+				switch action := transfer.Action.(type) {
+				case core.ProjectMemoryTransferActionBeginTurnSnapshot:
+					if expected != 0 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultSnapshotStarted{TransferID: 1, TotalBytes: uint64(len(encoded))}
+				case core.ProjectMemoryTransferActionReadSnapshotPage:
+					if expected != 1 || action.TransferID != 1 || action.Offset != 0 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultSnapshotPage{
+						TransferID: 1, Offset: 0, NextOffset: uint64(len(encoded)), Complete: true,
+						Chunk: base64.StdEncoding.EncodeToString(encoded),
+					}
+				case core.ProjectMemoryTransferActionBeginUpload:
+					if expected != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					state, err := core.ReadCanonicalState(root)
+					if err != nil {
+						return err
+					}
+					if absorbed, ok := state.Absorbed[SessionID]; !ok || absorbed != "pull-handout" {
+						return fmt.Errorf("the handout was not absorbed before the delivery: %v", state.Absorbed)
+					}
+					reply = core.ProjectMemoryTransferResultUploadStarted{TransferID: 2}
+				case core.ProjectMemoryTransferActionAppendUpload:
+					if expected != 3 || action.TransferID != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					chunk, err := base64.StdEncoding.DecodeString(action.Chunk)
+					if err != nil {
+						return err
+					}
+					reply = core.ProjectMemoryTransferResultUploadProgress{TransferID: 2, NextOffset: action.Offset + uint64(len(chunk))}
+				case core.ProjectMemoryTransferActionCommitUpload:
+					if expected != 4 || action.TransferID != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultDelivered{Outcome: core.ProjectMemoryDeliveryOutcomeDelivered}
+				default:
+					return fmt.Errorf("unexpected action: %#v", action)
+				}
+				if err := writeResponseFrame(workerEnd, memoryTransferResponse(request, reply)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+	}()
+	config := core.DefaultConfig()
+	target := sessiontypes.ProjectMemorySyncTarget{CanonicalRoot: root, Relay: core.NewCommandSpec("unused", []string{"unused"})}
+	if _, err := SyncTurnProjectMemory(context.Background(), client, &target, SessionID, &config); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: 0d930fcd3: a Busy reply does not retire the handout and cannot fence a delivery.
+func TestProjectMemoryFenceRefusesBusySnapshot(t *testing.T) {
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			request, err := readRequestFrame(bufio.NewReader(workerEnd))
+			if err != nil {
+				return err
+			}
+			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+			if !ok {
+				return errors.New("unexpected request")
+			}
+			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
+				return fmt.Errorf("unexpected action: %#v", transfer.Action)
+			}
+			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+		}()
+	}()
+	absorbed := "absorbed"
+	empty := core.ProjectMemorySnapshot{}
+	err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
+	if err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("%v", err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: 0d930fcd3: a Busy Snapshot did not retire an earlier turn's handout.
+func TestBusyTurnSnapshotIsNotACompletedSync(t *testing.T) {
+	temp := t.TempDir()
+	target := sessiontypes.ProjectMemorySyncTarget{
+		CanonicalRoot: filepath.Join(temp, "canonical/memory"),
+		Relay:         core.NewCommandSpec("unused", []string{"unused"}),
+	}
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			request, err := readRequestFrame(bufio.NewReader(workerEnd))
+			if err != nil {
+				return err
+			}
+			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+		}()
+	}()
+	config := core.DefaultConfig()
+	completed, err := SyncTurnProjectMemory(context.Background(), client, &target, SessionID, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed {
+		t.Fatal("a busy snapshot completed the sync")
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: #1542: a 15 s per-RPC deadline that counted worker queueing failed Suspend on a loaded host
+func TestProjectMemoryQueueingHasNoDeadlineAndRemainsCancellable(t *testing.T) {
+	for _, outcome := range []string{"complete", "drop", "disconnect", "legacy_drop"} {
+		synctest.Test(t, func(t *testing.T) {
+			legacy := outcome == "legacy_drop"
+			controller, workerEnd := net.Pipe()
+			client := duplexRelayClient(controller, SessionID)
+			if legacy {
+				client.protocolVersion = core.RelayProjectMemoryTransferProtocol - 1
+			}
+			// The worker's I/O semaphore: a reply waits for a permit.
+			queue := make(chan struct{}, 4)
+			queued := make(chan struct{}, 1)
+			aborted := make(chan struct{})
+			peer := make(chan error, 1)
+			go func() {
+				defer workerEnd.Close()
+				peer <- func() error {
+					empty := core.ProjectMemorySnapshot{}
+					encoded, err := core.ProjectMemoryWireSnapshotEncode(empty, empty, core.RelayProtocolVersion)
+					if err != nil {
+						return err
+					}
+					reader := bufio.NewReader(workerEnd)
+					for _, page := range []bool{false, true} {
+						request, err := readRequestFrame(reader)
+						if err != nil {
+							return err
+						}
+						var expected core.RelayRequest
+						if page {
+							expected = core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionReadSnapshotPage{TransferID: 1, Offset: 0}}
+						} else {
+							expected = core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionBeginSnapshot{}}
+						}
+						if legacy {
+							expected = core.RelayRequestProjectMemorySnapshot{}
+						}
+						if !core.ValueEqual(request.Request, expected) {
+							return fmt.Errorf("unexpected request: %#v", request.Request)
+						}
+						// Model the worker's I/O semaphore queue before it can reply.
+						queued <- struct{}{}
+						select {
+						case <-queue:
+						case <-aborted:
+							return nil
+						}
+						var result core.ProjectMemoryTransferResult
+						if page {
+							result = core.ProjectMemoryTransferResultSnapshotPage{
+								TransferID: 1, Offset: 0, NextOffset: uint64(len(encoded)), Complete: true,
+								Chunk: base64.StdEncoding.EncodeToString(encoded),
+							}
+						} else {
+							result = core.ProjectMemoryTransferResultSnapshotStarted{TransferID: 1, TotalBytes: uint64(len(encoded))}
+						}
+						if err := writeResponseFrame(workerEnd, memoryTransferResponse(request, result)); err != nil {
+							return err
+						}
+					}
+					extra, _ := reader.ReadString('\n')
+					if extra != "" {
+						return fmt.Errorf("unexpected abort after transfer: %s", extra)
+					}
+					return nil
+				}()
+			}()
+			dropped, drop := context.WithCancel(context.Background())
+			type transferResult struct {
+				baseline core.ProjectMemorySnapshot
+				replica  core.ProjectMemorySnapshot
+				err      error
+			}
+			transfer := make(chan transferResult, 1)
+			go func() {
+				baseline, replica, err := client.ProjectMemorySnapshot(dropped)
+				transfer <- transferResult{baseline, replica, err}
+			}()
+			finished := func() bool {
+				select {
+				case result := <-transfer:
+					transfer <- result
+					return true
+				default:
+					return false
+				}
+			}
+			<-queued
+			time.Sleep(16 * time.Second)
+			synctest.Wait()
+			if finished() {
+				t.Fatalf("%s: snapshot start expired in the worker queue", outcome)
+			}
+			if !legacy {
+				queue <- struct{}{}
+				<-queued
+				time.Sleep(16 * time.Second)
+				synctest.Wait()
+				if finished() {
+					t.Fatalf("%s: snapshot page expired in the worker queue", outcome)
+				}
+			}
+			switch outcome {
+			case "complete":
+				queue <- struct{}{}
+			case "drop", "legacy_drop":
+				drop()
+			case "disconnect":
+				close(aborted)
+				workerEnd.Close()
+			}
+			result := <-transfer
+			drop()
+			if outcome == "complete" {
+				if result.err != nil {
+					t.Fatal(result.err)
+				}
+				requireEqual(t, core.ProjectMemorySnapshot{}, result.baseline, "baseline")
+				requireEqual(t, core.ProjectMemorySnapshot{}, result.replica, "replica")
+				if client.abandoned != nil {
+					t.Fatalf("%s: abandoned: %s", outcome, *client.abandoned)
+				}
+			} else {
+				if result.err == nil {
+					t.Fatalf("%s: the transfer succeeded", outcome)
+				}
+				if outcome == "disconnect" {
+					if !RelayTransportDeadMarks(result.err) {
+						t.Fatalf("%s: %v", outcome, result.err)
+					}
+				} else if !errors.Is(result.err, context.Canceled) && !errors.Is(result.err, errMemoryCancelled) {
+					t.Fatalf("%s: %v", outcome, result.err)
+				}
+				if strings.Contains(result.err.Error(), "abort project-memory transfer failed") {
+					t.Fatalf("%s: %v", outcome, result.err)
+				}
+				if client.abandoned == nil {
+					t.Fatalf("%s: the connection was left usable", outcome)
+				}
+				if client.input != nil {
+					t.Fatalf("%s: the connection was left open", outcome)
+				}
+			}
+			client.Close()
+			if outcome != "complete" {
+				close(queue)
+			}
+			if outcome == "disconnect" {
+				<-peer
+				return
+			}
+			if outcome == "complete" {
+				if err := <-peer; err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			// The peer is still waiting on its queue: let it go.
+			select {
+			case <-aborted:
+			default:
+				close(aborted)
+			}
+			<-peer
+		})
+	}
+}
+
+// Hard-won: 0187f165f: a stalled initial snapshot prevented checkpoint preemption.
+func TestCheckpointPreemptsTurnSnapshotStartAndClosesTransfer(t *testing.T) {
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	var slot core.ProjectMemorySyncSlot
+	guard, cancel, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the slot was not free")
+	}
+	queued := make(chan struct{})
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			request, err := readRequestFrame(reader)
+			if err != nil {
+				return err
+			}
+			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+			if !ok {
+				return errors.New("unexpected request")
+			}
+			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
+				return fmt.Errorf("unexpected action: %#v", transfer.Action)
+			}
+			close(queued)
+			line, _ := reader.ReadString('\n')
+			if line != "" {
+				return errors.New("cancelled transfer must close its connection")
+			}
+			return nil
+		}()
+	}()
+	type turnResult struct {
+		result ProjectMemoryTurnSnapshotResult
+		err    error
+	}
+	turn := make(chan turnResult, 1)
+	go func() {
+		defer guard.Release()
+		empty := core.ProjectMemorySnapshot{}
+		result, err := client.ProjectMemoryTurnSnapshot(cancel, nil, empty.Version())
+		turn <- turnResult{result, err}
+	}()
+	<-queued
+	checkpointCtx, stop := context.WithTimeout(context.Background(), time.Second)
+	checkpoint, err := slot.Checkpoint(checkpointCtx)
+	stop()
+	if err != nil {
+		t.Fatalf("checkpoint must preempt the stalled snapshot: %v", err)
+	}
+	result := <-turn
+	if result.err == nil || !strings.Contains(result.err.Error(), "cancelled") {
+		t.Fatalf("%v", result.err)
+	}
+	if client.abandoned == nil {
+		t.Fatal("the connection was left usable")
+	}
+	if client.input != nil {
+		t.Fatal("the connection was left open")
+	}
+	client.Close()
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	checkpoint.Release()
 }
