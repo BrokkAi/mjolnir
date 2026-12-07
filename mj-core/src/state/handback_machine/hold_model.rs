@@ -9,6 +9,15 @@ struct State {
     alive: bool,
     expired: bool,
     crashed: bool,
+    worker_crashed: bool,
+    daemon_up: bool,
+    worker_up: bool,
+    observed: bool,
+    query_reply: bool,
+    query_lost: bool,
+    accepted: bool,
+    followup_reply: bool,
+    followup_lost: bool,
     sent: bool,
     forgotten: bool,
 }
@@ -17,7 +26,15 @@ enum Action {
     ExitProcess,
     Expire,
     Crash,
+    RestartDaemon,
+    WorkerCrash,
+    RestartWorker,
+    Query,
+    QueryReply,
+    LoseQueryReply,
     SendFollowUp,
+    FollowUpReply,
+    LoseFollowUpReply,
 }
 struct HoldModel {
     forget_on_crash: bool,
@@ -30,6 +47,15 @@ impl Model for HoldModel {
             alive: true,
             expired: false,
             crashed: false,
+            worker_crashed: false,
+            daemon_up: true,
+            worker_up: true,
+            observed: false,
+            query_reply: false,
+            query_lost: false,
+            accepted: false,
+            followup_reply: false,
+            followup_lost: false,
             sent: false,
             forgotten: false,
         }]
@@ -41,11 +67,35 @@ impl Model for HoldModel {
         if !s.expired {
             out.push(Action::Expire);
         }
-        if !s.crashed {
+        if s.daemon_up && !s.crashed {
             out.push(Action::Crash);
         }
-        if !s.sent {
+        if !s.daemon_up {
+            out.push(Action::RestartDaemon);
+        }
+        if s.worker_up && !s.worker_crashed {
+            out.push(Action::WorkerCrash);
+        }
+        if !s.worker_up {
+            out.push(Action::RestartWorker);
+        }
+        if s.daemon_up && s.worker_up && !s.observed && !s.query_reply {
+            out.push(Action::Query);
+        }
+        if s.daemon_up && s.query_reply {
+            out.push(Action::QueryReply);
+            if !s.query_lost {
+                out.push(Action::LoseQueryReply);
+            }
+        }
+        if s.daemon_up && s.worker_up && s.observed && !s.sent && !s.followup_reply {
             out.push(Action::SendFollowUp);
+        }
+        if s.daemon_up && s.followup_reply {
+            out.push(Action::FollowUpReply);
+            if !s.followup_lost {
+                out.push(Action::LoseFollowUpReply);
+            }
         }
     }
     fn next_state(&self, s: &State, action: Action) -> Option<State> {
@@ -55,23 +105,83 @@ impl Model for HoldModel {
             Action::Expire => n.expired = true,
             Action::Crash => {
                 n.crashed = true;
+                n.daemon_up = false;
+                n.observed = false;
+                n.query_reply = false;
+                n.followup_reply = false;
                 if self.forget_on_crash && !s.sent {
                     n.forgotten = true;
                 }
+            }
+            Action::RestartDaemon => n.daemon_up = true,
+            Action::WorkerCrash => {
+                n.worker_crashed = true;
+                n.worker_up = false;
+            }
+            Action::RestartWorker => n.worker_up = true,
+            Action::Query => n.query_reply = true,
+            Action::QueryReply => {
+                n.query_reply = false;
+                let image = ChildFinishImage {
+                    completed_ordinal: 2,
+                    ..Default::default()
+                };
+                if !recover(&image).contains(&ChildEffect::EnqueueReport) || s.forgotten {
+                    return None;
+                }
+                n.observed = true;
+                if s.accepted {
+                    let id = crate::subagent::hold_follow_up_command_id(
+                        crate::subagent::HoldFollowUpKind::ProcessesExited,
+                        2,
+                    );
+                    if reminder_admission(true, &[id]) == ReminderAdmission::FollowUpSent {
+                        n.sent = true;
+                    }
+                }
+            }
+            Action::LoseQueryReply => {
+                n.query_reply = false;
+                n.query_lost = true;
             }
             Action::SendFollowUp => {
                 if s.forgotten || !matches!(self.decision(s), ReminderDecision::FollowUp { .. }) {
                     return None;
                 }
+                n.accepted = true;
+                n.followup_reply = true;
+            }
+            Action::FollowUpReply => {
+                if reminder_submission(true, true, false, false, None)
+                    != ReminderSubmission::FollowUpSent
+                {
+                    return None;
+                }
+                n.followup_reply = false;
                 n.sent = true;
+            }
+            Action::LoseFollowUpReply => {
+                if reminder_submission(false, true, true, false, None) != ReminderSubmission::Retry
+                {
+                    return None;
+                }
+                n.followup_reply = false;
+                n.followup_lost = true;
+                n.observed = false;
             }
         }
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always("held_child_settles", |m, s: &State| {
-            !crate::model_check::is_terminal(m, s) || s.sent
-        })]
+        vec![
+            Property::always("held_child_settles", |m, s: &State| {
+                !crate::model_check::is_terminal(m, s) || s.sent
+            }),
+            Property::sometimes("daemon_crash_reachable", |_, s: &State| s.crashed),
+            Property::sometimes("worker_crash_reachable", |_, s: &State| s.worker_crashed),
+            Property::sometimes("query_loss_reachable", |_, s: &State| s.query_lost),
+            Property::sometimes("followup_loss_reachable", |_, s: &State| s.followup_lost),
+        ]
     }
 }
 impl HoldModel {
