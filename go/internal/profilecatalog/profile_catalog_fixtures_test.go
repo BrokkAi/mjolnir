@@ -146,6 +146,25 @@ func flagProbe(fails *atomic.Bool, calls *atomic.Int64) Probe {
 	}
 }
 
+// heldProbe is probe whose work waits for hold to open. Rust spawns a
+// supervisor but runs it only when the spawning task awaits, so the steps a
+// request takes right after it claims an entry never see that entry's probe
+// already finished; a goroutine starts running at once, so a test that
+// asserts what such a request does before it waits holds the probe until the
+// request is parked (synctest.Wait), then opens hold. The probe itself is
+// called when the catalog builds the attempt, as before.
+func heldProbe(hold *gate, probe Probe) Probe {
+	return func(profile string) ProbeRun {
+		run := probe(profile)
+		return func(ctx context.Context) (core.ProfileConfig, error) {
+			if err := hold.waitOpen(ctx); err != nil {
+				return core.ProfileConfig{}, err
+			}
+			return run(ctx)
+		}
+	}
+}
+
 // gatedProbe is a probe that reports each discovery it starts and then
 // waits for the test to release it, so a test can hold a discovery in
 // flight and see who shares it. It counts and reports when the probe runs.

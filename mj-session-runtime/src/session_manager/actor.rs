@@ -2155,13 +2155,18 @@ async fn run_session_actor_inner(
                         }
                         // Decide before taking the control channel or cancelling
                         // reviewers. A stale idle observation must not hold steering.
+                        let lease_decided_at_ms = mj_core::clock::epoch_millis();
                         if matches!(&mode, LeaseMode::IdleReplacement(harness, replacement) if {
                             !connection
                                 .as_ref()
                                 .expect("synced connection")
                                 .snapshot()
                                 .operational
-                                .safe_to_replace_for(*harness, *replacement)
+                                .idle_for(
+                                    &mj_core::activity::IdleContext::new(*harness, *replacement),
+                                    lease_decided_at_ms,
+                                )
+                                .is_idle()
                         }) {
                             if reply
                                 .send(Err(super::handle::SessionNotIdle.into()))
