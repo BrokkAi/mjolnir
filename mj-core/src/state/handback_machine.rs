@@ -131,12 +131,17 @@ pub fn record_local_handback(
 pub enum PeerFinishState {
     Submitted,
     Accepted(u64),
-    Deferred,
+    Deferred(PeerDeferral),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerDeferral {
+    NotAccepted,
+    Unknown,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerOutcome {
     Accepted(u64),
-    Refused,
+    NotAccepted,
     LostAck,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +161,11 @@ pub fn peer_finish_step(
             PeerFinishState::Accepted(ordinal),
             vec![PeerEffect::RecordReceipt(ordinal)],
         ),
-        PeerOutcome::Refused | PeerOutcome::LostAck => (PeerFinishState::Deferred, Vec::new()),
+        PeerOutcome::NotAccepted => (
+            PeerFinishState::Deferred(PeerDeferral::NotAccepted),
+            Vec::new(),
+        ),
+        PeerOutcome::LostAck => (PeerFinishState::Deferred(PeerDeferral::Unknown), Vec::new()),
     }
 }
 
@@ -170,6 +179,8 @@ pub struct ChildFinishImage {
     pub active_children: Option<bool>,
     pub handback_queued: bool,
     pub reminder_turn: bool,
+    pub report_fact: Option<ReportFact>,
+    pub parent_wait: Option<bool>,
     pub reported_finish: Option<crate::subagent::SubagentFinishIdentity>,
     pub reviewer: bool,
     pub folded: bool,
@@ -181,6 +192,14 @@ pub struct ChildFinishImage {
     pub peer_possible: bool,
     pub plain_key: String,
     pub correction_key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportFact {
+    Told,
+    NotNews,
+    Awaiting,
+    NotFinished { newer_or_active: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +217,7 @@ pub enum ChildEffect {
     EnqueueReport,
     Wait(WaitReason),
     CheckChildren,
+    CheckParentTurn,
     RetryPark,
     ParkAfterParentTurn,
     Park,
@@ -205,6 +225,23 @@ pub enum ChildEffect {
 }
 
 pub fn settle_child_step(image: &ChildFinishImage) -> Vec<ChildEffect> {
+    if let Some(report) = image.report_fact {
+        return vec![match report {
+            ReportFact::NotNews => ChildEffect::Settled,
+            ReportFact::Awaiting => ChildEffect::RetryPark,
+            ReportFact::NotFinished {
+                newer_or_active: true,
+            } => ChildEffect::Settled,
+            ReportFact::NotFinished {
+                newer_or_active: false,
+            } => ChildEffect::RetryPark,
+            ReportFact::Told => match image.parent_wait {
+                None => ChildEffect::CheckParentTurn,
+                Some(true) => ChildEffect::ParkAfterParentTurn,
+                Some(false) => ChildEffect::Park,
+            },
+        }];
+    }
     if image
         .noticed_turn
         .is_some_and(|turn| turn > image.completed_ordinal)
@@ -235,9 +272,28 @@ pub fn settle_child_step(image: &ChildFinishImage) -> Vec<ChildEffect> {
     }
 }
 
+pub fn newer_finish(
+    reported: Option<&crate::subagent::SubagentFinishIdentity>,
+    incoming: &crate::subagent::SubagentFinishIdentity,
+) -> bool {
+    reported
+        .and_then(crate::subagent::SubagentFinishIdentity::completed_ordinal)
+        .zip(incoming.completed_ordinal())
+        .is_some_and(|(old, new)| old > new)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettlementSkip {
+    Reviewer,
+    AlreadyReported,
+    Folded,
+    Newer,
+    AlreadyEnqueued,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettlementPlan {
-    Skip,
+    Skip(SettlementSkip),
     InsertAccepted { ordinal: u64 },
     InsertPending { key: String },
 }
@@ -246,24 +302,29 @@ pub fn settlement_plan(
     image: &ChildFinishImage,
     identity: &crate::subagent::SubagentFinishIdentity,
 ) -> SettlementPlan {
-    if image.reviewer
-        || image.reported_finish.as_ref() == Some(identity)
-        || image.folded
-        || image.newer
-    {
-        return SettlementPlan::Skip;
+    if image.reviewer {
+        return SettlementPlan::Skip(SettlementSkip::Reviewer);
+    }
+    if image.reported_finish.as_ref() == Some(identity) {
+        return SettlementPlan::Skip(SettlementSkip::AlreadyReported);
+    }
+    if image.folded {
+        return SettlementPlan::Skip(SettlementSkip::Folded);
+    }
+    if image.newer {
+        return SettlementPlan::Skip(SettlementSkip::Newer);
     }
     if let Some(ordinal) = image.confirmed_ordinal
         && !image.unanswered
     {
         return if image.plain_exists {
-            SettlementPlan::Skip
+            SettlementPlan::Skip(SettlementSkip::AlreadyEnqueued)
         } else {
             SettlementPlan::InsertAccepted { ordinal }
         };
     }
     if image.plain_exists || image.correction_exists {
-        return SettlementPlan::Skip;
+        return SettlementPlan::Skip(SettlementSkip::AlreadyEnqueued);
     }
     let correction = image.unanswered && (image.confirmed_ordinal.is_some() || image.peer_possible);
     SettlementPlan::InsertPending {
@@ -342,13 +403,150 @@ pub fn finish_disposition(
     }
 }
 
-pub fn park_effect(wait_for_parent: bool) -> ChildEffect {
-    if wait_for_parent {
-        ChildEffect::ParkAfterParentTurn
-    } else {
-        ChildEffect::Park
-    }
+#[cfg(test)]
+mod model;
+
+#[cfg(test)]
+mod projection_model;
+
+/// A queued reviewer handback still belongs to the worker until executed.
+pub fn reviewer_waits_for_handback(has_answer: bool, handback_queued: bool) -> bool {
+    !has_answer && handback_queued
 }
 
 #[cfg(test)]
-mod model;
+mod gate_model;
+
+#[cfg(test)]
+mod handback_gate_model;
+
+/// Retain a settled turn while a parked child's observer is replaced.
+pub fn forget_noticed(session_exists: bool) -> bool {
+    !session_exists
+}
+
+pub fn dispatch_completion(
+    noticed: Option<u64>,
+    ordinal: u64,
+    in_flight: bool,
+    retry_holds: bool,
+) -> bool {
+    noticed != Some(ordinal) && !in_flight && !retry_holds
+}
+
+#[cfg(test)]
+mod observer_model;
+
+#[cfg(test)]
+mod quota_model;
+
+#[cfg(test)]
+mod marker_model;
+
+#[cfg(test)]
+mod forward_model;
+#[cfg(test)]
+mod notice_model;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReminderDecision {
+    Remind,
+    Pending,
+    Hold {
+        recheck_at_ms: i64,
+    },
+    FollowUp {
+        kind: crate::subagent::HoldFollowUpKind,
+        running: Vec<String>,
+    },
+    NotOwed,
+}
+
+pub fn reminder_step(
+    report: &crate::subagent::ReportState,
+    now_ms: i64,
+    turn_imminent_until_ms: Option<i64>,
+) -> ReminderDecision {
+    use crate::subagent::{HoldFollowUpKind, ReportState};
+    match report {
+        ReportState::Pending { remind: true } => ReminderDecision::Remind,
+        ReportState::Pending { remind: false } => ReminderDecision::Pending,
+        ReportState::Held {
+            give_up_at_ms,
+            follow_up: None,
+            ..
+        } => ReminderDecision::Hold {
+            recheck_at_ms: *give_up_at_ms,
+        },
+        ReportState::Held {
+            waiting_on,
+            follow_up: Some(kind),
+            ..
+        } => {
+            if *kind == HoldFollowUpKind::ProcessesExited
+                && let Some(recheck_at_ms) = turn_imminent_until_ms
+                && now_ms < recheck_at_ms
+            {
+                return ReminderDecision::Hold { recheck_at_ms };
+            }
+            ReminderDecision::FollowUp {
+                kind: *kind,
+                running: match kind {
+                    HoldFollowUpKind::ProcessesExited => Vec::new(),
+                    HoldFollowUpKind::GiveUp => waiting_on.clone(),
+                },
+            }
+        }
+        ReportState::Delivered(_) | ReportState::Fallback => ReminderDecision::NotOwed,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReminderSubmission {
+    FollowUpSent,
+    RecordReminder,
+    Hold(i64),
+    Retry,
+    RetryFollowUp,
+    RecordFailed,
+}
+pub fn reminder_submission(
+    success: bool,
+    follow_up: bool,
+    unconfirmed: bool,
+    refused: bool,
+    imminent: Option<i64>,
+) -> ReminderSubmission {
+    if success {
+        return if follow_up {
+            ReminderSubmission::FollowUpSent
+        } else {
+            ReminderSubmission::RecordReminder
+        };
+    }
+    if let Some(recheck) = imminent {
+        return ReminderSubmission::Hold(recheck);
+    }
+    if unconfirmed {
+        return ReminderSubmission::Retry;
+    }
+    if follow_up && !refused {
+        return ReminderSubmission::RetryFollowUp;
+    }
+    ReminderSubmission::RecordFailed
+}
+
+#[cfg(test)]
+mod missing_target_model;
+
+#[cfg(test)]
+mod coexist_model;
+
+#[cfg(test)]
+mod hold_model;
+
+#[cfg(test)]
+mod monotonic_model;
+
+#[cfg(test)]
+mod review_save_model;

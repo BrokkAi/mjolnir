@@ -2298,6 +2298,18 @@ pub fn has_handed_back(
     }
 }
 
+/// One key per failed request. It must not start with `subagent-message-`,
+/// which names a parent's message to its child.
+pub fn failed_delivery_key(parent: &str, child: &str, request_id: &str) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(format!(
+        "subagent-delivery-failed-{}",
+        crate::hex::lower_hex(Sha256::digest(serde_json::to_vec(&(
+            parent, child, request_id
+        ))?))
+    ))
+}
+
 /// Stable outbox identity for a child's finished turn.
 pub fn subagent_report_key(parent: &str, child: &str, identity: &SubagentFinishIdentity) -> String {
     use sha2::{Digest, Sha256};

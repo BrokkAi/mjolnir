@@ -3494,60 +3494,32 @@ impl ApiBackend {
             &[],
             now_ms,
         );
-        let (command_id, command) = match state {
-            ReportState::Pending { remind: true } => (
+        use mj_core::state::handback_machine::{ReminderDecision, reminder_step};
+        let (command_id, command) = match reminder_step(&state, now_ms, turn_imminent_until_ms) {
+            ReminderDecision::Remind => (
                 mj_core::subagent::handback_reminder_command_id(last_turn.completed_ordinal),
                 RelayCommand::HandbackReminder {
                     completed_command_id: last_turn.command_id.clone(),
                     completed_ordinal: last_turn.completed_ordinal,
-                    // Only a worker that knows the field may be sent it.
                     running: self
                         .reminder_running_lines(child_session_id, last_turn)
                         .await,
                 },
             ),
-            ReportState::Pending { remind: false } => return Ok(ReportNudge::Pending),
-            ReportState::Held {
-                give_up_at_ms,
-                follow_up: None,
-                ..
-            } => {
-                return Ok(ReportNudge::Holding {
-                    recheck_at_ms: give_up_at_ms,
-                });
+            ReminderDecision::Pending => return Ok(ReportNudge::Pending),
+            ReminderDecision::Hold { recheck_at_ms } => {
+                return Ok(ReportNudge::Holding { recheck_at_ms });
             }
-            ReportState::Held {
-                waiting_on,
-                follow_up: Some(kind),
-                ..
-            } => {
-                // A background task settled and the harness may already be
-                // starting the turn it answers with. A prompt sent now would
-                // race that turn: Kimi answers one with an empty EndTurn and
-                // runs its text only after its own turn, so the child would be
-                // woken twice and late. Wait for the turn to open, or for the
-                // window to end if it never does; the next observation, or
-                // the recheck the caller schedules, judges the hold again.
-                if kind == mj_core::subagent::HoldFollowUpKind::ProcessesExited
-                    && let Some(recheck_at_ms) = turn_imminent_until_ms
-                    && now_ms < recheck_at_ms
-                {
-                    return Ok(ReportNudge::Holding { recheck_at_ms });
-                }
-                (
-                    mj_core::subagent::hold_follow_up_command_id(kind, last_turn.completed_ordinal),
-                    RelayCommand::HoldFollowUp {
-                        completed_command_id: last_turn.command_id.clone(),
-                        completed_ordinal: last_turn.completed_ordinal,
-                        kind,
-                        running: match kind {
-                            mj_core::subagent::HoldFollowUpKind::ProcessesExited => Vec::new(),
-                            mj_core::subagent::HoldFollowUpKind::GiveUp => waiting_on,
-                        },
-                    },
-                )
-            }
-            ReportState::Delivered(_) | ReportState::Fallback => return Ok(ReportNudge::NotOwed),
+            ReminderDecision::FollowUp { kind, running } => (
+                mj_core::subagent::hold_follow_up_command_id(kind, last_turn.completed_ordinal),
+                RelayCommand::HoldFollowUp {
+                    completed_command_id: last_turn.command_id.clone(),
+                    completed_ordinal: last_turn.completed_ordinal,
+                    kind,
+                    running,
+                },
+            ),
+            ReminderDecision::NotOwed => return Ok(ReportNudge::NotOwed),
         };
         let follow_up_kind = match &command {
             RelayCommand::HoldFollowUp { kind, .. } => Some(*kind),
@@ -3565,9 +3537,34 @@ impl ApiBackend {
         .await;
         let child_id = child_session_id.to_owned();
         let for_command_id = last_turn.command_id.clone();
-        match submitted {
-            Ok(_) if is_follow_up => Ok(ReportNudge::FollowUpSent),
-            Ok(_) => {
+        use mj_core::state::handback_machine::{ReminderSubmission, reminder_submission};
+        let error = submitted.err();
+        let unconfirmed = error.as_ref().is_some_and(|error| {
+            error
+                .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
+                .is_some()
+        });
+        let refused = error.as_ref().is_some_and(|error| {
+            error
+                .downcast_ref::<mj_client::session::Refused>()
+                .is_some()
+        });
+        let imminent = if unconfirmed
+            && follow_up_kind == Some(mj_core::subagent::HoldFollowUpKind::ProcessesExited)
+        {
+            self.live_turn_imminent_until_ms(child_session_id).await
+        } else {
+            None
+        };
+        match reminder_submission(
+            error.is_none(),
+            is_follow_up,
+            unconfirmed,
+            refused,
+            imminent,
+        ) {
+            ReminderSubmission::FollowUpSent => Ok(ReportNudge::FollowUpSent),
+            ReminderSubmission::RecordReminder => {
                 let reminder = mj_core::subagent::HandbackReminder {
                     command_id: command_id.clone(),
                     for_command_id,
@@ -3579,63 +3576,32 @@ impl ApiBackend {
                 .await?;
                 Ok(ReportNudge::Pending)
             }
-            Err(error) => {
-                // The worker rechecks a processes-exited wake against its own
-                // task inventory; the observation that decided the wake can
-                // predate the settle it answers. When the wake was refused as
-                // "not now" (unconfirmed, so not a definite stale refusal) and
-                // the worker's live view still expects its own turn, wait for
-                // the window to end instead of retrying on a failure timer.
-                if follow_up_kind == Some(mj_core::subagent::HoldFollowUpKind::ProcessesExited)
-                    && error
-                        .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
-                        .is_some()
-                    && let Some(recheck_at_ms) =
-                        self.live_turn_imminent_until_ms(child_session_id).await
-                {
-                    return Ok(ReportNudge::Holding { recheck_at_ms });
-                }
-                if error
-                    .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
-                    .is_some()
-                {
-                    // Retry the same guarded command and retained receipt. A lost
-                    // acknowledgement does not prove the prompt was refused.
-                    return Err(error);
-                }
+            ReminderSubmission::Hold(recheck_at_ms) => Ok(ReportNudge::Holding { recheck_at_ms }),
+            ReminderSubmission::Retry => Err(error.expect("retry requires a submit error")),
+            ReminderSubmission::RetryFollowUp => Err(error
+                .expect("retry requires a submit error")
+                .context("could not prompt a held sub-agent")),
+            ReminderSubmission::RecordFailed => {
+                let error = error.expect("failed reminder requires a submit error");
                 if is_follow_up {
-                    // Only the worker's own refusal says the completion is no
-                    // longer current. Anything else (a worker that cannot take
-                    // a prompt right now, a session that is not running, a
-                    // transport error) did not decide anything: the child stays
-                    // held and the loop retries with backoff.
-                    if error
-                        .downcast_ref::<mj_client::session::Refused>()
-                        .is_none()
-                    {
-                        return Err(error.context("could not prompt a held sub-agent"));
-                    }
                     tracing::info!(
                         child_session_id,
                         error = format!("{error:#}"),
                         "a held sub-agent moved on before its follow-up; its last turn is reported"
                     );
-                    blocking("record refused hold follow-up", move || {
-                        mj_controller::database::record_handback_reminder_failed(
-                            &child_id,
-                            &for_command_id,
-                        )
-                    })
-                    .await?;
-                    return Ok(ReportNudge::NotOwed);
+                } else {
+                    tracing::warn!(
+                        child_session_id,
+                        error = format!("{error:#}"),
+                        "could not prompt a sub-agent to hand back its report"
+                    );
                 }
-                tracing::warn!(
-                    child_session_id,
-                    error = format!("{error:#}"),
-                    "could not prompt a sub-agent to hand back its report"
-                );
-                // Its last message stands as its report when the reminder fails.
-                blocking("record failed handback reminder", move || {
+                let label = if is_follow_up {
+                    "record refused hold follow-up"
+                } else {
+                    "record failed handback reminder"
+                };
+                blocking(label, move || {
                     mj_controller::database::record_handback_reminder_failed(
                         &child_id,
                         &for_command_id,

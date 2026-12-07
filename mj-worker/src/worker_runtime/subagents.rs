@@ -2177,7 +2177,7 @@ impl SubagentEndpoint {
                     PeerOutcome::Accepted(ordinal)
                 }
                 super::peer_client::PeerSubmitOutcome::ExplicitFallback { .. } => {
-                    PeerOutcome::Refused
+                    PeerOutcome::NotAccepted
                 }
                 super::peer_client::PeerSubmitOutcome::LostAck => PeerOutcome::LostAck,
             };

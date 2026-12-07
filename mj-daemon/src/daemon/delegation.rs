@@ -619,12 +619,14 @@ async fn run(
                 let Some(outcome) = observation.outcome.as_ref() else {
                     continue;
                 };
-                if noticed.get(child) == Some(&outcome.completed_ordinal)
-                    || completion_ids.values().any(|(id, _, _)| id == child)
-                    || retry
-                        .get(child)
-                        .is_some_and(|retry| retry.holds(outcome.completed_ordinal, Instant::now()))
-                {
+                if !mj_core::state::handback_machine::dispatch_completion(
+                    noticed.get(child).copied(),
+                    outcome.completed_ordinal,
+                    completion_ids.values().any(|(id, _, _)| id == child),
+                    retry.get(child).is_some_and(|retry| {
+                        retry.holds(outcome.completed_ordinal, Instant::now())
+                    }),
+                ) {
                     continue;
                 }
                 let child_id = child.clone();
@@ -676,7 +678,7 @@ async fn run(
                     // reports the turn this loop already settled; forgetting
                     // it here parked the child again under the input that
                     // was starting it. Forget a session only once it is gone.
-                    if state.session_record(&id).is_none() {
+                    if mj_core::state::handback_machine::forget_noticed(state.session_record(&id).is_some()) {
                         noticed.remove(&id);
                     }
                 }
@@ -1002,7 +1004,10 @@ async fn settle_child(
         // it. A turn can end first, when the worker answered its caller after
         // its reply budget with the request still unexecuted (#1580), so a
         // turn end alone never decides that a reviewer did not hand back.
-        if answer.is_none() && handback_queued {
+        if mj_core::state::handback_machine::reviewer_waits_for_handback(
+            answer.is_some(),
+            handback_queued,
+        ) {
             return Ok(ChildCompletion::AwaitingHandback);
         }
         match answer {
@@ -1032,7 +1037,9 @@ async fn settle_child(
         state.review_host().close_child(child_id);
         return Ok(ChildCompletion::Settled);
     }
-    use mj_core::state::handback_machine::{ChildEffect, ChildFinishImage, WaitReason, recover};
+    use mj_core::state::handback_machine::{
+        ChildEffect, ChildFinishImage, ReportFact, WaitReason, recover, settle_child_step,
+    };
     let mut image = ChildFinishImage {
         noticed_turn: relation.noticed_turn,
         completed_ordinal: outcome.completed_ordinal,
@@ -1101,53 +1108,52 @@ async fn settle_child(
     // have caught up with the observation (the session actor runs ahead of it).
     // The retry backs off and ends when the report is enqueued; no path parks a
     // child whose parent has not heard of it.
-    match backend
-        .reconcile_child_report(
-            &relation.parent_session_id,
-            &child_id,
-            outcome.completed_ordinal,
-        )
-        .await?
-    {
-        crate::server_runtime::api::ChildReport::Told => {}
-        crate::server_runtime::api::ChildReport::NotNews(why) => {
-            tracing::debug!(child_session_id = %child_id, why, "a child's ending is not news; it is not parked for it");
-            return Ok(ChildCompletion::Settled);
-        }
-        // The reconcile's view says the child has not finished. A view that is
-        // behind the observation is not news, so it is asked again; a child that
-        // went on to a newer turn is: that turn's ending is what will be
-        // reported.
-        crate::server_runtime::api::ChildReport::NotFinished => {
-            let child = child_id.clone();
-            let (last, active) = mj_core::runtime::spawn_blocking(move || {
-                crate::server_runtime::api::load_child_turns(&child)
-            })
-            .await??;
-            return Ok(if last > Some(outcome.completed_ordinal) || active {
-                ChildCompletion::Settled
-            } else {
-                ChildCompletion::RetryPark
-            });
-        }
-        crate::server_runtime::api::ChildReport::Awaiting => {
-            return Ok(ChildCompletion::RetryPark);
-        }
+    image.report_fact = Some(
+        match backend
+            .reconcile_child_report(
+                &relation.parent_session_id,
+                &child_id,
+                outcome.completed_ordinal,
+            )
+            .await?
+        {
+            crate::server_runtime::api::ChildReport::Told => ReportFact::Told,
+            crate::server_runtime::api::ChildReport::NotNews(why) => {
+                tracing::debug!(child_session_id = %child_id, why, "a child's ending is not news; it is not parked for it");
+                ReportFact::NotNews
+            }
+            crate::server_runtime::api::ChildReport::NotFinished => {
+                let child = child_id.clone();
+                let (last, active) = mj_core::runtime::spawn_blocking(move || {
+                    crate::server_runtime::api::load_child_turns(&child)
+                })
+                .await??;
+                ReportFact::NotFinished {
+                    newer_or_active: last > Some(outcome.completed_ordinal) || active,
+                }
+            }
+            crate::server_runtime::api::ChildReport::Awaiting => ReportFact::Awaiting,
+        },
+    );
+    let effects = settle_child_step(&image);
+    if effects.contains(&ChildEffect::Settled) {
+        return Ok(ChildCompletion::Settled);
     }
-    // Stopping the child stops the processes it started. Its parent may answer
-    // "continue" to the report it just received, so the park waits for the end
-    // of the parent turn that received it.
-    let wait_for_parent = backend
-        .park_waits_for_parent_turn(
-            &relation.parent_session_id,
-            &child_id,
-            outcome.completed_ordinal,
-            liveness.as_ref(),
-        )
-        .await?;
-    if mj_core::state::handback_machine::park_effect(wait_for_parent)
-        == ChildEffect::ParkAfterParentTurn
-    {
+    if effects.contains(&ChildEffect::RetryPark) {
+        return Ok(ChildCompletion::RetryPark);
+    }
+    // A told child waits for the receiving parent turn before its processes stop.
+    image.parent_wait = Some(
+        backend
+            .park_waits_for_parent_turn(
+                &relation.parent_session_id,
+                &child_id,
+                outcome.completed_ordinal,
+                liveness.as_ref(),
+            )
+            .await?,
+    );
+    if settle_child_step(&image).contains(&ChildEffect::ParkAfterParentTurn) {
         return Ok(ChildCompletion::ParkAfterParentTurn {
             parent: relation.parent_session_id,
         });

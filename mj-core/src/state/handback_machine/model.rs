@@ -17,7 +17,12 @@ struct State {
     peer_attempted: bool,
     peer_accepted: bool,
     ack_lost: bool,
+    receipt_write_succeeded: bool,
+    worker_crashed_before_receipt: bool,
     parent_keys: BTreeMap<u8, u8>,
+    parent_commands: BTreeMap<u8, u8>,
+    peer_inflight: bool,
+    canceled_parent: bool,
     deliveries: u8,
     evicted: bool,
     reconciled_after_eviction: bool,
@@ -27,11 +32,16 @@ struct State {
     correction: bool,
     pending: bool,
     unanswered: bool,
+    discarded_seen: bool,
+    outbox_carries_unanswered: bool,
     parent_turn_started: bool,
     parent_turn_ended: bool,
     parent_told_unanswered: bool,
+    processes_alive: bool,
     parked: bool,
     crashed: bool,
+    stale_loaded: bool,
+    stale_written: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
@@ -41,18 +51,38 @@ enum Action {
     DaemonHandback,
     LocalHandback,
     End,
+    PeerBegin,
     PeerAccept,
     PeerLostAck,
+    PeerAckThenCrash,
+    PeerLostBeforeAccept,
+    PeerRefusal,
     Reconcile,
     Deliver,
     Evict,
     ParentEnd,
+    CancelParentTurn,
     Park,
     Crash,
+    LoadStaleNotice,
+    StaleNoticeWrite,
+    DiscardedEarlierReport,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mutant {
+    None,
+    SplitTransaction,
+    StaleNotice,
+    NoPeerAdmission,
+    CollapseCorrectionKeys,
+    CountDiscardedAdvice,
+    CancelDropsAccepted,
+    DropReceipt,
 }
 struct HandbackModel {
     eviction: bool,
     inspect_defects: bool,
+    mutant: Mutant,
 }
 fn identity() -> crate::subagent::SubagentFinishIdentity {
     crate::subagent::SubagentFinishIdentity::Turn {
@@ -72,7 +102,12 @@ impl Model for HandbackModel {
                     .into_iter()
                     .map(move |review_open| (unanswered, review_open))
             })
-            .map(|(unanswered, review_open)| State {
+            .flat_map(|(unanswered, review_open)| {
+                [false, true]
+                    .into_iter()
+                    .map(move |processes_alive| (unanswered, review_open, processes_alive))
+            })
+            .map(|(unanswered, review_open, processes_alive)| State {
                 daemon_handback: None,
                 review_open,
                 queued: true,
@@ -84,7 +119,12 @@ impl Model for HandbackModel {
                 peer_attempted: false,
                 peer_accepted: false,
                 ack_lost: false,
+                receipt_write_succeeded: false,
+                worker_crashed_before_receipt: false,
                 parent_keys: BTreeMap::new(),
+                parent_commands: BTreeMap::new(),
+                peer_inflight: false,
+                canceled_parent: false,
                 deliveries: 0,
                 evicted: false,
                 reconciled_after_eviction: false,
@@ -94,11 +134,16 @@ impl Model for HandbackModel {
                 correction: false,
                 pending: false,
                 unanswered,
+                discarded_seen: false,
+                outbox_carries_unanswered: false,
                 parent_turn_started: false,
                 parent_turn_ended: false,
                 parent_told_unanswered: false,
+                processes_alive,
                 parked: false,
                 crashed: false,
+                stale_loaded: false,
+                stale_written: false,
             })
             .collect()
     }
@@ -108,6 +153,9 @@ impl Model for HandbackModel {
         }
         if s.queued {
             out.push(Action::ResolveQueue);
+        }
+        if !s.discarded_seen && !s.marked {
+            out.push(Action::DiscardedEarlierReport);
         }
         if !s.ended && !s.review_open && !s.queued {
             if s.daemon_handback.is_none() {
@@ -120,9 +168,31 @@ impl Model for HandbackModel {
                 out.push(Action::End);
             }
         }
-        if s.ended && !s.parked && !s.peer_attempted && !s.handbacks.is_empty() {
+        let local_facts = LocalTurnFacts {
+            busy: s.queued,
+            review_open: s.review_open,
+            unfinished: false,
+            handback_required: true,
+            has_handback: !s.handbacks.is_empty(),
+            resumed_message: false,
+            empty_mailbox_wake: false,
+        };
+        if s.ended
+            && !s.parked
+            && !s.peer_attempted
+            && matches!(
+                local_finish_decision(&local_facts),
+                LocalFinish::Report { .. }
+            )
+        {
+            out.push(Action::PeerBegin);
+        }
+        if s.peer_inflight {
             out.push(Action::PeerAccept);
             out.push(Action::PeerLostAck);
+            out.push(Action::PeerAckThenCrash);
+            out.push(Action::PeerLostBeforeAccept);
+            out.push(Action::PeerRefusal);
         }
         if s.ended && !s.review_open && !s.queued && !s.noticed {
             out.push(Action::Notice);
@@ -134,7 +204,7 @@ impl Model for HandbackModel {
             out.push(Action::Deliver);
         }
         if self.eviction
-            && s.ack_lost
+            && (s.ack_lost || s.worker_crashed_before_receipt)
             && s.parent_turn_ended
             && !s.evicted
             && s.parent_keys.contains_key(&1)
@@ -143,22 +213,31 @@ impl Model for HandbackModel {
         }
         if s.parent_turn_started && !s.parent_turn_ended {
             out.push(Action::ParentEnd);
+            if !s.canceled_parent {
+                out.push(Action::CancelParentTurn);
+            }
         }
         if s.marked
-            && !s.pending
-            && s.parent_turn_ended
+            && (!s.processes_alive || (!s.pending && s.parent_turn_ended))
             && !s.parked
-            && (s.handbacks.is_empty() || s.peer_attempted)
+            && (!s.peer_inflight || self.mutant == Mutant::NoPeerAdmission)
         {
             out.push(Action::Park);
         }
         if s.ended && !s.crashed {
             out.push(Action::Crash);
         }
+        if self.mutant == Mutant::StaleNotice && s.noticed && !s.marked && !s.stale_loaded {
+            out.push(Action::LoadStaleNotice);
+        }
+        if self.mutant == Mutant::StaleNotice && s.marked && s.stale_loaded && !s.stale_written {
+            out.push(Action::StaleNoticeWrite);
+        }
     }
     fn next_state(&self, s: &State, a: Action) -> Option<State> {
         let mut n = s.clone();
         match a {
+            Action::DiscardedEarlierReport => n.discarded_seen = true,
             Action::CloseReview => n.review_open = false,
             Action::ResolveQueue => n.queued = false,
             Action::Notice => {
@@ -197,33 +276,65 @@ impl Model for HandbackModel {
                 }
             }
             Action::End => n.ended = true,
-            Action::PeerAccept | Action::PeerLostAck => {
+            Action::PeerBegin => {
                 n.peer_attempted = true;
+                n.peer_inflight = true;
+            }
+            Action::PeerLostBeforeAccept | Action::PeerRefusal => {
+                n.peer_inflight = false;
+                let outcome = if a == Action::PeerRefusal {
+                    PeerOutcome::NotAccepted
+                } else {
+                    PeerOutcome::LostAck
+                };
+                let (_, effects) = peer_finish_step(&PeerFinishState::Submitted, outcome);
+                assert!(effects.is_empty());
+            }
+            Action::PeerAccept | Action::PeerLostAck | Action::PeerAckThenCrash => {
+                n.peer_inflight = false;
                 n.peer_accepted = true;
                 n.peer_report = s.handbacks.get(&1).copied();
-                if !n.parent_keys.contains_key(&1) {
-                    n.parent_keys.insert(1, 1);
+                if let std::collections::btree_map::Entry::Vacant(entry) = n.parent_keys.entry(1) {
+                    entry.insert(1);
+                    n.parent_commands.insert(1, 1);
                     n.parent_turn_started = true;
                     n.parent_turn_ended = false;
                     n.deliveries += 1;
                 }
                 if a == Action::PeerLostAck {
+                    let (state, effects) =
+                        peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::LostAck);
+                    assert_eq!(state, PeerFinishState::Deferred(PeerDeferral::Unknown));
+                    assert!(effects.is_empty());
                     n.ack_lost = true;
                 } else {
                     let (_, effects) =
                         peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::Accepted(1));
-                    if effects.contains(&PeerEffect::RecordReceipt(1)) {
-                        n.receipts.insert(1, 1);
+                    if a == Action::PeerAckThenCrash {
+                        assert!(effects.contains(&PeerEffect::RecordReceipt(1)));
+                        n.worker_crashed_before_receipt = true;
+                    } else {
+                        n.receipt_write_succeeded = true;
+                        if effects.contains(&PeerEffect::RecordReceipt(1))
+                            && self.mutant != Mutant::DropReceipt
+                        {
+                            n.receipts.insert(1, 1);
+                        }
                     }
                 }
             }
             Action::Reconcile => {
                 n.reconciled_after_eviction = s.evicted;
+                if self.mutant == Mutant::SplitTransaction {
+                    n.marked = true;
+                    return Some(n);
+                }
                 let image = ChildFinishImage {
                     completed_ordinal: 1,
                     noticed_turn: s.noticed.then_some(1),
                     confirmed_ordinal: s.receipts.get(&1).map(|x| u64::from(*x)),
-                    unanswered: s.unanswered,
+                    unanswered: s.unanswered
+                        && !(s.discarded_seen && self.mutant == Mutant::CountDiscardedAdvice),
                     peer_possible: true,
                     plain_exists: s.plain,
                     correction_exists: s.correction,
@@ -235,7 +346,7 @@ impl Model for HandbackModel {
                     n.noticed = true;
                 }
                 match settlement_plan(&image, &identity()) {
-                    SettlementPlan::Skip => {}
+                    SettlementPlan::Skip(_) => {}
                     SettlementPlan::InsertAccepted { ordinal } => {
                         let row = OutboxRow {
                             accepted: false,
@@ -261,8 +372,14 @@ impl Model for HandbackModel {
                         }
                     }
                     SettlementPlan::InsertPending { key } => {
+                        let key = if self.mutant == Mutant::CollapseCorrectionKeys {
+                            "plain"
+                        } else {
+                            key.as_str()
+                        };
                         n.plain = key == "plain";
                         n.correction = key == "correction";
+                        n.outbox_carries_unanswered = image.unanswered;
                         n.pending = true;
                         n.marked = true;
                         n.daemon_report =
@@ -271,13 +388,54 @@ impl Model for HandbackModel {
                 }
             }
             Action::Deliver => {
+                let row = OutboxRow {
+                    accepted: false,
+                    failure: None,
+                    accepted_command_id: None,
+                    accepted_ordinal: None,
+                    attempt_id: None,
+                    attempt_command_id: None,
+                    uncertain_reason: None,
+                };
+                let RowDecision::BeginAttempt {
+                    attempt_id,
+                    command_id,
+                } = apply_row(
+                    &row,
+                    RowEvent::BeginAttempt {
+                        attempt_id: "attempt".into(),
+                        command_id: "command".into(),
+                    },
+                )
+                else {
+                    return None;
+                };
+                let attempted = OutboxRow {
+                    attempt_id: Some(attempt_id.clone()),
+                    attempt_command_id: Some(command_id.clone()),
+                    ..row
+                };
+                if !matches!(
+                    apply_row(
+                        &attempted,
+                        RowEvent::Accepted {
+                            attempt_id,
+                            command_id,
+                            ordinal: 1
+                        }
+                    ),
+                    RowDecision::Accepted { .. }
+                ) {
+                    return None;
+                }
                 n.pending = false;
                 let key = if s.correction { 2 } else { 1 };
-                if !n.parent_keys.contains_key(&key) {
+                if !n.parent_keys.contains_key(&key) && !n.parent_commands.contains_key(&key) {
                     n.parent_keys.insert(key, 1);
+                    n.parent_commands.insert(key, 1);
                     n.parent_turn_started = true;
                     n.parent_turn_ended = false;
-                    if s.unanswered {
+                    if s.outbox_carries_unanswered {
                         n.parent_told_unanswered = true;
                     }
                     if key == 1 {
@@ -286,16 +444,37 @@ impl Model for HandbackModel {
                 }
             }
             Action::Evict => {
+                // Abstract the 512 newer mailbox deliveries and terminal
+                // commands that evict both bounded retry windows.
                 n.parent_keys.remove(&1);
+                n.parent_commands.remove(&1);
                 n.evicted = true;
             }
             Action::ParentEnd => n.parent_turn_ended = true,
+            Action::CancelParentTurn => {
+                n.parent_turn_ended = true;
+                n.canceled_parent = true;
+                if self.mutant == Mutant::CancelDropsAccepted {
+                    n.parent_keys.clear();
+                    n.parent_commands.clear();
+                }
+            }
             Action::Park => {
-                if park_effect(false) == ChildEffect::Park {
+                let image = ChildFinishImage {
+                    report_fact: Some(ReportFact::Told),
+                    parent_wait: Some(false),
+                    ..Default::default()
+                };
+                if settle_child_step(&image).contains(&ChildEffect::Park) {
                     n.parked = true;
                 }
             }
             Action::Crash => n.crashed = true,
+            Action::LoadStaleNotice => n.stale_loaded = true,
+            Action::StaleNoticeWrite => {
+                n.marked = false;
+                n.stale_written = true;
+            }
         }
         Some(n)
     }
@@ -305,16 +484,41 @@ impl Model for HandbackModel {
                 s.marked == (s.plain || s.correction)
             }),
             Property::always("park_after_report", |_, s: &State| {
-                !s.parked || (s.marked && s.parent_turn_ended)
+                !s.parked || (s.marked && (!s.processes_alive || s.parent_turn_ended))
+            }),
+            Property::always("park_respects_peer_admission", |_, s: &State| {
+                !s.parked || !s.peer_inflight
+            }),
+            Property::always(
+                "accepted_peer_mail_survives_parent_cancellation",
+                |_, s: &State| {
+                    !s.peer_accepted
+                        || s.evicted
+                        || s.parent_keys.contains_key(&1)
+                        || s.parent_commands.contains_key(&1)
+                },
+            ),
+            Property::always("successful_peer_receipt_is_journaled", |_, s: &State| {
+                !s.receipt_write_succeeded || s.receipts.contains_key(&1)
             }),
             Property::always("receipt_after_acceptance", |_, s: &State| {
                 s.receipts.is_empty() || s.peer_accepted
             }),
             Property::always("terminal_settled", |m, s: &State| {
                 !crate::model_check::is_terminal(m, s)
-                    || (s.parked && s.marked && (!s.unanswered || s.parent_told_unanswered))
+                    || (s.parked
+                        && s.marked
+                        && !s.pending
+                        && s.parent_turn_started
+                        && (!s.unanswered || s.parent_told_unanswered))
             }),
         ];
+        if !self.eviction {
+            props.push(Property::always(
+                "delivered_once_while_retained",
+                |_, s: &State| s.deliveries <= 1,
+            ));
+        }
         if self.inspect_defects {
             props.push(Property::always("one_handback_text", |_, s: &State| {
                 s.daemon_report.is_none()
@@ -322,7 +526,7 @@ impl Model for HandbackModel {
                     || s.daemon_report == s.peer_report
             }));
             props.push(Property::always("delivered_once", |_, s: &State| {
-                !s.reconciled_after_eviction || s.deliveries <= 1
+                !s.ack_lost || !s.reconciled_after_eviction || s.deliveries <= 1
             }));
         }
         props
@@ -330,12 +534,20 @@ impl Model for HandbackModel {
 }
 #[test]
 fn settlement_properties() {
+    let started = std::time::Instant::now();
     let model = HandbackModel {
         eviction: false,
         inspect_defects: false,
+        mutant: Mutant::None,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
     println!(
         "{} states ({} unique)",
         checker.state_count(),
@@ -347,12 +559,20 @@ fn settlement_properties() {
 #[test]
 #[ignore = "explores retention eviction interleavings"]
 fn settlement_properties_with_retention_eviction() {
+    let started = std::time::Instant::now();
     let model = HandbackModel {
         eviction: true,
         inspect_defects: false,
+        mutant: Mutant::None,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
     println!(
         "{} states ({} unique)",
         checker.state_count(),
@@ -361,3 +581,172 @@ fn settlement_properties_with_retention_eviction() {
     checker.assert_properties();
 }
 
+#[test]
+fn known_defect_daemon_then_local_retry_can_use_two_reports() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: false,
+        inspect_defects: true,
+        mutant: Mutant::None,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!("{:?}", checker.assert_any_discovery("one_handback_text"));
+}
+
+#[test]
+fn known_defect_lost_ack_after_retention_can_deliver_twice() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: true,
+        inspect_defects: true,
+        mutant: Mutant::None,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!("{:?}", checker.assert_any_discovery("delivered_once"));
+}
+
+#[test]
+fn split_marker_and_outbox_transactions_mutant() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::SplitTransaction,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!("{:?}", checker.assert_any_discovery("marker_and_row"));
+}
+
+#[test]
+fn noticed_writer_reads_outside_serialized_transaction_mutant() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::StaleNotice,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!("{:?}", checker.assert_any_discovery("marker_and_row"));
+}
+
+#[test]
+fn local_finish_releases_admission_before_receipt_mutant() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::NoPeerAdmission,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("park_respects_peer_admission")
+    );
+}
+
+#[test]
+fn correction_reuses_plain_key_mutant() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::CollapseCorrectionKeys,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!("{:?}", checker.assert_any_discovery("terminal_settled"));
+}
+#[test]
+fn discarded_report_counts_as_prior_advice_mutant() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::CountDiscardedAdvice,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!("{:?}", checker.assert_any_discovery("terminal_settled"));
+}
+
+#[test]
+fn cancelled_parent_turn_discards_accepted_report_mutant() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::CancelDropsAccepted,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("accepted_peer_mail_survives_parent_cancellation")
+    );
+}
+
+#[test]
+fn successful_peer_acceptance_drops_receipt_mutant() {
+    let started = std::time::Instant::now();
+    let model = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::DropReceipt,
+    };
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "model_metrics states={} unique={} elapsed={:?}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        started.elapsed()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("successful_peer_receipt_is_journaled")
+    );
+}

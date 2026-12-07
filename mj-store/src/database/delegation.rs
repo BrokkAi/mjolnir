@@ -453,15 +453,28 @@ pub fn enqueue_subagent_reports_with_locally_reported(
                 params![child_id, parent], |row| row.get(0),
             )?;
             let mut relation: mj_core::subagent::SubagentRecord = serde_json::from_str(&stored)?;
-            if relation.kind == mj_core::subagent::SubagentKind::Reviewer {
+            use mj_core::state::handback_machine::{
+                ChildFinishImage, SettlementPlan, settlement_plan,
+            };
+            let mut preliminary = ChildFinishImage {
+                reviewer: relation.kind == mj_core::subagent::SubagentKind::Reviewer,
+                reported_finish: relation.reported_finish.clone(),
+                ..Default::default()
+            };
+            if matches!(
+                settlement_plan(&preliminary, &identity),
+                SettlementPlan::Skip(_)
+            ) {
                 continue;
             }
-            if relation.reported_finish.as_ref() == Some(&identity) {
-                continue;
+            if let Some(reported) = &relation.reported_finish {
+                preliminary.folded =
+                    told_by_folded_marker(&transaction, &parent, child_id, reported, &identity)?;
             }
-            if let Some(reported) = &relation.reported_finish
-                && told_by_folded_marker(&transaction, &parent, child_id, reported, &identity)?
-            {
+            if matches!(
+                settlement_plan(&preliminary, &identity),
+                SettlementPlan::Skip(_)
+            ) {
                 continue;
             }
             // A report only counts as advice if the parent could have read
@@ -487,12 +500,10 @@ pub fn enqueue_subagent_reports_with_locally_reported(
                 params![plain_key, correction_key], |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let image = mj_core::state::handback_machine::ChildFinishImage {
-                newer: relation
-                    .reported_finish
-                    .as_ref()
-                    .and_then(mj_core::subagent::SubagentFinishIdentity::completed_ordinal)
-                    .zip(identity.completed_ordinal())
-                    .is_some_and(|(old, new)| old > new),
+                newer: mj_core::state::handback_machine::newer_finish(
+                    relation.reported_finish.as_ref(),
+                    &identity,
+                ),
                 plain_exists,
                 correction_exists,
                 confirmed_ordinal: local_finishes.confirmed.get(child_id).copied(),
@@ -502,7 +513,6 @@ pub fn enqueue_subagent_reports_with_locally_reported(
                 correction_key,
                 ..Default::default()
             };
-            use mj_core::state::handback_machine::{SettlementPlan, settlement_plan};
             let plan = settlement_plan(&image, &identity);
             if let SettlementPlan::InsertAccepted {
                 ordinal: parent_accepted_ordinal,
@@ -665,17 +675,7 @@ pub fn child_has_undelivered_mail(child: &str) -> Result<bool> {
 
 pub use mj_core::subagent::subagent_report_key;
 
-/// One key per failed request. It must not start with `subagent-message-`,
-/// which names a parent's message to its child.
-fn failed_delivery_key(parent: &str, child: &str, request_id: &str) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    Ok(format!(
-        "subagent-delivery-failed-{}",
-        mj_core::hex::lower_hex(Sha256::digest(serde_json::to_vec(&(
-            parent, child, request_id
-        ))?))
-    ))
-}
+use mj_core::subagent::failed_delivery_key;
 
 /// Move old wait-owned reports to the mailbox and durably replace its answer.
 /// The compatibility result remains replayable until worker acknowledgement.
