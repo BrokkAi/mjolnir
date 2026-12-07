@@ -108,11 +108,11 @@ func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 	return RunControlCommand(executor, locator, sessionID, &command)
 }
 
-// InspectWorkerReceipts reads command receipts with the daemon's own control
-// worker while the caller holds lifecycle ownership for the root.
+// InspectWorkerReceipts reads command receipts with the root's own current
+// worker or the daemon's staged control worker while the caller holds
+// lifecycle ownership for the root.
 func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, commandIDs []string) (map[string]bool, error) {
 	args := []string{
-		targets.ControlWorkerPath(workerRoot),
 		"worker",
 		"inspect-root",
 		"--root",
@@ -123,10 +123,17 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 	for _, id := range commandIDs {
 		args = append(args, "--command-id", id)
 	}
-	worker := core.PosixQuote(targets.ControlWorkerPath(workerRoot))
+	sessionWorker := core.PosixQuote(core.Text(core.Join(workerRoot, "hel")))
+	controlWorker := core.PosixQuote(targets.ControlWorkerPath(workerRoot))
 	build := core.PosixQuote(core.WorkerBuildID())
-	script := fmt.Sprintf("if [ ! -x %s ] || [ \"$(%s worker build-id 2>/dev/null)\" != %s ]; then exit 78; fi\nexec %s",
-		worker, worker, build, core.JoinRemoteCommand(args))
+	script := fmt.Sprintf("if [ -x %s ] && [ \"$(%s worker build-id 2>/dev/null)\" = %s ]; then "+
+		"worker=%s; "+
+		"elif [ -x %s ] && [ \"$(%s worker build-id 2>/dev/null)\" = %s ]; then "+
+		"worker=%s; "+
+		"else exit 78; fi\nexec \"$worker\" %s",
+		sessionWorker, sessionWorker, build, sessionWorker,
+		controlWorker, controlWorker, build, controlWorker,
+		core.JoinRemoteCommand(args))
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 		WithPurpose("inspect worker command receipts")
 	output, err := RunControlCommand(executor, locator, sessionID, &command)
