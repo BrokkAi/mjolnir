@@ -1153,9 +1153,9 @@ impl ProfileCatalog {
 
     /// Replace every `observed` Failed entry whose attempt read a home other
     /// than the one `current` records for its identity with a fresh probe, bypassing
-    /// the owner's backoff: the person fixed what failed. The home watch and
-    /// the readers of a cached failure both come here, so one decision, made
-    /// under the lock from the entries as they are, covers both. A re-probe
+    /// the owner's backoff: the person fixed what failed. Only the home
+    /// watch, which owns every observation of a profile home, calls this; a
+    /// reader serves the cached failure and never reads the home. A re-probe
     /// that fails again records the digest it read, so an unchanged home is
     /// not re-probed until its backoff elapses. Returns whether any started.
     ///
@@ -1212,78 +1212,6 @@ impl ProfileCatalog {
             self.spawn(key, attempt);
         }
         true
-    }
-
-    /// What a reader returns for the Failed entry it found at `key`, or
-    /// `None` to read the entry again because a probe replaced it.
-    ///
-    /// A failure is cached, so before serving it the reader checks whether
-    /// the profile's home was edited since the failed attempt read it, and
-    /// if so starts the probe now instead of waiting out the backoff. The
-    /// read of the home runs on the blocking pool. A reader that already
-    /// waited on a probe reports that probe's own fresh failure.
-    async fn serve_failure(
-        self: &Arc<Self>,
-        key: &CacheKey,
-        seen: &Attempt,
-        error: &str,
-        refusal: Option<&Refusal>,
-        retry_at: Option<Instant>,
-        waited_for_probe: &mut bool,
-    ) -> Option<anyhow::Error> {
-        let serve = |cached| failed_entry_error(error, refusal, retry_at, cached);
-        if *waited_for_probe {
-            return Some(serve(false));
-        }
-        let (home, observed) = {
-            let inner = self.lock();
-            let observed = inner
-                .retryable_failures()
-                .into_iter()
-                .filter(|(observed_key, _)| observed_key.0 == key.0)
-                .collect::<Vec<_>>();
-            let home = inner
-                .definitions
-                .get(&key.0)
-                .filter(|definition| {
-                    !definition.cancellation.is_cancelled()
-                        && inner.probes_automatically(definition)
-                })
-                .and_then(definition_home_and_kind);
-            (home, observed)
-        };
-        let Some((home, kind)) = home else {
-            return Some(serve(true));
-        };
-        let current = match mj_core::runtime::spawn_blocking(move || {
-            hash_home_inputs(&home, kind).map(|inputs| home_digest(kind, &inputs))
-        })
-        .await
-        {
-            Ok(current) => current,
-            Err(error) => {
-                tracing::warn!(%error, profile = %key.0, "profile home check failed; serving the cached discovery failure");
-                None
-            }
-        };
-        // A home that cannot be read cannot be shown edited.
-        let Some(current) = current else {
-            return Some(serve(true));
-        };
-        // A sibling entry may be re-probed while this one stays as it was;
-        // only this entry's own replacement means there is a probe to wait on.
-        let _ =
-            self.reprobe_edited_failures(&observed, &BTreeMap::from([(key.0.clone(), current)]));
-        let replaced = !self
-            .lock()
-            .entries
-            .get(key)
-            .is_some_and(|entry| entry.owns(seen));
-        if replaced {
-            *waited_for_probe = true;
-            return None;
-        }
-        Some(serve(true))
     }
 
     /// How long after a failed edit re-probe the home watch tries again.
@@ -1772,7 +1700,9 @@ impl ProfileCatalog {
         }
         let key = (identity, model);
         let mut revisions = self.revisions.subscribe();
-        let mut waited_for_probe = false;
+        // The entry this call last waited on a probe for. A failure it
+        // waited for is fresh; any other is a cached one, and says so.
+        let mut waited_key: Option<CacheKey> = None;
         loop {
             // Subscribe before inspecting ownership, so completion cannot be
             // missed. Readers never drive or publish the supervisor's future.
@@ -1812,28 +1742,20 @@ impl ProfileCatalog {
             match entry {
                 Entry::Ready(choices) => return Ok(choices),
                 Entry::Failed {
-                    attempt,
                     error,
                     refusal,
                     retry_at,
                     ..
                 } => {
-                    match self
-                        .serve_failure(
-                            &read_key,
-                            &attempt,
-                            &error,
-                            refusal.as_ref(),
-                            retry_at,
-                            &mut waited_for_probe,
-                        )
-                        .await
-                    {
-                        Some(error) => return Err(error),
-                        None => continue,
-                    }
+                    let cached = waited_key.as_ref() != Some(&read_key);
+                    return Err(failed_entry_error(
+                        &error,
+                        refusal.as_ref(),
+                        retry_at,
+                        cached,
+                    ));
                 }
-                Entry::Pending(_) => waited_for_probe = true,
+                Entry::Pending(_) => waited_key = Some(read_key),
             }
             // Shutdown also cancels this definition; report the owning cause
             // consistently when both tokens are ready.
@@ -1862,38 +1784,28 @@ impl ProfileCatalog {
         cancellation: CancellationToken,
         revisions: &mut tokio::sync::watch::Receiver<u64>,
     ) -> Result<ProfileConfig> {
-        let mut waited_for_probe = false;
         if model.is_some() {
             // Efforts are discovered against the default catalogue; wait for
             // it the way a shared reader would.
             let default_key = (key.0.clone(), None);
+            let mut waited = false;
             loop {
-                let default = self.lock().entries.get(&default_key).cloned();
-                match default {
+                match self.lock().entries.get(&default_key) {
                     Some(Entry::Ready(_)) => break,
                     Some(Entry::Failed {
-                        attempt,
                         error,
                         refusal,
                         retry_at,
                         ..
                     }) => {
-                        match self
-                            .serve_failure(
-                                &default_key,
-                                &attempt,
-                                &error,
-                                refusal.as_ref(),
-                                retry_at,
-                                &mut waited_for_probe,
-                            )
-                            .await
-                        {
-                            Some(error) => return Err(error),
-                            None => continue,
-                        }
+                        return Err(failed_entry_error(
+                            error,
+                            refusal.as_ref(),
+                            *retry_at,
+                            !waited,
+                        ));
                     }
-                    _ => waited_for_probe = true,
+                    _ => waited = true,
                 }
                 tokio::select! {
                     biased;
@@ -1903,47 +1815,26 @@ impl ProfileCatalog {
                 }
             }
         }
-        let (attempt, started) = loop {
-            let found = {
-                let mut inner = self.lock();
-                match inner.entries.get(key) {
-                    Some(Entry::Pending(attempt)) => Some((attempt.clone(), false)),
-                    Some(Entry::Failed { .. }) => None,
-                    _ => {
-                        let attempt = self.attempt(&inner.definitions[&key.0], key.1.clone());
-                        inner.publication = None;
-                        inner
-                            .entries
-                            .insert(key.clone(), Entry::Pending(attempt.clone()));
-                        Some((attempt, true))
-                    }
-                }
-            };
-            if let Some(found) = found {
-                break found;
-            }
-            let Some(Entry::Failed {
-                attempt,
-                error,
-                refusal,
-                retry_at,
-                ..
-            }) = self.lock().entries.get(key).cloned()
-            else {
-                continue;
-            };
-            if let Some(error) = self
-                .serve_failure(
-                    key,
-                    &attempt,
-                    &error,
-                    refusal.as_ref(),
+        let (attempt, started) = {
+            let mut inner = self.lock();
+            match inner.entries.get(key) {
+                Some(Entry::Pending(attempt)) => (attempt.clone(), false),
+                Some(Entry::Failed {
+                    error,
+                    refusal,
                     retry_at,
-                    &mut waited_for_probe,
-                )
-                .await
-            {
-                return Err(error);
+                    ..
+                }) => {
+                    return Err(failed_entry_error(error, refusal.as_ref(), *retry_at, true));
+                }
+                _ => {
+                    let attempt = self.attempt(&inner.definitions[&key.0], key.1.clone());
+                    inner.publication = None;
+                    inner
+                        .entries
+                        .insert(key.clone(), Entry::Pending(attempt.clone()));
+                    (attempt, true)
+                }
             }
         };
         if started {
@@ -3978,9 +3869,10 @@ mod tests {
             "no re-probe without an edit"
         );
 
-        // The fix is noticed by the next read, with no backoff wait and no
-        // reload.
+        // The home watch notices the fix and invalidates the failure, so the
+        // next read succeeds with no backoff wait and no reload.
         write_dsh_patch(root, DSH_FIXED_PATCH);
+        catalog.watch_homes();
         let choices = catalog.capabilities(&["dsh".into()]).await.unwrap();
         assert_eq!(choices[0].model.as_deref(), Some("dsh-model"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
