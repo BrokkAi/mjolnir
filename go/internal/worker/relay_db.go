@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -110,14 +111,57 @@ func (d *relayDB) rootMissing() *relayCommitError {
 // acknowledged events in one transaction, and returns the new frontier. A
 // failure leaves the committed snapshot as it was.
 func (d *relayDB) commitBatch(working *core.RelaySnapshot, events []core.RelayEvent, pruneAcknowledgedThrough *uint64) (uint64, *relayCommitError) {
+	if _, commitErr := d.commitBatchInner(working, events, pruneAcknowledgedThrough); commitErr != nil {
+		return 0, commitErr
+	}
+	committed := working.Clone()
+	d.committed = &committed
+	return working.LatestOrdinal, nil
+}
+
+// commitFrontierEvent commits one event of a working snapshot that differs
+// from the committed one only in the frontier. When the diff confirms it, the
+// committed snapshot takes the new frontier without copying the rest.
+func (d *relayDB) commitFrontierEvent(working *core.RelaySnapshot, event *core.RelayEvent, pruneAcknowledgedThrough *uint64) (uint64, *relayCommitError) {
+	diff, commitErr := d.commitBatchInner(working, []core.RelayEvent{*event}, pruneAcknowledgedThrough)
+	if commitErr != nil {
+		return 0, commitErr
+	}
+	if diff.frontierOnly {
+		// A copy of the committed snapshot that shares everything but the
+		// frontier: a reader may still hold the previous one, so it is never
+		// edited in place (Rust's Arc::make_mut).
+		committed := *d.committed
+		committed.LatestOrdinal = working.LatestOrdinal
+		committed.LatestDigest = working.LatestDigest
+		committed.AcknowledgedThrough = working.AcknowledgedThrough
+		committed.AcknowledgedDigest = working.AcknowledgedDigest
+		if len(diff.deletedCommands) != 0 {
+			committed.HandledCommands = maps.Clone(committed.HandledCommands)
+			committed.Dispatches = maps.Clone(committed.Dispatches)
+			for _, commandID := range diff.deletedCommands {
+				delete(committed.HandledCommands, commandID)
+				delete(committed.Dispatches, commandID)
+			}
+		}
+		relayDebugAssert(core.ValueEqual(committed, *working), "the frontier commit differs from the working snapshot")
+		d.committed = &committed
+	} else {
+		committed := working.Clone()
+		d.committed = &committed
+	}
+	return working.LatestOrdinal, nil
+}
+
+func (d *relayDB) commitBatchInner(working *core.RelaySnapshot, events []core.RelayEvent, pruneAcknowledgedThrough *uint64) (relaySnapshotDiff, *relayCommitError) {
 	if missing := d.rootMissing(); missing != nil {
-		return 0, missing
+		return relaySnapshotDiff{}, missing
 	}
 	fault := d.fault
 	d.fault = nil
 	tx, err := d.conn.begin(true)
 	if err != nil {
-		return 0, relayDBCommitError(err)
+		return relaySnapshotDiff{}, relayDBCommitError(err)
 	}
 	committedTx := false
 	defer func() {
@@ -125,39 +169,40 @@ func (d *relayDB) commitBatch(working *core.RelaySnapshot, events []core.RelayEv
 			_ = tx.Rollback()
 		}
 	}()
-	if err := relayDBPersistSnapshotDiff(tx, d.committed, working); err != nil {
-		return 0, relayDBCommitError(err)
+	snapshotDiff, err := relayDBPersistSnapshotDiff(tx, d.committed, working)
+	if err != nil {
+		return relaySnapshotDiff{}, relayDBCommitError(err)
 	}
 	for index := range events {
 		event := &events[index]
 		payload, err := core.SerdeJSON(event)
 		if err != nil {
-			return 0, relayDBCommitError(err)
+			return relaySnapshotDiff{}, relayDBCommitError(err)
 		}
 		if _, err := tx.Exec("INSERT INTO outbox_events(ordinal,format,previous_digest,digest,recorded_at_ms,command_id,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)",
 			event.Ordinal, event.Format, event.PreviousDigest, event.Digest, event.RecordedAtMs, event.CommandID, payload); err != nil {
-			return 0, relayDBCommitError(err)
+			return relaySnapshotDiff{}, relayDBCommitError(err)
 		}
 	}
 	if pruneAcknowledgedThrough != nil {
 		if _, err := tx.Exec("DELETE FROM outbox_events WHERE ordinal <= ?1", *pruneAcknowledgedThrough); err != nil {
-			return 0, relayDBCommitError(err)
+			return relaySnapshotDiff{}, relayDBCommitError(err)
 		}
 	}
 	if fault != nil {
 		switch *fault {
 		case relayCommitFaultWrite:
-			return 0, &relayCommitError{kind: relayCommitWriteRolledBack, err: errors.New("injected write failure")}
+			return relaySnapshotDiff{}, &relayCommitError{kind: relayCommitWriteRolledBack, err: errors.New("injected write failure")}
 		case relayCommitFaultSync:
-			return 0, &relayCommitError{kind: relayCommitFsyncFatal, err: errors.New("injected sync failure")}
+			return relaySnapshotDiff{}, &relayCommitError{kind: relayCommitFsyncFatal, err: errors.New("injected sync failure")}
 		}
 	}
 	if missing := d.rootMissing(); missing != nil {
-		return 0, missing
+		return relaySnapshotDiff{}, missing
 	}
 	if err := tx.Commit(); err != nil {
 		committedTx = true
-		return 0, relayDBCommitError(err)
+		return relaySnapshotDiff{}, relayDBCommitError(err)
 	}
 	committedTx = true
 	if relayDBVerifyCommits {
@@ -169,9 +214,7 @@ func (d *relayDB) commitBatch(working *core.RelaySnapshot, events []core.RelayEv
 			panic("the committed snapshot differs from what was committed")
 		}
 	}
-	committed := working.Clone()
-	d.committed = &committed
-	return working.LatestOrdinal, nil
+	return snapshotDiff, nil
 }
 
 // relayOutboxPage is a run of retained events and the cursor it ends at.
