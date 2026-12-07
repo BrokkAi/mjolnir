@@ -15,26 +15,40 @@ pub struct WorkerRootOwner {
 
 const PROBE_HOLD_ALLOWANCE: std::time::Duration = std::time::Duration::from_millis(250);
 
+pub enum RootLockProbe<T> {
+    Missing,
+    Unlocked(T),
+    Held,
+}
+
 impl WorkerRootOwner {
     /// Whether a worker holds the lock of `root` right now. A missing lock file
     /// means no worker has ever run there, which is the same answer. The probe
     /// takes a shared lock and drops it at once, so concurrent probes agree and
     /// only a starting worker could notice it (see `acquire`).
     pub fn is_held(root: &Path) -> Result<bool> {
+        Ok(matches!(
+            Self::probe_unlocked(root, || ())?,
+            RootLockProbe::Held
+        ))
+    }
+
+    pub fn probe_unlocked<T>(root: &Path, inspect: impl FnOnce() -> T) -> Result<RootLockProbe<T>> {
         let path = root.join("worker.lock");
         let file = match OpenOptions::new().read(true).open(&path) {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => {
-                return Err(error).with_context(|| format!("open {}", path.display()));
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(RootLockProbe::Missing);
             }
+            Err(error) => return Err(error).with_context(|| format!("open {}", path.display())),
         };
         match file.try_lock_shared() {
             Ok(()) => {
+                let value = inspect();
                 file.unlock().context("release the worker lock probe")?;
-                Ok(false)
+                Ok(RootLockProbe::Unlocked(value))
             }
-            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(RootLockProbe::Held),
             Err(TryLockError::Error(error)) => {
                 Err(error).with_context(|| format!("probe {}", path.display()))
             }
@@ -51,9 +65,9 @@ impl WorkerRootOwner {
             .read(true)
             .write(true)
             .open(root.join("worker.lock"))?;
-        // A liveness probe (`is_held`) takes the lock for the length of two
-        // system calls. A worker that starts at that instant sees a held lock
-        // that is not a worker's, so it asks again before concluding that
+        // A lock probe briefly holds a shared lock while inspecting the root.
+        // A worker starting then sees a held lock that is not a worker's,
+        // so it asks again before concluding that
         // another worker owns the root. The window is far longer than a probe
         // holds the lock and short enough that a real owner is still reported
         // at once.
@@ -128,20 +142,25 @@ impl WorkerRootOwner {
         Ok(owner)
     }
 
+    /// Clear records left by an earlier owner of this root.
+    pub fn clear_startup_records(&self) {
+        for name in [super::WORKER_EXIT_FILE, super::WORKER_STARTUP_FILE] {
+            match std::fs::remove_file(self.root.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => mj_core::diagnostic_stderr!(
+                    "Mjolnir: could not clear worker diagnostic {name}: {error}"
+                ),
+            }
+        }
+    }
+
     /// Only the owner may replace the shared diagnostic log or startup records.
     #[cfg(unix)]
     pub fn prepare_startup(&self, reexec: bool) -> Result<()> {
         use std::os::fd::AsRawFd;
         if !reexec {
-            for name in [super::WORKER_EXIT_FILE, super::WORKER_STARTUP_FILE] {
-                match std::fs::remove_file(self.root.join(name)) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => mj_core::diagnostic_stderr!(
-                        "Mjolnir: could not clear worker diagnostic {name}: {error}"
-                    ),
-                }
-            }
+            self.clear_startup_records();
         }
         let log = OpenOptions::new()
             .create(true)

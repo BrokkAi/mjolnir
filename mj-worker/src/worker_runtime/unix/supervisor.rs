@@ -174,13 +174,9 @@ pub(crate) async fn forward_proxy_streams(
 
 pub async fn proxy(root: PathBuf) -> Result<()> {
     let socket = root.join("control.sock");
-    let stream = connect_unix_stream(&socket)
+    let stream = mj_core::local_sockets::connect_local_stream(&socket)
+        .await
         .with_context(|| format!("connect worker socket {}", socket.display()))?;
-    stream
-        .set_nonblocking(true)
-        .with_context(|| format!("set worker socket {} nonblocking", socket.display()))?;
-    let stream = UnixStream::from_std(stream)
-        .with_context(|| format!("register worker socket {}", socket.display()))?;
     let (socket_read, socket_write) = stream.into_split();
     let outcome = forward_proxy_streams(
         tokio::io::stdin(),

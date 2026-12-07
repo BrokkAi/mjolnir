@@ -234,6 +234,7 @@ pub(super) fn configure_git_setup(
     extra_global_include: Option<&std::path::Path>,
     no_github_credentials: bool,
 ) -> Result<()> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let paths = GithubCliPaths::new(root);
@@ -246,6 +247,7 @@ pub(super) fn configure_git_setup(
     }
     std::fs::create_dir_all(bin)
         .with_context(|| format!("create GitHub CLI wrapper directory {}", bin.display()))?;
+    #[cfg(unix)]
     std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o700))?;
 
     let wrapper = &paths.wrapper;
@@ -504,6 +506,7 @@ pub(crate) fn configure_git_config_file(
     saved_home: Option<&std::path::Path>,
     extra_global_include: Option<&std::path::Path>,
 ) -> Result<()> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     const ORIGINAL_GIT_CONFIG_GLOBAL: &str = "MJ_ORIGINAL_GIT_CONFIG_GLOBAL";
@@ -587,6 +590,7 @@ pub(crate) fn configure_git_config_file(
             &inherited_path,
             render_git_config(&inherited)?.as_bytes(),
         )?;
+        #[cfg(unix)]
         std::fs::set_permissions(&inherited_path, std::fs::Permissions::from_mode(0o600))?;
     }
     entries.push((
@@ -608,6 +612,7 @@ pub(crate) fn configure_git_config_file(
     }
 
     mj_core::config::atomic_write_existing(path, render_git_config(&entries)?.as_bytes())?;
+    #[cfg(unix)]
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     environment.insert("GIT_CONFIG_GLOBAL".into(), path_text);
     Ok(())
