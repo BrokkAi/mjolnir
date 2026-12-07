@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -83,6 +85,62 @@ func lifecycleOwnsSession(kind ViewerOperationKind, state core.SessionState) fun
 			Kind:        kind,
 			Cancellable: true,
 		}
+	}
+}
+
+// startBody is `start_body`: a start request body naming the sample profile,
+// target and bundle, with extra members (starting with a comma) after them.
+func startBody(extra string) string {
+	return `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"` + extra + `}`
+}
+
+// candidateOffering is `model_candidate`: a Codex profile offering model with
+// the effort `high`, and remainingPercent of its weekly allowance left.
+func candidateOffering(profileID string, remainingPercent uint8, model string) accounts.SubagentCandidate {
+	return candidateOfferingWithEfforts(profileID, remainingPercent, model, []string{"high"})
+}
+
+// candidateOfferingForHarness is `model_candidate_for_harness`.
+func candidateOfferingForHarness(profileID string, remainingPercent uint8, model string, harness core.HarnessKind) accounts.SubagentCandidate {
+	candidate := candidateOffering(profileID, remainingPercent, model)
+	candidate.Harness = harness
+	return candidate
+}
+
+// candidateOfferingWithEfforts is `model_candidate_with_efforts`.
+func candidateOfferingWithEfforts(profileID string, remainingPercent uint8, model string, efforts []string) accounts.SubagentCandidate {
+	choices := make([]core.SessionConfigChoice, len(efforts))
+	for i, effort := range efforts {
+		choices[i] = core.SessionConfigChoice{Value: effort, Name: effort}
+	}
+	return accounts.SubagentCandidate{
+		ProfileID:         profileID,
+		Harness:           core.HarnessKindCodex,
+		MayConsumeCredits: false,
+		Choices: core.ProfileConfig{
+			Model:      &model,
+			Models:     []core.SessionConfigChoice{{Value: model, Name: model}},
+			Efforts:    choices,
+			ObservedAt: 1,
+		},
+		Quota: accounts.CandidateQuota{
+			Kind:                    accounts.CandidateQuotaSubscription,
+			RefreshedAtEpochSeconds: 0,
+			Windows:                 []client.QuotaWindow{{Label: "Week", RemainingPercent: &remainingPercent}},
+		},
+	}
+}
+
+// saveGlobalDefault is `save_global_default`: a fast-start default saved the
+// way `mj go --global-default` does.
+func saveGlobalDefault(t testing.TB, path, profileID, targetID string) {
+	t.Helper()
+	err := core.GoPreferencesSaveRecipe(path, "/private/project", core.GoRecipe{
+		ProfileID: profileID,
+		TargetID:  targetID,
+	}, true)
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
