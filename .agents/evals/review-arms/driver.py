@@ -1007,10 +1007,21 @@ tools, or modify files. Helper agents it starts follow the same constraints.
 """
 
 
+def unattested_alternates(before, attestation=None):
+    paths = before.get("alternate_paths") or []
+    if not before.get("alternates") and not paths:
+        return []
+    if not paths or not attestation or attestation.get("passed") is not True:
+        return paths or ["<unlisted alternate>"]
+    allowed = {f"/run/hel/git-cache/{name}/objects" for name, snap in attestation.get("snapshots", {}).items()
+               if name.endswith(".git") and not snap.get("outside_pin")}
+    return [path for path in paths if path not in allowed]
+
+
 def compare_inventories(before, after):
     """Returns problems; extra objects are reported, not silently accepted."""
     problems = []
-    for key in ["head", "head_tree", "base_tree", "diff_sha256", "remotes", "alternates", "status", "session_start", "ignored"]:
+    for key in ["head", "head_tree", "base_tree", "diff_sha256", "remotes", "alternates", "alternate_paths", "status", "session_start", "ignored"]:
         if key in before and before[key] != after.get(key):  # stage 1 inventories predate "ignored"
             problems.append(f"{key} changed: {before[key]!r} -> {after[key]!r}")
     new_commits = sorted(set(after["commits"]) - set(before["commits"]))

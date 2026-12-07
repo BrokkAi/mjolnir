@@ -32,6 +32,8 @@ def attest(cwd, intro, base, cache=CACHE):
                 git(bare, "bundle", "unbundle", str(entry))
                 commits = objects(bare)
             elif entry.is_dir() and entry.suffix == ".git":
+                if (entry / "objects").is_symlink() or (entry / "objects/info/alternates").exists():
+                    raise ValueError(f"Git cache has linked or alternate objects: {entry}")
                 commits = objects(entry)
             else:
                 raise ValueError(f"unexpected Git cache entry: {entry}")

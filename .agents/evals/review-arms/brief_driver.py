@@ -378,9 +378,9 @@ def run(bug_id, gate, *, pilot=None):
             return driver.retain_pilot_session(d, sid, "writer image differs from the pinned image",
                                                image=place["image"], pinned=pilot["inputs"]["image_digest"])
         before = driver.inventory(place, "audit", bug["base_commit"])
-        assert not before["remotes"] and not before["alternates"] and not before["status"], before
-        if pilot and pilot["attest_cache"]:
-            driver.attest_pilot_cache(d, place, bug["intro_commit"], bug["base_commit"])
+        attestation = (driver.attest_pilot_cache(d, place, bug["intro_commit"], bug["base_commit"])
+                       if pilot and pilot["attest_cache"] else None)
+        assert not before["remotes"] and not driver.unattested_alternates(before, attestation) and not before["status"], before
         save(d / "pre-inventory.json", before)
         if pilot:
             save(d / "settings.json", settings)

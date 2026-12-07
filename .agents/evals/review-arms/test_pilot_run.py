@@ -1405,6 +1405,43 @@ if not (attempt / "recover").exists():
         clean = pilot_cache_probe.attest(checkout, pin, pin, cache)
         self.assertTrue(clean["passed"])
         self.assertEqual(clean["snapshots"]["pin.bundle"]["commits"], [pin])
+        bare = cache / "cutoff.git"
+        git(self.root, "clone", "--bare", "--quiet", str(source), str(bare))
+        shared = self.root / "shared"
+        git(self.root, "clone", "--shared", "--quiet", str(bare), str(shared))
+        attestation = pilot_cache_probe.attest(shared, pin, pin, cache)
+        self.assertTrue(attestation["passed"])
+        inventory = subprocess.run([sys.executable, str(pilot.driver.SCRIPTS / "inventory.py")],
+                                   input=json.dumps({"mode": "audit", "cwd": str(shared), "base": pin}),
+                                   text=True, capture_output=True, check=True)
+        observed = json.loads(inventory.stdout)
+        self.assertTrue(observed["alternates"])
+        self.assertEqual(observed["alternate_paths"], [str(bare / "objects")])
+        alternate = "/run/hel/git-cache/cutoff.git/objects"
+        before = {"alternates": True, "alternate_paths": [alternate]}
+        self.assertEqual(pilot.driver.unattested_alternates(before, attestation), [])
+        for candidate, proof in [
+            ({"alternates": True, "alternate_paths": ["/other/objects"]}, attestation),
+            (before, {"passed": True, "snapshots": {"other.git": {"outside_pin": []}}}),
+            (before, {"passed": True, "snapshots": {"cutoff.git": {"outside_pin": ["bad"]}}}),
+            (before, {**attestation, "passed": False}), (before, None),
+            ({"alternates": True, "alternate_paths": []}, attestation),
+            ({"alternates": True}, attestation),
+        ]:
+            with self.subTest(candidate=candidate, proof=proof):
+                self.assertTrue(pilot.driver.unattested_alternates(candidate, proof))
+        objects = bare / "objects"
+        moved = self.root / "objects"
+        objects.rename(moved)
+        objects.symlink_to(moved, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "linked or alternate"):
+            pilot_cache_probe.attest(checkout, pin, pin, cache)
+        objects.unlink()
+        moved.rename(objects)
+        (objects / "info" / "alternates").write_text(str(source / ".git/objects") + "\n")
+        with self.assertRaisesRegex(ValueError, "linked or alternate"):
+            pilot_cache_probe.attest(checkout, pin, pin, cache)
+        (objects / "info" / "alternates").unlink()
         git(source, "-c", "user.name=Pilot", "-c", "user.email=pilot@example.invalid",
             "commit", "--quiet", "--allow-empty", "-m", "later")
         later = git(source, "rev-parse", "HEAD")
