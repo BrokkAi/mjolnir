@@ -146,6 +146,8 @@ type reservationSlotCell struct {
 	reservation *accounts.PlacementReservation
 }
 
+var _ core.ReviewReservationCommit = ReservationSlot{}
+
 // NewReservationSlot is `ReservationSlot::new`.
 func NewReservationSlot(reservation *accounts.PlacementReservation) ReservationSlot {
 	return ReservationSlot{cell: &reservationSlotCell{reservation: reservation}}

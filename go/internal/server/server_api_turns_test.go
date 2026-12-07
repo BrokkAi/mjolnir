@@ -1,0 +1,894 @@
+// Port of the transcript, suspend, destroy, review, history and tool-detail
+// tests of mj-server/src/server/api/tests.rs (turns.rs).
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// turnsValueAt is `value[key]...` on a serde_json Value: each step is an
+// object member (a string) or an array element (an int), and null when a step
+// finds neither.
+func turnsValueAt(value any, path ...any) any {
+	for _, step := range path {
+		switch typed := step.(type) {
+		case string:
+			value = valueMember(value, typed)
+		case int:
+			array, ok := value.([]any)
+			if !ok || typed >= len(array) {
+				return nil
+			}
+			value = array[typed]
+		}
+	}
+	return value
+}
+
+// turnsRequireJSON fails unless the value at path in the response body is
+// the JSON text want (serde_json prints the value, so numbers and strings
+// compare as text).
+func turnsRequireJSON(t *testing.T, body any, want string, path ...any) {
+	t.Helper()
+	if got := mustMarshal(t, turnsValueAt(body, path...)); got != want {
+		t.Fatalf("%v = %s, want %s", path, got, want)
+	}
+}
+
+// turnsAgentItem is a stored agent message whose chunks are text.
+func turnsAgentItem(stableID string, position, latest uint64, texts ...string) *core.TranscriptItem {
+	chunks := make([]json.RawMessage, len(texts))
+	for i, text := range texts {
+		encoded, err := json.Marshal(map[string]any{"content": map[string]any{"type": "text", "text": text}})
+		if err != nil {
+			panic(err)
+		}
+		chunks[i] = encoded
+	}
+	return &core.TranscriptItem{
+		StableID:                  stableID,
+		Position:                  position,
+		LatestContentEventOrdinal: &latest,
+		CreatedAtMs:               10,
+		LastChangedAtMs:           20,
+		Body:                      core.TranscriptBodyAgent{Chunks: chunks, Streaming: false},
+	}
+}
+
+// turnsEmptyPage is a transcript page with nothing in it.
+func turnsEmptyPage() *core.TranscriptPage {
+	return &core.TranscriptPage{Items: []*core.TranscriptItem{}, Execution: core.MaterializedExecutionStateIdle{}}
+}
+
+// turnsGet is an authenticated GET.
+func turnsGet(app http.Handler, target string) *httptest.ResponseRecorder {
+	return getWith(app, target, apiBearer)
+}
+
+// turnsFilters is what the transcript handler asked the backend for, as the
+// `(Vec<TranscriptRole>, bool)` pairs the Rust fake records: an absent role
+// list and an empty one are the same list.
+func turnsFilters(backend *FakeBackend) [][2]any {
+	var filters [][2]any
+	for _, filter := range backend.transcriptFilters.All() {
+		roles := append([]core.TranscriptRole{}, filter.Roles...)
+		filters = append(filters, [2]any{roles, filter.FinishedOnly})
+	}
+	return filters
+}
+
+func TestTheTranscriptClampsItsLimitAndReadsItemsAsText(t *testing.T) {
+	backend := &FakeBackend{transcript: &core.TranscriptPage{
+		NextAfterSeq: 9,
+		Items:        []*core.TranscriptItem{turnsAgentItem("item-1", 4, 9, "added ", "the line")},
+		LatestSeq:    9,
+		Execution:    core.MaterializedExecutionStateIdle{},
+	}}
+	app, _ := apiApp(t, backend, nil)
+
+	response := turnsGet(app, "/api/v1/sessions/session-1/transcript?after_seq=3&limit=5000")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	body := mustParse(t, response.Body.String())
+	// A paging caller needs both halves of the cursor contract: the session it
+	// is reading, and the sequence to continue from.
+	turnsRequireJSON(t, body, `"session-1"`, "session_id")
+	turnsRequireJSON(t, body, `9`, "next_after_seq")
+	turnsRequireJSON(t, body, `9`, "latest_seq")
+	// an agent message pages by its latest content, not by where it started
+	turnsRequireJSON(t, body, `9`, "items", 0, "seq")
+	turnsRequireJSON(t, body, `"agent"`, "items", 0, "role")
+	// a reading caller gets the message, not its chunks
+	turnsRequireJSON(t, body, `"added the line"`, "items", 0, "text")
+	turnsRequireJSON(t, body, `"agent"`, "items", 0, "body", "kind")
+	// an oversized limit is clamped rather than refused
+	if got := backend.transcriptLimits.All(); !slices.Equal(got, []int{MaxTranscriptLimit}) {
+		t.Fatalf("transcript limits = %v, want [%d]", got, MaxTranscriptLimit)
+	}
+	// the default API request still includes every role
+	want := [][2]any{{[]core.TranscriptRole{}, false}}
+	if got := turnsFilters(backend); !reflect.DeepEqual(got, want) {
+		t.Fatalf("transcript filters = %v, want %v", got, want)
+	}
+}
+
+func TestTranscriptAcceptsOneOrRepeatedRoleQueryParameters(t *testing.T) {
+	backend := &FakeBackend{transcript: turnsEmptyPage()}
+	app, _ := apiApp(t, backend, nil)
+
+	for _, path := range []string{
+		"/api/v1/sessions/session-1/transcript?role=agent",
+		"/api/v1/sessions/session-1/transcript?role=agent&role=user",
+	} {
+		response := turnsGet(app, path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200: %s", path, response.Code, response.Body.String())
+		}
+	}
+	// one role remains compatible and repeated role keys select both roles
+	want := [][2]any{
+		{[]core.TranscriptRole{core.TranscriptRoleAgent}, false},
+		{[]core.TranscriptRole{core.TranscriptRoleAgent, core.TranscriptRoleUser}, false},
+	}
+	if got := turnsFilters(backend); !reflect.DeepEqual(got, want) {
+		t.Fatalf("transcript filters = %v, want %v", got, want)
+	}
+
+	response := turnsGet(app, "/api/v1/sessions/session-1/transcript?role=unrecognized")
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	if message := response.Body.String(); !strings.Contains(message, "unrecognized") {
+		t.Fatalf("error = %s", message)
+	}
+}
+
+func TestFinishedTranscriptModeImpliesAgentRoleAndRejectsOtherRoles(t *testing.T) {
+	backend := &FakeBackend{transcript: turnsEmptyPage()}
+	app, _ := apiApp(t, backend, nil)
+
+	response := turnsGet(app, "/api/v1/sessions/session-1/transcript?finished_only=true")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	want := [][2]any{{[]core.TranscriptRole{core.TranscriptRoleAgent}, true}}
+	if got := turnsFilters(backend); !reflect.DeepEqual(got, want) {
+		t.Fatalf("transcript filters = %v, want %v", got, want)
+	}
+
+	response = turnsGet(app, "/api/v1/sessions/session-1/transcript?finished_only=true&role=thought")
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	}
+	if got := backend.transcriptFilters.Len(); got != 1 {
+		t.Fatalf("%d transcript reads, want 1", got)
+	}
+}
+
+func TestASessionWithNoProjectionRowHasNoTranscript(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := turnsGet(app, "/api/v1/sessions/session-1/transcript")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestSuspendInterruptControlsStartCancellationAndIsForwarded(t *testing.T) {
+	for _, testCase := range []struct {
+		body      string
+		interrupt bool
+	}{
+		{`{}`, false},
+		{`{"interrupt":true}`, true},
+		{`{"suspend_consent":{"interrupt":true}}`, true},
+	} {
+		backend := &FakeBackend{}
+		app, server := apiApp(t, backend, nil)
+		response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/suspend",
+			promptHeaders(), testCase.body)
+		request := receiveAction(t, server.actions)
+		suspend, ok := request.Action.(ControllerActionSuspend)
+		if !ok || suspend.Interrupt != testCase.interrupt {
+			t.Fatalf("%s: action = %#v, want a suspend with interrupt %v", testCase.body, request.Action, testCase.interrupt)
+		}
+		want := 0
+		if testCase.interrupt {
+			want = 1
+		}
+		if got := backend.cancelledStarts.Len(); got != want {
+			t.Fatalf("%s: %d cancelled starts, want %d", testCase.body, got, want)
+		}
+		request.Reply.Send(AcceptedOutcome())
+		if got := awaitResponse(t, response).Code; got != http.StatusAccepted {
+			t.Fatalf("%s: status = %d, want 202", testCase.body, got)
+		}
+	}
+}
+
+func TestSuspendForwardsTypedConsentWithoutPublication409(t *testing.T) {
+	unknown := core.PublicationStateUnknown
+	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		firstSession(snapshot).PublicationState = &unknown
+	})
+
+	response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/suspend",
+		promptHeaders(), `{"discard_untracked":"Any"}`)
+	request := receiveAction(t, server.actions)
+	want := ControllerActionSuspend{
+		Interrupt:           false,
+		SessionID:           "session-1",
+		DiscardUntracked:    core.UntrackedConsent{Kind: core.ConsentAny},
+		AbortOperations:     core.OperationConsent{Kind: core.ConsentNone},
+		WithoutCheckpoint:   false,
+		ConfirmNoCheckpoint: false,
+		HistoryOnly:         false,
+	}
+	if !reflect.DeepEqual(request.Action, ControllerAction(want)) {
+		t.Fatalf("action = %#v, want %#v", request.Action, want)
+	}
+	request.Reply.Send(AcceptedOutcome())
+	if got := awaitResponse(t, response).Code; got != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", got)
+	}
+
+	app, server = apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		session := firstSession(snapshot)
+		session.PublicationState = &unknown
+		session.isSubagentSession = true
+	})
+	response = startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/suspend",
+		apiBearer, "")
+	request = receiveAction(t, server.actions)
+	want = ControllerActionSuspend{
+		Interrupt:           false,
+		SessionID:           "session-1",
+		DiscardUntracked:    core.UntrackedConsent{Kind: core.ConsentNone},
+		AbortOperations:     core.OperationConsent{Kind: core.ConsentNone},
+		WithoutCheckpoint:   false,
+		ConfirmNoCheckpoint: false,
+		HistoryOnly:         false,
+	}
+	if !reflect.DeepEqual(request.Action, ControllerAction(want)) {
+		t.Fatalf("action = %#v, want %#v", request.Action, want)
+	}
+	request.Reply.Send(AcceptedOutcome())
+	if got := awaitResponse(t, response).Code; got != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", got)
+	}
+}
+
+func TestAForcedCloseIgnoresActiveSubagents(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, withARunningSubagent)
+	response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/destroy",
+		promptHeaders(), `{}`)
+	request := receiveAction(t, server.actions)
+	want := ControllerActionDestroy{SessionID: "session-1"}
+	if !reflect.DeepEqual(request.Action, ControllerAction(want)) {
+		t.Fatalf("action = %#v, want %#v", request.Action, want)
+	}
+	request.Reply.Send(AcceptedOutcome())
+	if got := awaitResponse(t, response).Code; got != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", got)
+	}
+}
+
+func TestDestroyAcceptsARetiredHarnessSessionButRefusesAnUnknownId(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		snapshot.RetiredSessionIDs = core.NewSharedSnapshot(map[string]struct{}{"retired-session": {}})
+	})
+
+	retired := ControllerActionDestroy{SessionID: "retired-session"}
+	unknown := ControllerActionDestroy{SessionID: "unknown-session"}
+	{
+		snapshot := server.snapshotTx.Borrow()
+		if _, found := snapshot.Sessions.Get("retired-session"); found {
+			t.Fatal("the retired session has a projection row")
+		}
+		if err := validateAction(retired, &snapshot); err != nil {
+			t.Fatalf("validating the retired destroy: %v", err)
+		}
+		if refusal := validationRefusal(t, validateAction(unknown, &snapshot)); refusal.status != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", refusal.status)
+		}
+		encoded, err := json.Marshal(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if member := valueMember(mustParse(t, string(encoded)), "retired_session_ids"); member != nil {
+			t.Fatalf("the snapshot publishes retired_session_ids: %v", member)
+		}
+	}
+
+	response := request(app, http.MethodPost, "/api/v1/sessions/unknown-session/destroy", apiBearer, "")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404: %s", response.Code, response.Body.String())
+	}
+	if !noAction(server.actions) {
+		t.Fatal("a refused destroy reached the controller")
+	}
+
+	pendingDestroy := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/retired-session/destroy",
+		apiBearer, "")
+	action := receiveAction(t, server.actions)
+	if !reflect.DeepEqual(action.Action, ControllerAction(retired)) {
+		t.Fatalf("action = %#v, want %#v", action.Action, retired)
+	}
+	action.Reply.Send(AcceptedOutcome())
+	if got := awaitResponse(t, pendingDestroy).Code; got != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", got)
+	}
+}
+
+func TestAForcedCloseRejectsRemovedDeleteBranchField(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := postJSON(app, "/api/v1/sessions/session-1/destroy", apiBearer, `{"delete_branch":true}`)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAForceCloseIsNotWireRepresentable(t *testing.T) {
+	// The browser viewer posts this enum to `/actions`, so a wire request
+	// must not be able to ask for the destructive variant.
+	if action, err := DecodeControllerAction([]byte(`{"action":"destroy","session_id":"s"}`)); err == nil {
+		t.Fatalf("a wire request decoded to %#v", action)
+	}
+}
+
+func TestCancelTurnIsRefusedWhenThereIsNoTurnToCancel(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := request(app, http.MethodPost, "/api/v1/sessions/session-1/interrupt-turn", apiBearer, "")
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestSuspensionRejectsDestructionFlagsAndRemovedRoutes(t *testing.T) {
+	for _, testCase := range []struct {
+		route, body string
+		expected    int
+	}{
+		{"suspend", `{"force":true}`, http.StatusUnprocessableEntity},
+		{"suspend", `{"delete_branch":true}`, http.StatusUnprocessableEntity},
+		{"destroy", `{"force":true}`, http.StatusUnprocessableEntity},
+		{"close", "{}", http.StatusNotFound},
+		{"cancel-turn", "{}", http.StatusNotFound},
+	} {
+		app, server := apiApp(t, &FakeBackend{}, nil)
+		response := postJSON(app, "/api/v1/sessions/session-1/"+testCase.route, apiBearer, testCase.body)
+		if response.Code != testCase.expected {
+			t.Fatalf("%s: %s: status = %d, want %d: %s", testCase.route, testCase.body,
+				response.Code, testCase.expected, response.Body.String())
+		}
+		if !noAction(server.actions) {
+			t.Fatalf("%s: %s: the refused request reached the controller", testCase.route, testCase.body)
+		}
+	}
+}
+
+func TestEarlierHistoryAuthenticatesValidatesTheCursorAndRendersStoredMessages(t *testing.T) {
+	cursor := core.TranscriptCursor{Position: 10, StableID: "agent:10"}
+	backend := &FakeBackend{history: &core.TranscriptHistoryPage{
+		Items:    []*core.TranscriptItem{turnsAgentItem("agent:10", 10, 20, "stored answer")},
+		Before:   &cursor,
+		Frontier: 20,
+	}}
+	app, _ := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+		// A stopped sub-agent has no live conversation, but its stored history
+		// is what the viewer's `read_history` capability opens.
+		session, _ := snapshot.Sessions.Get("session-1")
+		stopped := *session
+		stopped.ID = "stopped-child"
+		parent := "session-1"
+		stopped.SubagentParentID = &parent
+		stopped.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		stopped.Capabilities.Open = false
+		snapshot.Sessions.Push(stopped)
+	})
+	unauthenticated := request(app, http.MethodGet, "/api/v1/sessions/session-1/history", nil, "")
+	if unauthenticated.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", unauthenticated.Code)
+	}
+	for _, url := range []string{
+		"/api/v1/sessions/session-1/history?before_position=10",
+		"/api/v1/sessions/session-1/history?before_id=agent:10",
+	} {
+		response := turnsGet(app, url)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400: %s", url, response.Code, response.Body.String())
+		}
+	}
+	response := turnsGet(app, "/api/v1/sessions/session-1/history?before_position=10&before_id=agent:10")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	body := mustParse(t, response.Body.String())
+	turnsRequireJSON(t, body, `"stored answer"`, "items", 0, "text")
+	turnsRequireJSON(t, body, `"agent"`, "items", 0, "role")
+	wantCursor, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnsRequireJSON(t, body, string(wantCursor), "before")
+	turnsRequireJSON(t, body, `20`, "frontier")
+	if got := backend.historyCursors.All(); !reflect.DeepEqual(got, []*core.TranscriptCursor{&cursor}) {
+		t.Fatalf("history cursors = %v, want [%v]", got, &cursor)
+	}
+	stopped := turnsGet(app, "/api/v1/sessions/stopped-child/history")
+	if stopped.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", stopped.Code, stopped.Body.String())
+	}
+	// a stopped child's stored history is served like a live session's
+	turnsRequireJSON(t, mustParse(t, stopped.Body.String()), `"stored answer"`, "items", 0, "text")
+	if missing := turnsGet(app, "/api/v1/sessions/missing/history"); missing.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", missing.Code)
+	}
+}
+
+// A review that cannot start answers 409 with the reason written for the
+// person, not a 500 behind a log reference.
+// Hard-won: 6b96d591: a review that could not start was returned as a 500 behind a log reference.
+func TestAReviewThatCannotStartIsAConflictWithItsReason(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	listener := httptest.NewServer(app)
+	defer listener.Close()
+	daemon, err := client.NewHttpDaemonClient(listener.URL, "test-api-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := spawnRequest(func() error {
+		return daemon.StartTurnReview(context.Background(), "session-1")
+	})
+	action := receiveAction(t, server.actions)
+	action.Reply.Send(ActionOutcomeRefused{Refusal: core.RefusalPrecondition("prompts are queued; the review waits for them")})
+	failure := response.Await(t)
+	var apiFailure *client.HttpApiError
+	if !errors.As(failure, &apiFailure) {
+		t.Fatalf("error = %v, want an HttpApiError", failure)
+	}
+	if apiFailure.Status != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", apiFailure.Status)
+	}
+	if apiFailure.Message != "prompts are queued; the review waits for them" {
+		t.Fatalf("message = %q", apiFailure.Message)
+	}
+}
+
+func TestReviewStatusReportsTheOpenReviewOrNone(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	get := func() *httptest.ResponseRecorder {
+		return turnsGet(app, "/api/v1/sessions/session-1/review")
+	}
+	response := get()
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	body := mustParse(t, response.Body.String())
+	turnsRequireJSON(t, body, `"session-1"`, "session_id")
+	if review := turnsValueAt(body, "review"); review != nil {
+		t.Fatalf("review = %v, want null: %s", review, response.Body.String())
+	}
+	turnsRequireJSON(t, body, `"off"`, "trigger")
+
+	server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
+		found, _ := snapshot.Sessions.Get("session-1")
+		session := *found
+		session.ReviewTrigger = core.ReviewTriggerPush
+		reviewerChild := "reviewer-child"
+		session.TurnReview = &ViewerTurnReview{
+			ChildSessionID: nil,
+			Status:         "sending findings to the primary agent…",
+			Roles: []ViewerReviewRole{{
+				Label:          "reviewer",
+				State:          "findings",
+				ChildSessionID: &reviewerChild,
+			}},
+			Verdict: &ViewerReviewVerdict{
+				Kind: "findings",
+				Text: "[P1] src/lib.rs:1 -- unbounded retry loop",
+			},
+		}
+		snapshot.Sessions.Push(session)
+	})
+	body = mustParse(t, get().Body.String())
+	turnsRequireJSON(t, body, `"push"`, "trigger")
+	if tier := turnsValueAt(body, "review", "tier"); tier != nil {
+		t.Fatalf("review.tier = %v, want none", tier)
+	}
+	turnsRequireJSON(t, body, `"findings"`, "review", "roles", 0, "state")
+	turnsRequireJSON(t, body, `"findings"`, "review", "verdict", "kind")
+
+	response = turnsGet(app, "/api/v1/sessions/no-such-session/review")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", response.Code)
+	}
+}
+
+func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T) {
+	if !inIsolatedStore(t, "TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := store.CheckpointTestSession("session-1")
+	child := store.CheckpointTestSession("review-child-1")
+	must(store.SaveSession(&parent))
+	must(store.SaveSession(&child))
+	database := store.DatabasePath()
+	_, err := store.RecordSubagentHandback(child.ID, &core.SubagentHandback{
+		CommandID:    "review-prompt",
+		Message:      "The parser drops queued input.",
+		RecordedAtMs: 100,
+	})
+	must(err)
+	driver, _ := review.TurnReviewDriverStart(core.TurnReviewSeed{
+		Task:         "inspect the parser",
+		UserMessages: []core.UserMessage{},
+		Declined:     []core.ReviewOverride{},
+		Brief:        nil,
+	}, "api-review", 1)
+	baseCommit, headCommit, baselineTree := "basecommit", "headcommit", "before"
+	driver.DeltaCaptured([]core.RepoDelta{{
+		Root:         "/workspace/app",
+		BaseCommit:   &baseCommit,
+		HeadCommit:   &headCommit,
+		BaselineTree: &baselineTree,
+		CurrentTree:  "after",
+		Patch:        "+one",
+	}})
+	command := driver.Snapshot().Roles[0].CommandID
+	driver.RoleTurnCompleted(command, child.ID, "The parser drops queued input.")
+	activeReview, model, effort := "api-review", "gpt-6-terra", "xhigh"
+	state := core.TurnReviewState{
+		OpenReviews: []core.OpenReview{{
+			Active: &activeReview,
+			ActiveGroup: &core.ActiveReviewGroup{
+				Driver: driver.Snapshot(),
+				Reviewers: []core.ResolvedReviewSettings{{
+					Profile:        "codex",
+					Main:           core.ReviewModelSettings{Model: &model, Effort: &effort, FastMode: false},
+					Autoconfigured: false,
+				}},
+				Registrations: []core.ReviewerRegistration{{
+					Role:           "reviewer-1",
+					RequestKey:     "review-key",
+					ChildSessionID: &child.ID,
+				}},
+				BriefWriter: nil,
+			},
+		}},
+	}
+	must(store.SaveReviewerOutcome(parent.ID, &state, []store.AcceptedReport{{
+		ReviewID: "api-review",
+		Role:     "reviewer-1",
+		Text:     "The parser drops queued input.",
+	}}))
+	closed := state
+	closed.OpenReviews = []core.OpenReview{}
+	must(store.CloseTurnReviewState(parent.ID, "api-review", &closed, core.FinishedReviewResolutionCompleted))
+	must(store.DeleteSession(child.ID))
+	connection, err := store.OpenConnection(database)
+	must(err)
+	_, err = connection.Exec("DELETE FROM subagent_sessions")
+	must(err)
+	_, err = connection.Exec("DELETE FROM subagent_handbacks")
+	must(err)
+	must(connection.Close())
+
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := turnsGet(app, "/api/v1/sessions/session-1/reviews")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	body := mustParse(t, response.Body.String())
+	turnsRequireJSON(t, body, `"session-1"`, "session_id")
+	turnsRequireJSON(t, body, `"api-review"`, "review", "review_id")
+	turnsRequireJSON(t, body, `"completed"`, "review", "resolution")
+	turnsRequireJSON(t, body, `"reviewer-1"`, "review", "roles", 0, "role")
+	turnsRequireJSON(t, body, `"codex"`, "review", "roles", 0, "profile")
+	turnsRequireJSON(t, body, `"gpt-6-terra"`, "review", "roles", 0, "model")
+	turnsRequireJSON(t, body, `"xhigh"`, "review", "roles", 0, "effort")
+	turnsRequireJSON(t, body, `"The parser drops queued input."`, "review", "roles", 0, "handback")
+	turnsRequireJSON(t, body, `"findings"`, "review", "roles", 0, "verdict", "verdict")
+
+	response = turnsGet(app, "/api/v1/sessions/session-1/reviews?review=missing")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestSessionReviewApiRejectsTheLegacyOnMode(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	response := startRequest(app, `{"profile_id":"codex-1","target_id":"raw","review":{"mode":"on"}}`)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", response.Code, response.Body.String())
+	}
+	message := response.Body.String()
+	for _, value := range []string{"inherit", "off", "push"} {
+		if !strings.Contains(message, value) {
+			t.Fatalf("%q is missing from %s", value, message)
+		}
+	}
+	if !noAction(server.actions) {
+		t.Fatal("the refused request reached the controller")
+	}
+}
+
+// Per-turn review was removed. A public request for it is refused with the
+// way to proceed, while a stored action that still says `turn` reads as push.
+func TestSessionReviewApiRefusesTurnAndSaysWhatToUse(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	response := startRequest(app, startBody(`, "review":{"mode":"turn","reviewers":[]}`))
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", response.Code, response.Body.String())
+	}
+	message := response.Body.String()
+	if !strings.Contains(message, "Per-turn review was removed") {
+		t.Fatalf("message = %s", message)
+	}
+	if !strings.Contains(message, "push") {
+		t.Fatalf("message = %s", message)
+	}
+	if !noAction(server.actions) {
+		t.Fatal("the refused request reached the controller")
+	}
+
+	stored, err := DecodeControllerAction([]byte(
+		`{"action":"new","profile_id":"codex-1","bundle_id":"project","target_id":"raw","review":{"mode":"turn"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, ok := stored.(ControllerActionNew)
+	if !ok {
+		t.Fatalf("expected new-session action, got %#v", stored)
+	}
+	if want := core.SessionReview(core.SessionReviewPush{Reviewers: nil}); !reflect.DeepEqual(created.Review, want) {
+		t.Fatalf("review = %#v, want %#v", created.Review, want)
+	}
+}
+
+func TestSessionReviewApiRejectsStoredLegacyFields(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	response := startRequest(app, startBody(`, "review":{"mode":"push","model":"gpt-6-astra","count":2}`))
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", response.Code, response.Body.String())
+	}
+	if !noAction(server.actions) {
+		t.Fatal("the refused request reached the controller")
+	}
+}
+
+func TestSessionReviewApiForwardsAnExplicitlyEmptyReviewerList(t *testing.T) {
+	defer skipIfUnported(t)
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	response, request := startSessionAwaitingAction(t, app, server,
+		startBody(`, "review":{"mode":"push","reviewers":[]}`))
+	action := requireNewAction(t, request)
+	want := core.SessionReview(core.SessionReviewPush{Reviewers: &[]core.SubagentChoice{}})
+	if !reflect.DeepEqual(action.Review, want) {
+		t.Fatalf("review = %#v, want %#v", action.Review, want)
+	}
+	request.Reply.Send(ActionOutcomeRefused{Refusal: core.RefusalPrecondition("test complete")})
+	if got := response.Await(t).Code; got != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", got)
+	}
+}
+
+// Hard-won: 06cfc1cfe: reviewer-only flags replaced before-push review with end-of-turn.
+func TestSessionReviewApiAcceptsInheritAndForwardsItsSettings(t *testing.T) {
+	defer skipIfUnported(t)
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	response, request := startSessionAwaitingAction(t, app, server,
+		startBody(`, "review":{"mode":"inherit","reviewers":[{"model":"gpt-6-astra","effort":"high"}]}`))
+	action := requireNewAction(t, request)
+	high := "high"
+	want := core.SessionReview(core.SessionReviewInherit{
+		Reviewers: &[]core.SubagentChoice{{Model: "gpt-6-astra", Effort: &high}},
+	})
+	if !reflect.DeepEqual(action.Review, want) {
+		t.Fatalf("review = %#v, want %#v", action.Review, want)
+	}
+	request.Reply.Send(ActionOutcomeRefused{Refusal: core.RefusalPrecondition("test complete")})
+	if got := response.Await(t).Code; got != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", got)
+	}
+}
+
+func TestToolCallDetailRoutesEnforceAuthAndScopeAndReportFullOrUnavailable(t *testing.T) {
+	call := core.OpaqueToolCallFromValue(json.RawMessage(`{
+		"toolCallId": "edit", "title": "Edit", "status": "failed",
+		"rawInput": {"path": "project.txt"},
+		"rawOutput": {"error": "write failed"},
+		"content": [
+			{"type": "content", "content": {"type": "text", "text": "tool output"}},
+			{"type": "diff", "path": "project.txt", "oldText": "old\n", "newText": "new\n"}
+		]
+	}`))
+	body := core.TranscriptBodyTool{
+		Call:            call,
+		TerminalOutputs: []core.TerminalOutputRecord{},
+		TerminalRefs:    []string{},
+		Presentation:    nil,
+	}
+	full := core.ToolCallDetailResultFull{Body: body}
+	unavailable := core.ToolCallDetailResultUnavailable{
+		Summary: nil,
+		Reason:  "full tool detail is not stored locally",
+	}
+	toolDetails := map[fakeToolDetailKey]core.ToolCallDetailResult{}
+	for _, child := range []string{"", "child"} {
+		for id, result := range map[string]core.ToolCallDetailResult{
+			"tool:edit": full,
+			"tool:old":  unavailable,
+		} {
+			toolDetails[fakeToolDetailKey{Session: "session-1", Child: child, Native: child != "", StableID: id}] = result
+		}
+	}
+	app, _ := apiApp(t, &FakeBackend{toolDetails: toolDetails}, nil)
+	cookie := loginCookie(t, app)
+
+	for _, testCase := range []struct {
+		route     string
+		useCookie bool
+	}{
+		{"/api/v1/sessions/session-1/items", false},
+		{"/api/v1/sessions/session-1/native-agents/child/items", false},
+		{"/api/v1/sessions/session-1/items", true},
+	} {
+		route := testCase.route
+		edit := route + "/tool%3Aedit/detail"
+		response := getWith(app, edit, nil)
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: status = %d, want 401", route, response.Code)
+		}
+		authenticated := func(path string) *httptest.ResponseRecorder {
+			if testCase.useCookie {
+				return getWith(app, path, map[string]string{"Cookie": cookie})
+			}
+			return turnsGet(app, path)
+		}
+		response = authenticated(edit)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200: %s", route, response.Code, response.Body.String())
+		}
+		fullBody := mustParse(t, response.Body.String())
+		turnsRequireJSON(t, fullBody, `"full"`, "status")
+		turnsRequireJSON(t, fullBody, `"tool:edit"`, "stable_id")
+		turnsRequireJSON(t, fullBody, `"project.txt"`, "entry", "tool_input", "path")
+		turnsRequireJSON(t, fullBody, `"write failed"`, "entry", "tool_error")
+		turnsRequireJSON(t, fullBody, `["tool output"]`, "entry", "tool_content")
+		if text, _ := turnsValueAt(fullBody, "diffs", 0, "text").(string); !strings.Contains(text, "+new") {
+			t.Fatalf("%s: diffs[0].text = %q", route, text)
+		}
+		turnsRequireJSON(t, fullBody, `"edit"`, "call", "toolCallId")
+		turnsRequireJSON(t, fullBody, `"tool"`, "body", "kind")
+
+		response = authenticated(route + "/tool:old/detail")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200: %s", route, response.Code, response.Body.String())
+		}
+		requireJSONEqual(t, response.Body.String(), `{
+			"status": "unavailable", "stable_id": "tool:old", "summary": null,
+			"unavailable_reason": "full tool detail is not stored locally"
+		}`)
+		response = authenticated(route + "/missing/detail")
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", route, response.Code)
+		}
+	}
+
+	for _, path := range []string{
+		"/api/v1/sessions/missing/items/tool:edit/detail",
+		"/api/v1/sessions/session-1/native-agents/other-child/items/tool:edit/detail",
+		"/api/v1/sessions/session-2/native-agents/child/items/tool:edit/detail",
+	} {
+		if response := turnsGet(app, path); response.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", path, response.Code)
+		}
+	}
+}
+
+func TestNativeAgentHistoryFullPagePreservesTheBrowserContractAndCursor(t *testing.T) {
+	backend := &FakeBackend{}
+	server := apiOptionsWithClientState(t, backend, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("dashboard-test-token")
+	app := serve(server.options)
+	path := "/api/v1/sessions/session-1/native-agents/child/history?before_position=12&before_id=tool%3Aedit"
+	browser := turnsGet(app, path)
+	if browser.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", browser.Code, browser.Body.String())
+	}
+	requireJSONEqual(t, browser.Body.String(), `{"generation": 7, "items": [], "has_more": true}`)
+
+	full := getWith(app, path+"&full=true", map[string]string{"Authorization": "Bearer dashboard-test-token"})
+	if full.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", full.Code, full.Body.String())
+	}
+	var page core.NativeAgentHistoryPage
+	if err := json.Unmarshal(full.Body.Bytes(), &page); err != nil {
+		t.Fatalf("the full page is not a NativeAgentHistoryPage: %v: %s", err, full.Body.String())
+	}
+	if page.GenerationOrdinal != 7 {
+		t.Fatalf("generation = %d, want 7", page.GenerationOrdinal)
+	}
+	if !page.HasMore {
+		t.Fatal("has_more = false")
+	}
+	want := []*NativeAgentHistoryCursor{{Position: 12, ID: "tool:edit"}, {Position: 12, ID: "tool:edit"}}
+	if got := backend.nativeHistoryCursors.All(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("native history cursors = %v, want %v", got, want)
+	}
+}
+
+func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := request(app, http.MethodPost, "/api/v1/sessions/session-1/suspend-resolve-blockers", apiBearer, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	var result core.ResolveSuspendBlockersResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("the answer is not a ResolveSuspendBlockersResponse: %v: %s", err, response.Body.String())
+	}
+	if !slices.Equal(result.ClearedHiddenPaths, []string{"linked/file"}) {
+		t.Fatalf("cleared_hidden_paths = %v", result.ClearedHiddenPaths)
+	}
+	if result.Preflight.SessionID != "session-1" {
+		t.Fatalf("preflight.session_id = %q", result.Preflight.SessionID)
+	}
+	if result.Preflight.HasBlockers() {
+		t.Fatalf("the refreshed preflight has blockers: %+v", result.Preflight)
+	}
+}
+
+func TestSuspendHistoryOnlyAcceptsBothHttpShapesAndRefusesConflictingModes(t *testing.T) {
+	for _, payload := range []string{
+		`{"history_only":true}`,
+		`{"suspend_consent":{"history_only":true}}`,
+	} {
+		app, server := apiApp(t, &FakeBackend{}, nil)
+		response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/suspend",
+			promptHeaders(), payload)
+		forwarded := receiveAction(t, server.actions)
+		suspend, ok := forwarded.Action.(ControllerActionSuspend)
+		if !ok || !suspend.HistoryOnly || suspend.WithoutCheckpoint {
+			t.Fatalf("%s: action = %#v, want a history-only suspend with a checkpoint", payload, forwarded.Action)
+		}
+		forwarded.Reply.Send(AcceptedOutcome())
+		if got := awaitResponse(t, response).Code; got != http.StatusAccepted {
+			t.Fatalf("%s: status = %d, want 202", payload, got)
+		}
+	}
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := postJSON(app, "/api/v1/sessions/session-1/suspend", apiBearer,
+		`{"without_checkpoint":true,"suspend_consent":{"history_only":true}}`)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409: %s", response.Code, response.Body.String())
+	}
+}
