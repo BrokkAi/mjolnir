@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // processTableLookup is pid's entry; false when no such process exists. A
@@ -22,11 +24,7 @@ func processTableLookup(pid uint32) (processEntry, bool, error) {
 		}
 		return processEntry{}, false, err
 	}
-	entry, err := processTableParse(pid, string(text))
-	if err != nil {
-		return processEntry{}, false, err
-	}
-	return entry, true, nil
+	return processTableParse(pid, string(text))
 }
 
 // processTableList is every process the kernel shows in /proc.
@@ -59,12 +57,25 @@ func processTableList() ([]processEntry, error) {
 
 // processTableParse reads one /proc/<pid>/stat text. The command name may
 // hold spaces and parentheses, so fields are counted from the last `)`. The
-// tail starts at field 3 (state): ppid is field 4, pgrp 5 and starttime 22.
-func processTableParse(pid uint32, text string) (processEntry, error) {
-	invalid := fmt.Errorf("bad /proc/%d/stat", pid)
+// tail starts at field 3 (state): ppid is field 4, pgrp 5 and starttime 22. A
+// process caught mid-exit reads as an empty stat or as state `X` with
+// placeholder (-1) fields; either way it is gone, and the second result is
+// false.
+func processTableParse(pid uint32, text string) (processEntry, bool, error) {
+	if text == "" {
+		return processEntry{}, false, nil
+	}
+	// Name the content so an unexpected format can be diagnosed from the log.
+	invalid := func() error {
+		shown := []rune(text)
+		if len(shown) > 200 {
+			shown = shown[:200]
+		}
+		return fmt.Errorf("bad /proc/%d/stat: %s", pid, core.RustDebugString(string(shown)))
+	}
 	end := strings.LastIndexByte(text, ')')
 	if end < 0 {
-		return processEntry{}, invalid
+		return processEntry{}, false, invalid()
 	}
 	fields := strings.Fields(text[end+1:])
 	field := func(index int) (string, bool) {
@@ -76,35 +87,38 @@ func processTableParse(pid uint32, text string) (processEntry, error) {
 	number := func(index int, bits int) (uint64, error) {
 		text, ok := field(index)
 		if !ok {
-			return 0, invalid
+			return 0, invalid()
 		}
 		value, err := strconv.ParseUint(text, 10, bits)
 		if err != nil {
-			return 0, invalid
+			return 0, invalid()
 		}
 		return value, nil
 	}
+	state, ok := field(0)
+	if !ok {
+		return processEntry{}, false, invalid()
+	}
+	if state == "X" {
+		return processEntry{}, false, nil
+	}
 	ppid, err := number(1, 32)
 	if err != nil {
-		return processEntry{}, err
+		return processEntry{}, false, err
 	}
 	pgid, err := number(2, 32)
 	if err != nil {
-		return processEntry{}, err
+		return processEntry{}, false, err
 	}
 	start, err := number(19, 64)
 	if err != nil {
-		return processEntry{}, err
-	}
-	state, ok := field(0)
-	if !ok {
-		return processEntry{}, invalid
+		return processEntry{}, false, err
 	}
 	return processEntry{
 		pid:    pid,
 		ppid:   uint32(ppid),
 		pgid:   uint32(pgid),
 		start:  start,
-		zombie: state == "Z" || state == "X",
-	}, nil
+		zombie: state == "Z",
+	}, true, nil
 }
