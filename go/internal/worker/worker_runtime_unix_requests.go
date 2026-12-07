@@ -248,17 +248,21 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 		deferred *DeferredRelayAttach
 		handled  handledRequest
 		response bool
+		waitedUs uint64
 	}
+	// The wait is sampled where the writer starts the operation, so queue
+	// wait is reported apart from execution and persistence sync.
 	lockStarted := time.Now()
 	taken := RelayWriteValue(relay, func(guard *DurableRelay) admitted {
+		waitedUs := uint64(time.Since(lockStarted).Microseconds())
 		before := guard.timing
 		if deferred := guard.TakeDeferredAttach(&envelope); deferred != nil {
-			return admitted{deferred: deferred, handled: handledRequest{after: guard.timing}}
+			return admitted{deferred: deferred, handled: handledRequest{after: guard.timing}, waitedUs: waitedUs}
 		}
 		response := guard.Handle(envelope)
-		return admitted{handled: handledRequest{response: response, before: before, after: guard.timing}, response: true}
+		return admitted{handled: handledRequest{response: response, before: before, after: guard.timing}, response: true, waitedUs: waitedUs}
 	})
-	lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
+	lockWaitUs += taken.waitedUs
 	counters = taken.handled.after
 	deferred, handledAs, handled := taken.deferred, taken.handled, taken.response
 	if handled {
@@ -302,33 +306,41 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 			return core.RelayResponseEnvelope{}, fmt.Errorf("assemble relay replay page: %w", err)
 		}
 		if _, failed := response.Body.(core.RelayResponseBodyError); !failed {
-			lockStarted := time.Now()
 			reply := response
-			counters = RelayWriteValue(relay, func(guard *DurableRelay) relayTiming {
+			lockStarted := time.Now()
+			type remembered struct {
+				waitedUs uint64
+				timing   relayTiming
+			}
+			stored := RelayWriteValue(relay, func(guard *DurableRelay) remembered {
+				waitedUs := uint64(time.Since(lockStarted).Microseconds())
 				if guard.JournalGeneration() == generation {
 					guard.RememberReplayCursor(&reply)
 				}
-				return guard.timing
+				return remembered{waitedUs, guard.timing}
 			})
-			lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
+			lockWaitUs += stored.waitedUs
+			counters = stored.timing
 			logDeferred(false)
 			return response, nil
 		}
 		type replan struct {
+			waitedUs  uint64
 			unchanged bool
 			next      *DeferredRelayAttach
 			timing    relayTiming
 		}
 		lockStarted := time.Now()
 		replanned := RelayReadValue(relay, func(guard *DurableRelay) replan {
+			waitedUs := uint64(time.Since(lockStarted).Microseconds())
 			unchanged := guard.JournalGeneration() == generation
 			var next *DeferredRelayAttach
 			if !unchanged {
 				next = guard.TakeDeferredAttach(&envelope)
 			}
-			return replan{unchanged, next, guard.timing}
+			return replan{waitedUs, unchanged, next, guard.timing}
 		})
-		lockWaitUs += uint64(time.Since(lockStarted).Microseconds())
+		lockWaitUs += replanned.waitedUs
 		counters = replanned.timing
 		next, unmoved := replanned.next, replanned.unchanged
 		if unmoved {

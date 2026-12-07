@@ -4905,21 +4905,32 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		return core.RelayResponseEnvelope{RequestID: requestID, ProtocolVersion: protocolVersion, Body: body}
 	}
 	staged := protocolVersion >= core.RelayStagedInPlaceReloadProtocol
-	var decision InPlaceHarnessRestartDecision
-	var refusal *core.RelayProtocolError
-	relay.Write(func(guard *DurableRelay) {
-		decision, refusal = guard.admitInPlaceHarnessRestart(request.OperationID, request.ExpectedStoreID)
+	// The guard is built on the relay writer, together with the admission it
+	// answers to, so a reservation never exists without a guard to release it.
+	type admission struct {
+		guard   *inPlaceHarnessRestartGuard
+		refusal *core.RelayProtocolError
+	}
+	admitted := RelayWriteValue(relay, func(guard *DurableRelay) admission {
+		decision, refusal := guard.admitInPlaceHarnessRestart(request.OperationID, request.ExpectedStoreID)
+		if refusal != nil {
+			return admission{refusal: refusal}
+		}
+		if decision == InPlaceHarnessRestartAlreadyRestarted {
+			return admission{}
+		}
+		return admission{guard: &inPlaceHarnessRestartGuard{
+			relay:           relay,
+			operationID:     request.OperationID,
+			expectedStoreID: request.ExpectedStoreID,
+		}}
 	})
-	if refusal != nil {
-		return answer(core.RelayResponseBodyError{Error: *refusal})
+	if admitted.refusal != nil {
+		return answer(core.RelayResponseBodyError{Error: *admitted.refusal})
 	}
-	if decision == InPlaceHarnessRestartAlreadyRestarted {
+	restartGuard := admitted.guard
+	if restartGuard == nil {
 		return answer(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}})
-	}
-	restartGuard := &inPlaceHarnessRestartGuard{
-		relay:           relay,
-		operationID:     request.OperationID,
-		expectedStoreID: request.ExpectedStoreID,
 	}
 	defer restartGuard.Close()
 	if commands == nil {

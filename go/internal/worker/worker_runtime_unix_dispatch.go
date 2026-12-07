@@ -577,7 +577,12 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 	if err := recoverAuthentication(relay); err != nil {
 		return err
 	}
-	if err := dispatchPendingAsync(nil, events, relay, commands, inFlight, configuration.isReady(), userShells); err != nil {
+	// The highest relay ordinal whose preceding runtime events have already
+	// been drained into the relay. It is kept monotonic across coordinator
+	// iterations so a checkpoint whose wake already drained its prefix claims
+	// as soon as blocking work finishes, even under a live event flood.
+	var checkpointWatermark uint64
+	if err := dispatchPendingAsync(&checkpointWatermark, events, relay, commands, inFlight, configuration.isReady(), userShells); err != nil {
 		return err
 	}
 	capturing := func() *DispatchCapture {
@@ -586,8 +591,8 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		}
 		return &DispatchCapture{observer: capture, wakes: dispatchWakes}
 	}
-	dispatch := func(checkpointWatermark *uint64) error {
-		return dispatchPendingAsync(checkpointWatermark, events, relay, commands, inFlight, configuration.isReady(), userShells)
+	dispatch := func() error {
+		return dispatchPendingAsync(&checkpointWatermark, events, relay, commands, inFlight, configuration.isReady(), userShells)
 	}
 	// A monotonic deadline keeps unrelated events and wall-clock changes from
 	// restarting the wait. Only the persisted wall deadline crosses restarts.
@@ -631,7 +636,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				if err := recoverAuthentication(relay); err != nil {
 					return err
 				}
-				if err := dispatch(nil); err != nil {
+				if err := dispatch(); err != nil {
 					return err
 				}
 				continue
@@ -825,7 +830,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				if err := recoverAuthentication(relay); err != nil {
 					return false, err
 				}
-				return false, dispatch(nil)
+				return false, dispatch()
 			}
 			cause := fmt.Sprintf("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
 				int64(core.NativeSessionStartupTimeout/time.Second))
@@ -874,15 +879,16 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			// admitted checkpoint cut. Sample the relay ordinal before taking
 			// the queued event count so a later BeginCheckpoint submitted after
 			// newer events arrive cannot reuse this wake's drained prefix.
-			checkpointWatermark := RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.LatestOrdinal() })
+			wakeWatermark := RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.LatestOrdinal() })
 			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, len(events), capturing(), startup, subagents)
 			if err != nil || stopped {
 				return stopped, err
 			}
+			checkpointWatermark = max(checkpointWatermark, wakeWatermark)
 			if err := recoverAuthentication(relay); err != nil {
 				return false, err
 			}
-			return false, dispatch(&checkpointWatermark)
+			return false, dispatch()
 		}
 		onEvent := func(event core.RuntimeEvent, open bool) (bool, error) {
 			if !open {
@@ -898,7 +904,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			if err := recoverAuthentication(relay); err != nil {
 				return false, err
 			}
-			return false, dispatch(nil)
+			return false, dispatch()
 		}
 		onPendingText := func() (bool, error) {
 			return RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
@@ -917,7 +923,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				return false, err
 			}
 			if expired {
-				return false, dispatch(nil)
+				return false, dispatch()
 			}
 			// A wall-clock adjustment can make a monotonic timer fire before
 			// the persisted deadline. Retry with a bounded delay, not a spin.
@@ -938,7 +944,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				// overdue timer.
 				capacityTimer = &coordinatorTimer{deadline: capacityDeadline, wake: time.Now().Add(time.Second)}
 			}
-			return false, dispatch(nil)
+			return false, dispatch()
 		}
 		onStop := func() (bool, error) {
 			turn := stopTimer.turn
@@ -971,7 +977,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				return stopped, err
 			}
 			// A checkpoint barrier may have been waiting for this turn.
-			return false, dispatch(nil)
+			return false, dispatch()
 		}
 		onKimiPoll := func() (bool, error) {
 			if err := monitors.kimi.refresh(ctx, relay, false); err != nil {
@@ -980,7 +986,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			// A harness turn Kimi started or settled is visible only in its
 			// native journal; a driverless turn sends no ACP event that would
 			// otherwise run this after the refresh.
-			return false, dispatch(nil)
+			return false, dispatch()
 		}
 		onAntigravityPoll := func() (bool, error) {
 			// Each tick also closes the followers of replaced monitors' scans
@@ -1022,7 +1028,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			if err := recoverAuthentication(relay); err != nil {
 				return false, err
 			}
-			return false, dispatch(nil)
+			return false, dispatch()
 		}
 		onVerdict := func(result verdictTaskResult) (bool, error) {
 			verdictPending--
@@ -2239,10 +2245,11 @@ func interruptInFlightLocked(relay *DurableRelay, inFlight map[string]core.Relay
 // ordinal observed on the writer before the queue is checked bounds the
 // checkpoints eligible: if the queue is empty afterwards, every checkpoint
 // accepted at or below that ordinal had no queued runtime event ahead of it,
-// while one submitted later waits for its own drain/wake cycle. With events
-// still queued only a checkpoint at or below checkpointWatermark, the
-// ordinal a dispatch wake sampled before it drained a bounded prefix of the
-// queue, is eligible (nil: none). Rust's `dispatch_pending_async`.
+// and the monotonic checkpointWatermark advances to it. A checkpoint
+// submitted after the watermark waits until the queue empties or its own wake
+// drains its preceding prefix, while an earlier one keeps its eligibility
+// across later dispatch attempts even under a continuous event flood. Rust's
+// `dispatch_pending_async`.
 func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.RuntimeEvent, relay *RelayCell, commands *commandChannel, inFlight map[string]core.RelayCommand, sessionConfigured bool, userShells *UserShellRegistry) error {
 	// Full means dispatch what fits now and reserve again on the next
 	// runtime event or wake. Closed means the ACP runtime is gone, so claim
@@ -2268,9 +2275,13 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.Runtim
 	if err != nil {
 		return err
 	}
-	maxCheckpointOrdinal := checkpointWatermark
 	if len(events) == 0 {
-		maxCheckpointOrdinal = &observedOrdinal
+		*checkpointWatermark = max(*checkpointWatermark, observedOrdinal)
+	}
+	var maxCheckpointOrdinal *uint64
+	if *checkpointWatermark > 0 {
+		limit := *checkpointWatermark
+		maxCheckpointOrdinal = &limit
 	}
 	claim, err := claimPendingForDispatch(relay, sessionConfigured, len(permits), maxCheckpointOrdinal)
 	if err != nil {

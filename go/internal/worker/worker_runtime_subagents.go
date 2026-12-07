@@ -2584,9 +2584,17 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRe
 			if err != nil {
 				return false, nil, 0, nil, err
 			}
-			if result != nil {
-				return true, result, outcome.mark, nil, nil
+			if result == nil {
+				// The receipt was evicted meanwhile: the decision it carried
+				// stands, and the reply is the retired-reply refusal.
+				result = &core.SubagentToolResult{
+					RequestID:     requestID,
+					CompletedAtMs: outcome.completedAtMs,
+					IsError:       true,
+					Message:       "This request already completed and its reply was acknowledged; the reply body has been retired. Do not repeat the operation.",
+				}
 			}
+			return true, result, outcome.mark, nil, nil
 		case outcome.prepareExisting != nil:
 			existing := outcome.prepareExisting
 			existingPeerSend = &existingPeerSendOf{action: existing.Action, createdAtMs: existing.CreatedAtMs, prepared: e.preparePeerSend(existing)}
@@ -2609,8 +2617,9 @@ type enqueueDone struct {
 type enqueueInnerOutcome struct {
 	done *enqueueDone
 	// completed: the request completed meanwhile; read its reply and answer.
-	completed bool
-	mark      uint64
+	completed     bool
+	mark          uint64
+	completedAtMs int64
 	// prepareExisting: prepare the peer send of this queued request, then retry.
 	prepareExisting *core.SubagentToolRequest
 }
@@ -2632,8 +2641,8 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 	defer e.state.mu.Unlock()
 	state := &e.state.state
 	mark := state.collections.count
-	if _, completed := state.completions[request.RequestID]; completed {
-		return enqueueInnerOutcome{completed: true, mark: mark}, nil
+	if receipt, completed := state.completions[request.RequestID]; completed {
+		return enqueueInnerOutcome{completed: true, mark: mark, completedAtMs: receipt.CompletedAtMs}, nil
 	}
 	requestID := request.RequestID
 	// A repeated request ID stays bound to the original queued operation,

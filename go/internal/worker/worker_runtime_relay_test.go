@@ -3220,7 +3220,8 @@ func TestOutOfBandSendsCannotStealReservedDispatchCapacity(t *testing.T) {
 	<-claiming
 	_, dispatchEvents := runtimeEventChannel()
 	dispatch := core.SpawnBlocking(func() error {
-		return dispatchPendingAsync(nil, dispatchEvents, relay, commands, map[string]core.RelayCommand{}, true, userShells)
+		checkpointWatermark := uint64(0)
+		return dispatchPendingAsync(&checkpointWatermark, dispatchEvents, relay, commands, map[string]core.RelayCommand{}, true, userShells)
 	})
 	releaseOnce := func() {
 		select {
@@ -4683,16 +4684,19 @@ func TestCheckpointSubmittedAfterEarlierWakeWaitsForQueuedRuntimeEvent(t *testin
 		runtimeRelayTestsSubmit(t, guard, "later-checkpoint", core.RelayCommandBeginCheckpoint{Reason: runtimeRelayString("watermark test")})
 	})
 
+	checkpointWatermark := earlierWatermark
+
 	// The earlier wake's watermark must not claim the later checkpoint while
 	// the runtime event ahead of it is still buffered.
-	runtimeRelayMust(t, dispatchPendingAsync(&earlierWatermark, eventRx, relay, commands, inFlight, true, userShells))
+	runtimeRelayMust(t, dispatchPendingAsync(&checkpointWatermark, eventRx, relay, commands, inFlight, true, userShells))
 	state := RelayReadValue(relay, func(guard *DurableRelay) core.RelayOperationalState { return guard.OperationalState() })
 	if state.CheckpointBarrier != nil || state.CheckpointReady != nil {
 		t.Fatal("later checkpoint must not reuse an earlier wake's drained prefix")
 	}
 
 	// Once the queued event is drained and recorded, the checkpoint can seal
-	// a cut strictly after that warning.
+	// a cut strictly after that warning, even if a fresh event arrives before
+	// the next dispatch attempt once the watermark advances past the checkpoint.
 	select {
 	case queued := <-eventRx:
 		if _, ok := queued.(core.RuntimeEventWarning); !ok {
@@ -4705,7 +4709,9 @@ func TestCheckpointSubmittedAfterEarlierWakeWaitsForQueuedRuntimeEvent(t *testin
 		_, err := guard.RecordObservation(core.RelayObservationWarning{Message: "queued before later checkpoint"})
 		return err
 	}))
-	runtimeRelayMust(t, dispatchPendingAsync(nil, eventRx, relay, commands, inFlight, true, userShells))
+	checkpointWatermark = RelayReadValue(relay, func(guard *DurableRelay) uint64 { return guard.LatestOrdinal() })
+	runtimeRelayMust(t, events.send(core.RuntimeEventWarning{Message: "flood event after checkpoint prefix drained"}))
+	runtimeRelayMust(t, dispatchPendingAsync(&checkpointWatermark, eventRx, relay, commands, inFlight, true, userShells))
 	type snapshot struct {
 		state  core.RelayOperationalState
 		events []core.RelayEvent
