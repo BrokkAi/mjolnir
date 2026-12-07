@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,6 +174,10 @@ type streamedResponse struct {
 	started chan struct{}
 	done    chan struct{}
 	cancel  context.CancelFunc
+	// aborted is set when the handler aborted the response
+	// (http.ErrAbortHandler): the connection is cut, which a client sees as
+	// an error in the body (Rust: the body stream yields an error).
+	aborted atomic.Bool
 }
 
 type streamWriter struct {
@@ -226,6 +231,14 @@ func openStream(t testing.TB, handler http.Handler, target string, headers map[s
 	go func() {
 		defer close(response.done)
 		defer close(response.frames)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if recovered != http.ErrAbortHandler {
+					panic(recovered)
+				}
+				response.aborted.Store(true)
+			}
+		}()
 		handler.ServeHTTP(writer, httpRequest)
 		writer.WriteHeader(http.StatusOK)
 	}()
