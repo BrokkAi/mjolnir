@@ -17,3 +17,8 @@ func MuseInSessionsRoot(root string) *Muse {
 func (a *Muse) KeepConfiguredPaths() *Muse {
 	panic("unported: brokk-sessionwiki src/adapters/muse.rs Muse::keep_configured_paths")
 }
+
+// MuseDefault is `Muse::default()`: the sessions at their stock location.
+func MuseDefault() *Muse {
+	panic("unported: brokk-sessionwiki src/adapters/muse.rs Muse::default")
+}

@@ -11,3 +11,9 @@ type CodexHistory struct {
 func CodexHistoryInHome(home string) *CodexHistory {
 	panic("unported: brokk-sessionwiki src/adapters/codex/history.rs CodexHistory::in_home")
 }
+
+// CodexHistoryDefault is `CodexHistory::default()`: the history database at
+// its stock location.
+func CodexHistoryDefault() *CodexHistory {
+	panic("unported: brokk-sessionwiki src/adapters/codex/history.rs CodexHistory::default")
+}
