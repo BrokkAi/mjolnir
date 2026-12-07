@@ -100,7 +100,10 @@ async fn run_override(
         let outcome = resolve::push_action(
             &control,
             &session_id,
-            ReviewerAction::CaptureDelta { repositories },
+            ReviewerAction::CaptureDelta {
+                repositories,
+                default_base: false,
+            },
         )
         .await
         .map_err(|error| StartRefusal(format!("{error:#}")))?;
@@ -192,13 +195,20 @@ async fn run_override(
     // ref, which also moves the base of the next review.
     let base_moved = protocol < mj_core::relay::RELAY_REVIEW_BASE_PROTOCOL;
     let trees = findings.trees.clone();
+    if !findings.stacked.is_empty() && protocol < mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL {
+        return Err(StartRefusal(
+            "this session's worker is older than stacked review receipts; restart the session, then override again"
+                .into(),
+        ));
+    }
+    let stacked = findings.stacked.clone();
     resolve::push_action(
         &control,
         &session_id,
         if base_moved {
-            ReviewerAction::RecordReviewed { trees }
+            ReviewerAction::RecordReviewed { trees, stacked }
         } else {
-            ReviewerAction::RecordOverridden { trees }
+            ReviewerAction::RecordOverridden { trees, stacked }
         },
     )
     .await

@@ -165,6 +165,7 @@ pub async fn prepare(
     config: ReviewConfig,
     stages: &PreparationStages,
     scope: ReviewScope,
+    default_base: bool,
 ) -> Result<Prepared, StartRefusal> {
     let review_refusal = {
         let _stage = stages.enter(session_id, "checking the session's project source");
@@ -231,6 +232,8 @@ pub async fn prepare(
                 handle
                     .reviewer(ReviewerAction::CaptureDelta {
                         repositories: repositories.clone(),
+                        default_base: default_base
+                            && protocol >= mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL,
                     })
                     .await
                     .map_err(|error| format!("{error:#}"))

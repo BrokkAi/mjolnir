@@ -8985,7 +8985,10 @@ mod local_report_tests {
                 originating_command_id: None,
                 request_id: "review-request".into(),
                 created_at_ms: 2,
-                action: SubagentToolAction::RequestReview { paths: Vec::new() },
+                action: SubagentToolAction::RequestReview {
+                    paths: Vec::new(),
+                    default_base: false,
+                },
             })
             .unwrap();
         assert!(endpoint.has_pending_local_review_requests());
@@ -9030,7 +9033,10 @@ mod local_report_tests {
                 originating_command_id: None,
                 request_id: "review-request".into(),
                 created_at_ms: 1,
-                action: SubagentToolAction::RequestReview { paths: Vec::new() },
+                action: SubagentToolAction::RequestReview {
+                    paths: Vec::new(),
+                    default_base: false,
+                },
             })
             .unwrap();
         assert!(endpoint.has_pending_local_review_requests());
@@ -9824,7 +9830,10 @@ mod colocated_lifecycle_tests {
             originating_command_id: None,
             request_id: id.into(),
             created_at_ms: 1,
-            action: SubagentToolAction::RequestReview { paths: Vec::new() },
+            action: SubagentToolAction::RequestReview {
+                paths: Vec::new(),
+                default_base: false,
+            },
         }
     }
 

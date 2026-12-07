@@ -8,7 +8,7 @@ use mj_checkpoint::archive::{
 use mj_core::relay::{FileLineChange, RepoDelta};
 use mj_review::delta::RawDiffSummary;
 use mj_review::{REVIEW_CAPTURE_DIFF_LIMIT, bound_review_section};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +17,14 @@ pub struct PushCapture {
     pub delta: RepoDelta,
     pub base: PushBase,
     pub head_commit: String,
+    pub stacked: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReviewBaseMode {
+    #[default]
+    Auto,
+    Default,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +106,15 @@ pub fn capture_pushable_commits(
     root: &Path,
     session_start_head: &str,
 ) -> std::result::Result<PushCapture, PushCaptureRefusal> {
+    capture_pushable_commits_with_mode(runner, root, session_start_head, ReviewBaseMode::Auto)
+}
+
+pub fn capture_pushable_commits_with_mode(
+    runner: &dyn GitCommandRunner,
+    root: &Path,
+    session_start_head: &str,
+    mode: ReviewBaseMode,
+) -> std::result::Result<PushCapture, PushCaptureRefusal> {
     let status = checked_git(
         runner,
         root,
@@ -127,13 +144,54 @@ pub fn capture_pushable_commits(
     } else {
         PushBase::Root
     };
-    if let Some(default_branch) = default_branch(runner, root)?
-        && let Some(mb) = merge_base(runner, root, &head, &default_branch)?
-        && mb != head
+    let default = default_branch(runner, root)?;
+    let head_ref = run(runner, root, &["symbolic-ref", "-q", "HEAD"])?;
+    if head_ref.status != 0 && head_ref.status != 1 {
+        return Err(anyhow::anyhow!(
+            "read HEAD branch: {}",
+            String::from_utf8_lossy(&head_ref.stderr)
+        )
+        .into());
+    }
+    let head_ref = String::from_utf8(head_ref.stdout)
+        .context("decode HEAD branch")?
+        .trim()
+        .to_owned();
+    let branch = head_ref.strip_prefix("refs/heads/");
+    let default_name = default.as_deref().and_then(|name| {
+        name.strip_prefix("refs/remotes/origin/")
+            .or_else(|| name.strip_prefix("refs/heads/"))
+    });
+    let on_default =
+        branch.is_some_and(|name| name == "main" || name == "master" || Some(name) == default_name);
+    let allow_stacked = mode == ReviewBaseMode::Auto && !on_default;
+    let default_mb = match &default {
+        Some(default) => merge_base(runner, root, &head, default)?,
+        None => None,
+    };
+    if let (Some(default), Some(mb)) = (&default, &default_mb)
+        && mb != &head
     {
         base = PushBase::MergeBase {
-            default_branch,
-            commit: mb,
+            default_branch: default.clone(),
+            commit: mb.clone(),
+        };
+    }
+    let mut boundary_is_stacked = false;
+    if allow_stacked
+        && let Some((reference, boundary)) = stacked_boundary(
+            runner,
+            root,
+            &head,
+            branch,
+            default.as_deref(),
+            default_mb.as_deref(),
+        )?
+    {
+        boundary_is_stacked = !has_full_review(runner, root, &boundary)?;
+        base = PushBase::MergeBase {
+            default_branch: reference,
+            commit: boundary,
         };
     }
     // Git filters the reviewed refs to HEAD's history within the boundary,
@@ -142,8 +200,10 @@ pub fn capture_pushable_commits(
     if let Some(boundary) = base.commit() {
         filters.push(format!("--contains={boundary}"));
     }
-    let eligible = reviewed_refs(runner, root, &filters)?;
-    if let Some(commit) = select_reviewed_ancestor(runner, root, &eligible)? {
+    let eligible = reviewed_refs(runner, root, &filters, allow_stacked)?;
+    if let Some(commit) = select_reviewed_ancestor(runner, root, &eligible)?
+        && !matches!(&base, PushBase::MergeBase { commit: mb, .. } if *mb == commit)
+    {
         base = PushBase::ReviewPoint { commit };
     }
     // Reviewed work merged with newer default-branch history: diff from Git's
@@ -159,6 +219,7 @@ pub fn capture_pushable_commits(
             runner,
             root,
             &[format!("--merged={head}"), format!("--no-merged={mb}")],
+            allow_stacked,
         )?;
         if let Some(reviewed) = select_reviewed_ancestor(runner, root, &eligible)? {
             let reviewed = reviewed.as_str();
@@ -211,6 +272,15 @@ pub fn capture_pushable_commits(
     delta.base_commit = base.commit().map(str::to_owned);
     delta.push_review_warning = push_review_warning;
     delta.head_commit = Some(head.clone());
+    let stacked = match &base {
+        PushBase::ReviewPoint { commit } => !has_full_review(runner, root, commit)?,
+        PushBase::MergeBase { .. } => boundary_is_stacked,
+        PushBase::MergedReviewPoint { commit, .. } => {
+            boundary_is_stacked || !has_full_review(runner, root, commit)?
+        }
+        PushBase::SessionStart { .. } | PushBase::Root => false,
+    };
+    delta.stacked = stacked;
     delta.base_kind = Some(match &base {
         PushBase::ReviewPoint { .. } => "review point".into(),
         PushBase::MergeBase { default_branch, .. } => format!("merge base with {default_branch}"),
@@ -220,7 +290,16 @@ pub fn capture_pushable_commits(
         PushBase::SessionStart { .. } => "session start".into(),
         PushBase::Root => "no shared history".into(),
     });
+    if stacked
+        && matches!(
+            base,
+            PushBase::MergeBase { .. } | PushBase::MergedReviewPoint { .. }
+        )
+    {
+        delta.base_kind.as_mut().unwrap().push_str(" (stacked)");
+    }
     Ok(PushCapture {
+        stacked,
         delta,
         base,
         head_commit: head,
@@ -354,6 +433,269 @@ fn default_branch(runner: &dyn GitCommandRunner, root: &Path) -> Result<Option<S
     Ok(None)
 }
 
+fn tree_of(runner: &dyn GitCommandRunner, root: &Path, commit: &str) -> Result<String> {
+    checked_git_text(
+        runner,
+        root,
+        &["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
+    )
+}
+
+fn has_full_review(runner: &dyn GitCommandRunner, root: &Path, commit: &str) -> Result<bool> {
+    let tree = tree_of(runner, root, commit)?;
+    Ok(checked_git_text(
+        runner,
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)",
+            &format!("refs/mj/reviewed/{tree}"),
+        ],
+    )?
+    .lines()
+    .any(|recorded| recorded == commit))
+}
+
+fn has_full_or_override(runner: &dyn GitCommandRunner, root: &Path, commit: &str) -> Result<bool> {
+    let tree = tree_of(runner, root, commit)?;
+    Ok(!checked_git_text(
+        runner,
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("refs/mj/reviewed/{tree}"),
+            &format!("refs/mj/overridden/{tree}"),
+        ],
+    )?
+    .is_empty())
+}
+
+fn is_ancestor(runner: &dyn GitCommandRunner, root: &Path, a: &str, b: &str) -> Result<bool> {
+    let result = run(runner, root, &["merge-base", "--is-ancestor", a, b])?;
+    match result.status {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => anyhow::bail!(
+            "check ancestry: {}",
+            String::from_utf8_lossy(&result.stderr)
+        ),
+    }
+}
+
+fn stacked_boundary(
+    runner: &dyn GitCommandRunner,
+    root: &Path,
+    head: &str,
+    branch: Option<&str>,
+    default: Option<&str>,
+    default_mb: Option<&str>,
+) -> Result<Option<(String, String)>> {
+    let fetch = run(
+        runner,
+        root,
+        &["remote", "get-url", "--all", "--", "origin"],
+    )?;
+    let push = run(
+        runner,
+        root,
+        &["remote", "get-url", "--push", "--all", "--", "origin"],
+    )?;
+    if fetch.status != 0
+        || push.status != 0
+        || fetch.stdout != push.stdout
+        || fetch
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count()
+            != 1
+    {
+        return Ok(None);
+    }
+    let overrides = checked_git_text(
+        runner,
+        root,
+        &[
+            "for-each-ref",
+            &format!("--merged={head}"),
+            "--format=%(objectname)",
+            "refs/mj/overridden/",
+            "refs/mj/overridden-stacked/",
+        ],
+    )?;
+    let mut unbaselined = Vec::new();
+    for commit in overrides.lines() {
+        if let Some(mb) = default_mb
+            && is_ancestor(runner, root, commit, mb)?
+        {
+            continue;
+        }
+        let tree = tree_of(runner, root, commit)?;
+        if checked_git_text(
+            runner,
+            root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("refs/mj/reviewed/{tree}"),
+                &format!("refs/mj/reviewed-stacked/{tree}"),
+            ],
+        )?
+        .is_empty()
+        {
+            unbaselined.push(commit.to_owned());
+        }
+    }
+    let excluded: HashSet<String> = if unbaselined.is_empty() {
+        HashSet::new()
+    } else {
+        let filters: Vec<_> = unbaselined
+            .iter()
+            .map(|commit| format!("--contains={commit}"))
+            .collect();
+        let mut args = vec!["for-each-ref", "--format=%(refname)"];
+        args.extend(filters.iter().map(String::as_str));
+        args.push("refs/remotes/origin/");
+        checked_git_text(runner, root, &args)?
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let refs = checked_git_text(
+        runner,
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(objecttype)",
+            "refs/remotes/origin/",
+        ],
+    )?;
+    let mut remote = Vec::new();
+    for line in refs.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(name), Some(oid), Some(kind)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if kind != "commit"
+            || name == "refs/remotes/origin/HEAD"
+            || branch.is_some_and(|b| name == format!("refs/remotes/origin/{b}"))
+        {
+            continue;
+        }
+        if !excluded.contains(name) {
+            remote.push((name.to_owned(), oid.to_owned()));
+        }
+    }
+    if remote.is_empty() {
+        return Ok(None);
+    }
+    let input: String = remote.iter().map(|(_, oid)| format!("^{oid}\n")).collect();
+    let output = runner.run(
+        root,
+        &GitCommand {
+            arguments: ["rev-list", "--stdin", "--boundary", head]
+                .map(Into::into)
+                .to_vec(),
+            stdin: input.into_bytes(),
+            env: Vec::new(),
+        },
+    )?;
+    anyhow::ensure!(
+        output.status == 0,
+        "find stacked boundary: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = String::from_utf8(output.stdout)?;
+    let boundary = if !output.lines().any(|l| !l.starts_with('-')) {
+        if let Some(default) = default
+            && is_ancestor(runner, root, head, default)?
+        {
+            return Ok(None);
+        }
+        head.to_owned()
+    } else {
+        let boundaries: BTreeSet<_> = output.lines().filter_map(|l| l.strip_prefix('-')).collect();
+        if boundaries.is_empty() {
+            return Ok(None);
+        }
+        let mut args = vec!["merge-base", "--independent"];
+        args.extend(boundaries);
+        let independent_text = checked_git_text(runner, root, &args)?;
+        let independent: Vec<_> = independent_text.lines().collect();
+        let mut non_default = Vec::new();
+        for c in &independent {
+            if let Some(default) = default
+                && is_ancestor(runner, root, c, default)?
+            {
+                continue;
+            }
+            non_default.push(*c);
+        }
+        if non_default.is_empty() {
+            return Ok(None);
+        }
+        if independent.len() == 1 {
+            non_default[0].to_owned()
+        } else {
+            let mut qualifying = Vec::new();
+            for c in non_default {
+                let refs = reviewed_refs(
+                    runner,
+                    root,
+                    &[format!("--merged={head}"), format!("--no-merged={c}")],
+                    true,
+                )?;
+                let refs = ReviewedRefs {
+                    selected: None,
+                    ..refs
+                };
+                let Some(r) = select_reviewed_ancestor(runner, root, &refs)? else {
+                    continue;
+                };
+                let mut all = true;
+                for o in &independent {
+                    if *o != c && !is_ancestor(runner, root, o, &r)? {
+                        all = false;
+                        break;
+                    }
+                }
+                if all {
+                    qualifying.push(c);
+                }
+            }
+            if qualifying.len() != 1 {
+                return Ok(None);
+            }
+            qualifying[0].to_owned()
+        }
+    };
+    let containing: HashSet<String> = checked_git_text(
+        runner,
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("--contains={boundary}"),
+            "refs/remotes/origin/",
+        ],
+    )?
+    .lines()
+    .map(str::to_owned)
+    .collect();
+    let mut matching: Vec<_> = remote
+        .into_iter()
+        .filter(|(name, _)| containing.contains(name))
+        .map(|(name, oid)| (oid != boundary, name))
+        .collect();
+    matching.sort();
+    Ok(matching
+        .into_iter()
+        .next()
+        .map(|(_, name)| (name, boundary)))
+}
+
 /// The best common ancestor of two commits, or `None` when they share no history.
 fn merge_base(
     runner: &dyn GitCommandRunner,
@@ -426,12 +768,25 @@ pub fn set_review_base(
             &format!("refs/mj/overridden/{tree}"),
         ],
     )?;
-    anyhow::ensure!(
-        !recorded.is_empty(),
-        "commit {commit} was never reviewed or overridden in {}; call request_review first, then call set_baseline once the verdict is clean or you have overridden it",
-        root.display()
-    );
-    record_review_base(runner, root, &tree, &commit)?;
+    let stacked = recorded.is_empty();
+    if stacked {
+        let refs = checked_git_text(
+            runner,
+            root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("refs/mj/reviewed-stacked/{tree}"),
+                &format!("refs/mj/overridden-stacked/{tree}"),
+            ],
+        )?;
+        anyhow::ensure!(
+            !refs.is_empty(),
+            "commit {commit} was never reviewed or overridden in {}; call request_review first",
+            root.display()
+        );
+    }
+    record_review_base_with_scope(runner, root, &tree, &commit, stacked)?;
     Ok((commit, tree))
 }
 
@@ -442,12 +797,27 @@ pub fn record_review_base(
     tree: &str,
     commit: &str,
 ) -> Result<()> {
+    record_review_base_with_scope(runner, root, tree, commit, false)
+}
+
+pub fn record_review_base_with_scope(
+    runner: &dyn GitCommandRunner,
+    root: &Path,
+    tree: &str,
+    commit: &str,
+    stacked: bool,
+) -> Result<()> {
+    let tier = if stacked {
+        "reviewed-stacked"
+    } else {
+        "reviewed"
+    };
     let selected = worktree_review_base_ref(runner, root)?;
     let output = runner.run(
         root,
         &GitCommand {
             arguments: ["update-ref", "--stdin"].map(Into::into).to_vec(),
-            stdin: format!("update refs/mj/reviewed/{tree} {commit}\nupdate {selected} {commit}\n")
+            stdin: format!("update refs/mj/{tier}/{tree} {commit}\nupdate {selected} {commit}\n")
                 .into_bytes(),
             env: Vec::new(),
         },
@@ -477,11 +847,15 @@ fn reviewed_refs(
     runner: &dyn GitCommandRunner,
     root: &Path,
     filters: &[String],
+    include_stacked: bool,
 ) -> Result<ReviewedRefs> {
     let selected = worktree_review_base_ref(runner, root)?;
     let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
     args.extend(filters.iter().map(String::as_str));
     args.push("refs/mj/reviewed/");
+    if include_stacked {
+        args.push("refs/mj/reviewed-stacked/");
+    }
     args.push(&selected);
     let mut refs = ReviewedRefs {
         commits: Vec::new(),
@@ -491,6 +865,9 @@ fn reviewed_refs(
         let (commit, name) = line
             .split_once(' ')
             .context("read the reviewed ref's name")?;
+        if name == selected && !include_stacked && !has_full_review(runner, root, commit)? {
+            continue;
+        }
         refs.commits.push(commit.to_owned());
         if name == selected {
             refs.selected = Some(commit.to_owned());
@@ -538,6 +915,7 @@ pub fn later_review_base(
         runner,
         root,
         &[format!("--contains={commit}"), format!("--merged={head}")],
+        !has_full_or_override(runner, root, &commit)?,
     )?;
     let Some(candidate) =
         select_reviewed_ancestor(runner, root, &later)?.filter(|candidate| *candidate != commit)
@@ -582,6 +960,7 @@ fn build_delta(
 ) -> RepoDelta {
     let summary = RawDiffSummary::from_patch(&patch);
     RepoDelta {
+        stacked: false,
         base_commit: None,
         head_commit: None,
         base_kind: None,
@@ -766,7 +1145,7 @@ pub fn review_start_head(
         return Ok(Some(base));
     }
     // An earlier review of HEAD's history bounds the work that follows it.
-    let reviewed = reviewed_refs(runner, root, &[format!("--merged={head}")])?;
+    let reviewed = reviewed_refs(runner, root, &[format!("--merged={head}")], false)?;
     if let Some(reviewed) = select_reviewed_ancestor(runner, root, &reviewed)? {
         return Ok(Some(reviewed));
     }
@@ -957,6 +1336,235 @@ pub(super) mod push_tests {
 
     fn capture(root: &Path, start: &str) -> PushCapture {
         capture_pushable_commits(&SystemGit, root, start).unwrap()
+    }
+
+    #[test]
+    fn stacked_capture_uses_prerequisite_even_when_tracking_it_and_after_it_advances() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let initial = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feat-a"]);
+        let a1 = commit(&root, "prerequisite");
+        git(&root, &["push", "-q", "origin", "feat-a"]);
+        git(&root, &["checkout", "-qb", "feat-b", "origin/feat-a"]);
+        let empty = capture(&root, &initial);
+        assert_eq!(empty.base.commit(), Some(a1.as_str()));
+        assert!(empty.delta.patch.is_empty());
+        assert!(empty.stacked);
+        let b1 = commit(&root, "child");
+        let child = capture(&root, &initial);
+        assert_eq!(child.base.commit(), Some(a1.as_str()));
+        assert!(child.stacked);
+        git(&root, &["checkout", "-q", "feat-a"]);
+        commit(&root, "advanced prerequisite");
+        git(&root, &["push", "-q", "origin", "feat-a"]);
+        git(&root, &["checkout", "-q", "feat-b"]);
+        let advanced = capture(&root, &initial);
+        assert_eq!(advanced.base.commit(), Some(a1.as_str()));
+        assert!(advanced.stacked);
+        let default = capture_pushable_commits_with_mode(
+            &SystemGit,
+            &root,
+            &initial,
+            ReviewBaseMode::Default,
+        )
+        .unwrap();
+        assert_eq!(default.base.commit(), Some(initial.as_str()));
+        assert!(!default.stacked);
+        let tree = git(&root, &["rev-parse", &format!("{b1}^{{tree}}")]);
+        record_review_base_with_scope(&SystemGit, &root, &tree, &b1, true).unwrap();
+        let b2 = commit(&root, "follow up");
+        let follow = capture(&root, &initial);
+        assert_eq!(follow.base.commit(), Some(b1.as_str()));
+        assert!(follow.stacked);
+        assert_eq!(follow.head_commit, b2);
+        let full = capture_pushable_commits_with_mode(
+            &SystemGit,
+            &root,
+            &initial,
+            ReviewBaseMode::Default,
+        )
+        .unwrap();
+        assert_eq!(full.base.commit(), Some(initial.as_str()));
+        assert!(!full.stacked);
+    }
+
+    #[test]
+    fn reverted_remote_tree_does_not_inherit_a_full_review_receipt() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let start = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feat-a"]);
+        let reviewed = commit(&root, "reviewed");
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        record_reviewed_tree(&SystemGit, &root, &tree, &reviewed).unwrap();
+        commit(&root, "later change");
+        git(&root, &["revert", "--no-edit", "HEAD"]);
+        let reverted = git(&root, &["rev-parse", "HEAD"]);
+        assert_ne!(reviewed, reverted);
+        assert_eq!(git(&root, &["rev-parse", "HEAD^{tree}"]), tree);
+        git(&root, &["push", "-q", "origin", "feat-a"]);
+        git(&root, &["checkout", "-qb", "feat-b", "origin/feat-a"]);
+        commit(&root, "child");
+        let result = capture(&root, &start);
+        assert_eq!(result.base.commit(), Some(reverted.as_str()));
+        assert!(result.stacked);
+    }
+
+    #[test]
+    fn stacked_conflict_reviews_only_the_resolution_with_both_receipt_tiers() {
+        for review_prerequisite in [false, true] {
+            let temp = repository();
+            let root = temp.path().join("checkout");
+            let start = git(&root, &["rev-parse", "HEAD"]);
+            git(&root, &["checkout", "-qb", "feat-a"]);
+            let a1 = commit(&root, "prerequisite");
+            git(&root, &["push", "-q", "origin", "feat-a"]);
+            git(&root, &["checkout", "-qb", "feat-b", "origin/feat-a"]);
+            let b1 = commit(&root, "branch change");
+            let b_tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+            record_reviewed_tree(&SystemGit, &root, &b_tree, &b1).unwrap();
+            git(&root, &["checkout", "-q", "feat-a"]);
+            let a2 = commit(&root, "prerequisite change");
+            let a_tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+            git(&root, &["push", "-q", "origin", "feat-a"]);
+            if review_prerequisite {
+                record_reviewed_tree(&SystemGit, &root, &a_tree, &a2).unwrap();
+            }
+            git(&root, &["checkout", "-q", "feat-b"]);
+            let result = run(&SystemGit, &root, &["merge", "origin/feat-a"]).unwrap();
+            assert_ne!(result.status, 0);
+            std::fs::write(root.join("tracked.txt"), "resolved\n").unwrap();
+            git(&root, &["add", "tracked.txt"]);
+            git(&root, &["commit", "-qm", "resolve"]);
+            let captured = capture(&root, &start);
+            assert!(
+                matches!(&captured.base, PushBase::MergedReviewPoint { commit, merge_base, .. } if commit == &b1 && merge_base == &a2),
+                "{:?}",
+                captured.base
+            );
+            assert_eq!(captured.stacked, !review_prerequisite);
+            assert!(captured.delta.patch.contains("+resolved"));
+            assert_eq!(captured.delta.files.len(), 1);
+            assert_ne!(a1, a2);
+        }
+    }
+
+    #[test]
+    fn multiple_boundaries_require_a_reviewed_point_covering_the_others() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let start = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feat-a"]);
+        commit(&root, "prerequisite");
+        let a2 = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["push", "-q", "origin", "feat-a"]);
+        git(&root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("default-only"), "default\n").unwrap();
+        git(&root, &["add", "default-only"]);
+        git(&root, &["commit", "-qm", "advance default"]);
+        let m1 = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["push", "-q", "origin", "main"]);
+        git(&root, &["checkout", "-qb", "feat-b", &start]);
+        git(&root, &["merge", "-q", "--no-edit", "origin/main"]);
+        let b1 = commit(&root, "branch change");
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        record_reviewed_tree(&SystemGit, &root, &tree, &b1).unwrap();
+        assert_ne!(
+            run(&SystemGit, &root, &["merge", "origin/feat-a"])
+                .unwrap()
+                .status,
+            0
+        );
+        std::fs::write(root.join("tracked.txt"), "resolved\n").unwrap();
+        git(&root, &["add", "tracked.txt"]);
+        git(&root, &["commit", "-qm", "resolve"]);
+        let result = capture(&root, &start);
+        assert!(
+            matches!(&result.base, PushBase::MergedReviewPoint { commit, merge_base, .. } if commit == &b1 && merge_base == &a2),
+            "{:?}",
+            result.base
+        );
+        assert!(result.stacked);
+        assert!(result.delta.patch.contains("+resolved"));
+        assert_eq!(result.delta.files.len(), 1);
+
+        // Two independently published feature tips without a review point covering
+        // the other boundary cannot establish a safe stacked base.
+        git(&root, &["checkout", "-qb", "feat-c", &start]);
+        std::fs::write(root.join("third-only"), "third\n").unwrap();
+        git(&root, &["add", "third-only"]);
+        git(&root, &["commit", "-qm", "third"]);
+        git(&root, &["push", "-q", "origin", "feat-c"]);
+        git(&root, &["checkout", "-qb", "unreviewed", &start]);
+        git(&root, &["merge", "-q", "--no-edit", "origin/feat-a"]);
+        git(&root, &["merge", "-q", "--no-edit", "origin/feat-c"]);
+        let result = capture(&root, &start);
+        assert_eq!(result.base.commit(), Some(start.as_str()));
+        assert!(!result.stacked);
+        assert_ne!(m1, start);
+    }
+
+    #[test]
+    fn published_batch_containing_unbaselined_override_does_not_hide_it() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let initial = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feature"]);
+        let b1 = commit(&root, "overridden");
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        mj_checkpoint::archive::record_overridden_tree(&SystemGit, &root, &tree, &b1).unwrap();
+        git(
+            &root,
+            &["push", "-q", "origin", "HEAD:refs/heads/automerge/batch-1"],
+        );
+        commit(&root, "later");
+        let result = capture(&root, &initial);
+        assert_eq!(result.base.commit(), Some(initial.as_str()));
+        assert!(!result.stacked);
+        assert!(result.delta.patch.contains("+later"));
+    }
+
+    #[test]
+    fn stacked_override_baseline_stays_stacked_and_cannot_hide_full_baseline() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        git(&root, &["checkout", "-qb", "feature"]);
+        let full = commit(&root, "full");
+        let full_tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        record_review_base(&SystemGit, &root, &full_tree, &full).unwrap();
+        let stacked = commit(&root, "stacked");
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        mj_checkpoint::archive::record_stacked_overridden_tree(&SystemGit, &root, &tree, &stacked)
+            .unwrap();
+        set_review_base(&SystemGit, &root, &stacked).unwrap();
+        assert_eq!(
+            git(
+                &root,
+                &["rev-parse", &format!("refs/mj/reviewed-stacked/{tree}")]
+            ),
+            stacked
+        );
+        assert!(
+            run(
+                &SystemGit,
+                &root,
+                &[
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/mj/reviewed/{tree}")
+                ]
+            )
+            .unwrap()
+            .status
+                != 0
+        );
+        assert!(
+            later_review_base(&SystemGit, &root, &full)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1374,6 +1982,8 @@ pub(super) mod push_tests {
         git(&root, &["commit", "-qm", "upstream conflict change"]);
         let mb = git(&root, &["rev-parse", "HEAD"]);
         git(&root, &["push", "-q", "origin", "main"]);
+        let upstream_tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        record_reviewed_tree(&SystemGit, &root, &upstream_tree, &mb).unwrap();
         git(&root, &["checkout", "-q", "feature"]);
         assert!(
             SystemGit

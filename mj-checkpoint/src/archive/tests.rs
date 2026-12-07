@@ -1962,6 +1962,10 @@ fn review_refs_round_trip_with_non_commit_tips_and_restore_conflicts() {
                 git_line(&source, &["rev-parse", "HEAD^{tree}"])
             );
             let overridden = reviewed.replace("refs/mj/reviewed/", "refs/mj/overridden/");
+            let stacked_reviewed =
+                reviewed.replace("refs/mj/reviewed/", "refs/mj/reviewed-stacked/");
+            let stacked_overridden =
+                reviewed.replace("refs/mj/reviewed/", "refs/mj/overridden-stacked/");
             let start = format!(
                 "refs/mj/session-start/{}/{}",
                 digest_bytes(b"moving"),
@@ -1970,6 +1974,8 @@ fn review_refs_round_trip_with_non_commit_tips_and_restore_conflicts() {
             for (name, object) in [
                 (reviewed.as_str(), &head),
                 (overridden.as_str(), &head),
+                (stacked_reviewed.as_str(), &head),
+                (stacked_overridden.as_str(), &head),
                 (start.as_str(), &head),
                 (NON_COMMIT_TIP, &point),
             ] {
@@ -2000,6 +2006,8 @@ fn review_refs_round_trip_with_non_commit_tips_and_restore_conflicts() {
             for (name, object) in [
                 (reviewed.as_str(), &head),
                 (overridden.as_str(), &head),
+                (stacked_reviewed.as_str(), &head),
+                (stacked_overridden.as_str(), &head),
                 (start.as_str(), &head),
                 (NON_COMMIT_TIP, &point),
             ] {
@@ -2018,6 +2026,8 @@ fn review_refs_round_trip_with_non_commit_tips_and_restore_conflicts() {
             let later = git_line(&destination, &["rev-parse", "HEAD"]);
             git(&destination, &["update-ref", &reviewed, &later]);
             git(&destination, &["update-ref", &overridden, &later]);
+            git(&destination, &["update-ref", &stacked_reviewed, &later]);
+            git(&destination, &["update-ref", &stacked_overridden, &later]);
             git(&destination, &["update-ref", &start, &later]);
             let other_start = format!("refs/mj/session-start/{}/other", digest_bytes(b"other"));
             git(&destination, &["update-ref", &other_start, &later]);
@@ -2051,6 +2061,14 @@ fn review_refs_round_trip_with_non_commit_tips_and_restore_conflicts() {
             .unwrap();
             assert_eq!(git_line(&destination, &["rev-parse", &reviewed]), later);
             assert_eq!(git_line(&destination, &["rev-parse", &overridden]), later);
+            assert_eq!(
+                git_line(&destination, &["rev-parse", &stacked_reviewed]),
+                later
+            );
+            assert_eq!(
+                git_line(&destination, &["rev-parse", &stacked_overridden]),
+                later
+            );
             assert_eq!(git_line(&destination, &["rev-parse", &start]), head);
             assert_eq!(git_line(&destination, &["rev-parse", &other_start]), later);
             // A tip the destination already holds is not replaced.

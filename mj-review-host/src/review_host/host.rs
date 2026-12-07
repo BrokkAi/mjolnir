@@ -140,11 +140,21 @@ impl TurnReviewHost {
         session_id: &str,
         scope: ReviewScope,
     ) -> Result<serde_json::Value, StartRefusal> {
+        self.begin_push_with_base(session_id, scope, false).await
+    }
+
+    pub async fn begin_push_with_base(
+        &self,
+        session_id: &str,
+        scope: ReviewScope,
+        default_base: bool,
+    ) -> Result<serde_json::Value, StartRefusal> {
         let (reply, answer) = oneshot::channel();
         self.events
             .send(HostEvent::StartPush {
                 session_id: session_id.to_owned(),
                 scope,
+                default_base,
                 reply,
             })
             .map_err(|_| StartRefusal("the review host stopped".into()))?;

@@ -1279,6 +1279,21 @@ pub fn record_overridden_tree(
     )
 }
 
+/// Records an override scoped to a non-default remote review base.
+pub fn record_stacked_overridden_tree(
+    runner: &dyn GitCommandRunner,
+    repository: &Path,
+    tree: &str,
+    commit: &str,
+) -> Result<()> {
+    pin_review_tree(
+        runner,
+        repository,
+        &format!("refs/mj/overridden-stacked/{tree}"),
+        commit,
+    )
+}
+
 /// The empty tree of this repository's object format, read from Git rather
 /// than hardcoded so a SHA-256 repository works as well as a SHA-1 one.
 pub fn empty_tree_id(runner: &dyn GitCommandRunner, repository: &Path) -> Result<String> {
@@ -2651,6 +2666,8 @@ pub(crate) fn restore_git_snapshot_for_session_with_options(
                 if !old.is_empty() {
                     if name.starts_with("refs/mj/reviewed/")
                         || name.starts_with("refs/mj/overridden/")
+                        || name.starts_with("refs/mj/reviewed-stacked/")
+                        || name.starts_with("refs/mj/overridden-stacked/")
                     {
                         continue;
                     }

@@ -3087,9 +3087,10 @@ pub use git::{
     empty_tree_id, has_origin_refs, hidden_tracked_paths, managed_base_is_available,
     migrate_review_ref, numstat_between_trees, pin_review_tree, push_branch, push_review_base_ref,
     read_head_reflog, read_review_point, record_overridden_tree, record_review_point,
-    record_reviewed_tree, remote_workspace_base, restore_git_snapshot, session_bundle_bytes,
-    session_diff, session_diff_details, session_diff_patch, session_diff_patch_bytes,
-    session_start_scope, tree_without_paths, validate_symlink_target,
+    record_reviewed_tree, record_stacked_overridden_tree, remote_workspace_base,
+    restore_git_snapshot, session_bundle_bytes, session_diff, session_diff_details,
+    session_diff_patch, session_diff_patch_bytes, session_start_scope, tree_without_paths,
+    validate_symlink_target,
 };
 pub(crate) use git::{
     LegacyRestoreOptions, ensure_no_symlink_ancestors, restore_git_snapshot_for_session,

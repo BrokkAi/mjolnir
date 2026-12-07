@@ -213,6 +213,11 @@ impl HostState {
                             )
                         })
                         .collect(),
+                    stacked: deltas
+                        .iter()
+                        .filter(|d| d.stacked)
+                        .map(|d| d.root.clone())
+                        .collect(),
                     synthesis: synthesis.clone(),
                 });
         }
@@ -400,10 +405,15 @@ pub async fn record_approval(completion: PushCompletion) -> Result<Approval, Str
             )
         })
         .collect();
+    let stacked: std::collections::BTreeSet<_> = deltas
+        .iter()
+        .filter(|d| d.stacked)
+        .map(|d| d.root.clone())
+        .collect();
     let recorded = tokio::select! {
         biased;
         _ = cancellation.cancelled() => return Err("approval recording cancelled".into()),
-        result = push_action(&control, &owner, ReviewerAction::RecordReviewed { trees }) => result,
+        result = push_action(&control, &owner, ReviewerAction::RecordReviewed { trees, stacked }) => result,
     };
     match recorded {
         Ok(_) => Ok(Approval {
