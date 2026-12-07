@@ -18,6 +18,36 @@ impl ActiveChat {
         self.handle_surface_event(event)
     }
 
+    /// Handles an event while the host's keyboard focus is on the transcript.
+    ///
+    /// Only keys are interpreted here. Pointer input keeps its existing route,
+    /// so a wheel or a click over the pane still scrolls or selects as before.
+    pub fn handle_transcript_event_result(
+        &mut self,
+        event: Event,
+    ) -> EventResult<ChatEventOutcome> {
+        let Event::Key(key) = event else {
+            return EventResult {
+                consumed: false,
+                action: None,
+            };
+        };
+        let Some(action) = self.state.handle_transcript_key(key) else {
+            return EventResult {
+                consumed: false,
+                action: None,
+            };
+        };
+        let dispatched = self.dispatch(action);
+        self.dispatch_earlier_history();
+        self.dispatch_tool_details();
+        let action = (!matches!(dispatched, ChatEventOutcome::None)).then_some(dispatched);
+        EventResult {
+            consumed: true,
+            action,
+        }
+    }
+
     /// The host routes notification input through the same action dispatcher.
     pub fn handle_elicitation_event(&mut self, event: Event) -> EventResult<ChatEventOutcome> {
         // Geometry belongs to this dialog instance, so a newly arrived form

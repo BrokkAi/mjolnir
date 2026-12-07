@@ -153,7 +153,7 @@ impl DashboardState {
     }
 
     pub(crate) fn focused_rows_visible(&self) -> bool {
-        self.focus.support_pane().is_none_or(|pane| {
+        self.focus.support_pane().is_some_and(|pane| {
             pane == SupportPane::Sessions || self.pane_size(pane) != PaneSize::Minimized
         })
     }

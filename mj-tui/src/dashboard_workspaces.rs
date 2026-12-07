@@ -505,6 +505,11 @@ impl DashboardState {
         matches!(self.mode, crate::Mode::Dashboard) && self.focus == Focus::Prompt
     }
 
+    /// Whether the transcript, rather than the composer, owns the keyboard.
+    pub fn transcript_has_focus(&self) -> bool {
+        matches!(self.mode, crate::Mode::Dashboard) && self.focus == Focus::Transcript
+    }
+
     pub(crate) fn set_session_action_focus(&mut self, action: Option<CommandId>) {
         if self.session_action_focus != action {
             self.session_action_focus = action;

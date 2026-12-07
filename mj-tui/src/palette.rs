@@ -449,6 +449,7 @@ fn pane_scope(focus: Focus) -> Scope {
         Focus::Targets => Scope::Targets,
         Focus::Quota => Scope::Quota,
         Focus::Notifications => Scope::Notifications,
+        Focus::Transcript => Scope::Pane,
         Focus::Sessions | Focus::Prompt => Scope::Sessions,
     }
 }

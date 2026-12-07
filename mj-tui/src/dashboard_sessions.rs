@@ -1797,7 +1797,7 @@ impl DashboardState {
             Focus::Sessions => self.visible_session_indices().len(),
             Focus::Targets => self.capacity_details.len(),
             Focus::Quota => self.quota_rows().len(),
-            Focus::Notifications | Focus::Workspaces | Focus::Prompt => 0,
+            Focus::Notifications | Focus::Workspaces | Focus::Transcript | Focus::Prompt => 0,
         }
     }
 
@@ -1842,7 +1842,7 @@ impl DashboardState {
                 self.recenter_on_selection.set(Some(Focus::Quota));
                 changed
             }
-            Focus::Notifications | Focus::Workspaces | Focus::Prompt => false,
+            Focus::Notifications | Focus::Workspaces | Focus::Transcript | Focus::Prompt => false,
         }
     }
 
@@ -1857,7 +1857,7 @@ impl DashboardState {
                     .position(|row| Some(row) == selected.as_ref())
                     .unwrap_or(0)
             }
-            Focus::Notifications | Focus::Workspaces | Focus::Prompt => 0,
+            Focus::Notifications | Focus::Workspaces | Focus::Transcript | Focus::Prompt => 0,
         }
     }
 
