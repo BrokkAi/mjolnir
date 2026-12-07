@@ -28,6 +28,7 @@ struct State {
     pending_local_finish: bool,
     peer_inflight: bool,
     peer_reply: Option<u8>,
+    peer_reply_lost: bool,
     parked: bool,
     // Each crash may happen at most once, and witnesses name its window.
     daemon_crashed: bool,
@@ -44,6 +45,7 @@ enum Action {
     PeerSend,
     ParentAccept,
     PeerReply,
+    LosePeerReply,
     RecordReceipt,
     WorkerCrash,
     RestartWorker,
@@ -92,6 +94,7 @@ impl Model for CrashModel {
                 pending_local_finish: true,
                 peer_inflight: false,
                 peer_reply: None,
+                peer_reply_lost: false,
                 parked: false,
                 daemon_crashed: false,
                 worker_crashed: false,
@@ -119,6 +122,9 @@ impl Model for CrashModel {
         }
         if s.peer_inflight && s.peer_accepted.is_some() && s.peer_reply.is_none() {
             out.push(Action::PeerReply);
+            if !s.peer_reply_lost {
+                out.push(Action::LosePeerReply);
+            }
         }
         if s.worker_up
             && s.receipt.is_none()
@@ -193,6 +199,16 @@ impl Model for CrashModel {
                 });
             }
             Action::PeerReply => n.peer_reply = s.peer_accepted,
+            Action::LosePeerReply => {
+                let (state, effects) =
+                    peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::LostAck);
+                if state != PeerFinishState::Deferred(PeerDeferral::Unknown) || !effects.is_empty()
+                {
+                    return None;
+                }
+                n.peer_inflight = false;
+                n.peer_reply_lost = true;
+            }
             Action::RecordReceipt => {
                 let ordinal = s.peer_reply.or_else(|| {
                     self.receipt_from_outbox
@@ -359,6 +375,9 @@ impl Model for CrashModel {
                 (s.daemon_up || !s.daemon_observed)
                     && (s.worker_up
                         || (!s.pending_local_finish && !s.peer_inflight && s.peer_reply.is_none()))
+            }),
+            Property::sometimes("peer_reply_loss_reachable", |_, s: &State| {
+                s.peer_reply_lost
             }),
             Property::sometimes("worker_pending_finish_crash_reachable", |_, s: &State| {
                 s.worker_pending_window
