@@ -356,7 +356,7 @@ impl RuntimeState {
                                     .get(&session_id)
                                     .is_some_and(|active| active.is_running()),
                             }),
-                            worker: None,
+                            worker: WorkerOwnerFacts::default(),
                         }) != ParkAdmission::Admit
                     {
                         return Err(ParkDeferred.into());
@@ -766,40 +766,48 @@ impl RuntimeState {
                 } else {
                     None
                 };
-                // The registry lock and one admission decision together
+                // The registry lock and the admission decision together
                 // serialize Park against lifecycle operations and worker
-                // replacement. Every fact is read first, then
-                // `park_admission` decides: a park never preempts a worker
-                // owner, it defers.
+                // replacement. A park never preempts a worker owner, it
+                // defers. `park_admission` decides after each fact, and a
+                // fact is read only once the earlier ones passed: the gate,
+                // then the durable intent, then the memory slot, then handoff
+                // admission.
                 let mut park_admission = None;
                 let admitted = if resumable {
                     None
                 } else if mode == AdmissionMode::HousekeepingPark {
+                    let defers = |worker: WorkerOwnerFacts| {
+                        child_park_machine::park_admission(&ParkAdmissionInput {
+                            owner: None,
+                            worker,
+                        }) != ParkAdmission::Admit
+                    };
+                    let mut facts = WorkerOwnerFacts::default();
                     let gate = self
                         .session_gate
                         .try_enter_foreground(&session_id, "park", origin);
-                    let restart_intent = match &gate {
-                        Ok(_) => {
-                            mj_controller::database::load_worker_restart(&session_id)?.is_some()
-                        }
-                        Err(_) => false,
-                    };
+                    facts.gate_admits = Some(gate.is_ok());
+                    if defers(facts) {
+                        return Err(ParkDeferred.into());
+                    }
+                    facts.restart_intent =
+                        Some(mj_controller::database::load_worker_restart(&session_id)?.is_some());
+                    if defers(facts) {
+                        return Err(ParkDeferred.into());
+                    }
                     let memory = self
                         .session_gate
                         .project_memory_sync_slot(&session_id)
                         .try_exclusive();
+                    facts.memory_slot_free = Some(memory.is_some());
+                    if defers(facts) {
+                        return Err(ParkDeferred.into());
+                    }
                     let work = admit();
-                    let decision = child_park_machine::park_admission(&ParkAdmissionInput {
-                        owner: None,
-                        worker: Some(WorkerOwnerFacts {
-                            gate_admits: gate.is_ok(),
-                            restart_intent,
-                            memory_slot_free: memory.is_some(),
-                            draining: work.is_err(),
-                        }),
-                    });
-                    match (decision, gate, memory, work) {
-                        (ParkAdmission::Admit, Ok(gate), Some(memory), Ok(work)) => {
+                    facts.draining = Some(work.is_err());
+                    match (defers(facts), gate, memory, work) {
+                        (false, Ok(gate), Some(memory), Ok(work)) => {
                             park_admission = Some((gate, memory));
                             Some(work)
                         }

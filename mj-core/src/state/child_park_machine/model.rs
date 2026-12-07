@@ -432,12 +432,14 @@ impl Child {
                 intent_queued: s.close_wait.is_some(),
                 lifecycle_running: s.lc != Lc::None,
             }),
-            worker: Some(WorkerOwnerFacts {
-                gate_admits,
-                restart_intent: s.intent.is_some() && self.mutant != Mutant::ParkPreemptsOwner,
-                memory_slot_free: true,
-                draining,
-            }),
+            worker: WorkerOwnerFacts {
+                gate_admits: Some(gate_admits),
+                restart_intent: Some(
+                    s.intent.is_some() && self.mutant != Mutant::ParkPreemptsOwner,
+                ),
+                memory_slot_free: Some(true),
+                draining: Some(draining),
+            },
         })
     }
 

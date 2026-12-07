@@ -61,8 +61,8 @@ pub struct ParkAdmissionInput {
     /// The lifecycle registry's view, read under the runtime owner lock
     /// before the request queues. `None` once the request is first in line.
     pub owner: Option<OwnerFacts>,
-    /// Read when the request is first in line: reading these takes resources.
-    pub worker: Option<WorkerOwnerFacts>,
+    /// Read when the request is first in line.
+    pub worker: WorkerOwnerFacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,17 +73,20 @@ pub struct OwnerFacts {
     pub lifecycle_running: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Each fact is `None` until the caller has read it. Reading a fact takes a
+/// resource or does I/O, so the caller asks in the order below and stops at the
+/// first `Defer`: a later fact is read only after the earlier ones passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WorkerOwnerFacts {
-    /// The recovery gate admitted a foreground entry: no foreground holder,
-    /// background holder (including a worker replacement) or relay lease.
-    pub gate_admits: bool,
-    /// A durable worker restart intent exists for the session.
-    pub restart_intent: bool,
-    /// The project-memory sync slot is free.
-    pub memory_slot_free: bool,
-    /// Handoff admission was refused because the daemon is draining.
-    pub draining: bool,
+    /// 1. The recovery gate admitted a foreground entry: no foreground
+    ///    holder, background holder (including a worker replacement) or relay lease.
+    pub gate_admits: Option<bool>,
+    /// 2. A durable worker restart intent exists for the session.
+    pub restart_intent: Option<bool>,
+    /// 3. The project-memory sync slot is free.
+    pub memory_slot_free: Option<bool>,
+    /// 4. Handoff admission was refused because the daemon is draining.
+    pub draining: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,6 +101,7 @@ pub enum DeferReason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParkAdmission {
+    /// Every fact given passes. With all facts given, the park is admitted.
     Admit,
     Defer(DeferReason),
 }
@@ -112,16 +116,14 @@ pub fn park_admission(input: &ParkAdmissionInput) -> ParkAdmission {
             return ParkAdmission::Defer(LifecycleRunning);
         }
     }
-    let Some(worker) = input.worker else {
-        return ParkAdmission::Admit;
-    };
-    if !worker.gate_admits {
+    let worker = input.worker;
+    if worker.gate_admits == Some(false) {
         ParkAdmission::Defer(GateRefused)
-    } else if worker.restart_intent {
+    } else if worker.restart_intent == Some(true) {
         ParkAdmission::Defer(WorkerRestartIntent)
-    } else if !worker.memory_slot_free {
+    } else if worker.memory_slot_free == Some(false) {
         ParkAdmission::Defer(MemorySyncBusy)
-    } else if worker.draining {
+    } else if worker.draining == Some(true) {
         ParkAdmission::Defer(Draining)
     } else {
         ParkAdmission::Admit
