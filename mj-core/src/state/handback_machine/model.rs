@@ -16,6 +16,13 @@ struct State {
     handbacks: BTreeMap<u8, u8>,
     receipts: BTreeMap<u8, u8>,
     ended: bool,
+    daemon_up: bool,
+    worker_up: bool,
+    daemon_crashed: bool,
+    worker_crashed: bool,
+    daemon_observed: bool,
+    query_reply: bool,
+    query_reply_lost: bool,
     reminder_sent: bool,
     reminder_running: bool,
     reminder_resolved: bool,
@@ -54,6 +61,13 @@ struct State {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
+    DaemonCrash,
+    RestartDaemon,
+    WorkerCrash,
+    RestartWorker,
+    QueryWorker,
+    QueryReply,
+    LoseQueryReply,
     CloseReview,
     ResolveQueue,
     Notice,
@@ -170,70 +184,86 @@ impl Model for HandbackModel {
             .flat_map(|unanswered| {
                 [false, true]
                     .into_iter()
-                    .map(move |review_open| (unanswered, review_open))
+                    .map(move |allow_not_news| (unanswered, allow_not_news))
             })
-            .flat_map(|(unanswered, review_open)| {
-                [false, true]
-                    .into_iter()
-                    .map(move |processes_alive| (unanswered, review_open, processes_alive))
+            .map(|(unanswered, allow_not_news)| State {
+                daemon_handback: None,
+                daemon_request_id: None,
+                local_request_id: None,
+                review_open: false,
+                queued: true,
+                daemon_report: None,
+                peer_report: None,
+                handbacks: BTreeMap::new(),
+                receipts: BTreeMap::new(),
+                ended: false,
+                daemon_up: true,
+                worker_up: true,
+                daemon_crashed: false,
+                worker_crashed: false,
+                daemon_observed: true,
+                query_reply: false,
+                query_reply_lost: false,
+                reminder_sent: false,
+                reminder_running: false,
+                reminder_resolved: false,
+                reminder_judged: false,
+                reminder_handback: false,
+                allow_not_news,
+                not_news: false,
+                peer_attempted: false,
+                peer_accepted: false,
+                peer_received: false,
+                ack_lost: false,
+                receipt_write_succeeded: false,
+                parent_keys: BTreeMap::new(),
+                parent_commands: BTreeMap::new(),
+                peer_inflight: false,
+                canceled_parent: false,
+                deliveries: 0,
+                evicted: false,
+                reconciled_after_eviction: false,
+                marked: false,
+                noticed: false,
+                plain: false,
+                correction: false,
+                pending: false,
+                unanswered,
+                discarded_seen: false,
+                outbox_carries_unanswered: false,
+                parent_turn_started: false,
+                parent_turn_ended: false,
+                parent_told_unanswered: false,
+                processes_alive: true,
+                parked: false,
+                park_unsafe: false,
+                stale_loaded: false,
+                stale_written: false,
             })
-            .flat_map(|(unanswered, review_open, processes_alive)| {
-                [false, true].into_iter().map(move |allow_not_news| {
-                    (unanswered, review_open, processes_alive, allow_not_news)
-                })
-            })
-            .map(
-                |(unanswered, review_open, processes_alive, allow_not_news)| State {
-                    daemon_handback: None,
-                    daemon_request_id: None,
-                    local_request_id: None,
-                    review_open,
-                    queued: true,
-                    daemon_report: None,
-                    peer_report: None,
-                    handbacks: BTreeMap::new(),
-                    receipts: BTreeMap::new(),
-                    ended: false,
-                    reminder_sent: false,
-                    reminder_running: false,
-                    reminder_resolved: false,
-                    reminder_judged: false,
-                    reminder_handback: false,
-                    allow_not_news,
-                    not_news: false,
-                    peer_attempted: false,
-                    peer_accepted: false,
-                    peer_received: false,
-                    ack_lost: false,
-                    receipt_write_succeeded: false,
-                    parent_keys: BTreeMap::new(),
-                    parent_commands: BTreeMap::new(),
-                    peer_inflight: false,
-                    canceled_parent: false,
-                    deliveries: 0,
-                    evicted: false,
-                    reconciled_after_eviction: false,
-                    marked: false,
-                    noticed: false,
-                    plain: false,
-                    correction: false,
-                    pending: false,
-                    unanswered,
-                    discarded_seen: false,
-                    outbox_carries_unanswered: false,
-                    parent_turn_started: false,
-                    parent_turn_ended: false,
-                    parent_told_unanswered: false,
-                    processes_alive,
-                    parked: false,
-                    park_unsafe: false,
-                    stale_loaded: false,
-                    stale_written: false,
-                },
-            )
             .collect()
     }
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
+        if s.daemon_up && !s.daemon_crashed && !s.parked {
+            out.push(Action::DaemonCrash);
+        }
+        if !s.daemon_up {
+            out.push(Action::RestartDaemon);
+        }
+        if s.worker_up && !s.worker_crashed && !s.parked {
+            out.push(Action::WorkerCrash);
+        }
+        if !s.worker_up {
+            out.push(Action::RestartWorker);
+        }
+        if s.daemon_up && s.worker_up && !s.daemon_observed && !s.query_reply {
+            out.push(Action::QueryWorker);
+        }
+        if s.daemon_up && s.query_reply {
+            out.push(Action::QueryReply);
+            if !s.query_reply_lost {
+                out.push(Action::LoseQueryReply);
+            }
+        }
         if s.review_open {
             out.push(Action::CloseReview);
         }
@@ -261,10 +291,16 @@ impl Model for HandbackModel {
         if s.allow_not_news && s.ended && !s.not_news {
             out.push(Action::NotNews);
         }
-        if s.ended && !s.parked && !s.peer_attempted && !s.reminder_running && !s.not_news {
+        if s.worker_up
+            && s.ended
+            && !s.parked
+            && !s.peer_attempted
+            && !s.reminder_running
+            && !s.not_news
+        {
             out.push(Action::PeerBegin);
         }
-        if s.peer_inflight {
+        if s.worker_up && s.peer_inflight {
             if s.peer_received {
                 out.push(Action::PeerReply);
                 out.push(Action::PeerLostAck);
@@ -274,13 +310,13 @@ impl Model for HandbackModel {
                 out.push(Action::PeerRefusal);
             }
         }
-        if s.ended && !s.reminder_running && !s.not_news {
+        if s.daemon_up && s.daemon_observed && s.ended && !s.reminder_running && !s.not_news {
             out.push(Action::Notice);
         }
-        if s.ended && !s.reminder_running && !s.not_news {
+        if s.daemon_up && s.daemon_observed && s.ended && !s.reminder_running && !s.not_news {
             out.push(Action::Reconcile);
         }
-        if s.pending {
+        if s.daemon_up && s.pending {
             out.push(Action::Deliver);
         }
         if self.eviction
@@ -297,7 +333,11 @@ impl Model for HandbackModel {
                 out.push(Action::CancelParentTurn);
             }
         }
-        if !s.parked && (!s.peer_inflight || self.mutant == Mutant::NoPeerAdmission) {
+        if s.daemon_up
+            && s.worker_up
+            && !s.parked
+            && (!s.peer_inflight || self.mutant == Mutant::NoPeerAdmission)
+        {
             out.push(Action::Park);
         }
         if self.mutant == Mutant::StaleNotice && s.noticed && !s.marked && !s.stale_loaded {
@@ -310,6 +350,42 @@ impl Model for HandbackModel {
     fn next_state(&self, s: &State, a: Action) -> Option<State> {
         let mut n = s.clone();
         match a {
+            Action::DaemonCrash => {
+                n.daemon_up = false;
+                n.daemon_crashed = true;
+                n.daemon_observed = false;
+                n.query_reply = false;
+            }
+            Action::RestartDaemon => n.daemon_up = true,
+            Action::WorkerCrash => {
+                n.worker_up = false;
+                n.worker_crashed = true;
+                if s.peer_inflight && s.peer_received {
+                    n.ack_lost = true;
+                }
+                n.peer_inflight = false;
+                if s.ended {
+                    n.peer_attempted = true;
+                }
+            }
+            Action::RestartWorker => n.worker_up = true,
+            Action::QueryWorker => n.query_reply = true,
+            Action::QueryReply => {
+                let image = ChildFinishImage {
+                    completed_ordinal: 1,
+                    noticed_turn: s.noticed.then_some(1),
+                    ..Default::default()
+                };
+                if !recover(&image).contains(&ChildEffect::EnqueueReport) {
+                    return None;
+                }
+                n.query_reply = false;
+                n.daemon_observed = true;
+            }
+            Action::LoseQueryReply => {
+                n.query_reply = false;
+                n.query_reply_lost = true;
+            }
             Action::DiscardedEarlierReport => n.discarded_seen = true,
             Action::CloseReview => n.review_open = false,
             Action::ResolveQueue => n.queued = false,
@@ -643,6 +719,11 @@ impl Model for HandbackModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         let mut props = vec![
+            Property::sometimes("daemon_crash_reachable", |_, s: &State| s.daemon_crashed),
+            Property::sometimes("worker_crash_reachable", |_, s: &State| s.worker_crashed),
+            Property::sometimes("query_reply_loss_reachable", |_, s: &State| {
+                s.query_reply_lost
+            }),
             Property::sometimes("reminder_handback_reachable", |_, s: &State| {
                 s.reminder_handback && s.parked
             }),
