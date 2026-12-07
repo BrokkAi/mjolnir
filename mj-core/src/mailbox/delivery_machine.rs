@@ -14,6 +14,11 @@ pub struct OutboxRow {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowEvent {
+    /// A direct peer acceptance, before an outbox attempt exists.
+    PeerAccepted {
+        command_id: String,
+        ordinal: u64,
+    },
     Accepted {
         command_id: String,
         ordinal: u64,
@@ -509,6 +514,20 @@ pub fn retry_ready(blocked_present: bool, sweep: bool) -> bool {
 /// Decide against the row read under the store writer's transaction.
 pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
     match event {
+        RowEvent::PeerAccepted {
+            command_id,
+            ordinal,
+        } if !row.accepted
+            && row.failure.is_none()
+            && row.attempt_id.is_none()
+            && row.accepted_command_id.is_none()
+            && row.accepted_ordinal.is_none() =>
+        {
+            RowDecision::Accepted {
+                command_id,
+                ordinal,
+            }
+        }
         RowEvent::Prune { reason } if !row.accepted => {
             if row.attempt_id.is_some() {
                 RowDecision::Uncertain { reason }

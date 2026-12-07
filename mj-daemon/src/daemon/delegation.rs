@@ -1032,40 +1032,39 @@ async fn settle_child(
         state.review_host().close_child(child_id);
         return Ok(ChildCompletion::Settled);
     }
-    if relation
-        .noticed_turn
-        .is_some_and(|turn| turn > outcome.completed_ordinal)
-    {
-        return Ok(ChildCompletion::Settled);
-    }
-    // A child that requested review and ended its turn is waiting for the
-    // verdict, not forgetting to hand back: no reminder, no notice, no park.
-    if review_open {
-        return Ok(ChildCompletion::AwaitingReview);
-    }
-    // A orchestrator with live depth-2 workers or undelivered finish mail is
-    // waiting for its children, not forgetting to hand back.
-    if relation.orchestrator {
+    use mj_core::state::handback_machine::{ChildEffect, ChildFinishImage, WaitReason, recover};
+    let mut image = ChildFinishImage {
+        noticed_turn: relation.noticed_turn,
+        completed_ordinal: outcome.completed_ordinal,
+        review_open,
+        orchestrator: relation.orchestrator,
+        handback_queued,
+        reminder_turn: mj_core::subagent::is_handback_reminder(&outcome.command_id),
+        ..Default::default()
+    };
+    let mut effects = recover(&image);
+    if effects.contains(&ChildEffect::CheckChildren) {
         let orchestrator_id = child_id.clone();
         let active = mj_core::runtime::spawn_blocking(move || {
             crate::server_runtime::api::orchestrator_active_children_sync(&orchestrator_id)
         })
         .await??;
-        if !active.is_empty() {
-            return Ok(ChildCompletion::AwaitingChildren);
-        }
+        image.active_children = Some(!active.is_empty());
+        effects = recover(&image);
     }
-    // As for a reviewer above, the queue owns a handback until the daemon has
-    // executed it. A handback can wait in the queue while the review host
-    // restores reviews, so the ended turn alone does not decide the report.
-    if handback_queued {
+    if effects.contains(&ChildEffect::Settled) {
+        return Ok(ChildCompletion::Settled);
+    }
+    if effects.contains(&ChildEffect::Wait(WaitReason::Review)) {
+        return Ok(ChildCompletion::AwaitingReview);
+    }
+    if effects.contains(&ChildEffect::Wait(WaitReason::Children)) {
+        return Ok(ChildCompletion::AwaitingChildren);
+    }
+    if effects.contains(&ChildEffect::Wait(WaitReason::Handback)) {
         return Ok(ChildCompletion::AwaitingHandback);
     }
-    // A reminder turn is judged every time: whether its child is held depends
-    // on the worker's liveness, which changes without a new turn.
-    if relation.noticed_turn != Some(outcome.completed_ordinal)
-        || mj_core::subagent::is_handback_reminder(&outcome.command_id)
-    {
+    if effects.contains(&ChildEffect::Remind) {
         let nudge = backend
             .remind_subagent_to_hand_back(
                 &child_id,
@@ -1138,14 +1137,16 @@ async fn settle_child(
     // Stopping the child stops the processes it started. Its parent may answer
     // "continue" to the report it just received, so the park waits for the end
     // of the parent turn that received it.
-    if backend
+    let wait_for_parent = backend
         .park_waits_for_parent_turn(
             &relation.parent_session_id,
             &child_id,
             outcome.completed_ordinal,
             liveness.as_ref(),
         )
-        .await?
+        .await?;
+    if mj_core::state::handback_machine::park_effect(wait_for_parent)
+        == ChildEffect::ParkAfterParentTurn
     {
         return Ok(ChildCompletion::ParkAfterParentTurn {
             parent: relation.parent_session_id,

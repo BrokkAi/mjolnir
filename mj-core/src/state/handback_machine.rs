@@ -21,27 +21,46 @@ pub enum FinishSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalDeferReason {
+    Busy,
+    Review,
+    Unfinished,
+    HandbackRequired,
+    ResumedMessage,
+    EmptyWake,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalFinish {
     Report { source: FinishSource },
-    DeferToDaemon,
+    DeferToDaemon(LocalDeferReason),
 }
 
 pub fn local_finish_decision(facts: &LocalTurnFacts) -> LocalFinish {
-    if facts.busy
-        || facts.review_open
-        || facts.unfinished
-        || (facts.handback_required && !facts.has_handback)
-        || (!facts.has_handback && (facts.resumed_message || facts.empty_mailbox_wake))
-    {
-        LocalFinish::DeferToDaemon
+    let reason = if facts.busy {
+        Some(LocalDeferReason::Busy)
+    } else if facts.review_open {
+        Some(LocalDeferReason::Review)
+    } else if facts.unfinished {
+        Some(LocalDeferReason::Unfinished)
+    } else if facts.handback_required && !facts.has_handback {
+        Some(LocalDeferReason::HandbackRequired)
+    } else if !facts.has_handback && facts.resumed_message {
+        Some(LocalDeferReason::ResumedMessage)
+    } else if !facts.has_handback && facts.empty_mailbox_wake {
+        Some(LocalDeferReason::EmptyWake)
     } else {
-        LocalFinish::Report {
+        None
+    };
+    match reason {
+        Some(reason) => LocalFinish::DeferToDaemon(reason),
+        None => LocalFinish::Report {
             source: if facts.has_handback {
                 FinishSource::Handback
             } else {
                 FinishSource::LastMessage
             },
-        }
+        },
     }
 }
 
@@ -138,5 +157,195 @@ pub fn peer_finish_step(
             vec![PeerEffect::RecordReceipt(ordinal)],
         ),
         PeerOutcome::Refused | PeerOutcome::LostAck => (PeerFinishState::Deferred, Vec::new()),
+    }
+}
+
+/// Facts gathered at a single settlement decision point.
+#[derive(Debug, Clone, Default)]
+pub struct ChildFinishImage {
+    pub noticed_turn: Option<u64>,
+    pub completed_ordinal: u64,
+    pub review_open: bool,
+    pub orchestrator: bool,
+    pub active_children: Option<bool>,
+    pub handback_queued: bool,
+    pub reminder_turn: bool,
+    pub reported_finish: Option<crate::subagent::SubagentFinishIdentity>,
+    pub reviewer: bool,
+    pub folded: bool,
+    pub newer: bool,
+    pub plain_exists: bool,
+    pub correction_exists: bool,
+    pub confirmed_ordinal: Option<u64>,
+    pub unanswered: bool,
+    pub peer_possible: bool,
+    pub plain_key: String,
+    pub correction_key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitReason {
+    Review,
+    Children,
+    Handback,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChildEffect {
+    Remind,
+    HoldFollowUp,
+    RecordReminderFailed,
+    MarkNoticed,
+    EnqueueReport,
+    Wait(WaitReason),
+    CheckChildren,
+    RetryPark,
+    ParkAfterParentTurn,
+    Park,
+    Settled,
+}
+
+pub fn settle_child_step(image: &ChildFinishImage) -> Vec<ChildEffect> {
+    if image
+        .noticed_turn
+        .is_some_and(|turn| turn > image.completed_ordinal)
+    {
+        return vec![ChildEffect::Settled];
+    }
+    if image.review_open {
+        return vec![ChildEffect::Wait(WaitReason::Review)];
+    }
+    if image.orchestrator {
+        match image.active_children {
+            None => return vec![ChildEffect::CheckChildren],
+            Some(true) => return vec![ChildEffect::Wait(WaitReason::Children)],
+            Some(false) => {}
+        }
+    }
+    if image.handback_queued {
+        return vec![ChildEffect::Wait(WaitReason::Handback)];
+    }
+    if image.noticed_turn != Some(image.completed_ordinal) || image.reminder_turn {
+        vec![
+            ChildEffect::Remind,
+            ChildEffect::MarkNoticed,
+            ChildEffect::EnqueueReport,
+        ]
+    } else {
+        vec![ChildEffect::EnqueueReport]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettlementPlan {
+    Skip,
+    InsertAccepted { ordinal: u64 },
+    InsertPending { key: String },
+}
+
+pub fn settlement_plan(
+    image: &ChildFinishImage,
+    identity: &crate::subagent::SubagentFinishIdentity,
+) -> SettlementPlan {
+    if image.reviewer
+        || image.reported_finish.as_ref() == Some(identity)
+        || image.folded
+        || image.newer
+    {
+        return SettlementPlan::Skip;
+    }
+    if let Some(ordinal) = image.confirmed_ordinal
+        && !image.unanswered
+    {
+        return if image.plain_exists {
+            SettlementPlan::Skip
+        } else {
+            SettlementPlan::InsertAccepted { ordinal }
+        };
+    }
+    if image.plain_exists || image.correction_exists {
+        return SettlementPlan::Skip;
+    }
+    let correction = image.unanswered && (image.confirmed_ordinal.is_some() || image.peer_possible);
+    SettlementPlan::InsertPending {
+        key: if correction {
+            image.correction_key.clone()
+        } else {
+            image.plain_key.clone()
+        },
+    }
+}
+
+pub type DurableChildImage = ChildFinishImage;
+pub fn recover(durable: &DurableChildImage) -> Vec<ChildEffect> {
+    settle_child_step(durable)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReminderAdmission {
+    FollowUpSent,
+    NotOwed,
+    InspectReport,
+}
+pub fn reminder_admission(handback_tool: bool, in_flight: &[String]) -> ReminderAdmission {
+    if handback_tool
+        && in_flight
+            .iter()
+            .any(|id| crate::subagent::hold_follow_up_of(id).is_some())
+    {
+        ReminderAdmission::FollowUpSent
+    } else if !handback_tool || !in_flight.is_empty() {
+        ReminderAdmission::NotOwed
+    } else {
+        ReminderAdmission::InspectReport
+    }
+}
+
+pub fn report_turn_ended(
+    key: &str,
+    accepted_ordinal: Option<u64>,
+    parent: Option<&crate::state::ManagedSessionSnapshot>,
+) -> bool {
+    let (Some(accepted), Some(snapshot)) = (accepted_ordinal, parent) else {
+        return false;
+    };
+    snapshot.operational.latest_ordinal >= accepted
+        && !snapshot
+            .operational
+            .undelivered_mailbox_event_keys
+            .iter()
+            .any(|undelivered| undelivered == key)
+        && matches!(
+            snapshot.materialized.execution,
+            crate::state::MaterializedExecutionState::Idle
+        )
+        && snapshot.materialized.active_turn.is_none()
+        && snapshot.materialized.queued_prompts.is_empty()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishDisposition {
+    NotFinished,
+    Reported,
+    Ready,
+}
+pub fn finish_disposition(
+    identity_present: bool,
+    reported: bool,
+    handback_pending: bool,
+) -> FinishDisposition {
+    if handback_pending || !identity_present {
+        FinishDisposition::NotFinished
+    } else if reported {
+        FinishDisposition::Reported
+    } else {
+        FinishDisposition::Ready
+    }
+}
+
+pub fn park_effect(wait_for_parent: bool) -> ChildEffect {
+    if wait_for_parent {
+        ChildEffect::ParkAfterParentTurn
+    } else {
+        ChildEffect::Park
     }
 }

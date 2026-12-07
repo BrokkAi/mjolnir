@@ -3134,13 +3134,17 @@ impl ApiBackend {
                 let handback_pending = child.identity.is_some()
                     && child.relation.reported_finish.as_ref() != child.identity.as_ref()
                     && self.child_handback_pending(&id).await?;
-                match &child.identity {
-                    _ if handback_pending => ChildDisposition::NotFinished,
-                    None => ChildDisposition::NotFinished,
-                    Some(identity) if child.relation.reported_finish.as_ref() == Some(identity) => {
-                        ChildDisposition::Reported
-                    }
-                    Some(_) => {
+                use mj_core::state::handback_machine::{FinishDisposition, finish_disposition};
+                match finish_disposition(
+                    child.identity.is_some(),
+                    child.identity.as_ref().is_some_and(|identity| {
+                        child.relation.reported_finish.as_ref() == Some(identity)
+                    }),
+                    handback_pending,
+                ) {
+                    FinishDisposition::NotFinished => ChildDisposition::NotFinished,
+                    FinishDisposition::Reported => ChildDisposition::Reported,
+                    FinishDisposition::Ready => {
                         ready.push(child);
                         continue;
                     }
@@ -3470,18 +3474,11 @@ impl ApiBackend {
         in_flight: &[String],
         turn_imminent_until_ms: Option<i64>,
     ) -> Result<ReportNudge> {
-        // A prompt already queued or running is the child's next task; its
-        // report supersedes this turn's. A queued hold follow-up stays judged:
-        // if the queue drops it, the next observation sends it again.
-        if handback_tool
-            && in_flight
-                .iter()
-                .any(|id| mj_core::subagent::hold_follow_up_of(id).is_some())
-        {
-            return Ok(ReportNudge::FollowUpSent);
-        }
-        if !handback_tool || !in_flight.is_empty() {
-            return Ok(ReportNudge::NotOwed);
+        use mj_core::state::handback_machine::{ReminderAdmission, reminder_admission};
+        match reminder_admission(handback_tool, in_flight) {
+            ReminderAdmission::FollowUpSent => return Ok(ReportNudge::FollowUpSent),
+            ReminderAdmission::NotOwed => return Ok(ReportNudge::NotOwed),
+            ReminderAdmission::InspectReport => {}
         }
         let report = blocking("load sub-agent report", {
             let child_id = child_session_id.to_owned();
@@ -3877,21 +3874,7 @@ fn report_turn_ended(
     accepted_ordinal: Option<u64>,
     parent: Option<&mj_core::state::ManagedSessionSnapshot>,
 ) -> bool {
-    let (Some(accepted), Some(snapshot)) = (accepted_ordinal, parent) else {
-        return false;
-    };
-    snapshot.operational.latest_ordinal >= accepted
-        && !snapshot
-            .operational
-            .undelivered_mailbox_event_keys
-            .iter()
-            .any(|undelivered| undelivered == key)
-        && matches!(
-            snapshot.materialized.execution,
-            MaterializedExecutionState::Idle
-        )
-        && snapshot.materialized.active_turn.is_none()
-        && snapshot.materialized.queued_prompts.is_empty()
+    mj_core::state::handback_machine::report_turn_ended(key, accepted_ordinal, parent)
 }
 
 /// What a child owes before its report can go to the parent, after the prompt
