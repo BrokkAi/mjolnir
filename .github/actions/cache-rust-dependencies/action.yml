@@ -16,6 +16,10 @@ inputs:
     description: Restore the shared lane cache without writing a new cache entry
     required: false
     default: 'false'
+  cache-on-failure:
+    description: Save compiled dependencies even when a later step fails (leave false on cancellable build-only jobs so mid-compile cancellations cannot poison the cache key)
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -31,9 +35,7 @@ runs:
         shared-key: ${{ inputs.lane }}
         workspaces: ${{ inputs.workspaces }}
         cache-targets: ${{ inputs.cache-targets }}
-        # Dependencies are compiled before the tests run, so they are worth
-        # keeping when the tests then fail.
-        cache-on-failure: true
+        cache-on-failure: ${{ inputs.cache-on-failure }}
         # Pull requests, tags, and reader jobs read master's cache without
         # writing duplicate or partial entries that count against the 10GB cap.
         save-if: ${{ inputs.read-only != 'true' && github.ref == 'refs/heads/master' }}

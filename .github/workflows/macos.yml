@@ -46,6 +46,7 @@ jobs:
     - uses: ./.github/actions/cache-rust-dependencies
       with:
         lane: ci-macos-arm64
+        cache-on-failure: 'true'
 
     - name: Run Clippy lints
       run: cargo clippy --all-targets --features brokk-mjolnir/test-hooks -- -D warnings
