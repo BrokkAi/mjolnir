@@ -527,6 +527,13 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 		if err != nil {
 			return ReviewerLaunch{}, err
 		}
+		// mcode's session instructions ride on the supervisor's arguments;
+		// the reviewer judges that session and must not inherit them.
+		if spec.Harness == core.HarnessKindMcode {
+			if index := slices.Index(supervisor.Args, "--append-system-prompt-file"); index >= 0 {
+				supervisor.Args = slices.Delete(supervisor.Args, index, min(index+2, len(supervisor.Args)))
+			}
+		}
 		if supervisor.Environment, err = reviewerEnvironment(spec.Harness, supervisor.Environment); err != nil {
 			return ReviewerLaunch{}, err
 		}
