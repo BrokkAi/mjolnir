@@ -138,12 +138,6 @@ const (
 )
 
 func replaces(policy installPolicy, kind HarnessKind, current *CredentialSnapshot, currentBytes []byte, incoming *CredentialSnapshot, incomingBytes []byte) bool {
-	if kind == HarnessKindMcode &&
-		current.LoginEpoch != nil &&
-		incoming.LoginEpoch != nil &&
-		*current.LoginEpoch != *incoming.LoginEpoch {
-		return policy == installPolicySessionCopy
-	}
 	if Reconcile(current, incoming) == SyncActionPull {
 		return policy == installPolicySessionCopy ||
 			CredentialHoldsRefreshToken(kind, incomingBytes) ||
@@ -184,9 +178,6 @@ func installCredentials(ctx context.Context, kind HarnessKind, path string, byte
 	if err := ValidateCredentialPayload(kind, bytes); err != nil {
 		return CredentialInstall{}, err
 	}
-	if kind == HarnessKindMcode {
-		return installMcodeCredentials(kind, path, bytes, policy)
-	}
 	guard, err := CredentialWriteGuardAcquire(ctx, kind, path)
 	if err != nil {
 		return CredentialInstall{}, err
@@ -203,42 +194,6 @@ func installCredentials(ctx context.Context, kind HarnessKind, path string, byte
 	incoming := CredentialSnapshotOf(kind, bytes)
 	if replaces(policy, kind, &current, currentBytes, &incoming, bytes) {
 		if err := WriteCredentialFile(kind, path, bytes); err != nil {
-			return CredentialInstall{}, err
-		}
-		return CredentialInstall{Snapshot: incoming, Installed: true}, nil
-	}
-	return CredentialInstall{Snapshot: current, Installed: false}, nil
-}
-
-// installMcodeCredentials is installCredentials for mcode, whose login is a
-// pair of files under mcode's own lock.
-func installMcodeCredentials(kind HarnessKind, path string, bytes []byte, policy installPolicy) (CredentialInstall, error) {
-	lock, err := mcodeLockAcquire(path)
-	if err != nil {
-		return CredentialInstall{}, err
-	}
-	defer lock.Release()
-	currentBytes, err := mcodeReadLocked(path)
-	if err != nil {
-		return CredentialInstall{}, err
-	}
-	if currentBytes == nil {
-		currentBytes = []byte{}
-	}
-	current := CredentialSnapshotAbsent()
-	if len(currentBytes) != 0 {
-		current = CredentialSnapshotOf(kind, currentBytes)
-	}
-	incoming := CredentialSnapshotOf(kind, bytes)
-	installed := replaces(policy, kind, &current, currentBytes, &incoming, bytes)
-	if installed {
-		if err := lock.Check(); err != nil {
-			return CredentialInstall{}, err
-		}
-		if err := mcodeWriteLocked(lock, path, bytes); err != nil {
-			return CredentialInstall{}, err
-		}
-		if err := lock.Check(); err != nil {
 			return CredentialInstall{}, err
 		}
 		return CredentialInstall{Snapshot: incoming, Installed: true}, nil

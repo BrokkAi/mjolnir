@@ -434,14 +434,11 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 	if err := copyReloadOverlay(filepath.Join(candidate, "profile"), home); err != nil {
 		return manifest, err
 	}
-	// launchHarness is the candidate's harness where it is read (Unix).
-	var launchHarness core.HarnessKind
 	if runtime.GOOS != "windows" {
 		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json"))
 		if err != nil {
 			return manifest, err
 		}
-		launchHarness = launch.Harness
 		startup, err := os.Getwd()
 		if err != nil {
 			return manifest, err
@@ -477,11 +474,6 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 			return manifest, err
 		}
 		if err := core.SyncDirectory(filepath.Dir(marker)); err != nil {
-			return manifest, err
-		}
-	}
-	if runtime.GOOS != "windows" && launchHarness == core.HarnessKindMcode {
-		if err := core.RelocateStagedMcodeCredential(filepath.Join(home, launchHarness.CredentialFileName())); err != nil {
 			return manifest, err
 		}
 	}
@@ -1104,9 +1096,6 @@ func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord, m
 		}
 		if err := core.RejectSymlinks(home, login.LoginRelativePath, true); err != nil {
 			return err
-		}
-		if login.Harness == core.HarnessKindMcode {
-			return core.WriteCredentialFile(login.Harness, path, retiredCopy)
 		}
 		return atomicPrivateWrite(path, retiredCopy)
 	}

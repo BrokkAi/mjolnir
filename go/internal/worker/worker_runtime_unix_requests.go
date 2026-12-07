@@ -1219,7 +1219,6 @@ func credentialStatePayload(snapshot *core.CredentialSnapshot) core.RelayRespons
 		Present:          snapshot.Present,
 		Fingerprint:      snapshot.Fingerprint,
 		FreshnessEpochMs: snapshot.FreshnessEpochMs,
-		LoginEpoch:       snapshot.LoginEpoch,
 	}
 }
 

@@ -4060,10 +4060,9 @@ func (v RelayResponsePayloadCpuUsage) MarshalJSON() ([]byte, error) {
 }
 
 type RelayResponsePayloadCredentialState struct {
-	Present          bool    `json:"present"`
-	Fingerprint      string  `json:"fingerprint"`
-	FreshnessEpochMs *int64  `json:"freshness_epoch_ms"`
-	LoginEpoch       *string `json:"login_epoch,omitempty"`
+	Present          bool   `json:"present"`
+	Fingerprint      string `json:"fingerprint"`
+	FreshnessEpochMs *int64 `json:"freshness_epoch_ms"`
 }
 
 func (RelayResponsePayloadCredentialState) isRelayResponsePayload() {}

@@ -208,11 +208,6 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 		// DSH owns its native home, but a session starts with only the
 		// generated instructions and inert skills tree below. Its API key is
 		// resolved into the launch environment, not copied from DSH's store.
-	case core.HarnessKindMcode:
-		entries = []profileConfigurationEntry{
-			{"config.yaml", false},
-			{"preferences", false},
-		}
 	}
 	entries = append(entries, profileConfigurationEntry{harness.AgentInstructionsFile(), false})
 	for _, directory := range harness.SyncedSkillDirs() {
@@ -291,16 +286,17 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 		}
 	}
 	if harness == core.HarnessKindMcode {
-		marker := harness.CredentialFileName()
-		snapshot, bytes, err := core.ReadCredentialFile(harness, pathJoin(source, marker))
-		if err != nil {
-			return err
+		if err := os.WriteFile(pathJoin(destination, "config.yaml"),
+			[]byte("minimax_api:\n  apiKey: '${MINIMAX_API_KEY}'\nminimaxModelSource: minimax_api_key\ndefaultModel: minimax_api/MiniMax-M4\n"), 0o666); err != nil {
+			return rustIOError(err)
 		}
-		if snapshot.Present {
-			stagedCopy := core.CredentialCopyForHarness(harness, bytes)
-			if err := core.WriteCredentialFile(harness, pathJoin(destination, marker), stagedCopy); err != nil {
-				return err
-			}
+		preferences := pathJoin(destination, "preferences")
+		if err := os.MkdirAll(preferences, 0o777); err != nil {
+			return rustIOError(err)
+		}
+		if err := os.WriteFile(pathJoin(preferences, "mcode-region.json"),
+			[]byte(`{"version":1,"regions":{"prod":"en"},"updatedAtMs":0}`), 0o666); err != nil {
+			return rustIOError(err)
 		}
 	}
 	if err := stageLayeredSkills(harness, skillSources, destination); err != nil {

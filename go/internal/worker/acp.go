@@ -1335,16 +1335,6 @@ func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io
 // ctx is the runtime's shutdown signal.
 func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
 	launch := spec.Clone()
-	if launch.Harness == core.HarnessKindMcode {
-		home, ok := launch.Environment[launch.Harness.HomeEnv()]
-		if !ok {
-			return nil, errors.New("mcode profile home is missing")
-		}
-		marker := core.Join(home, launch.Harness.CredentialFileName())
-		if err := core.RelocateStagedMcodeCredential(marker); err != nil {
-			return nil, err
-		}
-	}
 	if launch.Harness.KeepsLoginsInDatabase() {
 		imported, err := importedLoginsPrepare(launch.Environment)
 		if err != nil {

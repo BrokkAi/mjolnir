@@ -977,7 +977,7 @@ func (k HarnessKind) CredentialFileName() string {
 	case HarnessKindAntigravity:
 		return "antigravity-cli/antigravity-oauth-token"
 	case HarnessKindMcode:
-		return "auth/prod/en/mcode-public/auth.json"
+		return "auth.json"
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
@@ -1027,8 +1027,11 @@ func (k HarnessKind) KeepsLoginsInDatabase() bool { return k == HarnessKindOpenC
 // harness that has no login of its own. Every profile of such a harness
 // authenticates with AuthSchemeApiKey.
 func (k HarnessKind) APIKeyVariable() (string, bool) {
-	if k == HarnessKindDsh {
+	switch k {
+	case HarnessKindDsh:
 		return "DEEPSEEK_API_KEY", true
+	case HarnessKindMcode:
+		return "MINIMAX_API_KEY", true
 	}
 	return "", false
 }
