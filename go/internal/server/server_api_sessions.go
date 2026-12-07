@@ -4,22 +4,63 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // sessionWorkingContext is `GET /api/v1/sessions/{session_id}/working-context`:
 // a client.SessionWorkingContext. Extractors: Path<String>.
 func sessionWorkingContext(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs session_working_context")
+	sessionID := r.PathValue("session_id")
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	working, err := backend.SessionWorkingContext(ctx, sessionID)
+	if err != nil {
+		return nil, ApiFailureUnavailable(fmt.Sprintf("working context probe failed: %v", err))
+	}
+	if working == nil {
+		return nil, ApiFailureNotFound("no session " + sessionID)
+	}
+	return JSONResponse(http.StatusOK, working), nil
 }
 
 // sessionGitStatus is `GET /api/v1/sessions/{session_id}/git-status`: a
 // core.SessionGitStatus. Extractors: Path<String>.
 func sessionGitStatus(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs session_git_status")
+	sessionID := r.PathValue("session_id")
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	status, err := backend.SessionGitStatus(ctx, sessionID)
+	if err != nil {
+		return nil, ApiFailureUnavailable(fmt.Sprintf("git status probe failed: %v", err))
+	}
+	if status == nil {
+		return nil, ApiFailureNotFound("no session " + sessionID)
+	}
+	return JSONResponse(http.StatusOK, status), nil
 }
 
 // stopBackgroundTask asks the live session actor to stop one task the current
@@ -29,29 +70,230 @@ func sessionGitStatus(ctx context.Context, state *serverState, r *http.Request) 
 // (`POST /api/v1/sessions/{session_id}/background-tasks/stop`). Extractors:
 // Path<String>, HeaderMap, Json<StopBackgroundTaskRequest>.
 func stopBackgroundTask(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs stop_background_task")
+	sessionID := r.PathValue("session_id")
+	request, err := ExtractJSON[StopBackgroundTaskRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	// Task ids are opaque provider ids (the worker currently uses values such
+	// as `terminal:<id>`), so they do not use the config id alphabet. The
+	// request is still bounded and must name a task in the current snapshot.
+	if request.BackgroundTaskID == "" || len(request.BackgroundTaskID) > 256 {
+		return nil, ApiFailureBadRequest("invalid background task id")
+	}
+	// Terminal controls can also name native agents, which are absent from
+	// the viewer's task list. The actor validates those and stale task IDs.
+	if !loopbackAuthenticated(state, r.Header) {
+		snapshot := state.snapshotRx.Borrow()
+		session, err := requireSessionRecord(&snapshot, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		index := slices.IndexFunc(session.BackgroundTasks, func(task ViewerBackgroundTask) bool {
+			return task.ID == request.BackgroundTaskID
+		})
+		if index < 0 {
+			return nil, ApiFailureConflict("background task is no longer running")
+		}
+		if !session.BackgroundTasks[index].CanStop {
+			return nil, ApiFailureConflict("background task cannot be stopped")
+		}
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	stopped, err := backend.StopBackgroundTask(ctx, sessionID, request.BackgroundTaskID)
+	if err != nil {
+		return nil, err
+	}
+	if !stopped.Failed {
+		return StatusResponse(http.StatusAccepted), nil
+	}
+	switch stopped.Err {
+	case BackgroundTaskStopFailureSessionUnavailable:
+		return nil, NewApiFailure(http.StatusServiceUnavailable, "the live session is unavailable")
+	default:
+		// BackgroundTaskStopFailureProvider and BackgroundTaskStopFailureInternal.
+		return nil, NewApiFailure(http.StatusInternalServerError, "the provider could not stop this background task")
+	}
 }
 
 // listSessions is `GET /api/v1/sessions`: a SessionListResponse. Extractors:
 // Query<SessionListQuery> (deny_unknown_fields).
 func listSessions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs list_sessions")
+	query, err := ExtractQuery[SessionListQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	loginErrors := map[string]string{}
+	if state.subagent != nil {
+		loginErrors, err = state.subagent.ProfileLoginErrors()
+		if err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+	}
+	snapshot := state.snapshotRx.Borrow()
+	sessions := make([]ApiSession, 0, snapshot.Sessions.Len())
+	for record := range snapshot.Sessions.Iter() {
+		if !query.All && record.isSubagentSession {
+			continue
+		}
+		if query.WorkspaceID != nil && record.WorkspaceID != *query.WorkspaceID {
+			continue
+		}
+		session := ApiSessionFromViewer(record)
+		if loginError, found := loginErrors[session.ProfileID]; found {
+			session.ProfileLoginError = &loginError
+		}
+		sessions = append(sessions, session)
+	}
+	return JSONResponse(http.StatusOK, SessionListResponse{Sessions: sessions}), nil
 }
 
 // getSession is `GET /api/v1/sessions/{session_id}`: an ApiSession.
 // Extractors: Path<String>.
 func getSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs get_session")
+	sessionID := r.PathValue("session_id")
+	var session ApiSession
+	var enforcement *core.ExecutionEnforcement
+	{
+		snapshot := state.snapshotRx.Borrow()
+		record, err := requireSessionRecord(&snapshot, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		session = ApiSessionFromViewer(record)
+		// Like the public session error, this omits raw runtime errors that
+		// can contain hostnames and paths. Publish the stages and relay state.
+		session.Operation = nil
+		if record.Operation != nil {
+			operation := *record.Operation
+			operation.Notice = nil
+			session.Operation = &operation
+		}
+		session.Relay = nil
+		if record.RelayState != nil {
+			session.Relay = &RelayHealth{State: *record.RelayState}
+		}
+		enforcement = record.ExecutionEnforcement
+	}
+	if backend, err := backend(state); err == nil {
+		session.LiveCheckpointPublishedAt, err = backend.LiveCheckpointPublishedAt(ctx, sessionID)
+		if err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+		loginErrors, err := backend.ProfileLoginErrors()
+		if err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+		session.ProfileLoginError = nil
+		if loginError, found := loginErrors[session.ProfileID]; found {
+			session.ProfileLoginError = &loginError
+		}
+		turn, err := backend.TurnState(ctx, sessionID)
+		if err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+		if turn != nil && turn.LastTurnOutcome != nil {
+			if diagnostic := turn.LastTurnOutcome.Diagnostic; diagnostic != nil {
+				copied := *diagnostic
+				session.LastTurnDiagnostic = &copied
+			}
+			outcome := apiTurnOutcome(*turn.LastTurnOutcome)
+			session.LastTurnOutcome = &outcome
+		}
+		handle, err := backend.SessionHandle(ctx, sessionID)
+		if err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+		if handle != nil {
+			view := handle.View()
+			if view.Snapshot != nil {
+				operational := view.Snapshot.Operational.Get()
+				// Use the setter's live configuration source; the dashboard can lag.
+				harness, err := core.ParseHarnessKind(session.HarnessKind)
+				if err != nil {
+					return nil, ApiFailureFromError(err)
+				}
+				options := SessionConfigView(harness, operational)
+				FilterPolicyConfigOptions(&options, enforcement, operational.ConfigOptions)
+				if len(operational.ConfigOptions) > 0 {
+					session.ConfigOptions = options
+				}
+				if view.Connected {
+					work := sessionruntime.ApiBackgroundWorkFrom(operational)
+					session.BackgroundWork = &work
+					if operational.Assessment != nil {
+						assessment := core.SummaryFrom(operational.Assessment)
+						session.Assessment = &assessment
+					}
+				}
+			}
+		}
+	}
+	return JSONResponse(http.StatusOK, session), nil
 }
 
 // newSessionAllocation uses the same resolved default as the viewer's create
 // form, with any explicit CPU or memory overrides supplied by the caller.
 func newSessionAllocation(state *serverState, targetID string, cpus, memoryBytes *uint64) (*core.SessionResourceAllocation, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs new_session_allocation")
+	snapshot := state.snapshotRx.Borrow()
+	target, err := requireLaunchableTarget(&snapshot, targetID)
+	if err != nil {
+		return nil, err
+	}
+	if target.DefaultResourceAllocation != nil {
+		if container, ok := (*target.DefaultResourceAllocation).(core.SessionResourceAllocationContainer); ok {
+			if cpus != nil {
+				container.Cpus = *cpus
+			}
+			if memoryBytes != nil {
+				container.MemoryBytes = *memoryBytes
+			}
+			allocation := core.SessionResourceAllocation(container)
+			return &allocation, nil
+		}
+	}
+	if cpus == nil && memoryBytes == nil {
+		return nil, nil
+	}
+	return nil, ApiFailureBadRequest(fmt.Sprintf(
+		"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID))
 }
 
-func discoverProject(ctx context.Context, directory, targetID string) (bundleID string, discovered bool, err error) {
-	panic("unported: mj-server/src/server/api/sessions.rs discover_project")
+// discoverProject finds the project source of a directory on the controller
+// host, and whether credentials were stripped from its remote URL.
+func discoverProject(ctx context.Context, directory, targetID string) (source string, stripped bool, err error) {
+	if err := core.ValidateAbsoluteInput(directory); err != nil {
+		return "", false, ApiFailureBadRequest(fmt.Sprintf("invalid project_directory: %v", err))
+	}
+	type lookup struct {
+		source   string
+		stripped bool
+		err      error
+	}
+	found, err := core.SpawnBlockingIn(ctx, func() lookup {
+		executor := core.ProcessExecutor{}
+		resolved, err := buildcache.ResolveTargetInputPath(core.TargetTemplateLocalBare{}, directory, executor)
+		if err != nil {
+			return lookup{err: err}
+		}
+		source, stripped, err := core.DiscoverProjectSource(resolved, executor)
+		return lookup{source: source, stripped: stripped, err: err}
+	}).Join(ctx)
+	if err != nil {
+		return "", false, ApiFailureUnavailable(fmt.Sprintf("project lookup failed: %v", err))
+	}
+	if found.err != nil {
+		return "", false, ApiFailureBadRequest(fmt.Sprintf(
+			"Could not discover a project in %s for target %s: %v. Supply a bundle_id, or use a bare target to open the directory.",
+			directory, core.RustDebugString(targetID), found.err))
+	}
+	return found.source, found.stripped, nil
 }
 
 // startSession creates a session, and hands its first prompt to the backend
@@ -64,7 +306,267 @@ func discoverProject(ctx context.Context, directory, targetID string) (bundleID 
 // Json<StartSessionRequest> (deny_unknown_fields, review decoded with
 // deserializeAPISessionReview); it answers 201 with a StartSessionResponse.
 func startSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs start_session")
+	request, err := ExtractJSON[StartSessionRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	if request.Prompt != nil {
+		if err := validatePromptText(*request.Prompt, false); err != nil {
+			return nil, err
+		}
+	}
+	profileHint, targetID, err := resolveLaunch(state, &request)
+	if err != nil {
+		return nil, err
+	}
+	// An unnamed profile plus a named model is the CLI's model-first path.
+	// Consider every configured, usable profile; a saved default profile is
+	// only the ordering anchor for candidates without a usable draw weight.
+	// A reservation not committed to a session is released.
+	var modelSelection *SubagentSelection
+	committed := false
+	defer func() {
+		if modelSelection != nil && !committed {
+			modelSelection.Reservation.CommitSession(nil)
+		}
+	}()
+	if request.ProfileID == nil {
+		switch {
+		case request.Model != nil:
+			selection, err := resolveSessionModelProfileSelection(ctx, backend, profileHint, *request.Model, request.Effort)
+			if err != nil {
+				return nil, err
+			}
+			modelSelection = &selection
+		case request.Effort == nil:
+			subagents, err := backend.SubagentConfig(ctx)
+			if err != nil {
+				return nil, ApiFailureFromError(err)
+			}
+			if subagents.PrimaryConfigured() {
+				selection, err := ResolvePrimarySessionSelection(ctx, backend, profileHint, subagents.PrimaryChoices())
+				if err != nil {
+					return nil, err
+				}
+				modelSelection = &selection
+			}
+		}
+	}
+	var profileID string
+	switch {
+	case modelSelection != nil:
+		profileID = modelSelection.ProfileID
+	case profileHint != nil:
+		profileID = *profileHint
+	default:
+		return nil, ApiFailureBadRequest("name a profile_id or model; this instance has no saved default to fall back on")
+	}
+	resourceAllocation, err := newSessionAllocation(state, targetID, request.Cpus, request.MemoryBytes)
+	if err != nil {
+		return nil, err
+	}
+	if modelSelection == nil && (request.Model != nil || request.Effort != nil) {
+		choices, err := backend.ProfileConfig(ctx, profileID, request.Model, false)
+		if err != nil {
+			return nil, ApiFailureUnavailable(fmt.Sprintf("profile discovery failed: %v", err))
+		}
+		if ValidateSelectors(&choices, request.Model, request.Effort) != nil {
+			choices, err = backend.ProfileConfig(ctx, profileID, request.Model, true)
+			if err != nil {
+				return nil, ApiFailureUnavailable(fmt.Sprintf("profile discovery failed: %v", err))
+			}
+		}
+		if err := ValidateSelectors(&choices, request.Model, request.Effort); err != nil {
+			return nil, err
+		}
+	}
+	if request.NoLaterHistory && request.At == nil {
+		return nil, ApiFailureBadRequest("`no_later_history` requires `at`: it limits the history of that checkout")
+	}
+	workspaceID, err := workspaceForNewSession(ctx, backend, request.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if request.Title != nil {
+		if err := validateTitle(*request.Title); err != nil {
+			return nil, err
+		}
+	}
+	bare := false
+	{
+		snapshot := state.snapshotRx.Borrow()
+		target, err := requireLaunchableTarget(&snapshot, targetID)
+		if err != nil {
+			return nil, err
+		}
+		bare = target.RequiresProjectDirectory
+	}
+	projectDirectory := request.ProjectDirectory
+	stripped := false
+	var bundleID string
+	switch {
+	case request.BundleID != nil:
+		bundleID = *request.BundleID
+	case request.ProjectDirectory != nil && bare:
+		// Bare directories belong to the selected target. The daemon validates
+		// them there; a controller-local bundle lookup cannot resolve SSH paths.
+		bundleID = ""
+	case request.ProjectDirectory != nil:
+		if request.CreateManagedWorktree != nil && *request.CreateManagedWorktree {
+			return nil, ApiFailureBadRequest("managed worktree creation requires a bare Git project")
+		}
+		if err := requireListedWorkspace(ctx, state, workspaceID); err != nil {
+			return nil, err
+		}
+		source, removed, err := discoverProject(ctx, *request.ProjectDirectory, targetID)
+		if err != nil {
+			return nil, err
+		}
+		stripped = removed
+		projectDirectory = nil
+		bundleID, err = requestBundle(ctx, state, source, nil, true)
+		if err != nil {
+			return nil, err
+		}
+	case !bare:
+		return nil, ApiFailureBadRequest("supply bundle_id or a project_directory on the controller host containing a Git checkout with a network remote")
+	default:
+		return nil, ApiFailureBadRequest("supply bundle_id, project_directory, or both")
+	}
+	// `at` checks out the bundle's primary repository, so it needs a bundle.
+	if request.At != nil && bundleID == "" {
+		return nil, ApiFailureBadRequest("`at` requires bundle_id: it checks out the bundle's primary repository")
+	}
+	if bundleID != "" {
+		if failure := backend.ValidateGithubBundle(ctx, bundleID); failure != nil {
+			var selection *sessionruntime.GithubBundleSelectionError
+			if !errors.As(failure, &selection) {
+				return nil, ApiFailureFromError(failure)
+			}
+			switch selection.Kind {
+			case sessionruntime.GithubBundleSelectionErrorKindUnknownBundle:
+				return nil, ApiFailureBadRequest(selection.Message)
+			case sessionruntime.GithubBundleSelectionErrorKindMultipleInstallations:
+				return nil, ApiFailureConflict(selection.Message)
+			default:
+				return nil, ApiFailureUnavailable(fmt.Sprintf(
+					"could not resolve GitHub App installation for bundle %s: %v", core.RustDebugString(bundleID), selection.Err))
+			}
+		}
+	}
+	var action ControllerAction = ControllerActionNew{
+		RememberLaunchChoices: false,
+		RememberContainerSize: request.RememberContainerSize,
+		CreateManagedWorktree: request.CreateManagedWorktree,
+		At:                    request.At,
+		Branch:                request.Branch,
+		Base:                  request.Base,
+		NoLaterHistory:        request.NoLaterHistory,
+		Subagents:             request.Subagents,
+		Oracle:                request.Oracle,
+		OracleChoice:          request.OracleChoice,
+		Review:                request.Review,
+		NoProjectMemory:       request.NoProjectMemory,
+		NoGithubEvents:        request.NoGithubEvents,
+		NoGithubCredentials:   request.NoGithubCredentials,
+		NotificationsIgnored:  request.NotificationsIgnored,
+		WorkspaceID:           workspaceID,
+		ProfileID:             profileID,
+		BundleID:              bundleID,
+		TargetID:              targetID,
+		ResourceAllocation:    resourceAllocation,
+		Title:                 request.Title,
+		ProjectDirectory:      projectDirectory,
+		AdditionalMounts:      nil,
+		DirtyAck:              nil,
+	}
+	if err := validateActionLive(ctx, state, action); err != nil {
+		return nil, err
+	}
+	identifyRawProject(&action)
+
+	reply, outcomeRx := sessionruntime.NewOneshot[ActionOutcome]()
+	if err := state.actionTx.Send(ctx, ControllerRequest{Action: action, Reply: reply}); err != nil {
+		return nil, ApiFailureUnavailable("the controller is not accepting actions")
+	}
+	outcome, err := outcomeRx.Recv(ctx)
+	if err != nil {
+		return nil, ApiFailureUnavailable("the controller dropped this action")
+	}
+	if rejection := outcome.rejection(); rejection != nil {
+		return nil, apiFailureFromApiError(rejection)
+	}
+	accepted, ok := outcome.(ActionOutcomeAccepted)
+	if !ok || accepted.ID == nil {
+		return nil, NewApiFailure(http.StatusInternalServerError, "the controller accepted the session but published no id")
+	}
+	sessionID := *accepted.ID
+
+	selectedModel, selectedEffort := request.Model, request.Effort
+	if modelSelection != nil {
+		committed = true
+		modelSelection.Reservation.CommitSession(&sessionID)
+		model := modelSelection.Model
+		selectedModel, selectedEffort = &model, modelSelection.Effort
+		if selectedEffort == nil {
+			selectedEffort = request.Effort
+		}
+	} else {
+		backend.QuotaTelemetryStore().RecordCommittedPlacement(sessionID, profileID, "primary", int64(core.EpochSeconds()))
+	}
+	if err := backend.StartFollowup(ctx, sessionID, store.StartFollowup{
+		Model:  selectedModel,
+		Effort: selectedEffort,
+		Prompt: request.Prompt,
+	}); err != nil {
+		return nil, ApiFailureFromError(err)
+	}
+	notice := accepted.Notice
+	if stripped {
+		credentials := core.HTTPUserinfoRemoved
+		if notice != nil {
+			credentials = credentials + "\n" + *notice
+		}
+		notice = &credentials
+	}
+	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: sessionID, TurnID: nil, Notice: notice}), nil
+}
+
+// UnmarshalJSON reads a start request as serde derives it, refusing unknown
+// members, with the review member read through deserializeAPISessionReview
+// (serde's `deserialize_with`): a sealed interface that plain decoding cannot
+// fill.
+func (r *StartSessionRequest) UnmarshalJSON(data []byte) error {
+	type plain StartSessionRequest
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil || members == nil {
+		// Not an object: the struct decoder gives serde's own refusal.
+		var decoded plain
+		return core.SerdeDecodeStruct(data, &decoded, true)
+	}
+	rawReview, hasReview := members["review"]
+	delete(members, "review")
+	rest, err := json.Marshal(members)
+	if err != nil {
+		return err
+	}
+	var decoded plain
+	if err := core.SerdeDecodeStruct(rest, &decoded, true); err != nil {
+		return err
+	}
+	if hasReview {
+		review, err := deserializeAPISessionReview(rawReview)
+		if err != nil {
+			return err
+		}
+		decoded.Review = review
+	}
+	*r = StartSessionRequest(decoded)
+	return nil
 }
 
 // resolveLaunch resolves the profile and target for a new session.
@@ -81,7 +583,54 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 // worth its own sentence: the caller named nothing, so "unknown profile" alone
 // would read as though it had.
 func resolveLaunch(state *serverState, request *StartSessionRequest) (profile *string, target string, err error) {
-	panic("unported: mj-server/src/server/api/sessions.rs resolve_launch")
+	snapshot := state.snapshotRx.Borrow()
+	saved := savedDefault(state.preferencesPath)
+	modelFirst := request.ProfileID == nil && request.Model != nil
+	autoPrimary := request.ProfileID == nil && request.Model == nil && request.Effort == nil && snapshot.PrimaryConfigured
+	profiles := make([]string, 0, len(snapshot.Profiles))
+	for _, profile := range snapshot.Profiles {
+		profiles = append(profiles, profile.ID)
+	}
+	targets := make([]string, 0, len(snapshot.Targets))
+	for _, candidate := range snapshot.Targets {
+		if !candidate.RuntimeMissing {
+			targets = append(targets, candidate.ID)
+		}
+	}
+	profileID, targetID, open := ResolveLaunchChoices(
+		request.ProfileID, request.TargetID, !(modelFirst || autoPrimary), profiles, targets, saved)
+	if open != nil {
+		return nil, "", ApiFailureBadRequest(fmt.Sprintf(
+			"name %s; this instance has no saved default to fall back on", strings.Join(open, " and ")))
+	}
+	if !modelFirst && profileID != nil {
+		var refusal error
+		if request.ProfileID != nil {
+			refusal = requireNamedProfile(&snapshot, *profileID)
+		} else {
+			_, refusal = requireProfile(&snapshot, *profileID)
+		}
+		if refusal != nil {
+			if request.ProfileID != nil {
+				return nil, "", ApiFailureFromError(refusal)
+			}
+			return nil, "", ApiFailureBadRequest(fmt.Sprintf(
+				"the saved default names an unknown profile \"%s\"; name a profile_id", *profileID))
+		}
+	}
+	if _, refusal := requireTarget(&snapshot, targetID); refusal != nil {
+		if request.TargetID != nil {
+			return nil, "", ApiFailureFromError(refusal)
+		}
+		return nil, "", ApiFailureBadRequest(fmt.Sprintf(
+			"the saved default names an unknown target \"%s\"; name a target_id", targetID))
+	}
+	// A target whose runtime is not on this host is refused by name, with
+	// the reason, whether the caller named it or took it from the default.
+	if _, err := requireLaunchableTarget(&snapshot, targetID); err != nil {
+		return nil, "", err
+	}
+	return profileID, targetID, nil
 }
 
 // resume resumes a stopped session from its checkpoint
@@ -98,7 +647,80 @@ func resolveLaunch(state *serverState, request *StartSessionRequest) (profile *s
 // wait, not a held-open request. Extractors: Path<String>,
 // Option<Json<ResumeSessionRequest>> (an absent body is the default request).
 func resume(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs resume")
+	sessionID := r.PathValue("session_id")
+	body, err := ExtractOptionalJSON[ResumeSessionRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	var request ResumeSessionRequest
+	if body != nil {
+		request = *body
+	}
+	var action ControllerAction
+	var response ResumeSessionResponse
+	{
+		snapshot := state.snapshotRx.Borrow()
+		session, err := requireSessionRecord(&snapshot, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		// A live session or retained Move needs daemon-side loss classification.
+		// Other sessions with no recovery source can still be refused immediately.
+		if !session.Lifecycle.IsDashboardVisible() &&
+			!(session.MoveRecovery != nil && session.MoveRecovery.EnvironmentRetained) &&
+			!session.HasResumeSource() {
+			return nil, ApiFailureConflict(noCheckpointRefusal(session))
+		}
+		resolved := func(named *string, recorded, field string) (string, error) {
+			switch {
+			case named != nil:
+				return *named, nil
+			case recorded != "":
+				return recorded, nil
+			}
+			return "", ApiFailureBadRequest(fmt.Sprintf("this session records no %s; name one in the request", field))
+		}
+		workspaceID, err := resolved(request.WorkspaceID, session.WorkspaceID, "workspace_id")
+		if err != nil {
+			return nil, err
+		}
+		profileID, err := resolved(request.ProfileID, session.ProfileID, "profile_id")
+		if err != nil {
+			return nil, err
+		}
+		targetID, err := resolved(request.TargetID, session.TargetID, "target_id")
+		if err != nil {
+			return nil, err
+		}
+		queue := core.ResumeQueueDispositionStart
+		if request.Queue != nil {
+			queue = *request.Queue
+		}
+		action = ControllerActionResume{
+			SessionID:   sessionID,
+			WorkspaceID: workspaceID,
+			ProfileID:   profileID,
+			TargetID:    targetID,
+			Queue:       queue,
+			// Attached directories and resource sizing are not part of this
+			// request: the controller's resume inherits the session's own
+			// when they are absent, which is what a caller continuing a
+			// session wants.
+			AdditionalMounts:   nil,
+			ResourceAllocation: nil,
+		}
+		response = ResumeSessionResponse{
+			SessionID:   sessionID,
+			WorkspaceID: workspaceID,
+			ProfileID:   profileID,
+			TargetID:    targetID,
+		}
+	}
+	if _, err := sendAction(ctx, state, action); err != nil {
+		return nil, err
+	}
+	awaitResumeStarted(ctx, state, sessionID)
+	return JSONResponse(http.StatusAccepted, response), nil
 }
 
 // resumeStartTimeout is how long the resume route waits for the daemon to take
@@ -118,19 +740,75 @@ const resumeStartTimeout = 10 * time.Second
 // It gives up quietly: the action is already accepted, and a resume that
 // failed before it started is reported by the session's own state.
 func awaitResumeStarted(ctx context.Context, state *serverState, sessionID string) {
-	panic("unported: mj-server/src/server/api/sessions.rs await_resume_started")
+	snapshotRx := state.snapshotRx.Clone()
+	defer snapshotRx.Close()
+	deadline := time.NewTimer(resumeStartTimeout)
+	defer deadline.Stop()
+	for {
+		snapshot := snapshotRx.BorrowAndUpdate()
+		session, found := snapshot.Sessions.Get(sessionID)
+		if !found || session.Operation != nil || session.Lifecycle.IsDashboardVisible() {
+			return
+		}
+		select {
+		case <-snapshotRx.ChangedReady():
+			if snapshotRx.Changed(ctx) != nil {
+				return
+			}
+		case <-deadline.C:
+			return
+		case <-state.shutdown.Done():
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // sessionsResumeRefusal is why a session cannot be resumed, in words the
 // caller can act on (Rust: `#[cfg(test)]`, used by the route tests).
 func sessionsResumeRefusal(session *ViewerSession) string {
-	panic("unported: mj-server/src/server/api/sessions.rs resume_refusal")
+	// The same Move facts that withdrew the Resume capability.
+	if recovery := session.MoveRecovery; recovery != nil && recovery.EnvironmentRetained && !session.Lifecycle.IsDashboardVisible() {
+		if recovery.CheckpointRetained {
+			return fmt.Sprintf(
+				"a failed Move keeps this session's environment, so Resume would recreate it; retry the Move to %s / %s instead, or destroy the session",
+				recovery.DestinationProfileID, recovery.DestinationTargetTemplateID)
+		}
+		return "a failed Move keeps this session's environment but lost the checkpoint a retry or Resume would restore; destroy the session"
+	}
+	switch session.Lifecycle {
+	case sessionruntime.ViewerLifecycleCategorySuspending:
+		return "this session is suspending; wait until it is suspended, then resume it"
+	case sessionruntime.ViewerLifecycleCategoryStarting:
+		return "this session is still starting; it does not need to be resumed"
+	case sessionruntime.ViewerLifecycleCategoryLive:
+		return "this session is already running; to restart it, suspend it first (`mj suspend`), then resume it"
+	default:
+		// Suspended and Failed.
+		if !session.HasResumeSource() {
+			return noCheckpointRefusal(session)
+		}
+		return "this session has an operation running; wait for it to finish, then resume"
+	}
 }
 
 // noCheckpointRefusal is why a session with no checkpoint cannot be resumed,
 // and what can be done with it instead.
 func noCheckpointRefusal(session *ViewerSession) string {
-	panic("unported: mj-server/src/server/api/sessions.rs no_checkpoint_refusal")
+	failed := session.Lifecycle == sessionruntime.ViewerLifecycleCategoryFailed
+	refusal := "this session has no checkpoint to resume from"
+	if failed {
+		refusal += ", because it failed before it saved one"
+	}
+	refusal += "."
+	if session.Capabilities.Destroy {
+		refusal += fmt.Sprintf(" Remove it with `mj destroy --session %s`.", session.ID)
+	}
+	if session.LaunchError != nil && failed {
+		refusal += " It failed with: " + *session.LaunchError
+	}
+	return refusal
 }
 
 // SessionWiki.
@@ -148,7 +826,20 @@ const (
 
 // wikiSyncRequest is `POST /api/v1/wiki/sync`.
 func wikiSyncRequest(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs wiki_sync_request")
+	work, err := state.upgradeGate.EnterUnlessDraining("wiki sync request (HTTP)")
+	if err != nil {
+		return nil, ApiFailureHandoff()
+	}
+	defer work.Release()
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	status, err := backend.WikiSyncRequest()
+	if err != nil {
+		return nil, NewApiFailure(http.StatusInternalServerError, fmt.Sprintf("session history sync failed: %v", err))
+	}
+	return JSONResponse(http.StatusOK, status), nil
 }
 
 // wikiSyncWatchQuery is the query of the sync watch. Rust:
@@ -161,36 +852,205 @@ type wikiSyncWatchQuery struct {
 // wikiSyncWatch is `GET /api/v1/wiki/sync/watch`. Extractors:
 // Query<WikiSyncWatchQuery>.
 func wikiSyncWatch(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs wiki_sync_watch")
+	query, err := ExtractQuery[wikiSyncWatchQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	// This read holds no admission and cannot delay daemon replacement. The
+	// shutdown wins over a result that is ready with it (a biased select).
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(state.shutdown, cancel)
+	defer stop()
+	status, err := backend.WikiSyncWatch(watchCtx, query.Epoch, query.After)
+	if state.shutdown.Err() != nil {
+		return nil, apiFailureShutdown(state)
+	}
+	if err != nil {
+		return nil, NewApiFailure(http.StatusInternalServerError, fmt.Sprintf("session history sync watch failed: %v", err))
+	}
+	return JSONResponse(http.StatusOK, status), nil
 }
 
 // wikiSearch is `GET /api/v1/wiki/search`. Extractors: Query<WikiSearchQuery>.
 func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs wiki_search")
+	query, err := ExtractQuery[WikiSearchQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	limit := sessionwiki.DefaultWikiLimit
+	if query.Limit != nil {
+		limit = int(*query.Limit)
+	}
+	limit = min(max(limit, 1), sessionwiki.MaxWikiLimit)
+	text := ""
+	if query.Q != nil {
+		text = *query.Q
+	}
+	page, err := backend.WikiSearch(ctx, text, limit)
+	if err != nil {
+		return nil, NewApiFailure(http.StatusInternalServerError, fmt.Sprintf("session history search failed: %v", err))
+	}
+	return JSONResponse(http.StatusOK, page), nil
 }
 
 // wikiSession tells what the index knows about one session, including whether
 // Mjolnir still has a record of it (`GET /api/v1/wiki/sessions/{wiki_id}`). 404
 // when the index holds no session with that id. Extractors: Path<String>.
 func wikiSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs wiki_session")
+	wikiID := r.PathValue("wiki_id")
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	info, err := backend.WikiSession(ctx, wikiID)
+	if err != nil {
+		return nil, ApiFailureUnavailable(fmt.Sprintf("session history lookup failed: %v", err))
+	}
+	if info == nil {
+		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+	}
+	return JSONResponse(http.StatusOK, info), nil
 }
 
 // wikiBrief is `GET /api/v1/wiki/sessions/{wiki_id}/brief`. Extractors:
 // Path<String>, Query<WikiBriefQuery>.
 func wikiBrief(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs wiki_brief")
+	wikiID := r.PathValue("wiki_id")
+	query, err := ExtractQuery[WikiBriefQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	maxChars := defaultBriefChars
+	if query.MaxChars != nil {
+		maxChars = int(*query.MaxChars)
+	}
+	maxChars = min(max(maxChars, 1), maxBriefChars)
+	markdown, err := backend.WikiBrief(ctx, wikiID, maxChars)
+	if err != nil {
+		return nil, ApiFailureUnavailable(fmt.Sprintf("session history briefing failed: %v", err))
+	}
+	if markdown == nil {
+		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+	}
+	return JSONResponse(http.StatusOK, WikiBriefResponse{Markdown: *markdown}), nil
 }
 
 // wikiHits is `GET /api/v1/wiki/sessions/{wiki_id}/hits`. Extractors:
 // Path<String>, Query<WikiHitsQuery>.
 func wikiHits(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs wiki_hits")
+	wikiID := r.PathValue("wiki_id")
+	query, err := ExtractQuery[WikiHitsQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	contextMessages := 1
+	if query.ContextMessages != nil {
+		contextMessages = int(*query.ContextMessages)
+	}
+	contextMessages = min(max(contextMessages, 0), maxHitContext)
+	perMessageChars := defaultHitChars
+	if query.PerMessageChars != nil {
+		perMessageChars = int(*query.PerMessageChars)
+	}
+	perMessageChars = min(max(perMessageChars, 1), maxBriefChars)
+	transcript, err := backend.WikiHits(ctx, wikiID, query.Q, contextMessages, perMessageChars)
+	if err != nil {
+		return nil, ApiFailureUnavailable(fmt.Sprintf("session history transcript hits failed: %v", err))
+	}
+	if transcript == nil {
+		return nil, ApiFailureNotFound("no indexed session " + wikiID)
+	}
+	return JSONResponse(http.StatusOK, transcript), nil
 }
 
 // wikiRestore is `POST /api/v1/wiki/sessions/{wiki_id}/restore`. Extractors:
 // Path<String>, HeaderMap, Json<WikiRestoreBody>; it answers 201 with a
 // WikiRestoreResponse.
 func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/sessions.rs wiki_restore")
+	wikiID := r.PathValue("wiki_id")
+	request, err := ExtractJSON[WikiRestoreBody](r, true)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	direct := loopbackAuthenticated(state, r.Header)
+	includeRegistration := request.IncludeRegistration
+	if !direct && (includeRegistration || len(request.AdditionalMounts) > 0 || request.ResourceAllocation != nil) {
+		return nil, ApiFailureBadRequest("terminal wiki restore options require the direct daemon API")
+	}
+	resourceAllocation := request.ResourceAllocation
+	if !includeRegistration {
+		snapshot := state.snapshotRx.Borrow()
+		if err := requireNamedProfile(&snapshot, request.ProfileID); err != nil {
+			return nil, err
+		}
+		defaultAllocation, err := newSessionAllocation(state, request.TargetID, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if resourceAllocation == nil && defaultAllocation != nil {
+			resourceAllocation = *defaultAllocation
+		}
+	}
+	// Once admitted, registration and the archived hand-off must finish
+	// together even if the HTTP client disconnects.
+	registered, err := runAdmittedMutation(ctx, state, "wiki restore (HTTP)", func(ctx context.Context) (*client.RegisteredSession, error) {
+		workspaceID := ""
+		if request.WorkspaceID != nil {
+			workspaceID = *request.WorkspaceID
+		}
+		restored, err := backend.WikiRestore(ctx, client.WikiRestoreRequest{
+			WikiID:             wikiID,
+			WorkspaceID:        workspaceID,
+			ProfileID:          request.ProfileID,
+			TargetTemplateID:   request.TargetID,
+			ProjectDirectory:   request.ProjectDirectory,
+			AdditionalMounts:   request.AdditionalMounts,
+			ResourceAllocation: resourceAllocation,
+		})
+		if err != nil {
+			slog.Warn("wiki restore failed", "wiki_id", wikiID, "error", err.Error())
+			return nil, ApiFailureUnavailable(fmt.Sprintf("restore failed: %v", err))
+		}
+		if restored == nil {
+			return nil, ApiFailureNotFound("no indexed session " + wikiID)
+		}
+		// Model and effort are applied once the harness is up, as on creation.
+		if err := backend.StartFollowup(ctx, restored.Session.ID, store.StartFollowup{
+			Model:  request.Model,
+			Effort: request.Effort,
+			Prompt: nil,
+		}); err != nil {
+			return nil, ApiFailureFromError(err)
+		}
+		return restored, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	response := WikiRestoreResponse{SessionID: registered.Session.ID}
+	if includeRegistration {
+		response.Registered = registered
+	}
+	return JSONResponse(http.StatusCreated, response), nil
 }
