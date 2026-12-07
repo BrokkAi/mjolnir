@@ -154,11 +154,10 @@ pub fn capture_pushable_commits_with_mode(
         )
         .into());
     }
-    let head_ref = String::from_utf8(head_ref.stdout)
-        .context("decode HEAD branch")?
-        .trim()
-        .to_owned();
-    let branch = head_ref.strip_prefix("refs/heads/");
+    let head_ref_status = head_ref.status;
+    let head_ref = std::str::from_utf8(&head_ref.stdout).ok().map(str::trim);
+    let branch_utf8 = head_ref.is_some() || head_ref_status == 1;
+    let branch = head_ref.and_then(|name| name.strip_prefix("refs/heads/"));
     let default_name = default.as_deref().and_then(|name| {
         name.strip_prefix("refs/remotes/origin/")
             .or_else(|| name.strip_prefix("refs/heads/"))
@@ -166,8 +165,11 @@ pub fn capture_pushable_commits_with_mode(
     let on_default =
         branch.is_some_and(|name| name == "main" || name == "master" || Some(name) == default_name);
     let origin_id = origin_url_id(runner, root)?;
-    let allow_stacked =
-        origin_id.is_some() && mode == ReviewBaseMode::Auto && !on_default && origin_head.is_some();
+    let allow_stacked = origin_id.is_some()
+        && mode == ReviewBaseMode::Auto
+        && !on_default
+        && origin_head.is_some()
+        && branch_utf8;
     let default_mb = match &default {
         Some(default) => merge_base(runner, root, &head, default)?,
         None => None,
@@ -464,7 +466,10 @@ fn origin_head_default(runner: &dyn GitCommandRunner, root: &Path) -> Result<Opt
     )?;
     match output.status {
         0 => {
-            let target = String::from_utf8(output.stdout)?.trim().to_owned();
+            let Ok(target) = std::str::from_utf8(&output.stdout) else {
+                return Ok(None);
+            };
+            let target = target.trim().to_owned();
             if target.starts_with("refs/remotes/origin/")
                 && resolve_commit(runner, root, &target)?.is_some()
             {
@@ -629,7 +634,7 @@ fn stacked_boundary(
             unbaselined.push(commit.to_owned());
         }
     }
-    let excluded: HashSet<String> = if unbaselined.is_empty() {
+    let excluded: HashSet<Vec<u8>> = if unbaselined.is_empty() {
         HashSet::new()
     } else {
         let filters: Vec<_> = unbaselined
@@ -639,12 +644,13 @@ fn stacked_boundary(
         let mut args = vec!["for-each-ref", "--format=%(refname)"];
         args.extend(filters.iter().map(String::as_str));
         args.push("refs/remotes/origin/");
-        checked_git_text(runner, root, &args)?
-            .lines()
-            .map(str::to_owned)
+        checked_git(runner, root, &args)?
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(<[u8]>::to_vec)
             .collect()
     };
-    let refs = checked_git_text(
+    let refs = checked_git(
         runner,
         root,
         &[
@@ -654,20 +660,20 @@ fn stacked_boundary(
         ],
     )?;
     let mut remote = Vec::new();
-    for line in refs.lines() {
-        let mut fields = line.split_whitespace();
+    for line in refs.split(|byte| *byte == b'\n') {
+        let mut fields = line.split(|byte| *byte == b' ');
         let (Some(name), Some(oid), Some(kind)) = (fields.next(), fields.next(), fields.next())
         else {
             continue;
         };
-        if kind != "commit"
-            || name == "refs/remotes/origin/HEAD"
-            || branch.is_some_and(|b| name == format!("refs/remotes/origin/{b}"))
+        if kind != b"commit"
+            || name == b"refs/remotes/origin/HEAD"
+            || branch.is_some_and(|b| name == format!("refs/remotes/origin/{b}").as_bytes())
         {
             continue;
         }
         if !excluded.contains(name) {
-            remote.push((name.to_owned(), oid.to_owned()));
+            remote.push((name.to_vec(), std::str::from_utf8(oid)?.to_owned()));
         }
     }
     if remote.is_empty() {
@@ -777,7 +783,7 @@ fn stacked_boundary(
             }
         }
     };
-    let containing: HashSet<String> = checked_git_text(
+    let containing: HashSet<Vec<u8>> = checked_git(
         runner,
         root,
         &[
@@ -787,8 +793,9 @@ fn stacked_boundary(
             "refs/remotes/origin/",
         ],
     )?
-    .lines()
-    .map(str::to_owned)
+    .split(|byte| *byte == b'\n')
+    .filter(|line| !line.is_empty())
+    .map(<[u8]>::to_vec)
     .collect();
     let mut matching: Vec<_> = remote
         .into_iter()
@@ -796,10 +803,13 @@ fn stacked_boundary(
         .map(|(name, oid)| (oid != boundary, name))
         .collect();
     matching.sort();
-    Ok(matching
-        .into_iter()
-        .next()
-        .map(|(_, name)| (name, boundary, merge_with)))
+    Ok(matching.into_iter().next().map(|(_, name)| {
+        (
+            String::from_utf8_lossy(&name).into_owned(),
+            boundary,
+            merge_with,
+        )
+    }))
 }
 
 /// The best common ancestor of two commits, or `None` when they share no history.
@@ -1573,6 +1583,84 @@ pub(super) mod push_tests {
             assert_eq!(result.base.commit(), Some(start.as_str()));
             assert!(result.stacked.is_none());
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn non_utf8_branch_and_remote_refs_do_not_block_capture() {
+        use std::os::unix::ffi::OsStringExt;
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        let main = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-qb", "feat-a"]);
+        let prerequisite = commit(&root, "prerequisite");
+        git(&root, &["push", "-q", "origin", "feat-a"]);
+        let branch = std::ffi::OsString::from_vec(b"feature-\xff".to_vec());
+        let output = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: vec!["checkout".into(), "-qb".into(), branch],
+                    stdin: Vec::new(),
+                    env: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(output.status, 0);
+        commit(&root, "child");
+        for mode in [ReviewBaseMode::Auto, ReviewBaseMode::Default] {
+            let capture =
+                capture_pushable_commits_with_mode(&SystemGit, &root, &prerequisite, mode).unwrap();
+            assert_eq!(capture.base.commit(), Some(main.as_str()));
+            assert!(capture.stacked.is_none());
+        }
+        git(&root, &["checkout", "-qb", "utf8-feature", &prerequisite]);
+        commit(&root, "normal child");
+        let remote = std::ffi::OsString::from_vec(b"refs/remotes/origin/invalid-\xff".to_vec());
+        let output = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: vec![
+                        "update-ref".into(),
+                        remote.clone(),
+                        prerequisite.clone().into(),
+                    ],
+                    stdin: Vec::new(),
+                    env: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(output.status, 0);
+        let output = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: vec![
+                        "symbolic-ref".into(),
+                        "refs/remotes/origin/HEAD".into(),
+                        remote,
+                    ],
+                    stdin: Vec::new(),
+                    env: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(output.status, 0);
+        let result = capture(&root, &prerequisite);
+        assert_eq!(result.base.commit(), Some(main.as_str()));
+        assert!(result.stacked.is_none());
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        let result = capture(&root, &main);
+        assert_eq!(result.base.commit(), Some(prerequisite.as_str()));
+        assert!(result.stacked.is_some());
     }
 
     #[test]

@@ -3041,14 +3041,24 @@ fn copy_source_origin_refs(
     checkout: &ManagedWorktree,
     staging: &Path,
 ) -> Result<()> {
-    let refs = managed_git_stdout(
-        executor,
+    let refs = executor.execute(&managed_git_command(
+        SshTrafficClass::Control,
         &checkout.target,
         &checkout.source_repository,
         ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"],
         "read cached origin branches",
-    )?;
-    if refs.lines().any(|name| name != "refs/remotes/origin/HEAD") {
+    ))?;
+    ensure!(
+        refs.status == 0,
+        "read cached origin branches failed with status {}: {}",
+        refs.status,
+        String::from_utf8_lossy(&refs.stderr).trim()
+    );
+    if refs
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .any(|name| !name.is_empty() && name != b"refs/remotes/origin/HEAD")
+    {
         // Dissociation copies objects reachable from the clone's own refs, not
         // source-only remote refs whose objects live in an alternate store.
         // Fetch their objects and refs together from the trusted local seed.
@@ -3071,6 +3081,53 @@ fn copy_source_origin_refs(
                 "preserve cached origin branches",
             ),
         )?;
+    }
+    let head = executor.execute(&managed_git_command(
+        SshTrafficClass::Control,
+        &checkout.target,
+        &checkout.source_repository,
+        ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        "read cached origin HEAD",
+    ))?;
+    match head.status {
+        0 => {
+            if let Ok(target) = std::str::from_utf8(&head.stdout) {
+                let target = target.trim_end_matches(['\r', '\n']);
+                if target.starts_with("refs/remotes/origin/")
+                    && target != "refs/remotes/origin/HEAD"
+                {
+                    let resolved = executor.execute(&managed_git_command(
+                        SshTrafficClass::Control,
+                        &checkout.target,
+                        staging,
+                        [
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("{target}^{{commit}}"),
+                        ],
+                        "verify cached origin HEAD",
+                    ))?;
+                    if resolved.status == 0 {
+                        execute_checked(
+                            executor,
+                            managed_git_command(
+                                SshTrafficClass::Control,
+                                &checkout.target,
+                                staging,
+                                ["symbolic-ref", "refs/remotes/origin/HEAD", target],
+                                "preserve cached origin HEAD",
+                            ),
+                        )?;
+                    }
+                }
+            }
+        }
+        1 => {}
+        status => bail!(
+            "read cached origin HEAD failed with status {status}: {}",
+            String::from_utf8_lossy(&head.stderr).trim()
+        ),
     }
     Ok(())
 }
