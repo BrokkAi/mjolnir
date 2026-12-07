@@ -23,7 +23,7 @@ pub(super) async fn profile_config(
     } else {
         backend.profile_config(profile_id, query.model, false).await
     }
-    .map_err(|error| ApiFailure::unavailable(format!("profile discovery failed: {error:#}")))?;
+    .map_err(|error| discovery_failure("profile discovery failed", error))?;
     Ok(Json(choices))
 }
 
@@ -45,8 +45,24 @@ pub(super) async fn subagent_options(
         |id, model| backend.profile_config(id, model, false),
     )
     .await
-    .map_err(|error| ApiFailure::unavailable(format!("subagent discovery failed: {error:#}")))?;
+    .map_err(|error| discovery_failure("subagent discovery failed", error))?;
     Ok(Json(options))
+}
+
+/// The answer to a failed profile discovery. A refusal is a reason the
+/// person can act on, such as a profile file that is not valid YAML, so it
+/// keeps its own status and code; any other failure is the harness being
+/// unavailable, named by `context`.
+pub(super) fn discovery_failure(context: &str, error: anyhow::Error) -> ApiFailure {
+    if mj_core::refusal::Refusal::of(&error).is_some() {
+        return ApiFailure::from(error);
+    }
+    let detail = format!("{error:#}");
+    if detail.starts_with(&format!("{context}: ")) {
+        ApiFailure::unavailable(detail)
+    } else {
+        ApiFailure::unavailable(format!("{context}: {detail}"))
+    }
 }
 
 pub fn validate_selectors(
