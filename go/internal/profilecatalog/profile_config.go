@@ -16,6 +16,8 @@ package profilecatalog
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -30,7 +32,13 @@ import (
 // delegation. Discovery remains supervised and cached; independent profiles
 // run concurrently.
 func SubagentOptions(ctx context.Context, parent string, model *string) (core.SubagentOptions, error) {
-	panic("unported: mj-profile-catalog/src/profile_config.rs subagent_options")
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return core.SubagentOptions{}, err
+	}
+	return SubagentOptionsWith(ctx, &config, parent, model, func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
+		return Discover(ctx, id, model, false)
+	})
 }
 
 // DiscoverFor is the catalog's probe. `refresh` probes bypass the
@@ -63,7 +71,109 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 // selected (nil for the profile's default). Rust's generic `F: Fn(String,
 // Option<String>) -> Future<Output = Result<ProfileConfig>>`.
 func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string, model *string, probe func(ctx context.Context, id string, model *string) (core.ProfileConfig, error)) (core.SubagentOptions, error) {
-	panic("unported: mj-profile-catalog/src/profile_config.rs subagent_options_with")
+	if _, err := config.NamedProfile(parent); err != nil {
+		return core.SubagentOptions{}, err
+	}
+	candidates := []string{}
+	for _, id := range slices.Sorted(maps.Keys(config.Profiles)) {
+		if config.Profiles[id].Enabled {
+			candidates = append(candidates, id)
+		}
+	}
+	options := core.SubagentOptions{
+		Models:      []core.SessionConfigChoice{},
+		Efforts:     []core.SessionConfigChoice{},
+		Unavailable: []string{},
+	}
+	// Rust's join_all: every profile's default probe runs concurrently, and
+	// the results keep the profiles' order.
+	type defaultResult struct {
+		choices core.ProfileConfig
+		err     error
+	}
+	defaults := make([]defaultResult, len(candidates))
+	var waiting sync.WaitGroup
+	for index, id := range candidates {
+		waiting.Go(func() {
+			choices, err := probe(ctx, id, nil)
+			if err == nil {
+				offer := config.Profiles[id].ModelOffer()
+				choices = choices.RestrictedTo(&offer)
+			}
+			defaults[index] = defaultResult{choices: choices, err: err}
+		})
+	}
+	waiting.Wait()
+	models := []core.SessionConfigChoice{}
+	for _, result := range defaults {
+		if result.err == nil {
+			models = append(models, result.choices.Models...)
+		}
+	}
+	var identity *string
+	if model != nil {
+		resolved := core.ModelID(models, *model)
+		identity = &resolved
+	}
+	type optionResult struct {
+		models     []core.SessionConfigChoice
+		efforts    []core.SessionConfigChoice
+		effortsErr error
+		err        error
+	}
+	results := make([]optionResult, len(candidates))
+	for index, id := range candidates {
+		waiting.Go(func() {
+			result := defaults[index]
+			if result.err != nil {
+				results[index] = optionResult{err: result.err}
+				return
+			}
+			choices := result.choices
+			efforts := []core.SessionConfigChoice{}
+			var effortsErr error
+			if identity != nil {
+				preferred := *identity
+				if model != nil {
+					preferred = *model
+				}
+				if offer, ok := core.Offer(choices.Models, *identity, preferred); ok {
+					if choices.Model != nil && *choices.Model == offer.Value && len(choices.Efforts) > 0 {
+						efforts = choices.Efforts
+					} else {
+						value := offer.Value
+						specific, err := probe(ctx, id, &value)
+						efforts, effortsErr = specific.Efforts, err
+					}
+				}
+			}
+			// Spawn gets model availability from the default catalogue.
+			// A probe after selecting a model describes its efforts only.
+			results[index] = optionResult{models: choices.Models, efforts: efforts, effortsErr: effortsErr}
+		})
+	}
+	waiting.Wait()
+	for index, result := range results {
+		id := candidates[index]
+		if result.err != nil {
+			options.Unavailable = append(options.Unavailable, fmt.Sprintf("%s: %s", id, result.err.Error()))
+			continue
+		}
+		options.Models = append(options.Models, result.models...)
+		if result.effortsErr != nil {
+			options.Unavailable = append(options.Unavailable, fmt.Sprintf("%s: %s", id, result.effortsErr.Error()))
+			continue
+		}
+		for _, choice := range result.efforts {
+			if !slices.ContainsFunc(options.Efforts, func(existing core.SessionConfigChoice) bool {
+				return existing.Value == choice.Value
+			}) {
+				options.Efforts = append(options.Efforts, choice)
+			}
+		}
+	}
+	options.Models = core.MergedChoices(options.Models)
+	return options, nil
 }
 
 // probeLock serializes the probes of one profile and lets CancelAll stop
