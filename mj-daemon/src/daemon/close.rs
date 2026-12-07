@@ -553,7 +553,7 @@ impl RuntimeState {
                         let mut controller = blocking(Controller::load).await?;
                         controller.state.sessions.get(&session_id).context("unknown session")?;
                         let owns_environment = controller.state.owns_environment(&session_id).context("session has no environment binding")?;
-                        let owned_child = owns_environment && controller.state.subagents.contains_key(&session_id);
+                        let is_subagent = controller.state.subagents.contains_key(&session_id);
                         if invocation == SuspendInvocation::Parent && !controller.state.can_suspend_owned_child(&session_id) {
                             accepted.send_replace(Some(Ok(())));
                             return Ok(DaemonLifecycleResult::Done);
@@ -689,7 +689,7 @@ impl RuntimeState {
                         }
                         let resume_with_parent = if invocation == SuspendInvocation::Parent {
                             Some(true)
-                        } else if invocation == SuspendInvocation::PermanentClose || (owned_child && invocation == SuspendInvocation::Standalone) {
+                        } else if invocation == SuspendInvocation::PermanentClose || (is_subagent && invocation == SuspendInvocation::Standalone) {
                             Some(false)
                         } else {
                             None
@@ -709,7 +709,7 @@ impl RuntimeState {
                         );
                         let resume_with_parent = if close_kind
                             == mj_core::state::move_machine::CloseKind::Close
-                            && controller.state.subagents.contains_key(&session_id)
+                            && is_subagent
                         {
                             Some(false)
                         } else {

@@ -20740,6 +20740,24 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
             mj_controller::database::load_session_state(id).unwrap(),
             Some(SessionState::Stopped)
         );
+        if name == "suspend_dead_borrower_standalone" {
+            use mj_core::state::move_machine::{
+                CloseKind, RecipientDisposition, recipient_disposition,
+            };
+            let snapshot = mj_controller::database::actor_submission_check(id, None).unwrap();
+            assert_eq!(snapshot.close_kind, Some(CloseKind::Close));
+            assert_eq!(
+                recipient_disposition(
+                    snapshot.state,
+                    snapshot.close_kind,
+                    None,
+                    snapshot.archived,
+                    snapshot.is_subagent,
+                    snapshot.resume_with_parent
+                ),
+                RecipientDisposition::ClosedForGood
+            );
+        }
     }
 }
 

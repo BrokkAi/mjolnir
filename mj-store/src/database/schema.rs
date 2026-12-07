@@ -4351,8 +4351,8 @@ PRAGMA user_version=171;"#)?;
         transaction.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN close_kind TEXT;
             UPDATE sessions SET close_kind = 'close' WHERE state IN ('stopped', 'destroying') AND session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 0);
             UPDATE sessions SET close_kind = 'suspend' WHERE state = 'stopped' AND close_kind IS NULL;
-            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'destroying' AND close_kind IS NULL AND EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id = sessions.session_id);
-            UPDATE sessions SET close_kind = 'close' WHERE state = 'destroying' AND close_kind IS NULL AND NOT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id = sessions.session_id);
+            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'destroying' AND close_kind IS NULL AND (EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id = sessions.session_id) OR EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id = sessions.session_id));
+            UPDATE sessions SET close_kind = 'close' WHERE state = 'destroying' AND close_kind IS NULL;
             UPDATE schema_compatibility SET minimum_compatible_version = {CLOSE_KIND_REVISION} WHERE singleton = 1;
             INSERT INTO schema_migrations(version, applied_at) VALUES ({CLOSE_KIND_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             PRAGMA user_version={CLOSE_KIND_REVISION};"))?;
@@ -5331,11 +5331,20 @@ pub(super) fn restore_pre145_review_columns(connection: &Connection) {
         .unwrap();
 }
 
-/// Rewinds the `materialized_sessions` column added at revision 185, so a
-/// historical fixture has the shape pre-185 builds wrote. Does nothing to a
-/// store that already has that shape.
+#[cfg(test)]
+pub(super) fn restore_pre186_close_kind(connection: &Connection) {
+    if legacy_schema::table_has_column(connection, "sessions", "close_kind").unwrap() {
+        connection
+            .execute_batch("ALTER TABLE sessions DROP COLUMN close_kind;")
+            .unwrap();
+    }
+}
+
+/// Rewinds the revision 185 and 186 columns for historical fixtures.
+/// Does nothing to a store that already has that shape.
 #[cfg(test)]
 pub(super) fn restore_pre185_materialized_sessions(connection: &Connection) {
+    restore_pre186_close_kind(connection);
     if !legacy_schema::table_has_column(
         connection,
         "materialized_sessions",
@@ -6726,7 +6735,7 @@ mod reader_tests {
             ("destroying", Some("close")),
             ("destroying-suspend", Some("suspend")),
             ("destroying-closed-child", Some("close")),
-            ("destroying-archive", None),
+            ("destroying-archive", Some("suspend")),
             ("running", None),
         ] {
             let actual: Option<String> = connection
@@ -8366,12 +8375,8 @@ mod reader_tests {
             return;
         }
         let connection = Connection::open(path).unwrap();
-        if version < CLOSE_KIND_REVISION
-            && legacy_schema::table_has_column(&connection, "sessions", "close_kind").unwrap()
-        {
-            connection
-                .execute_batch("ALTER TABLE sessions DROP COLUMN close_kind;")
-                .unwrap();
+        if version < CLOSE_KIND_REVISION {
+            restore_pre186_close_kind(&connection);
         }
         if version < COMMAND_RESULTS_REVISION {
             restore_pre185_materialized_sessions(&connection);
