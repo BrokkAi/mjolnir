@@ -3,7 +3,7 @@
 // Single owner of relay observation classification and transition routing.
 //
 // Both the live worker commit path and legacy replay call
-// RelayObservation.Stateful and RelaySnapshot.ApplyStatefulObservation so
+// RelayObservationStateful and RelaySnapshot.ApplyStatefulObservation so
 // frontier-only fast paths and replay can never disagree on which
 // observations mutate durable state or which domain method handles them.
 
