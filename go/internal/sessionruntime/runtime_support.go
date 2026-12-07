@@ -494,6 +494,12 @@ func (r *WatchReceiver[T]) Changed(ctx context.Context) error {
 	}
 }
 
+// SameChannel reports whether both receivers belong to one channel (tokio's
+// `Receiver::same_channel`).
+func (r *WatchReceiver[T]) SameChannel(other *WatchReceiver[T]) bool {
+	return r.state == other.state
+}
+
 // Clone is another receiver at the same seen version.
 func (r *WatchReceiver[T]) Clone() *WatchReceiver[T] {
 	r.state.mu.Lock()
