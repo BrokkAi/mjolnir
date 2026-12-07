@@ -214,10 +214,10 @@ func ServeLatchRelay() {
 			}, "answer a queue or hello request")
 			continue
 		}
-		// A checkpoint carries project memory on a second connection while
-		// the first still owns the control journal.
-		if refusal := projectMemoryRefusal(request); refusal != nil {
-			standInWrite(writer, *refusal, "answer a project-memory request")
+		// Connection-only requests must not open another journal owner while
+		// the control connection holds the relay.
+		if refusal := connectionOnlyRefusal(request); refusal != nil {
+			standInWrite(writer, *refusal, "answer a connection-only request")
 			continue
 		}
 		if relay == nil {
@@ -696,16 +696,18 @@ func recordTestSubagentAdmission(relayRoot string, open bool) {
 	writeTestSubagentQueue(queuePath, queue, "persist fake worker sub-agent admission")
 }
 
-// projectMemoryRefusal: a project-memory connection runs beside the
-// session's own, which owns the control journal. A worker serves memory at
-// the connection layer, without the journal; these stand-ins have no memory
-// endpoint, so they answer as DurableRelay does without opening a second
+// connectionOnlyRefusal: project-memory and live-sync connections run beside
+// the session's own, which owns the control journal. A worker serves them at
+// the connection layer, without the journal; these stand-ins have no such
+// endpoints, so they answer as DurableRelay does without opening a second
 // journal writer. Opening one is not read-only: it saves the snapshot and
-// settles interrupted work. Nil for any other request.
-func projectMemoryRefusal(request *core.RelayRequestEnvelope) *core.RelayResponseEnvelope {
+// settles interrupted work, so its journal diverges from the control
+// connection's. Nil for any other request.
+func connectionOnlyRefusal(request *core.RelayRequestEnvelope) *core.RelayResponseEnvelope {
 	switch request.Request.(type) {
 	case core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer,
-		core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestReplaceProjectMemoryTree:
+		core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestReplaceProjectMemoryTree,
+		core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
 	default:
 		return nil
 	}
@@ -1152,7 +1154,7 @@ func ServeLeasedRelay() {
 			}, "answer a connection request")
 			continue
 		}
-		if refusal := projectMemoryRefusal(request); refusal != nil {
+		if refusal := connectionOnlyRefusal(request); refusal != nil {
 			standInWrite(output, *refusal, "answer a project-memory request")
 			continue
 		}

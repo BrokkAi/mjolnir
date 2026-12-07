@@ -137,6 +137,7 @@ func TestLegacyAdoptionRefusalPreservesConcurrentEditsAndResourceOwnership(t *te
 	expected := session("legacy-owner", "project")
 	expected.State = core.SessionStateDisconnected
 	expected.NativeSessionID = nil
+	expected.Checkpoint = nil
 	diagnosis := "previous diagnosis"
 	expected.LastError = &diagnosis
 	expected.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + expected.ID}
