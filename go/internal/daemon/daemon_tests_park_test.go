@@ -1,0 +1,516 @@
+// Port of the park and unpark tests of mj-daemon/src/daemon/tests.rs
+// (lines 4981-5382; dmn-t): `park_declines_active_startup_and_worker_replacement_without_cancelling_them`,
+// `failed_housekeeping_park_releases_memory_before_notice_delivery` and
+// `a_stalled_unpark_stream_releases_admission_and_can_retry`. The last one runs
+// with a paused clock in Rust, so it runs in a `testing/synctest` bubble here.
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// parkTestTimeout bounds every wait of these tests, so a lifecycle that never
+// answers fails the test instead of hanging it.
+const parkTestTimeout = 60 * time.Second
+
+const (
+	parkTestParent = "0123456789abcdef0123456789abcdef"
+	parkTestChild  = "55555555555555555555555555555555"
+)
+
+// parkTestWait receives from signal, or fails the test after the bound.
+func parkTestWait(t *testing.T, signal <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(parkTestTimeout):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// parkOutcomeOf is `state.park_subagent(child.into()).await.unwrap()`.
+func parkOutcomeOf(t *testing.T, ctx context.Context, state *RuntimeState) controller.ParkOutcome {
+	t.Helper()
+	outcome, err := state.ParkSubagent(ctx, parkTestChild)
+	if err != nil {
+		t.Fatalf("park the child: %v", err)
+	}
+	return outcome
+}
+
+// activeLifecycleKind is `state.owner().lifecycle.get(child).map(|active| active.kind)`.
+func activeLifecycleKind(state *RuntimeState, sessionID string) (lifecycleKind, bool) {
+	type entry struct {
+		kind lifecycleKind
+		ok   bool
+	}
+	found := withOwner(state, func(owner *runtimeStateOwner) entry {
+		active, ok := owner.lifecycle[sessionID]
+		if !ok {
+			return entry{}
+		}
+		return entry{kind: active.kind, ok: true}
+	})
+	return found.kind, found.ok
+}
+
+// Hard-won: #1738: parking interrupted a replacement and failed against its absent socket.
+func TestParkDeclinesActiveStartupAndWorkerReplacementWithoutCancellingThem(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*parkTestTimeout)
+	defer cancel()
+	workspace, err := store.CreateWorkspace("Park admission")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	parkedChild(t, root, parkTestChild, parkTestParent, workspace.ID)
+	state, recovery, upgrades := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	child := parkTestChild
+
+	started := make(chan struct{})
+	finish := make(chan struct{})
+	startup, err := state.startOrJoinLifecycle(ctx, child, lifecycleKindUnpark,
+		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			close(started)
+			select {
+			case <-finish:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return daemonLifecycleResultDone{}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parkTestWait(t, started, "the startup to begin")
+	if outcome := parkOutcomeOf(t, ctx, state); outcome != controller.ParkOutcomeBusy {
+		t.Fatalf("park during startup = %v, want Busy", outcome)
+	}
+	if kind, ok := activeLifecycleKind(state, child); !ok || kind != lifecycleKindUnpark {
+		t.Fatalf("the startup was cancelled or replaced by a park: %v, %v", kind, ok)
+	}
+	close(finish)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, startup); err != nil {
+		t.Fatalf("the startup did not finish: %v", err)
+	}
+	replacement, refusal := state.sessionGate().TryStart(child, core.BackgroundWorkWorkerReplacement)
+	if refusal != nil {
+		t.Fatalf("a worker replacement was refused: %+v", refusal)
+	}
+	if outcome := parkOutcomeOf(t, ctx, state); outcome != controller.ParkOutcomeBusy {
+		t.Fatalf("park during a replacement = %v, want Busy", outcome)
+	}
+	if replacement.Cancellation().Load() {
+		t.Fatal("the park cancelled the worker replacement")
+	}
+	if kind, ok := activeLifecycleKind(state, child); ok && kind == lifecycleKindPark {
+		t.Fatal("a park was admitted beside a worker replacement")
+	}
+	replacement.Release()
+	slot := state.sessionGate().ProjectMemorySyncSlot(child)
+	turnSync, turnContext, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the memory sync slot was not free")
+	}
+	if outcome := parkOutcomeOf(t, ctx, state); outcome != controller.ParkOutcomeBusy {
+		t.Fatalf("park during a memory sync = %v, want Busy", outcome)
+	}
+	if turnContext.Err() != nil {
+		t.Fatal("the park cancelled the memory sync")
+	}
+	turnSync.Release()
+
+	parkStarted := make(chan struct{})
+	releasePark := make(chan struct{})
+	parked := make(chan error, 1)
+	go func() {
+		_, err := state.runHousekeepingPark(ctx, child,
+			func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				close(parkStarted)
+				select {
+				case <-releasePark:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return daemonLifecycleResultPark{value: controller.ParkOutcomeBusy}, nil
+			})
+		parked <- err
+	}()
+	parkTestWait(t, parkStarted, "the housekeeping park to begin")
+	if _, _, free := slot.StartTurn(); free {
+		t.Fatal("a running park does not hold the memory sync slot")
+	}
+	if attempt, refusal := state.sessionGate().TryStart(child, core.BackgroundWorkWorkerReplacement); refusal == nil {
+		attempt.Release()
+		t.Fatal("a worker replacement was admitted beside a running park")
+	}
+	close(releasePark)
+	select {
+	case err := <-parked:
+		if err != nil {
+			t.Fatalf("the housekeeping park failed: %v", err)
+		}
+	case <-time.After(parkTestTimeout):
+		t.Fatal("the housekeeping park did not end")
+	}
+	syncAfterPark, _, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("park releases memory at completion")
+	}
+	syncAfterPark.Release()
+
+	// A startup-failure stop uses ordinary Park admission and retains the
+	// pre-existing preemption behavior.
+	replacement, refusal = state.sessionGate().TryStart(child, core.BackgroundWorkWorkerReplacement)
+	if refusal != nil {
+		t.Fatalf("a worker replacement was refused: %+v", refusal)
+	}
+	cancelled := replacement.Cancellation()
+	failureStop := make(chan error, 1)
+	go func() {
+		_, err := state.runLifecycle(ctx, child, lifecycleKindPark,
+			func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+				return daemonLifecycleResultPark{value: controller.ParkOutcomeBusy}, nil
+			})
+		failureStop <- err
+	}()
+	waitCtx, stopWaiting := context.WithTimeout(ctx, 5*time.Second)
+	if err := core.WaitUntilCancelled(waitCtx, cancelled); err != nil {
+		stopWaiting()
+		t.Fatalf("ordinary Park admission must preempt the replacement: %v", err)
+	}
+	stopWaiting()
+	replacement.Release()
+	select {
+	case err := <-failureStop:
+		if err != nil {
+			t.Fatalf("the failure stop failed: %v", err)
+		}
+	case <-time.After(parkTestTimeout):
+		t.Fatal("the failure stop did not end")
+	}
+
+	// A failed Restart's retained owner must survive every declined park.
+	intent, err := store.BeginSessionRestart(child, "restart-retained", new(atomic.Bool), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restartStarted := make(chan struct{})
+	failRestart := make(chan struct{})
+	failed, err := state.startOrJoinLifecycle(ctx, child, lifecycleKindRestart,
+		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			close(restartStarted)
+			select {
+			case <-failRestart:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("retained restart failed")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parkTestWait(t, restartStarted, "the restart to begin")
+	if err := state.bindRestartIntent(child, intent.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	close(failRestart)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, failed.Clone()); err == nil {
+		t.Fatal("the restart succeeded")
+	}
+	state.removeCompletedLifecycle(failed)
+	assertRestartRetained := func() {
+		t.Helper()
+		type retained struct {
+			kind   lifecycleKind
+			intent *string
+			ok     bool
+		}
+		entry := withOwner(state, func(owner *runtimeStateOwner) retained {
+			active, ok := owner.lifecycle[child]
+			if !ok {
+				return retained{}
+			}
+			return retained{kind: active.kind, intent: active.restartIntent, ok: true}
+		})
+		if !entry.ok {
+			t.Fatal("failed Restart remains registered")
+		}
+		if entry.kind != lifecycleKindRestart {
+			t.Fatalf("the retained lifecycle is %v, want Restart", entry.kind)
+		}
+		if entry.intent == nil || *entry.intent != intent.OperationID {
+			t.Fatalf("the retained restart intent = %v, want %q", entry.intent, intent.OperationID)
+		}
+		restarts, err := store.LoadSessionRestarts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(restarts, []store.SessionRestartIntent{intent}) {
+			t.Fatalf("restart intents = %+v, want %+v", restarts, []store.SessionRestartIntent{intent})
+		}
+	}
+	sync, _, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the memory sync slot was not free")
+	}
+	if outcome := parkOutcomeOf(t, ctx, state); outcome != controller.ParkOutcomeBusy {
+		t.Fatalf("park during a memory sync = %v, want Busy", outcome)
+	}
+	assertRestartRetained()
+	sync.Release()
+	replacement, refusal = state.sessionGate().TryStart(child, core.BackgroundWorkWorkerReplacement)
+	if refusal != nil {
+		t.Fatalf("a worker replacement was refused: %+v", refusal)
+	}
+	if outcome := parkOutcomeOf(t, ctx, state); outcome != controller.ParkOutcomeBusy {
+		t.Fatalf("park during a replacement = %v, want Busy", outcome)
+	}
+	assertRestartRetained()
+	replacement.Release()
+	core.UpgradeGate().BeginDraining()
+	if outcome := parkOutcomeOf(t, ctx, state); outcome != controller.ParkOutcomeBusy {
+		t.Fatalf("park during a drain = %v, want Busy", outcome)
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		if active, ok := owner.lifecycle[child]; ok && active.kind == lifecycleKindPark && active.isRunning() {
+			t.Error("a declined park is running")
+		}
+		return struct{}{}
+	})
+	syncDuringDrain, _, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("a declined park leaves memory available")
+	}
+	syncDuringDrain.Release()
+	assertRestartRetained()
+	core.UpgradeGate().ExpireDrainForTest()
+	if err := state.waitBeforeClose(ctx, child); err != nil {
+		t.Fatalf("the close wait failed: %v", err)
+	}
+	restarts, err := store.LoadSessionRestarts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restarts) != 0 {
+		t.Fatalf("restart intents left behind: %+v", restarts)
+	}
+	recovery.Close()
+	if err := upgrades.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedHousekeepingParkReleasesMemoryBeforeNoticeDelivery(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*parkTestTimeout)
+	defer cancel()
+	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state, manager, upgrades := storeRuntimeWithManager(t, "session-1")
+	recovery := manager.control.SessionGate
+	slot := state.sessionGate().ProjectMemorySyncSlot("session-1")
+	_, err := state.runHousekeepingPark(ctx, "session-1",
+		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+			return nil, errors.New("park failed")
+		})
+	if err == nil {
+		t.Fatal("a failed park reported success")
+	}
+	submission := manager.nextSubmit()
+	if submission.sessionID != "session-1" {
+		t.Fatalf("the notice went to %q, want session-1", submission.sessionID)
+	}
+	held, _, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("a pending failure notice must not hold memory")
+	}
+	held.Release()
+	submission.reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 1})
+	recovery.Close()
+	if err := upgrades.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// bubbleStoreRuntime is `test_runtime_state_loading_the_store_with_live_recovery`
+// for a test that runs in a `testing/synctest` bubble (see bubbleRuntimeState):
+// the runtime over the real store, with the recovery gate and the worker
+// upgrade coordinator it was built with.
+func bubbleStoreRuntime(t *testing.T) (*RuntimeState, *core.RecoveryGate, *WorkerUpgradeCoordinator) {
+	t.Helper()
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatalf("load the controller: %v", err)
+	}
+	return bubbleRuntimeStateLoading(t, loaded, controller.ControllerLoad)
+}
+
+// Hard-won: #1571: removing the transfer deadline left an unattended wake unable to end when its stream stopped.
+func TestAStalledUnparkStreamReleasesAdmissionAndCanRetry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		installIsolatedWriter(t)
+		ctx := t.Context()
+		workspace, err := store.CreateWorkspace("Parked child stall")
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+		if err := store.SaveSession(&parent); err != nil {
+			t.Fatal(err)
+		}
+		parkedChild(t, root, parkTestChild, parkTestParent, workspace.ID)
+		state, recovery, upgrades := bubbleStoreRuntime(t)
+		child := parkTestChild
+
+		admitted := make(chan struct{})
+		cancelSeen := make(chan struct{})
+		finish := make(chan struct{})
+		caller, err := state.startOrJoinLifecycle(ctx, child, lifecycleKindUnpark,
+			func(ctx context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				close(admitted)
+				if err := core.WaitUntilCancelled(ctx, control.Cancelled); err != nil {
+					return nil, err
+				}
+				close(cancelSeen)
+				<-finish
+				return nil, errors.New("stream cancelled")
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-admitted
+		caller.Close()
+		type running struct {
+			operationID string
+			result      lifecycleWatch
+		}
+		held := withOwner(state, func(owner *runtimeStateOwner) running {
+			active := owner.lifecycle[child]
+			return running{operationID: active.operationID, result: active.result.Clone()}
+		})
+		operationID, result := held.operationID, held.result
+		stream, ok := state.allocateLifecycleStreamID(child, operationID)
+		if !ok {
+			t.Fatal("the stream was not allocated")
+		}
+		report := func(activity core.CommandActivity) {
+			state.recordLifecycleCommandActivity(child, operationID, stream, "send profile content", activity)
+		}
+		notCancelled := func(when string) {
+			t.Helper()
+			select {
+			case <-cancelSeen:
+				t.Fatalf("the stream was cancelled %s", when)
+			default:
+			}
+		}
+
+		bound := lifecycleStallBound
+		sshQueue := core.ProvisionStage{Kind: core.ProvisionStageWaitingForSshConnection}
+		report(core.CommandActivity{Kind: core.CommandActivityStageStarted, Stage: sshQueue})
+		time.Sleep(bound * 2)
+		notCancelled("while it queued for SSH")
+		report(core.CommandActivity{Kind: core.CommandActivityStageFinished, Stage: sshQueue})
+		report(core.CommandActivity{Kind: core.CommandActivityStdinStarted})
+		for range 4 {
+			time.Sleep(bound / 2)
+			report(core.CommandActivity{Kind: core.CommandActivityStdinBytes, Bytes: 64 * 1024})
+		}
+		time.Sleep(bound - time.Second)
+		notCancelled("before the bound")
+		select {
+		case <-cancelSeen:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the daemon cancels the stream without a waiter")
+		}
+
+		// A cancelled command still owns admission until process cleanup ends.
+		gate := state.sessionGate()
+		attempt, refusal := gate.TryStart(child, core.BackgroundWorkWorkerReplacement)
+		if refusal == nil {
+			attempt.Release()
+			t.Fatal("the cancelling Unpark still holds admission")
+		}
+		if !refusal.WorkerOwned {
+			t.Fatalf("the refusal is not worker-owned: %+v", refusal)
+		}
+		report(core.CommandActivity{Kind: core.CommandActivityStdinFinished})
+		close(finish)
+		_, err = runtimeStateWaitLifecycleResult(ctx, result)
+		if err == nil {
+			t.Fatal("the stalled Unpark succeeded")
+		}
+		if !strings.Contains(errorChainText(err), "send profile content made no progress for 10 minutes") {
+			t.Fatalf("%s", errorChainText(err))
+		}
+		if sessionState, found := state.SessionState(child); !found || sessionState != core.SessionStateParked {
+			t.Fatalf("the child's state = %v, %v, want Parked", sessionState, found)
+		}
+		restart, err := store.LoadWorkerRestart(child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restart != nil {
+			t.Fatalf("a worker restart intent is left: %+v", restart)
+		}
+		attempt, refusal = gate.TryStart(child, core.BackgroundWorkWorkerReplacement)
+		if refusal != nil {
+			t.Fatalf("the stalled Unpark still holds admission: %+v", refusal)
+		}
+		attempt.Release()
+
+		// With the original caller gone, its retained outcome cannot consume the
+		// next wake. The same child can take a new Unpark immediately.
+		retry, err := state.startOrJoinLifecycle(ctx, child, lifecycleKindUnpark,
+			func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+				return daemonLifecycleResultDone{}, nil
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runtimeStateWaitLifecycleResult(ctx, retry); err != nil {
+			t.Fatalf("the retried Unpark failed: %v", err)
+		}
+		recovery.Close()
+		if err := upgrades.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
