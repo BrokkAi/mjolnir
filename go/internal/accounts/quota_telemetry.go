@@ -1679,6 +1679,7 @@ func (r *PlacementReservation) Commit(sessionID *string) {
 				counters.UnsafeSubFallbackByCategory = map[string]uint64{}
 			}
 			counters.UnsafeSubFallbackByCategory[pending.placement.Category]++
+		case PlacementDecisionSafeSubscription, PlacementDecisionUnknownQuota:
 		}
 	}
 	entry := profilePlacement{profileID: pending.profileID, placement: pending.placement}

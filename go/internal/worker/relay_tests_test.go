@@ -3116,6 +3116,7 @@ func TestReplayedAutonomousSpawnAndUntypedEndLeaveNoImminentTurn(t *testing.T) {
 		switch event.(type) {
 		case core.RelayObservationHarnessTurnStarted, core.RelayObservationHarnessTurnSettled:
 			t.Fatalf("unexpected harness turn observation %#v", event)
+		default:
 		}
 	}
 }
@@ -6951,7 +6952,7 @@ func TestHeldClaudeInterruptRemainsValidAcrossThePromptBoundary(t *testing.T) {
 			commandID = target.CommandID
 		case core.TurnInterruptTargetCapacityRetry:
 			commandID = target.CommandID
-		default:
+		case core.TurnInterruptTargetAutonomous, core.TurnInterruptTargetGoalResume, core.TurnInterruptTargetQuotaRecovery:
 			panic("unreachable")
 		}
 		temp := t.TempDir()

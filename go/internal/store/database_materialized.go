@@ -3379,8 +3379,9 @@ func decodeTranscriptBody(bodyJSON string, sessionID string) (core.TranscriptBod
 	case core.TranscriptBodyThought:
 		core.CoalesceContentChunks(&decoded.Chunks)
 		return decoded, nil
+	default:
+		return body, nil
 	}
-	return body, nil
 }
 
 // LoadContinuationEvidence reads complete authorization and recent replies

@@ -595,8 +595,9 @@ func fixtureNeedsPerson(attention core.SessionAttention) bool {
 	case core.SessionAttentionNeedsInput, core.SessionAttentionImportant, core.SessionAttentionUnread,
 		core.SessionAttentionFailed, core.SessionAttentionUnreachable:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func publishFixtureVerdicts(dashboard *DashboardState) {
@@ -942,6 +943,7 @@ func availabilityAnswer(dashboard *DashboardState, uninstalled, unreachable []st
 		switch target.(type) {
 		case core.TargetTemplateLocalDocker, core.TargetTemplateLocalPodman, core.TargetTemplateAppleContainer:
 			localEngine = true
+		default:
 		}
 		missing := false
 		for _, missingKind := range missingKinds {

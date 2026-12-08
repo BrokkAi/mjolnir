@@ -423,6 +423,7 @@ func (r *DurableRelay) OwnsUnpromptedInterrupt(target core.TurnInterruptTarget) 
 	case core.TurnInterruptTargetGoalResume:
 		dispatch, ok := r.snapshot.Dispatches[target.CommandID]
 		return ok && goalResumeInFlight(dispatch)
+	default:
 	}
 	return false
 }
@@ -625,6 +626,7 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 			promoted = currentActive && target.CommandID == active.CommandID && core.IsRestartContinuation(target.CommandID)
 		case core.TurnInterruptTargetCapacityRetry:
 			promoted = currentActive && target.CommandID == active.CommandID && core.IsCapacityRetryCommand(target.CommandID)
+		default:
 		}
 		heldClaudeTurn := currentActive && r.hasHeldClaudeTurn()
 		if heldClaudeTurn || (!reflect.DeepEqual(current, command.Target) && !promoted) {
@@ -667,6 +669,7 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 		if holdsQueue && r.snapshot.ActivePrompt != nil {
 			return errors.New(core.PublicRefusalWaitClearQueue)
 		}
+	default:
 	}
 	return nil
 }
@@ -1168,6 +1171,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			}
 		}
 		return core.RelayResponsePayloadAccepted{CommandID: commandID, Ordinal: result.Ordinal}, nil, nil
+	case core.SubmitResultNew:
 	}
 	if delivery, ok := command.(core.RelayCommandDeliverMailboxEvent); ok {
 		key := delivery.Event.Key
@@ -1316,6 +1320,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		if r.snapshot.CheckpointBarrier != nil {
 			return invalidState("the checkpoint barrier is already admitted")
 		}
+	default:
 	}
 	// Mail changes what the agent sees, so it cannot slide into a cut that is
 	// already being captured. The daemon's durable outbox owns the event and
@@ -1375,6 +1380,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		barrierCommandID = &barrier.BarrierCommandID
 	case core.RelayCommandReleaseCheckpoint:
 		barrierCommandID = &barrier.BarrierCommandID
+	default:
 	}
 	if barrierCommandID != nil &&
 		(r.snapshot.CheckpointBarrier == nil || *r.snapshot.CheckpointBarrier != *barrierCommandID ||
@@ -1387,6 +1393,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		if err := r.flushPendingTextChunk(); err != nil {
 			return nil, nil, err
 		}
+	default:
 	}
 	if floor, ok := command.(core.RelayCommandAdvanceRecoveryFloor); ok {
 		message, refused, err := r.recoveryFloorRejection(&floor.Through)
@@ -1501,6 +1508,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		completedCommandID, completedOrdinal, handback = reminder.CompletedCommandID, reminder.CompletedOrdinal, true
 	case core.RelayCommandHoldFollowUp:
 		completedCommandID, completedOrdinal, handback = reminder.CompletedCommandID, reminder.CompletedOrdinal, true
+	default:
 	}
 	if handback {
 		turn := r.snapshot.TurnCompletion
@@ -1630,6 +1638,7 @@ func (r *DurableRelay) isQueuedRecoveryCancel(commandID string) bool {
 	case core.RelayCommandCancelTurnTarget:
 		target, queuedRestart := command.Target.(core.TurnInterruptTargetQueuedRestart)
 		return queuedRestart && *r.snapshot.CancellingPromptID == target.CommandID
+	default:
 	}
 	return false
 }
@@ -1654,6 +1663,7 @@ func (r *DurableRelay) isRelayLocalInterrupt(commandID string) bool {
 		return !accepted
 	case core.TurnInterruptTargetQuotaRecovery:
 		return true
+	default:
 	}
 	return false
 }
@@ -1707,6 +1717,7 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 		if command.Recovery != nil {
 			notice = &command.Recovery.Notice
 		}
+	default:
 	}
 	if notice != nil {
 		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: *notice}); err != nil {
@@ -1749,6 +1760,7 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 		for _, queued := range r.snapshot.QueuedPrompts {
 			removedCommandIDs = append(removedCommandIDs, queued.CommandID)
 		}
+	default:
 	}
 	var outcome core.RelayCommandOutcome
 	switch command.(type) {
@@ -1799,6 +1811,7 @@ func checkpointBarrierOf(command core.RelayCommand) *string {
 	case core.RelayCommandReleaseCheckpoint:
 		barrier := command.BarrierCommandID
 		return &barrier
+	default:
 	}
 	return nil
 }
@@ -2013,6 +2026,7 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 					}
 				}
 			}
+		default:
 		}
 		dispatch, ok := next.Dispatches[commandID]
 		if !ok {
@@ -2246,7 +2260,7 @@ func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
 			if _, err := r.RecordCommandCompleted(id, core.RelayCommandOutcomeClosed{}); err != nil {
 				return err
 			}
-		default:
+		case core.RelayCommandAdvanceRecoveryFloor, core.RelayCommandApplyQueuedFor, core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor, core.RelayCommandCancelTurnTarget, core.RelayCommandCancelUserShell, core.RelayCommandClearContext, core.RelayCommandClearNotifications, core.RelayCommandClearQueuedPrompts, core.RelayCommandCompleteCheckpoint, core.RelayCommandContinueAuthorizedWork, core.RelayCommandDeliverMailboxEvent, core.RelayCommandDismissQuestion, core.RelayCommandGoalControl, core.RelayCommandHandbackReminder, core.RelayCommandHoldFollowUp, core.RelayCommandInstallPromptContext, core.RelayCommandMailboxWake, core.RelayCommandNotificationsRead, core.RelayCommandPrompt, core.RelayCommandRecordLocalFinish, core.RelayCommandRecordLocalHandback, core.RelayCommandRecordNotice, core.RelayCommandReleaseCheckpoint, core.RelayCommandRemoveQueuedPrompt, core.RelayCommandResolveSteering, core.RelayCommandRestoreExecutionMode, core.RelayCommandResumeAfterQuota, core.RelayCommandRunUserShell, core.RelayCommandSeedAssessmentContext, core.RelayCommandSetConfig, core.RelayCommandSetQuotaRecovery, core.RelayCommandSetReviewOpen, core.RelayCommandSetSessionMode, core.RelayCommandSetSubagentWait, core.RelayCommandSteer:
 			panic("unreachable")
 		}
 	}
@@ -2299,6 +2313,7 @@ func (r *DurableRelay) ClaimPendingUserShellCommandsUpTo(maximumRuns int) ([]cor
 			if _, cancelled := cancelledShells[commandID]; handled.AcceptedOrdinal < barrierOrdinal && !cancelled {
 				runs = append(runs, shellCommand{accepted: handled.AcceptedOrdinal, commandID: commandID})
 			}
+		default:
 		}
 	}
 	slices.SortFunc(cancels, compare)
@@ -2401,12 +2416,14 @@ func (r *DurableRelay) queuedControlsBefore(beforeOrdinal uint64) []string {
 			switch dispatch.Command.(type) {
 			case core.RelayCommandClearContext, core.RelayCommandRestoreExecutionMode, core.RelayCommandSetSessionMode:
 				continue
+			default:
 			}
 		}
 		cancelTurn := false
 		switch dispatch.Command.(type) {
 		case core.RelayCommandCancelTurn, core.RelayCommandCancelTurnTarget:
 			cancelTurn = true
+		default:
 		}
 		_, goalControl := dispatch.Command.(core.RelayCommandGoalControl)
 		if accepted < beforeOrdinal || (runningTurn && cancelTurn) || goalControl {
@@ -2650,6 +2667,7 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 			message := "Goal: " + command.Action.AsStr()
 			notice = &message
 		}
+	default:
 	}
 	if notice != nil {
 		if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: *notice}); err != nil {
@@ -2954,6 +2972,7 @@ func isCancellationCommand(command core.RelayCommand) bool {
 	case core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor,
 		core.RelayCommandCancelTurnTarget, core.RelayCommandApplyQueuedFor:
 		return true
+	default:
 	}
 	return false
 }
@@ -2964,6 +2983,7 @@ func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
 		switch dispatch.State {
 		case core.RelayDispatchStateCompleted, core.RelayDispatchStateRejected, core.RelayDispatchStateInterrupted:
 			continue
+		default:
 		}
 		if closeCommand, ok := dispatch.Command.(core.RelayCommandClose); ok {
 			return closeCommand.BarrierCommandID, true
@@ -3435,6 +3455,7 @@ func (r *DurableRelay) unfinishedDispatch() bool {
 		switch dispatch.State {
 		case core.RelayDispatchStateQueued, core.RelayDispatchStatePending, core.RelayDispatchStateInFlight:
 			return true
+		default:
 		}
 	}
 	return false
@@ -3452,6 +3473,7 @@ func (r *DurableRelay) configurationDispatchInProgress() bool {
 		switch dispatch.Command.(type) {
 		case core.RelayCommandSetConfig, core.RelayCommandSetSessionMode, core.RelayCommandRestoreExecutionMode:
 			return true
+		default:
 		}
 	}
 	return false
@@ -3474,6 +3496,7 @@ func (r *DurableRelay) pendingCheckpointBarrierOtherThan(commandID *string) bool
 		switch dispatch.State {
 		case core.RelayDispatchStateQueued, core.RelayDispatchStatePending, core.RelayDispatchStateInFlight:
 			return true
+		default:
 		}
 	}
 	return false

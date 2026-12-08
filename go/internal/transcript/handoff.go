@@ -289,6 +289,7 @@ func prefixDigest(snapshot *core.CanonicalSessionSnapshot, throughPosition uint6
 		case core.CanonicalTranscriptBodyThought:
 			b.Streaming = false
 			body = b
+		default:
 		}
 		marshaler, ok := body.(json.Marshaler)
 		if !ok {

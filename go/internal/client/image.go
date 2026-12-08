@@ -67,8 +67,10 @@ func (f imageFormat) mimeType() string {
 		return "image/jpeg"
 	case imageFormatWebP:
 		return "image/webp"
+	case imageFormatUnknown, imageFormatOther:
+		return "application/octet-stream"
 	}
-	return "application/octet-stream"
+	panic(fmt.Sprintf("unclassified image format %d", int(f)))
 }
 
 // guessImageFormat is ImageReader::with_guessed_format: the format the
@@ -109,6 +111,7 @@ func OptimizeImage(data []byte) (OptimizedImage, error) {
 		return OptimizedImage{}, errors.New("unsupported image format")
 	case imageFormatOther:
 		return OptimizedImage{}, errors.New("unsupported image format (expected JPEG, PNG, or WebP)")
+	default:
 	}
 
 	var config image.Config
@@ -436,6 +439,7 @@ func decodedBytesPerPixel(format imageFormat, model color.Model, data []byte) ui
 			return 4
 		}
 		return 3
+	case imageFormatUnknown, imageFormatPNG, imageFormatOther:
 	}
 	switch model {
 	case color.GrayModel:
@@ -562,6 +566,7 @@ func imageOrientation(format imageFormat, data []byte) imageOrientationKind {
 		exif = pngExif(data)
 	case imageFormatWebP:
 		exif = webpExif(data)
+	case imageFormatUnknown, imageFormatOther:
 	}
 	if exif == nil {
 		return orientationNoTransforms
@@ -686,15 +691,14 @@ func exifOrientation(tiff []byte) (uint16, bool) {
 
 // applyOrientation is DynamicImage::apply_orientation.
 func (d dynamicImage) applyOrientation(orientation imageOrientationKind) dynamicImage {
-	if orientation == orientationNoTransforms {
-		return d
-	}
 	bounds := d.image.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	// Where the source pixel of each output pixel is.
 	var outWidth, outHeight int
 	var source func(x, y int) (int, int)
 	switch orientation {
+	case orientationNoTransforms:
+		return d
 	case orientationRotate90:
 		outWidth, outHeight = height, width
 		source = func(x, y int) (int, int) { return y, height - 1 - x }

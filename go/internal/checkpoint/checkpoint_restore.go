@@ -1479,6 +1479,7 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 		case isKimiSessionState(path):
 			return nativeRelocationKimiState, true
 		}
+	default:
 	}
 	return 0, false
 }
@@ -1523,6 +1524,7 @@ func restoredNativeArtifactBytes(harness core.HarnessKind, nativeSessionID strin
 		return rewriteKimiWorkspaceRegistry(data, cwd)
 	case nativeRelocationKimiIndex:
 		return rewriteKimiSessionIndex(data, cwd, harnessHome)
+	case nativeRelocationKimiState:
 	}
 	value, err := jsonvalue.Parse(data)
 	if err != nil {

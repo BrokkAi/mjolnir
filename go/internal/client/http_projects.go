@@ -25,6 +25,7 @@ func (c *HttpDaemonClient) CompletePath(ctx context.Context, host core.Completio
 		body.Set("target_id", host.ID)
 	case core.CompletionHostMachine:
 		body.Set("machine", host.Machine)
+	case core.CompletionHostLocal:
 	}
 	return HttpPostJSON[core.PathCompletion](ctx, c, "/api/v1/paths/complete", body)
 }

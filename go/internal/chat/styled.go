@@ -468,6 +468,7 @@ func (l Line) renderWithAlignment(area uv.Rectangle, buf *uv.Buffer, parent Alig
 	if lineWidth <= areaWidth {
 		indent := 0
 		switch alignment {
+		case AlignmentLeft:
 		case AlignmentCenter:
 			indent = (areaWidth - lineWidth) / 2
 		case AlignmentRight:
@@ -480,6 +481,7 @@ func (l Line) renderWithAlignment(area uv.Rectangle, buf *uv.Buffer, parent Alig
 	// is truncated by the area width, only truncate the left.
 	skip := 0
 	switch alignment {
+	case AlignmentLeft:
 	case AlignmentCenter:
 		skip = (lineWidth - areaWidth) / 2
 	case AlignmentRight:

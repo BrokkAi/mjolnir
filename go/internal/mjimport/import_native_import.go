@@ -102,6 +102,7 @@ func ImportNativeSession(
 			selected = isFile && importComparePaths(string(original), sourcePath) == 0
 		case core.HarnessKindOpenCode:
 			selected = importComparePaths(artifact.RelativePath, checkpoint.OpencodeDatabase) == 0
+		default:
 		}
 		if err := copyNativeArtifact(artifact, path, control); err != nil {
 			return ImportedClaudeSession{}, err
@@ -149,6 +150,8 @@ func ImportNativeSession(
 			if current, err = readProjection(harness, capturedPath, capturedPath); err != nil {
 				return ImportedClaudeSession{}, fmt.Errorf("validate captured DSH session: %w", err)
 			}
+		default:
+			panic("harness has no captured transcript validation")
 		}
 		if err := verifyCapturedTranscript(&current, request.Transcript); err != nil {
 			return ImportedClaudeSession{}, err
@@ -378,6 +381,7 @@ func defaultImportTargetID(config *core.Config) string {
 		case core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker,
 			core.TargetTemplateSshPodman, core.TargetTemplateSshDocker:
 			return id
+		default:
 		}
 	}
 	if len(ids) > 0 {

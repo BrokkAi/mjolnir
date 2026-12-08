@@ -600,6 +600,7 @@ func projectCommandQueued(
 			Body:            core.TranscriptBodySystem{Text: "Clearing context…"},
 		})
 		return nil
+	default:
 	}
 	// Every command that carries a prompt starts a user turn, so the
 	// transcript shows what the harness was told. Mjolnir's own prompts (a
@@ -688,6 +689,7 @@ func projectCommandQueued(
 	case core.RelayCommandClose:
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosing{})
+	default:
 	}
 	return nil
 }
@@ -1377,6 +1379,7 @@ func controllerCoordination(command core.RelayCommandKind) bool {
 	case core.RelayCommandKindBeginCheckpoint, core.RelayCommandKindCompleteCheckpoint,
 		core.RelayCommandKindReleaseCheckpoint, core.RelayCommandKindAdvanceRecoveryFloor:
 		return true
+	default:
+		return false
 	}
-	return false
 }

@@ -667,6 +667,7 @@ func (c *dashboardContext) applyRuntimeRecords(
 			case tui.SessionOperationKindSuspending, tui.SessionOperationKindDestroying,
 				tui.SessionOperationKindStopping, tui.SessionOperationKindMoving:
 				retiring = true
+			default:
 			}
 		}
 		conversation.SetSessionRetiring(retiring)

@@ -893,6 +893,7 @@ func transcriptStorageMetadata(body core.TranscriptBody, position uint64, latest
 			status = "pending"
 		}
 		settled = status != "pending" && status != "in_progress"
+	default:
 	}
 	updateOrdinal := position
 	if latestContentEventOrdinal != nil {
@@ -1015,8 +1016,10 @@ func materializedExecutionColumns(execution core.MaterializedExecutionState) (st
 		return "closing", nil
 	case core.MaterializedExecutionStateClosed:
 		return "closed", nil
+	case core.MaterializedExecutionStateIdle:
+		return "idle", nil
 	}
-	return "idle", nil
+	panic(fmt.Sprintf("unclassified materialized execution state %T", execution))
 }
 
 func parseMaterializedExecution(execution string, runningStartedAtMs *int64) (core.MaterializedExecutionState, error) {

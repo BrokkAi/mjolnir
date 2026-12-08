@@ -2043,8 +2043,9 @@ func nativeAgentSessionCommand(id CommandId) bool {
 		CommandIdChangedFiles, CommandIdDismissNotification, CommandIdMoveSession,
 		CommandIdChangeWorkspace, CommandIdDestroySession:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // CommandAllowedNow is whether a bound command still answers with the current
@@ -2122,6 +2123,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			CommandIdChangeWorkspace, CommandIdSuspendSession, CommandIdDestroySession:
 			d.SetNotice("Native agents are owned by their parent session")
 			return DashboardActionNone{}
+		default:
 		}
 	}
 	// Commands a person reaches for by name are worth remembering; the pane
@@ -2139,7 +2141,9 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		case AvailabilityBlocked:
 			d.SetNotice(availability.Reason)
 			return DashboardActionNone{}
+		default:
 		}
+	default:
 	}
 	switch id {
 	case CommandIdPinSession:
@@ -2271,6 +2275,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			return d.beginDismissNotification()
 		case AvailabilityBlocked:
 			d.SetNotice(sentence(availability.Reason))
+		case AvailabilityHidden:
 		}
 		return DashboardActionNone{}
 	case CommandIdOpenWaitingQuestion:
@@ -2312,6 +2317,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			}
 		case AvailabilityBlocked:
 			d.SetNotice(sentence(availability.Reason))
+		case AvailabilityHidden:
 		}
 		return DashboardActionNone{}
 	case CommandIdInterruptAll:
@@ -2335,6 +2341,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			}
 		case AvailabilityBlocked:
 			d.SetNotice(sentence(availability.Reason))
+		case AvailabilityHidden:
 		}
 		return DashboardActionNone{}
 	case CommandIdSessionActions:
@@ -2350,6 +2357,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			}
 		case AvailabilityBlocked:
 			d.SetNotice(sentence(availability.Reason))
+		case AvailabilityHidden:
 		}
 		return DashboardActionNone{}
 	case CommandIdMoveSession:

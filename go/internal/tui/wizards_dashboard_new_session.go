@@ -312,6 +312,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		profileStep = mode.step == WizardStepProfile
 	case ModeResume:
 		profileStep = mode.step == WizardStepProfile
+	default:
 	}
 	if profileStep {
 		if action := d.skipInitialProfile(); !wizardActionIsNone(action) {
@@ -330,6 +331,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	case ModeResume:
 		_, lone := d.loneTarget(mode.ResumeWizard)
 		skipTarget = mode.step == WizardStepTarget && lone
+	default:
 	}
 	if skipTarget {
 		var action DashboardAction
@@ -342,6 +344,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 			d.mode = ModeDashboard{}
 			d.skipTargetStep(mode.ResumeWizard)
 			action = d.advanceResumeWizard(mode.ResumeWizard)
+		default:
 		}
 		if !wizardActionIsNone(action) {
 			return action, true
@@ -363,6 +366,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 			!mode.preparing &&
 			mode.preparationError == nil &&
 			!mode.form.SubmissionPending()
+	default:
 	}
 	if autoSubmit {
 		var action DashboardAction
@@ -374,6 +378,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 			d.mode = ModeDashboard{}
 			profile := mode.destinationProfile(d)
 			action = d.preflightResumeSessionAction(mode.ResumeWizard, profile)
+		default:
 		}
 		if wizardActionIsNone(action) {
 			return nil, false
@@ -545,6 +550,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 	case core.CheckoutAttached:
 		path := effective.Path
 		directory = &path
+	case core.CheckoutManagedWorkspace, core.CheckoutBorrowed:
 	}
 	if (directory != nil) != rawProject {
 		return nil, fmt.Errorf("The session's project does not fit runtime %s.", targetTemplateID)

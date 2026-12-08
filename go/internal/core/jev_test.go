@@ -34,26 +34,6 @@ func TestLatestJevHTTPResponseControlsRateLimitObservation(t *testing.T) {
 	check("", false)
 }
 
-// jevBarrierMessage holds the writer until release is closed, after telling
-// the test it has entered.
-type jevBarrierMessage struct {
-	entered chan<- struct{}
-	release <-chan struct{}
-}
-
-func (jevBarrierMessage) isJevMessage() {}
-func (m jevBarrierMessage) serve() {
-	close(m.entered)
-	<-m.release
-}
-
-// jevObservedMessage closes done once the writer has handled every message
-// queued before it.
-type jevObservedMessage struct{ done chan<- struct{} }
-
-func (jevObservedMessage) isJevMessage() {}
-func (m jevObservedMessage) serve()      { close(m.done) }
-
 func jevTestDecision(status string) JevDecision {
 	return JevDecision{
 		Version:     1,

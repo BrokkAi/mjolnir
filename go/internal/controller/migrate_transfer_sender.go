@@ -48,8 +48,10 @@ func transferScopeRank(scope TransferScope) int {
 		return 1
 	case TransferScopeSessionWiki:
 		return 2
+	case TransferScopeHome:
+		return 3
 	}
-	return 3
+	panic(fmt.Sprintf("unclassified transfer scope %v", scope))
 }
 
 // compareScanKeys is `(TransferScope, PathBuf)` ordering: the scope, then the
@@ -807,6 +809,7 @@ func (s *Sender[R, W]) syncFiles(ctx context.Context, sent map[scanKey]FileKind,
 			}
 			sent[key] = entry.kind
 			continue
+		case originNothing:
 		}
 		if err := s.link.send(ctx, RequestPutFileStart{Scope: key.V0, RelPath: key.V1, Kind: entry.kind}, nil); err != nil {
 			return err

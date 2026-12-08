@@ -604,6 +604,7 @@ func solveLayout(layout Layout, area uv.Rectangle) ([]uv.Rectangle, error) {
 			if flex != FlexLegacy {
 				growing = append(growing, scaled{segment: segments[i], scale: 1.0})
 			}
+		default:
 		}
 	}
 	for i := range growing {

@@ -73,6 +73,7 @@ func apiEventsDerive(current *core.MaterializedSession, index *ProjectionIndex, 
 			Message:   observation.Message,
 			CommandID: event.CommandID,
 		})
+	default:
 	}
 	if turn := mutation.LastTurnOutcome; turn != nil {
 		if turn.Result().Kind == core.TurnResultKindInputRequired {

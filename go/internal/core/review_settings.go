@@ -232,6 +232,7 @@ func AutomaticReviewOffFor(review *ReviewConfig, choice SessionReview, plainDire
 		if choice.Reviewers != nil {
 			noReviewers = len(*choice.Reviewers) == 0 && review.Trigger() != ReviewTriggerOff
 		}
+	default:
 	}
 	if noReviewers {
 		return AutomaticReviewOffNoReviewers, true

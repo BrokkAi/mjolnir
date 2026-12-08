@@ -215,6 +215,7 @@ func (c *ChatState) turnControlIntent() TurnControlIntent {
 			return TurnControlIntentSteer
 		case core.TurnControlKindApplyQueued:
 			return TurnControlIntentApplyQueued
+		default:
 		}
 	}
 	return TurnControlIntentCancel

@@ -3841,6 +3841,7 @@ func ValidateSymlinkTarget(linkPath string, target string) error {
 		switch components[len(components)-1].kind {
 		case archiveComponentNormal, archiveComponentCurDir, archiveComponentParentDir:
 			depth = len(components) - 1
+		default:
 		}
 	}
 	for _, component := range archivePathComponents(target) {
@@ -3853,7 +3854,7 @@ func ValidateSymlinkTarget(linkPath string, target string) error {
 				return fmt.Errorf("symlink '%s' escapes the repository", linkPath)
 			}
 			depth--
-		default:
+		case archiveComponentPrefix, archiveComponentRootDir:
 			return fmt.Errorf("symlink '%s' escapes the repository", linkPath)
 		}
 	}

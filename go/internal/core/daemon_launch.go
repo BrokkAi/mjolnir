@@ -4,6 +4,8 @@
 
 package core
 
+import "fmt"
+
 // DaemonFence is the store-lock and admission observations made by a daemon
 // at startup.
 type DaemonFence int
@@ -41,8 +43,10 @@ func DaemonAtFence(observation DaemonFence) DaemonDecision {
 		return DaemonDecisionExitStoreOwned
 	case DaemonFenceLaunchEnded:
 		return DaemonDecisionExitSuperseded
+	case DaemonFenceAdmitted:
+		return DaemonDecisionStart
 	}
-	return DaemonDecisionStart
+	panic(fmt.Sprintf("unclassified daemon fence %d", observation))
 }
 
 // WaiterStart is what a waiter sees when it opens its launch's waiter file.
@@ -156,8 +160,10 @@ func LaunchPreflight(observation PreflightObservation) PreflightDecision {
 		return PreflightDecisionUseReady
 	case PreflightObservationStoreBusy:
 		return PreflightDecisionWait
+	case PreflightObservationStoreFree:
+		return PreflightDecisionLaunch
 	}
-	return PreflightDecisionLaunch
+	panic(fmt.Sprintf("unclassified preflight observation %d", observation))
 }
 
 // Readiness is an observation made while waiting for a daemon to become
@@ -196,8 +202,10 @@ func LaunchReadiness(observation Readiness) ReadinessDecision {
 		return ReadinessDecisionReady
 	case ReadinessWaiterExited, ReadinessDeadlineExpired:
 		return ReadinessDecisionFailed
+	case ReadinessPending:
+		return ReadinessDecisionWait
 	}
-	return ReadinessDecisionWait
+	panic(fmt.Sprintf("unclassified readiness %d", observation))
 }
 
 // StopRequest is the daemon's response to a graceful stop request.
@@ -232,8 +240,10 @@ func StopAfterRequest(observation StopRequest) StopRequestDecision {
 		return StopRequestDecisionDrain
 	case StopRequestFailedForce:
 		return StopRequestDecisionForce
+	case StopRequestFailedGraceful:
+		return StopRequestDecisionFail
 	}
-	return StopRequestDecisionFail
+	panic(fmt.Sprintf("unclassified stop request %d", observation))
 }
 
 // StopProbeObservation is what stop observes after unlinking stale admission
@@ -280,8 +290,10 @@ func StopAfterProbe(observation StopProbeObservation) StopProbeDecision {
 		return StopProbeDecisionWait
 	case StopProbeObservationStoreFree:
 		return StopProbeDecisionReportAbsent
+	case StopProbeObservationStoreBusyTimedOut:
+		return StopProbeDecisionReportStillRunning
 	}
-	return StopProbeDecisionReportStillRunning
+	panic(fmt.Sprintf("unclassified stop probe observation %d", observation))
 }
 
 // StopObservation is what stop observes after signaling the daemon and
@@ -330,6 +342,8 @@ func StopAfterSignal(observation StopObservation) StopDecision {
 		return StopDecisionReportStoppedUnconfirmed
 	case StopObservationExitedWaiterAlive:
 		return StopDecisionWaitForWaiter
+	case StopObservationExitedWaiterGone:
+		return StopDecisionReportStopped
 	}
-	return StopDecisionReportStopped
+	panic(fmt.Sprintf("unclassified stop observation %d", observation))
 }

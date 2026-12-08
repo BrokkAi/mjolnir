@@ -1162,11 +1162,12 @@ impl SshRefusal {
 
     /// Log one retry of a command this refusal turned away.
     ///
-    /// A refused session on a live shared connection is routine while many
-    /// sessions start at once, and the retry nearly always gets in (launch
-    /// finding R3-5 counted 98 in one dashboard log, all answered), so it is
-    /// logged at debug level. A connection closed before authentication can
-    /// mean a master died, so it stays a warning.
+    /// A retry is routine: `MaxSessions` refusals are common while many
+    /// sessions start at once (launch finding R3-5 counted 98 in one dashboard
+    /// log, all answered), and a server dropping connections before
+    /// authentication (`MaxStartups`, a restarting master) answers a later
+    /// attempt. A refusal that lasts is reported once, as a warning with its
+    /// causes, when the retries give up (`SshRefusalRetry::next`).
     fn log_retry(
         self,
         destination: &str,
@@ -1175,27 +1176,15 @@ impl SshRefusal {
         delay: Duration,
         stderr: &str,
     ) {
-        let delay_ms = delay.as_millis() as u64;
-        match self {
-            Self::SessionLimit => tracing::debug!(
-                destination,
-                purpose,
-                attempt,
-                delay_ms,
-                stderr,
-                "{}",
-                self.retry_message()
-            ),
-            Self::BeforeAuthentication => tracing::warn!(
-                destination,
-                purpose,
-                attempt,
-                delay_ms,
-                stderr,
-                "{}",
-                self.retry_message()
-            ),
-        }
+        tracing::debug!(
+            destination,
+            purpose,
+            attempt,
+            delay_ms = delay.as_millis() as u64,
+            stderr,
+            "{}",
+            self.retry_message()
+        );
     }
 }
 

@@ -87,6 +87,7 @@ func DeliveredPromptCommandID(observation core.RelayObservation) (string, bool) 
 		if o.Steering != nil {
 			return o.Steering.QueuedPromptID, true
 		}
+	default:
 	}
 	return "", false
 }
@@ -242,6 +243,7 @@ func (c *TurnContext) ObserveRelay(observation core.RelayObservation, prompt *st
 		case core.RelayCommandOutcomeContextCleared:
 			c.ClearHistory()
 			return
+		default:
 		}
 	case core.RelayObservationMailboxEventsDelivered:
 		delivery = o.Steering != nil
@@ -273,6 +275,7 @@ func (c *TurnContext) ObserveRelay(observation core.RelayObservation, prompt *st
 			Signal:     o.Signal,
 		})
 		return
+	default:
 	}
 	// A steering confirmation proves delivery even after its queue body was
 	// collected. Keep the reply boundary without inventing the missing

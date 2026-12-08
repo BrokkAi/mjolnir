@@ -82,6 +82,7 @@ func locateNamedGrokSession(home string, nativeSessionID string) (LocatedGrokSes
 				rejected = append(rejected, string(container))
 			}
 			continue
+		case namedEntryImportable:
 		}
 		var metadata fs.FileInfo
 		switch session := grokStore.Directory(sessionPath).(type) {
@@ -209,6 +210,7 @@ func grokCandidates(sessions string) ([]kimiScanCandidate, error) {
 		case namedEntryRejected:
 			slog.Debug("skipped a Grok Build working directory", "reason", string(container))
 			continue
+		case namedEntryImportable:
 		}
 		decodedCwd, hasDecodedCwd := grokDecodeCwdDirname(cwdDirectory)
 		sessionEntries, err := os.ReadDir(cwdDirectory)

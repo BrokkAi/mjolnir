@@ -155,8 +155,10 @@ func (s RoleState) Label() string {
 		return "done"
 	case RoleStateFindings:
 		return "findings"
+	case RoleStateFailed:
+		return "failed"
 	}
-	return "failed"
+	panic(fmt.Sprintf("unclassified review role state %q", string(s)))
 }
 
 // RoleStatus is one reviewing agent's row in the review pane. It crosses the

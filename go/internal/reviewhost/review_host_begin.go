@@ -129,6 +129,7 @@ func (s *HostState) Observe(sessionID string, snapshot *core.MaterializedSession
 			if err := s.Resolve(sessionID, core.ResolutionCancelled); err != nil {
 				slog.Debug("review was already committing when the session closed", "session_id", sessionID, "error", err)
 			}
+		default:
 		}
 	}
 	s.Sessions[sessionID] = &SessionWatch{Materialized: snapshot, Protocol: protocol}

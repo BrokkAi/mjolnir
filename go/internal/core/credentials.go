@@ -469,10 +469,12 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 			}
 		}
 		return latest, found
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode:
+		// OpenCode's logins live in its database, which no copy orders, and DSH
+		// has no login.
+		return 0, false
 	}
-	// OpenCode's logins live in its database, which no copy orders, and DSH
-	// has no login.
-	return 0, false
+	panic(fmt.Sprintf("unknown harness kind %q", string(kind)))
 }
 
 // CredentialExpiryMs reads CredentialExpiry out of this harness's own
@@ -497,10 +499,12 @@ func (kind HarnessKind) CredentialExpiryMs(json any) (int64, bool) {
 		return credentialCheckedMillis(seconds)
 	case HarnessKindMuse, HarnessKindMuseNative:
 		return museLoginExpiryMs(json)
+	case HarnessKindGrok, HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode:
+		// None of the others has a proactive-refresh path, so none reports an
+		// expiry Hel would act on: each refreshes its own tokens on demand.
+		return 0, false
 	}
-	// None of the others has a proactive-refresh path, so none reports an
-	// expiry Hel would act on: each refreshes its own tokens on demand.
-	return 0, false
+	panic(fmt.Sprintf("unknown harness kind %q", string(kind)))
 }
 
 // NativeLoginCommand is the harness CLI's own interactive login command.
@@ -1081,8 +1085,9 @@ func RelayEventCredentialSyncReason(event *RelayEvent) (CredentialSyncReason, bo
 		return sessionUpdateCredentialSyncReason(&observation.Update)
 	case *RelayObservationSessionUpdate:
 		return sessionUpdateCredentialSyncReason(&observation.Update)
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 func EventsReportAuthFailure(kind HarnessKind, events []RelayEvent) bool {
@@ -1111,9 +1116,11 @@ func LoginCommand(profile *HarnessProfile) (string, []string, error) {
 		return "", nil, errors.New("this profile authenticates with the AWS credential chain, so it has no interactive login")
 	case AuthSchemeNoAuthentication:
 		return "", nil, errors.New("this profile's built-in provider does not require an interactive login")
+	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
+		command, arguments := NativeLoginCommand(profile)
+		return command, arguments, nil
 	}
-	command, arguments := NativeLoginCommand(profile)
-	return command, arguments, nil
+	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthScheme()))
 }
 
 // NativeLoginCommand is the harness CLI's own login command, ignoring how
@@ -2187,9 +2194,10 @@ func credentialsValueEqual(left, right reflect.Value) bool {
 		return left.Float() == right.Float()
 	case reflect.String:
 		return left.String() == right.String()
+	default:
+		// Functions and channels have no value equality; Rust's types hold none.
+		return false
 	}
-	// Functions and channels have no value equality; Rust's types hold none.
-	return false
 }
 
 // CopiedLoginRelativePath is where a copied native login which may rotate a
@@ -2199,8 +2207,9 @@ func CopiedLoginRelativePath(kind HarnessKind) (string, bool) {
 	switch kind {
 	case HarnessKindOpenCode, HarnessKindDsh:
 		return "", false
+	default:
+		return kind.CredentialFileName(), true
 	}
-	return kind.CredentialFileName(), true
 }
 
 // HarvestableLoginBytes reports whether bytes are a copied login worth

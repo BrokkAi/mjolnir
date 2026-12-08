@@ -5,6 +5,7 @@
 package chat
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -33,8 +34,10 @@ func (o EditOutcome) GoString() string {
 		return "Handled"
 	case EditOutcomeChanged:
 		return "Changed"
+	case EditOutcomeUnhandled:
+		return "Unhandled"
 	}
-	return "Unhandled"
+	panic(fmt.Sprintf("unclassified EditOutcome %d", int(o)))
 }
 
 type InputFilter int
@@ -574,6 +577,7 @@ func (t *TextInput) insertFiltered(text string) {
 			continue
 		}
 		switch t.filter {
+		case InputFilterAny:
 		case InputFilterAsciiAlphabeticUppercase:
 			if !isASCIIAlphabetic(character) {
 				continue

@@ -112,6 +112,7 @@ func (c *Controller) LiveSyncRepositories(sessionID string, executor core.Comman
 			checkpoint.CheckpointRepositoryCaptureOriginDeltaCutoff,
 			checkpoint.CheckpointRepositoryCaptureRemoteWorkspace:
 			managed = true
+		default:
 		}
 		var cutoff *[]string
 		if repository.Capture.Mode == checkpoint.CheckpointRepositoryCaptureOriginDeltaCutoff {

@@ -67,8 +67,10 @@ func (f dashboardLifecycleFailure) Error() string {
 		return "daemon acceptance was not confirmed; check session status before retrying"
 	case dashboardLifecycleObservationUnavailable:
 		return "operation observation is unavailable; check session status"
+	case dashboardLifecycleFailed:
+		return f.message
 	}
-	return f.message
+	panic(fmt.Sprintf("unclassified dashboard lifecycle failure %d", f.kind))
 }
 
 const workerDiagnosisTimeout = 15 * time.Second

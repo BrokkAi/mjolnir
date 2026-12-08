@@ -59,8 +59,9 @@ func sessionMessageTerminalReason(state *core.SessionState) (string, bool) {
 	case core.SessionStateProvisioning, core.SessionStateRunning, core.SessionStateDisconnected,
 		core.SessionStateCheckpointing, core.SessionStateParked:
 		return "", false
+	default:
+		return fmt.Sprintf("the session is %s", sessionStateVariantName(*state)), true
 	}
-	return fmt.Sprintf("the session is %s", sessionStateVariantName(*state)), true
 }
 
 // Rust: `RuntimeState::new`.
@@ -1228,6 +1229,8 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 				}
 				return result.ordinal, true, nil
 			}
+		case store.StartupStepInstallHandoff, store.StartupStepPreparedHandoff, store.StartupStepPrompt, store.StartupStepSessionMessage:
+			panic("validated worker input")
 		}
 		state, known := r.SessionState(sessionID)
 		var statePtr *core.SessionState

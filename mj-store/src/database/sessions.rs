@@ -2959,6 +2959,18 @@ pub(super) fn set_session_notifications_ignored_to(
 pub type NativeConversations =
     BTreeMap<String, BTreeMap<(mj_core::config::HarnessKind, String), i64>>;
 
+fn warn_unsupported_native_harness_once(harness: &str) {
+    static REPORTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let reported = REPORTED.get_or_init(Default::default);
+    if reported.lock().unwrap().insert(harness.to_owned()) {
+        tracing::warn!(
+            %harness,
+            "ignoring stored native state for a harness that is no longer supported"
+        );
+    }
+}
+
 /// The conversation log, read from the store. A reader that pairs it with
 /// session records must read the records first: an overwrite committing in
 /// between has then already logged the identity it replaced.
@@ -2994,11 +3006,7 @@ pub(super) fn session_native_conversations_with(
                     .or_default()
                     .insert((harness, native_session_id), released_seq);
             }
-            Err(_) => tracing::warn!(
-                %harness,
-                %session_id,
-                "ignoring a logged native conversation for a harness that is no longer supported"
-            ),
+            Err(_) => warn_unsupported_native_harness_once(&harness),
         }
     }
     Ok(conversations)
@@ -3029,11 +3037,7 @@ pub fn adopted_native_sessions() -> Result<BTreeSet<(mj_core::config::HarnessKin
             Ok(harness) => {
                 adopted.insert((harness, native_session_id));
             }
-            Err(_) => tracing::warn!(
-                %harness,
-                %native_session_id,
-                "ignoring an adopted native conversation for a harness that is no longer supported"
-            ),
+            Err(_) => warn_unsupported_native_harness_once(&harness),
         }
     }
     Ok(adopted)
@@ -3063,10 +3067,7 @@ pub(super) fn hidden_native_sessions_from(
             Ok(harness) => {
                 hidden.insert((harness, native_session_id));
             }
-            Err(_) => tracing::warn!(
-                harness = %harness,
-                "ignoring a hidden native session for a harness that is no longer supported"
-            ),
+            Err(_) => warn_unsupported_native_harness_once(&harness),
         }
     }
     Ok(hidden)

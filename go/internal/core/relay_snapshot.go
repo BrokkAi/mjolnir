@@ -107,8 +107,9 @@ func RelayCommandPromptBlocks(command RelayCommand) ([]acpschema.ContentBlock, b
 		return []acpschema.ContentBlock{relayTextBlock(RenderMailboxEvents(command.Events))}, true
 	case RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota:
 		return PromptBlocks(), true
+	default:
+		return nil, false
 	}
-	return nil, false
 }
 
 // RelayCommandAcceptsPromptContext reports whether a prompt may receive
@@ -130,6 +131,7 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 		if command.PreservesUncertainSteering {
 			return RelayCheckpointUncertainSteeringProtocol
 		}
+		return RelayMinProtocolVersion
 	case RelayCommandSetReviewOpen, RelayCommandRecordLocalHandback, RelayCommandRecordLocalFinish:
 		return RelayColocatedP2PProtocol
 	case RelayCommandDismissQuestion:
@@ -191,8 +193,10 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 		if converted && HasReferences(unstable) {
 			return 8
 		}
+		return RelayMinProtocolVersion
+	default:
+		return RelayMinProtocolVersion
 	}
-	return RelayMinProtocolVersion
 }
 
 // relayPromptAsUnstable reads a stable-schema prompt as the unstable ACP
@@ -217,8 +221,9 @@ func RelayCommandIsQueueEntry(command RelayCommand) bool {
 	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandMailboxWake,
 		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota, RelayCommandSetConfig:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func RelayCommandIsRelayLocal(command RelayCommand) bool {
@@ -230,8 +235,9 @@ func RelayCommandIsRelayLocal(command RelayCommand) bool {
 		RelayCommandSeedAssessmentContext, RelayCommandDismissQuestion, RelayCommandClearNotifications,
 		RelayCommandNotificationsRead, RelayCommandInstallPromptContext, RelayCommandDeliverMailboxEvent:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func RelayCommandIsEffectfulACP(command RelayCommand) bool {
@@ -242,16 +248,18 @@ func RelayCommandIsEffectfulACP(command RelayCommand) bool {
 		RelayCommandSetSessionMode, RelayCommandCancelTurn, RelayCommandSteer, RelayCommandCancelTurnFor,
 		RelayCommandCancelTurnTarget, RelayCommandApplyQueuedFor, RelayCommandCancel, RelayCommandClose:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func RelayCommandIsEffectfulUserShell(command RelayCommand) bool {
 	switch command.(type) {
 	case RelayCommandRunUserShell, RelayCommandCancelUserShell:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // RelayCommandKindOf is Rust's RelayCommand::kind.
@@ -498,6 +506,7 @@ func SteeringEventOf(event *RelayEvent) (SteeringEvent, bool) {
 		if observation.Steering != nil {
 			return SteeringEventApplied{CommandID: observation.Steering.CommandID}, true
 		}
+	default:
 	}
 	return nil, false
 }
@@ -2249,6 +2258,7 @@ func (s *RelaySnapshot) ClearContextInProgress() bool {
 			switch dispatch.State {
 			case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
 				return true
+			default:
 			}
 		}
 	}
@@ -2291,6 +2301,7 @@ func (s *RelaySnapshot) ValidateNotificationCommand(command RelayCommand) error 
 		if command.Through > s.LatestOrdinal {
 			return errors.New("The read cursor is ahead of the relay")
 		}
+	default:
 	}
 	return nil
 }

@@ -500,6 +500,7 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 		if tool == (ToolViewExpanded{}) {
 			timeText, hasTime = FormatEventRange(entry.RecordedAtMs, entry.ToolEndedAtMs)
 		}
+	default:
 	}
 	header := []Span{
 		StyledSpan(visual.glyph+" ", visual.headerStyle.Add(ModifierBold)),

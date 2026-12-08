@@ -672,6 +672,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraf
 							return choices, nil
 						case core.CapabilityStateFailed:
 							return core.ProfileConfig{}, errors.New(efforts.Error)
+						default:
 						}
 					}
 				}

@@ -201,6 +201,7 @@ func settleFaultProbes(pending map[string]struct {
 				delete(pending, id)
 			}
 		}
+	default:
 	}
 }
 

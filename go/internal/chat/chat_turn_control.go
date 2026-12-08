@@ -150,6 +150,7 @@ func (s *ChatState) syncTurnControl(state *core.RelayOperationalState) {
 			feedback = "Steering…"
 		case core.SteeringStatusUnconfirmed:
 			feedback = "Delivery unconfirmed · Esc reviews queued input"
+		default:
 		}
 	}
 	if feedback != "" {

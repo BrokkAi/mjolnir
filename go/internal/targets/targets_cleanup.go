@@ -519,6 +519,7 @@ esac
 			stage:   removingStorage,
 			argv:    []string{"sh", "-c", script, "mj-remove-host-workspace", workspaceStorage.Resource},
 		})
+	case core.TargetsPodmanWorkspaceLocatorContainerLayer:
 	}
 	temporaryVolume := ContainerTemporaryVolumeName(containerID)
 	temporaryCleanup := podmanResourceExistsScript + podmanRemoveOwnedVolumeScript + "set -eu\nremove_owned_podman_volume \"$1\" \"$2\" 'Podman temporary volume'\n"

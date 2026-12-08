@@ -550,6 +550,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				case server.ControllerActionDestroy:
 					requestPhoneActionCancellation(action.SessionID, actionSessions, actionCancellations)
 					daemonRuntime.RequestClose(action.SessionID)
+				default:
 				}
 				sessionID, hasSession, refusal := admitPhoneAction(request.Action, activeActions, actionSessions, actionCancellations)
 				if refusal != nil {
@@ -595,6 +596,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 						launchWorkspaceID = workspaces[0].ID
 					}
 					launchWorkspaces[actionID] = launchWorkspaceID
+				default:
 				}
 				actionControl := phoneActionControlForAction(action)
 				actionCancellations[actionID] = actionControl
@@ -623,6 +625,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					noticeAction = "Queued prompt removal"
 				case server.ControllerActionRespondElicitation:
 					noticeAction = "Answer"
+				default:
 				}
 				lifecycleFailurePrefix := ""
 				// Admitted Suspend failures belong to the lifecycle
@@ -1027,6 +1030,7 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			return err
 		}
 		lifecycle = &suspend
+	default:
 	}
 	if lifecycle != nil {
 		// Dropping the started lifecycle gives its watches back.

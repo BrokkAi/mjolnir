@@ -26,8 +26,9 @@ func retainsPromptInput(outcome RelayCommandOutcome) bool {
 		return true
 	case PromptCompletionError:
 		return prompt.Diagnostic != nil && TurnDiagnosticReportsAuthFailure(prompt.Diagnostic)
+	default:
+		return false
 	}
-	return false
 }
 
 func (s *RelaySnapshot) applySteeringDecision(event SteeringEvent) {
@@ -95,8 +96,9 @@ func ReleasesHistory(command RelayCommand) bool {
 	switch command.(type) {
 	case RelayCommandCompleteCheckpoint, RelayCommandAdvanceRecoveryFloor:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // cancelsCapacityRetry: explicit user work and lifecycle admission supersede
@@ -107,8 +109,9 @@ func cancelsCapacityRetry(command RelayCommand) bool {
 		RelayCommandSetConfig, RelayCommandRestoreExecutionMode, RelayCommandGoalControl,
 		RelayCommandSetSessionMode, RelayCommandClose:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // FinalizeSteeringAndCancelling resolves a steering hold whose queued prompt
@@ -148,6 +151,7 @@ func (s *RelaySnapshot) FinalizeSteeringAndCancelling() {
 					switch dispatch.State {
 					case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
 						recoveryCancelPending = true
+					default:
 					}
 				}
 			}
@@ -500,6 +504,7 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64)
 		snapshot.CheckpointBarrier = &id
 		snapshot.CheckpointReadyThrough = nil
 		snapshot.CheckpointReadyDigest = nil
+	default:
 	}
 
 	s.FinalizeSteeringAndCancelling()
@@ -632,6 +637,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 				snapshot.CancellingHarnessTurn = &HarnessTurnCancel{FirstOrdinal: turn.FirstOrdinal}
 			}
 		}
+	default:
 	}
 	withdraw := func() {
 		snapshot.Continuation.Suppressed = true
@@ -746,6 +752,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 		RelayCommandApplyQueuedFor, RelayCommandClearContext, RelayCommandRestoreExecutionMode,
 		RelayCommandSetSessionMode:
 		withdraw()
+	default:
 	}
 	// A quota goal resume is automatic work, not the user taking over.
 	userControl := !IsQuotaGoalResume(commandID)
@@ -753,6 +760,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 	switch command.(type) {
 	case RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor, RelayCommandClearContext:
 		lifecycle = true
+	default:
 	}
 	_, promptCommand := command.(RelayCommandPrompt)
 	// A checkpoint barrier is Mjolnir's own housekeeping (a routine copy, a
@@ -809,6 +817,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 		snapshot.Execution = RelayExecutionStateRunning
 	case RelayCommandClose:
 		snapshot.Execution = RelayExecutionStateClosing
+	default:
 	}
 
 	s.FinalizeSteeringAndCancelling()
@@ -860,6 +869,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 			matches = command.BarrierCommandID == *observedBarrier
 		case RelayCommandReleaseCheckpoint:
 			matches = command.BarrierCommandID == *observedBarrier
+		default:
 		}
 		if !matches {
 			return fmt.Errorf("completed command %s has the wrong checkpoint identity", commandID)
@@ -1190,6 +1200,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		s.applyPromptCompletionAssessment(commandID, outcome.StopReason, outcome.Diagnostic, ordinal, recordedAtMs)
 	case RelayCommandOutcomeContextCleared:
 		s.applyContextClearedAssessment(ordinal)
+	default:
 	}
 	if _, err := s.CompactTerminalCommands(); err != nil {
 		return err
@@ -1198,6 +1209,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 	case RelayCommandOutcomePrompt, RelayCommandOutcomeSteered:
 		s.NativeSessionUsed = true
 		s.RecordNativeUse(NativeSessionUseUsed)
+	default:
 	}
 	return nil
 }
@@ -1259,7 +1271,19 @@ func applySteered(snapshot *RelaySnapshot, commandID string, control RelayComman
 		receiver = &activePromptID
 	case RelayCommandCancel:
 		receiver = cancelReceiver
-	default:
+	case RelayCommandSetReviewOpen, RelayCommandRecordLocalHandback, RelayCommandRecordLocalFinish,
+		RelayCommandInstallPromptContext, RelayCommandSeedAssessmentContext, RelayCommandDismissQuestion,
+		RelayCommandClearNotifications, RelayCommandNotificationsRead, RelayCommandClearContext,
+		RelayCommandPrompt, RelayCommandSetSubagentWait, RelayCommandHandbackReminder,
+		RelayCommandHoldFollowUp, RelayCommandDeliverMailboxEvent, RelayCommandMailboxWake,
+		RelayCommandContinueAuthorizedWork, RelayCommandSetQuotaRecovery, RelayCommandResumeAfterQuota,
+		RelayCommandRunUserShell, RelayCommandCancelUserShell, RelayCommandRemoveQueuedPrompt,
+		RelayCommandClearQueuedPrompts, RelayCommandSetConfig, RelayCommandRestoreExecutionMode,
+		RelayCommandGoalControl, RelayCommandSetSessionMode, RelayCommandCancelTurn,
+		RelayCommandCancelTurnFor, RelayCommandCancelTurnTarget, RelayCommandApplyQueuedFor,
+		RelayCommandResolveSteering, RelayCommandClose, RelayCommandBeginCheckpoint,
+		RelayCommandCompleteCheckpoint, RelayCommandReleaseCheckpoint, RelayCommandAdvanceRecoveryFloor,
+		RelayCommandRecordNotice:
 		panic("unreachable: a steer is a Cancel or a Steer")
 	}
 	setDispatchState(snapshot, queuedCommandID, RelayDispatchStateCompleted)
@@ -1400,6 +1424,7 @@ func (s *RelaySnapshot) applyCommandTerminated(commandID string, observedCommand
 		if snapshot.CancellingHarnessTurn != nil && !snapshot.CancellingHarnessTurn.Applied {
 			snapshot.CancellingHarnessTurn = nil
 		}
+	default:
 	}
 	setDispatchState(snapshot, commandID, state)
 	if mayHaveReachedAgent {

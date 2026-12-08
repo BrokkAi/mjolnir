@@ -1271,8 +1271,9 @@ func targetTemplateWithContainer(t TargetTemplate, container ContainerTemplate) 
 	case TargetTemplateSshNitro:
 		t.ContainerTemplate = container
 		return t
+	default:
+		return t
 	}
-	return t
 }
 
 func targetTemplateKindName(t TargetTemplate) string {
@@ -1325,8 +1326,9 @@ func targetTemplatePermissionMode(t TargetTemplate) (PermissionMode, bool) {
 		return PermissionModeGuardian, true
 	case TargetTemplateSshBare:
 		return t.Permissions, true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 func targetTemplatePermissionModeWith(t TargetTemplate, containerPermissions PermissionMode) (PermissionMode, bool) {
@@ -1335,8 +1337,9 @@ func targetTemplatePermissionModeWith(t TargetTemplate, containerPermissions Per
 		TargetTemplateSshPodman, TargetTemplateSshDocker, TargetTemplateSshAppleContainer,
 		TargetTemplateSshNitro:
 		return containerPermissions, true
+	default:
+		return t.PermissionMode()
 	}
-	return t.PermissionMode()
 }
 
 func targetTemplateExecutionPolicyWith(t TargetTemplate, containerPermissions PermissionMode) ExecutionPolicy {
@@ -1363,6 +1366,7 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 		if container.ShmSize != nil {
 			return fmt.Errorf("target template %s shm_size is only supported by Podman and Docker", debugString(id))
 		}
+	default:
 	}
 	onlyPodman := func(container ContainerTemplate) error {
 		if !podmanWorkspaceStorageIsDefault(container.WorkspaceStorage) {
@@ -1596,8 +1600,9 @@ func IsBareProjectTarget(template TargetTemplate) bool {
 	switch template.(type) {
 	case TargetTemplateLocalBare, TargetTemplateSshBare:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // IsContainerTarget reports whether sessions on template run inside a
@@ -1669,8 +1674,10 @@ func MountHistoryHost(template TargetTemplate) (string, bool) {
 		return template.SSH.Host, true
 	case TargetTemplateSshNitro:
 		return template.SSH.Host, true
+	case TargetTemplateLocalBare, TargetTemplateSshBare:
+		return "", false
 	}
-	return "", false
+	panic(fmt.Sprintf("unknown target template %T", template))
 }
 
 // OffersAttachedDirectories reports whether a launch surface should offer
@@ -1694,8 +1701,12 @@ func ProjectHistoryHost(template TargetTemplate) (string, bool) {
 		return "local", true
 	case TargetTemplateSshBare:
 		return template.SSH.Host, true
+	case TargetTemplateLocalPodman, TargetTemplateLocalDocker, TargetTemplateAppleContainer,
+		TargetTemplateAwsEc2, TargetTemplateSshPodman, TargetTemplateSshDocker,
+		TargetTemplateSshAppleContainer, TargetTemplateSshNitro:
+		return "", false
 	}
-	return "", false
+	panic(fmt.Sprintf("unknown target template %T", template))
 }
 
 // ContainerSizeHost is the stable physical-host key for reusable container
@@ -1712,8 +1723,10 @@ func ContainerSizeHost(template TargetTemplate) (string, bool) {
 		return template.SSH.Host, true
 	case TargetTemplateSshNitro:
 		return template.SSH.Host, true
+	case TargetTemplateLocalBare, TargetTemplateSshBare, TargetTemplateAwsEc2:
+		return "", false
 	}
-	return "", false
+	panic(fmt.Sprintf("unknown target template %T", template))
 }
 
 func validateEnvironment(owner string, environment Environment) error {

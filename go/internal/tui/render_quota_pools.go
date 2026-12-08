@@ -51,6 +51,7 @@ func readableWindows(report *client.ProfileQuota) []*client.QuotaWindow {
 		switch poolPeriodOf(window).(type) {
 		case PoolPeriodWeek, PoolPeriodMonth:
 			long = append(long, window)
+		default:
 		}
 	}
 	if len(long) > 0 {

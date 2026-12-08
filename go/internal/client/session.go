@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -781,8 +782,10 @@ type replacementTestSession struct {
 	submitted       *core.Unbounded[core.RelayCommand]
 	view            *core.Watch[ManagedSessionView]
 	// seen is the view's change signal as of this handle's last
-	// observation; it is closed once the view changes after that.
-	seen <-chan struct{}
+	// observation; it is closed once the view changes after that. A handle
+	// is shared between goroutines, and a clone reads it, so seenMu guards it.
+	seenMu sync.Mutex
+	seen   <-chan struct{}
 	// viewClosed: the view's sender is gone (the session manager stopped).
 	viewClosed bool
 }
@@ -826,9 +829,25 @@ func (s *replacementTestSession) ConfigResult(ctx context.Context, commandID str
 	return nil, false, nil
 }
 
+// CloneBox is a handle of its own over the same session. It lists the fields
+// rather than copying the struct, which holds a mutex.
 func (s *replacementTestSession) CloneBox() SessionHandleBackend {
-	clone := *s
-	return &clone
+	return &replacementTestSession{
+		history:         s.history,
+		sessionID:       s.sessionID,
+		stopped:         s.stopped,
+		acceptedOrdinal: s.acceptedOrdinal,
+		submitted:       s.submitted,
+		view:            s.view,
+		seen:            s.seenSignal(),
+		viewClosed:      s.viewClosed,
+	}
+}
+
+func (s *replacementTestSession) seenSignal() <-chan struct{} {
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	return s.seen
 }
 
 func (s *replacementTestSession) SessionID() string { return s.sessionID }
@@ -842,7 +861,7 @@ func (s *replacementTestSession) HasChanged() (bool, error) {
 		return false, errors.New("session manager stopped")
 	}
 	select {
-	case <-s.seen:
+	case <-s.seenSignal():
 		return true, nil
 	default:
 		return false, nil
@@ -854,13 +873,15 @@ func (s *replacementTestSession) Changed(ctx context.Context) (ManagedSessionVie
 		return ManagedSessionView{}, errors.New("session manager stopped")
 	}
 	select {
-	case <-s.seen:
+	case <-s.seenSignal():
 	case <-ctx.Done():
 		return ManagedSessionView{}, ctx.Err()
 	}
 	// Observing the change marks the current value seen, as tokio's
 	// changed() does.
+	s.seenMu.Lock()
 	s.seen = s.view.Changed()
+	s.seenMu.Unlock()
 	return s.View(), nil
 }
 

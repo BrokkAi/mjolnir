@@ -194,9 +194,10 @@ func IndexedProjectDirectory(state *core.StateState, config *core.Config, sessio
 			workspaceRoot = core.ContainerWorkspaceRoot(record.ContainerWorkspace)
 		}
 		return targets.AgentWorkingDirectoryAt(workspaceRoot, primary.Destination), true, nil
+	case core.CheckoutBorrowed:
+		panic("State::checkout resolves borrowed sessions")
 	}
-	// CheckoutBorrowed: State.Checkout resolves borrowed sessions.
-	panic("State::checkout resolves borrowed sessions")
+	panic(fmt.Sprintf("unclassified checkout %T", checkout.Effective()))
 }
 
 // liveTokens is the change token of every session with a stored transcript,
@@ -1656,8 +1657,10 @@ func unreadableReason() string {
 		return "a newer SessionWiki wrote the session index; upgrade Mjolnir to search it"
 	case indexVersionOlder:
 		return "the session index is being rebuilt for this SessionWiki version; retry in a few minutes"
+	case indexVersionCurrent:
+		return "the session index changed while it was opened; retry"
 	}
-	return "the session index changed while it was opened; retry"
+	panic(fmt.Sprintf("unclassified index version %d", currentIndexVersion().kind))
 }
 
 // fullPassMarker is the file recording the cache generation the last
@@ -1708,11 +1711,13 @@ func indexStateFor(stamp indexStamp) client.WikiIndexState {
 		return client.WikiIndexStateVersionMismatch
 	case indexVersionOlder:
 		return client.WikiIndexStateIndexing
+	case indexVersionCurrent:
+		if fullPassHolds(fullPassMarker(), stamp) {
+			return client.WikiIndexStateReady
+		}
+		return client.WikiIndexStateIndexing
 	}
-	if fullPassHolds(fullPassMarker(), stamp) {
-		return client.WikiIndexStateReady
-	}
-	return client.WikiIndexStateIndexing
+	panic(fmt.Sprintf("unclassified index version %d", stamp.version().kind))
 }
 
 // ---------------------------------------------------------------------------
@@ -3219,6 +3224,7 @@ func SessionsReadyToArchiveFromState(state *core.StateState, now time.Time, olde
 				switch checkout.(type) {
 				case core.CheckoutAttached, core.CheckoutBorrowed:
 					hasRawPath = true
+				default:
 				}
 			}
 		}

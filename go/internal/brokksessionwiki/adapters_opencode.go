@@ -418,8 +418,10 @@ func (p ocLegacyPolicy) allows(id string) bool {
 		return true
 	case ocLegacyBefore:
 		return id < p.cursor
+	case ocLegacyNone:
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified OpenCode legacy policy %d", p.kind))
 }
 
 func ocReadLegacyPolicy(conn *ocDB) (ocLegacyPolicy, error) {

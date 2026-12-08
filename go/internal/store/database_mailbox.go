@@ -322,6 +322,7 @@ func EnqueueMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON 
 				if state != nil && *state == core.SessionStateClosing {
 					reason = "child session is closing; queued message was not delivered"
 				}
+			default:
 			}
 			if reason != "" {
 				return nil, core.RefusalPrecondition(reason)
@@ -399,8 +400,9 @@ func isSessionOrParentMessage(body core.MailboxEventBody) bool {
 	switch body.(type) {
 	case core.MailboxEventBodySessionMessage, core.MailboxEventBodyParentMessage:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // PendingMailboxEvents selects a bounded batch for each target so blocked

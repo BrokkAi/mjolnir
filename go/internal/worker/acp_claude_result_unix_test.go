@@ -291,6 +291,7 @@ func TestAnAutonomousSpawnWaitsForThePromptBoundaryUnlessItAlreadyEnded(t *testi
 						if start < 0 {
 							start = i
 						}
+					default:
 					}
 				}
 				if boundary < 0 {
@@ -491,6 +492,7 @@ func TestAMoveCheckpointWaitsForTheCancelledClaudePromptResponse(t *testing.T) {
 			}
 		case core.RuntimeEventPromptFinished:
 			t.Fatal("the cancelled prompt has not answered")
+		default:
 		}
 		record(event)
 		var claimed []core.ClaimedRelayCommand

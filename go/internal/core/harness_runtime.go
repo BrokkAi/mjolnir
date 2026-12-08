@@ -696,8 +696,9 @@ func NpmBridgeFor(kind HarnessKind) (NpmBridge, bool) {
 		// The npm package carries the adapter only; the native Muse server
 		// keeps its own verified download.
 		return NpmBridge{Command: "muse-acp", Package: MuseACPPackage, Version: MuseACPVersion}, true
+	default:
+		return NpmBridge{}, false
 	}
-	return NpmBridge{}, false
 }
 
 // HarnessUsesNodeRuntime reports whether preparing this harness may need
@@ -709,8 +710,9 @@ func HarnessUsesNodeRuntime(kind HarnessKind) bool {
 	switch kind {
 	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse, HarnessKindDsh, HarnessKindMcode:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func (b NpmBridge) MatchesLauncher(command string, args []string) bool {

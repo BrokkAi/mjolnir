@@ -226,6 +226,7 @@ for line in sys.stdin:
 				}
 			case core.RuntimeEventStopped:
 				break events
+			default:
 			}
 		}
 		switch {

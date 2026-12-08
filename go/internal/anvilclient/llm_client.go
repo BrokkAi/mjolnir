@@ -1202,6 +1202,7 @@ func (c *OpenAiClient) StreamChat(ctx context.Context, request StreamChatRequest
 	// Spell reasoning effort in this client's dialect.
 	if effort := request.ReasoningEffort; effort != nil {
 		switch c.reasoningWire {
+		case reasoningWireOff:
 		case reasoningWireUnified:
 			body.Reasoning = &reasoningConfig{Effort: *effort}
 		case reasoningWireKimi:

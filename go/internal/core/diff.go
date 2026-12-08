@@ -371,6 +371,9 @@ func captureLineDiff(old, new []string, deadline time.Time) []diffOp {
 			replace.delete(op.oldIndex, op.oldLength, op.newIndex)
 		case diffTagInsert:
 			replace.insert(op.oldIndex, op.newIndex, op.newLength)
+		case diffTagReplace:
+			// Compacted ops hold only Equal, Delete and Insert; the replacer
+			// is what makes Replace.
 		}
 	}
 	replace.finish()

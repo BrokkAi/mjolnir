@@ -95,8 +95,9 @@ func phaseKeepsEntry(phase phase) bool {
 	switch phase.(type) {
 	case phaseExecuting, phaseRecovery, phaseDelivery, phaseDelivering:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // readyJob is one `(Identity, Job)` pair of `SubagentDispatch::ready`.
@@ -191,6 +192,7 @@ func (s *subagentDispatch) Ready(now time.Time) []struct {
 			executing[executionLane(&held.request)]++
 		case phaseDelivering:
 			delivering[deliveryLane(&held.request)]++
+		default:
 		}
 	}
 	children := map[identity]struct{}{}
@@ -212,6 +214,7 @@ func (s *subagentDispatch) Ready(now time.Time) []struct {
 			orderedChild = &action.ChildSessionID
 		case core.SubagentToolActionHandback:
 			orderedChild = &id.V0
+		default:
 		}
 		if orderedChild != nil {
 			slot := identity{id.V0, *orderedChild}
@@ -243,6 +246,7 @@ func (s *subagentDispatch) Ready(now time.Time) []struct {
 				s.entries[id] = held
 				ready = append(ready, readyJob{id, jobDeliver{phase.v0}})
 			}
+		default:
 		}
 	}
 	return ready
@@ -348,8 +352,9 @@ func executionLane(request *core.SubagentToolRequest) int {
 		return 1
 	case core.SubagentToolActionListAgents:
 		return 2
+	default:
+		return 0
 	}
-	return 0
 }
 
 func deliveryLane(request *core.SubagentToolRequest) int {

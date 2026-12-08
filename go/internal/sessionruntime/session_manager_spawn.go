@@ -311,6 +311,7 @@ func dropStartingEvent(event StartingEvent) {
 		event.Reply.Drop()
 	case StartingEventRoute:
 		event.Reply.Drop()
+	case StartingEventAborted:
 	}
 }
 

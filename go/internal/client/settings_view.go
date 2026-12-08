@@ -759,6 +759,7 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 				}
 				return stay(nil), nil
 			}
+		default:
 		}
 		return EditResult{}, settingsError("This setting cannot be changed that way here.")
 	case SettingsEditToggle:

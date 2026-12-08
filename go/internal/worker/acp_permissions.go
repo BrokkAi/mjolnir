@@ -366,6 +366,7 @@ func planPermissionRecognize(request *schema.RequestPermissionRequest, harness c
 		if permissionOption(request, codexImplementPlan) != nil && permissionOption(request, codexRevisePlan) != nil {
 			return recognized(PlanPermissionCodex)
 		}
+	default:
 	}
 	return nil
 }

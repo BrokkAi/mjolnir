@@ -120,8 +120,9 @@ func (e *MailboxEvent) MessageText() (string, bool) {
 		return body.Text, true
 	case MailboxEventBodySessionMessage:
 		return body.Text, true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // MessageLabel is the human sender label; the event retains the complete
@@ -716,8 +717,9 @@ func mailboxIsOperatorEvent(event *MailboxEvent) bool {
 	switch event.Body.(type) {
 	case MailboxEventBodyOperatorAway, MailboxEventBodyOperatorBack:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // RenderMailboxEvents renders daemon-authored messages first, followed by
@@ -1056,6 +1058,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		trusted = true
 	case MailboxEventBodySessionMessage:
 		trusted = b.From.Type == SenderUser
+	default:
 	}
 	if !trusted {
 		header = escapeUntrusted(header)
@@ -1077,8 +1080,9 @@ func isSessionMessage(event *MailboxEvent) bool {
 		return true
 	case MailboxEventBodyPlainText:
 		return event.Source == "review"
+	default:
+		return false
 	}
-	return false
 }
 
 func quotedTitle(title string) string {

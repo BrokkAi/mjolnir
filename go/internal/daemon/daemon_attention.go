@@ -419,8 +419,9 @@ func dismissal(runtimeArg *client.RuntimeProjection, id string, attention core.S
 			return nil
 		}
 		return core.NotificationDismissalQuestion{Value: question}
+	default:
+		return nil
 	}
-	return nil
 }
 
 type attentionProjection struct {
@@ -690,6 +691,7 @@ func projectStates(runtimeArg *client.RuntimeProjection, ids map[string]struct{}
 					card = &built
 				}
 			}
+		default:
 		}
 		if card != nil {
 			card.SinceMs = card.OldestItemMs()

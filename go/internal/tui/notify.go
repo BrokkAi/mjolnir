@@ -266,6 +266,7 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 		if detail != nil && detail.unreadInterruptions > 0 {
 			return "Work was interrupted"
 		}
+	default:
 	}
 	if detail != nil && detail.lastAgentMessage != nil {
 		return *detail.lastAgentMessage
@@ -444,6 +445,7 @@ func (d *DashboardState) TerminalTitle() (string, bool) {
 			important++
 		case AttentionLevelUnread:
 			unread++
+		default:
 		}
 	}
 	title := "mj"

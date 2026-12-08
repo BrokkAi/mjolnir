@@ -559,6 +559,7 @@ func TestARestartAfterEitherWriterOutcomeReplaysItsCloseOnce(t *testing.T) {
 				if request.Reason == "writer stopped" {
 					notes++
 				}
+			default:
 			}
 		}
 		if closes != 1 {

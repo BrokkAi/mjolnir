@@ -195,6 +195,7 @@ func (d *DashboardState) loneTarget(wizard WizardDraft) (int, bool) {
 	switch config.Targets[ids[found]].(type) {
 	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 		noSize = true
+	default:
 	}
 	if _, rejected := wizard.TargetRejection(d, ids[found]); !noSize || rejected {
 		return 0, false
@@ -248,6 +249,7 @@ func (d *DashboardState) refreshWizardResourceLimits(affected []string) {
 		d.refreshResourceDraft(wizard.NewWizard)
 	case ModeResume:
 		d.refreshResourceDraft(wizard.ResumeWizard)
+	default:
 	}
 	d.mode = mode
 }
@@ -340,6 +342,7 @@ func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionRes
 	case core.TargetTemplateAwsEc2:
 		notice := core.LegacyEC2TargetNotice
 		return nil, &notice, DashboardActionNone{}
+	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 	}
 	// A bare target, local or over SSH, has no size to set.
 	return nil, nil, DashboardActionNone{}
