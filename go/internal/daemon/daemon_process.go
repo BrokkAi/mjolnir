@@ -495,13 +495,190 @@ func tombstoneSessionIDs(controllerArg *controller.Controller) []string {
 }
 
 func reconcileTurnSelections(ctx context.Context, cancellation context.Context) {
-	panic("unported: mj-daemon/src/daemon/process.rs reconcile_turn_selections")
+	drained, stopWatching := watchDraining(ctx, true)
+	defer stopWatching()
+	if !waitForStartupRecoveryUnlessStopped(ctx, cancellation, drained) {
+		return
+	}
+	result := func() error {
+		sessionAfter := ""
+		var commandAfter *string
+	sessions:
+		for {
+			if stoppedForHandoffOrShutdown(cancellation, drained) {
+				break
+			}
+			runtime.Gosched()
+			scanSession, scanCommand := sessionAfter, commandAfter
+			scanned, err := joinBlocking(ctx, func() (store.LegacyTurnSelectionScan, error) {
+				return store.NextLegacyTurnSelectionSession(scanSession, scanCommand)
+			})
+			if err != nil {
+				return err
+			}
+			var session string
+			var frontier int64
+			switch found := scanned.(type) {
+			case store.LegacyTurnSelectionScanDone:
+				return nil
+			case store.LegacyTurnSelectionScanContinue:
+				sessionAfter = found.SessionAfter
+				next := found.CommandAfter
+				commandAfter = &next
+				continue
+			case store.LegacyTurnSelectionScanFound:
+				sessionAfter = found.SessionID
+				commandAfter = nil
+				session, frontier = found.SessionID, found.Frontier
+			}
+			after := int64(0)
+			for {
+				if stoppedForHandoffOrShutdown(cancellation, drained) {
+					break sessions
+				}
+				runtime.Gosched()
+				id, cursor := session, after
+				batch, err := blockingResult(ctx, func() (*int64, error) {
+					return store.ReconcileLegacyTurnSelectionsBatch(id, cursor, frontier)
+				})
+				if err != nil {
+					return err
+				}
+				if batch.Err != nil {
+					slog.Warn("could not reconcile turn selections", "session", session, "error", batch.Err)
+					break
+				}
+				if batch.Value == nil {
+					break
+				}
+				after = *batch.Value
+			}
+		}
+		return nil
+	}()
+	if result != nil {
+		slog.Warn("could not scan legacy turn selections", "error", result)
+	}
+}
+
+// blockingResult is `spawn_blocking(work).await`: the join error of a task that
+// panicked or was abandoned is the second result, what the work answered the
+// first.
+func blockingResult[T any](ctx context.Context, work func() (T, error)) (sessionruntime.Result[T], error) {
+	result, joinErr := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[T] {
+		value, err := work()
+		return sessionruntime.Result[T]{Value: value, Err: err}
+	}).Join(ctx)
+	if joinErr != nil {
+		return sessionruntime.Result[T]{}, joinErr
+	}
+	return result, nil
+}
+
+// stoppedForHandoffOrShutdown is the loops' `select! { biased;
+// cancellation.cancelled() => break, drain => break, yield_now() => {} }`
+// without its yield: whether either of the two has fired, cancellation first.
+func stoppedForHandoffOrShutdown(cancellation context.Context, drained <-chan struct{}) bool {
+	if cancellation.Err() != nil {
+		return true
+	}
+	select {
+	case <-drained:
+		return true
+	default:
+		return false
+	}
+}
+
+// waitForStartupRecoveryUnlessStopped is the opening `select! { biased;
+// cancellation.cancelled() => return, drain => return,
+// wait_for_startup_recovery() => {} }`: whether the scan may begin.
+func waitForStartupRecoveryUnlessStopped(ctx context.Context, cancellation context.Context, drained <-chan struct{}) bool {
+	if stoppedForHandoffOrShutdown(cancellation, drained) {
+		return false
+	}
+	recoveryCtx, stopRecovery := context.WithCancel(ctx)
+	defer stopRecovery()
+	recovered := make(chan struct{})
+	go func() {
+		if core.UpgradeWaitForStartupRecovery(recoveryCtx) == nil {
+			close(recovered)
+		}
+	}()
+	select {
+	case <-cancellation.Done():
+		return false
+	case <-drained:
+		return false
+	case <-recovered:
+		return !stoppedForHandoffOrShutdown(cancellation, drained)
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // Stop between batches on either handoff or normal shutdown. Every committed
 // batch is durable progress, so the next daemon can rediscover any remainder.
 func backfillToolDetails(ctx context.Context, cancellation context.Context) {
-	panic("unported: mj-daemon/src/daemon/process.rs backfill_tool_details")
+	drained, stopWatching := watchDraining(ctx, true)
+	defer stopWatching()
+	if !waitForStartupRecoveryUnlessStopped(ctx, cancellation, drained) {
+		return
+	}
+	result := func() error {
+		sessionAfter := ""
+	sessions:
+		for {
+			if stoppedForHandoffOrShutdown(cancellation, drained) {
+				break
+			}
+			runtime.Gosched()
+			after := sessionAfter
+			type next struct {
+				sessionID string
+				frontier  uint64
+				found     bool
+			}
+			scanned, err := joinBlocking(ctx, func() (next, error) {
+				sessionID, frontier, found, err := store.NextToolDetailBackfillSession(after)
+				return next{sessionID, frontier, found}, err
+			})
+			if err != nil {
+				return err
+			}
+			if !scanned.found {
+				break
+			}
+			sessionID, frontier := scanned.sessionID, scanned.frontier
+			sessionAfter = sessionID
+			var rowAfter *store.ToolDetailCursor
+			for {
+				if stoppedForHandoffOrShutdown(cancellation, drained) {
+					break sessions
+				}
+				runtime.Gosched()
+				id, cursor := sessionID, rowAfter
+				batch, err := blockingResult(ctx, func() (*store.ToolDetailCursor, error) {
+					return store.BackfillToolDetailsBatch(id, frontier, cursor)
+				})
+				if err != nil {
+					return err
+				}
+				if batch.Err != nil {
+					slog.Warn("could not backfill tool details", "session_id", sessionID, "error", batch.Err)
+					break
+				}
+				if batch.Value == nil {
+					break
+				}
+				rowAfter = batch.Value
+			}
+		}
+		return nil
+	}()
+	if result != nil {
+		slog.Warn("could not scan sessions for tool detail backfill", "error", result)
+	}
 }
 
 // A service can observe cancellation and finish before the serving loop
