@@ -1,5 +1,5 @@
-// Port of mj-cli/src/go.rs: the arguments of `mj go`. Fast-start
-// preparation and the dashboard it opens are not ported yet.
+// Port of mj-cli/src/go.rs: the arguments of `mj go`, its fast-start
+// preparation, and the workspace and recipe the dashboard resolves for it.
 
 package cli
 
@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -40,9 +41,44 @@ func (args *goArgs) bind(cmd *cobra.Command, run func() error) {
 	leaf(cmd, run)
 }
 
+// goPrepare is go.rs's prepare: the folder `mj go` opens and what is
+// remembered for it. It reads the filesystem, so the caller runs it off the
+// loop.
+func goPrepare(args goArgs) (tui.GoMode, error) {
+	path := args.path
+	if path == nil {
+		path = args.folder
+	}
+	directory, err := projectDirectory(path, "go")
+	if err != nil {
+		return tui.GoMode{}, err
+	}
+	if !stdinAndStdoutAreTerminals() {
+		return tui.GoMode{}, errors.New("mj go needs an interactive terminal")
+	}
+	preferences, err := core.GoPreferencesLoad(core.GoPreferencesPath())
+	if err != nil {
+		return tui.GoMode{}, err
+	}
+	mode := tui.GoMode{
+		Recipe:        preferences.Recipe(directory),
+		Directory:     directory,
+		SaveAsDefault: args.globalDefault,
+		Simple:        false,
+	}
+	if binding := preferences.Workspace(directory); binding != nil {
+		workspaceID := binding.WorkspaceID
+		mode.WorkspaceID = &workspaceID
+		if binding.LastSessionID != nil {
+			lastSessionID := *binding.LastSessionID
+			mode.LastSessionID = &lastSessionID
+		}
+	}
+	return mode, nil
+}
+
 // resolveGoWorkspace is go.rs's resolve_workspace: the workspace the folder
-// of mode belongs to, created when it has none. Declared for the dashboard
-// (slice 2b).
+// of mode belongs to, created when it has none.
 func resolveGoWorkspace(ctx context.Context, daemon *client.HttpDaemonClient, mode *tui.GoMode) (string, error) {
 	workspaces, err := daemon.ListWorkspaces(ctx)
 	if err != nil {
@@ -95,6 +131,17 @@ func resolveGoWorkspace(ctx context.Context, daemon *client.HttpDaemonClient, mo
 	return id, nil
 }
 
+// inferredWorkspace is go.rs's inferred_workspace: the id of the workspace
+// already serving directory, if there is one.
+func inferredWorkspace(ctx context.Context, workspaces []core.WorkspaceRecord, directory string) (*string, error) {
+	existing, err := existingDirectoryWorkspace(ctx, workspaces, directory, nil)
+	if err != nil || existing == nil {
+		return nil, err
+	}
+	id := existing.ID
+	return &id, nil
+}
+
 // existingDirectoryWorkspace is the workspace already serving directory:
 // the one go.json binds to it (or boundID names), one the first `mj go`
 // created under its hashed name, or the one plain `mj` named after the
@@ -137,7 +184,6 @@ func existingDirectoryWorkspace(ctx context.Context, workspaces []core.Workspace
 }
 
 // savedWorkspaceModes is every project folder's remembered fast-start mode.
-// Declared for the dashboard (slice 2b).
 func savedWorkspaceModes() ([]tui.GoMode, error) {
 	preferences, err := core.GoPreferencesLoad(core.GoPreferencesPath())
 	if err != nil {
@@ -207,6 +253,44 @@ func resolveGoRecipe(config *core.Config, directory string, recipe core.GoRecipe
 		recipe.CreateManagedWorktree = &createManagedWorktree
 	}
 	return recipe, nil
+}
+
+// projectDirectory is go.rs's project_directory: the folder a project command
+// works on. Remote paths are opaque client input; only the daemon may inspect
+// them.
+func projectDirectory(path *string, command string) (string, error) {
+	placement, err := core.DaemonConfigLoadPlacement(core.ConfigPath())
+	if err != nil {
+		return "", err
+	}
+	if placement.Runtime == core.DaemonRuntimeSsh {
+		host := "host"
+		if placement.Host != nil {
+			host = *placement.Host
+		}
+		if path == nil {
+			return "", fmt.Errorf("SSH daemon launches require an explicit remote path; use `mj %s --path /path/on/%s`", command, host)
+		}
+		return *path, nil
+	}
+	var directory string
+	if path != nil {
+		directory = *path
+	} else {
+		current, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("read current folder: %w", err)
+		}
+		directory = current
+	}
+	canonical, err := core.Canonicalize(directory)
+	if err != nil {
+		return "", fmt.Errorf("open folder %s: %w", directory, err)
+	}
+	if info, err := os.Stat(canonical); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("%s is not a folder", canonical)
+	}
+	return canonical, nil
 }
 
 // directoryWorkspace is the workspace `mj go` opens for a folder, if one
