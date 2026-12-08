@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Fast Go development builds: -N -l -dwarf=false, -w, and GOGC=400 cut
-# compile/link wall time by ~40% and CPU by ~40–55%. Shares GOCACHE with dev
-# build.sh. Package paths are relative to go/, matching `go -C go`, regardless
-# of caller cwd.
+# Fast Go development checks and tests: -N -l -dwarf=false, -w, and GOGC=400
+# cut compile/link wall time by ~40% and CPU by ~40–55%. Shares GOCACHE with
+# dev build.sh. Package paths are relative to go/, matching `go -C go`,
+# regardless of caller cwd. For runnable mj/mj-worker binaries (which require
+# the generated worker stamp overlay), use go/scripts/build.sh instead.
 set -euo pipefail
 
 go_dir="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,6 +15,8 @@ Runs Go from the repository's go/ directory with CGO disabled by default.
 build/install use fast development compiler/linker settings and GOGC=400;
 test/run use the compiler/linker settings without the heap override.
 Other Go subcommands pass through unchanged. Package paths are relative to go/.
+Note: for runnable mj and mj-worker binaries (with the worker stamp), use
+go/scripts/build.sh, which also defaults to these dev flags.
 EOF
 }
 
