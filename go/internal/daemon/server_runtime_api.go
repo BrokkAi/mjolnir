@@ -40,10 +40,16 @@ import (
 // first half's can change without touching them.
 import (
 	"io"
+	"log/slog"
 	"math"
+	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type delegationQueueConnecting struct{}
@@ -1952,17 +1958,127 @@ func (c *countingReader) Read(buf []byte) (int, error) {
 }
 
 func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID string, path string, body server.UploadBody, expectedLen *uint64, overwrite bool, cancelled *atomic.Bool) (uint64, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs write_workspace_file")
+	sessionAdmission, err := exports.WorkspaceAdmission(ctx, sessionID, cancelled)
+	if err != nil {
+		return 0, server.ExportErrorRefused{Message: alternateText(err)}
+	}
+	defer sessionAdmission.Release()
+	record, found := exports.SessionRecord(sessionID)
+	if !found {
+		return 0, server.ExportErrorRefused{Message: "unknown session"}
+	}
+	handle, err := exports.WorkspaceSession(ctx, sessionID)
+	if err != nil {
+		return 0, server.ExportErrorRefused{Message: alternateText(err)}
+	}
+	layout, err := exportLayout(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	// An upload lands where a read of the same relative path finds it: resolved
+	// in the directory the agent runs in, under the same boundary (#1079).
+	root, relative, err := exportRootAndPath(&layout, path)
+	if err != nil {
+		return 0, err
+	}
+	if cancelled.Load() {
+		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
+	}
+	lease, err := controller.IdleWorkspaceLeaseAcquire(ctx, &sessionAdmission, &handle, record.HarnessKind)
+	if err != nil {
+		return 0, server.ExportErrorRefused{Message: alternateText(err)}
+	}
+	if cancelled.Load() {
+		lease.Drop()
+		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
+	}
+	reader, uploadAbort := body.IntoParts()
+	type transferred struct {
+		output core.CommandOutput
+		bytes  uint64
+	}
+	transfer := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[transferred] {
+		workerRoot, err := core.WorkerRoot(&layout.Backend, sessionID)
+		if err != nil {
+			return sessionruntime.Result[transferred]{Err: err}
+		}
+		argv := []string{workerRoot + "/hel", "worker", "write-file", "--root", root, "--path", relative}
+		if expectedLen != nil {
+			argv = append(argv, "--length", strconv.FormatUint(*expectedLen, 10))
+		}
+		if overwrite {
+			argv = append(argv, "--overwrite")
+		}
+		command, err := core.CommandOnLocator(core.SshTrafficClassBulk, &layout.Backend, sessionID, argv, "session file write")
+		if err != nil {
+			return sessionruntime.Result[transferred]{Err: err}
+		}
+		counting := &countingReader{inner: reader}
+		output, err := core.NewCancellableProcessExecutor(cancelled).ExecuteWithAbortableStdin(&command, counting, uploadAbort)
+		if err != nil {
+			return sessionruntime.Result[transferred]{Err: err}
+		}
+		return sessionruntime.Result[transferred]{Value: transferred{output: output, bytes: counting.bytes}}
+	})
+	var finished transferred
+	for waiting := true; waiting; {
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-transfer.Done():
+			timer.Stop()
+			joined, joinErr := transfer.Join(context.Background())
+			if joinErr != nil {
+				lease.Drop()
+				return 0, server.ExportErrorFailed{Err: joinErr}
+			}
+			if joined.Err != nil {
+				lease.Drop()
+				return 0, server.ExportErrorFailed{Err: joined.Err}
+			}
+			finished = joined.Value
+			waiting = false
+		case <-timer.C:
+			verifyCtx, cancelVerify := context.WithTimeout(ctx, 10*time.Second)
+			err := lease.Verify(verifyCtx)
+			if err != nil && ctx.Err() == nil && verifyCtx.Err() != nil {
+				err = fmt.Errorf("checking file write barrier timed out: %w", errors.New("deadline has elapsed"))
+			}
+			cancelVerify()
+			if err != nil {
+				cancelled.Store(true)
+				uploadAbort()
+				// Do not release ownership while a subprocess can still write.
+				joined, joinErr := transfer.Join(context.Background())
+				switch {
+				case joinErr != nil:
+					slog.Warn("file transfer task failed", "error", joinErr)
+				case joined.Err != nil:
+					slog.Warn("cancelled file transfer", "error", errorChainText(joined.Err))
+				}
+				lease.Drop()
+				return 0, server.ExportErrorFailed{Err: err}
+			}
+		}
+	}
+	bytesWritten := finished.bytes
+	_, outputErr := workerOutput(finished.output, "session file write")
+	if err := lease.Release(ctx); err != nil {
+		return 0, server.ExportErrorFailed{Err: fmt.Errorf("file transfer ended but the workspace barrier could not be released: %w", err)}
+	}
+	if outputErr != nil {
+		return 0, outputErr
+	}
+	return bytesWritten, nil
 }
 
 // Run one `hel worker ...` command on the session's target and return its
 // standard output.
 func workerCommand(ctx context.Context, layout controller.SessionExportLayout, sessionID string, arguments []string, purpose string) ([]byte, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command")
+	return workerCommandWithInput(ctx, layout, sessionID, arguments, purpose, nil)
 }
 
 func workerCommandWithInput(ctx context.Context, layout controller.SessionExportLayout, sessionID string, arguments []string, purpose string, input *[]byte) ([]byte, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command_with_input")
+	return workerCommandStaging(ctx, layout, sessionID, arguments, purpose, input, workerstaging.ControlWorker{})
 }
 
 // Whether a worker command must be retried through the staged control
@@ -1972,7 +2088,11 @@ func workerCommandWithInput(ctx context.Context, layout controller.SessionExport
 // answers 127 through a POSIX shell, SSH, or container exec; a local target
 // reports the failed lookup as a `NotFound` I/O error instead.
 func shouldStageControlWorker(locator *core.TargetsTargetLocator, result sessionruntime.Result[core.CommandOutput]) bool {
-	panic("unported: mj-daemon/src/server_runtime/api.rs should_stage_control_worker")
+	if result.Err == nil {
+		return int32(result.Value.Status) == clapUsageExitCode || int32(result.Value.Status) == controlNotFoundExitCode
+	}
+	return locator.Kind == core.TargetsTargetLocatorLocalBare &&
+		(errors.Is(result.Err, os.ErrNotExist) || errors.Is(result.Err, exec.ErrNotFound))
 }
 
 // Install a renewed GitHub App token on a session, through its live actor
@@ -1981,26 +2101,103 @@ func shouldStageControlWorker(locator *core.TargetsTargetLocator, result session
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there.
 func installRenewedSessionGithubToken(ctx context.Context, sessions *client.SessionControl, sessionID string, layout *controller.SessionExportLayout, token string) error {
-	panic("unported: mj-daemon/src/server_runtime/api.rs install_renewed_session_github_token")
+	handle, err := sessions.FindSession(ctx, sessionID)
+	if err != nil {
+		return server.ExportErrorFailed{Err: err}
+	}
+	if handle != nil {
+		if err := handle.InstallGithubToken(ctx, token); err != nil {
+			return server.ExportErrorFailed{Err: err}
+		}
+		return nil
+	}
+	root, err := core.WorkerRoot(&layout.Backend, sessionID)
+	if err != nil {
+		return server.ExportErrorFailed{Err: err}
+	}
+	locator := layout.Backend
+	_, err = exportBlocking(ctx, "write the session GitHub token", func() (struct{}, error) {
+		executor := core.CancellableProcessExecutorWithTimeout(exportTimeout).WithCancellation(ctx)
+		return struct{}{}, workerstaging.WriteSessionGithubToken(token, executor, &locator, root)
+	})
+	return err
 }
 
 // Run a worker command, staging `stager`'s control worker beside a root
 // whose own `hel` is too old to know the subcommand, or is missing.
 func workerCommandStaging(ctx context.Context, layout controller.SessionExportLayout, sessionID string, arguments []string, purpose string, input *[]byte, stager targets.ControlWorkerStager) ([]byte, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command_staging")
+	// Cancelling `ctx` (the client left, or the server is stopping) cancels
+	// the target command instead of leaving it to run to its timeout.
+	output, err := exportBlocking(ctx, purpose, func() (core.CommandOutput, error) {
+		executor := core.CancellableProcessExecutorWithTimeout(exportTimeout).WithCancellation(ctx)
+		run := func(binary string) sessionruntime.Result[core.CommandOutput] {
+			command, err := workerCommandSpecFor(&layout, sessionID, binary, slices.Clone(arguments), purpose)
+			if err != nil {
+				return sessionruntime.Result[core.CommandOutput]{Err: err}
+			}
+			if input != nil {
+				command = command.WithSensitiveStdin(slices.Clone(*input))
+			}
+			output, err := executor.Execute(&command)
+			return sessionruntime.Result[core.CommandOutput]{Value: output, Err: err}
+		}
+		first := run("hel")
+		// A worker installed before this subcommand existed answers clap's
+		// usage failure, and it stays until the session is next resumed. A
+		// bare root whose `hel` is absent answers a command-not-found status,
+		// or a local `NotFound` error. The current build's worker serves the
+		// call from the control name beside it: staging it replaces nothing,
+		// so no swap admission is needed.
+		if !shouldStageControlWorker(&layout.Backend, first) || executor.CancellationRequested() {
+			return first.Value, first.Err
+		}
+		root, err := core.WorkerRoot(&layout.Backend, sessionID)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		if err := stager.StageControlWorker(executor, &layout.Backend, sessionID, root); err != nil {
+			return core.CommandOutput{}, fmt.Errorf("stage the current worker in %s for the %s: %w", root, purpose, err)
+		}
+		second := run(targets.ControlWorkerName)
+		return second.Value, second.Err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return workerOutput(output, purpose)
 }
 
 func workerCommandSpec(layout controller.SessionExportLayout, session string, arguments []string, purpose string) (core.CommandSpec, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command_spec")
+	return workerCommandSpecFor(&layout, session, "hel", arguments, purpose)
 }
 
 // `worker <arguments>` run by `binary`, a file in the session's worker root.
 func workerCommandSpecFor(layout *controller.SessionExportLayout, session string, binaryArg string, arguments []string, purpose string) (core.CommandSpec, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command_spec_for")
+	root, err := core.WorkerRoot(&layout.Backend, session)
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	argv := append([]string{root + "/" + binaryArg, "worker"}, arguments...)
+	return core.CommandOnLocator(core.SshTrafficClassBulk, &layout.Backend, session, argv, purpose)
 }
 
 func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs worker_output")
+	switch int32(output.Status) {
+	case 0:
+		return output.Stdout, nil
+	// A worker installed before these subcommands existed answers clap's
+	// usage failure. That is not a failed export: resuming the session
+	// reinstalls the worker and the same call then works.
+	case clapUsageExitCode:
+		return nil, server.ExportErrorRefused{Message: fmt.Sprintf("worker on this target does not support %s; resume the session to upgrade", purpose)}
+	// The worker met a precondition it could not satisfy — no recorded
+	// base, no push remote, a path outside the workspace — and printed the
+	// reason. That is the caller's to fix, so it is a refusal, not a
+	// failed export.
+	case checkpoint.ExportRefusedExitCode:
+		return nil, server.ExportErrorRefused{Message: refusalReason(output.Stdout, output.Stderr, purpose)}
+	}
+	return nil, server.ExportErrorFailed{Err: fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))}
 }
 
 // The worker's own words for why it refused, or a plain statement when it
@@ -2012,39 +2209,106 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 // whenever `RUST_LOG` was set (F-13). A worker from before that change
 // prints the reason only on standard error, which is still read then.
 func refusalReason(stdout []byte, stderr []byte, purpose string) string {
-	panic("unported: mj-daemon/src/server_runtime/api.rs refusal_reason")
+	for _, stream := range [][]byte{stdout, stderr} {
+		if reason := strings.TrimSpace(core.LossyUTF8(stream)); reason != "" {
+			return reason
+		}
+	}
+	return purpose + " was refused by the target"
 }
 
 func (a *ApiBackend) viewerProjection() (client.RuntimeProjection, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::viewer_projection")
+	projection, found, err := a.exports.RuntimeProjection()
+	if err != nil {
+		slog.Warn("viewer could not read daemon publication", "error", err)
+		return client.RuntimeProjection{}, viewerUnavailable()
+	}
+	if !found {
+		return client.RuntimeProjection{}, viewerUnavailable()
+	}
+	return projection, nil
 }
 
-func (a *ApiBackend) preflightSlot(ctx context.Context) *controller.SemaphorePermit {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::preflight_slot")
+func (a *ApiBackend) preflightSlot(ctx context.Context) (*controller.SemaphorePermit, error) {
+	// The semaphore stays open: acquiring fails only when `ctx` ends, which
+	// is the caller's future being dropped in Rust.
+	return a.preflightSlots.Acquire(ctx)
 }
 
-func viewerUnavailable() server.ApiFailure {
-	panic("unported: mj-daemon/src/server_runtime/api.rs viewer_unavailable")
+func viewerUnavailable() *server.ApiFailure {
+	return server.ApiFailureUnavailable("controller unavailable")
 }
 
 func viewerActivity(label string) (*core.UpgradeWork, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs viewer_activity")
+	work, err := core.UpgradeActivity(label)
+	if err != nil {
+		return nil, viewerUnavailable()
+	}
+	return work, nil
 }
 
 func joinViewerTask[T any](result sessionruntime.Result[T]) (T, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs join_viewer_task")
+	if result.Err != nil {
+		slog.Warn("viewer request task failed", "error", result.Err)
+		var zero T
+		return zero, viewerUnavailable()
+	}
+	return result.Value, nil
 }
 
-func storedViewerWork[T any](ctx context.Context, label string, work func() (T, error)) (T, error, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs stored_viewer_work")
+func storedViewerWork[T any](ctx context.Context, label string, work func() (T, error)) (server.InnerResult[T, string], error) {
+	admission, err := viewerActivity(label)
+	if err != nil {
+		return server.InnerResult[T, string]{}, err
+	}
+	joined, joinErr := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[T] {
+		defer admission.Release()
+		value, err := work()
+		return sessionruntime.Result[T]{Value: value, Err: err}
+	}).Join(ctx)
+	value, err := flattenStored(sessionruntime.Result[sessionruntime.Result[T]]{Value: joined, Err: joinErr})
+	if err != nil {
+		return server.InnerErr[T, string](err.Error()), nil
+	}
+	return server.InnerOk[T, string](value), nil
 }
 
 func savedProject(ctx context.Context, created *controller.QuickBundleCreation) (core.SavedProject, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs saved_project")
+	bundleID := created.BundleID
+	bundle, found := created.Config.Bundles[bundleID]
+	if !found {
+		return core.SavedProject{}, errors.New("created project is missing")
+	}
+	snapshotted, err := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[core.ProjectBundleSnapshot] {
+		project, err := mjimport.Snapshot(&bundle, core.CancellableProcessExecutorWithTimeout(15*time.Second), false)
+		return sessionruntime.Result[core.ProjectBundleSnapshot]{Value: project, Err: err}
+	}).Join(ctx)
+	if err != nil {
+		return core.SavedProject{}, err
+	}
+	if snapshotted.Err != nil {
+		return core.SavedProject{}, snapshotted.Err
+	}
+	project := snapshotted.Value
+	return core.SavedProject{BundleID: bundleID, Name: project.Name(), Project: project}, nil
 }
 
 func bundleFailure(errorArg controller.QuickBundleFailure) server.BundleFailure {
-	panic("unported: mj-daemon/src/server_runtime/api.rs bundle_failure")
+	switch failure := errorArg.(type) {
+	case controller.QuickBundleFailureInvalidSource:
+		slog.Debug("phone bundle source was invalid", "error", failure.Value.Error())
+		if refusal, ok := core.RefusalOf(failure.Value); ok {
+			return server.BundleFailureRefused{Refusal: refusal}
+		}
+		return server.BundleFailureInvalidSource{}
+	case controller.QuickBundleFailurePersistence:
+		slog.Warn("phone bundle creation failed", "error", failure.Value.Error())
+		if refusal, ok := core.RefusalOf(failure.Value); ok {
+			return server.BundleFailureRefused{Refusal: refusal}
+		}
+		return server.BundleFailureController{}
+	}
+	panic(fmt.Sprintf("unknown quick bundle failure %T", errorArg))
 }
 
 // Rust: `SubagentBackend::live_checkpoint_published_at`.
