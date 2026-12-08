@@ -2410,5 +2410,122 @@ func TestDeferredCleanupInsideArchiveYieldsHandoffWithoutDestroyingSession(t *te
 
 // Hard-won: #1709: repeated close of an Error session cycled through Closing.
 func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
-	t.Skip("needs daemon/tests.rs quiesced_clone_with_an_unpushed_commit and serve_live_session (the stand-in relay and worker-export fixture the close tests share; not yet ported)")
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !inIsolatedLiveParentTest(t, "repeated_error_close_preserves_error_and_resume_repairs") {
+		return
+	}
+	installIsolatedWriter(t)
+	clone := quiescedCloneWithAnUnpushedCommit(t)
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
+		config.Bundles["remote-project-abcdef"] = store.LocalBundle(clone.checkout)
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	resumeMust(t, clone.channels.Shutdown.Shutdown(t.Context()))
+	channels, state := serveLiveSession(t, clone.relayRoot, false)
+	loaded, err := store.LoadSessionRecord(core.LatchRelaySession)
+	resumeMust(t, err)
+	if loaded == nil {
+		t.Fatal("the session has no record")
+	}
+	session := *loaded
+	session.State = core.SessionStateError
+	// The stand-in can checkpoint an attached checkout.
+	session.ManagedWorktree = nil
+	session.Checkout = nil
+	checkout := clone.checkout
+	session.ProjectDirectory = &checkout
+	resumeSaveSession(t, &session)
+	operation := retainedStartupTestMove(&session)
+	operation.Phase = core.MovePhaseCancelled
+	operation.CancellationRequested = true
+	operation.QueueAdmissionStarted = false
+	operation.RecoverySession = nil
+	resumeMust(t, store.SaveMoveOperation(&operation))
+	parentID := "17090000000000000000000000000001"
+	parent := runtimeTestSession(parentID, session.WorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	relation := runtimeTestSubagent(core.LatchRelaySession, parentID)
+	resumeMust(t, store.SaveSubagentSession(&session, &relation))
+	// rusqlite's `Connection::open` waits five seconds for a lock.
+	raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw&_pragma=busy_timeout(5000)")
+	resumeMust(t, err)
+	defer func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("close the store database: %v", err)
+		}
+	}()
+	_, err = raw.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", core.LatchRelaySession)
+	resumeMust(t, err)
+	_, err = raw.Exec("CREATE TRIGGER forbid_error_to_closing BEFORE UPDATE OF state ON sessions WHEN OLD.state='error' AND NEW.state='closing' BEGIN SELECT RAISE(ABORT, 'error state changed to closing'); END;")
+	resumeMust(t, err)
+	for _, inPlace := range []bool{false, true} {
+		operation.InPlace = inPlace
+		if inPlace {
+			operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateSettledOnDestination}
+		} else {
+			operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced}
+		}
+		resumeMust(t, store.SaveMoveOperation(&operation))
+		for range 2 {
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			err := state.SuspendSession(ctx, core.LatchRelaySession)
+			cancel()
+			if err == nil {
+				t.Fatal("the suspend of an Error session with a sealed Move checkpoint succeeded")
+			}
+			if !strings.Contains(errorChainText(err), "sealed Move checkpoint") {
+				t.Fatalf("error = %s", errorChainText(err))
+			}
+			got, present, err := store.LoadSessionState(core.LatchRelaySession)
+			resumeMust(t, err)
+			if !present || got != core.SessionStateError {
+				t.Fatalf("session state = %v (present %v), want Error", got, present)
+			}
+			active, err := orchestratorActiveChildrenSync(parentID)
+			resumeMust(t, err)
+			if len(active) != 0 {
+				t.Fatalf("active children = %+v, want none", active)
+			}
+			var marker sql.NullString
+			resumeMust(t, raw.QueryRow("SELECT close_requested_operation_id FROM session_moves WHERE session_id=?1", core.LatchRelaySession).Scan(&marker))
+			if !marker.Valid || marker.String != operation.OperationID {
+				t.Fatalf("close marker = %+v, want %q", marker, operation.OperationID)
+			}
+		}
+	}
+	operation.InPlace = false
+	operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced}
+	resumeMust(t, store.SaveMoveOperation(&operation))
+	_, err = raw.Exec("DROP TRIGGER forbid_error_to_closing")
+	resumeMust(t, err)
+	request := client.ResumeSessionRequest{
+		SessionID:           core.LatchRelaySession,
+		WorkspaceID:         session.WorkspaceID,
+		ProfileID:           session.LastProfile,
+		TargetTemplateID:    session.TargetTemplateID,
+		AdditionalMounts:    nil,
+		ResourceAllocation:  nil,
+		DiscardQueue:        false,
+		RepositoryPreflight: nil,
+	}
+	resumeContext, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := state.ResumeSession(resumeContext, request); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	resolved, err := store.LoadMoveOperation(core.LatchRelaySession)
+	resumeMust(t, err)
+	if resolved == nil || !resolved.IsResolved() {
+		t.Fatalf("move operation = %+v, want resolved", resolved)
+	}
+	got, present, err := store.LoadSessionState(core.LatchRelaySession)
+	resumeMust(t, err)
+	if !present || got != core.SessionStateRunning {
+		t.Fatalf("session state = %v (present %v), want Running", got, present)
+	}
+	resumeMust(t, channels.Shutdown.Shutdown(t.Context()))
 }
