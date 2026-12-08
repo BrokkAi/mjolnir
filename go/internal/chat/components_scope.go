@@ -58,6 +58,8 @@ func clickTargetsEqual[K comparable](a, b *clickTarget[K]) bool {
 }
 
 // FieldEdit is a user-visible edit delivered by a [TextField].
+//
+//sumtype:decl
 type FieldEdit interface {
 	isFieldEdit()
 }
@@ -198,6 +200,8 @@ func MapEventAction[A, B any](result EventResult[A], mapAction func(A) B) EventR
 }
 
 // ControlKind is the kind of behavior associated with a registered control.
+//
+//sumtype:decl
 type ControlKind interface {
 	isControlKind()
 }
@@ -264,8 +268,9 @@ func controlKindIsField(kind ControlKind) bool {
 	switch kind.(type) {
 	case ControlKindTextField, ControlKindPathField:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func controlKindIsPathField(kind ControlKind) bool {
@@ -303,8 +308,9 @@ func controlKindSelected(kind ControlKind) (int, bool) {
 		return kind.Selected, true
 	case ControlKindTabs:
 		return kind.Selected, true
+	default:
+		return 0, false
 	}
-	return 0, false
 }
 
 // controlKindIsExpandedPathField matches `ControlKind::PathField { expanded:
@@ -991,8 +997,9 @@ func controlKindLengthChanged(before, after ControlKind) bool {
 	case ControlKindPathField:
 		after, ok := after.(ControlKindPathField)
 		return ok && before.Len != after.Len
+	default:
+		return false
 	}
-	return false
 }
 
 // Clear removes all active controls while retaining their stable identities
@@ -1262,6 +1269,7 @@ func (f *Form[K]) SetSelected(id K, selected int) {
 		control.kind = ControlKindComboBox{Len: kind.Len, Selected: clamp(kind.Len), Expanded: kind.Expanded}
 	case ControlKindPathField:
 		control.kind = ControlKindPathField{Len: kind.Len, Selected: clamp(kind.Len), Expanded: kind.Expanded}
+	default:
 	}
 }
 
@@ -1739,6 +1747,7 @@ func classifyMouse(event tea.Msg) (kind mouseEventKind, button tea.MouseButton, 
 			kind = mouseKindScrollLeft
 		case tea.MouseWheelRight:
 			kind = mouseKindScrollRight
+		default:
 		}
 		return kind, msg.Button, msg.X, msg.Y
 	}
@@ -1807,6 +1816,7 @@ func (f *Form[K]) handlePointer(event tea.Msg) (EventResult[Interaction[K]], boo
 					if kind.Expanded {
 						target, length, selected = control, kind.Len, kind.Selected
 					}
+				default:
 				}
 			}
 		}
@@ -2052,8 +2062,10 @@ func (f *Form[K]) pointerInteraction(id K, x, y int) Interaction[K] {
 		// A click in the field itself keeps the cursor placement the press
 		// already emitted.
 		return nil
+	case ControlKindTextField:
+		return nil
 	}
-	return nil
+	panic(fmt.Sprintf("unclassified ControlKind %T", control.kind))
 }
 
 // Clone copies the form for a draft: the focused control carries over, a

@@ -25,6 +25,11 @@
 //! `lock_slot` (who takes which lock) and `copies_omit_refresh_token` (who
 //! holds a refresh token), or of the scenario (single-use rotation).
 //!
+//! One renewal owner per login slot: the scheduled check and the usage query
+//! (`WakeUsage`) are two ways into the same `Wanting`, `Locked` and `Decide`
+//! steps of a daemon, and read and write the same record of the refresh token
+//! the provider refused (`owner_refused`), which a restart forgets.
+//!
 //! Not modelled, and why: the lock wait budgets and stale thresholds (time
 //! only passes through `Tick`; a holder that died is replaced by
 //! `BreakStale`); the second half of a push after a pull (a later pass does
@@ -81,10 +86,34 @@ enum Mutant {
     DueRuleNeverFires,
     /// A deferral for a handoff is reported as a login to redo.
     DeferralReportedAsSignIn,
+    /// The renewal task forgets which refresh token the provider refused, and
+    /// sends it again (#1832).
+    RetriesRefusedToken,
+    /// The usage query renews on its own, without the slot's refusal record.
+    UsagePathBypassesOwner,
+    /// The unlocked first read does not go through the same decision as the
+    /// reread: a valid replacement found there fails the usage query.
+    FirstReadRejectsReplacement,
+    /// A valid login without a refresh token, written by another process, is
+    /// not reused: the usage query that waited for the lock fails.
+    RejectsAccessOnlyReplacement,
+    /// A login that is confirmed missing leaves the record of its refusal.
+    VanishedLoginKeepsRecord,
+    /// A check that could not read the stored login ends the record, although
+    /// the refused token may be stored still.
+    UnreadableLoginClearsRecord,
+    /// A caller dropped while the exchange runs takes the record of its outcome
+    /// with it: the exchange's own work does not record.
+    CancellationDropsRecord,
+    /// A server error is recorded as a refusal, and the login is reported as
+    /// refused.
+    ServerErrorStopsRenewal,
     /// A new login leaves the sign-in notice of the old one standing.
     NoticeSurvivesLogin,
     /// The decision under the lock is judged at the time the refresher
-    /// decided to wait for it, not at the time it read the login.
+    /// decided to wait for it, not at the time it read the login. The wait is
+    /// the slot's and the lock's together: the model has one `Wanting` step
+    /// for both.
     StaleClock,
     /// The proposed `auth.json.lock` hold spans the read from the worker.
     CommitLockAcrossIo,
@@ -120,6 +149,12 @@ struct Grant {
     tick: u8,
     /// Whether the file holds the refresh token.
     refresh: bool,
+}
+
+/// The fingerprint a renewal owner keeps of a grant's refresh token: through
+/// the same function production uses.
+fn refresh_fingerprint(grant: Grant) -> u64 {
+    refresh_token_fingerprint(&format!("refresh-{}-{}", grant.family, grant.stamp))
 }
 
 const fn bit(stamp: u8) -> u16 {
@@ -234,7 +269,7 @@ impl Env {
     }
 
     /// What a refresher reads from `grant`.
-    fn facts(&self, grant: Grant, mutant: Mutant) -> GrantFacts {
+    fn facts(&self, grant: Grant, mutant: Mutant, refused: Option<u64>) -> GrantFacts {
         let mut expires_at_ms = self.expiry_ms(grant);
         if mutant == Mutant::DueRuleNeverFires {
             expires_at_ms += 100 * self.tick_ms;
@@ -245,6 +280,9 @@ impl Env {
             lifetime_ms: matches!(self.kind, HarnessKind::Codex | HarnessKind::Kimi)
                 .then_some(self.life_ms),
             refusal: Refusal::None,
+            access_present: true,
+            refresh_fingerprint: Some(refresh_fingerprint(grant)),
+            refused_fingerprint: refused,
         }
     }
 }
@@ -275,11 +313,14 @@ enum Step {
         seen: Grant,
         /// The tick at which it decided.
         at: u8,
+        /// A usage query asked, not the scheduled check.
+        usage: bool,
     },
     /// Holds the lock (when the refresher takes one) and reads again.
     Locked {
         seen: Grant,
         at: u8,
+        usage: bool,
     },
     /// The provider took the request; the reply is in flight. `token` is the
     /// login whose refresh token was spent.
@@ -306,6 +347,9 @@ struct Refresher {
     /// The renewal task will wake again.
     armed: bool,
     draining: bool,
+    /// The caller that started this renewal was dropped while the exchange
+    /// runs. The exchange itself carries on.
+    cancelled: bool,
 }
 
 /// The coordinator's pass over the session, in daemon 0.
@@ -383,7 +427,10 @@ enum Request {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Outcome {
     Done,
+    /// The provider refused the refresh token (HTTP 400, 401 or 403).
     Refused,
+    /// The provider answered a server error (HTTP 5xx): nothing was spent.
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -436,11 +483,25 @@ struct World {
     reuse_skipped: bool,
     /// A refresher reused a login that was already due when it was read.
     reused_while_due: bool,
+    /// A usage query failed although the login it reread could be used.
+    usage_failed_on_valid_login: bool,
+    /// A check on daemon 0 has ended since the stored login last changed.
+    checked: bool,
+    /// A usage query renewed the login.
+    usage_renewed: bool,
     /// Per daemon, the refresh tokens it has seen the provider refuse since it
     /// started.
     refused_seen: [u16; REFRESHERS],
+    /// Per daemon, the refresh token its renewal owner recorded as refused for
+    /// good, until the stored login changes or the daemon restarts. One record
+    /// for the login slot, read by the scheduled check and the usage query
+    /// alike.
+    owner_refused: [Option<Grant>; 2],
     /// A daemon spent a refresh token it had seen the provider refuse.
     retried_refused: bool,
+    /// A later decision, scheduled or usage, returned `Refused` for a
+    /// recorded refusal: the skip happened, not just the record.
+    skipped_refused: bool,
     renewed: bool,
     adopted: bool,
     installed: bool,
@@ -460,6 +521,17 @@ struct Budget {
     logins: u8,
     cli: u8,
     handoffs: u8,
+    /// Usage queries that renew the login themselves.
+    usage: u8,
+    /// Exchanges the provider answers with a server error.
+    server_errors: u8,
+    /// Callers dropped while their exchange runs.
+    cancels: u8,
+    /// Times the person signs out: the stored login is confirmed missing.
+    logouts: u8,
+    /// Checks that cannot read the stored login (an I/O error, an unreadable
+    /// Keychain, a document that does not parse).
+    unreadable: u8,
 }
 
 impl Budget {
@@ -478,6 +550,11 @@ impl Budget {
             logins: 0,
             cli: 0,
             handoffs: 0,
+            usage: 0,
+            server_errors: 0,
+            cancels: 0,
+            logouts: 0,
+            unreadable: 0,
         }
     }
 }
@@ -492,6 +569,20 @@ struct State {
 enum Action {
     Tick,
     Wake(usize),
+    /// A usage query finds the login expired and renews it itself.
+    WakeUsage,
+    /// The caller of a renewal is dropped while its exchange runs.
+    Cancel(usize),
+    /// The person signs out: the stored login is confirmed missing.
+    Logout,
+    /// A check cannot read the stored login.
+    CheckUnreadable,
+    /// A check finds nothing due and reconciles the record with the login.
+    Check,
+    /// A scheduled check's decision is `Refused`: it sends nothing.
+    SkipRefused,
+    /// The provider answers this exchange with a server error.
+    DecideTransient(usize),
     /// A deferral reported as a login to redo (mutant only).
     WakeDeferred(usize),
     Acquire(usize),
@@ -542,6 +633,8 @@ struct Login {
     /// Daemon 1 shares the home and refreshes too.
     second_daemon: bool,
     commit_lock: CommitLock,
+    /// The login the person signs in with holds no refresh token.
+    access_only_login: bool,
     init: Vec<Init>,
     budget: Budget,
     cache: Arc<Mutex<Cache>>,
@@ -567,6 +660,7 @@ impl Login {
             enabled: true,
             second_daemon: false,
             commit_lock: CommitLock::NotTaken,
+            access_only_login: false,
             init: Vec::new(),
             budget,
             cache: Arc::new(Mutex::new(Cache::default())),
@@ -630,6 +724,43 @@ impl Login {
             b.ticks = 2;
             b.logins = 1;
             b.passes = 1;
+        })
+    }
+
+    /// The daemon's scheduled check and a usage query that finds the login
+    /// expired renew through one owner, and the provider answers with a
+    /// refusal or a server error.
+    fn usage(kind: HarnessKind, mutant: Mutant) -> Self {
+        Self::scenario(kind, mutant, |b| {
+            b.spends = 3;
+            b.ticks = 2;
+            b.usage = 2;
+            b.server_errors = 1;
+            b.cancels = 1;
+        })
+    }
+
+    /// A usage query finds the login expired, and the person signs in with a
+    /// login that holds no refresh token.
+    fn access_only(kind: HarnessKind, mutant: Mutant) -> Self {
+        let mut model = Self::scenario(kind, mutant, |b| {
+            b.spends = 2;
+            b.ticks = 2;
+            b.usage = 1;
+            b.logins = 1;
+        });
+        model.access_only_login = true;
+        model
+    }
+
+    /// The person signs out after the provider refused the login, and a check
+    /// meets a login it cannot read.
+    fn signout(kind: HarnessKind, mutant: Mutant) -> Self {
+        Self::scenario(kind, mutant, |b| {
+            b.spends = 3;
+            b.ticks = 2;
+            b.logouts = 1;
+            b.unreadable = 1;
         })
     }
 
@@ -788,23 +919,49 @@ impl Login {
         admission: Admission,
         reread: Option<Grant>,
         now: u8,
+        usage: bool,
+        refused: Option<Grant>,
     ) -> RefreshDecision {
-        let rule = self.env.rule.expect("a harness the daemon refreshes");
-        let first = self.env.facts(first, self.mutant);
-        let reread = reread.map(|grant| self.env.facts(grant, self.mutant));
-        refresh_decision(
+        // A usage query renews no earlier than it must.
+        let rule = if usage {
+            RefreshRule::AT_EXPIRY
+        } else {
+            self.env.rule.expect("a harness the daemon refreshes")
+        };
+        let refused = refused.map(refresh_fingerprint);
+        let first = self.env.facts(first, self.mutant, refused);
+        let reread = reread.map(|grant| self.env.facts(grant, self.mutant, refused));
+        let decision = refresh_decision(
             rule,
             &first,
             self.env.now_ms(now),
             admission,
             reread.as_ref(),
-        )
+        );
+        // The first read is not asked: a usage query rejects a valid login it
+        // finds already replaced, refreshable or not.
+        if self.mutant == Mutant::FirstReadRejectsReplacement
+            && usage
+            && reread.is_none()
+            && decision == RefreshDecision::Reuse
+        {
+            return RefreshDecision::Wait { due_at_ms: None };
+        }
+        // The old behaviour: a replacement without a refresh token is nothing
+        // to use, even when its access token is good.
+        if self.mutant == Mutant::RejectsAccessOnlyReplacement
+            && decision == RefreshDecision::Reuse
+            && reread.is_some_and(|facts| !facts.refreshable)
+        {
+            return RefreshDecision::Wait { due_at_ms: None };
+        }
+        decision
     }
 
     /// Whether `grant` is due, the way the harness itself decides.
     fn harness_due(&self, w: &World, grant: Grant) -> bool {
         let rule = self.env.rule.unwrap_or(RefreshRule::AT_EXPIRY);
-        let facts = self.env.facts(grant, Mutant::None);
+        let facts = self.env.facts(grant, Mutant::None, None);
         refresh_due_at(rule, &facts).is_some_and(|due_at| due_at <= self.env.now_ms(w.now))
     }
 
@@ -871,6 +1028,11 @@ impl Login {
                         | Action::WorkerCrash
                         | Action::Lose(_)
                         | Action::Login
+                        | Action::WakeUsage
+                        | Action::Cancel(_)
+                        | Action::Logout
+                        | Action::SkipRefused
+                        | Action::CheckUnreadable
                         | Action::BeginHandoff(_)
                 )
             })
@@ -902,6 +1064,47 @@ impl Login {
         r == 0 || (r == 1 && self.second_daemon)
     }
 
+    /// Whether the slot's record should hold a refusal: the provider refused
+    /// the refresh token the stored login holds (a ghost of the daemon's
+    /// history, not its record), and nothing else.
+    fn expected_record(&self, w: &World) -> bool {
+        self.records_refusals()
+            && w.canon
+                .is_some_and(|canon| w.refused_seen[0] & bit(canon.stamp) != 0)
+    }
+
+    /// A check reads the stored login and reconciles the owner's record with
+    /// it: the record holds only while the stored login's refresh token is the
+    /// refused one, and ends when the login changed or is confirmed missing.
+    fn reconcile_record(&self, w: &mut World) {
+        let Some(refused) = w.owner_refused[0] else {
+            return;
+        };
+        let stale = match w.canon {
+            None => self.mutant != Mutant::VanishedLoginKeepsRecord,
+            Some(canon) => refresh_fingerprint(canon) != refresh_fingerprint(refused),
+        };
+        if stale {
+            w.owner_refused[0] = None;
+        }
+    }
+
+    /// A check on daemon `r` ended: whatever it found, it reconciled the
+    /// record with the stored login first.
+    fn check_ended(&self, w: &mut World, r: usize) {
+        if r == 0 {
+            self.reconcile_record(w);
+            w.checked = true;
+        }
+    }
+
+    /// Only Claude's production path records a refused refresh token (#1832):
+    /// the daemon's Codex, Kimi and Muse renewals pass no refused fingerprint,
+    /// so they send a refused token again, here as in production.
+    fn records_refusals(&self) -> bool {
+        self.env.kind == HarnessKind::Claude
+    }
+
     /// Whether `refresher` may start a refresh now.
     fn wants_refresh(&self, s: &State, r: usize) -> Option<(Grant, RefreshDecision)> {
         let w = &s.world;
@@ -915,8 +1118,8 @@ impl Login {
                 return None;
             }
         } else {
-            // A refusal sets the notice; it does not stop the renewal task,
-            // which rechecks after its interval whatever the last check found.
+            // A refusal does not stop the renewal task, which rechecks after
+            // its interval whatever the last check found.
             if !self.daemon_exists(r) || !rs.armed {
                 return None;
             }
@@ -929,7 +1132,55 @@ impl Login {
         } else {
             Admission::Open
         };
-        Some((first, self.decision(first, admission, None, w.now)))
+        Some((
+            first,
+            self.decision(
+                first,
+                admission,
+                None,
+                w.now,
+                false,
+                self.refused_for(w, r, false),
+            ),
+        ))
+    }
+
+    /// The refresh token the renewal owner of daemon `r`'s slot recorded as
+    /// refused, as the path asking sees it. Both paths read the one record; the
+    /// mutants make one path or all paths forget it.
+    fn refused_for(&self, w: &World, r: usize, usage: bool) -> Option<Grant> {
+        if r >= 2
+            || self.mutant == Mutant::RetriesRefusedToken
+            || (usage && self.mutant == Mutant::UsagePathBypassesOwner)
+        {
+            return None;
+        }
+        w.owner_refused[r]
+    }
+
+    /// What a usage query on daemon 0 does with the login it reads: use it,
+    /// renew it, or find nothing it can use.
+    fn usage_read(&self, s: &State) -> Option<(Grant, RefreshDecision)> {
+        let w = &s.world;
+        let rs = &w.refreshers[0];
+        if rs.step != Step::Idle || s.budget.usage == 0 {
+            return None;
+        }
+        let first = w.canon?;
+        let admission = if rs.draining {
+            Admission::Draining
+        } else {
+            Admission::Open
+        };
+        let decision = self.decision(
+            first,
+            admission,
+            None,
+            w.now,
+            true,
+            self.refused_for(w, 0, true),
+        );
+        Some((first, decision))
     }
 
     fn send(w: &mut World, flight: Flight) {
@@ -1013,6 +1264,7 @@ impl Login {
             w.stripped_adopted = true;
         }
         w.canon = Some(new);
+        w.checked = false;
         // A new login is not the one that was refused.
         w.visible = false;
     }
@@ -1053,10 +1305,13 @@ impl Login {
             step: Step::Idle,
             armed: true,
             draining: false,
+            cancelled: false,
         };
         // What the task learned about refused tokens is in its memory only.
         w.refused_seen[d] = 0;
+        w.owner_refused[d] = None;
         if d == 0 {
+            w.checked = false;
             // The coordinator's pass dies with the daemon, and so do the
             // replies it was waiting for.
             w.flights.retain(|flight| {
@@ -1095,6 +1350,7 @@ impl Model for Login {
                     step: Step::Idle,
                     armed: true,
                     draining: false,
+                    cancelled: false,
                 };
                 State {
                     world: World {
@@ -1126,8 +1382,13 @@ impl Model for Login {
                         lost_replies: 0,
                         reuse_skipped: false,
                         reused_while_due: false,
+                        usage_failed_on_valid_login: false,
+                        checked: false,
+                        usage_renewed: false,
                         refused_seen: [0; REFRESHERS],
+                        owner_refused: [None; 2],
                         retried_refused: false,
+                        skipped_refused: false,
                         renewed: false,
                         adopted: false,
                         installed: false,
@@ -1155,6 +1416,11 @@ impl Model for Login {
             match rs.step {
                 Step::Idle => match self.wants_refresh(s, r) {
                     Some((_, RefreshDecision::Lock)) => out.push(Action::Wake(r)),
+                    // The check sits out a due login whose token it holds
+                    // refused; once seen, the witness stays set.
+                    Some((_, RefreshDecision::Refused)) if !w.skipped_refused => {
+                        out.push(Action::SkipRefused);
+                    }
                     Some((_, RefreshDecision::Defer(_)))
                         if self.mutant == Mutant::DeferralReportedAsSignIn =>
                     {
@@ -1169,8 +1435,16 @@ impl Model for Login {
                         out.push(Action::Acquire(r));
                     }
                 }
-                Step::Locked { .. } => out.push(Action::Decide(r)),
+                Step::Locked { .. } => {
+                    out.push(Action::Decide(r));
+                    if b.server_errors > 0 && r != CLI {
+                        out.push(Action::DecideTransient(r));
+                    }
+                }
                 Step::Exchanging { .. } => {
+                    if b.cancels > 0 && r < 2 && !rs.cancelled {
+                        out.push(Action::Cancel(r));
+                    }
                     if self.mutant == Mutant::ExchangeDeadline
                         && w.flights
                             .iter()
@@ -1192,6 +1466,31 @@ impl Model for Login {
                         out.push(Action::Persist(r));
                     }
                 }
+            }
+            if r == 0
+                && rs.step == Step::Idle
+                && w.owner_refused[0].is_some() != self.expected_record(w)
+                && w.canon.is_none_or(|canon| {
+                    self.decision(
+                        canon,
+                        Admission::Open,
+                        None,
+                        w.now,
+                        false,
+                        self.refused_for(w, 0, false),
+                    ) != RefreshDecision::Lock
+                })
+            {
+                out.push(Action::Check);
+            }
+            if r == 0 && rs.step == Step::Idle && b.unreadable > 0 {
+                out.push(Action::CheckUnreadable);
+            }
+            if r == 0 && b.logouts > 0 && w.canon.is_some() {
+                out.push(Action::Logout);
+            }
+            if r == 0 && self.usage_read(s).is_some() {
+                out.push(Action::WakeUsage);
             }
             if r != CLI && b.handoffs > 0 && !rs.draining {
                 out.push(Action::BeginHandoff(r));
@@ -1294,17 +1593,69 @@ impl Model for Login {
                 if r == CLI {
                     b.cli -= 1;
                 }
+                w.refreshers[r].cancelled = false;
                 w.refreshers[r].step = Step::Wanting {
                     seen: first,
                     at: w.now,
+                    usage: false,
                 };
+            }
+            Action::Check => {
+                self.check_ended(w, 0);
+            }
+            Action::SkipRefused => {
+                w.skipped_refused = true;
+            }
+            Action::Logout => {
+                b.logouts -= 1;
+                w.canon = None;
+                w.visible = false;
+                w.checked = false;
+            }
+            Action::CheckUnreadable => {
+                // The login was not read, so nothing is reconciled and the
+                // record stands. It is not a check of the stored login.
+                b.unreadable -= 1;
+                if self.mutant == Mutant::UnreadableLoginClearsRecord {
+                    w.owner_refused[0] = None;
+                }
+            }
+            Action::Cancel(r) => {
+                if !matches!(w.refreshers[r].step, Step::Exchanging { .. }) {
+                    return None;
+                }
+                b.cancels -= 1;
+                w.refreshers[r].cancelled = true;
+            }
+            Action::WakeUsage => {
+                let (first, decision) = self.usage_read(last)?;
+                b.usage -= 1;
+                match decision {
+                    RefreshDecision::Lock => {
+                        w.refreshers[0].cancelled = false;
+                        w.refreshers[0].step = Step::Wanting {
+                            seen: first,
+                            at: w.now,
+                            usage: true,
+                        };
+                    }
+                    // The login read cannot serve the request, though its
+                    // access token is good.
+                    RefreshDecision::Wait { .. }
+                        if self.env.expiry_ms(first) > self.env.now_ms(w.now) =>
+                    {
+                        w.usage_failed_on_valid_login = true;
+                    }
+                    RefreshDecision::Refused => w.skipped_refused = true,
+                    _ => {}
+                }
             }
             Action::WakeDeferred(r) => {
                 let _ = self.wants_refresh(last, r)?;
                 w.visible = true;
             }
             Action::Acquire(r) => {
-                let Step::Wanting { seen, at } = w.refreshers[r].step else {
+                let Step::Wanting { seen, at, usage } = w.refreshers[r].step else {
                     return None;
                 };
                 if self.takes_lock(r) {
@@ -1314,10 +1665,10 @@ impl Model for Login {
                     }
                     w.locks[index] = Lock::Held(r as u8);
                 }
-                w.refreshers[r].step = Step::Locked { seen, at };
+                w.refreshers[r].step = Step::Locked { seen, at, usage };
             }
             Action::Decide(r) => {
-                let Step::Locked { seen, at } = w.refreshers[r].step else {
+                let Step::Locked { seen, at, usage } = w.refreshers[r].step else {
                     return None;
                 };
                 let reread = if self.mutant == Mutant::NoRereadUnderLock {
@@ -1332,12 +1683,22 @@ impl Model for Login {
                     w.now
                 };
                 let decision = match reread {
-                    Some(reread) => self.decision(seen, Admission::Open, Some(reread), now),
+                    Some(reread) => self.decision(
+                        seen,
+                        Admission::Open,
+                        Some(reread),
+                        now,
+                        usage,
+                        self.refused_for(w, r, usage),
+                    ),
                     None => RefreshDecision::Wait { due_at_ms: None },
                 };
                 match decision {
                     RefreshDecision::Exchange => {
                         let token = reread?;
+                        if usage {
+                            w.usage_renewed = true;
+                        }
                         if w.refused_seen[r] & bit(token.stamp) != 0 {
                             w.retried_refused = true;
                         }
@@ -1354,6 +1715,17 @@ impl Model for Login {
                         w.refreshers[r].step = Step::Exchanging { token };
                     }
                     _ => {
+                        if usage
+                            && matches!(decision, RefreshDecision::Wait { .. })
+                            && reread.is_some_and(|grant| {
+                                self.env.expiry_ms(grant) > self.env.now_ms(w.now)
+                            })
+                        {
+                            w.usage_failed_on_valid_login = true;
+                        }
+                        if decision == RefreshDecision::Refused {
+                            w.skipped_refused = true;
+                        }
                         if decision == RefreshDecision::Reuse {
                             w.reuse_skipped = true;
                             if reread.is_some_and(|grant| self.harness_due(w, grant)) {
@@ -1362,8 +1734,40 @@ impl Model for Login {
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
+                        self.check_ended(w, r);
                     }
                 }
+            }
+            Action::DecideTransient(r) => {
+                // The same decision as `Decide`; when it says exchange, the
+                // provider answers a server error and nothing is spent.
+                let Step::Locked { seen, usage, .. } = w.refreshers[r].step else {
+                    return None;
+                };
+                let reread = w.canon?;
+                let decision = self.decision(
+                    seen,
+                    Admission::Open,
+                    Some(reread),
+                    w.now,
+                    usage,
+                    self.refused_for(w, r, usage),
+                );
+                if decision != RefreshDecision::Exchange {
+                    return None;
+                }
+                b.server_errors -= 1;
+                b.spends = b.spends.saturating_sub(1);
+                Self::send(
+                    w,
+                    Flight {
+                        request: Request::Exchange(r as u8),
+                        outcome: Outcome::Failed,
+                        grant: None,
+                        spent: 0,
+                    },
+                );
+                w.refreshers[r].step = Step::Exchanging { token: reread };
             }
             Action::Persist(r) => {
                 let Step::Persisting { token, new } = w.refreshers[r].step else {
@@ -1380,13 +1784,13 @@ impl Model for Login {
                 }
                 self.release(w, r);
                 w.refreshers[r].step = Step::Idle;
+                self.check_ended(w, r);
                 if r != CLI {
                     // The renewal task sleeps until the new login is due, and
                     // never more than one tick.
-                    let due_at_ms = self
-                        .env
-                        .rule
-                        .and_then(|rule| refresh_due_at(rule, &self.env.facts(new, Mutant::None)));
+                    let due_at_ms = self.env.rule.and_then(|rule| {
+                        refresh_due_at(rule, &self.env.facts(new, Mutant::None, None))
+                    });
                     let state = due_at_ms.map_or(RenewalState::Unscheduled, |at_ms| {
                         RenewalState::Due { at_ms }
                     });
@@ -1575,13 +1979,14 @@ impl Model for Login {
                     family: 1,
                     stamp: w.next_stamp,
                     tick: w.now,
-                    refresh: true,
+                    refresh: !self.access_only_login,
                 };
                 w.next_stamp += 1;
                 w.latest[1] = grant.stamp;
                 w.revoked[1] = false;
                 w.canon = Some(grant);
                 w.canon_floor = grant.stamp;
+                w.checked = false;
                 w.signed_family = 1;
                 if self.mutant != Mutant::NoticeSurvivesLogin {
                     w.visible = false;
@@ -1677,6 +2082,7 @@ impl Login {
                     // the lock, and tries again at the next wake.
                     self.release(w, r);
                     w.refreshers[r].step = Step::Idle;
+                    self.check_ended(w, r);
                     return;
                 }
                 match flight.outcome {
@@ -1690,9 +2096,27 @@ impl Login {
                             // a login the person has since replaced is stale.
                             w.visible = w.canon.is_none_or(|canon| !valid(w, canon));
                             w.refused_seen[r] |= bit(token.stamp);
+                            // The owner records it, for every path.
+                            let dropped = w.refreshers[r].cancelled
+                                && self.mutant == Mutant::CancellationDropsRecord;
+                            if r < 2 && !dropped && self.records_refusals() {
+                                w.owner_refused[r] = Some(token);
+                            }
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
+                        self.check_ended(w, r);
+                    }
+                    // A server error spent nothing: the next check tries the
+                    // same token again.
+                    Outcome::Failed => {
+                        if r != CLI && self.mutant == Mutant::ServerErrorStopsRenewal && r < 2 {
+                            w.owner_refused[r] = Some(token);
+                            w.visible = true;
+                        }
+                        self.release(w, r);
+                        w.refreshers[r].step = Step::Idle;
+                        self.check_ended(w, r);
                     }
                 }
             }
@@ -1749,10 +2173,10 @@ const fn lost_bit(request: Request, outcome: Outcome) -> u16 {
         Request::Read => 4,
     };
     1 << (kind
-        + if matches!(outcome, Outcome::Refused) {
-            5
-        } else {
-            0
+        + match outcome {
+            Outcome::Done => 0,
+            Outcome::Refused => 5,
+            Outcome::Failed => 10,
         })
 }
 
@@ -1766,9 +2190,6 @@ const KNOWN_DEFECTS: &[&str] = &[
     "canonical_never_regresses",
     "older_copy_never_replaces_newer",
 ];
-
-/// Known defects that every scenario with a renewal reproduces.
-const KNOWN_DEFECTS_EVERYWHERE: &[&str] = &["refused_refresh_token_is_not_retried"];
 
 /// The grant the provider will still honour.
 fn valid(w: &World, grant: Grant) -> bool {
@@ -1836,6 +2257,18 @@ fn properties() -> Vec<Property<Login>> {
         Property::always("sign_in_notice_matches_the_login", |_, s: &State| {
             !s.world.visible || s.world.canon.is_none_or(|canon| !valid(&s.world, canon))
         }),
+        // The slot's refusal record follows the stored login, and nothing else:
+        // once a check has run since the stored login last changed, whatever it
+        // found, the record holds exactly while the stored login's refresh
+        // token is the one the provider refused.
+        Property::always("refusal_record_follows_the_stored_login", |m, s: &State| {
+            !s.world.checked || s.world.owner_refused[0].is_some() == m.expected_record(&s.world)
+        }),
+        // A usage query that waited for the lock uses a valid replacement login,
+        // whether or not it carries a refresh token.
+        Property::always("usage_uses_a_valid_replacement", |_, s: &State| {
+            !s.world.usage_failed_on_valid_login
+        }),
         // A sign-in is asked for only after the provider refused the login.
         Property::always("sign_in_only_after_the_provider_refused", |_, s: &State| {
             !s.world.visible || s.world.revoked.iter().any(|revoked| *revoked)
@@ -1899,6 +2332,14 @@ fn properties() -> Vec<Property<Login>> {
         Property::sometimes("stale_lock_broken", |_, s: &State| s.world.stale_broken),
         Property::sometimes("grant_lost_then_sign_in", |_, s: &State| {
             s.world.visible && s.world.lost != 0
+        }),
+        // A usage query renewed the login through the owner.
+        Property::sometimes("usage_query_renews", |_, s: &State| s.world.usage_renewed),
+        // The renewal owner sat out a due login whose refresh token it saw
+        // refused: a later decision returned `Refused`, so the retry is
+        // skipped, not merely absent.
+        Property::sometimes("refused_token_is_skipped", |_, s: &State| {
+            s.world.skipped_refused
         }),
         Property::sometimes("commit_times_out", |_, s: &State| s.world.commit_timed_out),
     ]
@@ -1972,6 +2413,12 @@ fn required_witnesses(name: &str, kind: HarnessKind) -> Vec<&'static str> {
             "copy_installed",
         ],
         "handoff" => vec!["exchange_renews"],
+        // Only Claude's production path records a refusal to skip.
+        "schedule" | "refusal" if kind == HarnessKind::Claude => vec!["refused_token_is_skipped"],
+        "usage" if kind == HarnessKind::Claude => {
+            vec!["usage_query_renews", "refused_token_is_skipped"]
+        }
+        "usage" => vec!["usage_query_renews"],
         "adoption" => vec!["copy_adopted"],
         "copies" => {
             if kind.copies_omit_refresh_token() {
@@ -1996,7 +2443,6 @@ fn check_scenario(name: &str, model: Login, known: &[&str]) {
     for property in properties {
         if matches!(property.expectation, stateright::Expectation::Always)
             && !known.contains(&property.name)
-            && !KNOWN_DEFECTS_EVERYWHERE.contains(&property.name)
         {
             checker.assert_no_discovery(property.name);
         }
@@ -2086,6 +2532,18 @@ const KINDS: [HarnessKind; 4] = [
     HarnessKind::Muse,
 ];
 
+/// What the harness's production path does with a refused refresh token: only
+/// Claude's records it (#1832). The others send it again, which the model
+/// shows as this property failing; see
+/// `login_refresh_machine_known_defect_other_harnesses_retry_a_refused_token`.
+fn known_retries(kind: HarnessKind) -> &'static [&'static str] {
+    if kind == HarnessKind::Claude {
+        &[]
+    } else {
+        &["refused_refresh_token_is_not_retried"]
+    }
+}
+
 #[test]
 fn login_refresh_machine_refresh_scenario() {
     for kind in KINDS {
@@ -2103,23 +2561,151 @@ fn login_refresh_machine_outsider_scenario() {
 #[test]
 fn login_refresh_machine_schedule_scenario() {
     for kind in KINDS {
-        check_scenario("schedule", Login::schedule(kind, Mutant::None), &[]);
+        check_scenario(
+            "schedule",
+            Login::schedule(kind, Mutant::None),
+            known_retries(kind),
+        );
     }
 }
 
 #[test]
 fn login_refresh_machine_refusal_scenario() {
     for kind in KINDS {
-        let known: &[&str] = if kind == HarnessKind::Codex {
-            &[]
-        } else {
-            &[
+        let mut known = known_retries(kind).to_vec();
+        if kind != HarnessKind::Codex {
+            known.extend([
                 "canonical_never_regresses",
                 "canonical_stays_on_the_signed_in_account",
                 "live_grant_reaches_canonical",
-            ]
-        };
-        check_scenario("refusal", Login::refusal(kind, Mutant::None), known);
+            ]);
+        }
+        check_scenario("refusal", Login::refusal(kind, Mutant::None), &known);
+    }
+}
+
+#[test]
+fn login_refresh_machine_access_only_scenario() {
+    check_scenario(
+        "access_only",
+        Login::access_only(HarnessKind::Claude, Mutant::None),
+        &[
+            "canonical_never_regresses",
+            "canonical_stays_on_the_signed_in_account",
+            "live_grant_reaches_canonical",
+        ],
+    );
+}
+
+/// What `refresh_decision` answers for the login reread under the lock, when it
+/// cannot be refreshed: use it if its access token is good, else there is
+/// nothing to renew.
+#[test]
+fn login_refresh_machine_reuses_a_replacement_that_cannot_refresh() {
+    let rule = RefreshRule::AT_EXPIRY;
+    let facts = |refreshable, expires_at_ms, refusal| GrantFacts {
+        refreshable,
+        expires_at_ms: Some(expires_at_ms),
+        lifetime_ms: None,
+        refusal,
+        access_present: true,
+        refresh_fingerprint: None,
+        refused_fingerprint: None,
+    };
+    // The login the caller read has expired.
+    let first = facts(true, 10, Refusal::None);
+    let decide =
+        |reread: GrantFacts| refresh_decision(rule, &first, 100, Admission::Open, Some(&reread));
+    // A valid access-only login: used.
+    assert_eq!(
+        decide(facts(false, 1_000, Refusal::None)),
+        RefreshDecision::Reuse
+    );
+    // Expired, or one a session was refused on: nothing to use or renew.
+    for reread in [
+        facts(false, 50, Refusal::None),
+        facts(false, 1_000, Refusal::Refused),
+        GrantFacts {
+            access_present: false,
+            ..facts(false, 1_000, Refusal::None)
+        },
+    ] {
+        assert_eq!(decide(reread), RefreshDecision::Wait { due_at_ms: None });
+    }
+    // The first, unlocked read goes through the same decision. A caller that
+    // needs a token now (the usage rule) takes a usable login as it finds it,
+    // refreshable or not, with an expiry or without one.
+    let read = |facts: GrantFacts| refresh_decision(rule, &facts, 100, Admission::Open, None);
+    assert_eq!(
+        read(facts(false, 1_000, Refusal::None)),
+        RefreshDecision::Reuse
+    );
+    assert_eq!(
+        read(GrantFacts {
+            expires_at_ms: None,
+            ..facts(true, 0, Refusal::None)
+        }),
+        RefreshDecision::Reuse
+    );
+    // Expired, refused or absent: nothing it can serve with.
+    for unusable in [
+        facts(false, 50, Refusal::None),
+        facts(false, 1_000, Refusal::Refused),
+        GrantFacts {
+            access_present: false,
+            ..facts(false, 1_000, Refusal::None)
+        },
+    ] {
+        assert_eq!(read(unusable), RefreshDecision::Wait { due_at_ms: None });
+    }
+    // A caller that renews ahead of expiry does not take a login that is not due.
+    let scheduled = RefreshRule {
+        use_now: false,
+        ..rule
+    };
+    assert_eq!(
+        refresh_decision(
+            scheduled,
+            &facts(false, 1_000, Refusal::None),
+            100,
+            Admission::Open,
+            None
+        ),
+        RefreshDecision::Wait { due_at_ms: None }
+    );
+    // The caller had no reason to renew: nothing to reuse either.
+    let current = facts(true, 1_000, Refusal::None);
+    assert_eq!(
+        refresh_decision(
+            rule,
+            &current,
+            100,
+            Admission::Open,
+            Some(&facts(false, 1_000, Refusal::None))
+        ),
+        RefreshDecision::Wait { due_at_ms: None }
+    );
+}
+
+#[test]
+fn login_refresh_machine_signout_scenario() {
+    for kind in KINDS {
+        check_scenario(
+            "signout",
+            Login::signout(kind, Mutant::None),
+            known_retries(kind),
+        );
+    }
+}
+
+#[test]
+fn login_refresh_machine_usage_scenario() {
+    for kind in KINDS {
+        check_scenario(
+            "usage",
+            Login::usage(kind, Mutant::None),
+            known_retries(kind),
+        );
     }
 }
 
@@ -2265,6 +2851,46 @@ fn mutants() -> Vec<MutantCase> {
             |m| Login::refresh(HarnessKind::Claude, m),
         ),
         (
+            Mutant::RetriesRefusedToken,
+            "refused_refresh_token_is_not_retried",
+            |m| Login::schedule(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::UsagePathBypassesOwner,
+            "refused_refresh_token_is_not_retried",
+            |m| Login::usage(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::RejectsAccessOnlyReplacement,
+            "usage_uses_a_valid_replacement",
+            |m| Login::access_only(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::VanishedLoginKeepsRecord,
+            "refusal_record_follows_the_stored_login",
+            |m| Login::signout(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::UnreadableLoginClearsRecord,
+            "refusal_record_follows_the_stored_login",
+            |m| Login::signout(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::FirstReadRejectsReplacement,
+            "usage_uses_a_valid_replacement",
+            |m| Login::access_only(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::CancellationDropsRecord,
+            "refused_refresh_token_is_not_retried",
+            |m| Login::usage(HarnessKind::Claude, m),
+        ),
+        (
+            Mutant::ServerErrorStopsRenewal,
+            "sign_in_only_after_the_provider_refused",
+            |m| Login::usage(HarnessKind::Claude, m),
+        ),
+        (
             Mutant::NoticeSurvivesLogin,
             "sign_in_notice_matches_the_login",
             |m| Login::refusal(HarnessKind::Claude, m),
@@ -2388,18 +3014,40 @@ fn login_refresh_machine_known_defect_a_login_during_a_renewal_is_overwritten() 
     }
 }
 
-/// A definite refusal sets the sign-in notice but does not stop the renewal
-/// task: it rechecks after its interval and sends the spent token again.
-/// Known defect #1832.
+/// Known defect (#1860): the daemon's Codex,
+/// Kimi and Muse renewals pass no refused fingerprint, so they send a refused
+/// refresh token again at every interval. Flip this test when they record it.
 #[test]
-fn login_refresh_machine_known_defect_a_refused_refresh_token_is_retried() {
-    run(Login::schedule(HarnessKind::Claude, Mutant::None))
-        .assert_no_discovery("sign_in_notice_matches_the_login");
-    finds(
-        "schedule",
-        Login::schedule(HarnessKind::Claude, Mutant::None),
-        "refused_refresh_token_is_not_retried",
-    );
+fn login_refresh_machine_known_defect_other_harnesses_retry_a_refused_token() {
+    for kind in KINDS
+        .into_iter()
+        .filter(|kind| *kind != HarnessKind::Claude)
+    {
+        let checker = run(Login::schedule(kind, Mutant::None));
+        assert!(
+            checker
+                .discovery("refused_refresh_token_is_not_retried")
+                .is_some(),
+            "{kind:?}"
+        );
+    }
+}
+
+/// For Claude, a refusal of a refresh token (HTTP 400, 401 or 403) stops every exchange of that token, by the scheduled check and by the
+/// usage query alike, until the stored login changes (#1832). A server error
+/// stops nothing.
+#[test]
+fn login_refresh_machine_a_refused_refresh_token_is_not_retried() {
+    let checker = run(Login::schedule(HarnessKind::Claude, Mutant::None));
+    checker.assert_no_discovery("refused_refresh_token_is_not_retried");
+    checker.assert_no_discovery("sign_in_notice_matches_the_login");
+    assert!(checker.discovery("grant_lost_then_sign_in").is_some());
+    assert!(checker.discovery("refused_token_is_skipped").is_some());
+    let checker = run(Login::usage(HarnessKind::Claude, Mutant::None));
+    checker.assert_no_discovery("refused_refresh_token_is_not_retried");
+    checker.assert_no_discovery("sign_in_only_after_the_provider_refused");
+    assert!(checker.discovery("usage_query_renews").is_some());
+    assert!(checker.discovery("refused_token_is_skipped").is_some());
 }
 
 /// Where the provider does not rotate refresh tokens, copies cannot diverge,
@@ -2481,18 +3129,11 @@ const GUIDANCE: &[(&str, &str)] = &[(
 )];
 
 /// The properties each mutant, a known defect or a reason covers.
-const NO_MUTANT: &[(&str, &str)] = &[
-    (
-        "canonical_stays_on_the_signed_in_account",
-        "known defect: freshness orders copies and knows no account, so there is no production \
+const NO_MUTANT: &[(&str, &str)] = &[(
+    "canonical_stays_on_the_signed_in_account",
+    "known defect: freshness orders copies and knows no account, so there is no production \
          decision to remove; the fix adds one",
-    ),
-    (
-        "refused_refresh_token_is_not_retried",
-        "known defect #1832: production has no decision that stops the retry; the fix adds one, \
-         and removing it is the mutant",
-    ),
-];
+)];
 
 #[test]
 fn login_refresh_machine_every_property_has_a_mutant_or_a_reason() {
@@ -2606,6 +3247,14 @@ fn login_refresh_machine_every_pure_row_has_a_mutant() {
         Mutant::AdoptsOlderCopy,
         Mutant::DeferralReportedAsSignIn,
         Mutant::StaleClock,
+        Mutant::RetriesRefusedToken,
+        Mutant::UsagePathBypassesOwner,
+        Mutant::ServerErrorStopsRenewal,
+        Mutant::CancellationDropsRecord,
+        Mutant::VanishedLoginKeepsRecord,
+        Mutant::UnreadableLoginClearsRecord,
+        Mutant::RejectsAccessOnlyReplacement,
+        Mutant::FirstReadRejectsReplacement,
         Mutant::NoticeSurvivesLogin,
         Mutant::CommitLockAcrossIo,
         Mutant::CommitLockBeforeQueue,

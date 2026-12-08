@@ -997,9 +997,14 @@ pub(super) fn run_relay_coordinator_with_quiesce(
                                             }
                                         }
                                     }
-                                    Err(_) => {
-                                        relay.fail_turn_assessment(generation, "request_failed")?;
-                                        attempt.finish("unchanged", "request_failed");
+                                    Err(error) => {
+                                        let reason = if crate::acp::verdict_client::final_refusal(&error).is_some() {
+                                            "classifier_rejected"
+                                        } else {
+                                            "request_failed"
+                                        };
+                                        relay.fail_turn_assessment(generation, reason)?;
+                                        attempt.finish("unchanged", reason);
                                     }
                                 }
                                 Ok(None)

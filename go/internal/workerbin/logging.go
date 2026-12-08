@@ -458,6 +458,7 @@ func formatLogValue(value slog.Value) string {
 		return value.Duration().String()
 	case slog.KindTime:
 		return value.Time().UTC().Format(time.RFC3339Nano)
+	case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
 	}
 	switch any := value.Any().(type) {
 	case error:
@@ -545,7 +546,6 @@ const mjolnirPackagePrefix = "github.com/BrokkAi/mjolnir/go/"
 var goPackageCrates = map[string]string{
 	"cmd/mj":                    "mj",
 	"cmd/mj-worker":             "mj_worker",
-	"cmd/mj-voice-worker":       "mj_voice_worker",
 	"cmd/jev_evidence_probe":    "jev_evidence_probe",
 	"cmd/summary_probe":         "summary_probe",
 	"internal/accounts":         "mj_accounts",

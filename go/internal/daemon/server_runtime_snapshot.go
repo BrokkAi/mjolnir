@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,6 +207,7 @@ func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOp
 		switch operation.Kind {
 		case server.ViewerOperationKindDestroy, server.ViewerOperationKindStop, server.ViewerOperationKindCleanup:
 			destroy = false
+		default:
 		}
 	}
 	return server.ViewerSessionCapabilities{
@@ -861,8 +863,11 @@ func browserAvailability(verdict *client.AvailabilityVerdict, publicReason *stri
 			reason = *publicReason
 		}
 		return client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: reason}
+	case client.AvailabilityVerdictUnknown:
+		return client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}
+	default:
+		panic(fmt.Sprintf("unclassified availability verdict %v", verdict.Kind))
 	}
-	return client.AvailabilityVerdict{Kind: client.AvailabilityVerdictUnknown}
 }
 
 func questionMessage(live *core.RelayOperationalState, attention core.SessionAttention) (string, bool) {

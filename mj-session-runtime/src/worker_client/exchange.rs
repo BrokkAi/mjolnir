@@ -24,6 +24,8 @@ fn transfer_action(request: &RelayRequest) -> Option<&'static str> {
     Some(match action {
         Action::BeginSnapshot => "begin_snapshot",
         Action::BeginTurnSnapshot { .. } => "begin_turn_snapshot",
+        Action::BeginTurnManifest { .. } => "begin_turn_manifest",
+        Action::ReadTurnBlobs { .. } => "read_turn_blobs",
         Action::ReadSnapshotPage { .. } => "read_snapshot_page",
         Action::BeginUpload { .. } => "begin_upload",
         Action::AppendUpload { .. } => "append_upload",

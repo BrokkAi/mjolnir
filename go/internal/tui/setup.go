@@ -161,6 +161,8 @@ type SettingControl struct {
 
 // SettingKind is how a setting row behaves (sealed: the SettingKind*
 // variants).
+//
+//sumtype:decl
 type SettingKind interface {
 	isSettingKind()
 }
@@ -193,8 +195,9 @@ func settingKindEqual(a, b SettingKind) bool {
 	case SettingKindChoices:
 		other, ok := b.(SettingKindChoices)
 		return ok && slices.EqualFunc(a.values, other.values, setupValueEqual)
+	default:
+		return a == b
 	}
-	return a == b
 }
 
 // sameSettingKindVariant compares the variants of two kinds, ignoring their
@@ -274,6 +277,8 @@ func (f setupFields) paths() [][]string {
 
 // PendingSave is where Save stands: it may await target-machine path
 // expansion before continuing validation (sealed: the PendingSave* variants).
+//
+//sumtype:decl
 type PendingSave interface {
 	isPendingSave()
 }
@@ -494,6 +499,8 @@ type ArchiveSpacePreviewState struct {
 
 // ArchiveSpacePreviewResult is how far an archive space measurement got
 // (sealed: the ArchiveSpacePreviewResult* variants).
+//
+//sumtype:decl
 type ArchiveSpacePreviewResult interface {
 	isArchiveSpacePreviewResult()
 }
@@ -510,6 +517,8 @@ func (ArchiveSpacePreviewResultFailed) isArchiveSpacePreviewResult()    {}
 
 // BuildCachePreviewResult is how far a build cache resolution got (sealed:
 // the BuildCachePreviewResult* variants).
+//
+//sumtype:decl
 type BuildCachePreviewResult interface {
 	isBuildCachePreviewResult()
 }
@@ -536,6 +545,8 @@ var setupNextGeneration atomic.Uint64
 var guardianStatsNextRequest atomic.Uint64
 
 // GuardianStatsState is where the Guardian page's statistics stand.
+//
+//sumtype:decl
 type GuardianStatsState interface{ isGuardianStatsState() }
 
 // GuardianStatsStateIdle: not asked for yet.

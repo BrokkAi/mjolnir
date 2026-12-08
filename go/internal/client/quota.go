@@ -659,8 +659,9 @@ func HarnessBilling(harness core.HarnessKind) QuotaBilling {
 	switch harness {
 	case core.HarnessKindOpenCode, core.HarnessKindDsh:
 		return QuotaBillingUsage
+	default:
+		return QuotaBillingUnknown
 	}
-	return QuotaBillingUnknown
 }
 
 func quotaErrorLabel(err string) string {

@@ -180,6 +180,8 @@ func DefaultToolDisplay() ToolDisplay {
 
 // HydratedToolDetail is the full body of a trimmed tool call: loading, the
 // full entry, or why it is unavailable.
+//
+//sumtype:decl
 type HydratedToolDetail interface{ isHydratedToolDetail() }
 
 type HydratedToolDetailLoading struct{}
@@ -424,6 +426,8 @@ func (s *TranscriptSnapshot) BrowserTail(maximumLines int) []string {
 // an entry rather than an absolute row keeps the view stable while the agent
 // appends new rows below, and lets the renderer touch only the entries the
 // viewport covers. Every variant is comparable, so anchors compare with ==.
+//
+//sumtype:decl
 type TranscriptAnchor interface{ isTranscriptAnchor() }
 
 // TranscriptAnchorBottom follows the newest rows.
@@ -877,6 +881,7 @@ func cachedEntryLines(entries []core.ChatEntry, cache *TranscriptRenderCache, in
 					notice, hasNotice = "Loading tool details…", true
 				case HydratedToolDetailUnavailable:
 					notice, hasNotice = "Tool details unavailable: "+detail.Reason, true
+				default:
 				}
 				if hasNotice {
 					blank := len(rows) - 1
@@ -1692,6 +1697,7 @@ func (s *ChatState) resolvedAnchor() TranscriptAnchor {
 		if anchor.Entry < len(s.entries) {
 			return anchor
 		}
+	default:
 	}
 	return s.tailViewport(max(s.lastViewportHeight, 1)).top.anchor()
 }
@@ -2246,6 +2252,7 @@ func (s *ChatState) transcriptRowsFrom(start AnchorRow, count int) ([]CopiedRow,
 			case client.EntryCollapseExpanded:
 				entry := s.renderCache.detailEntry(&s.entries[index], collapse)
 				copies = trackTranscriptEntry(entry, width, client.TranscriptRenderModeRich, ToolViewExpanded{}).Copies
+			default:
 			}
 		}
 		for offset, line := range picked {

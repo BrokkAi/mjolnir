@@ -51,8 +51,10 @@ func (r TransferRoute) Label() string {
 		return "direct push"
 	case TransferRouteDirectPull:
 		return "direct pull"
+	case TransferRouteDaemonStream:
+		return "daemon stream"
 	}
-	return "daemon stream"
+	panic(fmt.Sprintf("unclassified transfer route %v", r))
 }
 
 func (r *TransferRoute) UnmarshalText(text []byte) error {
@@ -312,6 +314,8 @@ func (d *PreparedMoveDestination) UnmarshalJSON(data []byte) error {
 
 // PreparedDestinationState is tagged "phase", snake_case, with unknown fields
 // denied.
+//
+//sumtype:decl
 type PreparedDestinationState interface {
 	isPreparedDestinationState()
 }
@@ -408,8 +412,9 @@ func (d *PreparedMoveDestination) Target() TargetLocator {
 		return state.Target
 	case PreparedDestinationStateAdopted:
 		return state.Target
+	default:
+		return nil
 	}
-	return nil
 }
 
 func (d *PreparedMoveDestination) InstanceID() (string, bool) {
@@ -420,6 +425,7 @@ func (d *PreparedMoveDestination) InstanceID() (string, bool) {
 		if state.InstanceID != nil {
 			return *state.InstanceID, true
 		}
+	default:
 	}
 	if ec2, ok := d.Target().(TargetLocatorAwsEc2); ok {
 		return ec2.InstanceID, true
@@ -612,8 +618,9 @@ func (p MovePhase) IsActive() bool {
 	case MovePhaseCapturing, MovePhaseTransferring, MovePhaseRestoring, MovePhaseDestinationStarting,
 		MovePhaseDestinationOwns, MovePhaseSourceRetired, MovePhaseQueueAdmitted, MovePhaseDispatchReleased:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // DestinationOwns is true once the cross-target Move has crossed its commit
@@ -652,8 +659,9 @@ func (p LegacyMovePhase) IsActive() bool {
 	case LegacyMovePhasePreparing, LegacyMovePhaseClosingSource, LegacyMovePhaseResumingDestination,
 		LegacyMovePhaseStartingQueue:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // LegacyMoveSelection is the pre-149 MoveSelection fields preserved when
@@ -784,8 +792,9 @@ func (o *LegacyMoveOperation) IsResolved() bool {
 		return true
 	case LegacyMovePhaseFailed, LegacyMovePhaseCancelled:
 		return !o.QueueAdmissionStarted && o.Handoff == nil && o.Checkpoint == nil && o.PreparedDestination == nil
+	default:
+		return false
 	}
-	return false
 }
 
 // NeedsRecovery reports whether startup recovery must actively roll back or
@@ -975,8 +984,10 @@ func (s *InPlaceMoveState) fenced() bool {
 	switch s.Kind {
 	case InPlaceMoveStateHoldingDispatch, InPlaceMoveStateDestinationCommitted, InPlaceMoveStateHandoffComplete:
 		return true
+	case InPlaceMoveStateUnfenced, InPlaceMoveStateSettledOnDestination:
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified in-place move state %v", s.Kind))
 }
 
 // ExpectedStoreIDOf is the store the dispatch hold is owned on, for a
@@ -1007,8 +1018,9 @@ func (s *InPlaceMoveState) DestinationCommitted() bool {
 	switch s.Kind {
 	case InPlaceMoveStateDestinationCommitted, InPlaceMoveStateHandoffComplete, InPlaceMoveStateSettledOnDestination:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func (s *InPlaceMoveState) HandoffComplete() bool {
@@ -1055,6 +1067,7 @@ func (s *InPlaceMoveState) MarkDestinationCommitted() {
 		if testing.Testing() {
 			panic("mark_destination_committed requires a fenced in-place Move")
 		}
+	case InPlaceMoveStateDestinationCommitted, InPlaceMoveStateHandoffComplete, InPlaceMoveStateSettledOnDestination:
 	}
 }
 
@@ -1066,6 +1079,7 @@ func (s *InPlaceMoveState) MarkHandoffComplete() {
 		s.Kind = InPlaceMoveStateHandoffComplete
 	case InPlaceMoveStateUnfenced:
 		*s = InPlaceMoveState{Kind: InPlaceMoveStateSettledOnDestination}
+	case InPlaceMoveStateHandoffComplete, InPlaceMoveStateSettledOnDestination:
 	}
 }
 
@@ -1085,6 +1099,7 @@ func (s *InPlaceMoveState) ReleaseFence() {
 			panic("cannot release in-place Move fence while cross-harness transcript handoff is still owed")
 		}
 		*s = InPlaceMoveState{Kind: InPlaceMoveStateUnfenced}
+	case InPlaceMoveStateUnfenced, InPlaceMoveStateSettledOnDestination:
 	}
 }
 

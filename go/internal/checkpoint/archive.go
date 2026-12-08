@@ -294,6 +294,8 @@ func isASCIIWhitespace(b byte) bool {
 
 // CloseVerification is a sealed interface over CloseVerificationVerified and
 // CloseVerificationBlocked.
+//
+//sumtype:decl
 type CloseVerification interface {
 	isCloseVerification()
 	// TeardownAllowed is whether the target may be torn down: only after a
@@ -1508,8 +1510,12 @@ func tarPayloadValidator(role *core.PayloadRole) func(io.Reader) error {
 		return func(reader io.Reader) error { return validateConflictedWorktreeTarReader(reader) }
 	case core.PayloadRoleGitOperationStateTar, core.PayloadRoleGitLinkedWorktreeOperationStateTar:
 		return func(reader io.Reader) error { return validateOperationStateTarReader(reader) }
+	case core.PayloadRoleCanonicalSession, core.PayloadRoleNativeArtifact, core.PayloadRoleGitBundle,
+		core.PayloadRoleGitOriginDeltaPack, core.PayloadRoleGitStagedPatch, core.PayloadRoleGitUnstagedPatch,
+		core.PayloadRoleGitLinkedWorktreeStagedPatch, core.PayloadRoleGitLinkedWorktreeUnstagedPatch:
+		return nil
 	}
-	return nil
+	panic(fmt.Sprintf("unclassified payload role %v", role.Kind))
 }
 
 func payloadPartPath(path string, index int) string {
@@ -2011,8 +2017,10 @@ func retainsPayload(retention payloadRetention, role *core.PayloadRole) bool {
 				archivePathStartsWith(role.RelativePath, core.NativeArtifactRoot)
 		case core.PayloadRoleGitOriginDeltaPack:
 			return false
+		default:
+			return true
 		}
-		return true
+	default:
 	}
 	return false
 }
@@ -2609,6 +2617,8 @@ func validateManifest(manifest *core.ArchiveManifest) error {
 		switch role.Kind {
 		case core.PayloadRoleCanonicalSession, core.PayloadRoleNativeArtifact:
 			continue
+		case core.PayloadRoleGitBundle, core.PayloadRoleGitStagedPatch, core.PayloadRoleGitUnstagedPatch,
+			core.PayloadRoleGitUntrackedTar:
 		case core.PayloadRoleGitOriginDeltaPack:
 			referenced := slices.ContainsFunc(manifest.Repositories, func(repository core.RepositoryManifest) bool {
 				return repository.Metadata.ID == role.RepositoryID &&
@@ -3388,6 +3398,7 @@ func zipEnclosedName(name string) (string, bool) {
 			depth--
 		case archiveComponentNormal:
 			depth++
+		case archiveComponentCurDir:
 		}
 	}
 	return name, true

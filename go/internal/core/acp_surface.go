@@ -19,6 +19,8 @@ const fastModeOn = "on"
 const fastModeOff = "off"
 
 // PlanControl is the ACP call that turns plan mode on or off.
+//
+//sumtype:decl
 type PlanControl interface {
 	isPlanControl()
 }
@@ -254,6 +256,7 @@ func (s *AcpSessionSurface) executionModeID() string {
 			return "build"
 		case HarnessKindDsh:
 			return "agent"
+		default:
 		}
 	}
 	return "default"
@@ -366,6 +369,7 @@ func (s *AcpSessionSurface) carriesExecutionModeOnPlanSelector() bool {
 	switch *s.harnessKind {
 	case HarnessKindClaude, HarnessKindKimi, HarnessKindAntigravity:
 		return true
+	default:
 	}
 	return false
 }

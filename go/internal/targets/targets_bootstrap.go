@@ -24,6 +24,8 @@ func SSHLoginScript(ssh *core.SshTarget, script string) core.CommandSpec {
 
 // ExecutionBoundary is where a command runs: here, in a container, on an SSH
 // host, or in a container on an SSH host.
+//
+//sumtype:decl
 type ExecutionBoundary interface {
 	isExecutionBoundary()
 }

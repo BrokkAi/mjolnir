@@ -110,6 +110,8 @@ mod subagent_queue;
 pub use standalone::*;
 
 // The stand-in relay; the `test-support` feature lends it to mj-daemon's tests.
+#[cfg(all(test, unix))]
+mod memory_delta_tests;
 #[doc(hidden)]
 pub mod stand_in;
 #[cfg(test)]

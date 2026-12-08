@@ -292,6 +292,7 @@ func placedLast(item tomlEditItem, nextPosition *int) tomlEditItem {
 			for _, table := range item.tables {
 				placeTable(table)
 			}
+		case *tomlEditValue:
 		}
 	}
 	place(item)
@@ -362,6 +363,8 @@ type tomlEditDocument struct {
 
 // tomlEditTableLike is a table of a tomlEditDocument, standard or inline
 // (toml_edit::TableLike).
+//
+//sumtype:decl
 type tomlEditTableLike interface {
 	// keys is the table's keys in file order.
 	keys() []string
@@ -375,6 +378,8 @@ type tomlEditTableLike interface {
 
 // tomlEditItem is one value, table or array of tables in a tomlEditDocument
 // (toml_edit::Item).
+//
+//sumtype:decl
 type tomlEditItem interface {
 	isTomlEditItem()
 }
@@ -597,8 +602,14 @@ func tomlEditAsTableLike(item tomlEditItem) tomlEditTableLike {
 		if item.inline != nil {
 			return item.inline
 		}
+		return nil
+	case *tomlEditArrayOfTables:
+		return nil
+	case nil:
+		// toml_edit's Item::None: no item at the key.
+		return nil
 	}
-	return nil
+	panic(fmt.Sprintf("unclassified toml item %T", item))
 }
 
 // tomlEditAsString is Item::as_str.
@@ -732,6 +743,7 @@ func tomlEditValues(entries tomlEditEntries, parent []tomlEditKey, values []toml
 			} else {
 				values = append(values, tomlEditKeyValue{path: path, value: item})
 			}
+		case *tomlEditArrayOfTables:
 		}
 	}
 	return values
@@ -820,6 +832,7 @@ func (d *tomlEditDocument) String() string {
 				for _, child := range item.tables {
 					visit(child, append(append([]tomlEditKey(nil), path...), entry.key), true)
 				}
+			case *tomlEditValue:
 			}
 		}
 	}

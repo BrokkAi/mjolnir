@@ -41,6 +41,8 @@ const (
 var guardianClassifierManifestJSON []byte
 
 // GuardianStage1Result is the approve-only stage's verdict on one review.
+//
+//sumtype:decl
 type GuardianStage1Result interface {
 	isGuardianStage1Result()
 }
@@ -108,6 +110,7 @@ func (m *guardianClassifierMachine[E]) request(wake chan struct{}) (string, bool
 		if time.Now().Before(m.state.retryAt) {
 			return "load failed", false
 		}
+	case guardianClassifierStateDormant:
 	}
 	m.state = guardianClassifierState[E]{kind: guardianClassifierStateLoading}
 	notifyOne(wake)

@@ -32,6 +32,8 @@ func TextDefault() uint64 { return 16_000 }
 // HistoryQuery is one history tool call, adjacently tagged as
 // {"tool": ..., "arguments": {...}} with unknown fields denied. Decode with
 // DecodeHistoryQuery.
+//
+//sumtype:decl
 type HistoryQuery interface {
 	isHistoryQuery()
 	// Validate checks the query's arguments.
@@ -408,8 +410,9 @@ func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
 			return RelayReadSessionV2Protocol, "read_session (tail/before/dialogue/max_message_chars/self)"
 		}
 		return 16, "read_session"
+	default:
+		return 16, "history query"
 	}
-	return 16, "history query"
 }
 
 func historyEnsureRole(role string) error {

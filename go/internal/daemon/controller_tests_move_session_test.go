@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,6 +132,25 @@ func moveSessionOpenRelay(t *testing.T, root string) *worker.DurableRelay {
 	relay, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
 	moveSessionMust(t, err)
 	return relay
+}
+
+// moveSessionOpenRelayWhenReleased is moveSessionOpenRelay for a relay whose
+// manager has just shut down. Shutdown closes the proxy's pipes and lets its
+// reaper stop it, as Rust's drop does, so the stand-in relay process still
+// holds the journal's lock (opened with a zero busy timeout) until it exits.
+func moveSessionOpenRelayWhenReleased(t *testing.T, root string) *worker.DurableRelay {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		relay, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+		if err == nil {
+			return relay
+		}
+		if !strings.Contains(err.Error(), "database is locked") || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // moveSessionStoreID is the store id of the relay at `root`.
@@ -961,4 +981,653 @@ func TestInPlaceMovePreservesFresherCodexLoginWhenDestinationIsPromoted(t *testi
 // slicesClone is `Vec::clone` of a mount list.
 func slicesClone(mounts []core.AdditionalMount) []core.AdditionalMount {
 	return append([]core.AdditionalMount{}, mounts...)
+}
+
+// Hard-won: #1498: idle active goals blocked quota Move at preparation and source lease.
+func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
+	moveSessionRequireUnix(t)
+	const marker = "MJ_QUOTA_ACTIVE_ADMISSION_CHILD"
+	if _, isChild := os.LookupEnv(marker); !isChild {
+		for _, race := range []string{"idle", "running", "completed", "barrier", "old-worker"} {
+			barrier := "0"
+			if race == "barrier" {
+				barrier = "1"
+			}
+			maxProtocol := core.RelayRetiredLoginAndContinuityProtocol
+			if race == "old-worker" {
+				maxProtocol--
+			}
+			runIsolatedChild(t, moveSessionChild(t).
+				Env("MJ_QUOTA_ACTIVE_RACE", race).
+				Env("MJ_TEST_QUOTA_BARRIER_RACE", barrier).
+				Env(marker, "1").
+				Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
+				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(maxProtocol), 10)))
+		}
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	native := filepath.Join(fixture.WorkerRoot, "profile/projects/fixture/native-session.jsonl")
+	moveSessionMust(t, os.MkdirAll(filepath.Dir(native), 0o777))
+	moveSessionMust(t, os.WriteFile(native, []byte("{\"type\":\"assistant\",\"message\":{\"content\":\"native history\"}}\n"), 0o666))
+	moveSessionMust(t, fixture.Controller.Config.Save())
+	sourceRelay := worker.SeedSourceRelay(fixture.WorkerRoot)
+	relay := moveSessionOpenRelay(t, sourceRelay)
+	_, err := relay.RecordSessionUpdate(moveSessionSessionUpdate(t, `{
+		"sessionUpdate":"session_info_update", "_meta": {
+			"goal":{"objective":"Finish work", "status":"active", "createdAt":42},
+			"execution":{"version":1,"status":"idle"}
+		}
+	}`))
+	moveSessionMust(t, err)
+	moveSessionSeedQuotaAssessment(t, relay, "quota-user-turn")
+	relay.Shutdown()
+
+	channels := controller.StartSourceRelayManager(ctx, sourceRelay)
+	handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 5*time.Second)
+	moveSessionMust(t, err)
+	moveSessionMust(t, handle.SyncNow(ctx))
+	ctl := &fixture.Controller
+	state := moveTestRuntime(t, controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}, channels.Control)
+	// A failed pre-stop Move owns no recovery state. A historical session
+	// checkpoint must not force a new profile selection through transfer.
+	failed := controller.InPlaceOperation(ctl, controller.InPlaceSourceProfile)
+	failed.Phase = core.MovePhaseFailed
+	failedError := "failed before stopping source"
+	failed.Error = &failedError
+	moveSessionMust(t, store.SaveMoveOperation(&failed))
+	selection := controller.InPlaceOperation(ctl, controller.InPlaceDestinationProfile).Selection
+	manual, err := state.PrepareMoveSession(ctx, selection)
+	moveSessionMust(t, err)
+	if manual.Active {
+		t.Fatal("an idle goal alone does not require interruption")
+	}
+	if !manual.InPlace {
+		t.Fatal("the Move is not in place")
+	}
+	if manual.RoutePreview != nil {
+		t.Fatalf("route preview = %+v, want none", manual.RoutePreview)
+	}
+	if manual.StopsSubagents {
+		t.Fatal("the Move stops sub-agents")
+	}
+	race := os.Getenv("MJ_QUOTA_ACTIVE_RACE")
+	quota := core.QuotaRecovery{
+		UserCommandID:      "quota-user-turn",
+		CompletedCommandID: "quota-user-turn",
+		ProfileID:          controller.InPlaceSourceProfile,
+		ResetAtMs:          nil,
+		RetryAtMs:          nil,
+		Notice:             "",
+		Submitted:          false,
+	}
+	request, requestErr := state.prepareQuotaMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, &quota)
+	if race == "old-worker" {
+		if text := moveSessionRequireError(t, requestErr, "prepare the quota Move"); !strings.Contains(text, "worker predates credential-preserving in-place Move") {
+			t.Fatalf("%s", text)
+		}
+		durable := moveSessionLoadMove(t)
+		if durable.OperationID != failed.OperationID {
+			t.Fatalf("operation id = %q, want %q", durable.OperationID, failed.OperationID)
+		}
+		if !reflect.DeepEqual(durable.Error, failed.Error) {
+			t.Fatalf("error = %v, want %v", durable.Error, failed.Error)
+		}
+		moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+		return
+	}
+	moveSessionMust(t, requestErr)
+	if request.Preparation.Active {
+		t.Fatal("the quota Move preparation is active")
+	}
+	if request.AcknowledgeInterruption {
+		t.Fatal("the quota Move acknowledges an interruption")
+	}
+	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+	if race == "running" || race == "completed" {
+		relay := moveSessionOpenRelayWhenReleased(t, sourceRelay)
+		if race == "completed" {
+			moveSessionSeedQuotaAssessment(t, relay, "new-user-turn")
+		} else {
+			_, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()})
+			moveSessionMust(t, err)
+		}
+		relay.Shutdown()
+	}
+	channels = controller.StartSourceRelayManager(ctx, sourceRelay)
+	handle, err = channels.Control.WaitForSession(ctx, core.LatchRelaySession, 5*time.Second)
+	moveSessionMust(t, err)
+	moveSessionMust(t, handle.SyncNow(ctx))
+	executor := moveSessionRecordingExecutor()
+	var admitted atomic.Bool
+	admission := store.SessionAdmission(request.Preparation.Selection.SessionID)
+	outcome, moveErr := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission,
+		profilecatalog.NewProfileCatalog(ctx), request,
+		&struct {
+			V0 string
+			V1 core.QuotaMoveContinuation
+		}{"quota stopped", core.QuotaMoveContinuationPrompt},
+		executor, &channels.Control, func() {
+			durable, err := store.LoadMoveOperation(core.LatchRelaySession)
+			if err != nil || durable == nil {
+				t.Errorf("load the Move at acceptance: %v (%v)", err, durable)
+				return
+			}
+			if durable.AcceptedPreparation == nil {
+				t.Errorf("acceptance preceded the committed intent")
+			}
+			if durable.Selection.ProfileID == nil || *durable.Selection.ProfileID != controller.InPlaceDestinationProfile {
+				t.Errorf("selected profile = %v, want %q", durable.Selection.ProfileID, controller.InPlaceDestinationProfile)
+			}
+			if calls := executor.MoveStopCalls(); calls != 0 {
+				t.Errorf("source interruption preceded acceptance: %d stop calls", calls)
+			}
+			if admitted.Swap(true) {
+				t.Errorf("the Move was accepted twice")
+			}
+		})
+	if race == "idle" && !admitted.Load() {
+		t.Fatal("the idle Move was never accepted")
+	}
+	if (race == "running" || race == "completed") && admitted.Load() {
+		t.Fatalf("the %s Move was accepted", race)
+	}
+	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+	if race != "idle" {
+		var text string
+		if moveErr != nil {
+			text = errorChainText(moveErr)
+		} else {
+			if outcome.Outcome != "failed" {
+				t.Fatalf("outcome = %+v, want failed", outcome)
+			}
+			if outcome.Error == nil {
+				t.Fatal("called `Option::unwrap()` on a `None` value")
+			}
+			text = *outcome.Error
+		}
+		expected := map[string]string{"running": "superseded", "completed": "changed", "barrier": "working"}[race]
+		if expected == "" {
+			t.Fatalf("unexpected race %q", race)
+		}
+		if !strings.Contains(text, expected) {
+			t.Fatalf("%s does not contain %q", text, expected)
+		}
+		if race != "barrier" {
+			if calls := executor.MoveStopCalls(); calls != 0 {
+				t.Fatalf("stop calls = %d, want 0", calls)
+			}
+		}
+		return
+	}
+	moveSessionMust(t, moveErr)
+	if outcome.Outcome != "completed" {
+		t.Fatalf("outcome = %+v, want completed", outcome)
+	}
+	if got := ctl.State.Sessions.Index(core.LatchRelaySession).LastProfile; got != controller.InPlaceDestinationProfile {
+		t.Fatalf("last profile = %q, want %q", got, controller.InPlaceDestinationProfile)
+	}
+	if got := string(moveSessionMustRead(t, filepath.Join(fixture.WorkerRoot, "build-cache.txt"))); got != "warm cache" {
+		t.Fatalf("build cache = %q", got)
+	}
+	if !strings.Contains(string(moveSessionMustRead(t, native)), "native history") {
+		t.Fatal("the native history is gone")
+	}
+	moved := moveSessionLoadMove(t)
+	if !moved.InPlace {
+		t.Fatal("the Move is not in place")
+	}
+	if moved.TransferRoute != nil {
+		t.Fatalf("transfer route = %+v, want none", moved.TransferRoute)
+	}
+	if artifact := moved.RestoreArtifact(); artifact != nil {
+		t.Fatalf("restore artifact = %+v, want none", artifact)
+	}
+	if !moved.InPlaceState.HandoffComplete() {
+		t.Fatal("the handoff did not complete")
+	}
+	liveState := moveSessionSnapshot(t, sourceRelay)
+	if liveState.InPlaceMoveHold != nil {
+		t.Fatalf("the relay still holds the dispatch: %+v", liveState.InPlaceMoveHold)
+	}
+	if !liveState.Goal.Active() {
+		t.Fatal("the goal is no longer active")
+	}
+	if !strings.Contains(string(moveSessionMustRead(t, filepath.Join(fixture.WorkerRoot, "profile/settings.json"))), `"destination"`) {
+		t.Fatal("the destination profile is not installed")
+	}
+}
+
+// moveSessionToolRequest is a `SubagentToolRequest` with no originating
+// command.
+func moveSessionToolRequest(id string, createdAtMs int64, action core.SubagentToolAction) core.SubagentToolRequest {
+	return core.SubagentToolRequest{OriginatingCommandID: nil, RequestID: id, CreatedAtMs: createdAtMs, Action: action}
+}
+
+// moveSessionPrepareDelegation is `prepare_delegation(LATCH_RELAY_SESSION, ..)`.
+func moveSessionPrepareDelegation(t *testing.T, request core.SubagentToolRequest) {
+	t.Helper()
+	_, err := store.PrepareDelegation(core.LatchRelaySession, store.PreparedDelegation{Request: request, TurnTarget: nil, Spawn: nil})
+	moveSessionMust(t, err)
+}
+
+// moveSessionQueue decodes the worker's `subagents.json`.
+func moveSessionQueue(t *testing.T, path string) map[string]any {
+	t.Helper()
+	return moveSessionJSON(t, path)
+}
+
+// moveSessionWriteQueue is `atomic_write(path, serde_json::to_vec(queue))`.
+func moveSessionWriteQueue(t *testing.T, path string, queue map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(queue)
+	moveSessionMust(t, err)
+	moveSessionMust(t, core.AtomicWrite(path, encoded))
+}
+
+// moveSessionRequestValue is `serde_json::to_value(request)`.
+func moveSessionRequestValue(t *testing.T, request core.SubagentToolRequest) any {
+	t.Helper()
+	encoded, err := core.SerdeJSON(request)
+	moveSessionMust(t, err)
+	var value any
+	moveSessionMust(t, json.Unmarshal(encoded, &value))
+	return value
+}
+
+// moveSessionStoredResult is `load_delegation(..).unwrap().unwrap().1.unwrap()`.
+func moveSessionStoredResult(t *testing.T, requestID string) store.StoredDelegationResult {
+	t.Helper()
+	prepared, result, err := store.LoadDelegation(core.LatchRelaySession, requestID)
+	moveSessionMust(t, err)
+	if prepared == nil || result == nil {
+		t.Fatalf("delegation %s has no stored result: %v %v", requestID, prepared, result)
+	}
+	return *result
+}
+
+// moveSessionNoDelegation is `load_delegation(..).unwrap().is_none()`.
+func moveSessionNoDelegation(t *testing.T, requestID string) bool {
+	t.Helper()
+	prepared, _, err := store.LoadDelegation(core.LatchRelaySession, requestID)
+	moveSessionMust(t, err)
+	return prepared == nil
+}
+
+// A Native source has no parent tools, but its worker still has a request
+// queue (`ask_oracle`, `request_review`), so an in-place Move closes it first.
+//
+// Hard-won: #1470: the child-stop hook could stop daemon-side children after the quota check.
+// Hard-won: dd56c0341: foreground Move blocked the result delivery its mutation drain needed.
+// Hard-won: 05b7a7f89: review holds blocked replies and legacy wait retirement discarded delivery state.
+// Hard-won: #1562: a Move drain held handoff admission while waiting on paused delivery.
+func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) {
+	moveSessionRequireUnix(t)
+	const marker = "MJ_MOVE_NATIVE_DRAIN_CHILD"
+	if _, isChild := os.LookupEnv(marker); !isChild {
+		for _, mode := range []string{"complete", "cancel", "handoff"} {
+			runIsolatedChild(t, moveSessionChild(t).
+				Env("MJ_MOVE_NATIVE_DRAIN_MODE", mode).
+				Env(marker, "1").
+				Env(core.LatchRecordSubagentAdmission, "1").
+				Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
+				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayRetiredLoginAndContinuityProtocol), 10)))
+		}
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	workerRoot := fixture.WorkerRoot
+	ctl := &fixture.Controller
+	source := ctl.State.Sessions.GetMut(core.LatchRelaySession)
+	source.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	moveSessionMust(t, store.SaveSession(source))
+	operation := controller.InPlaceOperation(ctl, controller.InPlaceDestinationProfile)
+	quotaStopReason := "weekly quota exhausted"
+	operation.QuotaStopReason = &quotaStopReason
+	continuation := core.QuotaMoveContinuationPrompt
+	operation.QuotaContinuation = &continuation
+	operation.Queue = core.ResumeQueueDispositionStart
+	// A live quota-stopped source has native history and pending recovery.
+	native := filepath.Join(workerRoot, "profile/projects/fixture/native-session.jsonl")
+	moveSessionMust(t, os.MkdirAll(filepath.Dir(native), 0o777))
+	moveSessionMust(t, os.WriteFile(native, []byte("{\"type\":\"assistant\"}\n"), 0o666))
+	// The automatic Move must belong to a pending, quota-stopped turn.
+	sourceRelay := worker.SeedSourceRelay(workerRoot)
+	relay := moveSessionOpenRelay(t, sourceRelay)
+	moveSessionSeedQuotaAssessment(t, relay, "native-source-quota-turn")
+	relay.Shutdown()
+	// An accepted mutation stays pending at the worker while its effect runs.
+	request := moveSessionToolRequest("native-mutation", 1, core.SubagentToolActionSendMessage{
+		ChildSessionID: "already-accepted-child",
+		Message:        "finish before Move",
+	})
+	moveSessionPrepareDelegation(t, request)
+	queuePath := filepath.Join(workerRoot, "subagents.json")
+	moveSessionWriteQueue(t, queuePath, map[string]any{
+		"requests":                map[string]any{request.RequestID: moveSessionRequestValue(t, request)},
+		"results":                 map[string]any{},
+		"mutating_admission_open": true,
+	})
+	reviewRequest := moveSessionToolRequest("review-acceptance", 2, core.SubagentToolActionRequestReview{Paths: []string{}})
+	legacyRequest := moveSessionToolRequest("legacy-acceptance", 3, core.SubagentToolActionLegacyWaitAgents{})
+	oldListing := moveSessionToolRequest("old-listing", 4, core.SubagentToolActionListAgents{})
+	freshListing := moveSessionToolRequest("fresh-listing", 4, core.SubagentToolActionListAgents{})
+	queue := moveSessionQueue(t, queuePath)
+	for _, request := range []core.SubagentToolRequest{reviewRequest, legacyRequest, oldListing} {
+		moveSessionPrepareDelegation(t, request)
+		queue["requests"].(map[string]any)[request.RequestID] = moveSessionRequestValue(t, request)
+		message := "review registered"
+		switch request.RequestID {
+		case "legacy-acceptance":
+			message = "old wait answer"
+		case "old-listing":
+			message = "old listing answer"
+		}
+		moveSessionMust(t, store.RecordDelegationResult(core.LatchRelaySession, core.SubagentToolResult{
+			RequestID:     request.RequestID,
+			CompletedAtMs: 4,
+			IsError:       false,
+			Message:       message,
+		}))
+	}
+	queue["requests"].(map[string]any)[freshListing.RequestID] = moveSessionRequestValue(t, freshListing)
+	moveSessionWriteQueue(t, queuePath, queue)
+	reviewResult := moveSessionStoredResult(t, reviewRequest.RequestID)
+	legacyResult, err := store.RetireLegacyWait(core.LatchRelaySession, legacyRequest.RequestID)
+	moveSessionMust(t, err)
+	if legacyResult == nil {
+		t.Fatal("called `Option::unwrap()` on a `None` value")
+	}
+	wait := controller.NewNotify()
+	mode := os.Getenv("MJ_MOVE_NATIVE_DRAIN_MODE")
+	executor := moveSessionRecordingExecutor()
+	var handoffGate *core.Gate
+	if mode == "handoff" {
+		handoffGate = core.NewGate()
+		work, err := handoffGate.Enter("session Move")
+		moveSessionMust(t, err)
+		executor.HandoffGate = handoffGate
+		executor.HandoffWork.With(func(held **core.UpgradeWork) { *held = work })
+	}
+	executor.DrainWait = wait
+	stored := store.StoredDelegationResult{
+		Result: core.SubagentToolResult{
+			RequestID:     "native-mutation",
+			CompletedAtMs: 2,
+			IsError:       false,
+			Message:       "accepted mutation finished",
+		},
+		ReportedFinishes: nil,
+	}
+
+	channels := controller.StartSourceRelayManager(ctx, sourceRelay)
+	handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 10*time.Second)
+	moveSessionMust(t, err)
+	gate := core.NewRecoveryGate()
+	// A worker-owned review can outlive a foreground Move; its compatible
+	// reservation must not exclude the completion work Move waits for.
+	review, err := gate.ReserveWhenIdle(ctx, core.LatchRelaySession)
+	moveSessionMust(t, err)
+	acceptance, refusal := gate.TryStart(core.LatchRelaySession, core.BackgroundWorkDelegationDelivery)
+	if refusal != nil {
+		t.Fatalf("review acceptance replies cannot wait for the review to finish: %+v", refusal)
+	}
+	noReconcile := func(context.Context) {}
+	for _, result := range []store.StoredDelegationResult{reviewResult, *legacyResult} {
+		moveSessionMust(t, delegationDeliver(ctx, handle, acceptance, delegationResultFromStoredDelegationResult(result), noReconcile))
+	}
+	oldResult := moveSessionStoredResult(t, oldListing.RequestID)
+	var reconciled atomic.Bool
+	moveSessionMust(t, delegationDeliver(ctx, handle, acceptance, delegationResultFromStoredDelegationResult(oldResult),
+		func(context.Context) { reconciled.Store(true) }))
+	if !reconciled.Load() {
+		t.Fatal("the stored listing result skipped report reconciliation")
+	}
+	moveSessionMust(t, delegationDeliver(ctx, handle, acceptance, delegationResult{
+		result: core.SubagentToolResult{
+			RequestID:     freshListing.RequestID,
+			CompletedAtMs: 5,
+			IsError:       false,
+			Message:       "new listing answer",
+		},
+		persisted: false,
+	}, func(context.Context) { t.Errorf("fresh listing must skip report reconciliation") }))
+	for _, listing := range []core.SubagentToolRequest{oldListing, freshListing} {
+		if !moveSessionNoDelegation(t, listing.RequestID) {
+			t.Fatalf("delegation %s is still stored", listing.RequestID)
+		}
+	}
+	acceptance.Release()
+	delivered := moveSessionQueue(t, queuePath)
+	resultMessage := func(queue map[string]any, id string) any {
+		entry, ok := queue["results"].(map[string]any)[id].(map[string]any)
+		if !ok {
+			t.Fatalf("queue results have no %s: %v", id, queue["results"])
+		}
+		return entry["message"]
+	}
+	if got := resultMessage(delivered, "old-listing"); got != "old listing answer" {
+		t.Fatalf("old listing result = %v", got)
+	}
+	if got := resultMessage(delivered, "fresh-listing"); got != "new listing answer" {
+		t.Fatalf("fresh listing result = %v", got)
+	}
+	if got := resultMessage(delivered, "review-acceptance"); got != "review registered" {
+		t.Fatalf("review result = %v", got)
+	}
+	legacyMessage, ok := resultMessage(delivered, "legacy-acceptance").(string)
+	if !ok {
+		t.Fatal("called `Option::unwrap()` on a `None` value")
+	}
+	var compatibility map[string]any
+	moveSessionMust(t, json.Unmarshal([]byte(legacyMessage), &compatibility))
+	if compatibility["status"] != "reports_arrive_as_messages" {
+		t.Fatalf("legacy wait compatibility reply = %v", compatibility)
+	}
+	if !moveSessionNoDelegation(t, "legacy-acceptance") {
+		t.Fatal("the legacy wait is still stored")
+	}
+	foreground, err := gate.EnterForeground(ctx, core.LatchRelaySession, "Move", core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
+	moveSessionMust(t, err)
+	// Rust moves the admission into `SessionAdmission::Foreground`; the new
+	// handle replaces this one.
+	admission := foreground.Admission()
+	foreground.Release()
+	moving := make(chan error, 1)
+	go func() {
+		moving <- ctl.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, controller.MoveSourceRelay{})
+	}()
+	awaitNotice := func(finished string) {
+		t.Helper()
+		waitCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		notified := make(chan struct{})
+		go func() {
+			if wait.Notified(waitCtx) == nil {
+				close(notified)
+			}
+		}()
+		select {
+		case <-notified:
+		case err := <-moving:
+			t.Fatalf("%s: %v", finished, err)
+		}
+	}
+	awaitNotice("Move finished before its mutation")
+	deliveryAttempt, refusal := gate.TryStart(core.LatchRelaySession, core.BackgroundWorkDelegationDelivery)
+	if refusal != nil {
+		t.Fatalf("the owner admits required completion work during drain: %+v", refusal)
+	}
+	if replacement, refusal := gate.TryStart(core.LatchRelaySession, core.BackgroundWorkWorkerReplacement); refusal == nil {
+		replacement.Release()
+		t.Fatal("the owner admitted a worker replacement during the drain")
+	}
+	deliveryLease, err := handle.LeaseConnection(ctx, deliveryAttempt)
+	moveSessionMust(t, err)
+	deferred := handle.SyncNow(ctx)
+	if deferred == nil {
+		t.Fatal("called `Result::unwrap_err()` on an `Ok` value")
+	}
+	if !sessionruntime.RelayJobDeferredMarks(deferred) {
+		t.Fatalf("%s", errorChainText(deferred))
+	}
+	// The actual drain must wait for this known lease deferral rather than
+	// treating it as an unavailable worker or a failed Move.
+	awaitNotice("Move failed during a delivery lease")
+	queue = moveSessionQueue(t, queuePath)
+	if queue["mutating_admission_open"] != false {
+		t.Fatalf("%v", queue)
+	}
+	if _, isObject := queue["requests"].(map[string]any)["native-mutation"].(map[string]any); !isObject {
+		t.Fatalf("%v", queue)
+	}
+	var result error
+	if mode != "complete" {
+		if handoffGate != nil {
+			if !handoffGate.TryClose() {
+				t.Fatal("handoff must close while the Move awaits paused delivery")
+			}
+			executor.Shutdown.Store(true)
+		}
+		executor.Cancelled.Store(true)
+		cancelCtx, cancelWait := context.WithCancel(ctx)
+		cancelled := make(chan struct{})
+		go func() {
+			if core.WaitUntilCancelled(cancelCtx, deliveryAttempt.Cancellation()) == nil {
+				close(cancelled)
+			}
+		}()
+		select {
+		case <-cancelled:
+		case err := <-moving:
+			t.Fatalf("Move returned before the admitted delivery released ownership: %v", err)
+		}
+		cancelWait()
+		select {
+		case err := <-moving:
+			t.Fatalf("the Move finished while a delivery lease was held: %v", err)
+		default:
+		}
+		deliveryLease.Release()
+	} else {
+		deliveryLease.Release()
+		moveSessionMust(t, store.RecordStoredDelegationResult(core.LatchRelaySession, stored))
+		moveSessionMust(t, delegationDeliver(ctx, handle, deliveryAttempt, delegationResultFromStoredDelegationResult(stored), noReconcile))
+		// A cached retry of the acknowledged result issues no second RPC.
+		moveSessionMust(t, delegationDeliver(ctx, handle, deliveryAttempt, delegationResultFromStoredDelegationResult(stored), noReconcile))
+	}
+	deliveryAttempt.Release()
+	select {
+	case result = <-moving:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Move drain must complete or cancel while dispatch keeps delivery ownership")
+	}
+	if mode != "complete" {
+		text := moveSessionRequireError(t, result, "drain the Move")
+		if mode == "handoff" {
+			outcome, err := ctl.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: result}, executor)
+			moveSessionMust(t, err)
+			if outcome.Outcome != "interrupted" {
+				t.Fatalf("outcome = %+v, want interrupted", outcome)
+			}
+			durable := moveSessionLoadMove(t)
+			if durable.Phase != core.MovePhaseCapturing {
+				t.Fatalf("phase = %v, want capturing", durable.Phase)
+			}
+			if durable.CancellationRequested {
+				t.Fatal("handoff must not become a user cancellation")
+			}
+		} else if !strings.Contains(text, "Move cancelled") {
+			t.Fatalf("%s", text)
+		}
+		prepared, stored, err := store.LoadDelegation(core.LatchRelaySession, "native-mutation")
+		moveSessionMust(t, err)
+		if prepared == nil {
+			t.Fatal("called `Option::unwrap()` on a `None` value")
+		}
+		if stored != nil {
+			t.Fatalf("native-mutation has a stored result: %+v", stored)
+		}
+		deliveries := strings.TrimSuffix(queuePath, ".json") + ".deliveries"
+		if got := string(moveSessionMustRead(t, deliveries)); got != "review-acceptance\nlegacy-acceptance\nold-listing\nfresh-listing\n" {
+			t.Fatalf("deliveries = %q", got)
+		}
+	} else {
+		moveSessionMust(t, result)
+		if !moveSessionNoDelegation(t, "native-mutation") {
+			t.Fatal("the admitted background delivery must acknowledge the durable result")
+		}
+		deliveries := strings.TrimSuffix(queuePath, ".json") + ".deliveries"
+		if got := string(moveSessionMustRead(t, deliveries)); got != "review-acceptance\nlegacy-acceptance\nold-listing\nfresh-listing\nnative-mutation\n" {
+			t.Fatalf("deliveries = %q", got)
+		}
+	}
+	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+	admission.Release()
+	review.Release()
+	if mode == "handoff" {
+		// A fresh manager and owner model the next daemon. It reads the
+		// operation from storage, delivers the durable result, then resumes.
+		channels := controller.StartSourceRelayManager(ctx, sourceRelay)
+		handle, err := channels.Control.WaitForSession(ctx, core.LatchRelaySession, 10*time.Second)
+		moveSessionMust(t, err)
+		fresh := core.NewRecoveryGate()
+		moveSessionMust(t, store.RecordStoredDelegationResult(core.LatchRelaySession, stored))
+		delivery, refusal := fresh.TryStart(core.LatchRelaySession, core.BackgroundWorkDelegationDelivery)
+		if refusal != nil {
+			t.Fatalf("the next daemon cannot start the delivery: %+v", refusal)
+		}
+		moveSessionMust(t, delegationDeliver(ctx, handle, delivery, delegationResultFromStoredDelegationResult(stored), noReconcile))
+		delivery.Release()
+		restored := moveSessionLoadMove(t)
+		recoveryAdmission := store.SessionAdmission(core.LatchRelaySession)
+		outcome, err := ctl.RecoverMoveManagedControlled(ctx, &recoveryAdmission, restored, moveSessionRecordingExecutor(), &channels.Control)
+		moveSessionMust(t, err)
+		if outcome.Outcome != "completed" {
+			t.Fatalf("outcome = %+v, want completed", outcome)
+		}
+		moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+	}
+	last, refusal := gate.TryStart(core.LatchRelaySession, core.BackgroundWorkDelegationDelivery)
+	if refusal != nil {
+		t.Fatalf("completion and cancellation must both release the foreground phase: %+v", refusal)
+	}
+	last.Release()
+	if calls := executor.MoveStopCalls(); calls != 0 {
+		t.Fatalf("an automatic Move must never invoke the hook that re-reads and stops children: %d calls", calls)
+	}
+
+	queue = moveSessionQueue(t, filepath.Join(workerRoot, "subagents.json"))
+	transitions, ok := queue["admission_transitions"].([]any)
+	if !ok || len(transitions) < 2 {
+		t.Fatalf("%v", queue)
+	}
+	if !reflect.DeepEqual(transitions[len(transitions)-2:], []any{false, true}) {
+		t.Fatalf("Move must close mutation admission and reopen it after completion or cancellation: %v", queue)
+	}
+	if queue["mutating_admission_open"] != true {
+		t.Fatalf("%v", queue)
+	}
+	requests, ok := queue["requests"].(map[string]any)
+	if !ok {
+		t.Fatalf("%v", queue)
+	}
+	if mode == "cancel" {
+		if _, isObject := requests["native-mutation"].(map[string]any); !isObject {
+			t.Fatalf("%v", queue)
+		}
+	} else {
+		if len(requests) != 0 {
+			t.Fatalf("%v", queue)
+		}
+		if got := resultMessage(queue, "native-mutation"); got != "accepted mutation finished" {
+			t.Fatalf("native-mutation result = %v: %v", got, queue)
+		}
+	}
 }

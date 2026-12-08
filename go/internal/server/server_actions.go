@@ -24,8 +24,9 @@ func IsTurnControlCommand(command core.RelayCommand) bool {
 	case core.RelayCommandSteer, core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurnFor,
 		core.RelayCommandCancelTurnTarget, core.RelayCommandResolveSteering:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // ControllerAction is the complete set of operations a phone may ask the
@@ -40,6 +41,8 @@ func IsTurnControlCommand(command core.RelayCommand) bool {
 // The wire form is serde's internally tagged enum: `tag = "action"`,
 // `rename_all = "kebab-case"`, `deny_unknown_fields`. A variant struct writes
 // its own tag; DecodeControllerAction reads it.
+//
+//sumtype:decl
 type ControllerAction interface {
 	json.Marshaler
 	isControllerAction()
@@ -823,6 +826,8 @@ type ViewerPromptImage struct {
 // sentence was written for it at the place the failure was produced, or a
 // generic internal failure carrying a reference that also appears in the
 // daemon log.
+//
+//sumtype:decl
 type ActionOutcome interface {
 	isActionOutcome()
 	// SessionID is the published session id, when this outcome carries one.
@@ -918,6 +923,8 @@ type CreateBundleResponse struct {
 // BundleFailure is a safe failure class for bundle creation. Detailed
 // controller errors stay in daemon logs; a browser only needs to know whether
 // to fix its source or report a server-side failure.
+//
+//sumtype:decl
 type BundleFailure interface{ isBundleFailure() }
 
 type BundleFailureInvalidSource struct{}
@@ -940,6 +947,8 @@ func (BundleFailureController) isBundleFailure()    {}
 //
 // Wire form: serde's internally tagged enum, `tag = "kind"`, kebab-case;
 // DecodePreflightResume reads it.
+//
+//sumtype:decl
 type PreflightResume interface {
 	json.Marshaler
 	isPreflightResume()
@@ -1010,6 +1019,8 @@ func DecodePreflightResume(data []byte) (PreflightResume, error) {
 // controller-side check itself could not complete. The HTTP surface keeps
 // those outcomes distinct without carrying filesystem, Git, or SSH details to
 // the phone.
+//
+//sumtype:decl
 type PreflightFailure interface{ isPreflightFailure() }
 
 type PreflightFailureTerminal struct{ Message string }

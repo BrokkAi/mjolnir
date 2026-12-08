@@ -380,6 +380,8 @@ func (i *ClipboardImage) IsReference() bool {
 // ClipboardContent is the clipboard value selected for the caller. An image
 // wins when both representations are available; callers that edit ordinary
 // text fields can explicitly accept only ClipboardContentText.
+//
+//sumtype:decl
 type ClipboardContent interface {
 	isClipboardContent()
 }
@@ -407,6 +409,8 @@ type clipboardImageData struct {
 // precedence can be tested without replacing the user's actual desktop
 // clipboard. Each method reports errClipboardContentNotAvailable when the
 // clipboard holds no content of that kind.
+//
+//sumtype:decl
 type nativeClipboard interface {
 	getImage() (clipboardImageData, error)
 	getText() (string, error)
@@ -703,6 +707,8 @@ func (c *systemClipboard) getFileList() ([]string, error) {
 			return nil, err
 		}
 		return nonEmptyLines(string(output)), nil
+	case clipboardToolWayland, clipboardToolX11:
+		// Read text/uri-list below.
 	}
 	types, err := c.clipboardTypes()
 	if err != nil {

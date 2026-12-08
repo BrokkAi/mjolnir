@@ -370,8 +370,11 @@ func (s *ActivityState) IsComputing(waitingForInput, hasBackground bool) bool {
 		return true
 	case ActivityStateUnknown:
 		return s.LastKnown.IsComputing(waitingForInput, hasBackground)
+	case ActivityStateExpecting, ActivityStateIdle, ActivityStateGoal,
+		ActivityStateCheckingQuota, ActivityStateRetry, ActivityStateClosed:
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified activity state %v", s.Kind))
 }
 
 // HasWorkInFlight reports whether this state alone means the session still
@@ -390,8 +393,9 @@ func (s *ActivityState) HasWorkInFlight() bool {
 	switch s.Kind {
 	case ActivityStateExpecting, ActivityStateIdle, ActivityStateGoal, ActivityStateClosed:
 		return false
+	default:
+		return true
 	}
-	return true
 }
 
 // ChatPhase is the four-valued phase the viewer and the API have always
@@ -410,8 +414,11 @@ func (s *ActivityState) ChatPhase() RelayExecutionState {
 		return RelayExecutionStateRunning
 	case ActivityStateUnknown:
 		return s.LastKnown.ChatPhase()
+	case ActivityStateExpecting, ActivityStateBackground, ActivityStateGoal,
+		ActivityStateCheckingQuota, ActivityStateRetry, ActivityStateIdle:
+		return RelayExecutionStateIdle
 	}
-	return RelayExecutionStateIdle
+	panic(fmt.Sprintf("unclassified activity state %v", s.Kind))
 }
 
 // LastKnownState is the last state actually observed, looking through
@@ -436,8 +443,9 @@ func (s *ActivityState) LastActivityAt() *int64 {
 		return s.LastActivityAtMs
 	case ActivityStateUnknown:
 		return s.LastKnown.LastActivityAt()
+	default:
+		return nil
 	}
-	return nil
 }
 
 // SilentForMs is how long the harness has been silent while work is in
@@ -515,6 +523,7 @@ func Classify(facts *ActivityFacts) ActivityState {
 		return ActivityState{Kind: ActivityStateClosed}
 	case RelayExecutionStateClosing:
 		return ActivityState{Kind: ActivityStateClosing}
+	case RelayExecutionStateIdle, RelayExecutionStateRunning:
 	}
 	turnStartedAtMs := facts.PromptStartedAtMs
 	if turnStartedAtMs == nil {
@@ -639,8 +648,10 @@ func (q Quiet) Reason() string {
 		return "quiet"
 	case QuietBarrier:
 		return "checkpoint barrier held"
+	case QuietNo:
+		return q.NoReason
 	}
-	return q.NoReason
+	panic(fmt.Sprintf("unclassified quiet kind %v", q.Kind))
 }
 
 func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
@@ -889,6 +900,8 @@ func CheckpointBlocker(facts *ActivityFacts, harness HarnessKind) (string, bool)
 }
 
 // CheckpointWait is why a routine checkpoint has to wait.
+//
+//sumtype:decl
 type CheckpointWait interface {
 	isCheckpointWait()
 }
@@ -947,6 +960,7 @@ func ChatPhase(facts *ActivityFacts) RelayExecutionState {
 	switch facts.Execution {
 	case RelayExecutionStateClosing, RelayExecutionStateClosed:
 		return facts.Execution
+	default:
 	}
 	if kind := Classify(facts).Kind; kind == ActivityStateTurn || kind == ActivityStateTool {
 		return RelayExecutionStateRunning
@@ -1043,6 +1057,8 @@ func (p StallPolicy) NextCheck(facts *ActivityFacts, nowMs int64) time.Duration 
 }
 
 // StallVerdict is whether a turn has stopped responding, and why.
+//
+//sumtype:decl
 type StallVerdict interface {
 	isStallVerdict()
 }

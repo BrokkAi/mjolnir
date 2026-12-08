@@ -45,6 +45,8 @@ func slashCommandName(text string) (string, bool) {
 
 // attachmentFallback is what replaces an attachment's marker when its file
 // cannot be read.
+//
+//sumtype:decl
 type attachmentFallback interface {
 	isAttachmentFallback()
 }
@@ -69,6 +71,8 @@ const imageCapabilityNotice = "This agent has not advertised image support; past
 
 // clipboardTarget is where a clipboard read lands. Compare two targets with
 // clipboardTargetsEqual: == compares an Answer's identity by pointer.
+//
+//sumtype:decl
 type clipboardTarget interface {
 	isClipboardTarget()
 }
@@ -439,6 +443,7 @@ func (c *ChatState) finishAttachment(sequence uint64, ready readyAttachment, fai
 	case attachmentFallbackCommand:
 		payload := PromptPayloadText(string(fallback))
 		c.replaceAttachmentMarker(r, &payload, silent)
+	case attachmentFallbackFailedMarker:
 	}
 	if !silent {
 		c.SetNotice(fmt.Sprintf("Attachment failed: %s", failure.Message()))

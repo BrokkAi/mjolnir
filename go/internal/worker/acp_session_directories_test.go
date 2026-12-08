@@ -94,6 +94,7 @@ func openSessionWithDirectories(t *testing.T, initialize map[string]any, spec La
 				warnings = append(warnings, event.Message)
 			case core.RuntimeEventSessionStarted:
 				opened = true
+			default:
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("the session opens or the worker reports why not")

@@ -157,6 +157,7 @@ func TestAPlainProjectDirectoryIsRecordedButNeverCapturedOrRestored(t *testing.T
 			if payload.Size != 0 {
 				t.Fatalf("a plain folder contributes no Git payload content: %+v", payload)
 			}
+		default:
 		}
 	}
 
@@ -666,6 +667,7 @@ func TestCodexRootArchiveThroughput(t *testing.T) {
 			if payload.Size != 0 {
 				t.Fatal("benchmark source must use metadata-only repository capture")
 			}
+		default:
 		}
 	}
 

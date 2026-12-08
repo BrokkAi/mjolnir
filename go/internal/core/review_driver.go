@@ -12,6 +12,8 @@ import (
 
 // ReviewRequest is what the driver needs the caller to do next. Externally
 // tagged: a unit variant is its bare name, a struct variant {"Name": {...}}.
+//
+//sumtype:decl
 type ReviewRequest interface {
 	isReviewRequest()
 }
@@ -153,8 +155,10 @@ func (s RoleState) Label() string {
 		return "done"
 	case RoleStateFindings:
 		return "findings"
+	case RoleStateFailed:
+		return "failed"
 	}
-	return "failed"
+	panic(fmt.Sprintf("unclassified review role state %q", string(s)))
 }
 
 // RoleStatus is one reviewing agent's row in the review pane. It crosses the
@@ -188,6 +192,8 @@ const (
 
 // TurnReviewPhase is where the review has got to. Internally tagged by
 // "phase" in snake_case.
+//
+//sumtype:decl
 type TurnReviewPhase interface {
 	isTurnReviewPhase()
 }

@@ -884,6 +884,43 @@ pub(super) async fn project_memory_response(
 pub(super) struct ConnectionProjectMemoryTransfer {
     next_transfer_id: u64,
     active: ActiveProjectMemoryTransfer,
+    /// The turn snapshot a protocol-111 manifest described, kept so the
+    /// daemon can read its file contents and the delivered tree can reuse
+    /// them. It lives only on this connection; the worker's durable record
+    /// stays the one authority across a reconnect.
+    frozen_turn: Option<FrozenTurnMemory>,
+}
+
+/// Contents of the frozen `base` and replica trees, by digest.
+struct FrozenTurnMemory {
+    id: String,
+    replica: ProjectMemoryReplicaIdentity,
+    blobs: std::collections::HashMap<String, String>,
+}
+
+impl FrozenTurnMemory {
+    /// The frozen snapshot, if it is the one `id` names and the replica it was
+    /// taken from is still this connection's. A swapped replica drops it.
+    fn checked(
+        transfer: &mut ConnectionProjectMemoryTransfer,
+        memory: &crate::worker_runtime::ProjectMemoryLaunchConfig,
+        id: &str,
+    ) -> Result<()> {
+        let Some(frozen) = &transfer.frozen_turn else {
+            anyhow::bail!("this connection has no frozen project-memory turn snapshot");
+        };
+        if frozen.replica != ProjectMemoryReplicaIdentity::from_config(memory) {
+            transfer.frozen_turn = None;
+            anyhow::bail!(
+                "project-memory replica changed after snapshot started; restart the transfer"
+            );
+        }
+        anyhow::ensure!(
+            frozen.id == id,
+            "project-memory handout ID does not match this connection's frozen snapshot"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -949,6 +986,24 @@ fn upload_replica_changed(
     }
 }
 
+fn start_download(
+    transfer: &mut ConnectionProjectMemoryTransfer,
+    bytes: Vec<u8>,
+) -> Result<RelayResponsePayload> {
+    let total_bytes = u64::try_from(bytes.len())?;
+    let transfer_id = transfer.allocate_id()?;
+    transfer.active = ActiveProjectMemoryTransfer::Download {
+        transfer_id,
+        download: mj_core::relay::FrozenSnapshotDownload::new(bytes),
+    };
+    Ok(RelayResponsePayload::ProjectMemoryTransfer {
+        result: mj_core::relay::ProjectMemoryTransferResult::SnapshotStarted {
+            transfer_id,
+            total_bytes,
+        },
+    })
+}
+
 fn apply_project_memory_transfer_request(
     memory: &crate::worker_runtime::ProjectMemoryLaunchConfig,
     transfer: &mut ConnectionProjectMemoryTransfer,
@@ -977,6 +1032,7 @@ fn apply_project_memory_transfer_request(
                     result: ResultKind::Busy,
                 });
             }
+            transfer.frozen_turn = None;
             let Some((base, id, tree)) = crate::worker_runtime::project_memory::snapshot(
                 memory,
                 absorbed.as_deref(),
@@ -1005,11 +1061,75 @@ fn apply_project_memory_transfer_request(
                 },
             })
         }
+        Action::BeginTurnManifest {
+            absorbed,
+            head_version,
+        } => {
+            anyhow::ensure!(
+                matches!(&transfer.active, ActiveProjectMemoryTransfer::None),
+                "this connection already owns a project-memory transfer; abort it first"
+            );
+            if !tools.is_empty() {
+                return Ok(RelayResponsePayload::ProjectMemoryTransfer {
+                    result: ResultKind::Busy,
+                });
+            }
+            transfer.frozen_turn = None;
+            let Some((base, id, tree)) = crate::worker_runtime::project_memory::snapshot(
+                memory,
+                absorbed.as_deref(),
+                head_version,
+            )?
+            else {
+                return Ok(RelayResponsePayload::ProjectMemoryTransfer {
+                    result: ResultKind::InSync,
+                });
+            };
+            let dirty = tree != base;
+            let mut blobs = base.content_blobs();
+            if dirty {
+                blobs.extend(tree.content_blobs());
+            }
+            let bytes =
+                mj_core::relay::encode_gzip_json(&mj_core::relay::ProjectMemoryTurnManifest {
+                    id: id.clone(),
+                    base: base.manifest(),
+                    tree: dirty.then(|| tree.manifest()),
+                })?;
+            transfer.frozen_turn = Some(FrozenTurnMemory {
+                id,
+                replica: ProjectMemoryReplicaIdentity::from_config(memory),
+                blobs,
+            });
+            start_download(transfer, bytes)
+        }
+        Action::ReadTurnBlobs { id, digests } => {
+            anyhow::ensure!(
+                matches!(&transfer.active, ActiveProjectMemoryTransfer::None),
+                "this connection already owns a project-memory transfer; abort it first"
+            );
+            FrozenTurnMemory::checked(transfer, memory, id)?;
+            let frozen = transfer.frozen_turn.as_ref().expect("checked above");
+            let mut blobs = std::collections::BTreeMap::new();
+            for digest in digests {
+                mj_core::project_memory::validate_file_digest(digest)?;
+                let content = frozen.blobs.get(digest).with_context(|| {
+                    format!("project-memory content {digest} is not in the frozen snapshot")
+                })?;
+                blobs.insert(digest.clone(), content.clone());
+            }
+            let bytes =
+                mj_core::relay::encode_gzip_json(&mj_core::relay::ProjectMemoryBlobBatch {
+                    blobs,
+                })?;
+            start_download(transfer, bytes)
+        }
         Action::BeginSnapshot => {
             anyhow::ensure!(
                 matches!(&transfer.active, ActiveProjectMemoryTransfer::None),
                 "this connection already owns a project-memory transfer; abort it first"
             );
+            transfer.frozen_turn = None;
             let baseline = mj_core::project_memory::ProjectMemoryStore::new(&memory.baseline_root)
                 .snapshot()?;
             let replica =
@@ -1074,6 +1194,9 @@ fn apply_project_memory_transfer_request(
             );
             usize::try_from(*total_bytes)
                 .context("project-memory upload exceeds addressable memory")?;
+            if let UploadKind::DeliverDelta { id, .. } = kind {
+                FrozenTurnMemory::checked(transfer, memory, id)?;
+            }
             let transfer_id = transfer.allocate_id()?;
             transfer.active = ActiveProjectMemoryTransfer::Upload {
                 transfer_id,
@@ -1093,6 +1216,7 @@ fn apply_project_memory_transfer_request(
         } => {
             if upload_replica_changed(&transfer.active, memory) {
                 transfer.active = ActiveProjectMemoryTransfer::None;
+                transfer.frozen_turn = None;
                 anyhow::bail!(
                     "project-memory replica changed after upload started; restart the transfer"
                 );
@@ -1148,6 +1272,7 @@ fn apply_project_memory_transfer_request(
                 anyhow::bail!("this connection has no project-memory upload transfer")
             };
             if replica != ProjectMemoryReplicaIdentity::from_config(memory) {
+                transfer.frozen_turn = None;
                 anyhow::bail!(
                     "project-memory replica changed after upload started; restart the transfer"
                 );
@@ -1172,9 +1297,47 @@ fn apply_project_memory_transfer_request(
                 };
                 anyhow::bail!("project-memory upload is incomplete");
             }
+            if let UploadKind::DeliverDelta { id, version } = kind {
+                // Whatever the outcome, this snapshot is spent: a retry starts
+                // from a fresh manifest.
+                let frozen = transfer.frozen_turn.take();
+                let delta: mj_core::relay::ProjectMemoryDeliverDelta =
+                    mj_core::relay::decode_gzip_json(&bytes)
+                        .context("parse uploaded project-memory delta")?;
+                let frozen =
+                    frozen.context("this connection has no frozen project-memory turn snapshot")?;
+                anyhow::ensure!(
+                    frozen.id == id,
+                    "project-memory handout ID does not match this connection's frozen snapshot"
+                );
+                anyhow::ensure!(
+                    frozen.replica == ProjectMemoryReplicaIdentity::from_config(memory),
+                    "project-memory replica changed after snapshot started; restart the transfer"
+                );
+                mj_core::project_memory::verify_blob_batch(&delta.blobs)?;
+                let tree =
+                    mj_core::project_memory::reconstruct_snapshot(&delta.manifest, |digest| {
+                        frozen
+                            .blobs
+                            .get(digest)
+                            .or_else(|| delta.blobs.get(digest))
+                            .map(String::as_str)
+                    })?;
+                anyhow::ensure!(
+                    tree.version() == version,
+                    "delivered project-memory tree does not match its declared version"
+                );
+                let outcome = crate::worker_runtime::project_memory::deliver(
+                    memory, &id, tree, version, tools,
+                )?;
+                return Ok(RelayResponsePayload::ProjectMemoryTransfer {
+                    result: ResultKind::Delivered { outcome },
+                });
+            }
             let tree: mj_core::relay::ProjectMemoryWireTree =
                 serde_json::from_slice(&bytes).context("parse uploaded project-memory tree")?;
             match kind {
+                UploadKind::DeliverDelta { .. } => unreachable!("handled above"),
                 UploadKind::Deliver { id, version } => {
                     let tree = tree.decode()?;
                     let outcome = crate::worker_runtime::project_memory::deliver(
@@ -1224,6 +1387,7 @@ fn apply_project_memory_transfer_request(
                 "project-memory transfer ID does not match this connection"
             );
             transfer.active = ActiveProjectMemoryTransfer::None;
+            transfer.frozen_turn = None;
             Ok(RelayResponsePayload::ProjectMemoryTransfer {
                 result: ResultKind::Aborted {
                     transfer_id: active_id,
@@ -1876,5 +2040,496 @@ mod tests {
             Some(fingerprint.as_str())
         );
         assert_eq!(std::fs::read(marker).unwrap(), latest);
+    }
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+
+    /// Drives the worker's transfer handler directly, as one relay connection.
+    struct DeltaConnection {
+        memory: crate::worker_runtime::ProjectMemoryLaunchConfig,
+        transfer: ConnectionProjectMemoryTransfer,
+        tools: mj_core::activity::ToolsInFlight,
+    }
+
+    const REQUEST_ID: &str = "relay-ffffffffffffffff-18446744073709551615";
+
+    impl DeltaConnection {
+        fn new(
+            directory: &std::path::Path,
+            tree: &mj_core::project_memory::ProjectMemorySnapshot,
+        ) -> Self {
+            let memory = crate::worker_runtime::ProjectMemoryLaunchConfig {
+                project_key: "test".into(),
+                root: directory.join("replica"),
+                baseline_root: directory.join("baseline"),
+                repository_roots: Default::default(),
+                mcp_delivery: Default::default(),
+                history_socket: None,
+            };
+            mj_core::project_memory::render_memory_tree(&memory.baseline_root, tree, false)
+                .unwrap();
+            mj_core::project_memory::render_memory_tree(&memory.root, tree, false).unwrap();
+            Self {
+                memory,
+                transfer: ConnectionProjectMemoryTransfer::default(),
+                tools: Default::default(),
+            }
+        }
+
+        fn step(
+            &mut self,
+            action: mj_core::relay::ProjectMemoryTransferAction,
+        ) -> Result<mj_core::relay::ProjectMemoryTransferResult> {
+            match apply_project_memory_transfer_request(
+                &self.memory,
+                &mut self.transfer,
+                &action,
+                REQUEST_ID,
+                mj_core::relay::RELAY_PROTOCOL_VERSION,
+                &self.tools,
+            )? {
+                RelayResponsePayload::ProjectMemoryTransfer { result } => Ok(result),
+                other => panic!("unexpected payload {other:?}"),
+            }
+        }
+
+        /// Read every page of the download `started` announced.
+        fn download(
+            &mut self,
+            started: mj_core::relay::ProjectMemoryTransferResult,
+        ) -> (Vec<u8>, usize) {
+            use mj_core::relay::{
+                ProjectMemoryTransferAction as Action, ProjectMemoryTransferResult as Reply,
+            };
+            let Reply::SnapshotStarted {
+                transfer_id,
+                total_bytes,
+            } = started
+            else {
+                panic!("no download started: {started:?}");
+            };
+            let (mut bytes, mut pages) = (Vec::new(), 0);
+            loop {
+                let Reply::SnapshotPage {
+                    next_offset,
+                    complete,
+                    chunk,
+                    ..
+                } = self
+                    .step(Action::ReadSnapshotPage {
+                        transfer_id,
+                        offset: bytes.len() as u64,
+                    })
+                    .unwrap()
+                else {
+                    panic!("not a page");
+                };
+                bytes.extend(BASE64.decode(chunk).unwrap());
+                pages += 1;
+                assert_eq!(next_offset, bytes.len() as u64);
+                if complete {
+                    assert_eq!(total_bytes, bytes.len() as u64);
+                    return (bytes, pages);
+                }
+            }
+        }
+
+        fn manifest(
+            &mut self,
+            head: &mj_core::project_memory::ProjectMemorySnapshot,
+        ) -> Option<mj_core::relay::ProjectMemoryTurnManifest> {
+            use mj_core::relay::{
+                ProjectMemoryTransferAction as Action, ProjectMemoryTransferResult as Reply,
+            };
+            let started = self
+                .step(Action::BeginTurnManifest {
+                    absorbed: None,
+                    head_version: head.version(),
+                })
+                .unwrap();
+            match started {
+                Reply::InSync => None,
+                started => {
+                    let (bytes, _) = self.download(started);
+                    Some(mj_core::relay::decode_gzip_json(&bytes).unwrap())
+                }
+            }
+        }
+
+        fn blobs(
+            &mut self,
+            id: &str,
+            digests: &[String],
+        ) -> Result<(std::collections::BTreeMap<String, String>, usize)> {
+            use mj_core::relay::ProjectMemoryTransferAction as Action;
+            let started = self.step(Action::ReadTurnBlobs {
+                id: id.into(),
+                digests: digests.to_vec(),
+            })?;
+            let (bytes, pages) = self.download(started);
+            let batch: mj_core::relay::ProjectMemoryBlobBatch =
+                mj_core::relay::decode_gzip_json(&bytes).unwrap();
+            Ok((batch.blobs, pages))
+        }
+
+        fn deliver_delta(
+            &mut self,
+            id: &str,
+            version: mj_core::project_memory::TreeVersion,
+            delta: &mj_core::relay::ProjectMemoryDeliverDelta,
+        ) -> Result<mj_core::relay::ProjectMemoryTransferResult> {
+            use mj_core::relay::{
+                ProjectMemoryTransferAction as Action, ProjectMemoryTransferResult as Reply,
+                ProjectMemoryUploadKind as UploadKind,
+            };
+            let bytes = mj_core::relay::encode_gzip_json(delta).unwrap();
+            let Reply::UploadStarted { transfer_id } = self.step(Action::BeginUpload {
+                kind: UploadKind::DeliverDelta {
+                    id: id.into(),
+                    version,
+                },
+                total_bytes: bytes.len() as u64,
+            })?
+            else {
+                panic!("upload did not start");
+            };
+            let capacity = mj_core::relay::project_memory_transfer_request_chunk_bytes(
+                mj_core::relay::RELAY_PROTOCOL_VERSION,
+                REQUEST_ID,
+            )
+            .unwrap();
+            let mut offset = 0;
+            for chunk in bytes.chunks(capacity) {
+                self.step(Action::AppendUpload {
+                    transfer_id,
+                    offset,
+                    chunk: BASE64.encode(chunk),
+                })?;
+                offset += chunk.len() as u64;
+            }
+            self.step(Action::CommitUpload { transfer_id })
+        }
+
+        fn replica(&self) -> mj_core::project_memory::ProjectMemorySnapshot {
+            mj_core::project_memory::ProjectMemoryStore::new(&self.memory.root)
+                .snapshot()
+                .unwrap()
+        }
+    }
+
+    fn incompressible(length: usize) -> String {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        (0..length)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                char::from(b'!' + (state % 90) as u8)
+            })
+            .collect()
+    }
+
+    fn memory_tree(files: &[(&str, String)]) -> mj_core::project_memory::ProjectMemorySnapshot {
+        mj_core::project_memory::ProjectMemorySnapshot {
+            files: files
+                .iter()
+                .map(|(path, text)| (path.to_string(), text.clone()))
+                .collect(),
+        }
+    }
+
+    fn delivered(result: mj_core::relay::ProjectMemoryTransferResult) -> bool {
+        matches!(
+            result,
+            mj_core::relay::ProjectMemoryTransferResult::Delivered {
+                outcome: mj_core::relay::ProjectMemoryDeliveryOutcome::Delivered
+            }
+        )
+    }
+
+    #[test]
+    fn turn_manifest_serves_only_its_frozen_snapshot_across_pages_and_busy_probes() {
+        use mj_core::project_memory::file_content_digest;
+        use mj_core::relay::{
+            ProjectMemoryTransferAction as Action, ProjectMemoryTransferResult as Reply,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let big = incompressible(10 * 1024 * 1024);
+        let base = memory_tree(&[
+            ("/a.md", "alpha\n".repeat(20_000)),
+            ("/b.md", "bravo\n".into()),
+            ("/big.md", big.clone()),
+        ]);
+        let mut worker = DeltaConnection::new(temp.path(), &base);
+        let head = memory_tree(&[("/other.md", "canonical moved\n".into())]);
+
+        // Nothing frozen yet.
+        assert!(worker.blobs("any", &[file_content_digest("x")]).is_err());
+
+        // A local edit and an addition make the replica differ from `base`.
+        std::fs::write(
+            worker.memory.root.join("a.md"),
+            "alpha local\n".repeat(20_000),
+        )
+        .unwrap();
+        std::fs::write(worker.memory.root.join("new.md"), "new\n").unwrap();
+        let local = memory_tree(&[
+            ("/a.md", "alpha local\n".repeat(20_000)),
+            ("/b.md", "bravo\n".into()),
+            ("/big.md", big.clone()),
+            ("/new.md", "new\n".into()),
+        ]);
+        let manifest = worker.manifest(&head).expect("the worker is behind head");
+        assert_eq!(manifest.base, base.manifest());
+        assert_eq!(manifest.tree, Some(local.manifest()));
+
+        // A busy probe is refused and keeps the frozen snapshot usable.
+        let call: agent_client_protocol::v1::schema::SessionUpdate = serde_json::from_value(serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"live", "title":"write", "kind":"execute", "status":"in_progress"})).unwrap();
+        worker
+            .tools
+            .observe_for_owner(&call, 1, mj_core::activity::ForegroundOwner::Unowned);
+        assert!(matches!(
+            worker
+                .step(Action::BeginTurnManifest {
+                    absorbed: None,
+                    head_version: head.version()
+                })
+                .unwrap(),
+            Reply::Busy
+        ));
+        worker
+            .tools
+            .retire_owner(&mj_core::activity::ForegroundOwner::Unowned);
+
+        // Only the frozen contents are served, by exact digest, and a page
+        // sequence larger than one relay frame reassembles.
+        let edited = file_content_digest(&local.files["/a.md"]);
+        let (blobs, pages) = worker
+            .blobs(&manifest.id, std::slice::from_ref(&edited))
+            .unwrap();
+        assert_eq!(blobs[&edited], local.files["/a.md"]);
+        assert!(pages >= 1);
+        let big_digest = file_content_digest(&big);
+        let (blobs, pages) = worker
+            .blobs(&manifest.id, &[big_digest.clone(), big_digest.clone()])
+            .unwrap();
+        assert_eq!(blobs.len(), 1, "repeated digests are served once");
+        assert_eq!(blobs[&big_digest], big);
+        assert!(
+            pages > 1,
+            "a 10 MiB blob must span relay frames, got {pages}"
+        );
+        assert!(
+            worker
+                .blobs(&manifest.id, &[file_content_digest("never seen")])
+                .is_err()
+        );
+        assert!(
+            worker
+                .blobs(&manifest.id, &["not-a-digest".into()])
+                .is_err()
+        );
+        assert!(worker.blobs("another-handout", &[edited]).is_err());
+
+        // Abort drops the snapshot.
+        let started = worker
+            .step(Action::ReadTurnBlobs {
+                id: manifest.id.clone(),
+                digests: vec![file_content_digest(&big)],
+            })
+            .unwrap();
+        let Reply::SnapshotStarted { transfer_id, .. } = started else {
+            panic!("no download");
+        };
+        worker.step(Action::Abort { transfer_id }).unwrap();
+        assert!(
+            worker
+                .blobs(&manifest.id, &[file_content_digest(&big)])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_pure_pull_sends_one_manifest_and_applies_a_delta_that_reuses_frozen_contents() {
+        use mj_core::project_memory::file_content_digest;
+        let temp = tempfile::tempdir().unwrap();
+        let base = memory_tree(&[
+            ("/a.md", "alpha\n".repeat(20_000)),
+            ("/b.md", "bravo\n".into()),
+            ("/gone.md", "gone\n".into()),
+        ]);
+        let mut worker = DeltaConnection::new(temp.path(), &base);
+        // Canonical changed one file, deleted another and added one.
+        let merged = memory_tree(&[
+            ("/a.md", "alpha\n".repeat(20_000)),
+            ("/b.md", "bravo changed elsewhere\n".into()),
+            ("/added.md", "added elsewhere\n".into()),
+        ]);
+
+        let manifest = worker.manifest(&merged).unwrap();
+        assert_eq!(manifest.tree, None, "no local edit: one manifest");
+        assert_eq!(manifest.base, base.manifest());
+
+        // The delta carries only contents the worker does not already hold.
+        let known = base.content_blobs();
+        let blobs = merged
+            .files
+            .values()
+            .filter(|text| !known.contains_key(&file_content_digest(text)))
+            .map(|text| (file_content_digest(text), text.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(blobs.len(), 2);
+        let delta = mj_core::relay::ProjectMemoryDeliverDelta {
+            manifest: merged.manifest(),
+            blobs,
+        };
+        assert!(delivered(
+            worker
+                .deliver_delta(&manifest.id, merged.version(), &delta)
+                .unwrap()
+        ));
+        assert_eq!(worker.replica(), merged);
+
+        // The spent snapshot cannot serve contents again, and the worker is
+        // now in sync with the head it was delivered.
+        assert!(
+            worker
+                .blobs(&manifest.id, &[file_content_digest("bravo\n")])
+                .is_err()
+        );
+        assert!(worker.manifest(&merged).is_none());
+    }
+
+    #[test]
+    fn a_delta_that_does_not_verify_is_refused_without_touching_the_replica() {
+        use mj_core::project_memory::file_content_digest;
+        let temp = tempfile::tempdir().unwrap();
+        let base = memory_tree(&[("/a.md", "alpha\n".into()), ("/b.md", "bravo\n".into())]);
+        let head = memory_tree(&[
+            ("/a.md", "alpha elsewhere\n".into()),
+            ("/b.md", "bravo\n".into()),
+        ]);
+        let merged = head.clone();
+        let blob = |text: &str| (file_content_digest(text), text.to_owned());
+        let honest = mj_core::relay::ProjectMemoryDeliverDelta {
+            manifest: merged.manifest(),
+            blobs: [blob("alpha elsewhere\n")].into(),
+        };
+        let before = |worker: &DeltaConnection| {
+            (
+                worker.replica(),
+                mj_core::project_memory::ProjectMemoryStore::new(&worker.memory.baseline_root)
+                    .snapshot()
+                    .unwrap(),
+            )
+        };
+        let mut worker = DeltaConnection::new(temp.path(), &base);
+        let untouched = before(&worker);
+
+        for (name, delta, version) in [
+            (
+                "a blob that does not match its digest",
+                mj_core::relay::ProjectMemoryDeliverDelta {
+                    blobs: [(
+                        file_content_digest("alpha elsewhere\n"),
+                        "tampered\n".into(),
+                    )]
+                    .into(),
+                    ..honest.clone()
+                },
+                merged.version(),
+            ),
+            (
+                "a manifest digest nobody supplied",
+                mj_core::relay::ProjectMemoryDeliverDelta {
+                    blobs: Default::default(),
+                    ..honest.clone()
+                },
+                merged.version(),
+            ),
+            (
+                "a path that escapes the memory tree",
+                mj_core::relay::ProjectMemoryDeliverDelta {
+                    manifest: [(
+                        "/../escape.md".to_owned(),
+                        file_content_digest("alpha elsewhere\n"),
+                    )]
+                    .into(),
+                    ..honest.clone()
+                },
+                merged.version(),
+            ),
+            (
+                "a declared version the tree does not have",
+                honest.clone(),
+                mj_core::project_memory::TreeVersion("0".repeat(64)),
+            ),
+        ] {
+            let manifest = worker.manifest(&head).unwrap();
+            worker
+                .deliver_delta(&manifest.id, version, &delta)
+                .expect_err(name);
+            assert_eq!(before(&worker), untouched, "{name} changed the worker");
+            // The snapshot is spent: a retry starts from a fresh manifest.
+            assert!(
+                worker
+                    .blobs(&manifest.id, &[file_content_digest("alpha\n")])
+                    .is_err()
+            );
+        }
+
+        // A handout from another snapshot is refused before any bytes move.
+        worker.manifest(&head).unwrap();
+        worker
+            .deliver_delta("someone-else", merged.version(), &honest)
+            .expect_err("handout mismatch");
+
+        // The same delta is accepted once it is the snapshot's own.
+        let manifest = worker.manifest(&head).unwrap();
+        assert!(delivered(
+            worker
+                .deliver_delta(&manifest.id, merged.version(), &honest)
+                .unwrap()
+        ));
+        assert_eq!(worker.replica(), merged);
+    }
+
+    #[test]
+    fn a_delta_upload_is_refused_after_the_replica_is_swapped() {
+        use mj_core::project_memory::file_content_digest;
+        let temp = tempfile::tempdir().unwrap();
+        let base = memory_tree(&[("/a.md", "alpha\n".into())]);
+        let head = memory_tree(&[("/a.md", "alpha elsewhere\n".into())]);
+        let mut worker = DeltaConnection::new(temp.path(), &base);
+        let manifest = worker.manifest(&head).unwrap();
+        let delta = mj_core::relay::ProjectMemoryDeliverDelta {
+            manifest: head.manifest(),
+            blobs: [(
+                file_content_digest("alpha elsewhere\n"),
+                "alpha elsewhere\n".into(),
+            )]
+            .into(),
+        };
+
+        // An in-place reload gives the connection a different replica.
+        let original = worker.memory.clone();
+        let other = temp.path().join("other");
+        worker.memory.root = other.join("replica");
+        worker.memory.baseline_root = other.join("baseline");
+        mj_core::project_memory::render_memory_tree(&worker.memory.root, &base, false).unwrap();
+        mj_core::project_memory::render_memory_tree(&worker.memory.baseline_root, &base, false)
+            .unwrap();
+        worker
+            .deliver_delta(&manifest.id, head.version(), &delta)
+            .expect_err("a swapped replica must refuse the delta");
+        assert_eq!(worker.replica(), base);
+        worker
+            .blobs(&manifest.id, &[file_content_digest("alpha\n")])
+            .expect_err("a swapped replica drops the frozen snapshot");
+
+        // The original replica was never written.
+        worker.memory = original;
+        assert_eq!(worker.replica(), base);
     }
 }

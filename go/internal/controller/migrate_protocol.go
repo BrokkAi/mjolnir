@@ -178,6 +178,8 @@ func serdeTagName(data []byte, tag string) (string, error) {
 }
 
 // Rust: #[serde(tag = "kind", rename_all = "snake_case")]
+//
+//sumtype:decl
 type FileKind interface{ isFileKind() }
 
 type FileKindRegular struct {
@@ -251,6 +253,8 @@ func (h *Hello) UnmarshalJSON(data []byte) error {
 }
 
 // Rust: #[serde(tag = "status", rename_all = "snake_case")]
+//
+//sumtype:decl
 type DestinationStatus interface{ isDestinationStatus() }
 
 type DestinationStatusEmpty struct{}
@@ -543,6 +547,8 @@ func (s *PublicationSummary) UnmarshalJSON(data []byte) error {
 }
 
 // Rust: #[serde(tag = "outcome", rename_all = "snake_case")]
+//
+//sumtype:decl
 type CommitPublicationAck interface{ isCommitPublicationAck() }
 
 // The destination store is unfenced. The source must stay fenced.
@@ -590,6 +596,8 @@ func UnmarshalCommitPublicationAck(data []byte) (CommitPublicationAck, error) {
 }
 
 // Rust: #[serde(tag = "type", rename_all = "snake_case")]
+//
+//sumtype:decl
 type Request interface{ isRequest() }
 
 type RequestHello struct {
@@ -806,6 +814,8 @@ func UnmarshalRequest(data []byte) (Request, error) {
 }
 
 // Rust: #[serde(tag = "type", rename_all = "snake_case")]
+//
+//sumtype:decl
 type Response interface{ isResponse() }
 
 type ResponseHelloAck struct {

@@ -575,6 +575,7 @@ func buildObservation(
 			stale = true
 		case core.ActivityStateUnknown:
 			stale = observation.Activity.LastKnown != nil && observation.Activity.LastKnown.Kind == core.ActivityStateTurn
+		default:
 		}
 		if _, idle := durable.Execution.(core.MaterializedExecutionStateIdle); idle && stale {
 			observation.Activity = core.WhileDisconnected(durable.Execution, nil)

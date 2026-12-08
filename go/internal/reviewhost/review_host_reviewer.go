@@ -113,6 +113,8 @@ func (g *preparationStage) release() {
 
 // ReviewScope is which repositories a review covers, as its requester asked.
 // Sealed: one struct per variant.
+//
+//sumtype:decl
 type ReviewScope interface{ isReviewScope() }
 
 // ReviewScopeWorkingDirectory is the repository that contains the session's
@@ -421,8 +423,9 @@ func ResolutionNotice(phase core.TurnReviewPhase, lastVerdict core.ReviewVerdict
 			return "Review cancelled: stopped waiting for approval recording. The worker may already have recorded approval; if it did, the push is allowed. Otherwise, request review again.", true
 		case core.ReviewVerdictFailed:
 			return fmt.Sprintf("Review failed: %s. The change stays unreviewed", shortFailureReason(verdict.Reason)), true
+		default:
+			return "Review cancelled", true
 		}
-		return "Review cancelled", true
 	}
 }
 

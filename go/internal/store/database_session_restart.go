@@ -114,8 +114,9 @@ func (p SessionRestartPhase) canFollow(next SessionRestartPhase) bool {
 		return next == SessionRestartPhaseFallback
 	case SessionRestartPhaseRecreatingContainer:
 		return next == SessionRestartPhaseRestoringInPlace
+	default:
+		return false
 	}
-	return false
 }
 
 type SessionRestartIntent struct {
@@ -620,6 +621,7 @@ func environmentPeers(conn Queryer, member string) ([]environmentPeer, error) {
 	})
 }
 
+//sumtype:decl
 type ContainerUpgradeCommit interface {
 	isContainerUpgradeCommit()
 	IsCommitted() bool

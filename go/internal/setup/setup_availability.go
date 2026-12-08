@@ -71,6 +71,7 @@ func ProfilePresence(id string, profile *core.HarnessProfile, executor core.Comm
 	switch profile.AuthScheme().(type) {
 	case core.AuthSchemeNativeLogin, core.AuthSchemeNativeLoginStore:
 		logsInAtHome = true
+	default:
 	}
 	// A probe that could not run says nothing, so only a command known to
 	// be absent makes the profile missing.

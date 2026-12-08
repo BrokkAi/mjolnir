@@ -1030,8 +1030,9 @@ func ReviewMcpDeliveryForHarness(harness HarnessKind) ReviewMcpDelivery {
 	switch harness {
 	case HarnessKindClaude, HarnessKindKimi:
 		return ReviewMcpDeliveryHarnessProfile
+	default:
+		return ReviewMcpDeliveryAcp
 	}
-	return ReviewMcpDeliveryAcp
 }
 
 // ResolveSubagentMCPRole resolves the `mj-agents` server role from the

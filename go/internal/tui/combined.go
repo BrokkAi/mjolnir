@@ -152,6 +152,8 @@ func (u UpperNeeds) upperMinimum() int {
 
 // CombinedAllocation is either the bands' heights or the frame height the
 // bands need.
+//
+//sumtype:decl
 type CombinedAllocation interface {
 	isCombinedAllocation()
 }
@@ -1398,6 +1400,8 @@ func renderEmptyTranscript(frame *chat.Frame, transcriptArea uv.Rectangle, reaso
 			invitation = "Select a session to open its conversation."
 		case EmptyConversationOpening:
 			invitation = "Bringing your conversation into focus" + chat.ThemeGlyphs().Ellipsis
+		case EmptyConversationFailed:
+			invitation = ""
 		}
 		frame.RenderWidget(
 			chat.NewParagraph(chat.TextFrom(

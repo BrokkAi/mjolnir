@@ -557,6 +557,7 @@ func renderSubagentValue(frame *chat.Frame, bounds uv.Rectangle, fieldArea uv.Re
 		default:
 			chat.TextFieldRender(frame, fieldArea, field.input.text(), &form.Form, control.id)
 		}
+	default:
 	}
 }
 

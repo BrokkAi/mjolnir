@@ -67,6 +67,8 @@ func GithubReferences(text string) []GithubReference {
 }
 
 // GithubURLAnchor is the comment or review a GitHub URL's fragment names.
+//
+//sumtype:decl
 type GithubURLAnchor interface{ isGithubURLAnchor() }
 
 type GithubURLAnchorIssueComment struct{ ID int64 }

@@ -27,6 +27,8 @@ import (
 
 // KeyRoute is what the router decided about one key press: [KeyRouteForward],
 // [KeyRouteConsumed], or [KeyRouteCommand].
+//
+//sumtype:decl
 type KeyRoute interface {
 	isKeyRoute()
 }

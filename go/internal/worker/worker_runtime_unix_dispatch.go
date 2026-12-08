@@ -46,6 +46,8 @@ func (c sessionConfiguration) isReady() bool { return c == sessionConfigurationR
 
 // coordinatorClock is the clock the harness startup deadline runs on: the
 // system clock, or a test's manual clock (Rust's tests pause tokio's).
+//
+//sumtype:decl
 type coordinatorClock interface {
 	now() time.Time
 	// at fires once now() reaches deadline; stop releases it unfired.
@@ -330,6 +332,7 @@ func newTaskMonitors(harness core.HarnessKind, credentials credentialEndpointRes
 		return &taskMonitors{kimi: newKimiTaskMonitor(home)}
 	case core.HarnessKindAntigravity:
 		return &taskMonitors{antigravity: newAntigravityTaskMonitor(home)}
+	default:
 	}
 	return &taskMonitors{}
 }
@@ -1508,6 +1511,7 @@ func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *Rela
 			switch event.(type) {
 			case core.RuntimeEventStopped, core.RuntimeEventHarnessRestarting:
 				ends = true
+			default:
 			}
 			*deferred = append(*deferred, event)
 			if ends {
@@ -1924,6 +1928,7 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 		restarting = true
 	case core.RuntimeEventSessionConfigured:
 		configured = true
+	default:
 	}
 	_, promptFinished := event.(core.RuntimeEventPromptFinished)
 	var milestone *startupPhase
@@ -1936,6 +1941,7 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 	case core.RuntimeEventSessionStarted, core.RuntimeEventContextCleared:
 		opened := startupPhaseOpened
 		milestone = &opened
+	default:
 	}
 	reloadOpening := *sessionConfiguration == sessionConfigurationOpeningReload
 	if !reloadOpening && !sessionConfiguration.isReady() {
@@ -1949,6 +1955,7 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 		case core.RuntimeEventStopped:
 			stopped := "ACP runtime stopped before replacement harness opened"
 			message = &stopped
+		default:
 		}
 		if message != nil {
 			if _, err := reloadFailureResolutionLocked(relay, *message); err != nil {
@@ -2505,6 +2512,7 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events <-chan core.Runtim
 				request.SteeringPrompt = &steering
 			}
 			command = request
+		default:
 		}
 		if len(permits) == 0 {
 			panic("every claimed command holds a reserved ACP command permit")
@@ -2642,7 +2650,43 @@ func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64
 			if err != nil {
 				return 0, err
 			}
-		default:
+		case core.RelayCommandAdvanceRecoveryFloor,
+			core.RelayCommandApplyQueuedFor,
+			core.RelayCommandBeginCheckpoint,
+			core.RelayCommandCancel,
+			core.RelayCommandCancelTurn,
+			core.RelayCommandCancelTurnFor,
+			core.RelayCommandCancelTurnTarget,
+			core.RelayCommandClearContext,
+			core.RelayCommandClearNotifications,
+			core.RelayCommandClearQueuedPrompts,
+			core.RelayCommandClose,
+			core.RelayCommandCompleteCheckpoint,
+			core.RelayCommandContinueAuthorizedWork,
+			core.RelayCommandDeliverMailboxEvent,
+			core.RelayCommandDismissQuestion,
+			core.RelayCommandGoalControl,
+			core.RelayCommandHandbackReminder,
+			core.RelayCommandHoldFollowUp,
+			core.RelayCommandInstallPromptContext,
+			core.RelayCommandMailboxWake,
+			core.RelayCommandNotificationsRead,
+			core.RelayCommandPrompt,
+			core.RelayCommandRecordLocalFinish,
+			core.RelayCommandRecordLocalHandback,
+			core.RelayCommandRecordNotice,
+			core.RelayCommandReleaseCheckpoint,
+			core.RelayCommandRemoveQueuedPrompt,
+			core.RelayCommandResolveSteering,
+			core.RelayCommandRestoreExecutionMode,
+			core.RelayCommandResumeAfterQuota,
+			core.RelayCommandSeedAssessmentContext,
+			core.RelayCommandSetConfig,
+			core.RelayCommandSetQuotaRecovery,
+			core.RelayCommandSetReviewOpen,
+			core.RelayCommandSetSessionMode,
+			core.RelayCommandSetSubagentWait,
+			core.RelayCommandSteer:
 			panic("only user shell commands are claimed here")
 		}
 	}
@@ -2701,6 +2745,8 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 			return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: target.CommandID}
 		case core.TurnInterruptTargetAutonomous, core.TurnInterruptTargetGoalResume:
 			return CommandRequestCancelUnpromptedTurn{RequestID: requestID, Target: target}
+		case core.TurnInterruptTargetQuotaRecovery:
+			return nil
 		}
 		return nil
 	case core.RelayCommandApplyQueuedFor:
@@ -2716,12 +2762,34 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		return CommandRequestCancel{RequestID: requestID, SteeringPrompt: steering}
 	case core.RelayCommandClose:
 		return CommandRequestClose{RequestID: requestID}
-	}
 	// BeginCheckpoint, the user shell commands, queue edits, checkpoint and
 	// recovery controls, prompt context, notices, sub-agent waits,
 	// assessment context, question and notification controls, quota
 	// recovery, steering resolution and mailbox delivery stay in the relay.
-	return nil
+	case core.RelayCommandAdvanceRecoveryFloor,
+		core.RelayCommandBeginCheckpoint,
+		core.RelayCommandCancelUserShell,
+		core.RelayCommandClearNotifications,
+		core.RelayCommandClearQueuedPrompts,
+		core.RelayCommandCompleteCheckpoint,
+		core.RelayCommandDeliverMailboxEvent,
+		core.RelayCommandDismissQuestion,
+		core.RelayCommandInstallPromptContext,
+		core.RelayCommandNotificationsRead,
+		core.RelayCommandRecordLocalFinish,
+		core.RelayCommandRecordLocalHandback,
+		core.RelayCommandRecordNotice,
+		core.RelayCommandReleaseCheckpoint,
+		core.RelayCommandRemoveQueuedPrompt,
+		core.RelayCommandResolveSteering,
+		core.RelayCommandRunUserShell,
+		core.RelayCommandSeedAssessmentContext,
+		core.RelayCommandSetQuotaRecovery,
+		core.RelayCommandSetReviewOpen,
+		core.RelayCommandSetSubagentWait:
+		return nil
+	}
+	panic(fmt.Sprintf("unclassified relay command %T", claimed.Command))
 }
 
 // parkedMoveDiscardNativeSessionID is the native identity a parked Move
@@ -2783,6 +2851,8 @@ func recordImportedNativeIdentity(config *core.WorkerLaunchConfig, relay *Durabl
 
 // CheckpointChange is how a request changes the checkpoint barriers a
 // connection owns.
+//
+//sumtype:decl
 type CheckpointChange interface{ isCheckpointChange() }
 
 // CheckpointChangeBegin is a barrier this connection now owns.
@@ -2811,7 +2881,9 @@ func checkpointChange(request core.RelayRequest) CheckpointChange {
 			return CheckpointChangeEnded{Value: command.BarrierCommandID}
 		case core.RelayCommandReleaseCheckpoint:
 			return CheckpointChangeEnded{Value: command.BarrierCommandID}
+		default:
 		}
+	default:
 	}
 	return nil
 }

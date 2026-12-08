@@ -69,6 +69,8 @@ func (s AntigravityRunStatus) String() string {
 		return "Canceling"
 	case AntigravityRunStatusBusy:
 		return "Busy"
+	case AntigravityRunStatusUnspecified:
+		return "Unspecified"
 	}
 	return "Unspecified"
 }

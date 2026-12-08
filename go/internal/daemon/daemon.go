@@ -221,6 +221,7 @@ type quotaBoard struct {
 	refresh *core.Unbounded[quotaRefreshIntent]
 }
 
+//sumtype:decl
 type quotaRefreshIntent interface{ isQuotaRefreshIntent() }
 
 type quotaRefreshIntentForce struct{}
@@ -452,8 +453,9 @@ func (l lifecycleKind) isTeardown() bool {
 	switch l {
 	case lifecycleKindForceDestroy, lifecycleKindDestroyStopped, lifecycleKindArchiveStopped, lifecycleKindStopSubagent:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // Whether only the operation that started this one may cancel it, never a
@@ -465,8 +467,9 @@ func (l lifecycleKind) cancelledOnlyByItsOwner() bool {
 	switch l {
 	case lifecycleKindStopSubagent, lifecycleKindPark, lifecycleKindUnpark:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // What a refusal calls this operation, so a person told that a session is
@@ -530,10 +533,12 @@ func lifecycleOwnsWorkerTarget(kind lifecycleKind, state *core.SessionState) boo
 		switch *state {
 		case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing, core.SessionStateClosing:
 			return false
+		default:
+			return true
 		}
+	default:
 		return true
 	}
-	return true
 }
 
 // Whether an operation admitted on a record in this durable state starts
@@ -550,8 +555,9 @@ func lifecycleStartsCommitted(kind lifecycleKind, state *core.SessionState) bool
 	switch kind {
 	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
 		return state != nil && *state == core.SessionStateDestroying
+	default:
+		return false
 	}
-	return false
 }
 
 // How a stop request has to be carried out, given the durable record.
@@ -662,6 +668,7 @@ type activeLifecycle struct {
 	acceptance        lifecycleAcceptance
 }
 
+//sumtype:decl
 type lifecyclePhase interface{ isLifecyclePhase() }
 
 type lifecyclePhaseExecuting struct{}
@@ -839,6 +846,7 @@ func (a *activeLifecycle) interruptForShutdown() bool {
 	return interruptible
 }
 
+//sumtype:decl
 type daemonLifecycleResult interface{ isDaemonLifecycleResult() }
 
 type daemonLifecycleResultDone struct{}

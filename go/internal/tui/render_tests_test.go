@@ -134,6 +134,7 @@ func renderRustDebug(value any) string {
 			items[i] = renderRustDebug(reflected.Index(i).Interface())
 		}
 		return "[" + strings.Join(items, ", ") + "]"
+	default:
 	}
 	return fmt.Sprint(value)
 }

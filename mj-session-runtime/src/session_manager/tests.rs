@@ -2665,9 +2665,11 @@ async fn turn_memory_delivery_notifies_only_for_changed_replica() {
         };
         let bytes = serde_json::to_vec(&wire).unwrap();
         let (controller, worker) = tokio::io::duplex(16384);
-        let mut client = crate::worker_client::test_fixtures::duplex_relay_client(
+        // A worker older than the delta protocol still takes the whole-tree path.
+        let mut client = crate::worker_client::test_fixtures::duplex_relay_client_at(
             controller,
             LEASED_RELAY_SESSION,
+            mj_core::relay::RELAY_PROJECT_MEMORY_DELTA_PROTOCOL - 1,
         );
         let peer = mj_core::runtime::spawn(async move {
             let (reader, mut writer) = tokio::io::split(worker);
@@ -2721,7 +2723,7 @@ async fn turn_memory_delivery_notifies_only_for_changed_replica() {
                 };
                 let response = RelayResponseEnvelope {
                     request_id: request.request_id,
-                    protocol_version: RELAY_PROTOCOL_VERSION,
+                    protocol_version: request.protocol_version,
                     body: RelayResponseBody::Ok {
                         payload: RelayResponsePayload::ProjectMemoryTransfer { result },
                     },

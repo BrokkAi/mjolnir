@@ -58,6 +58,7 @@ func TestUnconstrainedToolPermissionsAreAutoApprovedForEveryHarness(t *testing.T
 			switch event.(type) {
 			case core.RuntimeEventElicitationRequested, core.RuntimeEventWarning:
 				t.Fatalf("unexpected permission event: %#v", event)
+			default:
 			}
 		}
 	}
@@ -94,6 +95,7 @@ func TestUnconstrainedPermissionWithoutAllowReportsErrorWithoutWaiting(t *testin
 				warned = true
 			case core.RuntimeEventElicitationRequested:
 				t.Fatal("an unanswerable request must not leave a form")
+			default:
 			}
 		}
 		if !warned {
@@ -139,6 +141,7 @@ func TestUnconstrainedNativeChildToolPermissionsAreAutoApproved(t *testing.T) {
 		switch event.(type) {
 		case core.RuntimeEventElicitationRequested, core.RuntimeEventWarning:
 			t.Fatalf("unexpected child permission event: %#v", event)
+		default:
 		}
 	}
 }
@@ -184,6 +187,7 @@ func TestPinnedPlanPermissionsWaitForConsentAndSelectExactBridgeOptions(t *testi
 					request, found = event.Request, true
 				case core.RuntimeEventWarning:
 					t.Fatalf("%s: %s", harness, event.Message)
+				default:
 				}
 			}
 			plan, hasPlan := jsonAt(params, "toolCall", "rawInput", "plan").(string)
@@ -607,6 +611,7 @@ func TestClaudePlanApprovalFormSelectsThePolicyModeAndRefusesHiddenBypass(t *tes
 				request, found = event.Request, true
 			case core.RuntimeEventWarning:
 				t.Fatalf("plan approval must not warn: %s", event.Message)
+			default:
 			}
 		}
 		if request.ToolPermission == nil {
@@ -677,6 +682,7 @@ func TestClaudePlanWithoutAutoModeUsesPolicyFilteredPermissionForm(t *testing.T)
 			request, found = event.Request, true
 		case core.RuntimeEventWarning:
 			t.Fatalf("plan permission must not warn: %s", event.Message)
+		default:
 		}
 	}
 	if request.ToolPermission == nil {
@@ -768,6 +774,7 @@ func TestManagedChildrenCancelQuestionsAndKeepApprovalsForAPerson(t *testing.T) 
 						done = true
 					case core.RuntimeEventElicitationRequested:
 						t.Fatal("automatic approval must not publish a human form")
+					default:
 					}
 				}
 			} else {
@@ -787,6 +794,7 @@ func TestManagedChildrenCancelQuestionsAndKeepApprovalsForAPerson(t *testing.T) 
 						request, found = event.Request, true
 					case core.RuntimeEventWarning:
 						t.Fatalf("%s: %s", harness, event.Message)
+					default:
 					}
 				}
 				answer := probe.message()
@@ -820,6 +828,7 @@ func TestManagedChildrenCancelQuestionsAndKeepApprovalsForAPerson(t *testing.T) 
 						request, found = event.Request, true
 					case core.RuntimeEventWarning:
 						t.Fatalf("%s: %s", harness, event.Message)
+					default:
 					}
 				}
 				if request.GoesToParent() {
@@ -870,6 +879,7 @@ func (p *planProbe) awayRepeat(ask map[string]any, expected any) {
 			question, found = event.Request, true
 		case core.RuntimeEventElicitationResolved:
 			p.t.Fatalf("unexpected resolution: %s", event.Action)
+		default:
 		}
 	}
 	if err := p.resolve(question.ID, core.ElicitationResponse{Action: core.ElicitationResponseDecline}); err != nil {
@@ -900,6 +910,7 @@ func (p *planProbe) awayPendingRefusal(ask map[string]any, revision uint64, expe
 			pending, found = event.Request, true
 		case core.RuntimeEventWarning:
 			p.t.Fatalf("request failed before AFK: %s", event.Message)
+		default:
 		}
 	}
 	p.operatorAway.set(core.OperatorPresence{Away: true, Revision: revision})
@@ -952,6 +963,7 @@ func TestOperatorAwayResolvesQuestionsAlreadyPendingAcrossHarnesses(t *testing.T
 				humanPending, found = event.Request, true
 			case core.RuntimeEventWarning:
 				t.Fatalf("question failed before AFK: %s", event.Message)
+			default:
 			}
 		}
 		if err := probe.resolve(humanPending.ID, core.ElicitationResponse{Action: core.ElicitationResponseAccept,
@@ -1256,6 +1268,21 @@ func TestGhPermissionSecurityBoundary(t *testing.T) {
 		{map[string]any{"command": "gh issue list &"}, false},
 		{map[string]any{"command": "gh issue list 2>/dev/null"}, false},
 		{map[string]any{"command": "gh issue \"$(echo bad)\""}, false},
+		{map[string]any{"command": "gh pr view \"`id`\""}, false},
+		{map[string]any{"command": "gh pr view $'foo'"}, false},
+		{map[string]any{"command": "gh pr view $\"foo\""}, false},
+		{map[string]any{"command": "gh pr view # comment"}, false},
+		{map[string]any{"command": "# comment\ngh pr view"}, false},
+		{map[string]any{"command": "gh pr view <(id)"}, false},
+		{map[string]any{"command": "gh pr view $((1+1))"}, false},
+		{map[string]any{"command": "gh pr view \"$TOKEN\""}, false},
+		{map[string]any{"command": "'gh' pr view"}, false},
+		{map[string]any{"command": "gh issue view {1..5}"}, false},
+		{map[string]any{"command": "gh issue view {a,b}"}, false},
+		{map[string]any{"command": "gh issue view foo{1,2}bar"}, false},
+		{map[string]any{"command": "gh issue view '{1..5}'"}, true},
+		{map[string]any{"command": "gh issue view \"{1..5}\""}, true},
+		{map[string]any{"command": `gh issue view \{1..5\}`}, true},
 		{map[string]any{"command": []any{"bash", "--noprofile", "-c", "gh issue list"}}, false},
 		{map[string]any{"command": "X=bad gh issue list"}, false},
 		{map[string]any{"command": "gh issue $TOKEN"}, false},

@@ -23,6 +23,8 @@ import (
 // keyed by the file itself. One of cachedNativeMetadataClaude,
 // cachedNativeMetadataCodex, cachedNativeMetadataIndexEligible or
 // cachedNativeMetadataMetadata.
+//
+//sumtype:decl
 type cachedNativeMetadata interface {
 	isCachedNativeMetadata()
 }
@@ -401,6 +403,7 @@ func NativeSourceImportIssue(harness core.HarnessKind, path string) *string {
 		if !antigravityIsCLILog(path) {
 			return issue("Mjolnir imports Antigravity CLI conversations; this row is from the Antigravity IDE")
 		}
+	default:
 	}
 	return nil
 }

@@ -14,6 +14,8 @@ import (
 
 // RetryKind is the retry's worker-owned barriers, evaluated at the same
 // serialized cut.
+//
+//sumtype:decl
 type RetryKind interface {
 	isRetryKind()
 }
@@ -184,6 +186,8 @@ func (m DispatchMachine) DetachClaim() DispatchMachine {
 }
 
 // DispatchEvent is an input to Step.
+//
+//sumtype:decl
 type DispatchEvent interface {
 	isDispatchEvent()
 }
@@ -280,6 +284,8 @@ func (DispatchEventCommitted) isDispatchEvent()                {}
 func (DispatchEventJournalCommitted) isDispatchEvent()         {}
 
 // DispatchEffect is an output of Step: what the caller must do next.
+//
+//sumtype:decl
 type DispatchEffect interface {
 	isDispatchEffect()
 }
@@ -407,6 +413,8 @@ func DispatchRecover(durable *DispatchSnapshot) (DispatchMachine, []DispatchEffe
 }
 
 // SubmitResult is the verdict on a submitted command ID.
+//
+//sumtype:decl
 type SubmitResult interface {
 	isSubmitResult()
 }
@@ -422,6 +430,8 @@ func (SubmitResultDuplicate) isSubmitResult() {}
 func (SubmitResultConflict) isSubmitResult()  {}
 
 // InterruptDecision is what to do about an interrupted command.
+//
+//sumtype:decl
 type InterruptDecision interface {
 	isInterruptDecision()
 }
@@ -464,6 +474,7 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			barrierCommandID = ptrTo(command.BarrierCommandID)
 		case RelayCommandReleaseCheckpoint:
 			barrierCommandID = ptrTo(command.BarrierCommandID)
+		default:
 		}
 		kind := RelayCommandKindOf(dispatch.Command)
 		return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandCompleted{

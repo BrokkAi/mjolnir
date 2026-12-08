@@ -110,6 +110,8 @@ func (f *KnownFile) UnmarshalJSON(data []byte) error {
 // KnownFileState is what the daemon mirror holds of a known file: an append
 // log (its length and the hash of its tail), a whole file (its hash) or
 // the pages of a database. Internally tagged by "type".
+//
+//sumtype:decl
 type KnownFileState interface {
 	json.Marshaler
 	isKnownFileState()
@@ -350,6 +352,8 @@ func (c *RepositoryGitCapture) UnmarshalJSON(data []byte) error {
 // GitCapture is the outcome of capturing this worker's checkout. Failed
 // captures inherit the previously published Git part; an initial owned
 // capture must succeed. Internally tagged by "type".
+//
+//sumtype:decl
 type GitCapture interface {
 	json.Marshaler
 	isGitCapture()
@@ -421,6 +425,8 @@ func UnmarshalGitCaptureJSON(data []byte) (GitCapture, error) {
 
 // SyncFileDelta is the change a worker reports for one file. Internally
 // tagged by "type".
+//
+//sumtype:decl
 type SyncFileDelta interface {
 	json.Marshaler
 	isSyncFileDelta()
@@ -503,6 +509,8 @@ func UnmarshalSyncFileDeltaJSON(data []byte) (SyncFileDelta, error) {
 // the pre-44 wire shape. Compression and expansion must run on a blocking
 // thread; expansion has no size cap because both endpoints are trusted mj
 // processes. Serialized untagged; unknown fields are refused.
+//
+//sumtype:decl
 type ProjectMemoryWireTree interface {
 	json.Marshaler
 	isProjectMemoryWireTree()
@@ -1053,6 +1061,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 			if _, deliver := action.Kind.(ProjectMemoryUploadKindDeliver); deliver {
 				return RelayProjectMemoryTurnSyncProtocol
 			}
+		default:
 		}
 		return RelayProjectMemoryTransferProtocol
 	case RelayRequestBeginLiveBaseline, RelayRequestReadLiveBaselinePage, RelayRequestAbortLiveBaseline:
@@ -1089,6 +1098,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		case ReviewerRequestRecordReviewed:
 			return RelayPushReviewProtocol
 		}
+	default:
 	}
 	return RelayMinProtocolVersion
 }
@@ -1714,6 +1724,8 @@ func (v *RelayResponsePayloadReviewBaseSet) UnmarshalJSON(data []byte) error {
 // ProjectMemoryTransferAction is an action carried by the protocol-59
 // connection-only project-memory transfer method. Chunk fields contain
 // standard-base64 encoded serialized bytes.
+//
+//sumtype:decl
 type ProjectMemoryTransferAction interface {
 	json.Marshaler
 	isProjectMemoryTransferAction()
@@ -1851,6 +1863,8 @@ func UnmarshalProjectMemoryTransferActionJSON(data []byte) (ProjectMemoryTransfe
 
 // ProjectMemoryUploadKind is the semantics applied when a complete
 // project-memory upload is committed.
+//
+//sumtype:decl
 type ProjectMemoryUploadKind interface {
 	json.Marshaler
 	isProjectMemoryUploadKind()
@@ -1939,6 +1953,8 @@ func UnmarshalProjectMemoryUploadKindJSON(data []byte) (ProjectMemoryUploadKind,
 
 // ProjectMemoryTransferResult is a result returned by protocol-59
 // project-memory transfer actions.
+//
+//sumtype:decl
 type ProjectMemoryTransferResult interface {
 	json.Marshaler
 	isProjectMemoryTransferResult()
@@ -2091,6 +2107,8 @@ func UnmarshalProjectMemoryTransferResultJSON(data []byte) (ProjectMemoryTransfe
 // RelayRequest is a request on the new controller-to-relay boundary. ACP
 // payloads remain ACP payloads; only durability and queue-control operations
 // are Hel-specific.
+//
+//sumtype:decl
 type RelayRequest interface {
 	json.Marshaler
 	isRelayRequest()
@@ -3373,6 +3391,8 @@ func UnmarshalRelayRequestJSON(data []byte) (RelayRequest, error) {
 }
 
 // ReviewerRequest is a worker-owned repository operation used by the review host.
+//
+//sumtype:decl
 type ReviewerRequest interface {
 	json.Marshaler
 	isReviewerRequest()
@@ -3491,6 +3511,8 @@ func UnmarshalReviewerRequestJSON(data []byte) (ReviewerRequest, error) {
 }
 
 // RelayResponseBody is the flattened outcome of a relay response.
+//
+//sumtype:decl
 type RelayResponseBody interface {
 	json.Marshaler
 	isRelayResponseBody()
@@ -3561,6 +3583,8 @@ func UnmarshalRelayResponseBodyJSON(data []byte) (RelayResponseBody, error) {
 }
 
 // RelayResponsePayload is the successful answer to a RelayRequest.
+//
+//sumtype:decl
 type RelayResponsePayload interface {
 	json.Marshaler
 	isRelayResponsePayload()
@@ -4755,6 +4779,8 @@ func UnmarshalRelayResponsePayloadJSON(data []byte) (RelayResponsePayload, error
 }
 
 // RelayErrorDetail is the structured detail of a relay protocol error.
+//
+//sumtype:decl
 type RelayErrorDetail interface {
 	json.Marshaler
 	isRelayErrorDetail()
@@ -4873,6 +4899,8 @@ func UnmarshalRelayErrorDetailJSON(data []byte) (RelayErrorDetail, error) {
 
 // SuspendBusyReason is why a worker refused ReserveSuspendIdle: the work that
 // would be lost. Internally tagged by "kind".
+//
+//sumtype:decl
 type SuspendBusyReason interface {
 	json.Marshaler
 	fmt.Stringer

@@ -22,6 +22,8 @@ type OutboxRow struct {
 }
 
 // RowEvent is something that can happen to an outbox row.
+//
+//sumtype:decl
 type RowEvent interface {
 	isRowEvent()
 }
@@ -72,6 +74,8 @@ func (RowEventRestore) isRowEvent()        {}
 func (RowEventClear) isRowEvent()          {}
 
 // RowDecision is what ApplyRow decides for a row.
+//
+//sumtype:decl
 type RowDecision interface {
 	isRowDecision()
 }
@@ -310,6 +314,8 @@ type RecipientDelivery struct {
 }
 
 // AttemptResult is what came back from an offered attempt.
+//
+//sumtype:decl
 type AttemptResult interface {
 	isAttemptResult()
 }
@@ -328,6 +334,8 @@ func (AttemptResultDiscarded) isAttemptResult() {}
 func (AttemptResultRetry) isAttemptResult()     {}
 
 // DeliveryEvent is an input to DeliveryStep.
+//
+//sumtype:decl
 type DeliveryEvent interface {
 	isDeliveryEvent()
 }
@@ -385,6 +393,8 @@ func (DeliveryEventRowCommitted) isDeliveryEvent()        {}
 func (DeliveryEventRowCommitFailed) isDeliveryEvent()     {}
 
 // DeliveryEffect is an output of DeliveryStep: what the caller must do next.
+//
+//sumtype:decl
 type DeliveryEffect interface {
 	isDeliveryEffect()
 }
@@ -657,6 +667,7 @@ func DeliveryStep(state *RecipientDelivery, event DeliveryEvent) []DeliveryEffec
 			state.blocked = &key
 			return []DeliveryEffect{DeliveryEffectWait{Key: key}}
 		}
+	default:
 	}
 	return nil
 }

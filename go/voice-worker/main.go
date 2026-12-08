@@ -6,8 +6,8 @@
 // stdin to cancel. The worker writes the captured audio to PATH as a 16 kHz
 // PCM16 WAV file and reports progress as one JSON event per stdout line.
 //
-// The Rust crate depends on mj-core only for its tests, so this binary does
-// not import go/internal/core outside its _test.go files.
+// This is a separate Go module (go/voice-worker) so the cgo audio dependency
+// stays out of the main go/ module; it cannot import go/internal packages.
 package main
 
 import (
@@ -34,6 +34,8 @@ import (
 // Write it with its own MarshalJSON, never through json.Marshal: the
 // encoder re-escapes <, > and & in a Marshaler's output, which serde_json
 // does not.
+//
+//sumtype:decl
 type workerEvent interface {
 	MarshalJSON() ([]byte, error)
 	isWorkerEvent()

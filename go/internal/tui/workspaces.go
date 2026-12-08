@@ -98,6 +98,8 @@ const (
 // WorkspaceManagerView is the page the workspace manager shows. The
 // variants are comparable, so == is Rust's derived PartialEq; GoString is
 // Rust's Debug, which the draft list uses as its identity.
+//
+//sumtype:decl
 type WorkspaceManagerView interface {
 	isWorkspaceManagerView()
 	GoString() string
@@ -1007,6 +1009,7 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 			if manager.selectedDraft != interaction.Index {
 				manager.selectedDraft = interaction.Index
 			}
+		default:
 		}
 	case chat.InteractionActivate[WorkspaceControl]:
 		switch control := interaction.ID; {
@@ -1065,6 +1068,7 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 				next = WorkspaceControlCreate
 			case WorkspaceManagerViewRename:
 				next = WorkspaceControlSave
+			default:
 			}
 			manager.form.Focus(next)
 		case control == WorkspaceControlCreate:

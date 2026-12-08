@@ -188,8 +188,9 @@ func needsPerson(attention *core.SessionAttention) bool {
 	case core.SessionAttentionNeedsInput, core.SessionAttentionImportant, core.SessionAttentionUnread,
 		core.SessionAttentionFailed, core.SessionAttentionUnreachable:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func hasWaitingForm(view *client.RuntimeSessionView) bool {
@@ -336,6 +337,7 @@ func ownVerdict(runtimeArg *client.RuntimeProjection, committed *store.Committed
 		switch *transition {
 		case core.SessionTransitionKindStarting, core.SessionTransitionKindResuming, core.SessionTransitionKindMoving:
 			launching = true
+		default:
 		}
 	}
 	_, hasQuestion := semanticQuestion(runtimeArg, id)
@@ -716,6 +718,7 @@ func projectActivityReviewsBySession(reviews []client.RuntimeReviewView) map[str
 	return grouped
 }
 
+//sumtype:decl
 type interruptTargetKey interface{ isInterruptTargetKey() }
 
 type interruptTargetKeyActivePrompt struct {
@@ -786,6 +789,7 @@ type interruptAdmissionEntry struct {
 	state interruptAdmissionState
 }
 
+//sumtype:decl
 type interruptAdmissionState interface{ isInterruptAdmissionState() }
 
 type interruptAdmissionStateInFlight struct {
@@ -797,6 +801,7 @@ type interruptAdmissionStateAccepted struct{}
 func (interruptAdmissionStateInFlight) isInterruptAdmissionState() {}
 func (interruptAdmissionStateAccepted) isInterruptAdmissionState() {}
 
+//sumtype:decl
 type interruptAdmission interface{ isInterruptAdmission() }
 
 type interruptAdmissionLeader struct {

@@ -29,6 +29,8 @@ import (
 )
 
 // One session's purge, ready for a later command or HTTP surface to render.
+//
+//sumtype:decl
 type PurgeSessionOutcome interface{ isPurgeSessionOutcome() }
 
 type PurgeSessionOutcomePurged struct {
@@ -152,8 +154,10 @@ func reclaimed(outcome PurgeSessionOutcome) uint64 {
 		return outcome.BytesReclaimed
 	case PurgeSessionOutcomeDryRunWouldPurge:
 		return outcome.BytesReclaimed
+	case PurgeSessionOutcomeSkipped, PurgeSessionOutcomeAborted:
+		return 0
 	}
-	return 0
+	panic(fmt.Sprintf("unclassified purge outcome %T", outcome))
 }
 
 func ensureAdmission(admission *core.SessionAdmission, sessionID string) error {

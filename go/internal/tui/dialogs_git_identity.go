@@ -63,6 +63,8 @@ type GitIdentityGate struct {
 
 // GitIdentityResume is the new-session request a check or the dialog holds,
 // continued once the identity is settled.
+//
+//sumtype:decl
 type GitIdentityResume interface {
 	isGitIdentityResume()
 }
@@ -315,6 +317,7 @@ func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentit
 			field = &dialog.name
 		case GitIdentityControlEmail:
 			field = &dialog.email
+		default:
 		}
 		if field != nil {
 			chat.TextFieldApply(field, interaction.Edit)

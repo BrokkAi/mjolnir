@@ -605,10 +605,13 @@ func ErrorReportsMissingNativeSession(harness HarnessKind, nativeSessionID strin
 			}
 		}
 		return false
+	case HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
+		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode:
+		// dsh-acp writes a session's record at `session/new`, before its first
+		// prompt, so a missing one is a real failure.
+		return false
 	}
-	// dsh-acp writes a session's record at `session/new`, before its first
-	// prompt, so a missing one is a real failure.
-	return false
+	panic(fmt.Sprintf("unclassified harness %v", harness))
 }
 
 // agentErrorChain lists err and every error it wraps, depth first, as
@@ -670,6 +673,8 @@ type ClaudeBackgroundTask struct {
 
 // AirTaskUpdate is a change in the adapter-owned AIR background task
 // inventory. Externally tagged on the wire: {"TurnSpawned": {...}}.
+//
+//sumtype:decl
 type AirTaskUpdate interface {
 	isAirTaskUpdate()
 }
@@ -742,6 +747,8 @@ func UnmarshalAirTaskUpdate(data []byte) (AirTaskUpdate, error) {
 }
 
 // RuntimeEvent is internally tagged on the wire by "type" in snake_case.
+//
+//sumtype:decl
 type RuntimeEvent interface {
 	isRuntimeEvent()
 }
@@ -1643,8 +1650,10 @@ func (f *AcpSessionFacts) PlanControl(active bool) (PlanControl, error) {
 		return nil, errors.New("This Codex ACP version does not expose collaboration_mode with plan/default values.")
 	case PlanControlErrorGrokIncompatible:
 		return nil, errors.New("This Grok Build version does not expose compatible plan/default modes.")
+	case PlanControlErrorIncompatible:
+		return nil, errors.New("This ACP harness does not expose compatible plan/default modes.")
 	}
-	return nil, errors.New("This ACP harness does not expose compatible plan/default modes.")
+	panic(fmt.Sprintf("unclassified plan control error %d", *failure))
 }
 
 // PlanReviewAnswer reads the action and the optional revision feedback out of

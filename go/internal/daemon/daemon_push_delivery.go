@@ -24,6 +24,7 @@ import (
 
 type notificationInputs = *map[string]store.PushEntry
 
+//sumtype:decl
 type notificationObservation interface{ isNotificationObservation() }
 
 type notificationObservationUnchanged struct{}
@@ -188,6 +189,7 @@ func runAlerts(ctx context.Context, state *RuntimeState, cancellation context.Co
 				return nil
 			}
 			continue
+		default:
 		}
 		backoff = alertRetryFirst
 		if observed, ok := changed.(notificationObservationObserved); ok {

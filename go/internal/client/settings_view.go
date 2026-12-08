@@ -151,6 +151,8 @@ func (r *SettingsRow) UnmarshalJSON(data []byte) error {
 
 // SettingsControl is how a row is edited. Internally tagged on `control`,
 // snake_case.
+//
+//sumtype:decl
 type SettingsControl interface {
 	isSettingsControl()
 }
@@ -326,6 +328,8 @@ func (c *SettingsChoice) UnmarshalJSON(data []byte) error {
 // SettingsEdit is an edit a surface asks for, addressed by the path of the
 // row or page it came from. Internally tagged on `kind`, snake_case; unknown
 // fields are refused.
+//
+//sumtype:decl
 type SettingsEdit interface {
 	isSettingsEdit()
 }
@@ -755,6 +759,7 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 				}
 				return stay(nil), nil
 			}
+		default:
 		}
 		return EditResult{}, settingsError("This setting cannot be changed that way here.")
 	case SettingsEditToggle:

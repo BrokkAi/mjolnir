@@ -54,7 +54,7 @@ func liveSyncResponse(relay *RelayCell, envelope core.RelayRequestEnvelope, acti
 			payload, err = readLiveSyncRequest(request, active)
 		case core.RelayRequestReleaseSync:
 			payload, err = releaseLiveSyncRequest(request, active)
-		default:
+		case core.RelayRequestAbortLiveBaseline, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestReserveIdle, core.RelayRequestReserveSuspendIdle, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
 			panic("a live sync response was asked for another request")
 		}
 		if err != nil {
@@ -818,6 +818,7 @@ func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelo
 		mutatesMemory = true
 	case core.RelayRequestProjectMemoryTransfer:
 		mutatesMemory = projectMemoryTransferMutates(request.Action)
+	default:
 	}
 	unixNotifyOne(endpoint.ioRequested)
 	ioBlock := endpoint.ioBlock
@@ -919,6 +920,8 @@ type connectionProjectMemoryTransfer struct {
 // activeProjectMemoryTransfer is a connection's transfer in progress; nil is
 // Rust's None variant, the default. Variants are held as pointers, so a page
 // read or an appended chunk updates the active transfer in place.
+//
+//sumtype:decl
 type activeProjectMemoryTransfer interface{ isActiveProjectMemoryTransfer() }
 
 type activeProjectMemoryTransferDownload struct {
@@ -1257,8 +1260,9 @@ func applyProjectMemoryRequest(memory *core.ProjectMemoryLaunchConfig, request c
 		return core.RelayResponsePayloadProjectMemoryTreeReplaced{
 			Outcome: core.ReplicaReplaceOutcomeReplaced,
 		}, nil
+	default:
+		return nil, fmt.Errorf("%s is not a project memory request", core.RelayRequestMethodName(request))
 	}
-	return nil, fmt.Errorf("%s is not a project memory request", core.RelayRequestMethodName(request))
 }
 
 // applyCredentialRequest applies request with the GitHub token in the
@@ -1409,8 +1413,9 @@ func applyCredentialRequestAt(endpoint *CredentialEndpoint, githubTokenPath stri
 		}
 		absent := core.GithubTokenSnapshotAbsent()
 		return githubTokenStatePayload(&absent), nil
+	default:
+		return nil, fmt.Errorf("%s is not a credential, GitHub token, or skills request", core.RelayRequestMethodName(request))
 	}
-	return nil, fmt.Errorf("%s is not a credential, GitHub token, or skills request", core.RelayRequestMethodName(request))
 }
 
 func skillsStatePayload(state *core.SkillsSyncState) core.RelayResponsePayload {

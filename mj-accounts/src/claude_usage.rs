@@ -5,15 +5,15 @@
 //! this module independent from the UI state machine so the parser can be
 //! tested against captured command output without spawning `claude`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use mj_core::credentials::{
     Admission, GrantFacts, RefreshDecision, RefreshRule, Refusal, exchange_renewed,
-    refresh_decision, refresh_due_at,
+    refresh_decision, refresh_due_at, refresh_token_fingerprint,
 };
 use serde_json::Value;
 
@@ -57,6 +57,10 @@ pub enum ClaudeUsageError {
     NotSignedIn,
     LoginExpired,
     Refresh(String),
+    /// The provider refused the refresh token: HTTP 400, 401 or 403 from the
+    /// exchange, or Claude Code's warning that the token was consumed. The
+    /// same token is not sent again until the stored login changes.
+    RefreshRefused(RefusalKind, String),
     Query(String),
     Parse,
     /// The endpoint answered 429. The delay is what `Retry-After` asked for,
@@ -70,12 +74,26 @@ impl fmt::Display for ClaudeUsageError {
             Self::TimedOut => write!(f, "claude /usage timed out"),
             Self::NotSignedIn => write!(f, "Claude Code is not signed in"),
             Self::LoginExpired => write!(f, "{LOGIN_EXPIRED}"),
-            Self::Refresh(error) => write!(f, "refresh Claude login: {error}"),
+            Self::Refresh(error) | Self::RefreshRefused(_, error) => {
+                write!(f, "refresh Claude login: {error}")
+            }
             Self::Query(error) => write!(f, "query Claude usage: {error}"),
             Self::Parse => write!(f, "could not parse claude /usage output"),
             Self::RateLimited(_) => write!(f, "rate limited"),
         }
     }
+}
+
+/// How the provider refused a refresh token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalKind {
+    /// The token exchange answered this HTTP status: 400, 401 or 403. The
+    /// status alone does not say why (a spent or revoked grant, and a rejected
+    /// client ID, answer alike).
+    Http(u16),
+    /// The exchange succeeded and the organization's sign-in policy refused the
+    /// new login, which consumed the refresh token.
+    SignInPolicy,
 }
 
 /// Whether the usage query asks the CLI directly: macOS, where the login lives
@@ -111,6 +129,9 @@ pub async fn query(
     environment: HashMap<String, String>,
 ) -> Result<ClaudeUsageReport, ClaudeUsageError> {
     if queries_through_cli() {
+        // Master's behaviour, unchanged: the CLI runs with no check of the slot's
+        // refusal record, so inside Claude Code's own 5-minute refresh window it
+        // is a second refresher (#1861).
         let program = ClaudeLauncher::Managed.locate(&environment).await?;
         let executor = Arc::new(CancellableProcessExecutor::with_timeout(CLI_USAGE_TIMEOUT));
         let _cancel = executor.cancel_on_drop();
@@ -251,44 +272,68 @@ async fn query_with_runtime(
         .timeout(USAGE_TIMEOUT)
         .build()
         .map_err(|error| ClaudeUsageError::Query(error.to_string()))?;
-    let credentials = read_credentials(&home).await?;
-    match oauth_access_token(&credentials, mj_core::clock::epoch_millis()) {
-        Ok(token) => match query_api(&client, usage_url, token, &credentials).await {
-            Err(ClaudeUsageError::LoginExpired) if oauth_has_refresh_token(&credentials) => {
-                refresh_and_retry(
-                    &client,
-                    usage_url,
-                    home,
-                    environment,
-                    executor,
-                    Some(token.to_owned()),
-                    launcher,
-                )
-                .await
-            }
-            result => result,
+    // The slot's owner reads the stored login: it alone classifies it, so a
+    // sign-out seen here ends the refusal record, and a read that fails keeps
+    // it. It also renews a login that expired, so the probe acts only on what
+    // the owner returned.
+    let found = renew_login(
+        &LoginSource::File { home: home.clone() },
+        Reason::Usage {
+            rejected_token: None,
         },
-        Err(ClaudeUsageError::LoginExpired) if oauth_has_refresh_token(&credentials) => {
+        mj_core::clock::epoch_millis(),
+        environment.clone(),
+        executor.clone(),
+        &launcher,
+        crate::upgrade::gate(),
+    )
+    .await?;
+    // Whether this probe has already spent the refresh token: the owner's own
+    // answer, so the retry below can exchange only when it has not.
+    let (credentials, exchanged) = match found {
+        Found::Renewed {
+            by_this_call,
+            credentials,
+        } => (credentials, by_this_call),
+        Found::Current { credentials, .. } | Found::NotRefreshable { credentials } => {
+            (credentials, false)
+        }
+        Found::NotSignedIn => return Err(ClaudeUsageError::NotSignedIn),
+        // Expired and nothing to renew it with: no request to the endpoint.
+        Found::Expired => return Err(ClaudeUsageError::LoginExpired),
+        Found::Deferred => {
+            return Err(ClaudeUsageError::Refresh(
+                "the login renewal waits for the daemon handoff".into(),
+            ));
+        }
+        Found::Refused(kind) => {
+            return Err(ClaudeUsageError::RefreshRefused(
+                kind,
+                kind.describe().to_owned(),
+            ));
+        }
+    };
+    // The login the owner returned is used as it is: if its token has expired
+    // meanwhile, the endpoint's 401 or 403 says so, and the retry renews at
+    // most once per probe.
+    let token = stored_access_token(&credentials)?;
+    match query_api(&client, usage_url, token, &credentials).await {
+        Err(ClaudeUsageError::LoginExpired)
+            if !exchanged && oauth_has_refresh_token(&credentials) =>
+        {
             refresh_and_retry(
                 &client,
                 usage_url,
                 home,
                 environment,
                 executor,
-                None,
+                Some(token.to_owned()),
                 launcher,
             )
             .await
         }
-        Err(error) => Err(error),
+        result => result,
     }
-}
-
-async fn read_credentials(home: &std::path::Path) -> Result<Value, ClaudeUsageError> {
-    let credentials = tokio::fs::read(home.join(".credentials.json"))
-        .await
-        .map_err(|_| ClaudeUsageError::NotSignedIn)?;
-    serde_json::from_slice(&credentials).map_err(|_| ClaudeUsageError::NotSignedIn)
 }
 
 async fn query_api(
@@ -452,67 +497,44 @@ async fn refresh_and_retry(
     rejected_token: Option<String>,
     launcher: ClaudeLauncher,
 ) -> Result<ClaudeUsageReport, ClaudeUsageError> {
-    let program = launcher.locate(&environment).await?;
-    // Held until the renewal has persisted the new login, even if this
-    // future is dropped (see `run_claude_refresh`).
-    let admission = admit_renewal(crate::upgrade::gate())?;
+    // The usage query renews through the same owner as the daemon's scheduled
+    // check: one function per login slot may spend this refresh token.
     let source = LoginSource::File { home: home.clone() };
-    let locks = source.lock().await?;
-    let active = read_credentials(&home).await?;
-    // A usage request renews no earlier than it must: the login it reads again
-    // under the lock is reused unless it expired, was refused or has no token.
-    let now_ms = mj_core::clock::epoch_millis();
-    let rule = RefreshRule::AT_EXPIRY;
-    let facts = |credentials: &Value, refusal: Refusal| GrantFacts {
-        refreshable: true,
-        expires_at_ms: credentials.get("claudeAiOauth").and_then(oauth_expires_at),
-        lifetime_ms: None,
-        refusal,
-    };
-    // This request got here because the login was expired or refused.
-    let first = GrantFacts {
-        refusal: Refusal::Refused,
-        ..facts(&active, Refusal::Refused)
-    };
-    let token = oauth_access_token(&active, now_ms).ok();
-    let refusal = match token {
-        Some(token) if rejected_token.as_deref() != Some(token) => Refusal::None,
-        _ => Refusal::Refused,
-    };
-    match refresh_decision(
-        rule,
-        &first,
-        now_ms,
-        Admission::Open,
-        Some(&facts(&active, refusal)),
-    ) {
-        RefreshDecision::Reuse => {
-            let token = token.ok_or_else(|| {
-                ClaudeUsageError::Refresh("the reread login has no usable access token".into())
-            })?;
-            drop(locks);
-            return query_api(client, usage_url, token, &active).await;
-        }
-        RefreshDecision::Exchange => {}
-        RefreshDecision::Wait { .. } | RefreshDecision::Lock | RefreshDecision::Defer(_) => {
-            return Err(ClaudeUsageError::Refresh(
-                "the renewal decision did not follow the lock".into(),
-            ));
-        }
-    }
-    let credentials = renew_locked(
-        active,
+    let found = renew_login(
         &source,
+        Reason::Usage {
+            rejected_token: rejected_token.as_deref(),
+        },
+        mj_core::clock::epoch_millis(),
         environment,
         executor,
-        Renewal {
-            _locks: locks,
-            _admission: admission,
-            program,
-        },
+        &launcher,
+        crate::upgrade::gate(),
     )
     .await?;
-    let token = oauth_access_token(&credentials, mj_core::clock::epoch_millis())
+    let credentials = match found {
+        Found::Renewed { credentials, .. } => credentials,
+        // Not due after all: another process replaced the login first.
+        Found::Current { credentials, .. } => credentials,
+        Found::NotSignedIn => return Err(ClaudeUsageError::NotSignedIn),
+        Found::NotRefreshable { .. } | Found::Expired => {
+            return Err(ClaudeUsageError::Refresh(
+                "the login has no refresh token to renew".into(),
+            ));
+        }
+        Found::Deferred => {
+            return Err(ClaudeUsageError::Refresh(
+                "the login renewal waits for the daemon handoff".into(),
+            ));
+        }
+        Found::Refused(kind) => {
+            return Err(ClaudeUsageError::RefreshRefused(
+                kind,
+                kind.describe().to_owned(),
+            ));
+        }
+    };
+    let token = stored_access_token(&credentials)
         .map_err(|error| ClaudeUsageError::Refresh(error.to_string()))?;
     query_api(client, usage_url, token, &credentials).await
 }
@@ -528,6 +550,9 @@ pub fn grant_due_at(expires_at_ms: i64) -> i64 {
             expires_at_ms: Some(expires_at_ms),
             lifetime_ms: None,
             refusal: Refusal::None,
+            access_present: true,
+            refresh_fingerprint: None,
+            refused_fingerprint: None,
         },
     )
     .unwrap_or(i64::MAX)
@@ -549,6 +574,9 @@ pub enum GrantRefresh {
     /// Due, but a daemon handoff is waiting. The renewal did not start; the
     /// next daemon decides again from the file.
     Deferred,
+    /// The provider refused this login's refresh token, now or on an earlier
+    /// check. It is not sent again until the stored login changes.
+    Refused { kind: RefusalKind },
     /// The login was renewed, by this call or by another daemon that held the
     /// native lock first. `expires_at_ms` is the new expiry.
     Renewed {
@@ -560,7 +588,7 @@ pub enum GrantRefresh {
 pub struct GrantRefreshTrigger<'a> {
     pub now_ms: i64,
     /// Identity of the access token used by the authentication-failed turn.
-    pub rejected_logins: &'a std::collections::BTreeSet<String>,
+    pub rejected_logins: &'a BTreeSet<String>,
 }
 
 /// Renew the profile's login when refused or when less than
@@ -577,54 +605,352 @@ pub async fn refresh_grant_if_due(
     gate: &Arc<crate::upgrade::Gate>,
     trigger: GrantRefreshTrigger<'_>,
 ) -> Result<GrantRefresh, ClaudeUsageError> {
-    let GrantRefreshTrigger {
-        now_ms,
-        rejected_logins,
-    } = trigger;
-    let rule = claude_refresh_rule();
+    let found = renew_login(
+        &source,
+        Reason::Scheduled {
+            rejected_logins: trigger.rejected_logins,
+        },
+        trigger.now_ms,
+        environment,
+        executor,
+        launcher,
+        gate,
+    )
+    .await?;
+    Ok(match found {
+        Found::NotSignedIn | Found::NotRefreshable { .. } | Found::Expired => {
+            GrantRefresh::NotRefreshable
+        }
+        Found::Current { due_at_ms, .. } => GrantRefresh::Current { due_at_ms },
+        Found::Deferred => GrantRefresh::Deferred,
+        Found::Refused(kind) => GrantRefresh::Refused { kind },
+        Found::Renewed {
+            by_this_call,
+            credentials,
+        } => GrantRefresh::Renewed {
+            by_this_call,
+            expires_at_ms: credentials.get("claudeAiOauth").and_then(oauth_expires_at),
+        },
+    })
+}
+
+/// Why a renewal is asked for: it sets the rule and the evidence of refusal.
+#[derive(Clone, Copy)]
+enum Reason<'a> {
+    /// The daemon's scheduled check: due ahead of expiry, or when a session's
+    /// turn was refused on this login.
+    Scheduled {
+        rejected_logins: &'a BTreeSet<String>,
+    },
+    /// A usage request found the login expired or refused.
+    Usage { rejected_token: Option<&'a str> },
+}
+
+/// What the renewal owner found.
+enum Found {
+    /// The login is confirmed missing: a sign-out, which ends the slot's
+    /// refusal record.
+    NotSignedIn,
+    /// This process cannot renew the login (no refresh token, or no expiry to
+    /// go by) and its access token has not expired. It is the login as the
+    /// owner read it.
+    NotRefreshable {
+        credentials: Value,
+    },
+    /// The login holds no refresh token and its access token has expired, by
+    /// the one expiry rule ([`oauth_access_token`]): nothing can renew it, and
+    /// it is no use to ask the endpoint.
+    Expired,
+    Current {
+        due_at_ms: i64,
+        credentials: Value,
+    },
+    Deferred,
+    Renewed {
+        by_this_call: bool,
+        credentials: Value,
+    },
+    Refused(RefusalKind),
+}
+
+impl RefusalKind {
+    /// What the usage error and the log say, without anything the provider sent.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Http(400) => "the provider refused the refresh token (HTTP 400)",
+            Self::Http(401) => "the provider refused the refresh token (HTTP 401)",
+            Self::Http(_) => "the provider refused the refresh token (HTTP 403)",
+            Self::SignInPolicy => {
+                "the provider's sign-in policy refused the renewed login, which consumed the refresh token"
+            }
+        }
+    }
+}
+
+/// A login slot: who may renew it, and the one record of it. The record is the
+/// refresh token the provider refused, and how; it lives in this process's
+/// memory, so a restarted daemon (an upgrade that fixed a client ID, say) tries
+/// once more and records it again.
+#[derive(Default)]
+struct Slot {
+    /// Held by whoever is renewing. An owned guard moves into the blocking
+    /// work that runs `claude auth login`, so the renewal outlives a caller
+    /// that is dropped, and its outcome is recorded before the slot is free.
+    owner: Arc<tokio::sync::Mutex<()>>,
+    record: std::sync::Mutex<Record>,
+}
+
+/// The refusal record, with a version that grows on every change. A reader
+/// that observes the stored login snapshots the version first and may change
+/// the record afterwards only if the version is still the one it saw: an
+/// observation that another change overtook (a refusal recorded for a newer
+/// login while this read was in flight) cannot change the record. The lock is
+/// held for the snapshot and the compare-and-change, never across a read of
+/// the login.
+#[derive(Default)]
+struct Record {
+    refused: Option<(u64, RefusalKind)>,
+    version: u64,
+}
+
+impl Slot {
+    fn version(&self) -> u64 {
+        self.record.lock().expect("slot record poisoned").version
+    }
+
+    /// The refusal as it stands now: the token and how it was refused, read
+    /// together so an answer built from it agrees with itself.
+    fn refused(&self) -> Option<(u64, RefusalKind)> {
+        self.record.lock().expect("slot record poisoned").refused
+    }
+
+    /// Set the record, whatever it was: for the exchange's own outcome and for
+    /// tests. Every change bumps the version.
+    fn set_refused(&self, refused: Option<(u64, RefusalKind)>) {
+        let mut record = self.record.lock().expect("slot record poisoned");
+        record.refused = refused;
+        record.version += 1;
+    }
+
+    /// A login confirmed missing ends the record, if nothing changed it since
+    /// `seen`, the version before the read.
+    fn end_record_on_sign_out(&self, seen: u64) {
+        let mut record = self.record.lock().expect("slot record poisoned");
+        if record.version == seen && record.refused.is_some() {
+            record.refused = None;
+            record.version += 1;
+        }
+    }
+
+    /// A changed login is not the one that was refused: the record ends, if
+    /// nothing changed it since `seen`, the version before the read.
+    fn end_record_if_login_changed(&self, seen: u64, current: Option<u64>) {
+        let mut record = self.record.lock().expect("slot record poisoned");
+        if record.version == seen
+            && record
+                .refused
+                .is_some_and(|(refused, _)| Some(refused) != current)
+        {
+            record.refused = None;
+            record.version += 1;
+        }
+    }
+
+    /// What the exchange left: a refusal is recorded against the token that was
+    /// spent, a success ends the record, and a failure that is not a refusal
+    /// (a network error, a server error) leaves it as it was.
+    fn record(&self, output: &anyhow::Result<CommandOutput>, spent: Option<u64>) {
+        let Ok(output) = output else { return };
+        match refresh_outcome(output) {
+            Ok(()) => self.set_refused(None),
+            Err(ClaudeUsageError::RefreshRefused(kind, _)) => {
+                self.set_refused(spent.map(|fingerprint| (fingerprint, kind)));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+type Slots = std::sync::Mutex<HashMap<PathBuf, Arc<Slot>>>;
+
+static SLOTS: OnceLock<Slots> = OnceLock::new();
+
+/// The slot's record, keyed by the canonical directory of its credential file,
+/// the one `lock_slot` names: two profile ids on one home share it. Holding
+/// its lock is holding the slot's renewal: the daemon has one place that can
+/// spend a Claude refresh token, whichever path asked.
+async fn slot_record(source: &LoginSource) -> Result<Arc<Slot>, ClaudeUsageError> {
+    let marker = source.marker();
+    let directory = marker.parent().map(PathBuf::from).unwrap_or_default();
+    let canonical = tokio::fs::canonicalize(&directory)
+        .await
+        .unwrap_or(directory);
+    let key = mj_core::credentials::lock_slot(mj_core::config::HarnessKind::Claude, &canonical)
+        .map(|spec| spec.home)
+        .unwrap_or(canonical);
+    let mut slots = SLOTS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("login slots poisoned");
+    Ok(slots.entry(key).or_default().clone())
+}
+
+/// The slot's only renewer: finds the slot, then [`renew_slot`] does the work.
+async fn renew_login(
+    source: &LoginSource,
+    reason: Reason<'_>,
+    now_ms: i64,
+    environment: HashMap<String, String>,
+    executor: Arc<dyn CommandExecutor + Send + Sync>,
+    launcher: &ClaudeLauncher,
+    gate: &Arc<crate::upgrade::Gate>,
+) -> Result<Found, ClaudeUsageError> {
+    // `now_ms` was sampled by the caller just before this call: the time since
+    // is counted from here, so a wait for the slot is counted too.
     let started = std::time::Instant::now();
+    let slot = slot_record(source).await?;
+    renew_slot(
+        &slot,
+        source,
+        reason,
+        Clock { now_ms, started },
+        environment,
+        executor,
+        launcher,
+        gate,
+    )
+    .await
+}
+
+/// The caller's reading of the clock, and how long ago it was taken.
+#[derive(Clone, Copy)]
+struct Clock {
+    now_ms: i64,
+    started: std::time::Instant,
+}
+
+impl Clock {
+    /// Now, by the caller's clock plus the time since it was read.
+    fn now(&self) -> i64 {
+        self.now_ms
+            .saturating_add(i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX))
+    }
+}
+
+/// The one owner of exchange decisions: all callers, the scheduled check and
+/// the usage query, go through here. It reads the stored login and decides
+/// with no exclusive hold; only a verdict that needs an exchange (due, and not
+/// refused) takes the slot, then the native locks, rereads, decides again under
+/// them, exchanges, and records the outcome. A read that needs no exchange does
+/// not wait for a renewal that is running: a probe that finds a valid access
+/// token uses it, which is as good as it was when that renewal began.
+#[allow(clippy::too_many_arguments)]
+async fn renew_slot(
+    slot: &Arc<Slot>,
+    source: &LoginSource,
+    reason: Reason<'_>,
+    clock: Clock,
+    environment: HashMap<String, String>,
+    executor: Arc<dyn CommandExecutor + Send + Sync>,
+    launcher: &ClaudeLauncher,
+    gate: &Arc<crate::upgrade::Gate>,
+) -> Result<Found, ClaudeUsageError> {
+    let rule = match reason {
+        Reason::Scheduled { .. } => claude_refresh_rule(),
+        Reason::Usage { .. } => RefreshRule::AT_EXPIRY,
+    };
     // Whether this process could spend the login, and when it is due. A
-    // refresh token the login lacks, or an expiry it does not name, leaves
-    // nothing to renew.
-    let facts = |credentials: &Value, at_ms: i64| -> GrantFacts {
+    // refresh token the login lacks, or (for the scheduled check) an expiry it
+    // does not name, leaves nothing to renew.
+    let facts = |credentials: &Value, at_ms: i64, refused: Option<u64>| -> GrantFacts {
         let expires_at_ms = credentials.get("claudeAiOauth").and_then(oauth_expires_at);
-        let refused = oauth_access_token(credentials, at_ms)
-            .ok()
-            .is_some_and(|token| {
+        let token = oauth_access_token(credentials, at_ms).ok();
+        let access_refused = match reason {
+            Reason::Scheduled { rejected_logins } => token.is_some_and(|token| {
                 rejected_logins.contains(&mj_core::credentials::credential_fingerprint(
                     token.as_bytes(),
                 ))
-            });
+            }),
+            Reason::Usage { rejected_token } => token.is_none() || token == rejected_token,
+        };
         GrantFacts {
-            refreshable: oauth_has_refresh_token(credentials) && expires_at_ms.is_some(),
+            refreshable: oauth_has_refresh_token(credentials)
+                && (expires_at_ms.is_some() || matches!(reason, Reason::Usage { .. })),
             expires_at_ms,
             lifetime_ms: None,
-            refusal: if refused {
+            refusal: if access_refused {
                 Refusal::Refused
             } else {
                 Refusal::None
             },
+            access_present: credentials
+                .pointer("/claudeAiOauth/accessToken")
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.is_empty()),
+            refresh_fingerprint: exchange_fingerprint(credentials),
+            refused_fingerprint: refused,
         }
     };
-    let credentials = match source.read().await {
-        Ok(credentials) => credentials,
-        Err(ClaudeUsageError::NotSignedIn) => return Ok(GrantRefresh::NotRefreshable),
-        Err(error) => return Err(error),
+    // The record's own short lock covers its changes; the exclusive hold is
+    // for exchanging. The version is taken before the read: what this read saw
+    // may change the record only if nothing else has since. A login confirmed
+    // missing is a sign-out: the record of its refusal ends with it. A read
+    // that merely failed keeps the record, because the refused token may still
+    // be stored.
+    let seen = slot.version();
+    let credentials = match source.read_stored().await? {
+        Some(credentials) => credentials,
+        None => {
+            slot.end_record_on_sign_out(seen);
+            return Ok(Found::NotSignedIn);
+        }
     };
-    let first = facts(&credentials, now_ms);
-    match refresh_decision(rule, &first, now_ms, Admission::Open, None) {
-        RefreshDecision::Wait { due_at_ms: None } => return Ok(GrantRefresh::NotRefreshable),
+    // Every decision is judged at the moment of the read it uses, after any
+    // wait for the slot and for the locks.
+    let first_ms = clock.now();
+    slot.end_record_if_login_changed(
+        seen,
+        facts(&credentials, first_ms, None).refresh_fingerprint,
+    );
+    // One read of the record serves the decision and the answer built from it.
+    let record = slot.refused();
+    let refusal_kind =
+        |record: Option<(u64, RefusalKind)>| record.map_or(RefusalKind::Http(0), |(_, kind)| kind);
+    let first = facts(
+        &credentials,
+        first_ms,
+        record.map(|(fingerprint, _)| fingerprint),
+    );
+    match refresh_decision(rule, &first, first_ms, Admission::Open, None) {
+        RefreshDecision::Wait { due_at_ms: None } => {
+            return Ok(unrenewable(credentials, first_ms));
+        }
         RefreshDecision::Wait {
             due_at_ms: Some(due_at_ms),
-        } => return Ok(GrantRefresh::Current { due_at_ms }),
+        } => {
+            return Ok(Found::Current {
+                due_at_ms,
+                credentials,
+            });
+        }
+        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind(record))),
+        // A usage request takes a login it can use as it finds it.
+        RefreshDecision::Reuse => {
+            return Ok(Found::Renewed {
+                by_this_call: false,
+                credentials,
+            });
+        }
         RefreshDecision::Lock => {}
-        RefreshDecision::Defer(_) | RefreshDecision::Reuse | RefreshDecision::Exchange => {
+        RefreshDecision::Defer(_) | RefreshDecision::Exchange => {
             return Err(ClaudeUsageError::Refresh(
                 "the renewal decision skipped the lock".into(),
             ));
         }
     }
-    // Due. Find a runnable `claude` first: with none, say so on every attempt
+    // An exchange is needed: now the exclusive hold, for the rest of the step.
+    let ownership = slot.owner.clone().lock_owned().await;
+    // Find a runnable `claude` first: with none, say so on every attempt
     // rather than strip copies nothing can renew.
     let program = launcher.locate(&environment).await?;
     // Admission covers the exchange only, from here until the new login is
@@ -635,33 +961,40 @@ pub async fn refresh_grant_if_due(
         Err(error) => {
             tracing::debug!(%error, "deferring the Claude login renewal until after the daemon handoff");
             // The gate refused: the decision names the deferral.
-            return match refresh_decision(rule, &first, now_ms, Admission::Draining, None) {
-                RefreshDecision::Defer(_) => Ok(GrantRefresh::Deferred),
+            return match refresh_decision(rule, &first, clock.now(), Admission::Draining, None) {
+                RefreshDecision::Defer(_) => Ok(Found::Deferred),
                 _ => Err(error),
             };
         }
     };
     let locks = source.lock().await?;
-    let active = source.read().await?;
-    // The wait for the lock took time: the reread login is judged at the moment
-    // it was read, not at the moment the check began.
-    let locked_ms = now_ms.saturating_add(started.elapsed().as_millis() as i64);
-    match refresh_decision(
-        rule,
-        &first,
+    let seen = slot.version();
+    let Some(active) = source.read_stored().await? else {
+        // Signed out while this check waited for the lock.
+        slot.end_record_on_sign_out(seen);
+        return Ok(Found::NotSignedIn);
+    };
+    // The waits for the slot and for the lock took time: the reread login is
+    // judged at the moment it was read, not at the moment the check began, and
+    // a renewal that held the slot meanwhile may have changed it.
+    let locked_ms = clock.now();
+    slot.end_record_if_login_changed(seen, facts(&active, locked_ms, None).refresh_fingerprint);
+    let record = slot.refused();
+    let locked = facts(
+        &active,
         locked_ms,
-        Admission::Open,
-        Some(&facts(&active, locked_ms)),
-    ) {
-        RefreshDecision::Wait { .. } => return Ok(GrantRefresh::NotRefreshable),
+        record.map(|(fingerprint, _)| fingerprint),
+    );
+    match refresh_decision(rule, &first, locked_ms, Admission::Open, Some(&locked)) {
+        RefreshDecision::Wait { .. } => return Ok(unrenewable(active, locked_ms)),
+        // Another daemon or Claude Code renewed it while this one waited.
         RefreshDecision::Reuse => {
-            // Another daemon or Claude Code renewed it while this one waited.
-            let expires_at_ms = active.get("claudeAiOauth").and_then(oauth_expires_at);
-            return Ok(GrantRefresh::Renewed {
+            return Ok(Found::Renewed {
                 by_this_call: false,
-                expires_at_ms,
+                credentials: active,
             });
         }
+        RefreshDecision::Refused => return Ok(Found::Refused(refusal_kind(record))),
         RefreshDecision::Exchange => {}
         RefreshDecision::Lock | RefreshDecision::Defer(_) => {
             return Err(ClaudeUsageError::Refresh(
@@ -669,16 +1002,29 @@ pub async fn refresh_grant_if_due(
             ));
         }
     }
+    let spent = locked.refresh_fingerprint;
+    // The slot and the native locks move into the renewal task, which keeps
+    // them through the reread and the outcome; admission goes to the exchange
+    // subprocess alone and ends when it is reaped.
     let renewal = Renewal {
         _locks: locks,
-        _admission: admission,
+        _ownership: ownership,
+        slot: Arc::clone(slot),
+        spent,
         program,
     };
-    let renewed = renew_locked(active, &source, environment, executor, renewal).await?;
-    Ok(GrantRefresh::Renewed {
-        by_this_call: true,
-        expires_at_ms: renewed.get("claudeAiOauth").and_then(oauth_expires_at),
-    })
+    match renew_locked(active, source, environment, executor, renewal, admission).await {
+        Ok(credentials) => Ok(Found::Renewed {
+            by_this_call: true,
+            credentials,
+        }),
+        // The provider refused the token; the exchange already recorded it.
+        Err(ClaudeUsageError::RefreshRefused(kind, error)) if spent.is_some() => {
+            tracing::warn!(%error, "the provider refused the Claude refresh token; it is not sent again until the login changes");
+            Ok(Found::Refused(kind))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Where the login a renewal works on is kept, and how Claude Code is told to
@@ -699,26 +1045,73 @@ pub enum LoginSource {
 }
 
 impl LoginSource {
-    /// Take the native refresh locks every writer of this login takes.
-    async fn lock(&self) -> Result<mj_core::credentials::CredentialWriteGuard, ClaudeUsageError> {
-        let marker = match self {
+    /// Where the Claude profile at `home` keeps its login on this host, for the
+    /// scheduled renewal. A Keychain login names its slot by the credential
+    /// file under `~/.claude`, whatever profile asked.
+    pub fn of_profile(home: &std::path::Path) -> Result<Self, ClaudeUsageError> {
+        match mj_core::config::HarnessKind::Claude
+            .login_store(mj_core::config::HarnessHost::current(), home)
+        {
+            mj_core::config::HarnessLoginStore::MacKeychain => Ok(Self::Keychain {
+                lock_marker: mj_core::config::HarnessLoginStore::MacKeychain
+                    .lock_marker()
+                    .map_err(|error| {
+                        ClaudeUsageError::Refresh(format!(
+                            "could not find where Claude Code locks the Keychain login: {error:#}"
+                        ))
+                    })?,
+                // `security` can wait on a Keychain prompt; the same bound as
+                // the other host lookups. A login exchange runs under no
+                // deadline.
+                security: Arc::new(crate::targets::BoundedProcessExecutor::new(
+                    crate::harness_auth::KEYCHAIN_READ_TIMEOUT,
+                )),
+            }),
+            mj_core::config::HarnessLoginStore::File { .. } => Ok(Self::File {
+                home: home.to_path_buf(),
+            }),
+        }
+    }
+
+    /// The credential file whose directory names the slot and carries its locks.
+    fn marker(&self) -> PathBuf {
+        match self {
             Self::File { home } => home.join(".credentials.json"),
             Self::Keychain { lock_marker, .. } => lock_marker.clone(),
-        };
+        }
+    }
+
+    /// Take the native refresh locks every writer of this login takes.
+    async fn lock(&self) -> Result<mj_core::credentials::CredentialWriteGuard, ClaudeUsageError> {
         mj_core::credentials::CredentialWriteGuard::acquire(
             mj_core::config::HarnessKind::Claude,
-            &marker,
+            &self.marker(),
         )
         .await
         .map_err(|error| ClaudeUsageError::Refresh(error.to_string()))
     }
 
-    /// The login as it is now. A Keychain that cannot be read is an error,
-    /// never "not signed in": a renewal spends the refresh token, and one
-    /// started on a login that merely could not be read would lose the grant.
-    async fn read(&self) -> Result<Value, ClaudeUsageError> {
+    /// The login as it is stored, told apart from a login that could not be
+    /// read: `None` only when it is confirmed missing (no credential file, or
+    /// no Keychain item), which is a sign-out. A read that failed, an unreadable
+    /// Keychain or a document that does not parse is an error: the stored login
+    /// may be there still. A Keychain that cannot be read is never "not signed
+    /// in" either: a renewal spends the refresh token, and one started on a
+    /// login that merely could not be read would lose the grant.
+    async fn read_stored(&self) -> Result<Option<Value>, ClaudeUsageError> {
+        let not_json =
+            || ClaudeUsageError::Refresh("the stored Claude login is not valid JSON".into());
         match self {
-            Self::File { home } => read_credentials(home).await,
+            Self::File { home } => match tokio::fs::read(home.join(".credentials.json")).await {
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .map(Some)
+                    .map_err(|_| not_json()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(ClaudeUsageError::Refresh(format!(
+                    "could not read the stored Claude login: {:?}",
+                    error.kind()
+                ))),
+            },
             Self::Keychain { security, .. } => {
                 let security = Arc::clone(security);
                 let login = mj_core::runtime::spawn_blocking(move || {
@@ -728,20 +1121,27 @@ impl LoginSource {
                 .map_err(|error| ClaudeUsageError::Refresh(format!("worker failed: {error}")))?
                 .map_err(|error| ClaudeUsageError::Refresh(format!("{error:#}")))?;
                 match login {
-                    crate::harness_auth::KeychainLogin::Missing => {
-                        Err(ClaudeUsageError::NotSignedIn)
-                    }
+                    crate::harness_auth::KeychainLogin::Missing => Ok(None),
                     crate::harness_auth::KeychainLogin::Unreadable { status } => {
                         Err(ClaudeUsageError::Refresh(format!(
                             "the macOS Keychain could not be read (security exited with status {status}); unlock it and the renewal will be retried"
                         )))
                     }
                     crate::harness_auth::KeychainLogin::Present(bytes) => {
-                        serde_json::from_slice(&bytes).map_err(|_| ClaudeUsageError::NotSignedIn)
+                        serde_json::from_slice(&bytes)
+                            .map(Some)
+                            .map_err(|_| not_json())
                     }
                 }
             }
         }
+    }
+
+    /// The login as it is now; a login that is not there is "not signed in".
+    async fn read(&self) -> Result<Value, ClaudeUsageError> {
+        self.read_stored()
+            .await?
+            .ok_or(ClaudeUsageError::NotSignedIn)
     }
 
     /// Set the variables `claude auth login` needs to find this login.
@@ -777,33 +1177,152 @@ impl LoginSource {
     }
 }
 
-/// What one login renewal holds from before its first lock until the child
-/// has exited: the native locks, the handoff admission, and the installation
-/// of the `claude` it runs.
+/// What `claude auth login` is sent for a stored login, in the form the
+/// command receives it. One function builds it, for the command and for the
+/// fingerprint, so the two cannot disagree.
+struct ExchangeRequest {
+    refresh_token: String,
+    /// The scopes joined as the command takes them.
+    scopes: String,
+    /// An empty client ID selects Claude's default and overrides an ambient ID
+    /// belonging to another account's automation; an omitted one is the same
+    /// value.
+    client_id: String,
+}
+
+impl ExchangeRequest {
+    fn of(credentials: &Value) -> Result<Self, ClaudeUsageError> {
+        let oauth = &credentials["claudeAiOauth"];
+        let refresh_token = oauth["refreshToken"]
+            .as_str()
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| ClaudeUsageError::Refresh("stored refresh token is missing".into()))?;
+        let scopes = oauth["scopes"]
+            .as_array()
+            .filter(|scopes| !scopes.is_empty())
+            .and_then(|scopes| scopes.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+            .filter(|scopes| scopes.iter().all(|scope| !scope.is_empty()))
+            .ok_or_else(|| {
+                ClaudeUsageError::Refresh("stored OAuth scopes are missing or invalid".into())
+            })?;
+        Ok(Self {
+            refresh_token: refresh_token.to_owned(),
+            scopes: scopes.join(" "),
+            client_id: oauth["clientId"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// The variables the command carries them in.
+    fn environment(&self) -> [(&'static str, &str); 3] {
+        [
+            ("CLAUDE_CODE_OAUTH_REFRESH_TOKEN", &self.refresh_token),
+            ("CLAUDE_CODE_OAUTH_SCOPES", &self.scopes),
+            ("CLAUDE_CODE_OAUTH_CLIENT_ID", &self.client_id),
+        ]
+    }
+
+    /// The slot's refusal record is keyed on this, so "the stored login
+    /// changed" covers any change that alters what the exchange sends (a
+    /// corrected `clientId` with the same token) and nothing that does not.
+    fn fingerprint(&self) -> u64 {
+        refresh_token_fingerprint(
+            &self
+                .environment()
+                .map(|(name, value)| format!("{name}={value}"))
+                .join("\0"),
+        )
+    }
+}
+
+fn exchange_fingerprint(credentials: &Value) -> Option<u64> {
+    ExchangeRequest::of(credentials)
+        .ok()
+        .map(|request| request.fingerprint())
+}
+
+/// The owner's answer for a login nothing can renew: expired, or not.
+fn unrenewable(credentials: Value, at_ms: i64) -> Found {
+    if oauth_has_refresh_token(&credentials)
+        || !matches!(
+            oauth_access_token(&credentials, at_ms),
+            Err(ClaudeUsageError::LoginExpired)
+        )
+    {
+        Found::NotRefreshable { credentials }
+    } else {
+        Found::Expired
+    }
+}
+
+/// What one login renewal holds from before its first lock until its result is
+/// fixed: the native locks and the slot's ownership. The handoff admission is
+/// not here: it covers only the exchange subprocess (`run_claude_refresh`).
 struct Renewal {
     _locks: mj_core::credentials::CredentialWriteGuard,
-    _admission: crate::upgrade::Work,
+    /// The slot's ownership, released last: after the outcome is recorded.
+    _ownership: tokio::sync::OwnedMutexGuard<()>,
+    slot: Arc<Slot>,
+    /// The fingerprint of the refresh token the exchange spends.
+    spent: Option<u64>,
     program: ClaudeProgram,
 }
 
-/// Run `claude auth login` with the stored refresh token while the caller
-/// holds the native locks, and return the credentials it left. Fails when the
-/// access token did not change.
+/// Run `claude auth login` with the stored refresh token and return the
+/// credentials it left, failing when the access token did not change.
+///
+/// Deciding (done by the caller), exchanging, rereading the stored login and
+/// recording the outcome are one serialized step: a task that owns the slot, the
+/// native locks and the admission through all of them, and lets go only after
+/// the result is fixed, so the value returned is always the reread made under
+/// the lock, never a read after it was released. That task also runs to its
+/// end if the caller is dropped.
 async fn renew_locked(
+    active: Value,
+    source: &LoginSource,
+    environment: HashMap<String, String>,
+    executor: Arc<dyn CommandExecutor + Send + Sync>,
+    renewal: Renewal,
+    admission: crate::upgrade::Work,
+) -> Result<Value, ClaudeUsageError> {
+    let source = source.clone();
+    mj_core::runtime::spawn(async move {
+        renew_under_lock(active, &source, environment, executor, renewal, admission).await
+    })
+    .await
+    .map_err(|error| ClaudeUsageError::Refresh(format!("worker failed: {error}")))?
+}
+
+async fn renew_under_lock(
     active: Value,
     source: &LoginSource,
     mut environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
     renewal: Renewal,
+    admission: crate::upgrade::Work,
 ) -> Result<Value, ClaudeUsageError> {
     let before = active
         .pointer("/claudeAiOauth/accessToken")
         .and_then(Value::as_str)
         .map(str::to_owned);
     source.configure_environment(&mut environment);
-    let refresh_error = run_claude_refresh(active, source, environment, executor, renewal)
-        .await
-        .err();
+    let renewal = Arc::new(renewal);
+    let refresh_error =
+        run_claude_refresh(active, source, environment, executor, &renewal, admission)
+            .await
+            .err();
+    // Still holding the slot and the locks: what the exchange produced is read
+    // before anything else can replace it.
+    let outcome = judge_renewed_login(source, before.as_deref(), refresh_error).await;
+    drop(renewal);
+    outcome
+}
+
+/// What the stored login says about the exchange that just ran.
+async fn judge_renewed_login(
+    source: &LoginSource,
+    before: Option<&str>,
+    refresh_error: Option<ClaudeUsageError>,
+) -> Result<Value, ClaudeUsageError> {
     let credentials = match source.read().await {
         Ok(credentials) => credentials,
         Err(error) => return Err(refresh_error.unwrap_or(error)),
@@ -818,7 +1337,7 @@ async fn renew_locked(
             }));
         }
     };
-    if !exchange_renewed(before.as_deref(), token) {
+    if !exchange_renewed(before, token) {
         return Err(refresh_error.unwrap_or_else(|| {
             ClaudeUsageError::Refresh("Claude auth login did not renew the access token".to_owned())
         }));
@@ -826,7 +1345,6 @@ async fn renew_locked(
     Ok(credentials)
 }
 
-/// On macOS, read Claude's quota through its Keychain-aware CLI.
 async fn run_claude_usage(
     environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
@@ -854,29 +1372,13 @@ async fn run_claude_refresh(
     source: &LoginSource,
     mut environment: HashMap<String, String>,
     executor: Arc<dyn CommandExecutor + Send + Sync>,
-    renewal: Renewal,
+    renewal: &Arc<Renewal>,
+    admission: crate::upgrade::Work,
 ) -> Result<(), ClaudeUsageError> {
-    let oauth = &credentials["claudeAiOauth"];
-    let refresh = oauth["refreshToken"]
-        .as_str()
-        .filter(|token| !token.is_empty())
-        .ok_or_else(|| ClaudeUsageError::Refresh("stored refresh token is missing".into()))?;
-    let scopes = oauth["scopes"]
-        .as_array()
-        .filter(|scopes| !scopes.is_empty())
-        .and_then(|scopes| scopes.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-        .filter(|scopes| scopes.iter().all(|scope| !scope.is_empty()))
-        .ok_or_else(|| {
-            ClaudeUsageError::Refresh("stored OAuth scopes are missing or invalid".into())
-        })?;
-    environment.insert("CLAUDE_CODE_OAUTH_REFRESH_TOKEN".into(), refresh.to_owned());
-    environment.insert("CLAUDE_CODE_OAUTH_SCOPES".into(), scopes.join(" "));
-    // An empty client ID selects Claude's default and overrides an ambient ID
-    // belonging to another account's automation.
-    environment.insert(
-        "CLAUDE_CODE_OAUTH_CLIENT_ID".into(),
-        oauth["clientId"].as_str().unwrap_or_default().to_owned(),
-    );
+    let request = ExchangeRequest::of(&credentials)?;
+    for (name, value) in request.environment() {
+        environment.insert(name.into(), value.to_owned());
+    }
     let program = &renewal.program;
     let mut command = CommandSpec::new(program.command.clone(), ["auth", "login"]);
     command.env.extend(environment);
@@ -892,12 +1394,23 @@ async fn run_claude_refresh(
     // (`fn(1e4, ...)`) each time out. The executor therefore has no deadline
     // and no cancellation, and the lock wait is counted apart
     // (`CLAUDE_REFRESH_LOCK_WAIT`).
+    let renewal = Arc::clone(renewal);
     let output = mj_core::runtime::spawn_blocking(move || {
-        // Keep the locks, the installation and the handoff admission until
-        // the executor has reaped its child, even if the async caller is
-        // cancelled while this thread is still running.
-        let _renewal = renewal;
-        executor.execute(&command)
+        // Keep the locks and the installation until the executor has reaped its
+        // child, even if the async caller is cancelled while this thread is
+        // still running. The handoff admission covers this subprocess alone:
+        // it ends here, because the reread that follows (on macOS a `security`
+        // call that can wait on a Keychain prompt) is not bounded daemon work
+        // and the next daemon can repeat it. A handoff finishing then leaves
+        // the in-memory record behind with the old daemon; the new one starts
+        // with none and rereads the stored login.
+        let admission = admission;
+        let output = executor.execute(&command);
+        // Record the outcome here, still holding the locks and the slot, so it
+        // is recorded whether or not anyone is still waiting for it.
+        renewal.slot.record(&output, renewal.spent);
+        drop(admission);
+        output
     })
     .await;
     let output = output
@@ -907,6 +1420,10 @@ async fn run_claude_refresh(
 }
 
 fn successful_refresh_output(output: CommandOutput) -> Result<(), ClaudeUsageError> {
+    refresh_outcome(&output)
+}
+
+fn refresh_outcome(output: &CommandOutput) -> Result<(), ClaudeUsageError> {
     if output.status == 0 {
         Ok(())
     } else {
@@ -914,35 +1431,71 @@ fn successful_refresh_output(output: CommandOutput) -> Result<(), ClaudeUsageErr
             .into_iter()
             .find_map(claude_refresh_failure_category);
         let detail = category
-            .map(|category| format!(": {category}"))
+            .map(|category| format!(": {}", category.text))
             .unwrap_or_default();
-        Err(ClaudeUsageError::Refresh(format!(
+        let message = format!(
             "Claude auth login exited with status {}{detail}",
             output.status,
-        )))
+        );
+        Err(match category.and_then(|category| category.refusal) {
+            Some(kind) => ClaudeUsageError::RefreshRefused(kind, message),
+            None => ClaudeUsageError::Refresh(message),
+        })
     }
 }
 
-fn claude_refresh_failure_category(bytes: &[u8]) -> Option<&'static str> {
-    // Native auth login prints `Login failed: ${error.message}`. Axios can
-    // also dump request bodies containing tokens: never return captured text.
-    // Match complete status messages so token text or e.g. 4010 is not a status.
+/// What Claude Code's failed `auth login` said, as fixed text.
+#[derive(Clone, Copy)]
+struct FailureCategory {
+    text: &'static str,
+    /// Set when the provider refused the refresh token: it is not retried.
+    refusal: Option<RefusalKind>,
+}
+
+/// Classify a failed refresh-token login by its output. Claude Code 2.1.326
+/// (the pin) writes `Couldn't log in: ${error.message}`; for the provider's
+/// 4xx answers the message is `Request failed with status code N`, whatever the
+/// OAuth error code (a spent grant and a rejected client ID alike), which it
+/// does not print. Only 400, 401 and 403 are refusals; a 5xx, DNS or connection
+/// failure is retried at the interval. A host-installed CLI that is older
+/// prints `Login failed: ` or `AxiosError: ` in front of the same messages, and
+/// is read alike. The one grant-specific text is the
+/// warning appended when the exchange worked and the organization refused the
+/// new login. Evidence: `.agents/docs/login-model/claude-refresh-failure-output.md`.
+fn claude_refresh_failure_category(bytes: &[u8]) -> Option<FailureCategory> {
+    // Axios can also dump request bodies containing tokens: never return
+    // captured text. Match complete status messages so token text or e.g. 4010
+    // is not a status.
+    let http = |status, text| FailureCategory {
+        text,
+        refusal: Some(RefusalKind::Http(status)),
+    };
+    let network = |text| FailureCategory {
+        text,
+        refusal: None,
+    };
     for line in String::from_utf8_lossy(bytes).lines().map(str::trim) {
-        let message = line
-            .strip_prefix("Login failed: ")
-            .or_else(|| line.strip_prefix("AxiosError: "));
-        match message {
-            Some("Request failed with status code 400") => return Some("HTTP 400 rejection"),
-            Some("Request failed with status code 401") => return Some("HTTP 401 rejection"),
-            Some("Request failed with status code 403") => return Some("HTTP 403 rejection"),
+        match ["Couldn't log in: ", "Login failed: ", "AxiosError: "]
+            .into_iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+        {
+            Some("Request failed with status code 400") => {
+                return Some(http(400, "HTTP 400 rejection"));
+            }
+            Some("Request failed with status code 401") => {
+                return Some(http(401, "HTTP 401 rejection"));
+            }
+            Some("Request failed with status code 403") => {
+                return Some(http(403, "HTTP 403 rejection"));
+            }
             Some(message)
                 if message.starts_with("getaddrinfo ENOTFOUND ")
                     || message.starts_with("getaddrinfo EAI_AGAIN ") =>
             {
-                return Some("DNS lookup failure");
+                return Some(network("DNS lookup failure"));
             }
             Some(message) if message.starts_with("connect ECONNREFUSED ") => {
-                return Some("network connection refused");
+                return Some(network("network connection refused"));
             }
             _ => {}
         }
@@ -951,21 +1504,28 @@ fn claude_refresh_failure_category(bytes: &[u8]) -> Option<&'static str> {
         if line
             == "The refresh token in CLAUDE_CODE_OAUTH_REFRESH_TOKEN was used for this attempt and cannot be used again; issue a new one to retry."
         {
-            return Some("native sign-in policy refusal after token exchange");
+            return Some(FailureCategory {
+                text: "native sign-in policy refusal after token exchange",
+                refusal: Some(RefusalKind::SignInPolicy),
+            });
         }
     }
     None
 }
 
-fn oauth_access_token(credentials: &Value, now_ms: i64) -> Result<&str, ClaudeUsageError> {
-    let oauth = credentials
-        .get("claudeAiOauth")
-        .ok_or(ClaudeUsageError::NotSignedIn)?;
-    let token = oauth
-        .get("accessToken")
+/// The login's access token, whatever its expiry: the decision about expiry
+/// belongs to the renewal owner and the endpoint.
+fn stored_access_token(credentials: &Value) -> Result<&str, ClaudeUsageError> {
+    credentials
+        .pointer("/claudeAiOauth/accessToken")
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
-        .ok_or(ClaudeUsageError::NotSignedIn)?;
+        .ok_or(ClaudeUsageError::NotSignedIn)
+}
+
+fn oauth_access_token(credentials: &Value, now_ms: i64) -> Result<&str, ClaudeUsageError> {
+    let token = stored_access_token(credentials)?;
+    let oauth = &credentials["claudeAiOauth"];
     if oauth_expires_at(oauth).is_some_and(|expires_at| expires_at <= now_ms) {
         return Err(ClaudeUsageError::LoginExpired);
     }
@@ -1402,43 +1962,83 @@ Last 7d · 5966 requests · 78 sessions
     }
 
     // Hard-won: #1485: discarded native failures hid the reason while raw Axios output can expose tokens.
+    // The messages are what Claude Code 2.1.326, the pin, prints
+    // (`.agents/docs/login-model/claude-refresh-failure-output.md`); the refusals
+    // are #1832. Only HTTP 400, 401, 403 and the consumed-token warning refuse.
     #[test]
     fn refresh_failure_categories_never_disclose_native_output() {
         let cases = [
             (
-                "Login failed: Request failed with status code 400",
+                "Couldn't log in: Request failed with status code 400",
                 ": HTTP 400 rejection",
+                Some(RefusalKind::Http(400)),
             ),
             (
-                "AxiosError: Request failed with status code 401",
+                "Couldn't log in: Request failed with status code 401",
                 ": HTTP 401 rejection",
+                Some(RefusalKind::Http(401)),
             ),
             (
-                "Login failed: Request failed with status code 403",
+                "Couldn't log in: Request failed with status code 403",
                 ": HTTP 403 rejection",
+                Some(RefusalKind::Http(403)),
             ),
             (
-                "Login failed: getaddrinfo ENOTFOUND private.example",
+                "Couldn't log in: getaddrinfo ENOTFOUND private.example",
                 ": DNS lookup failure",
+                None,
             ),
             (
-                "Login failed: getaddrinfo EAI_AGAIN private.example",
+                "Couldn't log in: getaddrinfo EAI_AGAIN private.example",
                 ": DNS lookup failure",
+                None,
             ),
             (
-                "Login failed: connect ECONNREFUSED 127.0.0.1:8443",
+                "Couldn't log in: connect ECONNREFUSED 127.0.0.1:8443",
                 ": network connection refused",
+                None,
             ),
             (
                 "Private organization refused sign-in\nThe refresh token in CLAUDE_CODE_OAUTH_REFRESH_TOKEN was used for this attempt and cannot be used again; issue a new one to retry.",
                 ": native sign-in policy refusal after token exchange",
+                Some(RefusalKind::SignInPolicy),
             ),
-            ("Login failed: Request failed with status code 4010", ""),
-            ("Login failed: provider sent private response 401", ""),
-            ("Login failed: unknown private failure", ""),
-            ("Login failed: Request failed with status code 500", ""),
+            (
+                "Couldn't log in: Request failed with status code 4010",
+                "",
+                None,
+            ),
+            (
+                "Couldn't log in: provider sent private response 401",
+                "",
+                None,
+            ),
+            ("Couldn't log in: unknown private failure", "", None),
+            // A server error is retried, not a refusal.
+            (
+                "Couldn't log in: Request failed with status code 500",
+                "",
+                None,
+            ),
+            (
+                "Couldn't log in: Request failed with status code 503",
+                "",
+                None,
+            ),
+            // The prefixes of older CLIs, which the launcher prefers when
+            // they are installed on the host.
+            (
+                "Login failed: Request failed with status code 400",
+                ": HTTP 400 rejection",
+                Some(RefusalKind::Http(400)),
+            ),
+            (
+                "AxiosError: Request failed with status code 403",
+                ": HTTP 403 rejection",
+                Some(RefusalKind::Http(403)),
+            ),
         ];
-        for (message, category) in cases {
+        for (message, category, refusal) in cases {
             // Simulate Axios's token-bearing request dump and independent
             // stdout, including arbitrary bytes that must never be echoed.
             let mut stderr = format!(
@@ -1459,11 +2059,13 @@ Last 7d · 5966 requests · 78 sessions
                     stderr,
                 })
                 .unwrap_err();
+                let text = format!("Claude auth login exited with status 7{category}");
                 assert_eq!(
                     error,
-                    ClaudeUsageError::Refresh(format!(
-                        "Claude auth login exited with status 7{category}"
-                    )),
+                    match refusal {
+                        Some(kind) => ClaudeUsageError::RefreshRefused(kind, text),
+                        None => ClaudeUsageError::Refresh(text),
+                    },
                     "classification must return only fixed text for {message:?}"
                 );
             }
@@ -1471,7 +2073,7 @@ Last 7d · 5966 requests · 78 sessions
         assert!(
             successful_refresh_output(CommandOutput {
                 status: 0,
-                stdout: b"Login failed: Request failed with status code 401".to_vec(),
+                stdout: b"Couldn't log in: Request failed with status code 401".to_vec(),
                 stderr: b"SECRET_SUCCESS_SENTINEL".to_vec(),
             })
             .is_ok()
@@ -1532,6 +2134,910 @@ Last 7d · 5966 requests · 78 sessions
                 stdout: b"Approximate local usage".to_vec(),
                 stderr: Vec::new(),
             })
+        }
+    }
+
+    /// A `claude auth login` that fails with `stderr` and counts its starts.
+    #[derive(Clone)]
+    struct FailingLogin {
+        stderr: &'static str,
+        starts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CommandExecutor for FailingLogin {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            self.starts
+                .lock()
+                .unwrap()
+                .push(command.env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"].clone());
+            Ok(CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: self.stderr.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    fn login_due_in_an_hour(refresh: &str) -> Value {
+        let mut login = credentials(
+            "access-1",
+            Some(refresh),
+            mj_core::clock::epoch_millis() + 3_600_000,
+        );
+        login["claudeAiOauth"]["scopes"] = serde_json::json!(["user:inference"]);
+        login
+    }
+
+    /// #1832: the provider's refusal of a refresh token (HTTP 400, 401 or 403)
+    /// stops every path that could spend it, until the stored login changes.
+    /// The scheduled check and the usage query renew through one owner per login
+    /// slot, and two homes that are one directory are one slot.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_refresh_token_stops_every_renewal_path_until_the_login_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&home, &alias).unwrap();
+        let write = |refresh: &str| {
+            std::fs::write(
+                home.join(".credentials.json"),
+                serde_json::to_vec(&login_due_in_an_hour(refresh)).unwrap(),
+            )
+            .unwrap();
+        };
+        write("refresh-1");
+        let executor = FailingLogin {
+            stderr: "Couldn't log in: Request failed with status code 400\n",
+            starts: Arc::default(),
+        };
+        let gate = Arc::new(crate::upgrade::Gate::default());
+        let launcher = ClaudeLauncher::Program(PathBuf::from("claude"));
+        let none = BTreeSet::new();
+        let client = reqwest::Client::new();
+        let scheduled = |home: &std::path::Path| {
+            refresh_grant_if_due(
+                LoginSource::File {
+                    home: home.to_path_buf(),
+                },
+                HashMap::new(),
+                Arc::new(executor.clone()),
+                &launcher,
+                &gate,
+                GrantRefreshTrigger {
+                    now_ms: mj_core::clock::epoch_millis(),
+                    rejected_logins: &none,
+                },
+            )
+        };
+        let usage = |home: &std::path::Path| {
+            refresh_and_retry(
+                &client,
+                "http://127.0.0.1:1/usage",
+                home.to_path_buf(),
+                HashMap::new(),
+                Arc::new(executor.clone()),
+                Some("access-1".into()),
+                launcher.clone(),
+            )
+        };
+        let refused = GrantRefresh::Refused {
+            kind: RefusalKind::Http(400),
+        };
+        // The first path to see the refusal records it; the exchange ran once.
+        assert_eq!(scheduled(&home).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 1);
+        // The scheduled check, the usage query and the same home under another
+        // name send nothing.
+        assert_eq!(scheduled(&home).await.unwrap(), refused);
+        assert_eq!(scheduled(&alias).await.unwrap(), refused);
+        let error = usage(&home).await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ClaudeUsageError::RefreshRefused(RefusalKind::Http(400), _)
+            ),
+            "{error:?}"
+        );
+        assert!(matches!(
+            usage(&alias).await.unwrap_err(),
+            ClaudeUsageError::RefreshRefused(..)
+        ));
+        assert_eq!(executor.starts.lock().unwrap().len(), 1);
+        // A different login is a different refresh token: it is tried.
+        write("refresh-2");
+        assert_eq!(scheduled(&home).await.unwrap(), refused);
+        assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
+    }
+
+    /// Wait for something another thread does, for at most 10 s, and fail
+    /// naming it: a regression then fails the test instead of hanging it.
+    async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
+    }
+
+    /// Releases a parked fake renewal on every exit, a failed assertion
+    /// included: a blocking worker left waiting would hang runtime shutdown
+    /// instead of letting the test fail.
+    struct Release(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            *self.0.0.lock().unwrap_or_else(|error| error.into_inner()) = true;
+            self.0.1.notify_all();
+        }
+    }
+
+    /// A `claude auth login` that waits to be released before it fails.
+    #[derive(Clone)]
+    struct GatedLogin {
+        stderr: &'static str,
+        released: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        starts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CommandExecutor for GatedLogin {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            self.starts
+                .lock()
+                .unwrap()
+                .push(command.env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"].clone());
+            let (open, signal) = &*self.released;
+            let mut open = open.lock().unwrap();
+            while !*open {
+                open = signal.wait(open).unwrap();
+            }
+            Ok(CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: self.stderr.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    /// #1832: the renewal owner outlives a caller that is dropped. `claude auth
+    /// login` keeps running and holding the native locks, and the refusal it
+    /// meets is recorded by the work itself, so the next check sends nothing.
+    #[tokio::test]
+    async fn a_cancelled_caller_does_not_lose_the_refusal_its_exchange_meets() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&login_due_in_an_hour("refresh-1")).unwrap(),
+        )
+        .unwrap();
+        let executor = GatedLogin {
+            stderr: "Couldn't log in: Request failed with status code 400\n",
+            released: Arc::default(),
+            starts: Arc::default(),
+        };
+        let renew = |executor: GatedLogin| {
+            let home = home.path().to_path_buf();
+            async move {
+                refresh_grant_if_due(
+                    LoginSource::File { home },
+                    HashMap::new(),
+                    Arc::new(executor),
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &Arc::new(crate::upgrade::Gate::default()),
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+            }
+        };
+        let release = Release(executor.released.clone());
+        let caller = mj_core::runtime::spawn(renew(executor.clone()));
+        wait_until("the fake renewal never started", || {
+            !executor.starts.lock().unwrap().is_empty()
+        })
+        .await;
+        // The caller is dropped while the exchange runs.
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        // The exchange still runs, then meets the refusal.
+        drop(release);
+        // The next check waits for the slot, finds the refusal recorded, and
+        // sends nothing.
+        let found = tokio::time::timeout(Duration::from_secs(10), renew(executor.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            found,
+            GrantRefresh::Refused {
+                kind: RefusalKind::Http(400)
+            }
+        );
+        assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1"]);
+    }
+
+    /// A `claude auth login` that writes a login which expires soon, waits to
+    /// be released, and on later starts writes a login good for an hour.
+    #[derive(Clone)]
+    struct ExpiringLogin {
+        home: PathBuf,
+        released: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        starts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CommandExecutor for ExpiringLogin {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            let first = {
+                let mut starts = self.starts.lock().unwrap();
+                starts.push(command.env["CLAUDE_CODE_OAUTH_REFRESH_TOKEN"].clone());
+                starts.len() == 1
+            };
+            let now = mj_core::clock::epoch_millis();
+            let login = if first {
+                credentials("second", Some("refresh-2"), now + 150)
+            } else {
+                credentials("third", Some("refresh-3"), now + 3_600_000)
+            };
+            std::fs::write(
+                self.home.join(".credentials.json"),
+                serde_json::to_vec(&login)?,
+            )?;
+            if first {
+                let (open, signal) = &*self.released;
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = signal.wait(open).unwrap();
+                }
+            }
+            Ok(CommandOutput {
+                status: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    /// A usage request that waited for the slot while another renewal held it
+    /// judges the login it then reads by the clock after the wait. The renewal
+    /// left a login that expired during the wait: a clock read before the wait
+    /// would call it current and send an expired token.
+    #[tokio::test]
+    async fn a_usage_request_judges_the_login_by_the_clock_after_waiting_for_the_slot() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&credentials("old", Some("refresh-1"), 1)).unwrap(),
+        )
+        .unwrap();
+        let executor = ExpiringLogin {
+            home: home.path().to_path_buf(),
+            released: Arc::default(),
+            starts: Arc::default(),
+        };
+        let release = Release(executor.released.clone());
+        let holder = {
+            let home = home.path().to_path_buf();
+            let executor = executor.clone();
+            mj_core::runtime::spawn(async move {
+                refresh_grant_if_due(
+                    LoginSource::File { home },
+                    HashMap::new(),
+                    Arc::new(executor),
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &Arc::new(crate::upgrade::Gate::default()),
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+            })
+        };
+        wait_until("the fake renewal never started", || {
+            !executor.starts.lock().unwrap().is_empty()
+        })
+        .await;
+        let (usage_url, server_state, server) = spawn_usage_server(false).await;
+        let client = reqwest::Client::new();
+        let request = refresh_and_retry(
+            &client,
+            &usage_url,
+            home.path().to_path_buf(),
+            HashMap::new(),
+            Arc::new(executor.clone()),
+            Some("second".into()),
+            ClaudeLauncher::Program(PathBuf::from("claude")),
+        );
+        tokio::pin!(request);
+        // The endpoint refused the holder's login ("second"), so the request
+        // needs an exchange and waits for the slot long enough for that login
+        // to expire.
+        let waited = tokio::time::timeout(Duration::from_millis(400), &mut request)
+            .await
+            .is_err();
+        drop(release);
+        assert!(waited, "the usage request did not wait for the slot");
+        request.await.unwrap();
+        // The holder's own check fails: the login it wrote expired meanwhile.
+        assert!(holder.await.unwrap().is_err());
+        assert_eq!(
+            server_state.authorizations.lock().unwrap().as_slice(),
+            ["Bearer third"]
+        );
+        assert_eq!(*executor.starts.lock().unwrap(), ["refresh-1", "refresh-2"]);
+        server.abort();
+    }
+
+    /// A read that needs no exchange does not wait for the exclusive renewal:
+    /// a scheduled renewal is parked inside its exchange, and a usage probe on
+    /// a login whose access token is still valid answers at once with it.
+    #[tokio::test]
+    async fn a_probe_on_a_valid_login_does_not_wait_for_a_running_renewal() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&login_due_in_an_hour("refresh-1")).unwrap(),
+        )
+        .unwrap();
+        let executor = GatedLogin {
+            stderr: "Couldn't log in: Request failed with status code 400\n",
+            released: Arc::default(),
+            starts: Arc::default(),
+        };
+        let release = Release(executor.released.clone());
+        let holder = {
+            let (home, executor) = (home.path().to_path_buf(), executor.clone());
+            mj_core::runtime::spawn(async move {
+                refresh_grant_if_due(
+                    LoginSource::File { home },
+                    HashMap::new(),
+                    Arc::new(executor),
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &Arc::new(crate::upgrade::Gate::default()),
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+            })
+        };
+        wait_until("the fake renewal never started", || {
+            !executor.starts.lock().unwrap().is_empty()
+        })
+        .await;
+        let (usage_url, server_state, server) = spawn_usage_server(false).await;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            query_with(
+                home.path().to_path_buf(),
+                HashMap::new(),
+                &usage_url,
+                Arc::new(executor.clone()),
+            ),
+        )
+        .await
+        .expect("the probe waited for the running renewal")
+        .unwrap();
+        assert_eq!(
+            server_state.authorizations.lock().unwrap().as_slice(),
+            ["Bearer access-1"]
+        );
+        drop(release);
+        assert!(matches!(
+            holder.await.unwrap(),
+            Ok(GrantRefresh::Refused { .. })
+        ));
+        server.abort();
+    }
+
+    /// The Keychain, which parks the third read: the one after the exchange.
+    struct ParkedReread {
+        mac: Arc<FakeMac>,
+        reads: Mutex<u32>,
+        parked: std::sync::atomic::AtomicBool,
+        released: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl CommandExecutor for ParkedReread {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            if command.program == "security" {
+                let read = {
+                    let mut reads = self.reads.lock().unwrap();
+                    *reads += 1;
+                    *reads
+                };
+                if read == 3 {
+                    self.parked.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let (open, signal) = &*self.released;
+                    let mut open = open.lock().unwrap();
+                    while !*open {
+                        open = signal.wait(open).unwrap();
+                    }
+                }
+            }
+            self.mac.execute(command)
+        }
+    }
+
+    /// Upgrade admission covers the exchange subprocess alone: while the
+    /// reread after it is parked (on macOS a `security` call that can wait on a
+    /// Keychain prompt), nothing holds the daemon's handoff.
+    #[tokio::test]
+    async fn admission_ends_when_the_exchange_is_reaped_not_after_the_reread() {
+        let directory = tempfile::tempdir().unwrap();
+        let mac = fake_mac(directory.path(), 0, ONE_HOUR_MS);
+        let parked = Arc::new(ParkedReread {
+            mac: mac.clone(),
+            reads: Mutex::new(0),
+            parked: std::sync::atomic::AtomicBool::new(false),
+            released: Arc::default(),
+        });
+        let release = Release(parked.released.clone());
+        let gate = Arc::new(crate::upgrade::Gate::default());
+        let renewal = {
+            let (gate, parked, mac) = (gate.clone(), parked.clone(), mac.clone());
+            let marker = directory.path().join(".credentials.json");
+            mj_core::runtime::spawn(async move {
+                refresh_grant_if_due(
+                    LoginSource::Keychain {
+                        lock_marker: marker,
+                        security: parked,
+                    },
+                    HashMap::new(),
+                    mac,
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &gate,
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+            })
+        };
+        wait_until("the reread after the exchange never began", || {
+            parked.parked.load(std::sync::atomic::Ordering::SeqCst)
+        })
+        .await;
+        assert_eq!(mac.claude_runs.lock().unwrap().len(), 1, "exchanged");
+        assert!(
+            gate.active_labels().is_empty(),
+            "{:?}",
+            gate.active_labels()
+        );
+        drop(release);
+        assert!(matches!(
+            renewal.await.unwrap().unwrap(),
+            GrantRefresh::Renewed {
+                by_this_call: true,
+                ..
+            }
+        ));
+    }
+
+    /// The Keychain, which finishes its first read and then holds the reader
+    /// before it returns: the reader's observation goes stale while it waits.
+    /// `held_answer` is what that read saw, or the fake's own login when none.
+    struct HeldRead {
+        mac: Arc<FakeMac>,
+        held_answer: Option<CommandOutput>,
+        reads: Mutex<u32>,
+        parked: std::sync::atomic::AtomicBool,
+        released: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl CommandExecutor for HeldRead {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            let first = {
+                let mut reads = self.reads.lock().unwrap();
+                *reads += 1;
+                *reads == 1
+            };
+            let answer = match (&self.held_answer, first) {
+                (Some(answer), true) => answer.clone(),
+                _ => self.mac.execute(command)?,
+            };
+            if first {
+                self.parked.store(true, std::sync::atomic::Ordering::SeqCst);
+                let (open, signal) = &*self.released;
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = signal.wait(open).unwrap();
+                }
+            }
+            Ok(answer)
+        }
+    }
+
+    /// A `claude auth login` the provider refuses (HTTP 400), counting its
+    /// starts; the Keychain reads go to the fake.
+    struct RefusingMac {
+        mac: Arc<FakeMac>,
+        exchanges: Mutex<u32>,
+    }
+
+    impl CommandExecutor for RefusingMac {
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            self.cancellation_requested()
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &mj_core::targets::CommandSpec,
+            input: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<mj_core::targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            if command.program == "security" {
+                return self.mac.execute(command);
+            }
+            *self.exchanges.lock().unwrap() += 1;
+            Ok(CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: b"Couldn't log in: Request failed with status code 400\n".to_vec(),
+            })
+        }
+    }
+
+    /// A reader that observed the stored login before another caller recorded
+    /// a refusal for the login that replaced it must not end that refusal when
+    /// it resumes: its observation is stale. The record's version is what
+    /// tells it so. Both stale observations are tried: of the login it read
+    /// (A), and of the login being missing.
+    #[tokio::test]
+    async fn a_stale_read_cannot_end_a_newer_refusal() {
+        for stale_read_is_absence in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mac = fake_mac(directory.path(), 0, ONE_HOUR_MS);
+            let held = Arc::new(HeldRead {
+                mac: mac.clone(),
+                held_answer: stale_read_is_absence.then(|| CommandOutput {
+                    status: 44,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                }),
+                reads: Mutex::new(0),
+                parked: std::sync::atomic::AtomicBool::new(false),
+                released: Arc::default(),
+            });
+            let release = Release(held.released.clone());
+            let refusing = Arc::new(RefusingMac {
+                mac: mac.clone(),
+                exchanges: Mutex::new(0),
+            });
+            let marker = directory.path().join(".credentials.json");
+            let check = |security: Arc<dyn CommandExecutor + Send + Sync>| {
+                let (marker, refusing) = (marker.clone(), refusing.clone());
+                async move {
+                    refresh_grant_if_due(
+                        LoginSource::Keychain {
+                            lock_marker: marker,
+                            security,
+                        },
+                        HashMap::new(),
+                        refusing,
+                        &ClaudeLauncher::Program(PathBuf::from("claude")),
+                        &Arc::new(crate::upgrade::Gate::default()),
+                        GrantRefreshTrigger {
+                            now_ms: mj_core::clock::epoch_millis(),
+                            rejected_logins: &BTreeSet::new(),
+                        },
+                    )
+                    .await
+                }
+            };
+            // The reader reads and is held.
+            let reader = mj_core::runtime::spawn(check(held.clone()));
+            wait_until("the held read never began", || {
+                held.parked.load(std::sync::atomic::Ordering::SeqCst)
+            })
+            .await;
+            // The login it did not see replaces the one it read, and another
+            // caller has it refused.
+            *mac.login.lock().unwrap() = Some(credentials(
+                "access-b",
+                Some("refresh-b"),
+                mj_core::clock::epoch_millis() + ONE_HOUR_MS,
+            ));
+            let refused = GrantRefresh::Refused {
+                kind: RefusalKind::Http(400),
+            };
+            assert_eq!(check(mac.clone()).await.unwrap(), refused);
+            assert_eq!(*refusing.exchanges.lock().unwrap(), 1);
+            // The reader resumes with its stale observation and changes nothing.
+            drop(release);
+            let _ = reader.await.unwrap();
+            // The refusal stands: the next check sends nothing.
+            assert_eq!(check(mac.clone()).await.unwrap(), refused);
+            assert_eq!(
+                *refusing.exchanges.lock().unwrap(),
+                1,
+                "stale absence: {stale_read_is_absence}"
+            );
+        }
+    }
+
+    /// A scheduled check of the slot at `home`.
+    async fn slot_check(
+        home: &std::path::Path,
+        executor: &FailingLogin,
+    ) -> Result<GrantRefresh, ClaudeUsageError> {
+        refresh_grant_if_due(
+            LoginSource::File {
+                home: home.to_path_buf(),
+            },
+            HashMap::new(),
+            Arc::new(executor.clone()),
+            &ClaudeLauncher::Program(PathBuf::from("claude")),
+            &Arc::new(crate::upgrade::Gate::default()),
+            GrantRefreshTrigger {
+                now_ms: mj_core::clock::epoch_millis(),
+                rejected_logins: &BTreeSet::new(),
+            },
+        )
+        .await
+    }
+
+    /// #1832: the refusal ends with a login that is confirmed missing. The
+    /// person signs out after the refusal; signing in again with the same
+    /// refresh token is tried, because the record ended with the sign-out. A
+    /// read that merely fails keeps the refusal, because the refused token may
+    /// still be stored: nothing is sent when the login is readable again.
+    #[tokio::test]
+    async fn a_sign_out_ends_the_refusal_and_a_failed_read_keeps_it() {
+        let home = tempfile::tempdir().unwrap();
+        let marker = home.path().join(".credentials.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&login_due_in_an_hour("refresh-1")).unwrap(),
+        )
+        .unwrap();
+        let executor = FailingLogin {
+            stderr: "Couldn't log in: Request failed with status code 400\n",
+            starts: Arc::default(),
+        };
+        let refused = GrantRefresh::Refused {
+            kind: RefusalKind::Http(400),
+        };
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        // The file cannot be read (here a directory stands in its place): the
+        // stored login may be there still, so the refusal stays.
+        let saved = std::fs::read(&marker).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert!(slot_check(home.path(), &executor).await.is_err());
+        // Not valid JSON is a failed read too.
+        std::fs::remove_dir(&marker).unwrap();
+        std::fs::write(&marker, b"{not json").unwrap();
+        assert!(slot_check(home.path(), &executor).await.is_err());
+        // The person's login is back, still refused, with nothing sent again.
+        std::fs::write(&marker, &saved).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 1);
+        // The login is confirmed missing: the refusal ends.
+        std::fs::remove_file(&marker).unwrap();
+        assert!(matches!(
+            slot_check(home.path(), &executor).await,
+            Ok(GrantRefresh::NotRefreshable)
+        ));
+        // The same refresh token signed in again is tried.
+        std::fs::write(&marker, &saved).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 2);
+        // The same refresh token with a corrected client ID is another
+        // exchange: one new attempt, and then it waits again.
+        let mut corrected: Value = serde_json::from_slice(&saved).unwrap();
+        corrected["claudeAiOauth"]["clientId"] = "corrected-client".into();
+        std::fs::write(&marker, serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 3);
+        // An omitted client ID and an empty one send the same request: the
+        // rewrite is not a change.
+        corrected["claudeAiOauth"]
+            .as_object_mut()
+            .unwrap()
+            .remove("clientId");
+        std::fs::write(&marker, serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 4);
+        corrected["claudeAiOauth"]["clientId"] = "".into();
+        std::fs::write(&marker, serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 4);
+        // The usage probe is the only one to see a sign-out between scheduled
+        // checks: it reads the login through the same owner, which ends the
+        // record, so the restored grant is tried once.
+        std::fs::remove_file(&marker).unwrap();
+        let probed = query_with(
+            home.path().to_path_buf(),
+            HashMap::new(),
+            "http://127.0.0.1:1/unused",
+            Arc::new(executor.clone()),
+        )
+        .await;
+        assert!(
+            matches!(probed, Err(ClaudeUsageError::NotSignedIn)),
+            "{probed:?}"
+        );
+        std::fs::write(&marker, serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(slot_check(home.path(), &executor).await.unwrap(), refused);
+        assert_eq!(executor.starts.lock().unwrap().len(), 5);
+    }
+
+    /// A server error, a DNS failure or a refused connection is not the
+    /// provider refusing the token: the next check tries it again.
+    #[tokio::test]
+    async fn a_transient_renewal_failure_is_retried() {
+        for stderr in [
+            "Couldn't log in: Request failed with status code 503\n",
+            "Couldn't log in: getaddrinfo ENOTFOUND api.anthropic.com\n",
+            "Couldn't log in: connect ECONNREFUSED 127.0.0.1:443\n",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(
+                home.path().join(".credentials.json"),
+                serde_json::to_vec(&login_due_in_an_hour("refresh-1")).unwrap(),
+            )
+            .unwrap();
+            let executor = FailingLogin {
+                stderr,
+                starts: Arc::default(),
+            };
+            for _ in 0..2 {
+                let error = refresh_grant_if_due(
+                    LoginSource::File {
+                        home: home.path().to_path_buf(),
+                    },
+                    HashMap::new(),
+                    Arc::new(executor.clone()),
+                    &ClaudeLauncher::Program(PathBuf::from("claude")),
+                    &Arc::new(crate::upgrade::Gate::default()),
+                    GrantRefreshTrigger {
+                        now_ms: mj_core::clock::epoch_millis(),
+                        rejected_logins: &BTreeSet::new(),
+                    },
+                )
+                .await
+                .unwrap_err();
+                assert!(matches!(error, ClaudeUsageError::Refresh(_)), "{error:?}");
+            }
+            assert_eq!(executor.starts.lock().unwrap().len(), 2, "{stderr}");
         }
     }
 
@@ -1775,6 +3281,72 @@ Last 7d · 5966 requests · 78 sessions
         }
     }
 
+    /// A probe exchanges at most once: when the owner renewed an expired login
+    /// for it and the endpoint still answers 403, the usage error is returned
+    /// and the replacement refresh token is left alone.
+    #[tokio::test]
+    async fn a_probe_that_renewed_the_login_does_not_exchange_again_on_a_403() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&credentials("old", Some("refresh"), 1)).unwrap(),
+        )
+        .unwrap();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let executor = RefreshExecutor {
+            home: home.path().to_path_buf(),
+            replacement: Some(credentials(
+                "fresh",
+                Some("rotated"),
+                mj_core::clock::epoch_millis() + 3_600_000,
+            )),
+            status: 0,
+            commands: commands.clone(),
+        };
+        let (url, server) = usage_status_only(StatusCode::FORBIDDEN, None).await;
+        let error = query_with(
+            home.path().to_path_buf(),
+            HashMap::new(),
+            &url,
+            Arc::new(executor),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, ClaudeUsageError::LoginExpired);
+        assert_eq!(commands.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    /// An expired login with no refresh token is reported as expired by the
+    /// owner, whatever the endpoint would say: the probe sends no request.
+    #[tokio::test]
+    async fn an_expired_login_without_a_refresh_token_asks_the_endpoint_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            serde_json::to_vec(&credentials("expired", None, 1)).unwrap(),
+        )
+        .unwrap();
+        let (url, server_state, server) = spawn_usage_server(false).await;
+        let executor = RefreshExecutor {
+            home: home.path().to_path_buf(),
+            replacement: None,
+            status: 0,
+            commands: Arc::new(Mutex::new(Vec::new())),
+        };
+        let error = query_with(
+            home.path().to_path_buf(),
+            HashMap::new(),
+            &url,
+            Arc::new(executor),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, ClaudeUsageError::LoginExpired);
+        assert!(server_state.authorizations.lock().unwrap().is_empty());
+        server.abort();
+    }
+
     // Hard-won: 958aba5ce: successful /usage stopped renewing expired OAuth tokens.
     #[tokio::test]
     async fn expired_login_exchanges_its_refresh_token_without_starting_a_session() {
@@ -1943,7 +3515,10 @@ Last 7d · 5966 requests · 78 sessions
         let first = mj_core::runtime::spawn(async move {
             query_with(first_home, HashMap::new(), &first_url, first_executor).await
         });
-        started_rx.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), started_rx)
+            .await
+            .expect("the fake renewal never started")
+            .unwrap();
         let second = query_with(
             home.path().to_path_buf(),
             HashMap::new(),
@@ -1964,6 +3539,112 @@ Last 7d · 5966 requests · 78 sessions
         assert_eq!(
             server_state.authorizations.lock().unwrap().as_slice(),
             ["Bearer fresh", "Bearer fresh"]
+        );
+        server.abort();
+    }
+
+    /// A usage request that the API refused finds, on its first read, a valid
+    /// replacement login: one without a refresh token, and one with a refresh
+    /// token but no expiry. It uses it as it finds it; nothing is exchanged.
+    #[tokio::test]
+    async fn a_usage_request_uses_a_valid_replacement_on_its_first_read() {
+        let access_only = credentials("fresh", None, mj_core::clock::epoch_millis() + 60_000);
+        let mut no_expiry = credentials("fresh", Some("refresh"), 0);
+        no_expiry["claudeAiOauth"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expiresAt");
+        for replacement in [access_only, no_expiry] {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(
+                home.path().join(".credentials.json"),
+                serde_json::to_vec(&replacement).unwrap(),
+            )
+            .unwrap();
+            let commands = Arc::new(Mutex::new(Vec::new()));
+            let (usage_url, server_state, server) = spawn_usage_server(false).await;
+            refresh_and_retry(
+                &reqwest::Client::new(),
+                &usage_url,
+                home.path().to_path_buf(),
+                HashMap::new(),
+                Arc::new(RefreshExecutor {
+                    home: home.path().to_path_buf(),
+                    replacement: None,
+                    status: 0,
+                    commands: commands.clone(),
+                }),
+                // The token the API refused, before the replacement.
+                Some("old".into()),
+                ClaudeLauncher::Program(PathBuf::from("claude")),
+            )
+            .await
+            .unwrap();
+            assert!(commands.lock().unwrap().is_empty());
+            assert_eq!(
+                server_state.authorizations.lock().unwrap().as_slice(),
+                ["Bearer fresh"]
+            );
+            server.abort();
+        }
+    }
+
+    /// A usage request found the login expired and waits for the native lock.
+    /// Meanwhile another writer replaces it with a valid login that holds no
+    /// refresh token. The request uses it: nothing is exchanged, and the probe
+    /// does not fail.
+    #[tokio::test]
+    async fn a_usage_request_uses_a_valid_replacement_that_cannot_refresh() {
+        let home = tempfile::tempdir().unwrap();
+        let marker = home.path().join(".credentials.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&credentials("old", Some("refresh"), 1)).unwrap(),
+        )
+        .unwrap();
+        let held = mj_core::credentials::CredentialWriteGuard::acquire(
+            mj_core::config::HarnessKind::Claude,
+            &marker,
+        )
+        .await
+        .unwrap();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let executor = Arc::new(RefreshExecutor {
+            home: home.path().to_path_buf(),
+            replacement: None,
+            status: 0,
+            commands: commands.clone(),
+        });
+        let (usage_url, server_state, server) = spawn_usage_server(false).await;
+        let query = query_with(
+            home.path().to_path_buf(),
+            HashMap::new(),
+            &usage_url,
+            executor,
+        );
+        tokio::pin!(query);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut query)
+                .await
+                .is_err(),
+            "the request waits for the native lock"
+        );
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&credentials(
+                "fresh",
+                None,
+                mj_core::clock::epoch_millis() + 60_000,
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        drop(held);
+        query.await.unwrap();
+        assert!(commands.lock().unwrap().is_empty());
+        assert_eq!(
+            server_state.authorizations.lock().unwrap().as_slice(),
+            ["Bearer fresh"]
         );
         server.abort();
     }
@@ -1992,7 +3673,10 @@ Last 7d · 5966 requests · 78 sessions
         let task = mj_core::runtime::spawn(async move {
             query_with(path, HashMap::new(), "http://127.0.0.1:1/unused", executor).await
         });
-        started_rx.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), started_rx)
+            .await
+            .expect("the fake renewal never started")
+            .unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         let lock = home.path().join(".oauth_refresh.lock");

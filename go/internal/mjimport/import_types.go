@@ -10,6 +10,8 @@ import (
 
 // ClaudeSessionSelection is the native session to import. One of
 // ClaudeSessionSelectionNativeSessionID or ClaudeSessionSelectionLatest.
+//
+//sumtype:decl
 type ClaudeSessionSelection interface {
 	isClaudeSessionSelection()
 }
@@ -135,6 +137,8 @@ type GrokTranscript = ClaudeTranscript
 
 // BundleResolution is the bundle an import uses. One of
 // BundleResolutionExisting or BundleResolutionSynthesized.
+//
+//sumtype:decl
 type BundleResolution interface {
 	isBundleResolution()
 }

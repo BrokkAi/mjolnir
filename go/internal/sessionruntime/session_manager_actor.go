@@ -185,8 +185,9 @@ func TerminalForReconnect(state core.SessionState) bool {
 	case core.SessionStateError, core.SessionStateStartupCleanup, core.SessionStateLost,
 		core.SessionStateStopped, core.SessionStateParked, core.SessionStateDestroyedWithDataLoss:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // SessionHasEnded is whether a session's durable state means it has really
@@ -252,8 +253,9 @@ func reachabilityWarnable(ctx context.Context, gate *core.RecoveryGate, sessionI
 	switch read.State {
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // storageWaitDetail is what an unreachable session on a full disk says: the
@@ -345,6 +347,8 @@ func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 
 // actorEvent is one thing the actor's loop woke for: a sealed set of the
 // ev* types.
+//
+//sumtype:decl
 type actorEvent interface{ isActorEvent() }
 
 type (
@@ -857,8 +861,9 @@ func (a *sessionActor) stillWanted(event actorEvent) bool {
 		return a.recoveryWaiting != nil
 	case evRepairGate:
 		return a.repairWaiting != nil && a.connection != nil
+	default:
+		return true
 	}
-	return true
 }
 
 // returnedEvent takes the next returned connection; a closed queue is a
@@ -1428,16 +1433,32 @@ func (a *sessionActor) storageProblem(integrity bool) (host string, problem stri
 // sessionStateDebug is `{:?}` of a SessionState: the variant's name.
 func sessionStateDebug(state core.SessionState) string {
 	switch state {
+	case core.SessionStateProvisioning:
+		return "Provisioning"
 	case core.SessionStateStartupCleanup:
 		return "StartupCleanup"
+	case core.SessionStateRunning:
+		return "Running"
+	case core.SessionStateDisconnected:
+		return "Disconnected"
+	case core.SessionStateCheckpointing:
+		return "Checkpointing"
+	case core.SessionStateClosing:
+		return "Closing"
+	case core.SessionStateDestroying:
+		return "Destroying"
+	case core.SessionStateStopped:
+		return "Stopped"
+	case core.SessionStateParked:
+		return "Parked"
+	case core.SessionStateLost:
+		return "Lost"
+	case core.SessionStateError:
+		return "Error"
 	case core.SessionStateDestroyedWithDataLoss:
 		return "DestroyedWithDataLoss"
 	}
-	name := string(state)
-	if name == "" {
-		return name
-	}
-	return strings.ToUpper(name[:1]) + name[1:]
+	panic(fmt.Sprintf("unclassified session state %q", state))
 }
 
 // saturatingAddU32 is u32::saturating_add.
@@ -1532,16 +1553,18 @@ func isClearContext(command core.RelayCommand) bool {
 	case core.RelayCommandPrompt:
 		kind, _, ok := core.ContextCommandOf(command.Prompt)
 		return ok && kind == core.ContextCommandClear
+	default:
+		return false
 	}
-	return false
 }
 
 func isContinuation(command core.RelayCommand) bool {
 	switch command.(type) {
 	case core.RelayCommandContinueAuthorizedWork, core.RelayCommandResumeAfterQuota:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 const reservedForLifecycle = "session is reserved for a lifecycle operation"
@@ -1571,6 +1594,7 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			switch lease.Mode.(type) {
 			case LeaseModeNormal, LeaseModeIdleSuspend:
 				allowed = true
+			default:
 			}
 		}
 		if !allowed {
@@ -2242,6 +2266,7 @@ func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *se
 				return status.Value, nil
 			case store.MailboxDeliveryStateDiscarded, store.MailboxDeliveryStateFailed:
 				return 0, mailboxAdmissionDeferred{reason: "the event is already discarded or failed"}
+			case store.MailboxDeliveryStatePending:
 			}
 			if *connection == nil {
 				panic("synchronized relay connection")

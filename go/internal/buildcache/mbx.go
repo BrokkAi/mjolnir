@@ -82,6 +82,7 @@ func platformLimitOf(facts *hostFacts) (*platformLimit, error) {
 		return nil, nil
 	case HostPlatformWindows:
 		return &platformLimit{reason: windowsHost}, nil
+	case HostPlatformDarwin:
 	}
 	native, err := facts.native()
 	if err != nil {
@@ -337,6 +338,7 @@ func awaitFlight(flight *mbxFlight, executor core.CommandExecutor) (resolutionAn
 			return answer, true, nil
 		case flightAbandoned:
 			return resolutionAnswer{}, false, nil
+		case flightRunning:
 		}
 		if executor.CancellationRequested() {
 			return resolutionAnswer{}, false, errors.New("cancelled while waiting for the container host inspection")
@@ -463,6 +465,8 @@ type DoctorHostMbx struct {
 // DoctorHostMbxStatus is one host's native mbx as `mj doctor` reports it: a
 // DoctorHostMbxStatusUnsupported, DoctorHostMbxStatusAbsent,
 // DoctorHostMbxStatusCompatible or DoctorHostMbxStatusUnknown.
+//
+//sumtype:decl
 type DoctorHostMbxStatus interface {
 	isDoctorHostMbxStatus()
 }
@@ -487,6 +491,8 @@ func (DoctorHostMbxStatusUnknown) isDoctorHostMbxStatus()     {}
 // nativeMbxStatus is one classification of a host probe, shared by doctor
 // and session preview: nativeMbxAbsent, nativeMbxCompatible or
 // nativeMbxUnknown.
+//
+//sumtype:decl
 type nativeMbxStatus interface {
 	isNativeMbxStatus()
 }
@@ -523,8 +529,10 @@ func cacheUnavailableReason(status nativeMbxStatus) string {
 		return "mbx is not installed on the container host. Install mbx from Settings › Setup › Machines to enable the shared build cache."
 	case nativeMbxUnknown:
 		return status.reason + "; install or upgrade mbx from Settings › Setup › Machines to enable the shared build cache"
+	case nativeMbxCompatible:
+		panic("compatible mbx enables the cache")
 	}
-	panic("compatible mbx enables the cache")
+	panic(fmt.Sprintf("unclassified native mbx status %T", status))
 }
 
 // DoctorHostMbxChecks checks each relevant host once (Rust fn
@@ -593,8 +601,10 @@ func DoctorHostMbxChecks(config *core.Config, executor core.CommandExecutor) []D
 				return DoctorHostMbxStatusCompatible{Value: status.native.Version}, nil
 			case nativeMbxUnknown:
 				return DoctorHostMbxStatusUnknown{Value: status.reason}, nil
+			case nativeMbxAbsent:
+				return DoctorHostMbxStatusAbsent{}, nil
 			}
-			return DoctorHostMbxStatusAbsent{}, nil
+			panic("unclassified native mbx status")
 		}()
 		if err != nil {
 			status = DoctorHostMbxStatusUnknown{Value: alternate(err)}
@@ -897,6 +907,8 @@ func parseNativeProbeOutput(stdout []byte) (NativeMbx, error) {
 // NativeMbxLookup is the host executable Podman and Docker sessions stage
 // into their private worker root, or why this host cannot supply one: a
 // NativeMbxLookupReady or a NativeMbxLookupUnavailable.
+//
+//sumtype:decl
 type NativeMbxLookup interface {
 	isNativeMbxLookup()
 }
@@ -1422,8 +1434,9 @@ func HostForLocator(target *core.TargetsTargetLocator) (CacheHost, bool) {
 		core.TargetsTargetLocatorSshAppleContainer:
 		ssh := target.SSH.Clone()
 		return CacheHost{SSH: &ssh}, true
+	default:
+		return CacheHost{}, false
 	}
-	return CacheHost{}, false
 }
 
 // semverVersion is a version as Rust's semver::Version holds it.

@@ -30,6 +30,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -312,6 +313,8 @@ func dropDiffBody(item *any) {
 
 // toolSummarySource is where a tool summary is read from. Rust enum
 // ToolSummarySource { Shell(String), Argv { executable, arguments } }.
+//
+//sumtype:decl
 type toolSummarySource interface {
 	isToolSummarySource()
 }
@@ -476,6 +479,7 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 		keep = keep || call.RawInput == nil
 	case core.ToolSummarySourceKindRawOutput:
 		keep = keep || call.RawOutput == nil
+	case core.ToolSummarySourceKindTitle:
 	}
 	if keep {
 		return *stored
@@ -651,64 +655,34 @@ func shellScriptIndex(arguments []string) (int, bool) {
 	return 0, false
 }
 
-// shellNode is one node of a shell script parsed with the tree-sitter-bash
-// grammar, standing in for tree_sitter::Node. Kind is the grammar's node kind
-// ("command", "raw_string", "concatenation", ...), and byte offsets index the
-// source that was parsed. The Go parser behind it is chosen with the bodies:
-// the summaries must match the Rust tests, which follow tree-sitter-bash
-// 0.25.1's tree shapes and error recovery.
-type shellNode interface {
-	Kind() string
-	StartByte() int
-	EndByte() int
-	HasError() bool
-	Parent() (shellNode, bool)
-	Children() []shellNode
-	NamedChildCount() int
-	NamedChild(index int) (shellNode, bool)
-	ChildByFieldName(name string) (shellNode, bool)
-	ChildrenByFieldName(name string) []shellNode
-}
-
-// nodeText is the source text a node spans (Rust's &source[node.byte_range()]).
-func nodeText(node shellNode, source string) string {
-	return source[node.StartByte():node.EndByte()]
-}
-
 // wrappedShellScript is the script of a command that is nothing but a shell
 // running one `-c` script, such as `/bin/bash -lc "python3 x.py"`. Codex
 // reports some commands with the shell it wraps every command in, as one
 // string. The wrapper says no more there than it does in an argv call, which
 // drops it the same way.
 func wrappedShellScript(command string) (string, bool) {
-	root, ok := parseShell(command)
-	if !ok {
+	file, err := parseShell(command)
+	if err != nil || len(file.Stmts) != 1 {
 		return "", false
 	}
-	if root.HasError() || root.NamedChildCount() != 1 {
+	stmt := file.Stmts[0]
+	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
 		return "", false
 	}
-	node, ok := root.NamedChild(0)
-	if !ok || node.Kind() != "command" {
-		return "", false
-	}
-	nameNode, ok := node.ChildByFieldName("name")
-	if !ok {
-		return "", false
-	}
-	name, ok := shellCommandName(nameNode, command)
-	if !ok {
-		return "", false
-	}
-	arguments := node.ChildrenByFieldName("argument")
 	// Only the name and its arguments: an environment assignment before the
 	// shell is part of what the command does.
-	if !isShellInterpreter(name) || node.NamedChildCount() != len(arguments)+1 {
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Assigns) != 0 || len(call.Args) == 0 || isDynamicWord(call.Args[0]) {
 		return "", false
 	}
+	name, ok := normalizeCommandName(wordText(call.Args[0], command))
+	if !ok || !isShellInterpreter(name) {
+		return "", false
+	}
+	arguments := call.Args[1:]
 	words := make([]string, len(arguments))
 	for i, argument := range arguments {
-		words[i] = nodeText(argument, command)
+		words[i] = wordText(argument, command)
 	}
 	index, ok := shellScriptIndex(words)
 	if !ok {
@@ -719,44 +693,37 @@ func wrappedShellScript(command string) (string, bool) {
 
 // shellLiteralText is the text a shell passes on for a quoted or plain word.
 // Codex quotes a script holding both kinds of quote as several quoted pieces
-// in a row, such as `"rg '"'^fn'"' src"`, so a concatenation is the text of
-// its pieces.
-func shellLiteralText(node shellNode, source string) (string, bool) {
-	text := nodeText(node, source)
-	switch node.Kind() {
-	case "raw_string":
-		if len(text) < 2 || text[0] != '\'' || text[len(text)-1] != '\'' {
-			return "", false
-		}
-		return text[1 : len(text)-1], true
-	case "string":
-		if len(text) < 2 || text[0] != '"' || text[len(text)-1] != '"' {
-			return "", false
-		}
-		return unescapeDoubleQuoted(text[1 : len(text)-1]), true
-	case "word":
-		return unescapeWord(text), true
-	case "concatenation":
-		end := node.StartByte()
-		var joined strings.Builder
-		for _, piece := range node.Children() {
-			// Every byte must belong to a piece this reads.
-			if piece.StartByte() != end {
-				return "", false
-			}
-			end = piece.EndByte()
-			pieceText, ok := shellLiteralText(piece, source)
+// in a row, such as `"rg '"'^fn'"' src"`, so a word is the text of its pieces.
+// A double-quoted piece keeps its expansions as written.
+func shellLiteralText(word *syntax.Word, source string) (string, bool) {
+	var joined strings.Builder
+	for _, part := range word.Parts {
+		switch part := part.(type) {
+		case *syntax.Lit:
+			raw, ok := sourceSpan(source, part.ValuePos, part.ValueEnd)
 			if !ok {
 				return "", false
 			}
-			joined.WriteString(pieceText)
-		}
-		if end != node.EndByte() {
+			joined.WriteString(unescapeWord(raw))
+		case *syntax.SglQuoted:
+			if part.Dollar {
+				return "", false
+			}
+			joined.WriteString(part.Value)
+		case *syntax.DblQuoted:
+			if part.Dollar {
+				return "", false
+			}
+			raw, ok := sourceSpan(source, part.Left, part.End())
+			if !ok || len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+				return "", false
+			}
+			joined.WriteString(unescapeDoubleQuoted(raw[1 : len(raw)-1]))
+		default:
 			return "", false
 		}
-		return joined.String(), true
 	}
-	return "", false
+	return joined.String(), true
 }
 
 // unescapeWord is the text of an unquoted word, where a backslash escapes any
@@ -1008,17 +975,13 @@ func summarizeShell(source string, nesting int) (string, bool) {
 	if nesting >= toolSummaryMaxNesting {
 		return "…", true
 	}
-	root, ok := parseShell(source)
-	if !ok || root.HasError() {
+	file, err := parseShell(source)
+	if err != nil {
 		return "", false
 	}
-
-	var commands []shellCommandToken
-	var operators []shellOperatorToken
-	var subshells []shellSubshell
-	if !collectShellTokens(root, source, nesting, &commands, &operators, &subshells) {
-		return "", false
-	}
+	collector := shellCollector{source: source, nesting: nesting}
+	syntax.Walk(file, collector.visit)
+	commands, operators, subshells := collector.commands, collector.operators, collector.subshells
 	// A script whose every command is named by an expansion says nothing the
 	// tool's title does not.
 	if !slices.ContainsFunc(commands, func(command shellCommandToken) bool {
@@ -1090,56 +1053,75 @@ type shellToken struct {
 	order uint8
 }
 
-func collectShellTokens(node shellNode, source string, nesting int, commands *[]shellCommandToken, operators *[]shellOperatorToken, subshells *[]shellSubshell) bool {
-	kind := node.Kind()
-	if kind == "command_substitution" || kind == "process_substitution" {
-		return true
-	}
-	if kind == "command" {
-		summary, ok := summarizeCommandNode(node, source, nesting)
-		if !ok {
-			summary = unnamedCommandSummary
-		}
-		*commands = append(*commands, shellCommandToken{start: node.StartByte(), end: node.EndByte(), summary: summary})
-		return true
-	}
-	if kind == "variable_assignment" {
-		return collectAssignmentSubstitutions(node, source, nesting, commands, operators, subshells)
-	}
-	if isShellOperator(node) {
-		*operators = append(*operators, shellOperatorToken{start: node.StartByte(), kind: kind})
-		return true
-	}
+// shellCollector gathers what summarizeShell reads from a parsed script: its
+// commands, the operators between them, and its subshells.
+type shellCollector struct {
+	source    string
+	nesting   int
+	commands  []shellCommandToken
+	operators []shellOperatorToken
+	subshells []shellSubshell
+}
 
-	if kind == "subshell" {
-		*subshells = append(*subshells, shellSubshell{start: node.StartByte(), end: node.EndByte()})
-	}
-
-	for _, child := range node.Children() {
-		if !collectShellTokens(child, source, nesting, commands, operators, subshells) {
-			return false
+// visit is a syntax.Walk callback.
+func (c *shellCollector) visit(node syntax.Node) bool {
+	switch node := node.(type) {
+	case *syntax.CmdSubst, *syntax.ProcSubst:
+		// What runs inside an expansion is not a step of the script.
+		return false
+	case *syntax.CallExpr:
+		switch {
+		case len(node.Args) == 0:
+			// Only assignments: a statement of its own, such as
+			// `T=$(git grep -l x)`, runs the commands substituted into its
+			// value. An assignment before a command is part of that command
+			// and never gets here.
+			c.assignmentSubstitutions(node)
+		case isNonCommandBuiltin(wordText(node.Args[0], c.source)):
+			// Test expressions (`[`) and `unset` are syntax/builtins rather than steps.
+		default:
+			c.addCommand(node)
 		}
+		return false
+	case *syntax.DeclClause:
+		// `export T="$(git rev-parse HEAD)"` runs its substitutions.
+		c.assignmentSubstitutions(node)
+		return false
+	case *syntax.Stmt:
+		if node.Background {
+			c.operators = append(c.operators, shellOperatorToken{start: int(node.Semicolon.Offset()), kind: "&"})
+		} else if node.Semicolon.IsValid() {
+			c.operators = append(c.operators, shellOperatorToken{start: int(node.Semicolon.Offset()), kind: ";"})
+		}
+	case *syntax.BinaryCmd:
+		c.operators = append(c.operators, shellOperatorToken{start: int(node.OpPos.Offset()), kind: node.Op.String()})
+	case *syntax.Subshell:
+		c.subshells = append(c.subshells, shellSubshell{start: int(node.Pos().Offset()), end: int(node.End().Offset())})
 	}
 	return true
 }
 
-// collectAssignmentSubstitutions: an assignment that is a statement of its
-// own, such as `T=$(git grep -l x)`, runs the commands substituted into its
-// value. An assignment before a command is part of that command and never
-// gets here.
-func collectAssignmentSubstitutions(node shellNode, source string, nesting int, commands *[]shellCommandToken, operators *[]shellOperatorToken, subshells *[]shellSubshell) bool {
-	for _, child := range node.Children() {
-		if child.Kind() == "command_substitution" {
-			for _, grandchild := range child.Children() {
-				if !collectShellTokens(grandchild, source, nesting, commands, operators, subshells) {
-					return false
-				}
-			}
-		} else if !collectAssignmentSubstitutions(child, source, nesting, commands, operators, subshells) {
-			return false
-		}
+func (c *shellCollector) addCommand(call *syntax.CallExpr) {
+	summary, ok := summarizeCall(call, c.source, c.nesting)
+	if !ok {
+		summary = unnamedCommandSummary
 	}
-	return true
+	c.commands = append(c.commands, shellCommandToken{
+		start: int(call.Pos().Offset()), end: int(call.End().Offset()), summary: summary,
+	})
+}
+
+func (c *shellCollector) assignmentSubstitutions(node syntax.Node) {
+	syntax.Walk(node, func(inner syntax.Node) bool {
+		substitution, ok := inner.(*syntax.CmdSubst)
+		if !ok {
+			return true
+		}
+		for _, stmt := range substitution.Stmts {
+			syntax.Walk(stmt, c.visit)
+		}
+		return false
+	})
 }
 
 func shellSeparatorBetween(previous, next *shellCommandToken, operators []shellOperatorToken) shellOperatorToken {
@@ -1170,59 +1152,21 @@ type invocationArgument struct {
 	literal bool
 }
 
-func summarizeCommandNode(node shellNode, source string, nesting int) (string, bool) {
-	name, ok := node.ChildByFieldName("name")
+func summarizeCall(call *syntax.CallExpr, source string, nesting int) (string, bool) {
+	name := call.Args[0]
+	if isDynamicWord(name) {
+		return "", false
+	}
+	executable, ok := normalizeCommandName(wordText(name, source))
 	if !ok {
 		return "", false
 	}
-	executable, ok := shellCommandName(name, source)
-	if !ok {
-		return "", false
-	}
-	argumentNodes := node.ChildrenByFieldName("argument")
-	arguments := make([]invocationArgument, len(argumentNodes))
-	for i, argument := range argumentNodes {
-		if value, ok := shellArgumentValue(argument, source); ok {
-			arguments[i] = invocationArgument{value: value, literal: true}
-		} else {
-			arguments[i] = invocationArgument{
-				value:   stripMatchingQuotes(strings.TrimSpace(nodeText(argument, source))),
-				literal: false,
-			}
-		}
+	arguments := make([]invocationArgument, len(call.Args)-1)
+	for i, argument := range call.Args[1:] {
+		text := strings.TrimSpace(wordText(argument, source))
+		arguments[i] = invocationArgument{value: stripMatchingQuotes(text), literal: text != "" && !isDynamicWord(argument)}
 	}
 	return summarizeInvocationWithLiterals(executable, arguments, nesting)
-}
-
-func shellCommandName(node shellNode, source string) (string, bool) {
-	if containsDynamicShellNode(node) {
-		return "", false
-	}
-	return normalizeCommandName(nodeText(node, source))
-}
-
-func shellArgumentValue(node shellNode, source string) (string, bool) {
-	if containsDynamicShellNode(node) {
-		return "", false
-	}
-	text := strings.TrimSpace(nodeText(node, source))
-	if text == "" {
-		return "", false
-	}
-	return stripMatchingQuotes(text), true
-}
-
-func containsDynamicShellNode(node shellNode) bool {
-	switch node.Kind() {
-	case "expansion", "simple_expansion", "command_substitution", "process_substitution", "arithmetic_expansion":
-		return true
-	}
-	for _, child := range node.Children() {
-		if containsDynamicShellNode(child) {
-			return true
-		}
-	}
-	return false
 }
 
 func summarizeInvocation(executable string, arguments []string) (string, bool) {
@@ -1637,30 +1581,6 @@ func stripMatchingQuotes(value string) string {
 		return value[1 : len(value)-1]
 	}
 	return value
-}
-
-func isShellOperator(node shellNode) bool {
-	parentKind := func() (string, bool) {
-		parent, ok := node.Parent()
-		if !ok {
-			return "", false
-		}
-		return parent.Kind(), true
-	}
-	switch node.Kind() {
-	case ";":
-		return true
-	case "&&", "||":
-		kind, ok := parentKind()
-		return ok && kind == "list"
-	case "|", "|&":
-		kind, ok := parentKind()
-		return ok && kind == "pipeline"
-	case "&":
-		kind, ok := parentKind()
-		return !ok || (kind != "binary_expression" && kind != "unary_expression" && kind != "postfix_expression")
-	}
-	return false
 }
 
 func normalizeCommandName(text string) (string, bool) {
@@ -2164,6 +2084,7 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 			*entries = append(*entries, entry)
 			return nil
 		}
+	default:
 	}
 	return runtime
 }

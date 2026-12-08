@@ -84,6 +84,8 @@ func isLocalMachineID(id MachineID) bool { return id.IsLocal() }
 
 // Machine is one host that runtimes run on (tag = "kind", kebab-case). Fields
 // of this type are read with UnmarshalMachineJSON.
+//
+//sumtype:decl
 type Machine interface {
 	isMachine()
 	// KindName is the `kind` spelling used in the configuration file.
@@ -139,9 +141,11 @@ func machineBuildCache(m Machine) *TargetBuildCache {
 		return m.TargetBuildCache
 	case MachineSsh:
 		return m.TargetBuildCache
+	case MachineAwsEc2:
+		// An EC2 instance is created per session, so it shares no cache.
+		return nil
 	}
-	// An EC2 instance is created per session, so it shares no cache.
-	return nil
+	panic(fmt.Sprintf("unknown machine %T", m))
 }
 
 // machineSetBuildCache replaces the build cache of the machine machine holds
@@ -154,6 +158,7 @@ func machineSetBuildCache(machine *Machine, value *TargetBuildCache) {
 	case MachineSsh:
 		m.TargetBuildCache = value
 		*machine = m
+	case MachineAwsEc2:
 	}
 }
 
@@ -300,6 +305,8 @@ func validateMachines(machines map[MachineID]Machine) error {
 // the machine it runs on, and the settings that belong to the runtime rather
 // than the host (tag = "kind", kebab-case). Fields of this type are read with
 // UnmarshalStoredTargetJSON.
+//
+//sumtype:decl
 type StoredTarget interface {
 	isStoredTarget()
 	// Machine is the machine this runtime runs on.

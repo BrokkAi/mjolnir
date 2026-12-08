@@ -87,6 +87,7 @@ func dialogsSnapshotMode(t *testing.T, mode Mode) Mode {
 	case ModeWeb:
 		clone := mode.Clone()
 		return ModeWeb{&clone}
+	default:
 	}
 	t.Fatalf("no snapshot for mode %T", mode)
 	return nil
@@ -113,6 +114,7 @@ func dialogsModesEqual(a, b Mode) bool {
 			reflect.DeepEqual(left.confirmation, right.confirmation) &&
 			namesEqual &&
 			left.form.Equal(&right.form)
+	default:
 	}
 	return reflect.DeepEqual(a, b)
 }
@@ -138,6 +140,7 @@ func dialogsDebugAction(action DashboardAction) string {
 	case DashboardActionSuspend:
 		return fmt.Sprintf("Suspend { session_id: %s, consent: %s }",
 			core.RustDebugString(action.SessionID), dialogsDebugConsent(action.Consent))
+	default:
 	}
 	return fmt.Sprintf("%#v", action)
 }
@@ -701,6 +704,7 @@ func renameFocus(t *testing.T, dashboard *DashboardState) DialogControl {
 	switch focused {
 	case DialogControlField, DialogControlCancel, DialogControlSave:
 		return focused
+	default:
 	}
 	t.Fatalf("unexpected rename focus: %v", focused)
 	return 0

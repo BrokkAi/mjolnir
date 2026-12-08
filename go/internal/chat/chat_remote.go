@@ -111,6 +111,8 @@ const chatRemoteQueueCapacity = 32
 const sessionActorReplacementWait = 5 * time.Second
 
 // chatRemoteOperation is one relay operation the view asked for.
+//
+//sumtype:decl
 type chatRemoteOperation interface{ isChatRemoteOperation() }
 
 type chatRemoteOperationSync struct{}
@@ -210,12 +212,16 @@ func chatRemoteOperationFeedback(operation chatRemoteOperation) (key, text strin
 	case chatRemoteOperationPlanCommand:
 		return "plan:" + operation.CommandID, "Changing plan mode…", true
 	case chatRemoteOperationCancel:
-		text := "Interrupting turn…"
+		var text string
 		switch operation.Intent {
+		case TurnControlIntentCancel:
+			text = "Interrupting turn…"
 		case TurnControlIntentSteer:
 			text = "Steering turn…"
 		case TurnControlIntentApplyQueued:
 			text = "Applying queued input…"
+		default:
+			panic(fmt.Sprintf("unclassified TurnControlIntent %d", operation.Intent))
 		}
 		return "turn-control", text, true
 	case chatRemoteOperationReviewerAnswer:
@@ -224,11 +230,14 @@ func chatRemoteOperationFeedback(operation chatRemoteOperation) (key, text strin
 		}
 	case chatRemoteOperationRespondElicitation:
 		return "answer:" + operation.Request.ID, "Sending answer…", true
+	default:
 	}
 	return "", "", false
 }
 
 // chatRemoteResult is how a remote operation ended.
+//
+//sumtype:decl
 type chatRemoteResult interface{ isChatRemoteResult() }
 
 type chatRemoteResultSync struct {
@@ -361,6 +370,7 @@ func chatRemoteResultFeedbackKey(result chatRemoteResult) (string, bool) {
 		}
 	case chatRemoteResultRespondElicitation:
 		return "answer:" + result.Request.ID, true
+	default:
 	}
 	return "", false
 }
@@ -1216,6 +1226,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	case chatRemoteOperationRunShell:
 		id, ok := chat.recoverableSubmissionID()
 		retrying = ok && id == operation.CommandID
+	default:
 	}
 	if retrying && !admitted {
 		chat.SetNotice("The session command queue could not accept the resend; try again")
@@ -1243,6 +1254,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 			chat.beginSubmission("plan-review-"+operation.Request.ID+"-feedback", SubmissionKindPrompt,
 				PromptPayloadText(*operation.PlanFollowup.prompt), "Sending answer…")
 		}
+	default:
 	}
 	if admitted {
 		permit.send(operation)

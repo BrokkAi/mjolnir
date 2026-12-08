@@ -31,6 +31,8 @@ type availability struct {
 
 // checkRun is where the one availability runner stands. The zero value, a nil
 // interface, is Idle (Rust's `#[default]`).
+//
+//sumtype:decl
 type checkRun interface{ isCheckRun() }
 
 type checkRunIdle struct{}
@@ -271,10 +273,12 @@ func isLocalBare(target core.TargetTemplate) bool {
 	switch target.(type) {
 	case core.TargetTemplateLocalBare, *core.TargetTemplateLocalBare:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
+//sumtype:decl
 type targetFinding interface{ isTargetFinding() }
 
 type targetFindingVerdict struct {

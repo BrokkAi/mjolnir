@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+//sumtype:decl
 type plan interface{ isPlan() }
 
 type planObsolete struct{}
@@ -900,8 +901,10 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			}
 		}
 		return waited, waitErr
-	default:
+	case planObsolete, planPending:
 		panic("quota plan is not ready for submission")
+	default:
+		panic(fmt.Sprintf("unclassified quota plan %T", planned))
 	}
 	return wait(ctx, env, id, &view, &fallback)
 }

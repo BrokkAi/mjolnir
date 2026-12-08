@@ -368,8 +368,9 @@ func isBareBackendLocator(target *core.TargetsTargetLocator) bool {
 	switch target.Kind {
 	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // Remove private child roots before their enclosing target disappears.
@@ -403,6 +404,7 @@ func (r *reclamation) removeTargets(ctx context.Context, executor core.CommandEx
 			if err := cleanupOwnedReports(r, backend, r.environment.OwnerSessionID, reports, executor); err != nil {
 				return err
 			}
+		default:
 		}
 	}
 	for i := range r.workers {
@@ -851,8 +853,9 @@ func RecordedPlacementIsRemote(locator core.TargetLocator) bool {
 		core.TargetLocatorSshAppleContainer,
 		core.TargetLocatorSshNitro:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // Configuration evidence that a recorded remote placement was removed.
@@ -991,8 +994,9 @@ func locatorIsRemote(locator *core.TargetsTargetLocator) bool {
 		core.TargetsTargetLocatorSshAppleContainer,
 		core.TargetsTargetLocatorSshNitro:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // Directory evidence shared by advisory preflight and the lifecycle decision.
@@ -1091,6 +1095,7 @@ func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessio
 		return false, errors.New("target engine is unreachable")
 	case targets.TargetAvailabilityMissing:
 		return retainedContainerCheckoutAvailable(controller, sessionID, &backend, executor)
+	case targets.TargetAvailabilityReachable:
 	}
 	_, root, err := controller.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -1168,6 +1173,8 @@ func resumeCheckoutDirectory(controller *Controller, sessionID string, backend *
 }
 
 // Evidence for Resume, obtained while its worker lifecycle permit is held.
+//
+//sumtype:decl
 type resumeEnvironment interface{ isResumeEnvironment() }
 
 type resumeEnvironmentLiveWorker struct{}
@@ -1324,6 +1331,7 @@ func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (Con
 	}, true
 }
 
+//sumtype:decl
 type TargetLossClassification interface{ isTargetLossClassification() }
 
 type TargetLossClassificationReachable struct{}
@@ -1384,6 +1392,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 			return TargetLossClassificationReachable{}, nil
 		case targets.TargetAvailabilityMissing:
 			return TargetLossClassificationMissing{}, nil
+		default:
 		}
 	}
 	unconfirmed := fmt.Sprintf("SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again", host)
@@ -1547,6 +1556,7 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 			}
 		}
 		return nil, errors.New("the target engine is unreachable")
+	case targets.TargetAvailabilityReachable:
 	}
 	output, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root)
 	if err != nil {

@@ -267,8 +267,10 @@ func (r DaemonRuntime) Engine() (string, bool) {
 		return "podman", true
 	case DaemonRuntimeDocker:
 		return "docker", true
+	case DaemonRuntimeHost, "", DaemonRuntimeSsh: // the zero value is Rust's default, Host
+		return "", false
 	}
-	return "", false
+	panic(fmt.Sprintf("unclassified daemon runtime %q", string(r)))
 }
 
 func (r *DaemonRuntime) UnmarshalText(text []byte) error {

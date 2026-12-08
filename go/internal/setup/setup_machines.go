@@ -37,6 +37,7 @@ type MachineProbe struct {
 	Outcome MachineProbeOutcome
 }
 
+//sumtype:decl
 type MachineProbeOutcome interface{ isMachineProbeOutcome() }
 
 // The machine answered: each runtime it could run, usable or not.

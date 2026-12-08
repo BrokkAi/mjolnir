@@ -1,5 +1,6 @@
 //! Controller-owned three-way project-memory merge and conflict resolution.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -9,8 +10,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use mj_core::config::Config;
 use mj_core::project_memory::{
-    ConflictedFile, ProjectMemorySnapshot, ReplicaReplaceOutcome, SwapOutcome, TreeVersion,
-    is_memory_document,
+    ConflictedFile, ProjectMemoryManifest, ProjectMemorySnapshot, ReplicaReplaceOutcome,
+    SwapOutcome, TreeMerge, TreeVersion, is_memory_document,
 };
 use tokio::sync::OnceCell;
 use tokio::time::{Instant, timeout_at};
@@ -186,7 +187,39 @@ impl ConflictResolutionSession {
         resolver: &R,
         cancel: &CancellationToken,
     ) -> Result<(ProjectMemorySnapshot, Vec<ConflictResolutionRecord>)> {
-        let mut merged = mj_core::project_memory::merge_trees(base, canonical, replica);
+        let merged = mj_core::project_memory::merge_trees(base, canonical, replica);
+        self.resolve_tree_merge(merged, resolver, cancel).await
+    }
+
+    /// [`Self::merge_turn_tree`] for a worker that sent manifests and only
+    /// the contents the merge reads (`blobs`, by digest).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn merge_turn_manifest<R: ConflictResolver>(
+        &mut self,
+        base: &ProjectMemoryManifest,
+        canonical: &ProjectMemorySnapshot,
+        canonical_manifest: &ProjectMemoryManifest,
+        replica: &ProjectMemoryManifest,
+        blobs: &HashMap<String, String>,
+        resolver: &R,
+        cancel: &CancellationToken,
+    ) -> Result<(ProjectMemorySnapshot, Vec<ConflictResolutionRecord>)> {
+        let merged = mj_core::project_memory::merge_trees_with_manifests(
+            base,
+            canonical,
+            canonical_manifest,
+            replica,
+            blobs,
+        )?;
+        self.resolve_tree_merge(merged, resolver, cancel).await
+    }
+
+    async fn resolve_tree_merge<R: ConflictResolver>(
+        &mut self,
+        mut merged: TreeMerge,
+        resolver: &R,
+        cancel: &CancellationToken,
+    ) -> Result<(ProjectMemorySnapshot, Vec<ConflictResolutionRecord>)> {
         let mut resolutions = Vec::with_capacity(merged.conflicts.len());
         for conflict in &merged.conflicts {
             let cached = self
@@ -499,7 +532,54 @@ pub(crate) fn replica_change_notice(
             removed.push(path);
         }
     }
+    Some(ReplicaChangeNotice {
+        before: replica.version(),
+        after: tree.version(),
+        text: notice_text(&tree, &resolutions, added, updated, removed),
+    })
+}
 
+/// The notice for a worker known only by its manifest. `merged_manifest` is
+/// the manifest of `tree`. The worker held exactly `replica`, so the paths and
+/// the before/after versions come from digests, without the old contents.
+pub(crate) fn replica_change_notice_from_manifests(
+    tree: &ProjectMemorySnapshot,
+    merged_manifest: &ProjectMemoryManifest,
+    resolutions: &[ConflictResolutionRecord],
+    replica: &ProjectMemoryManifest,
+) -> Option<ReplicaChangeNotice> {
+    if merged_manifest == replica {
+        return None;
+    }
+    let mut added = Vec::new();
+    let mut updated = Vec::new();
+    let mut removed = Vec::new();
+    for (path, digest) in merged_manifest {
+        match replica.get(path) {
+            None => added.push(path),
+            Some(old) if old != digest => updated.push(path),
+            Some(_) => {}
+        }
+    }
+    for path in replica.keys() {
+        if !merged_manifest.contains_key(path) {
+            removed.push(path);
+        }
+    }
+    Some(ReplicaChangeNotice {
+        before: mj_core::project_memory::manifest_version(replica),
+        after: mj_core::project_memory::manifest_version(merged_manifest),
+        text: notice_text(tree, resolutions, added, updated, removed),
+    })
+}
+
+fn notice_text(
+    tree: &ProjectMemorySnapshot,
+    resolutions: &[ConflictResolutionRecord],
+    added: Vec<&String>,
+    updated: Vec<&String>,
+    removed: Vec<&String>,
+) -> String {
     const PATHS_PER_CATEGORY: usize = 10;
     let mut text = String::from("Project memory changed. Reread MEMORY.md and the affected notes.");
     for (label, paths) in [("Added", added), ("Updated", updated), ("Removed", removed)] {
@@ -529,11 +609,7 @@ pub(crate) fn replica_change_notice(
         }
         text.push('.');
     }
-    Some(ReplicaChangeNotice {
-        before: replica.version(),
-        after: tree.version(),
-        text,
-    })
+    text
 }
 
 #[cfg(test)]

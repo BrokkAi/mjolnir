@@ -615,6 +615,8 @@ func (p Paragraph) renderParagraph(area uv.Rectangle, buf *uv.Buffer) {
 // areaWidth (ratatui's get_line_offset).
 func lineOffset(width, areaWidth int, alignment Alignment) int {
 	switch alignment {
+	case AlignmentLeft:
+		return 0
 	case AlignmentCenter:
 		return max(areaWidth/2-width/2, 0)
 	case AlignmentRight:
@@ -681,6 +683,8 @@ func (p Paragraph) styledLines(base Style) []styledLine {
 }
 
 // lineComposer packs styled graphemes into rows (ratatui's LineComposer).
+//
+//sumtype:decl
 type lineComposer interface {
 	nextLine() ([]styledGrapheme, int, Alignment, bool)
 }

@@ -37,6 +37,7 @@ const queuedUntilStartupNote = "Queued until startup ends."
 
 const queuedUntilMoveNote = "Target session is moving; message queued in its mailbox for delivery when the move finishes."
 
+//sumtype:decl
 type subagentInputDelivery interface{ isSubagentInputDelivery() }
 
 type subagentInputDeliveryMailbox struct{}
@@ -211,6 +212,7 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 				suffix = ". An error or lost session cannot be re-prompted; close a failed child and spawn a replacement if needed."
 			case core.SessionStateStartupCleanup, core.SessionStateClosing:
 				suffix = ". Wait for cleanup to finish (check list_agents) before replacing it."
+			default:
 			}
 			return authorized{}, core.RefusalPrecondition(fmt.Sprintf("target session is %s and cannot receive messages%s", sessionStateVariantName(target.State), suffix))
 		}
@@ -933,6 +935,7 @@ func mailboxDeliveryNote(delivery *core.MailboxDeliveryMode) (string, bool) {
 	return core.MailboxDeliveryNote(delivery)
 }
 
+//sumtype:decl
 type targetResolutionScope interface{ isTargetResolutionScope() }
 
 type targetResolutionScopeHuman struct{}
@@ -1108,6 +1111,7 @@ func inputProgressFromSnapshot(snapshot *core.ManagedSessionSnapshot) inputProgr
 			progress.pending[action.ChildSessionID] = append(progress.pending[action.ChildSessionID], request.RequestID)
 		case core.SubagentToolActionSendMessage:
 			progress.pending[action.ChildSessionID] = append(progress.pending[action.ChildSessionID], request.RequestID)
+		default:
 		}
 	}
 	for _, result := range *snapshot.SubagentCompletions.Get() {

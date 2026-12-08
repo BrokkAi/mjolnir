@@ -145,6 +145,8 @@ func nativeAgentHistory(ctx context.Context, state *serverState, r *http.Request
 
 // toolCallDetailResponse is what the tool-call detail routes answer: serde's
 // internally tagged enum, `tag = "status"`, snake_case.
+//
+//sumtype:decl
 type toolCallDetailResponse interface {
 	json.Marshaler
 	isToolCallDetailResponse()
@@ -228,6 +230,7 @@ func renderToolCallDetail(ctx context.Context, stableID string, detail core.Tool
 				terminalOutputs = body.TerminalOutputs
 			case core.TranscriptBodyTerminalOutput:
 				terminalOutputs = []core.TerminalOutputRecord{body.Record}
+			default:
 			}
 			item := &core.TranscriptItem{StableID: stableID, Body: detail.Body}
 			entry := client.MaterializedChatEntry(item, 0)

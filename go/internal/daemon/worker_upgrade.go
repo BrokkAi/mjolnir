@@ -102,6 +102,8 @@ func (w *WorkerUpgradeCoordinator) Drop() {
 // closing, an observation, the end of the observations, or an attempt
 // finishing. Rust's `select!` over the same four sources becomes one
 // serialized decision point.
+//
+//sumtype:decl
 type upgradeEvent interface{ isUpgradeEvent() }
 
 type upgradeGateClosed struct{}

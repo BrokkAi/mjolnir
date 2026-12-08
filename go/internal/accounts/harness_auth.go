@@ -49,6 +49,7 @@ func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, isDefaultHome bool
 		// key from its environment; doctor reports a database it cannot read.
 		logins, err := ProfileLogins(profile)
 		return (err == nil && logins != nil) || len(profile.OpencodeEnvironmentLogins()) > 0
+	default:
 	}
 	// A harness without a login reads its key from its environment, so no
 	// file can prove it; the key itself does.
@@ -116,6 +117,8 @@ func ClaudeKeychainReportsAuthenticated(executor core.CommandExecutor) bool {
 
 // KeychainLogin is what the macOS Keychain said about Claude Code's login:
 // KeychainLoginMissing, KeychainLoginUnreadable or KeychainLoginPresent.
+//
+//sumtype:decl
 type KeychainLogin interface{ isKeychainLogin() }
 
 // KeychainLoginMissing: no such item (`security` exit 44).
@@ -201,6 +204,7 @@ func ClaudeKeychainCredentials(executor core.CommandExecutor) ([]byte, error) {
 	switch login := login.(type) {
 	case KeychainLoginPresent:
 		return login.Login, nil
+	case KeychainLoginMissing:
 	case KeychainLoginUnreadable:
 		slog.Warn("the macOS Keychain could not be read; Claude Code's login is treated as absent", "status", login.Status)
 	}

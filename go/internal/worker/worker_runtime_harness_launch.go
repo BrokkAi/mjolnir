@@ -529,6 +529,7 @@ func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]string, error) {
 			case workerreview.HookInstallRefusedWorkTreeHooksDirectory:
 				text := fmt.Sprintf("%s is inside the work tree and is not ignored", installed.Path)
 				reason = &text
+			case workerreview.HookInstallInstalled, workerreview.HookInstallRewritten:
 			}
 		}
 		if reason != nil {

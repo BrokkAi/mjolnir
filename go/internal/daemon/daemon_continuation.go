@@ -27,6 +27,7 @@ import (
 // Preserve the ten-minute ceiling previously shared with automatic checkpoints.
 const quotaRetryBackoffCeiling time.Duration = 10 * 60 * time.Second
 
+//sumtype:decl
 type outcome interface{ isOutcome() }
 
 type outcomeQuotaPrepared struct {
@@ -45,6 +46,7 @@ func (outcomeQuotaPrepared) isOutcome() {}
 func (outcomeQuotaChanged) isOutcome()  {}
 func (outcomeSubmitted) isOutcome()     {}
 
+//sumtype:decl
 type continuationPhase interface{ isContinuationPhase() }
 
 // Resolving the reset deadline of a quota-limited turn.
@@ -155,6 +157,7 @@ func evidenceOrdinal(view *client.ManagedSessionView) (uint64, bool) {
 				return *item.LatestContentEventOrdinal, true
 			}
 			return item.Position, true
+		default:
 		}
 	}
 	return 0, false
@@ -544,8 +547,11 @@ func (u *updateFeed) next(ctx context.Context) (sessionruntime.SessionManagerUpd
 	switch end.Value {
 	case feedEndShutdown:
 		return sessionruntime.SessionManagerUpdate{}, false, nil
+	case feedEndSessionManagerStopped:
+		return sessionruntime.SessionManagerUpdate{}, false, errors.New("controller daemon session manager stopped")
+	default:
+		panic(fmt.Sprintf("unclassified feed end %d", end.Value))
 	}
-	return sessionruntime.SessionManagerUpdate{}, false, errors.New("controller daemon session manager stopped")
 }
 
 // Wait for the service after the daemon has cancelled it. An end that

@@ -1193,15 +1193,76 @@ async fn a_refused_unexpired_claude_login_wakes_both_daemons_and_is_exchanged_on
     );
 }
 
-// Known defect: a definite provider refusal (HTTP 400, 401 or 403 from the
-// token exchange) changes no state, so the renewal task sends the same spent
-// refresh token again at every interval, forever. `claude_refresh_failure_category`
-// classifies the refusal for the log only. AGENTS.md: a retry loop needs a
-// backoff or a state change that ends it. Flip this test when the task stops on
-// a refused refresh token until the login file changes.
+// #1832: a refresh token the provider refused (HTTP 400, 401 or 403 from the
+// token exchange, as `Couldn't log in: Request failed with status code N`) is
+// not sent again until the stored login changes, and the new login is tried
+// once the person has replaced it.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[tokio::test]
-async fn known_defect_a_refused_claude_renewal_is_retried_with_the_same_spent_token() {
+async fn a_refused_claude_renewal_is_not_retried_until_the_login_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let (request, credentials) =
+        renewable_claude_profile(directory.path(), "claude1", EIGHT_HOURS_MS, ONE_HOUR_MS);
+    let attempts = directory.path().join("attempts");
+    mj_core::test_hooks::install_fake_command(
+        &directory.path().join("bin"),
+        "claude",
+        &format!(
+            "echo \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" >> {}\n\
+             echo \"Couldn't log in: Request failed with status code 400\" >&2\nexit 1\n",
+            attempts.display()
+        ),
+    );
+    let (batches, receiver) = tokio::sync::watch::channel(QuotaRefreshBatch {
+        grants: vec![request.clone()],
+        ..Default::default()
+    });
+    spawn_claude_grant_refresher(
+        receiver,
+        Duration::from_millis(100),
+        open_gate_renewal(directory.path()),
+        None,
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !attempts.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the refused renewal is tried once");
+    // Many rechecks later the same spent token was sent once.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let lines = std::fs::read_to_string(&attempts).unwrap();
+    assert_eq!(lines.lines().collect::<Vec<_>>(), ["refresh-1"], "{lines}");
+    // A login the person made is a different refresh token: it is tried.
+    let replacement = std::fs::read_to_string(&credentials)
+        .unwrap()
+        .replace("refresh-1", "refresh-9");
+    std::fs::write(&credentials, replacement).unwrap();
+    let lines = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let lines = std::fs::read_to_string(&attempts).unwrap_or_default();
+            if lines.lines().count() >= 2 {
+                return lines;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the changed login is tried");
+    assert_eq!(
+        lines.lines().collect::<Vec<_>>(),
+        ["refresh-1", "refresh-9"],
+        "{lines}"
+    );
+    drop(batches);
+}
+
+// A server error is not the provider refusing the token: the renewal task sends
+// it again at every interval (#1832).
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test]
+async fn a_claude_renewal_that_hit_a_server_error_is_retried() {
     let directory = tempfile::tempdir().unwrap();
     let (request, _) =
         renewable_claude_profile(directory.path(), "claude1", EIGHT_HOURS_MS, ONE_HOUR_MS);
@@ -1211,7 +1272,7 @@ async fn known_defect_a_refused_claude_renewal_is_retried_with_the_same_spent_to
         "claude",
         &format!(
             "echo \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" >> {}\n\
-             echo 'Login failed: Request failed with status code 400' >&2\nexit 1\n",
+             echo \"Couldn't log in: Request failed with status code 503\" >&2\nexit 1\n",
             attempts.display()
         ),
     );
@@ -1225,21 +1286,18 @@ async fn known_defect_a_refused_claude_renewal_is_retried_with_the_same_spent_to
         open_gate_renewal(directory.path()),
         None,
     );
-    let lines = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let lines = std::fs::read_to_string(&attempts).unwrap_or_default();
-            if lines.lines().count() >= 3 {
-                return lines;
-            }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while std::fs::read_to_string(&attempts)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            < 3
+        {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("the refused renewal is retried");
-    assert!(
-        lines.lines().all(|token| token == "refresh-1"),
-        "every attempt spends the same refresh token: {lines}"
-    );
+    .expect("a server error is retried");
 }
 
 // Hard-won: #1529: failed automatic renewal was invisible and a changed login had no immediate delivery.

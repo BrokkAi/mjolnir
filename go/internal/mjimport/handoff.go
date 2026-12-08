@@ -34,6 +34,8 @@ import (
 // NativePriorSource is where a harness's native compaction evidence is read
 // from. One of NativePriorSourceArchive, NativePriorSourceHome or
 // NativePriorSourceFile.
+//
+//sumtype:decl
 type NativePriorSource interface {
 	harnessKind() core.HarnessKind
 }
@@ -233,6 +235,7 @@ func collectRetainedPositions(snapshot *core.CanonicalSessionSnapshot, lineageSt
 				position := item.Position
 				latestPlan = &position
 			}
+		default:
 		}
 	}
 	if latestPlan != nil {

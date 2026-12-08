@@ -27,6 +27,8 @@ import (
 const missingWireExitStatus int32 = 44
 
 // One poll of the original worker during a stop.
+//
+//sumtype:decl
 type workerPoll interface{ isWorkerPoll() }
 
 type workerPollExited struct{}
@@ -383,6 +385,8 @@ func clearSuspendRecordsAtTarget(backend *core.TargetsTargetLocator, sessionID s
 
 // The checkouts whose `origin` remote decides whether a new suspend captures
 // OriginDelta.
+//
+//sumtype:decl
 type originPlan interface{ isOriginPlan() }
 
 type originPlanNotApplicable struct{}
@@ -433,9 +437,10 @@ func originPlanForSession(controller *Controller, sessionID string, backend *cor
 			repositories = append(repositories, core.Join(workspaceRoot, repository.Destination))
 		}
 		return originPlanWorkspace{repositories: repositories}, nil
+	case core.CheckoutAttached, core.CheckoutBorrowed:
+		return originPlanNotApplicable{}, nil
 	}
-	// Attached and borrowed checkouts.
-	return originPlanNotApplicable{}, nil
+	panic(fmt.Sprintf("unclassified checkout %T", checkout))
 }
 
 // Rust: `OriginPlan::repositories`.
@@ -445,8 +450,10 @@ func originPlanRepositories(self originPlan) []string {
 		return self.repositories
 	case originPlanWorkspace:
 		return self.repositories
+	case originPlanNotApplicable:
+		return nil
 	}
-	return nil
+	panic(fmt.Sprintf("unclassified origin plan %T", self))
 }
 
 // `origins` answers, in order, whether each repository has an `origin`
@@ -462,8 +469,10 @@ func originPlanDecide(self originPlan, origins []bool) (bool, error) {
 		return overridden, nil
 	case originPlanWorkspace:
 		return len(origins) == len(self.repositories) && !slices.Contains(origins, false), nil
+	case originPlanNotApplicable:
+		return false, nil
 	}
-	return false, nil
+	panic(fmt.Sprintf("unclassified origin plan %T", self))
 }
 
 // Read whether a suspend was accepted and, if not, which `repositories` have

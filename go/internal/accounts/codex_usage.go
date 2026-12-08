@@ -46,6 +46,8 @@ const codexStderrDrainTimeout = time.Second
 
 // CodexUsageStatus is the outcome of a Codex quota poll: Available or
 // Unavailable.
+//
+//sumtype:decl
 type CodexUsageStatus interface{ isCodexUsageStatus() }
 
 type CodexUsageStatusAvailable struct{ Report CodexUsageReport }
@@ -404,8 +406,10 @@ func codexUsageReadBoundedFrame(reader *bufio.Reader) ([]byte, bool, error) {
 		return frame.Bytes, true, nil
 	case core.BoundedFrameTruncated:
 		return nil, false, codexQueryError{kind: codexQueryProtocol, protocol: codexProtocolClosed}
+	case core.BoundedFrameEnd:
+		return nil, false, nil
 	}
-	return nil, false, nil
+	panic(fmt.Sprintf("unclassified bounded frame %T", frame))
 }
 
 // codexParseResponse is the result of the response to expectedID, or ok
@@ -668,8 +672,9 @@ func (e codexQueryError) needsFreshClient() bool {
 	switch e.kind {
 	case codexQueryProtocol, codexQueryUnsupported, codexQueryNotSignedIn, codexQueryUnsupportedAccount:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func (e codexQueryError) unavailableReason() string {
@@ -710,8 +715,9 @@ func (e codexQueryError) Error() string {
 			text += ": " + *e.detail
 		}
 		return text
+	default:
+		return e.userReason()
 	}
-	return e.userReason()
 }
 
 func classifyAccount(result any) error {

@@ -20,6 +20,8 @@ import (
 
 // localCommand is a slash command the chat handles itself. Variants are
 // comparable, so commands compare with ==.
+//
+//sumtype:decl
 type localCommand interface {
 	isLocalCommand()
 }
@@ -92,6 +94,8 @@ func commandChoicesEqual(a, b []commandChoice) bool {
 }
 
 // autocompleteKind is what the popup completes. Variants are comparable.
+//
+//sumtype:decl
 type autocompleteKind interface {
 	isAutocompleteKind()
 }

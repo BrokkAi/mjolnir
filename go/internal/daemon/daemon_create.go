@@ -1188,6 +1188,7 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 			return createWaitFinished{}
 		case store.CreateEndFailed:
 			return createWaitFailed{value: errors.New(outcome.Message)}
+		case store.CreateEndUnfinished:
 		}
 		if err := changes.Changed(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -1208,6 +1209,8 @@ type createInputs struct {
 type publication = *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]
 
 // How a wait for a session's creation ended.
+//
+//sumtype:decl
 type createWait interface{ isCreateWait() }
 
 type createWaitFinished struct{}

@@ -1686,6 +1686,9 @@ pub async fn sync_turn_project_memory(
 ) -> Result<bool> {
     use mj_core::project_memory::SwapOutcome;
     use mj_core::relay::ProjectMemoryDeliveryOutcome;
+    if client.supports_project_memory_delta() {
+        return sync_turn_project_memory_delta(client, target, session_id, config, cancel).await;
+    }
     let resolver = crate::project_memory_merge::UtilityModelConflictResolver::new(config);
     let mut resolutions = crate::project_memory_merge::ConflictResolutionSession::new(&cancel);
     let mut dirty_round = false;
@@ -1773,6 +1776,196 @@ pub async fn sync_turn_project_memory(
                         &replica,
                         WorkerInstallOutcome::Replaced,
                     ) {
+                        enqueue_project_memory_notice(session_id, notice).await?;
+                    }
+                    return Ok(true);
+                }
+                ProjectMemoryDeliveryOutcome::Dirty
+                | ProjectMemoryDeliveryOutcome::Stale
+                | ProjectMemoryDeliveryOutcome::Busy => return Ok(true),
+            }
+        }
+    }
+}
+
+/// [`sync_turn_project_memory`] for a protocol-111 worker. The worker sends
+/// manifests; the daemon asks only for the contents the merge reads and sends
+/// back only the merged contents the worker does not already hold. The merge,
+/// the compare-and-swap commit and the handout/absorption rules are the same.
+async fn sync_turn_project_memory_delta(
+    client: &mut RelayClient,
+    target: &ProjectMemorySyncTarget,
+    session_id: &str,
+    config: &mj_core::config::Config,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<bool> {
+    use crate::worker_client::ProjectMemoryTurnManifestResult as Manifest;
+    use mj_core::project_memory::SwapOutcome;
+    use mj_core::relay::ProjectMemoryDeliveryOutcome;
+    let resolver = crate::project_memory_merge::UtilityModelConflictResolver::new(config);
+    let mut resolutions = crate::project_memory_merge::ConflictResolutionSession::new(&cancel);
+    let mut dirty_round = false;
+    'snapshot: loop {
+        let root = target.canonical_root.clone();
+        let mut canonical = tokio::select! {
+            () = cancel.cancelled() => return Ok(false),
+            state = mj_core::runtime::spawn_blocking(move || mj_core::project_memory::read_canonical_state(&root)) => state.context("canonical read task failed")??,
+        };
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let manifest = client
+            .project_memory_turn_manifest(
+                canonical.absorbed.get(session_id).cloned(),
+                canonical.version.clone(),
+                &cancel,
+            )
+            .await?;
+        let manifest = match manifest {
+            Manifest::Busy => return Ok(false),
+            Manifest::InSync => return Ok(true),
+            Manifest::Manifest(manifest) => manifest,
+        };
+        let id = manifest.id;
+        let base_manifest = manifest.base;
+        let replica_manifest = manifest.tree.unwrap_or_else(|| base_manifest.clone());
+        let worker_known: HashSet<String> = base_manifest
+            .values()
+            .chain(replica_manifest.values())
+            .cloned()
+            .collect();
+        // Contents read from the worker stay valid across compare-and-swap
+        // retries of this snapshot; only newly needed ones are requested.
+        let mut fetched_blobs: HashMap<String, String> = HashMap::new();
+        loop {
+            if cancel.is_cancelled() {
+                return Ok(false);
+            }
+            let (base, replica, fetched) = (
+                base_manifest.clone(),
+                replica_manifest.clone(),
+                std::mem::take(&mut fetched_blobs),
+            );
+            // Hashing the canonical tree is blocking work; the tree moves in
+            // and comes back.
+            let (state, canonical_manifest, missing, fetched) =
+                mj_core::runtime::spawn_blocking(move || {
+                    let canonical_manifest = canonical.tree.manifest();
+                    let available: HashSet<String> = canonical_manifest
+                        .values()
+                        .cloned()
+                        .chain(fetched.keys().cloned())
+                        .collect();
+                    let missing = mj_core::project_memory::missing_turn_merge_digests(
+                        &base,
+                        &canonical_manifest,
+                        &replica,
+                        &available,
+                    );
+                    (canonical, canonical_manifest, missing, fetched)
+                })
+                .await
+                .context("project-memory manifest task failed")?;
+            canonical = state;
+            fetched_blobs = fetched;
+            if !missing.is_empty() {
+                fetched_blobs.extend(
+                    client
+                        .read_project_memory_turn_blobs(&id, &missing, &cancel)
+                        .await?,
+                );
+            }
+            if cancel.is_cancelled() {
+                return Ok(false);
+            }
+            let (merged, conflict_resolutions) = resolutions
+                .merge_turn_manifest(
+                    &base_manifest,
+                    &canonical.tree,
+                    &canonical_manifest,
+                    &replica_manifest,
+                    &fetched_blobs,
+                    &resolver,
+                    &cancel,
+                )
+                .await?;
+            if cancel.is_cancelled() {
+                return Ok(false);
+            }
+            let root = target.canonical_root.clone();
+            let expected = canonical.clone();
+            let tree = merged.clone();
+            let session = session_id.to_owned();
+            let handout = id.clone();
+            match mj_core::runtime::spawn_blocking(move || {
+                mj_core::project_memory::commit_canonical(
+                    &root,
+                    &expected,
+                    &session,
+                    &tree,
+                    Some(&handout),
+                )
+            })
+            .await
+            .context("canonical commit task failed")??
+            {
+                SwapOutcome::Swapped => {}
+                SwapOutcome::Changed => {
+                    let previous_absorbed = canonical.absorbed.get(session_id).cloned();
+                    let root = target.canonical_root.clone();
+                    canonical = tokio::select! {
+                        () = cancel.cancelled() => return Ok(false),
+                        state = mj_core::runtime::spawn_blocking(move || mj_core::project_memory::read_canonical_state(&root)) => state.context("canonical read task failed")??,
+                    };
+                    if canonical.absorbed.get(session_id).cloned() != previous_absorbed {
+                        continue 'snapshot;
+                    }
+                    continue;
+                }
+            }
+            if cancel.is_cancelled() {
+                return Ok(false);
+            }
+            let known = worker_known.clone();
+            let (merged, merged_manifest, version, delta) =
+                mj_core::runtime::spawn_blocking(move || {
+                    let merged_manifest = merged.manifest();
+                    let version = merged.version();
+                    let blobs = merged
+                        .files
+                        .iter()
+                        .filter_map(|(path, content)| {
+                            let digest = &merged_manifest[path];
+                            (!known.contains(digest)).then(|| (digest.clone(), content.clone()))
+                        })
+                        .collect();
+                    let delta = mj_core::relay::ProjectMemoryDeliverDelta {
+                        manifest: merged_manifest.clone(),
+                        blobs,
+                    };
+                    (merged, merged_manifest, version, delta)
+                })
+                .await
+                .context("project-memory delta task failed")?;
+            // Every delivery, including a pull-only round, follows a commit
+            // recording this handout as absorbed. A later Snapshot can fence it.
+            match client
+                .deliver_project_memory_delta(id.clone(), delta, version, &cancel)
+                .await?
+            {
+                ProjectMemoryDeliveryOutcome::Dirty if !dirty_round => {
+                    dirty_round = true;
+                    continue 'snapshot;
+                }
+                ProjectMemoryDeliveryOutcome::Delivered => {
+                    if let Some(notice) =
+                        crate::project_memory_merge::replica_change_notice_from_manifests(
+                            &merged,
+                            &merged_manifest,
+                            &conflict_resolutions,
+                            &replica_manifest,
+                        )
+                    {
                         enqueue_project_memory_notice(session_id, notice).await?;
                     }
                     return Ok(true);

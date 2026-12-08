@@ -187,6 +187,8 @@ type Ec2IngressRule struct {
 }
 
 // Typed AWS EC2 error classification for grant state transitions.
+//
+//sumtype:decl
 type Ec2ApiError interface{ isEc2ApiError() }
 
 // AWS returned `InvalidPermission.Duplicate`.
@@ -861,6 +863,7 @@ func (i *inFlightRevokeGuard) Drop() {
 	})
 }
 
+//sumtype:decl
 type acquireStep interface{ isAcquireStep() }
 
 type acquireStepGranted struct{}
@@ -1372,6 +1375,7 @@ func (e *Ec2GrantManager[S, C]) reconcileGroupInner(groupID string, route *Ec2Gr
 					record.State = Ec2GrantStateRemoving
 					record.AbsentChecks = 0
 					keysToRevoke = append(keysToRevoke, ec2RevokeCandidate{V0: key, V1: record.AttemptID})
+				case Ec2GrantStateInstalling, Ec2GrantStateRemoving:
 				}
 			}
 			records[key] = record
@@ -1491,6 +1495,7 @@ func (e *Ec2GrantManager[S, C]) reconcileGroupInner(groupID string, route *Ec2Gr
 								report.RemainingPending++
 							}
 						}
+					case Ec2GrantStateInstalled, Ec2GrantStateExternal:
 					}
 					records[key] = record
 				}

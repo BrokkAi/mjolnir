@@ -15,6 +15,14 @@ pub enum ProjectMemoryTurnSnapshotResult {
     },
 }
 
+/// The worker's protocol-111 turn Snapshot outcome: manifests, not trees.
+#[derive(Debug)]
+pub enum ProjectMemoryTurnManifestResult {
+    Busy,
+    InSync,
+    Manifest(mj_core::relay::ProjectMemoryTurnManifest),
+}
+
 async fn memory_cancelled(cancel: Option<&tokio_util::sync::CancellationToken>) {
     match cancel {
         Some(cancel) => cancel.cancelled().await,
@@ -710,6 +718,119 @@ impl RelayClient {
         }
     }
 
+    /// Whether the worker syncs turns by manifest and file contents.
+    pub fn supports_project_memory_delta(&self) -> bool {
+        self.protocol_version >= mj_core::relay::RELAY_PROJECT_MEMORY_DELTA_PROTOCOL
+    }
+
+    /// Freeze the worker's turn snapshot and read its manifests.
+    pub async fn project_memory_turn_manifest(
+        &mut self,
+        absorbed: Option<String>,
+        head_version: mj_core::project_memory::TreeVersion,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<ProjectMemoryTurnManifestResult> {
+        let started = tokio::select! {
+            () = cancel.cancelled() => bail!("project-memory synchronization cancelled"),
+            result = self.begin_memory_transfer(MemoryAction::BeginTurnManifest {
+                absorbed,
+                head_version,
+            }) => result?,
+        };
+        match started {
+            MemoryResult::Busy => return Ok(ProjectMemoryTurnManifestResult::Busy),
+            MemoryResult::InSync => return Ok(ProjectMemoryTurnManifestResult::InSync),
+            _ => {}
+        }
+        let bytes = self.download_memory_pages(started, Some(cancel)).await?;
+        tokio::select! {
+            () = cancel.cancelled() => bail!("project-memory synchronization cancelled"),
+            result = mj_core::runtime::spawn_blocking(move || {
+                let manifest: mj_core::relay::ProjectMemoryTurnManifest =
+                    mj_core::relay::decode_gzip_json(&bytes)?;
+                mj_core::project_memory::validate_manifest(&manifest.base)?;
+                if let Some(tree) = &manifest.tree {
+                    mj_core::project_memory::validate_manifest(tree)?;
+                }
+                Ok(ProjectMemoryTurnManifestResult::Manifest(manifest))
+            }) => result.context("decode project-memory turn manifest task failed")?,
+        }
+    }
+
+    /// Read the contents behind `digests` from the worker's frozen snapshot.
+    /// Every requested digest must come back, each matching its content.
+    pub async fn read_project_memory_turn_blobs(
+        &mut self,
+        id: &str,
+        digests: &[String],
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        let mut blobs = std::collections::BTreeMap::new();
+        if digests.is_empty() {
+            return Ok(blobs);
+        }
+        let per_request = mj_core::relay::project_memory_read_blobs_max_digests(
+            self.protocol_version,
+            &self.request_id_for(u64::MAX),
+            id,
+        )?;
+        for chunk in digests.chunks(per_request) {
+            let started = tokio::select! {
+                () = cancel.cancelled() => bail!("project-memory synchronization cancelled"),
+                result = self.begin_memory_transfer(MemoryAction::ReadTurnBlobs {
+                    id: id.to_owned(),
+                    digests: chunk.to_vec(),
+                }) => result?,
+            };
+            let bytes = self.download_memory_pages(started, Some(cancel)).await?;
+            let requested = chunk.to_vec();
+            let batch = tokio::select! {
+                () = cancel.cancelled() => bail!("project-memory synchronization cancelled"),
+                result = mj_core::runtime::spawn_blocking(move || -> Result<_> {
+                    let batch: mj_core::relay::ProjectMemoryBlobBatch =
+                        mj_core::relay::decode_gzip_json(&bytes)?;
+                    mj_core::project_memory::verify_blob_batch(&batch.blobs)?;
+                    for digest in &requested {
+                        anyhow::ensure!(
+                            batch.blobs.contains_key(digest),
+                            "worker omitted requested project-memory content {digest}"
+                        );
+                    }
+                    Ok(batch.blobs)
+                }) => result.context("decode project-memory blob batch task failed")??,
+            };
+            blobs.extend(batch);
+        }
+        Ok(blobs)
+    }
+
+    /// Deliver the merged tree as a manifest plus the contents the worker
+    /// lacks. Returns the worker's delivery outcome.
+    pub async fn deliver_project_memory_delta(
+        &mut self,
+        id: String,
+        delta: mj_core::relay::ProjectMemoryDeliverDelta,
+        version: mj_core::project_memory::TreeVersion,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<mj_core::relay::ProjectMemoryDeliveryOutcome> {
+        let bytes = tokio::select! {
+            () = cancel.cancelled() => bail!("project-memory synchronization cancelled"),
+            result = mj_core::runtime::spawn_blocking(move || mj_core::relay::encode_gzip_json(&delta)) =>
+                result.context("encode project-memory delta task failed")??,
+        };
+        match self
+            .upload_project_memory_bytes(
+                mj_core::relay::ProjectMemoryUploadKind::DeliverDelta { id, version },
+                bytes,
+                Some(cancel),
+            )
+            .await?
+        {
+            MemoryResult::Delivered { outcome } => Ok(outcome),
+            _ => bail!("relay returned an unexpected project-memory delivery response"),
+        }
+    }
+
     /// A successful Snapshot fences an earlier uncertain delivery under the
     /// worker's memory I/O semaphore. The new handout needs no page download.
     pub async fn fence_project_memory_snapshot(
@@ -720,7 +841,12 @@ impl RelayClient {
     ) -> Result<()> {
         let started = tokio::select! {
             () = cancel.cancelled() => bail!("project-memory synchronization cancelled"),
-            result = self.begin_memory_transfer(MemoryAction::BeginTurnSnapshot { absorbed, head_version }) => result?,
+            result = self.begin_memory_transfer(if self.supports_project_memory_delta() {
+                // Same fence, without compressing two whole trees to discard them.
+                MemoryAction::BeginTurnManifest { absorbed, head_version }
+            } else {
+                MemoryAction::BeginTurnSnapshot { absorbed, head_version }
+            }) => result?,
         };
         match started {
             MemoryResult::SnapshotStarted { .. } | MemoryResult::InSync => Ok(()),
@@ -837,6 +963,17 @@ impl RelayClient {
             )?)
             }) => result.context("encode project-memory upload task failed")??,
         };
+        self.upload_project_memory_bytes(kind, bytes, cancel).await
+    }
+
+    /// Page already serialized upload bytes and commit them.
+    async fn upload_project_memory_bytes(
+        &mut self,
+        kind: mj_core::relay::ProjectMemoryUploadKind,
+        bytes: Vec<u8>,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Result<MemoryResult> {
+        let protocol = self.protocol_version;
         // The counter's type bounds the actual ID width for every page.
         let chunk_bytes = mj_core::relay::project_memory_transfer_request_chunk_bytes(
             protocol,

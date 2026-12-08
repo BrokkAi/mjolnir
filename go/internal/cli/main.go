@@ -106,6 +106,7 @@ func replacementNotice(parsed command) (string, bool) {
 		return "`mj close` was replaced by `mj suspend` and `mj destroy`", true
 	case commandCancelTurn:
 		return "`mj cancel-turn` was replaced by `mj interrupt-turn`", true
+	default:
 	}
 	return "", false
 }
@@ -140,6 +141,8 @@ func (args *workspacesArgs) bind(cmd *cobra.Command, run func() error) {
 }
 
 // workspacesCommand is a `mj workspaces` subcommand.
+//
+//sumtype:decl
 type workspacesCommand interface{ isWorkspacesCommand() }
 
 // workspacesCommandList lists the workspaces sessions can be created in.
@@ -244,6 +247,8 @@ func (args *daemonFenceArgs) bind(cmd *cobra.Command, run func() error) {
 }
 
 // daemonCommand is a `mj daemon` subcommand.
+//
+//sumtype:decl
 type daemonCommand interface{ isDaemonCommand() }
 
 // daemonCommandEndpoint prints the local authenticated control endpoint for
@@ -544,6 +549,8 @@ func (args *recoverArgs) bind(cmd *cobra.Command, run func() error) {
 }
 
 // recoverCommand is a `mj recover` subcommand.
+//
+//sumtype:decl
 type recoverCommand interface{ isRecoverCommand() }
 
 // recoverCommandScan lists managed worker resources not present in
@@ -645,6 +652,8 @@ func bindDoctorCommand(meta *clapCommand, run func(doctorCommand) error) {
 }
 
 // doctorCommand is a `mj doctor` subcommand.
+//
+//sumtype:decl
 type doctorCommand interface{ isDoctorCommand() }
 
 // doctorCommandInstructions prints coding-agent instructions for preparing
@@ -815,6 +824,7 @@ func run(parsed cli, logFile *string) error {
 			finishedDashboard = true
 		case dashboardExitInterrupted, dashboardExitRestart:
 			finishedDashboard = true
+		default:
 		}
 	}
 	switch {
@@ -865,11 +875,13 @@ func detachNotice(sessions detachedSessions) string {
 			"The Mjolnir daemon is not running. Sessions whose workers are still running "+
 				"keep working; `%s` suspends them.",
 			stopAll)
+	case nil, detachedSessionsUnknown:
+		return fmt.Sprintf(
+			"Active sessions keep working; Mjolnir reattaches to them on your next invocation.\n"+
+				"`%s` suspends every session and stops the daemon.",
+			stopAll)
 	}
-	return fmt.Sprintf(
-		"Active sessions keep working; Mjolnir reattaches to them on your next invocation.\n"+
-			"`%s` suspends every session and stops the daemon.",
-		stopAll)
+	panic(fmt.Sprintf("unclassified detached sessions %T", sessions))
 }
 
 // mjCommand is an `mj` command line for this instance, for a message to
@@ -1081,6 +1093,7 @@ func processKindOf(parsed command) client.ProcessKind {
 		if parsed.args.command == nil {
 			return client.ProcessKindTui
 		}
+	default:
 	}
 	return client.ProcessKindCli
 }
@@ -1267,6 +1280,9 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		case workspacesCommandCreate:
 			return workspacesCreate(ctx, command.args)
 		}
+	// The dashboard commands run through runCommandExit, which Rust's
+	// run_command folds into this match.
+	case commandGo, commandSimple:
 	case commandDaemon:
 		return runDaemonCommand(ctx, parsed.args)
 	case commandDaemonRun:
@@ -2744,6 +2760,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if forwarded {
 			return nil
 		}
+	default:
 	}
 
 	switch command := args.command.(type) {

@@ -875,6 +875,7 @@ func TestCheckoutDerivationCoversAttachedManagedBundleAndBorrowedRecords(t *test
 			matches = c.kind == "managed-worktree"
 		case CheckoutManagedWorkspace:
 			matches = c.kind == "managed-workspace"
+		default:
 		}
 		if !matches {
 			t.Fatalf("%s effective checkout = %#v", c.child, value.Effective())

@@ -790,8 +790,9 @@ func (a *MicrovmAgent) spawnProcess(request MicrovmExecRequest, stdin, stdout, s
 			return nil, microvmFailure(127, fmt.Sprintf("%s: %s", request.Argv[0], microvmIOError(err)))
 		case syscall.EACCES, syscall.EPERM:
 			return nil, microvmFailure(126, fmt.Sprintf("%s: %s", request.Argv[0], microvmIOError(err)))
+		default:
+			return nil, microvmFailure(126, fmt.Sprintf("start %s: %s", request.Argv[0], microvmIOError(err)))
 		}
-		return nil, microvmFailure(126, fmt.Sprintf("start %s: %s", request.Argv[0], microvmIOError(err)))
 	}
 	return spawned, nil
 }

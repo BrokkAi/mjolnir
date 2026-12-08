@@ -443,6 +443,7 @@ func retiredHarnessSessionsCheck() (DoctorCheck, bool) {
 				target, ownership = environment.Placement.TargetTemplateID, "owns an active environment"
 			case store.EnvironmentPhaseRetiring:
 				target, ownership = environment.Placement.TargetTemplateID, "owns a retiring environment"
+			default:
 			}
 		}
 		detail = append(detail, fmt.Sprintf("%s (%s, target %s, %s)", session.SessionID, session.HarnessKind, target, ownership))
@@ -855,6 +856,8 @@ func SetupInstructions(platform InstructionsPlatform) string {
 // to fix (R14-3).
 //
 // Each case is also an error, so a [configStatus] carries it as its Err.
+//
+//sumtype:decl
 type configGap interface {
 	error
 	isConfigGap()
@@ -1162,6 +1165,7 @@ func containerWorkerArchitectures(config configStatus) []string {
 		switch target.(type) {
 		case core.TargetTemplateAppleContainer, core.TargetTemplateSshAppleContainer:
 			defaultArch = "aarch64"
+		default:
 		}
 		arch := defaultArch
 		if container.Platform != nil {
@@ -1313,6 +1317,7 @@ func workerBinaryChecks(config configStatus) []DoctorCheck {
 			// is Apple silicon whatever the controller's own machine is.
 			aarch64 := "aarch64"
 			containers = append(containers, workerContainer{id, &target.ContainerTemplate, nil, &aarch64})
+		default:
 		}
 	}
 	if len(containers) == 0 {
@@ -1482,6 +1487,7 @@ func appleContainerImage(config configStatus) string {
 				return target.ContainerTemplate.Image
 			case core.TargetTemplateSshAppleContainer:
 				return target.ContainerTemplate.Image
+			default:
 			}
 		}
 	}

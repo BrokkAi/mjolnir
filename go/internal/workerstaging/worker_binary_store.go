@@ -434,6 +434,7 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 	switch locator.Kind {
 	case core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker, core.TargetsTargetLocatorSshAppleContainer:
 		return installSSHContainer(executor, locator, sessionID, *source, destination, temporary, store, digest)
+	default:
 	}
 	directory := store + "/" + digest
 	cached := directory + "/hel"

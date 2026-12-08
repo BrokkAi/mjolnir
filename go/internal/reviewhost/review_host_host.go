@@ -5,6 +5,7 @@ package reviewhost
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -436,6 +437,9 @@ func (u OpenReviewUnknown) Error() string {
 		return "NotReady"
 	case OpenReviewUnknownKindShuttingDown:
 		return "ShuttingDown"
+	case OpenReviewUnknownKindHostStopped:
+		return "HostStopped"
+	default:
+		panic(fmt.Sprintf("unclassified open review unknown kind %d", u.Kind))
 	}
-	return "HostStopped"
 }

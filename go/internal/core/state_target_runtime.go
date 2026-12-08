@@ -136,6 +136,7 @@ func ContainerSettingsUpgradeSupported(session *SessionRecord) bool {
 	switch session.Target.(type) {
 	case TargetLocatorAppleContainer, TargetLocatorSshAppleContainer:
 		return false
+	default:
 	}
 	return true
 }
@@ -156,6 +157,7 @@ func containerSettingsOwnsContainer(session *SessionRecord) bool {
 		TargetLocatorSshPodman, TargetLocatorSshDocker, TargetLocatorSshAppleContainer,
 		TargetLocatorSshNitro:
 		return session.Target.OwnsContainer()
+	default:
 	}
 	return false
 }
@@ -168,6 +170,8 @@ type ToolCachePlacement struct {
 }
 
 // TargetConnection is how to reach a selected target. Tag "kind", kebab-case.
+//
+//sumtype:decl
 type TargetConnection interface {
 	isTargetConnection()
 }
@@ -363,6 +367,7 @@ func TargetRuntimeSettingsFromTemplateWithGuardian(template TargetTemplate, guar
 			IdentityFile: t.IdentityFile,
 			SSHArgs:      slices.Clone(t.SSHArgs),
 		}
+	default:
 	}
 	environment := map[string]string{}
 	var environmentReferences map[string]EnvironmentValue

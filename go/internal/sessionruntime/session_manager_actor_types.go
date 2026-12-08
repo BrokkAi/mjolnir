@@ -16,6 +16,8 @@ import (
 
 // ManagerCommand is a request to the manager task: a sealed interface over
 // ManagerCommandSession and ManagerCommandWaitForSession.
+//
+//sumtype:decl
 type ManagerCommand interface{ isManagerCommand() }
 
 // ManagerCommandSession asks for a session's handle. Reply is nil-valued
@@ -37,6 +39,8 @@ func (ManagerCommandWaitForSession) isManagerCommand() {}
 
 // StartingEvent is a message on the launch registration channel the manager
 // owns: a sealed interface over the StartingEvent* variants.
+//
+//sumtype:decl
 type StartingEvent interface{ isStartingEvent() }
 
 // StartingEventRestore restores ownership of an already committed child
@@ -78,6 +82,8 @@ func (StartingEventRoute) isStartingEvent()     {}
 
 // ActorCommand is a request to a session actor: a sealed interface over the
 // ActorCommand* variants. The actor is the only goroutine that reads them.
+//
+//sumtype:decl
 type ActorCommand interface{ isActorCommand() }
 
 // ActorCommandSubmit submits a relay command. Reply carries the accepted
@@ -174,6 +180,8 @@ type SubmitReply struct {
 
 // LeaseMode is how a lease takes the connection: a sealed interface over
 // LeaseModeNormal, LeaseModeIdleReplacement and LeaseModeIdleSuspend.
+//
+//sumtype:decl
 type LeaseMode interface{ isLeaseMode() }
 
 // LeaseModeNormal leases whatever state the connection is in.
@@ -248,6 +256,9 @@ func dropActorCommand(command ActorCommand) {
 	case ActorCommandLease:
 		command.Reply.Drop()
 		command.Admission.Release()
+	case ActorCommandSubmit:
+		command.Reply.Drop()
+	case ActorCommandRelayJob:
 	}
 }
 
@@ -452,6 +463,8 @@ type RemoteActorRegistration struct {
 }
 
 // RemoteManagerUpdate is a sealed interface over RemoteManagerUpdatePublish.
+//
+//sumtype:decl
 type RemoteManagerUpdate interface{ isRemoteManagerUpdate() }
 
 // RemoteManagerUpdatePublish publishes the daemon's latest view of a session.

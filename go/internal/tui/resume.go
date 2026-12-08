@@ -232,8 +232,9 @@ func (s ResumeRowStatus) isRecoverable() bool {
 	switch s {
 	case ResumeRowStatusRunning, ResumeRowStatusResumable, ResumeRowStatusImportable, ResumeRowStatusRestorable:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // warning is the short marker shown in the origin column, sized to fit
@@ -259,6 +260,8 @@ func (s ResumeRowStatus) explanation() (string, bool) {
 		return "lost without a verified checkpoint", true
 	case ResumeRowStatusDataLoss:
 		return "force-destroyed; nothing is left to restore", true
+	case ResumeRowStatusRunning, ResumeRowStatusResumable, ResumeRowStatusImportable, ResumeRowStatusRestorable:
+		return "", false
 	}
 	return "", false
 }
@@ -307,6 +310,8 @@ func (r *ResumeRow) sessionID() (string, bool) {
 	switch r.key.Kind {
 	case ResumeRowKeyKindLive, ResumeRowKeyKindHel:
 		return r.key.ID, true
+	case ResumeRowKeyKindNative, ResumeRowKeyKindArchive:
+		return "", false
 	}
 	return "", false
 }
@@ -400,6 +405,8 @@ type ResumeDialog struct {
 }
 
 // HistoryLoad is the dialog's request for stopped sessions.
+//
+//sumtype:decl
 type HistoryLoad interface {
 	isHistoryLoad()
 }
@@ -462,6 +469,8 @@ func resumeHistoryFrom(answer client.ResumeCandidates) ResumeHistory {
 
 // WikiSearchState keeps prior rows while visibly refreshing the same query
 // after a sync.
+//
+//sumtype:decl
 type WikiSearchState interface {
 	isWikiSearchState()
 }
@@ -483,12 +492,16 @@ func wikiSearchStateStatus(state WikiSearchState) (client.WikiStatus, bool) {
 		return state.Value, true
 	case WikiSearchStateRefreshing:
 		return state.Value, true
+	case WikiSearchStatePending, WikiSearchStateFailed:
+		return client.WikiStatus{}, false
 	}
 	return client.WikiStatus{}, false
 }
 
 // LiveSearchState is the live conversation search for the dialog's query.
 // The sets hold matching session ids (Rust's BTreeSet<String>).
+//
+//sumtype:decl
 type LiveSearchState interface {
 	isLiveSearchState()
 }
@@ -512,8 +525,9 @@ func liveSearchStateMatches(state LiveSearchState, sessionID string) bool {
 	case LiveSearchStateRefreshing:
 		_, ok := state.Value[sessionID]
 		return ok
+	default:
+		return false
 	}
-	return false
 }
 
 // resumeDialog is the open resume dialog, including one held under the
@@ -529,6 +543,7 @@ func resumeDialog(mode Mode) *ResumeDialog {
 		if destroy, ok := m.confirmation.(ConfirmationDestroyStopped); ok {
 			return destroy.Reopen
 		}
+	default:
 	}
 	return nil
 }
@@ -664,6 +679,7 @@ func (d *ResumeDialog) isScanning() bool {
 		switch d.profiles[index].scanState().(type) {
 		case ImportScanPending, ImportScanRunning:
 			return true
+		default:
 		}
 	}
 	return false
@@ -680,6 +696,7 @@ func (d *ResumeDialog) scanProgress() (scanned int, total int) {
 		case ImportScanDone:
 			scanned += scan.Total
 			total += scan.Total
+		case ImportScanPending, ImportScanFailed:
 		}
 	}
 	return scanned, total
@@ -839,6 +856,7 @@ func helRow(candidate client.ResumeCandidate) ResumeRow {
 			details += " · Unpublished work in recovery copy"
 		case core.PublicationStateUnknown:
 			details += " · Publication status unknown"
+		default:
 		}
 	}
 	var lastActivityMs int64
@@ -863,8 +881,9 @@ func helRowStatus(state core.SessionState) ResumeRowStatus {
 		return ResumeRowStatusLost
 	case core.SessionStateDestroyedWithDataLoss:
 		return ResumeRowStatusDataLoss
+	default:
+		return ResumeRowStatusResumable
 	}
-	return ResumeRowStatusResumable
 }
 
 // unresumableReason is why a stopped record cannot be resumed at all, for
@@ -1079,6 +1098,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 				if _, seen := nativeIndices[key.Harness][key.ID]; !seen {
 					nativeIndices[key.Harness][key.ID] = index
 				}
+			default:
 			}
 		}
 	}
@@ -1502,6 +1522,7 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 					operation = &retained
 				}
 			}
+		default:
 		}
 		if id, ok := row.sessionID(); operation != nil && !(ok && b.verdict(id).MoveRetry) {
 			operation = nil
@@ -1680,6 +1701,7 @@ func (d *DashboardState) NeedsFastTick() bool {
 			wikiPending || wikiRefreshing ||
 			(dialog.tab == ResumeTabLive && (livePending || liveRefreshing)) ||
 			historyLoading
+	default:
 	}
 	if dialogAnimates {
 		return true
@@ -1700,6 +1722,7 @@ func (d *DashboardState) NeedsFastTick() bool {
 			case core.SessionStateProvisioning, core.SessionStateCheckpointing,
 				core.SessionStateClosing, core.SessionStateDestroying:
 				return true
+			default:
 			}
 		}
 		if d.sessionIsWorking(session.ID) {
@@ -2436,6 +2459,7 @@ func (d *DashboardState) handleResumeScrollbarMouse(event tea.Msg) bool {
 	case chat.ScrollbarPointerScrollTo:
 		dialog.previewScroll = outcome.Offset
 		return true
+	case chat.ScrollbarPointerIgnored:
 	}
 	return false
 }
@@ -2558,6 +2582,7 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 		case ResumeFocusSessions:
 			d.selectResumeRow(interaction.Index)
 			return d.NextWikiPreview()
+		default:
 		}
 	case chat.InteractionActivate[ResumeFocus]:
 		switch interaction.ID {
@@ -3185,6 +3210,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 			}
 		case HistoryLoadFailed:
 			historyNotice = []chat.Span{chat.RawSpan(fmt.Sprintf("Could not list suspended sessions: %s", history.Value))}
+		case HistoryLoadLoaded:
 		}
 	}
 	switch {
@@ -3217,6 +3243,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 			spans = append(spans, chat.CompactSpan(spinner, elapsed), chat.RawSpan(" Searching conversations…"))
 		case LiveSearchStateFailed:
 			spans = append(spans, chat.RawSpan(fmt.Sprintf(" · Conversation search failed: %s", live.Value)))
+		case LiveSearchStateAnswered:
 		}
 	default:
 		switch wiki := dialog.wikiSearch.(type) {
@@ -3239,6 +3266,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 			indexMismatch = true
 			spans = append(spans, chat.RawSpan(" · history index from a newer version"))
 		}
+	default:
 	}
 	var progress chat.Line
 	haveProgress := true
@@ -3551,6 +3579,7 @@ func resumeRowLine(row *ResumeRow, layout *RowLayout, now time.Time) chat.Line {
 			marker = "↑ "
 		case core.PublicationStateUnknown:
 			marker = "? "
+		default:
 		}
 	}
 	if marker != "" {

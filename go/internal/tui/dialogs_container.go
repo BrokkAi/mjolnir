@@ -80,6 +80,8 @@ const containerEditScope = "Replace the container where supported, or save for i
 
 // containerRow is one drawn row of the container editor (Rust's private
 // `Row`, renamed for setup/search.rs's `Row` in the same package).
+//
+//sumtype:decl
 type containerRow interface {
 	isContainerRow()
 }
@@ -345,6 +347,7 @@ func (e *ContainerEditor) removeSelected() {
 		if len(e.suggestions) == 0 {
 			e.form.Focus(ContainerEditFocusSource)
 		}
+	default:
 	}
 }
 
@@ -595,6 +598,7 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 			editor.mountIndex = interaction.Index
 		case ContainerEditFocusSuggestions:
 			editor.suggestionIndex = interaction.Index
+		default:
 		}
 	case chat.InteractionToggle[ContainerEditFocus]:
 		if interaction.ID == ContainerEditFocusMounts {

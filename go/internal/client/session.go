@@ -92,6 +92,8 @@ func (v *RelayAttachment) UnmarshalJSON(data []byte) error {
 
 // ReviewerAction is one reviewer operation on the worker. Externally tagged
 // in snake_case.
+//
+//sumtype:decl
 type ReviewerAction interface {
 	isReviewerAction()
 	// OperationName names the operation in worker requests.
@@ -189,6 +191,8 @@ func UnmarshalReviewerActionJSON(data []byte) (ReviewerAction, error) {
 
 // ReviewerOutcome is a reviewer operation's result. Externally tagged in
 // snake_case.
+//
+//sumtype:decl
 type ReviewerOutcome interface {
 	isReviewerOutcome()
 }
@@ -619,6 +623,8 @@ func (h SessionHandle) GoString() string {
 // session manager owns launch registration before a relay actor attaches.
 // A sealed interface over ParentMessageRouteStarting,
 // ParentMessageRoutePublished and ParentMessageRouteUnmanaged.
+//
+//sumtype:decl
 type ParentMessageRoute interface {
 	isParentMessageRoute()
 }

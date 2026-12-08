@@ -327,6 +327,8 @@ const DshACPInstructionsLimit = 1024 * 1024
 // UndeliverableDshInstructions is why dsh-acp cannot load an instruction
 // file. The controller refuses a session for any of these before it launches
 // anything (HarnessProfile.EnsureReady).
+//
+//sumtype:decl
 type UndeliverableDshInstructions interface {
 	isUndeliverableDshInstructions()
 }
@@ -694,8 +696,9 @@ func NpmBridgeFor(kind HarnessKind) (NpmBridge, bool) {
 		// The npm package carries the adapter only; the native Muse server
 		// keeps its own verified download.
 		return NpmBridge{Command: "muse-acp", Package: MuseACPPackage, Version: MuseACPVersion}, true
+	default:
+		return NpmBridge{}, false
 	}
-	return NpmBridge{}, false
 }
 
 // HarnessUsesNodeRuntime reports whether preparing this harness may need
@@ -707,8 +710,9 @@ func HarnessUsesNodeRuntime(kind HarnessKind) bool {
 	switch kind {
 	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse, HarnessKindDsh, HarnessKindMcode:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func (b NpmBridge) MatchesLauncher(command string, args []string) bool {

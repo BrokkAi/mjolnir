@@ -202,6 +202,7 @@ func TerminalOutputsOf(items []TranscriptItem) *TerminalOutputs[TerminalOutputRe
 			outputs.Tool(items[i].StableID, body.TerminalOutputs, body.TerminalRefs)
 		case TranscriptBodyTerminalOutput:
 			outputs.Standalone(body.Record)
+		default:
 		}
 	}
 	return outputs
@@ -216,6 +217,7 @@ func TerminalOutputsOfCanonical(items []CanonicalTranscriptItem) *TerminalOutput
 			outputs.Tool(items[i].StableID, body.TerminalOutputs, body.TerminalRefs)
 		case CanonicalTranscriptBodyTerminalOutput:
 			outputs.Standalone(body.Record)
+		default:
 		}
 	}
 	return outputs
@@ -521,6 +523,8 @@ func ToolCallTerminalIDs(call json.RawMessage) []string {
 // item identity and lifecycle remain controller-owned and stable.
 //
 // Serialized internally tagged by "kind". Decode with DecodeTranscriptBody.
+//
+//sumtype:decl
 type TranscriptBody interface {
 	isTranscriptBody()
 }
@@ -595,8 +599,9 @@ func TranscriptBodyDetailTrimmed(body TranscriptBody) bool {
 		return typed.Presentation != nil && typed.Presentation.DetailTrimmed
 	case TranscriptBodyTerminalOutput:
 		return typed.DetailTrimmed
+	default:
+		return false
 	}
-	return false
 }
 
 // TranscriptBodyIsLegacyCompactedTool is Rust's
@@ -625,6 +630,7 @@ func TranscriptBodyIsLegacyCompactedTool(body TranscriptBody) bool {
 			if !metadata.hasRawOutput {
 				return true
 			}
+		case ToolSummarySourceKindTitle:
 		}
 	}
 	return metadata.hasDroppedPatch
@@ -663,6 +669,8 @@ func TranscriptBodyRole(body TranscriptBody) TranscriptRole {
 
 // ToolCallDetailResult is the full stored detail of one tool row, or why it
 // is unavailable. Tagged by "status".
+//
+//sumtype:decl
 type ToolCallDetailResult interface {
 	json.Marshaler
 	isToolCallDetailResult()
@@ -1497,8 +1505,9 @@ func PlanStatusOf(status acp.PlanEntryStatus) PlanStatus {
 		return PlanStatusRunning
 	case acp.PlanEntryStatusCompleted:
 		return PlanStatusCompleted
+	default:
+		return PlanStatusPending
 	}
-	return PlanStatusPending
 }
 
 // SanitizeTerminalText removes terminal controls while preserving
@@ -1698,8 +1707,9 @@ func ToolStatusOf(status acp.ToolCallStatus) ToolStatus {
 		return ToolStatusCompleted
 	case acp.ToolCallStatusFailed:
 		return ToolStatusFailed
+	default:
+		return ToolStatusPending
 	}
-	return ToolStatusPending
 }
 
 func ContentBlockText(content *acp.ContentBlock) (string, bool) {

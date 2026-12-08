@@ -28,6 +28,8 @@ import (
 )
 
 // Why a checkpoint could not be exported.
+//
+//sumtype:decl
 type CheckpointExportError interface{ isCheckpointExportError() }
 
 // The checkpoint cannot produce this export, and the caller can act on

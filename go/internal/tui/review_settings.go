@@ -22,6 +22,8 @@ import (
 
 // ReviewSettingsFocus is one control of the review settings editor. Every
 // variant is comparable, so it is a form key.
+//
+//sumtype:decl
 type ReviewSettingsFocus interface {
 	isReviewSettingsFocus()
 }
@@ -566,6 +568,7 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 			if d.canSave() {
 				outcome = ReviewSettingsOutcomeSave
 			}
+		default:
 		}
 	}
 	refresh := func(config *core.Config) {
@@ -590,6 +593,7 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 				}
 				d.review.ClearLegacy()
 			}
+		default:
 		}
 	case chat.InteractionActivate[ReviewSettingsFocus]:
 		switch id := interaction.ID.(type) {
@@ -655,6 +659,7 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 			d.combo.Open(id, selected)
 		case ReviewSettingsFocusCancel:
 			d.review = cloneReviewConfig(d.originalReview)
+		default:
 		}
 	}
 	d.saveError = nil
@@ -718,6 +723,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			}
 		case ReviewSettingsFocusAdd, ReviewSettingsFocusAutoconfigure:
 			focusRow = actionsRow
+		default:
 		}
 	}
 	viewport := form.Viewport(body, contentHeight, &chat.RowRange{Start: focusRow, End: focusRow + 1})
@@ -739,7 +745,8 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			index = reviewerRows * int(id)
 		case ReviewSettingsFocusEffort:
 			index = reviewerRows*int(id) + notInline
-		default:
+		case ReviewSettingsFocusRemove, ReviewSettingsFocusAdd, ReviewSettingsFocusAutoconfigure,
+			ReviewSettingsFocusBack, ReviewSettingsFocusCancel, ReviewSettingsFocusSave:
 			panic("selectors contain only combos")
 		}
 		area := row(index)

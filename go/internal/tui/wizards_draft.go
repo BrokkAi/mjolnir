@@ -67,6 +67,8 @@ const (
 
 // WizardDraft is the shared shape of the new-session and resume/move
 // wizards.
+//
+//sumtype:decl
 type WizardDraft interface {
 	CompletesPaths
 
@@ -326,6 +328,7 @@ func (w *NewWizard) NoteDraftChange(dashboard *DashboardState, change DraftChang
 	case DraftChangeBundleSelected, DraftChangeResourcesAdjusted, DraftChangeTargetSelected,
 		DraftChangeAttachmentOpened, DraftChangeReviewLeft:
 		dashboard.invalidateNewRemotePreflight(w)
+	default:
 	}
 }
 
@@ -425,6 +428,7 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 			dashboard.recordEventHandled()
 		}
 		return true
+	default:
 	}
 	return false
 }
@@ -479,6 +483,7 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 				w.createManagedWorktree = !w.createManagedWorktree
 				dashboard.recordEventHandled()
 			}
+		default:
 		}
 	case chat.InteractionSelect[WizardControl]:
 		switch interaction.ID {
@@ -496,6 +501,7 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 				w.newBundleSelected = next
 				w.form.Focus(WizardControlNewBundleRepositories)
 			}
+		default:
 		}
 	}
 }

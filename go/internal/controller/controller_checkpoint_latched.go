@@ -27,6 +27,8 @@ func lostWakesNotice(count int, missed string, reason string) string {
 
 // A rejected close leaves the original worker untouched. Restart errors are
 // separate: they may have already stopped it and must retain recovery intent.
+//
+//sumtype:decl
 type barrierRecoveryOutcome interface{ isBarrierRecoveryOutcome() }
 
 type barrierRecoveryOutcomeRestarted struct{}

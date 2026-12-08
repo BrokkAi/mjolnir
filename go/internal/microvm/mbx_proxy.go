@@ -425,8 +425,10 @@ func (k microvmMbxKind) asStr() string {
 		return "blobs"
 	case microvmMbxKindAction:
 		return "action-results"
+	case microvmMbxKindManifest:
+		return "action-manifests"
 	}
-	return "action-manifests"
+	panic(fmt.Sprintf("unclassified mbx object kind %d", k))
 }
 
 func (k microvmMbxKind) mediaType() string {
@@ -435,8 +437,10 @@ func (k microvmMbxKind) mediaType() string {
 		return microvmMbxBlobMediaType
 	case microvmMbxKindAction:
 		return microvmMbxActionResultMediaType
+	case microvmMbxKindManifest:
+		return microvmMbxTaskActionManifestMedia
 	}
-	return microvmMbxTaskActionManifestMedia
+	panic(fmt.Sprintf("unclassified mbx object kind %d", k))
 }
 
 // microvmMbxObject is the object a request path names.

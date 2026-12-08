@@ -956,6 +956,8 @@ func daemonIdentityOrLegacy(ctx context.Context, metadata *client.DaemonMetadata
 
 // configuredPlacement is where the configuration puts the daemon on this
 // computer: configuredPlacementHost or configuredPlacementContainer.
+//
+//sumtype:decl
 type configuredPlacement interface{ isConfiguredPlacement() }
 
 // configuredPlacementHost is on the host; reason says why when a container
@@ -1292,9 +1294,10 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 				return launched(known, &daemonServiceUnit{unit: outcome.unit, runtimeDir: service.runtimeDir, environment: outcome.environment}, outcome.pid == nil), nil
 			case waiterServiceUnknown:
 				return launched(0, &daemonServiceUnit{unit: outcome.unit, runtimeDir: service.runtimeDir, environment: outcome.environment}, true), nil
-			default:
+			case waiterServiceRejected:
 				panic("rejected service has no unit")
 			}
+			panic(fmt.Sprintf("unclassified waiter service outcome %T", outcome))
 		case core.LaunchDecisionStartDetached:
 			if rejected, ok := outcome.(waiterServiceRejected); ok {
 				slog.Debug("using detached launch after rejection", "reason", rejected.reason)
@@ -1662,6 +1665,8 @@ func prepareDaemonLog(path string) error {
 // waiterServiceOutcome is how starting the waiter as a transient user
 // service ended: waiterServiceAccepted, waiterServiceRejected or
 // waiterServiceUnknown.
+//
+//sumtype:decl
 type waiterServiceOutcome interface{ isWaiterServiceOutcome() }
 
 // waiterServiceAccepted: systemd runs the service. pid is nil when its main
@@ -2087,6 +2092,8 @@ func keptDaemonNotice(message string) {
 }
 
 // existingDaemon is what the running daemon, if any, is to this client.
+//
+//sumtype:decl
 type existingDaemon interface{ isExistingDaemon() }
 
 // existingDaemonAbsent: none runs, so one has to be started.
@@ -2215,8 +2222,10 @@ func probeDaemonRelease(ctx context.Context, metadata *client.DaemonMetadata) (d
 		return daemonRelease{kind: daemonReleaseStillOwned}, nil
 	case containerDaemonExited:
 		return daemonRelease{kind: daemonReleaseExited}, nil
+	case containerDaemonUnknown:
+		return daemonRelease{kind: daemonReleaseUnknown, reason: status.reason}, nil
 	}
-	return daemonRelease{kind: daemonReleaseUnknown, reason: status.reason}, nil
+	panic(fmt.Sprintf("unclassified container daemon status %v", status.kind))
 }
 
 const unreadableContainerOwnerRecovery = "Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json"
@@ -2247,8 +2256,10 @@ func unanswered(ctx context.Context, metadata client.DaemonMetadata) (existingDa
 		return existingDaemonReplaced{}, nil
 	case daemonReleaseStillOwned:
 		return existingDaemonUnanswered{metadata: metadata}, nil
+	case daemonReleaseUnknown:
+		return nil, errors.New(release.reason)
 	}
-	return nil, errors.New(release.reason)
+	panic(fmt.Sprintf("unclassified daemon release %v", release.kind))
 }
 
 func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
@@ -2538,6 +2549,7 @@ func adoptContainerDaemon(ctx context.Context, record *client.ContainerDaemonRec
 		return containerAdoptionExited, nil
 	case containerDaemonUnknown:
 		return 0, errors.New(status.reason)
+	case containerDaemonRunning:
 	}
 
 	metadata := pendingContainerMetadata(record)
@@ -2582,8 +2594,10 @@ func adoptContainerDaemon(ctx context.Context, record *client.ContainerDaemonRec
 		return containerAdoptionPublished, nil
 	case startupOutcomeExited:
 		return containerAdoptionExited, nil
+	case startupOutcomeStillStarting:
+		return 0, errors.New(startupWaitFailure("container "+record.ContainerName, outcome.lastError, outcome.probePending))
 	}
-	return 0, errors.New(startupWaitFailure("container "+record.ContainerName, outcome.lastError, outcome.probePending))
+	panic(fmt.Sprintf("unclassified startup outcome %v", outcome.kind))
 }
 
 // ensureConfigLoads refuses to stop a daemon when the one that would replace
@@ -3814,6 +3828,7 @@ func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 		if metadata.Pid == 0 {
 			return clearExitedDaemon(metadata)
 		}
+	case handoffAskReplaced:
 	}
 	return nil
 }
@@ -3956,8 +3971,10 @@ func handoffOwnerChange(ctx context.Context, metadata *client.DaemonMetadata) (h
 		return handoffAskGone, true, nil
 	case daemonReleaseStillOwned:
 		return 0, false, nil
+	case daemonReleaseUnknown:
+		return 0, false, errors.New(release.reason)
 	}
-	return 0, false, errors.New(release.reason)
+	panic(fmt.Sprintf("unclassified daemon release %v", release.kind))
 }
 
 // clearExitedDaemon removes the exited daemon's records. The caller holds
@@ -4444,17 +4461,19 @@ func stopDaemonInner(ctx context.Context, startup startLockHeld, metadata *clien
 			return true, nil
 		}
 		return false, fmt.Errorf("The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w", err)
-	}
-	if fallback == stopFallbackForce && metadata.Pid == 0 && !answering {
-		cleared, clearErr := clearUnreachableContainerRecord(ctx, metadata)
-		if clearErr != nil {
-			return false, clearErr
+	case daemonReleaseUnknown:
+		if fallback == stopFallbackForce && metadata.Pid == 0 && !answering {
+			cleared, clearErr := clearUnreachableContainerRecord(ctx, metadata)
+			if clearErr != nil {
+				return false, clearErr
+			}
+			if cleared {
+				return true, nil
+			}
 		}
-		if cleared {
-			return true, nil
-		}
+		return false, fmt.Errorf("%s: %w", release.reason, err)
 	}
-	return false, fmt.Errorf("%s: %w", release.reason, err)
+	panic(fmt.Sprintf("unclassified daemon release %v", release.kind))
 }
 
 // stopAborted carries an error that ends stopDaemon at once, as Rust's `?`
@@ -4581,13 +4600,17 @@ func hostPIDIsDaemon(pid uint32) (bool, error) {
 		return true, nil
 	case hostPIDNotDaemon:
 		return false, nil
+	case hostPIDUnreadable:
+		return false, fmt.Errorf("could not read the command line for Mjolnir daemon PID %d", pid)
 	}
-	return false, fmt.Errorf("could not read the command line for Mjolnir daemon PID %d", pid)
+	panic(fmt.Sprintf("unclassified host PID state for %d", pid))
 }
 
 // DaemonPresence is what the keep-alive last saw when it refreshed this
 // client's presence: DaemonPresenceAttached, DaemonPresenceMissing or
 // DaemonPresenceUpgraded. Values compare with ==.
+//
+//sumtype:decl
 type DaemonPresence interface{ isDaemonPresence() }
 
 // DaemonPresenceAttached: a daemon answered and knows this client is

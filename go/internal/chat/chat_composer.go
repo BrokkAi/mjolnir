@@ -24,6 +24,7 @@ type attachmentResult struct {
 	err    *AttachmentFailure
 }
 
+//sumtype:decl
 type attachmentSource interface {
 	isAttachmentSource()
 }
@@ -46,6 +47,8 @@ func (attachmentSourceFilePath) isAttachmentSource()  {}
 
 // readyAttachment is a prepared attachment: readyAttachmentImage or
 // readyAttachmentFile.
+//
+//sumtype:decl
 type readyAttachment interface {
 	isReadyAttachment()
 }
@@ -66,6 +69,8 @@ type pendingMarker struct {
 
 // composerIoUpdate is a background result delivered to the composer. A
 // Rust `Result<T, String>` is carried as the value plus err.
+//
+//sumtype:decl
 type composerIoUpdate interface {
 	isComposerIoUpdate()
 }
@@ -158,6 +163,7 @@ func (f *remoteResultForwarder) drop() {
 	}()
 }
 
+//sumtype:decl
 type promptOrigin interface {
 	isPromptOrigin()
 }
@@ -612,6 +618,7 @@ func (c *ChatState) SettleDeferredMoveOrigin(generation uint64, id *string, succ
 		matches = uint64(expected) == generation
 	case promptOriginMove:
 		matches = id != nil && string(expected) == *id
+	default:
 	}
 	if !matches {
 		return
@@ -675,6 +682,7 @@ func (c *ChatState) DispatchComposerAction(action ChatAction) {
 		if rejection != nil {
 			c.SetNotice(*rejection)
 		}
+	default:
 	}
 }
 

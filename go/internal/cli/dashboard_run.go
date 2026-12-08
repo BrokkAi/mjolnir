@@ -938,6 +938,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 			}
 			detached = detachedSessionsKnown{count: count}
 		}
+	default:
 	}
 	autoAfkStartedAt := time.Now()
 	c.autoAfk.shutdown()

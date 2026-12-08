@@ -467,6 +467,8 @@ func removeSessionFailure(update *schema.SessionUpdate) {
 }
 
 // CommandRequest is a command the relay sends the ACP runtime.
+//
+//sumtype:decl
 type CommandRequest interface {
 	isCommandRequest()
 }
@@ -579,7 +581,7 @@ func reloadResolutionRefused(message string) ReloadResolution {
 type reloadAck struct {
 	mu       sync.Mutex
 	resolved chan<- ReloadResolution
-	action   *committedReloadAction
+	action   interface{ discard() }
 }
 
 // newReloadAck owns resolved, a channel with room for the one answer.
@@ -588,7 +590,7 @@ func newReloadAck(resolved chan<- ReloadResolution) *reloadAck {
 }
 
 // newReloadAckFor owns resolved and the Git setup of action as well.
-func newReloadAckFor(resolved chan<- ReloadResolution, action *committedReloadAction) *reloadAck {
+func newReloadAckFor(resolved chan<- ReloadResolution, action interface{ discard() }) *reloadAck {
 	return &reloadAck{resolved: resolved, action: action}
 }
 
@@ -923,6 +925,8 @@ type OpenedSession struct {
 }
 
 // SessionRestart says how to reopen the native session on a fresh bridge.
+//
+//sumtype:decl
 type SessionRestart interface {
 	isSessionRestart()
 }
@@ -1025,6 +1029,8 @@ type BridgeRestart struct {
 }
 
 // BridgeRestartNotice is the notice a bridge restart shows.
+//
+//sumtype:decl
 type BridgeRestartNotice interface {
 	isBridgeRestartNotice()
 }
@@ -1815,6 +1821,8 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 			nativeSessionID, message = restart.Value, acpBridgeRestartWarning
 		case SessionRestartReloadLogins:
 			nativeSessionID, message = restart.Value, opencodeLoginsReloadMessage
+		case SessionRestartClear, SessionRestartReloadLaunchConfig:
+			panic("matched above")
 		}
 		var age time.Duration
 		if openedNow != nil {

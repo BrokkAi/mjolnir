@@ -147,12 +147,16 @@ func publishedViewOf(runtimeArg *client.RuntimeSessionView) publishedView {
 
 // viewErrorDebug is Rust's `{:?}` of a ViewError: the variant and its detail.
 func viewErrorDebug(err *client.ViewError) string {
-	variant := "Unreachable"
+	var variant string
 	switch err.Kind {
+	case client.ViewErrorKindUnreachable:
+		variant = "Unreachable"
 	case client.ViewErrorKindTargetMissing:
 		variant = "TargetMissing"
 	case client.ViewErrorKindProjectionIntegrity:
 		variant = "ProjectionIntegrity"
+	default:
+		panic(fmt.Sprintf("unclassified view error kind %v", err.Kind))
 	}
 	return fmt.Sprintf("%s(%s)", variant, core.RustDebugString(err.Message))
 }
@@ -239,6 +243,8 @@ func (p *projectionConvergence) shouldRetry(sessionID string, mismatch projectio
 
 // Read-only updates shared by the dashboard and workspace preview. A snapshot
 // precedes its session views, so consumers can establish membership first.
+//
+//sumtype:decl
 type RuntimeFeedUpdate interface{ isRuntimeFeedUpdate() }
 
 type RuntimeFeedUpdateSnapshot struct {

@@ -174,6 +174,8 @@ type moveAdmission struct {
 }
 
 // moveAdmissionPhase is how far a session's move has come.
+//
+//sumtype:decl
 type moveAdmissionPhase interface{ isMoveAdmissionPhase() }
 
 type moveAdmissionPhasePreparing struct{ id *string }
@@ -199,6 +201,8 @@ const (
 )
 
 // trackedPrompt is one queued prompt: waiting for its outcome, or settled.
+//
+//sumtype:decl
 type trackedPrompt interface{ isTrackedPrompt() }
 
 // trackedPromptWaiting is a prompt still waiting for a durable outcome; the
@@ -303,6 +307,7 @@ func (p *startupPrompts) prepareMove(sessionID string, id *string) {
 		if phase.id == nil {
 			p.setMovePhase(sessionID, moveAdmissionPhaseFailed{id: id})
 		}
+	default:
 	}
 }
 
@@ -319,6 +324,7 @@ func (p *startupPrompts) moveOrigin(sessionID string) (generation uint64, id *st
 	case moveAdmissionPhaseReady:
 		readyID := phase.id
 		return admission.generation, &readyID, true
+	default:
 	}
 	return 0, nil, false
 }
@@ -336,6 +342,7 @@ func (p *startupPrompts) terminalMove(sessionID string) (generation uint64, id *
 		return admission.generation, &completedID, true, true
 	case moveAdmissionPhaseFailed:
 		return admission.generation, phase.id, false, true
+	default:
 	}
 	return 0, nil, false, false
 }
@@ -408,6 +415,7 @@ func (p *startupPrompts) originAdmission(sessionID string, origin *string) origi
 		if phase.id == nil || *phase.id == *origin {
 			return originAdmissionHold
 		}
+	default:
 	}
 	return originAdmissionRefuse
 }
@@ -444,6 +452,7 @@ func (p *startupPrompts) flushHeld(state *core.StateState, updates *core.Unbound
 					EncodedDraft: waiting.prompt.Payload.EncodeDraft(),
 					Reason:       "The move ended before this prompt was admitted; its draft is kept.",
 				}
+			case originAdmissionHold:
 			}
 		}
 	}
@@ -885,6 +894,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]cli
 		}
 		var replyResult error
 		switch outcome := outcome.(type) {
+		case client.StartupPromptOutcomeAccepted:
 		case client.StartupPromptOutcomeRefused:
 			replyResult = errors.New(outcome.Reason)
 		case client.StartupPromptOutcomeWithdrawn:
@@ -924,6 +934,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]cli
 					_, applied = dashboard.StartupPromptWithdrawn(sessionID, prompt, false, nil)
 				}
 			}
+		default:
 		}
 		if applied != nil {
 			dashboard.SetFailureNotice(fmt.Sprintf("Could not restore the queued prompt yet; it remains saved: %s", applied))

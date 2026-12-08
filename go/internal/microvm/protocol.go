@@ -230,6 +230,8 @@ func (r *MicrovmExecRequest) UnmarshalJSON(data []byte) error {
 // MicrovmRequest is the first frame after the hello: serde's internally
 // tagged enum (`tag = "op"`, snake_case variant names). Encode a variant
 // with json.Marshal; decode with MicrovmDecodeRequest.
+//
+//sumtype:decl
 type MicrovmRequest interface {
 	isMicrovmRequest()
 }

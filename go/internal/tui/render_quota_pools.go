@@ -51,6 +51,7 @@ func readableWindows(report *client.ProfileQuota) []*client.QuotaWindow {
 		switch poolPeriodOf(window).(type) {
 		case PoolPeriodWeek, PoolPeriodMonth:
 			long = append(long, window)
+		default:
 		}
 	}
 	if len(long) > 0 {
@@ -364,6 +365,8 @@ func compareQuotaProviders(a, b core.QuotaProvider) int {
 
 // PoolPeriod is the period of an allowance. Period identity keeps unrelated
 // rolling and long-running allowances apart. Variant values are comparable.
+//
+//sumtype:decl
 type PoolPeriod interface {
 	isPoolPeriod()
 	// ordinal is the variant's position in declaration order, for Ord.
@@ -441,6 +444,8 @@ func poolPeriodOf(window *client.QuotaWindow) PoolPeriod {
 // QuotaGroup is a group of Quota pane rows the person can expand: a pool's
 // lanes, or the status rows of a provider without pools. Variant values are
 // comparable, so groups compare with ==.
+//
+//sumtype:decl
 type QuotaGroup interface {
 	isQuotaGroup()
 }
@@ -499,6 +504,8 @@ func quotaGroupsInsert(expanded *[]QuotaGroup, group QuotaGroup) {
 
 // QuotaRow is one selectable row of the Quota pane. Variant values are
 // comparable, so rows compare with ==; a nil QuotaRow is Rust's None.
+//
+//sumtype:decl
 type QuotaRow interface {
 	isQuotaRow()
 	// pool is the pool the row belongs to; false for a profile or provider

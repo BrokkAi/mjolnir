@@ -119,6 +119,7 @@ func (s *RepliedVerdictState) inference(generation uint64, facts *core.ActivityF
 		return nil, &since, needed
 	case core.DecisionExpectContinuation:
 		return &since, nil, needed
+	default:
 	}
 	return nil, nil, needed
 }
@@ -595,6 +596,7 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 			decision = core.DecisionInferIdle
 		case core.AssessmentActionWait:
 			decision = core.DecisionExpectContinuation
+		default:
 		}
 		// Semantic completion survives; runtime inference only applies to
 		// current quiet facts, and never grants resource-replacement safety.

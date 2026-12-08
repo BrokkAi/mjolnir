@@ -205,6 +205,8 @@ exit 0
 // HookInstallInstalled, HookInstallRewritten,
 // HookInstallRefusedExistingBackup, HookInstallRefusedWorkTreeHooksDirectory.
 // Variants are comparable values.
+//
+//sumtype:decl
 type HookInstall interface {
 	isHookInstall()
 }

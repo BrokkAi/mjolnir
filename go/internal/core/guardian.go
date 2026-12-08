@@ -1266,6 +1266,7 @@ func WolfStage1SkipReasonFor(request *GuardianReviewRequest) (WolfStage1SkipReas
 		switch request.TrustedUserInputs[index].Decision() {
 		case TrustedUserDecisionPermissionRejected, TrustedUserDecisionLegacyPermissionUnknown:
 			return WolfStage1SkipReasonManualPermissionRejected, true
+		default:
 		}
 	}
 	reviews := request.PriorReviews
@@ -1675,6 +1676,8 @@ func guardianRecentEntries(entries []string, remaining *int) []string {
 }
 
 // GuardianReviewOutcome is a daemon guardian's answer to one review.
+//
+//sumtype:decl
 type GuardianReviewOutcome interface {
 	isGuardianReviewOutcome()
 }

@@ -890,6 +890,7 @@ func (f SessionRowFacts) statusSymbol() string {
 		return glyphs.Unread
 	case AttentionLevelWorking:
 		return glyphs.Working
+	case AttentionLevelIdle, AttentionLevelInactive:
 	}
 	// What is left is a session that wants nothing: name the lifecycle
 	// state it is in, or say how idle it is.
@@ -1047,6 +1048,8 @@ func sessionDisplayTargets(dashboard *DashboardState, sessions []*core.SessionRe
 }
 
 // SessionRowForm is one decision about which lines a session row contains.
+//
+//sumtype:decl
 type SessionRowForm interface {
 	isSessionRowForm()
 }
@@ -1806,6 +1809,7 @@ func operationStatus(operation *SessionOperationDisplay) (string, uint64) {
 			}
 			return strings.Join(labels, ", "), startedAt
 		}
+	default:
 	}
 	return operation.kind.Label(), operation.startedAtEpochSeconds
 }

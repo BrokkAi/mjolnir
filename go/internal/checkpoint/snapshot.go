@@ -402,6 +402,8 @@ func (b *InventoryBlocker) UnmarshalJSON(data []byte) error {
 // SnapshotRefused is a capture refusal, adjacently tagged by `kind` (snake
 // case) with its `detail`. Every variant is an error whose text is the
 // Rust Display.
+//
+//sumtype:decl
 type SnapshotRefused interface {
 	error
 	refusedKind() string
@@ -1615,8 +1617,10 @@ func abortOperationArguments(kind GitOperationKind) [2]string {
 		return [2]string{"revert", "--abort"}
 	case core.GitOperationKindAm:
 		return [2]string{"am", "--abort"}
+	case core.GitOperationKindBisect:
+		return [2]string{"bisect", "reset"}
 	}
-	return [2]string{"bisect", "reset"}
+	panic(fmt.Sprintf("unclassified Git operation kind %v", kind))
 }
 
 // prepareOperation aborts a managed checkout's operation. Managed callers
@@ -2299,6 +2303,7 @@ func inventoryBlockers(inventory *WorkspaceInventory) ([]InventoryBlocker, error
 			for _, item := range kind.Worktrees {
 				paths = append(paths, scoped(item.Checkout, item.Value.Path))
 			}
+		case SnapshotRefusedUntracked, SnapshotRefusedOperationInProgress:
 		}
 		blockers = append(blockers, InventoryBlocker{Remedy: kind.Error(), Paths: snapshotNonNil(paths), Kind: kind})
 	}
@@ -2668,12 +2673,14 @@ func snapshotExclusions(runner GitCommandRunner, checkout string, remote string,
 		}
 		slices.Sort(objects)
 		return originExclusions{objects: slices.Compact(objects)}, nil
+	case ExclusionSourceOrigin:
+		skip, err := sharedSourceSkipRefs(runner, checkout, remote, selectedRefs)
+		if err != nil {
+			return originExclusions{}, err
+		}
+		return originExclusionsFor(runner, checkout, remote, refs, skip, true)
 	}
-	skip, err := sharedSourceSkipRefs(runner, checkout, remote, selectedRefs)
-	if err != nil {
-		return originExclusions{}, err
-	}
-	return originExclusionsFor(runner, checkout, remote, refs, skip, true)
+	panic(fmt.Sprintf("unclassified exclusion source kind %d", source.Kind))
 }
 
 func configValues(runner GitCommandRunner, checkout string, key string) ([]string, error) {
@@ -3064,8 +3071,10 @@ func (s ExclusionSource) MarshalJSON() ([]byte, error) {
 		return snapshotMarshal(map[string]string{"Remote": s.Remote})
 	case ExclusionSourceCommits:
 		return snapshotMarshal(map[string][]string{"Commits": snapshotNonNil(s.Commits)})
+	case ExclusionSourceOrigin:
+		return []byte(`"Origin"`), nil
 	}
-	return []byte(`"Origin"`), nil
+	panic(fmt.Sprintf("unclassified exclusion source kind %d", s.Kind))
 }
 
 func (s *ExclusionSource) UnmarshalJSON(data []byte) error {

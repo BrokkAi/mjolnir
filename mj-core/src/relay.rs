@@ -291,7 +291,10 @@ pub const RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL: u32 = 109;
 /// 110 adds the `GithubQueryMatch` mailbox body. Older workers get the match as
 /// text rendered by the daemon.
 pub const RELAY_GITHUB_QUERY_MATCH_PROTOCOL: u32 = 110;
-pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_GITHUB_QUERY_MATCH_PROTOCOL;
+/// 111 syncs project-memory turns by per-file digest manifests and only the
+/// file contents a merge reads, instead of whole trees.
+pub const RELAY_PROJECT_MEMORY_DELTA_PROTOCOL: u32 = 111;
+pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_PROJECT_MEMORY_DELTA_PROTOCOL;
 /// Connection-only worker CPU measurements.
 pub const RELAY_CPU_USAGE_PROTOCOL: u32 = 29;
 

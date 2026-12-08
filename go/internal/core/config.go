@@ -426,6 +426,8 @@ func (n *nonZeroCount) value() *int {
 // `push`, with the same reviewers, and is never written.
 //
 // Decode with UnmarshalSessionReviewJSON.
+//
+//sumtype:decl
 type SessionReview interface {
 	isSessionReview()
 	Trigger() (ReviewTrigger, bool)
@@ -932,8 +934,10 @@ func (s SubagentConfig) Choices(taskType SubagentTaskType) []SubagentChoice {
 		return s.Oracle
 	case SubagentTaskTypeOrchestrator:
 		return s.Primary
+	case SubagentTaskTypeStraightforward, "":
+		return s.Straightforward
 	}
-	return s.Straightforward
+	panic(fmt.Sprintf("unclassified subagent task type %v", taskType))
 }
 
 // EffectiveChoices is a session's effective choices for taskType: its own
@@ -1402,6 +1406,8 @@ func walkUnreadSettings(t reflect.Type, value any, path []string, report func([]
 				walkUnreadSettings(field, object[key], child(key), report)
 			}
 		}
+	default:
+		// reflect kinds have no Rust counterpart; the rest are leaves
 	}
 }
 
@@ -1812,6 +1818,8 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 // targetEntry is one [targets.<id>] table. Reading keeps it raw, because
 // whether an old `kind` is allowed depends on the file's `version`, which is
 // a sibling key; writing always produces the current shape (serde untagged).
+//
+//sumtype:decl
 type targetEntry interface {
 	isTargetEntry()
 }
@@ -1877,6 +1885,8 @@ func takeTargetEnabled(id string, value any) (bool, error) {
 
 // interpretedTarget is a [targets.<id>] table read from a file, once its
 // `kind` has been judged against the file's version.
+//
+//sumtype:decl
 type interpretedTarget interface {
 	isInterpretedTarget()
 }
@@ -2069,6 +2079,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 			case MachineSsh:
 				machine.TargetBuildCache = disabled(machine.TargetBuildCache)
 				machines[id] = machine
+			case MachineAwsEc2:
 			}
 		}
 	}

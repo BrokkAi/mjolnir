@@ -37,6 +37,8 @@ func clearReviewLegacy(draft *any) {
 
 // SettingInput is what a person gave a setting: text typed into a field, or
 // one of the values the setting offers.
+//
+//sumtype:decl
 type SettingInput interface {
 	isSettingInput()
 }
@@ -102,6 +104,7 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 				if needs {
 					return nil, settingsError("Repository destinations must be safe relative paths; ~ is not supported.")
 				}
+			default:
 			}
 		}
 	}

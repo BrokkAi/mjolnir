@@ -130,6 +130,8 @@ type ReplySubmission struct {
 // NotificationReadSource is where a notification item's message is read
 // from: a located message (NotificationReadSourceItem) or the transcript
 // through a completed ordinal (NotificationReadSourceThrough).
+//
+//sumtype:decl
 type NotificationReadSource interface {
 	isNotificationReadSource()
 }
@@ -194,6 +196,8 @@ func (c *CardIdentity) equal(other *CardIdentity) bool {
 
 // SkippedCard is a deferred card: a published card by its session, or a
 // legacy card by its full identity.
+//
+//sumtype:decl
 type SkippedCard interface {
 	isSkippedCard()
 }
@@ -371,6 +375,7 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		d.CycleFocus(action.Reverse)
 	case chat.ChatActionPasteFromClipboard:
 		return DashboardActionPasteFromClipboard{}
+	default:
 	}
 	if !result.Consumed {
 		if command, ok := paneCommandForKey(key, d.focus); ok {
@@ -680,6 +685,7 @@ func (d *DashboardState) notificationItemInDirection(entry *NotificationEntry, c
 		if index+1 < entry.itemCount() {
 			return index + 1, true
 		}
+	default:
 	}
 	return 0, false
 }
@@ -891,6 +897,7 @@ func (d *DashboardState) notificationFormHandlesEvent(event tea.Msg) bool {
 				CommandIdNotificationPreviousMessage,
 				CommandIdNotificationNextMessage:
 				return false
+			default:
 			}
 		}
 		return d.focus == FocusNotifications

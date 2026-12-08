@@ -558,6 +558,7 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 		case accounts.ClaudeGrantCheckRenewed:
 			dueAtMs = check.DueAtMs
 			renewed = true
+		default:
 		}
 		loginChanged := dueAtMs != nil && previousDueAtMs != nil && *dueAtMs != *previousDueAtMs
 		if dueAtMs != nil {
@@ -859,6 +860,8 @@ func (p *profileChecks) drain(ctx context.Context) {
 //
 // The refresher logs every detail; these are the few moments worth a notice
 // in the dashboard, because the person's first session waits on them.
+//
+//sumtype:decl
 type ImageRefreshReport interface{ isImageRefreshReport() }
 
 // A download has just begun.
@@ -1230,6 +1233,8 @@ func refreshHostAfterStartup[T any](ctx context.Context, waitsForApple bool, app
 }
 
 // What one host's refresh of one image did.
+//
+//sumtype:decl
 type ImageRefreshOutcome interface{ isImageRefreshOutcome() }
 
 // The host already had the image and this target only wants it present,

@@ -205,6 +205,8 @@ func historyWasInterrupted(err error) bool {
 // sessionLookup is how a session id from a client resolves (Rust enum
 // SessionLookup). Only sessionLookupResolved has a transcript to read; every
 // other variant says what the client can do next.
+//
+//sumtype:decl
 type sessionLookup interface{ isSessionLookup() }
 
 type sessionLookupResolved struct {
@@ -497,6 +499,7 @@ func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget, call
 	switch request.Query.(type) {
 	case core.HistoryQuerySearchHistory, core.HistoryQueryReadSession:
 		return jsonvalue.Object{{Key: "data", Value: value}, {Key: "index_state", Value: string(state)}}, nil
+	default:
 	}
 	return jsonvalue.Object{
 		{Key: "data", Value: value},
@@ -537,8 +540,9 @@ func historyReadsFullText(request *core.HistoryRequest) bool {
 	switch request.Query.(type) {
 	case core.HistoryQuerySearchHistory, core.HistoryQuerySearchSessions:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // historyWaitForTokenizerMigration waits until the index leaves the trigram

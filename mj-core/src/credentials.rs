@@ -34,7 +34,7 @@ pub use refresh_machine::{
     Admission, CLAUDE_GRANT_REFRESH_LEAD, DeferReason, GrantFacts, InstallOutcome, InstallPolicy,
     LockSpec, LockStep, LockWait, NativeLocking, RefreshDecision, RefreshRule, Refusal,
     RenewalState, exchange_renewed, install_outcome, lock_slot, needs_grant_task, refresh_decision,
-    refresh_due_at, renewal_wake,
+    refresh_due_at, refresh_token_fingerprint, renewal_wake,
 };
 
 use crate::hex::lower_hex;

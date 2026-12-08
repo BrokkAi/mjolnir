@@ -259,6 +259,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				// Already received readiness wins an uncommitted expiry,
 				// including a tie, to avoid failing a usable harness.
 				startupReady(eventsQueue)
+			default:
 			}
 			if arrival == batchedRestart {
 				sendTestEvent(eventsQueue, core.RuntimeEventHarnessRestarting{Message: "restart"})
@@ -1155,6 +1156,7 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 		expectedStatus = core.StatusFailed
 	case quotaCasePausedGoal:
 		expectedStatus = core.StatusSuperseded
+	default:
 	}
 	settled := testSupportWaitFor("the completed quota turn assessment", func() core.TurnAssessment {
 		for {

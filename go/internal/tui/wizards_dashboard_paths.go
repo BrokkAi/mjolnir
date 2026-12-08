@@ -23,6 +23,8 @@ import (
 // Rust's dismiss_unfocused_completions has an empty default; Go interfaces
 // have no defaults, so a screen without path fields to close declares an
 // empty method.
+//
+//sumtype:decl
 type CompletesPaths interface {
 	// focusedPathInput is the focused path field, the host that owns its
 	// path, and what to list; ok is false when the focused control is not a
@@ -144,6 +146,7 @@ func (d *DashboardState) ApplyPathCompletions(context string, prefix string, com
 		}
 	case ModeRepositoryOrigin:
 		applyFocusedCompletion(screen.RepositoryOriginDialog, d, prefix, completion)
+	default:
 	}
 	d.mode = mode
 }
@@ -171,6 +174,7 @@ func (d *DashboardState) ApplyMountSourceValidation(source string, forced *strin
 			mounts, form, step = &wizard.mounts, &wizard.form, &wizard.step
 			moving = wizard.moving
 		}
+	default:
 	}
 	if mounts == nil {
 		return DashboardActionNone{}
@@ -347,6 +351,7 @@ func (d *DashboardState) PathInputContext() string {
 			mode.repositoryID,
 			mode.replacement.Value(),
 		)
+	default:
 	}
 	return fmt.Sprintf("%d:%s", d.SessionPreflightGeneration(), draft)
 }

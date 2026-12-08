@@ -79,6 +79,8 @@ func configureNativeRules(root string, sessionID string, home string, harness co
 			return ghRulesConfigureCodex(home, approval.Value)
 		case core.HarnessKindKimi, core.HarnessKindGrok:
 			return configureTomlGhRules(home, harness)
+		case core.HarnessKindClaude, core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindOpenCode, core.HarnessKindDsh, core.HarnessKindAntigravity, core.HarnessKindMcode:
+			return nil
 		}
 		return nil
 	}
@@ -140,6 +142,7 @@ func configureTomlGhRules(home string, harness core.HarnessKind) error {
 		changed, err = addKimiRules(config, path)
 	case core.HarnessKindGrok:
 		changed, err = addGrokRules(config, path)
+	default:
 	}
 	if err != nil {
 		return err

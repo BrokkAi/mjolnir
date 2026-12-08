@@ -278,8 +278,11 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 			return readNotificationItem(id, message.Value)
 		case core.EntryMessageNone:
 			return readNotificationCompletion(id, entry.CompletedOrdinal)
+		case core.EntryMessageLocating:
+			return nil, nil
+		default:
+			panic(fmt.Sprintf("unclassified entry message %T", message))
 		}
-		return nil, nil
 	})
 }
 
@@ -330,6 +333,8 @@ type uploadAttachmentQuery struct {
 
 // uploadedAttachment is what an upload answers: serde's untagged enum, so the
 // wire form is either a ViewerPromptImage as it is, or `{"file": ...}`.
+//
+//sumtype:decl
 type uploadedAttachment interface {
 	isUploadedAttachment()
 }
@@ -762,8 +767,11 @@ func createBundleResponse(ctx context.Context, state *serverState, source string
 		return CreateBundleResponse{}, apiErrorBadRequest("use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host")
 	case BundleFailureRefused:
 		return CreateBundleResponse{}, apiErrorBadRequest(failure.Refusal.Message())
+	case BundleFailureController:
+		return CreateBundleResponse{}, newApiError(http.StatusInternalServerError, "the controller could not create the bundle")
+	default:
+		panic(fmt.Sprintf("unclassified bundle failure %T", failure))
 	}
-	return CreateBundleResponse{}, newApiError(http.StatusInternalServerError, "the controller could not create the bundle")
 }
 
 // conversationQuery is the query of `GET /api/v1/conversations/{session_id}`.
@@ -915,8 +923,11 @@ func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, apiErrorBadRequest("isolated session repositories need a network Git remote; use a raw local target for a local-only checkout")
 	case PreflightFailureInvalidRepository:
 		return nil, apiErrorBadRequest("could not resolve the network repository; check its remote URL, authentication, connectivity, and default branch. Repositories without network remotes require a raw local session")
+	case PreflightFailureController:
+		return nil, newApiError(http.StatusServiceUnavailable, "the controller could not check this project")
+	default:
+		panic(fmt.Sprintf("unclassified preflight failure %T", failure))
 	}
-	return nil, newApiError(http.StatusServiceUnavailable, "the controller could not check this project")
 }
 
 // maxCompletionPrefixBytes is the longest path prefix worth completing. A

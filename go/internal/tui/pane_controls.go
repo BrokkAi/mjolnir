@@ -21,6 +21,8 @@ import (
 
 // PaneOperation is what one pane-menu row does. Every variant is
 // comparable.
+//
+//sumtype:decl
 type PaneOperation interface {
 	isPaneOperation()
 }

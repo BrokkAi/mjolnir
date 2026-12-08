@@ -13,8 +13,7 @@ import (
 	acp "github.com/BrokkAi/acp-go"
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
-	sitter "github.com/tree-sitter/go-tree-sitter"
-	bash "github.com/tree-sitter/tree-sitter-bash/bindings/go"
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -161,6 +160,8 @@ func restorePlanExecutionMode(ctx context.Context, connection *acp.Connection, s
 }
 
 // PlanPermissionAnswer is how a plan permission request is answered.
+//
+//sumtype:decl
 type PlanPermissionAnswer interface {
 	isPlanPermissionAnswer()
 }
@@ -365,6 +366,7 @@ func planPermissionRecognize(request *schema.RequestPermissionRequest, harness c
 		if permissionOption(request, codexImplementPlan) != nil && permissionOption(request, codexRevisePlan) != nil {
 			return recognized(PlanPermissionCodex)
 		}
+	default:
 	}
 	return nil
 }
@@ -540,67 +542,65 @@ func ghPermissionResponse(request *schema.RequestPermissionRequest, input any) *
 	return allowPermissionResponse(request)
 }
 
-// ghBashLanguage is tree-sitter-bash's grammar, as gh_script parses with it.
-var ghBashLanguage = sync.OnceValue(func() *sitter.Language {
-	return sitter.NewLanguage(bash.Language())
-})
-
 func ghScript(script string) bool {
 	if len(script) > ghPermissionLimit {
 		return false
 	}
-	parser := sitter.NewParser()
-	defer parser.Close()
-	if err := parser.SetLanguage(ghBashLanguage()); err != nil {
+	parser := syntax.NewParser(syntax.Variant(syntax.LangBash), syntax.KeepComments(true))
+	file, err := parser.Parse(strings.NewReader(script), "")
+	if err != nil || len(file.Stmts) != 1 || len(file.Last) != 0 {
 		return false
 	}
-	tree := parser.Parse([]byte(script), nil)
-	if tree == nil {
+	stmt := file.Stmts[0]
+	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) > 0 ||
+		stmt.Semicolon.IsValid() || len(stmt.Comments) > 0 {
 		return false
 	}
-	defer tree.Close()
-	root := tree.RootNode()
-	if root.HasError() || root.NamedChildCount() != 1 {
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Assigns) != 0 || len(call.Args) == 0 {
 		return false
 	}
-	command := root.NamedChild(0)
-	if command == nil {
+	start, end := call.Pos(), call.End()
+	if !start.IsValid() || !end.IsValid() || start.Offset() > end.Offset() || end.Offset() > uint(len(script)) {
 		return false
 	}
-	if command.Kind() != "command" || command.NamedChildCount() < 1 {
+	if strings.TrimSpace(script) != script[start.Offset():end.Offset()] {
 		return false
 	}
-	// Reject terminators too: the complete script is exactly the command.
-	if strings.TrimSpace(script) != script[command.StartByte():command.EndByte()] {
+	name := call.Args[0]
+	if len(name.Parts) != 1 {
 		return false
 	}
-	name := command.ChildByFieldName("name")
-	if name == nil {
+	lit, ok := name.Parts[0].(*syntax.Lit)
+	if !ok || lit.Value != "gh" || script[name.Pos().Offset():name.End().Offset()] != "gh" {
 		return false
 	}
-	if script[name.StartByte():name.EndByte()] != "gh" {
-		return false
-	}
-	var literal func(node *sitter.Node, depth int) bool
-	literal = func(node *sitter.Node, depth int) bool {
-		if depth > 16 {
+	for _, word := range call.Args {
+		if syntax.SplitBraces(word) {
 			return false
 		}
-		switch node.Kind() {
-		case "command", "command_name", "word", "number", "string", "string_content", "raw_string", "concatenation":
-		default:
-			return false
-		}
-		cursor := node.Walk()
-		defer cursor.Close()
-		for _, child := range node.NamedChildren(cursor) {
-			if !literal(&child, depth+1) {
+		for _, part := range word.Parts {
+			switch part := part.(type) {
+			case *syntax.Lit:
+			case *syntax.SglQuoted:
+				if part.Dollar {
+					return false
+				}
+			case *syntax.DblQuoted:
+				if part.Dollar {
+					return false
+				}
+				for _, child := range part.Parts {
+					if _, ok := child.(*syntax.Lit); !ok {
+						return false
+					}
+				}
+			default:
 				return false
 			}
 		}
-		return true
 	}
-	return literal(command, 0)
+	return true
 }
 
 // OwnedMcpApprovals is calls to Mjolnir's own MCP servers, for a harness

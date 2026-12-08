@@ -32,6 +32,8 @@ const (
 // TurnInterruptTargetAutonomous, TurnInterruptTargetGoalResume,
 // TurnInterruptTargetCapacityRetry or TurnInterruptTargetQuotaRecovery.
 // Serialized internally tagged by "kind"; unknown fields are refused.
+//
+//sumtype:decl
 type TurnInterruptTarget interface {
 	json.Marshaler
 	isTurnInterruptTarget()

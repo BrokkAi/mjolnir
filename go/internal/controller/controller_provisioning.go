@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+//sumtype:decl
 type repositorySeed interface{ isRepositorySeed() }
 
 type repositorySeedConfiguredBundle struct{}
@@ -1234,6 +1235,7 @@ func (c *Controller) rememberLaunchDirectory(sessionID string) error {
 		case core.TargetTemplateSshBare:
 			name := template.SSH.Host
 			host = &name
+		default:
 		}
 	}
 	if directory != nil && host != nil {
@@ -1764,6 +1766,7 @@ func executeCreationAttempt(creation *core.CommandPlan, gate targets.LaunchImage
 	return targets.CreationCreated(outputs), nil
 }
 
+//sumtype:decl
 type nitroBuildCache interface{ isNitroBuildCache() }
 
 type nitroBuildCacheDisabled struct{}
@@ -2046,8 +2049,9 @@ func inheritsControllerGitSettings(locator *core.TargetsTargetLocator) bool {
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		return false
+	default:
+		return true
 	}
-	return true
 }
 
 func inheritedGitSettingCommands(locator *core.TargetsTargetLocator, sessionID string, settings map[string]string) ([]core.CommandSpec, error) {

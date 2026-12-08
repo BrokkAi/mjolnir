@@ -28,6 +28,8 @@ import (
 
 // BlockingWork says how to treat blocking work that is not guarded by
 // BlockOn.
+//
+//sumtype:decl
 type BlockingWork interface{ isBlockingWork() }
 
 // BlockingWorkAwait waits for the blocking work to finish (a plain runtime

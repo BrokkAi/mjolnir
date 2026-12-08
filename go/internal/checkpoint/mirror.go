@@ -652,6 +652,7 @@ func synthesizeMirrorArchiveInner(
 				if err := TrimCompressedAppendLog(path); err != nil {
 					return nil, err
 				}
+			case core.SyncTypeSqlitePages, core.SyncTypeWholeFile:
 			}
 			native = append(native, core.NativeArtifact{
 				RelativePath: strings.TrimPrefix(file.Path, core.LiveSyncNativePrefix),

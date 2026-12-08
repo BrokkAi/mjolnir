@@ -132,6 +132,8 @@ func saturatingAdd(left, right uint64) uint64 {
 // LlmResponse is what the LLM returned: either final text
 // (LlmResponseText) or tool calls to execute (LlmResponseToolCalls), plus
 // the provider-reported token usage for the call.
+//
+//sumtype:decl
 type LlmResponse interface {
 	isLlmResponse()
 }
@@ -367,6 +369,8 @@ type CodexReasoningItem struct {
 }
 
 // ChatContentPart is ChatContentPartText or ChatContentPartImage.
+//
+//sumtype:decl
 type ChatContentPart interface {
 	isChatContentPart()
 }
@@ -1198,6 +1202,7 @@ func (c *OpenAiClient) StreamChat(ctx context.Context, request StreamChatRequest
 	// Spell reasoning effort in this client's dialect.
 	if effort := request.ReasoningEffort; effort != nil {
 		switch c.reasoningWire {
+		case reasoningWireOff:
 		case reasoningWireUnified:
 			body.Reasoning = &reasoningConfig{Effort: *effort}
 		case reasoningWireKimi:

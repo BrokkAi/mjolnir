@@ -50,6 +50,8 @@ func CreateIntentIsStale(session *core.SessionRecord) bool {
 // alone: the intent row says whether it is unfinished, the record says how it
 // ended. Both reads share one SQLite snapshot so a lagging CommittedState
 // cache cannot pair a settled intent with a stale Provisioning record.
+//
+//sumtype:decl
 type CreateEnd interface {
 	isCreateEnd()
 }
@@ -101,8 +103,9 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 			message = *record.LastError
 		}
 		return CreateEndFailed{Message: message}, nil
+	default:
+		return CreateEndFinished{}, nil
 	}
-	return CreateEndFinished{}, nil
 }
 
 func HasSessionCreateIntent(sessionID string) (bool, error) {
