@@ -1193,20 +1193,34 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		select {
 		case <-executing.Done():
 			stopWatch()
-			<-stalled
+			// Rust's watch future cancels and returns in one poll, so a work
+			// that ends on that cancel is never seen before the stall that
+			// caused it. Here the watcher runs on its own goroutine and can
+			// cancel just before the work's failure is selected: the stall
+			// still names that failure. A work that completed keeps its result.
+			watched := <-stalled
 			completed, joinErr = executing.Join(ctx)
+			if watched != nil && (joinErr != nil || completed.err != nil) {
+				stall = watched
+			}
 		case stall = <-stalled:
 			stopWatch()
+			finishedFirst := false
 			select {
-			// Completion is polled first: a stall that lands as the work
-			// ends does not replace its result.
 			case <-executing.Done():
-				stall = nil
+				finishedFirst = true
 			default:
 			}
 			// Cancellation owns process teardown; retain admission until
 			// the work unwinds.
 			completed, joinErr = executing.Join(ctx)
+			// Completion is polled first: a stall that lands as the work
+			// ends does not replace its result. The watcher has already
+			// cancelled by the time it reports, though, so a work that ended
+			// in failure keeps the stall that cancelled it.
+			if finishedFirst && joinErr == nil && completed.err == nil {
+				stall = nil
+			}
 		}
 	} else {
 		completed, joinErr = executing.Join(ctx)
