@@ -47,14 +47,6 @@ const (
 	cuMoveID uint8 = 2
 )
 
-// cuOpt is Rust's Option<T> for a comparable T.
-type cuOpt[T comparable] struct {
-	v  T
-	ok bool
-}
-
-func cuSome[T comparable](v T) cuOpt[T] { return cuOpt[T]{v: v, ok: true} }
-
 type cuMutant int
 
 const (
@@ -223,9 +215,9 @@ type cuWorker struct {
 	// writer: the harness process that may rewrite the login.
 	writer    bool
 	wal       bool
-	candidate cuOpt[cuCandidate]
+	candidate modelOpt[cuCandidate]
 	reload    cuReload
-	receipts  [cuOps]cuOpt[cuReceipt]
+	receipts  [cuOps]modelOpt[cuReceipt]
 	// held: credential requests are refused: a reload holds the home.
 	held bool
 }
@@ -276,10 +268,10 @@ const (
 // Done or Refused.
 type cuReply struct {
 	kind     cuReplyKind
-	item     cuOpt[cuItem]
+	item     modelOpt[cuItem]
 	more     bool
 	deferred bool
-	copy     cuOpt[cuGrant]
+	copy     modelOpt[cuGrant]
 }
 
 type cuFlight struct {
@@ -309,7 +301,7 @@ type cuDrainPh struct {
 
 type cuDrain struct {
 	ph        cuDrainPh
-	cursor    cuOpt[uint8]
+	cursor    modelOpt[uint8]
 	seen      uint8
 	deferred  bool
 	rpcFailed bool
@@ -331,7 +323,7 @@ const (
 // or PushReplying.
 type cuSyncPh struct {
 	kind cuSyncKind
-	copy cuOpt[cuGrant]
+	copy modelOpt[cuGrant]
 	rot  uint8
 }
 
@@ -350,11 +342,11 @@ const (
 // cuStopPh is StopPh: the Read variant carries the copy read.
 type cuStopPh struct {
 	kind cuStopKind
-	copy cuOpt[cuGrant]
+	copy modelOpt[cuGrant]
 }
 
 type cuStop struct {
-	path cuOpt[StopPath]
+	path modelOpt[StopPath]
 	ph   cuStopPh
 }
 
@@ -415,21 +407,21 @@ type cuState struct {
 	pgen   [2]uint8
 	// hw is the newest generation ever issued for each profile.
 	hw     [2]uint8
-	home   cuOpt[cuHome]
+	home   modelOpt[cuHome]
 	worker cuWorker
-	rows   [cuOps]cuOpt[uint8]
+	rows   [cuOps]modelOpt[uint8]
 	// mv is the Move's real phase.
-	mv   cuOpt[cuMv]
+	mv   modelOpt[cuMv]
 	dest uint8
 	// sess is the profile the session record names.
 	sess    uint8
 	drain   cuDrain
 	sync    cuSyncPh
 	stop    cuStop
-	flights [4]cuOpt[cuFlight]
+	flights [4]modelOpt[cuFlight]
 	// observed is what the daemon first saw of the staged login (the probe a
 	// remote target is judged by, and StaleObservationOverrides).
-	observed cuOpt[cuLogin]
+	observed modelOpt[cuLogin]
 	budget   cuBudget
 	ghost    uint32
 	witness  uint32
@@ -552,7 +544,7 @@ func cuGrantBytes(owner, rot uint8) []byte {
 // same few at every step.
 var cuSnapshots sync.Map
 
-func cuSnapshot(grant cuOpt[cuGrant]) CredentialSnapshot {
+func cuSnapshot(grant modelOpt[cuGrant]) CredentialSnapshot {
 	if !grant.ok || grant.v.rot == 0 {
 		return CredentialSnapshotAbsent()
 	}
@@ -581,7 +573,7 @@ func cuObserve(login cuLogin) LinkObservation {
 	panic("unclassified login")
 }
 
-func cuRowAuthorizes(rows *[cuOps]cuOpt[uint8], id, owner uint8, harness HarnessKind) bool {
+func cuRowAuthorizes(rows *[cuOps]modelOpt[uint8], id, owner uint8, harness HarnessKind) bool {
 	var pending []PendingRetiredLogin
 	for op, row := range rows {
 		if row.ok {
@@ -607,12 +599,12 @@ func cuReceiptFingerprint(receipt cuReceipt) string {
 
 // cuAdoptInto is install_if_newer into a profile's login.
 func cuAdoptInto(state *cuState, profile, rot uint8) bool {
-	var current cuOpt[cuGrant]
+	var current modelOpt[cuGrant]
 	if state.pgen[profile] > 0 {
-		current = cuSome(cuGrant{profile, state.pgen[profile]})
+		current = modelSome(cuGrant{profile, state.pgen[profile]})
 	}
 	canonical := cuSnapshot(current)
-	incoming := cuSnapshot(cuSome(cuGrant{profile, rot}))
+	incoming := cuSnapshot(modelSome(cuGrant{profile, rot}))
 	if Reconcile(&canonical, &incoming) == SyncActionPull {
 		state.pgen[profile] = rot
 		return true
@@ -620,11 +612,11 @@ func cuAdoptInto(state *cuState, profile, rot uint8) bool {
 	return false
 }
 
-func cuCopyOf(home cuHome) cuOpt[cuGrant] {
+func cuCopyOf(home cuHome) modelOpt[cuGrant] {
 	if home.login.kind == cuLoginCopy {
-		return cuSome(cuGrant{home.login.owner, home.login.rot})
+		return modelSome(cuGrant{home.login.owner, home.login.rot})
 	}
-	return cuOpt[cuGrant]{}
+	return modelOpt[cuGrant]{}
 }
 
 func cuBaseState() cuState {
@@ -632,7 +624,7 @@ func cuBaseState() cuState {
 		exists: [2]bool{true, true},
 		pgen:   [2]uint8{1, 1},
 		hw:     [2]uint8{1, 1},
-		home:   cuSome(cuHome{login: cuCopyLogin(cuA, 1), ownership: cuA}),
+		home:   modelSome(cuHome{login: cuCopyLogin(cuA, 1), ownership: cuA}),
 		worker: cuWorker{alive: true, writer: true},
 		dest:   cuB,
 		sess:   cuA,
@@ -692,7 +684,7 @@ func cuPark(mutant cuMutant) custodian {
 // profile.
 func cuParkMixed(mutant cuMutant) custodian {
 	model := cuPark(mutant)
-	model.init.home = cuSome(cuHome{login: cuCopyLogin(cuB, 2), ownership: cuB})
+	model.init.home = modelSome(cuHome{login: cuCopyLogin(cuB, 2), ownership: cuB})
 	model.init.hw = [2]uint8{2, 2}
 	model.init.pgen = [2]uint8{2, 2}
 	model.init.budget.refresh = 0
@@ -705,7 +697,7 @@ func cuParkMixed(mutant cuMutant) custodian {
 // a close.
 func cuLinkScenario(mutant cuMutant) custodian {
 	init := cuBaseState()
-	init.home = cuSome(cuHome{login: cuLinkLogin(cuA), ownership: cuA})
+	init.home = modelSome(cuHome{login: cuLinkLogin(cuA), ownership: cuA})
 	init.budget.refresh = 1
 	init.budget.syncs = 2
 	init.budget.stops = 1
@@ -723,7 +715,7 @@ func cuLinkStale(mutant cuMutant) custodian {
 	model := cuLinkResolving(mutant)
 	model.init.pgen = [2]uint8{2, 1}
 	model.init.hw = [2]uint8{2, 1}
-	model.init.observed = cuSome(cuCopyLogin(cuA, 1))
+	model.init.observed = modelSome(cuCopyLogin(cuA, 1))
 	model.init.budget.refresh = 0
 	model.init.budget.stops = 0
 	model.target = TargetKindOther
@@ -743,7 +735,7 @@ func cuLinkResolving(mutant cuMutant) custodian {
 // pulls a login.
 func cuScheme(mutant cuMutant) custodian {
 	init := cuBaseState()
-	init.home = cuSome(cuHome{login: cuCopyLogin(cuA, 2), ownership: cuA})
+	init.home = modelSome(cuHome{login: cuCopyLogin(cuA, 2), ownership: cuA})
 	init.hw = [2]uint8{2, 1}
 	init.budget.syncs = 1
 	model := cuNew(mutant, init, HarnessKindCodex, TargetKindOther)
@@ -758,7 +750,7 @@ func cuReloadSwitch(mutant cuMutant) custodian {
 	init := cuBaseState()
 	init.pgen = [2]uint8{1, 2}
 	init.hw = [2]uint8{3, 2}
-	init.home = cuSome(cuHome{login: cuCopyLogin(cuA, 3), ownership: cuA})
+	init.home = modelSome(cuHome{login: cuCopyLogin(cuA, 3), ownership: cuA})
 	init.budget.moves = 1
 	init.budget.drains = 1
 	init.budget.syncs = 1
@@ -782,7 +774,7 @@ func cuReloadLink(mutant cuMutant) custodian {
 	model := cuReloadSwitch(mutant)
 	model.kind = HarnessKindCodex
 	model.target = TargetKindLocalBare
-	model.init.home = cuSome(cuHome{login: cuLinkLogin(cuA), ownership: cuA})
+	model.init.home = modelSome(cuHome{login: cuLinkLogin(cuA), ownership: cuA})
 	model.init.hw = [2]uint8{1, 2}
 	model.init.pgen = [2]uint8{1, 2}
 	return model
@@ -795,7 +787,7 @@ func cuReloadSame(mutant cuMutant) custodian {
 	model.init.dest = cuA
 	model.init.pgen = [2]uint8{3, 2}
 	model.init.hw = [2]uint8{4, 2}
-	model.init.home = cuSome(cuHome{login: cuCopyLogin(cuA, 4), ownership: cuA})
+	model.init.home = modelSome(cuHome{login: cuCopyLogin(cuA, 4), ownership: cuA})
 	model.init.budget.syncs = 0
 	return model
 }
@@ -828,8 +820,8 @@ func cuUnserialized(mutant cuMutant) custodian {
 	model.init.budget.drains = 1
 	model.init.budget.syncs = 0
 	model.init.budget.refresh = 1
-	model.init.worker.receipts[0] = cuSome(cuReceipt{owner: cuA, rot: 2})
-	model.init.rows[0] = cuSome(cuA)
+	model.init.worker.receipts[0] = modelSome(cuReceipt{owner: cuA, rot: 2})
+	model.init.rows[0] = modelSome(cuA)
 	return model
 }
 
@@ -839,9 +831,9 @@ func cuUnserializedPushing(mutant cuMutant) custodian {
 	model := cuUnserialized(mutant)
 	model.init.pgen = [2]uint8{4, 2}
 	model.init.hw = [2]uint8{4, 2}
-	model.init.home = cuSome(cuHome{login: cuCopyLogin(cuA, 2), ownership: cuA})
-	model.init.worker.receipts[0] = cuOpt[cuReceipt]{}
-	model.init.rows[0] = cuOpt[uint8]{}
+	model.init.home = modelSome(cuHome{login: cuCopyLogin(cuA, 2), ownership: cuA})
+	model.init.worker.receipts[0] = modelOpt[cuReceipt]{}
+	model.init.rows[0] = modelOpt[uint8]{}
 	model.init.budget.drains = 0
 	model.init.budget.refresh = 0
 	model.init.budget.syncs = 1
@@ -876,11 +868,11 @@ func cuDrainScenario(mutant cuMutant) custodian {
 	init := cuBaseState()
 	init.hw = [2]uint8{4, 1}
 	init.pgen = [2]uint8{1, 1}
-	init.home = cuSome(cuHome{login: cuCopyLogin(cuA, 4), ownership: cuA})
+	init.home = modelSome(cuHome{login: cuCopyLogin(cuA, 4), ownership: cuA})
 	// An earlier Move's receipt and row, and a receipt no row authorizes.
-	init.worker.receipts[0] = cuSome(cuReceipt{owner: cuA, rot: 3})
-	init.rows[0] = cuSome(cuA)
-	init.worker.receipts[1] = cuSome(cuReceipt{owner: cuB, rot: 5, foreign: true})
+	init.worker.receipts[0] = modelSome(cuReceipt{owner: cuA, rot: 3})
+	init.rows[0] = modelSome(cuA)
+	init.worker.receipts[1] = modelSome(cuReceipt{owner: cuB, rot: 5, foreign: true})
 	init.budget.drains = 2
 	init.budget.moves = 1
 	model := cuNew(mutant, init, HarnessKindKimi, TargetKindOther)
@@ -891,7 +883,7 @@ func cuDrainScenario(mutant cuMutant) custodian {
 // cuEligibility: choosing a profile with no login file for a launch.
 func cuEligibility(mutant cuMutant) custodian {
 	init := cuBaseState()
-	init.home = cuOpt[cuHome]{}
+	init.home = modelOpt[cuHome]{}
 	init.budget.picks = 1
 	model := cuNew(mutant, init, HarnessKindCodex, TargetKindOther)
 	model.pick = true
@@ -998,18 +990,18 @@ func (m custodian) callsHarvest(path StopPath) bool {
 }
 
 // page is the worker's answer to a page request.
-func (m custodian) page(state *cuState, cursor cuOpt[uint8]) cuReply {
+func (m custodian) page(state *cuState, cursor modelOpt[uint8]) cuReply {
 	if state.worker.wal {
 		return cuReply{kind: cuReplyPage, deferred: true}
 	}
-	var first cuOpt[cuItem]
+	var first modelOpt[cuItem]
 	more := false
 	for id, receipt := range state.worker.receipts {
 		if !receipt.ok || (cursor.ok && uint8(id) <= cursor.v) {
 			continue
 		}
 		if !first.ok {
-			first = cuSome(cuItem{uint8(id), receipt.v})
+			first = modelSome(cuItem{uint8(id), receipt.v})
 		} else {
 			more = true
 			break
@@ -1047,7 +1039,7 @@ func (m custodian) ackEffect(s *cuState, id uint8, listed cuReceipt) cuReply {
 		if held.ok && s.exists[held.v.owner] && s.pgen[held.v.owner] < held.v.rot {
 			cuSet(&s.ghost, cuGReceiptEarly)
 		}
-		s.worker.receipts[id] = cuOpt[cuReceipt]{}
+		s.worker.receipts[id] = modelOpt[cuReceipt]{}
 		return cuReply{kind: cuReplyDone}
 	}
 	panic("unclassified ack plan")
@@ -1058,7 +1050,7 @@ func (m custodian) clearRow(s *cuState, id uint8, ghost uint32) {
 	if r := s.worker.receipts[id]; r.ok && !r.v.foreign {
 		cuSet(&s.ghost, ghost)
 	}
-	s.rows[id] = cuOpt[uint8]{}
+	s.rows[id] = modelOpt[uint8]{}
 }
 
 // drainContinue is what the daemon does next in a drain after one receipt is
@@ -1070,7 +1062,7 @@ func (m custodian) drainContinue(s *cuState, more bool) {
 		s.drain = cuIdleDrain
 	case more:
 		s.drain.ph = cuDrainPh{kind: cuDrainReading}
-		s.flights[cuConnDrain] = cuSome(cuFlight{kind: cuKindReadPage, reply: m.page(s, s.drain.cursor)})
+		s.flights[cuConnDrain] = modelSome(cuFlight{kind: cuKindReadPage, reply: m.page(s, s.drain.cursor)})
 	default:
 		m.drainFinish(s)
 	}
@@ -1153,7 +1145,7 @@ func (m custodian) deliver(s *cuState, conn cuConn, flight cuFlight) {
 			return
 		}
 		id, receipt := reply.item.v.id, reply.item.v.receipt
-		s.drain.cursor = cuSome(id)
+		s.drain.cursor = modelSome(id)
 		s.drain.seen |= 1 << id
 		authorized := m.mutant == cuMutantAuthorizeByWorkerIdentity ||
 			cuRowAuthorizes(&s.rows, id, receipt.owner, m.kind)
@@ -1205,16 +1197,16 @@ func (m custodian) deliver(s *cuState, conn cuConn, flight cuFlight) {
 		m.fail(s, cuConnHarvest)
 	case conn == cuConnMove && reply.kind == cuReplyDone:
 		if s.mv.ok && s.mv.v == cuMvDestinationStarting {
-			s.mv = cuSome(cuMvDestinationOwns)
+			s.mv = modelSome(cuMvDestinationOwns)
 		}
 	default:
 		cuSet(&s.witness, cuWMoveRefused)
-		s.mv = cuSome(cuMvFailed)
+		s.mv = modelSome(cuMvFailed)
 	}
 }
 
 // harvest is HarvestDecision on a copy read from the home.
-func (m custodian) harvest(s *cuState, copy cuOpt[cuGrant], writerGone bool) Harvest {
+func (m custodian) harvest(s *cuState, copy modelOpt[cuGrant], writerGone bool) Harvest {
 	if !s.home.ok {
 		return HarvestSkip{Reason: SkipReasonNoStagedHome{}}
 	}
@@ -1253,7 +1245,7 @@ func (m custodian) finishStop(s *cuState) {
 	switch s.stop.path.v {
 	case StopPathClose, StopPathSuspend, StopPathDestroy, StopPathHostDestroy:
 		cuSet(&s.witness, cuWStopRemoves)
-		s.home = cuOpt[cuHome]{}
+		s.home = modelOpt[cuHome]{}
 		s.worker.alive = false
 		s.worker.writer = false
 	case StopPathPark, StopPathWorkerReplacement, StopPathInPlaceMove:
@@ -1265,7 +1257,7 @@ func (m custodian) finishStop(s *cuState) {
 		if custody == CustodyLinkedToProfile {
 			login = cuLinkLogin(s.sess)
 		}
-		s.home = cuSome(cuHome{login: login, ownership: s.sess})
+		s.home = modelSome(cuHome{login: login, ownership: s.sess})
 		s.worker.alive = true
 		s.worker.writer = true
 	}
@@ -1275,7 +1267,7 @@ func (m custodian) finishStop(s *cuState) {
 // capture is `capture_retired_login`: the worker reads the source home.
 func (m custodian) capture(s *cuState) {
 	if !s.home.ok {
-		s.worker.receipts[cuMoveID] = cuOpt[cuReceipt]{}
+		s.worker.receipts[cuMoveID] = modelOpt[cuReceipt]{}
 		return
 	}
 	home := s.home.v
@@ -1299,12 +1291,12 @@ func (m custodian) capture(s *cuState) {
 	}
 	decision := HarvestDecision(&facts)
 	skipByMutant := m.mutant == cuMutantCaptureOnlyCodex && m.kind != HarnessKindCodex
-	s.worker.receipts[cuMoveID] = cuOpt[cuReceipt]{}
+	s.worker.receipts[cuMoveID] = modelOpt[cuReceipt]{}
 	if _, adopt := decision.(HarvestAdopt); adopt && copy.ok && !skipByMutant {
 		if copy.v.owner != home.ownership {
 			cuSet(&s.ghost, cuGHarvestAcross)
 		}
-		s.worker.receipts[cuMoveID] = cuSome(cuReceipt{owner: home.ownership, rot: copy.v.rot})
+		s.worker.receipts[cuMoveID] = modelSome(cuReceipt{owner: home.ownership, rot: copy.v.rot})
 	}
 }
 
@@ -1360,11 +1352,11 @@ func (m custodian) restore(s *cuState) {
 		}
 		cuSet(&s.witness, cuWRestored)
 		home.login = cuCopyLogin(r.owner, r.rot)
-		s.home = cuSome(home)
+		s.home = modelSome(home)
 	case cuLoginAbsent:
 		cuSet(&s.witness, cuWRestored)
 		home.login = cuCopyLogin(r.owner, r.rot)
-		s.home = cuSome(home)
+		s.home = modelSome(home)
 	}
 }
 
@@ -1378,11 +1370,11 @@ func (m custodian) apply(s *cuState, step uint8) {
 	switch step {
 	case 0:
 		home.login = cuLogin{}
-		s.home = cuSome(home)
+		s.home = modelSome(home)
 	case 1:
 		if candidate.ok {
 			home.login = cuCopyLogin(candidate.v.dest, candidate.v.rot)
-			s.home = cuSome(home)
+			s.home = modelSome(home)
 		}
 		if m.mutant == cuMutantCaptureAfterOverlay {
 			m.capture(s)
@@ -1390,7 +1382,7 @@ func (m custodian) apply(s *cuState, step uint8) {
 	case 2:
 		if candidate.ok && candidate.v.link {
 			home.login = cuLinkLogin(candidate.v.dest)
-			s.home = cuSome(home)
+			s.home = modelSome(home)
 		}
 	case 3:
 		m.restore(s)
@@ -1398,14 +1390,14 @@ func (m custodian) apply(s *cuState, step uint8) {
 		if candidate.ok && s.home.ok {
 			h := s.home.v
 			h.ownership = candidate.v.dest
-			s.home = cuSome(h)
+			s.home = modelSome(h)
 		}
 	default:
 		s.worker.wal = false
 		s.worker.reload = cuReload{}
 		s.worker.writer = true
 		s.worker.held = false
-		s.worker.candidate = cuOpt[cuCandidate]{}
+		s.worker.candidate = modelOpt[cuCandidate]{}
 		cuSet(&s.witness, cuWReloadDone)
 		return
 	}
@@ -1560,7 +1552,7 @@ func (m custodian) Actions(s cuState) []cuAction {
 	return out
 }
 
-func cuAnyRow(rows *[cuOps]cuOpt[uint8]) bool {
+func cuAnyRow(rows *[cuOps]modelOpt[uint8]) bool {
 	for _, row := range rows {
 		if row.ok {
 			return true
@@ -1585,8 +1577,8 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		// starts again.
 		s.drain = cuIdleDrain
 		s.sync = cuSyncPh{}
-		s.flights = [4]cuOpt[cuFlight]{}
-		s.observed = cuOpt[cuLogin]{}
+		s.flights = [4]modelOpt[cuFlight]{}
+		s.observed = modelOpt[cuLogin]{}
 		if s.stop.ph.kind != cuStopIdle && s.stop.ph.kind != cuStopFinished {
 			s.stop.ph = cuStopPh{kind: cuStopRequested}
 		}
@@ -1611,7 +1603,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		// gone: each caller sees an error.
 		for _, conn := range [3]cuConn{cuConnDrain, cuConnSync, cuConnMove} {
 			if s.flights[conn].ok {
-				s.flights[conn] = cuOpt[cuFlight]{}
+				s.flights[conn] = modelOpt[cuFlight]{}
 				m.fail(&s, conn)
 			}
 		}
@@ -1647,7 +1639,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		if !flight.ok {
 			return last, false
 		}
-		s.flights[action.conn] = cuOpt[cuFlight]{}
+		s.flights[action.conn] = modelOpt[cuFlight]{}
 		m.deliver(&s, action.conn, flight.v)
 	case cuActLose:
 		s.budget.lost--
@@ -1655,7 +1647,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		if !flight.ok {
 			return last, false
 		}
-		s.flights[action.conn] = cuOpt[cuFlight]{}
+		s.flights[action.conn] = modelOpt[cuFlight]{}
 		s.lost |= cuLoseBit(flight.v.kind, flight.v.reply)
 		m.fail(&s, action.conn)
 	case cuActRefresh:
@@ -1671,7 +1663,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 			rot := s.hw[owner] + 1
 			s.hw[owner] = rot
 			home.login = cuCopyLogin(owner, rot)
-			s.home = cuSome(home)
+			s.home = modelSome(home)
 		case cuLoginLink:
 			to := home.login.to
 			rot := s.hw[to] + 1
@@ -1682,7 +1674,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 			case cuWritePlainRename:
 				cuSet(&s.witness, cuWLinkReplaced)
 				home.login = cuCopyLogin(to, rot)
-				s.home = cuSome(home)
+				s.home = modelSome(home)
 			}
 		case cuLoginAbsent:
 			return last, false
@@ -1694,7 +1686,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		}
 		home := s.home.v
 		if !s.observed.ok {
-			s.observed = cuSome(home.login)
+			s.observed = modelSome(home.login)
 		}
 		custody := m.custody(&s)
 		if custody.SkipsLoginFileSync() && m.trueCustody(&s).HoldsPullableCopy() {
@@ -1707,16 +1699,16 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		if s.worker.held {
 			reply = cuReply{kind: cuReplyRefused}
 		}
-		s.flights[cuConnSync] = cuSome(cuFlight{kind: cuKindReadCopy, reply: reply})
+		s.flights[cuConnSync] = modelSome(cuFlight{kind: cuKindReadCopy, reply: reply})
 		s.sync = cuSyncPh{kind: cuSyncReading}
 	case cuActSyncDecide:
 		if s.sync.kind != cuSyncDecide {
 			return last, false
 		}
 		copy := s.sync.copy
-		var canonical cuOpt[cuGrant]
+		var canonical modelOpt[cuGrant]
 		if s.pgen[s.sess] > 0 {
-			canonical = cuSome(cuGrant{s.sess, s.pgen[s.sess]})
+			canonical = modelSome(cuGrant{s.sess, s.pgen[s.sess]})
 		}
 		canonicalSnapshot, copySnapshot := cuSnapshot(canonical), cuSnapshot(copy)
 		switch Reconcile(&canonicalSnapshot, &copySnapshot) {
@@ -1767,18 +1759,18 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 				if rot > home.login.rot || home.login.owner != s.sess {
 					cuSet(&s.witness, cuWPushed)
 					home.login = cuCopyLogin(s.sess, rot)
-					s.home = cuSome(home)
+					s.home = modelSome(home)
 				}
 			case cuLoginAbsent:
 				home.login = cuCopyLogin(s.sess, rot)
-				s.home = cuSome(home)
+				s.home = modelSome(home)
 			}
 		}
-		s.flights[cuConnSync] = cuSome(cuFlight{kind: cuKindInstall, reply: reply})
+		s.flights[cuConnSync] = modelSome(cuFlight{kind: cuKindInstall, reply: reply})
 		s.sync = cuSyncPh{kind: cuSyncPushReplying}
 	case cuActStopBegin:
 		s.budget.stops--
-		s.stop = cuStop{path: cuSome(action.path), ph: cuStopPh{kind: cuStopRequested}}
+		s.stop = cuStop{path: modelSome(action.path), ph: cuStopPh{kind: cuStopRequested}}
 	case cuActStopWorker:
 		s.worker.writer = false
 		s.worker.alive = false
@@ -1788,7 +1780,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		if !s.home.ok {
 			return last, false
 		}
-		s.flights[cuConnHarvest] = cuSome(cuFlight{
+		s.flights[cuConnHarvest] = modelSome(cuFlight{
 			kind:  cuKindHarvestRead,
 			reply: cuReply{kind: cuReplyCopy, copy: cuCopyOf(s.home.v)},
 		})
@@ -1814,25 +1806,25 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		m.finishStop(&s)
 	case cuActMoveBegin:
 		s.budget.moves--
-		s.mv = cuSome(cuMvCapturing)
+		s.mv = modelSome(cuMvCapturing)
 		s.dest = m.init.dest
 		link := LoginCustody(
 			m.kind, true, m.target, LoginSchemeNativeFile,
 			LinkObservationToBeStaged{}, cuProfileFile(s.dest)) == CustodyLinkedToProfile
-		s.worker.candidate = cuSome(cuCandidate{dest: s.dest, rot: s.pgen[s.dest], link: link})
-		s.rows[cuMoveID] = cuSome(s.sess)
+		s.worker.candidate = modelSome(cuCandidate{dest: s.dest, rot: s.pgen[s.dest], link: link})
+		s.rows[cuMoveID] = modelSome(s.sess)
 		if m.mutant == cuMutantStageBeforeAdmission && s.home.ok {
 			// The destination's login is written into the live home.
 			home := s.home.v
 			home.login = cuCopyLogin(s.dest, s.pgen[s.dest])
-			s.home = cuSome(home)
+			s.home = modelSome(home)
 		}
 	case cuActMoveRestart:
-		s.mv = cuSome(cuMvDestinationStarting)
+		s.mv = modelSome(cuMvDestinationStarting)
 		switch {
 		case !s.worker.candidate.ok || s.worker.wal || s.worker.reload.kind == cuReloadApplying:
 			// A retry after the log: the answer is the same.
-			s.flights[cuConnMove] = cuSome(cuFlight{kind: cuKindRestart, reply: cuReply{kind: cuReplyDone}})
+			s.flights[cuConnMove] = modelSome(cuFlight{kind: cuKindRestart, reply: cuReply{kind: cuReplyDone}})
 		case m.reload:
 			s.worker.reload = cuReload{kind: cuReloadArrived}
 			s.worker.held = true
@@ -1843,16 +1835,16 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 			for step := uint8(0); step <= 5; step++ {
 				m.apply(&s, step)
 			}
-			s.flights[cuConnMove] = cuSome(cuFlight{kind: cuKindRestart, reply: cuReply{kind: cuReplyDone}})
+			s.flights[cuConnMove] = modelSome(cuFlight{kind: cuKindRestart, reply: cuReply{kind: cuReplyDone}})
 		}
 	case cuActMoveRestartBusy:
 		s.budget.busy--
-		s.mv = cuSome(cuMvDestinationStarting)
-		s.flights[cuConnMove] = cuSome(cuFlight{kind: cuKindRestart, reply: cuReply{kind: cuReplyRefused}})
+		s.mv = modelSome(cuMvDestinationStarting)
+		s.flights[cuConnMove] = modelSome(cuFlight{kind: cuKindRestart, reply: cuReply{kind: cuReplyRefused}})
 	case cuActMoveFail:
-		s.mv = cuSome(cuMvFailed)
+		s.mv = modelSome(cuMvFailed)
 	case cuActMoveFinish:
-		s.mv = cuSome(cuMvCompleted)
+		s.mv = modelSome(cuMvCompleted)
 		s.sess = s.dest
 	case cuActReap:
 		s.worker.writer = false
@@ -1865,7 +1857,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 	case cuActWriteWal:
 		s.worker.wal = true
 		s.worker.reload = cuApplying(0)
-		s.flights[cuConnMove] = cuSome(cuFlight{kind: cuKindRestart, reply: cuReply{kind: cuReplyDone}})
+		s.flights[cuConnMove] = modelSome(cuFlight{kind: cuKindRestart, reply: cuReply{kind: cuReplyDone}})
 	case cuActApply:
 		if s.worker.reload.kind != cuReloadApplying {
 			return last, false
@@ -1874,18 +1866,18 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 	case cuActDrainStart:
 		s.budget.drains--
 		s.drain = cuDrain{ph: cuDrainPh{kind: cuDrainReading}}
-		reply := m.page(&s, cuOpt[uint8]{})
+		reply := m.page(&s, modelOpt[uint8]{})
 		if reply.kind == cuReplyPage && reply.more {
 			cuSet(&s.witness, cuWPaged)
 		}
-		s.flights[cuConnDrain] = cuSome(cuFlight{kind: cuKindReadPage, reply: reply})
+		s.flights[cuConnDrain] = modelSome(cuFlight{kind: cuKindReadPage, reply: reply})
 	case cuActDrainAckSend:
 		if s.drain.ph.kind != cuDrainAdopted {
 			return last, false
 		}
 		id, receipt, more := s.drain.ph.id, s.drain.ph.receipt, s.drain.ph.more
 		reply := m.ackEffect(&s, id, receipt)
-		s.flights[cuConnDrain] = cuSome(cuFlight{kind: cuKindAck, reply: reply})
+		s.flights[cuConnDrain] = modelSome(cuFlight{kind: cuKindAck, reply: reply})
 		s.drain.ph = cuDrainPh{kind: cuDrainAcking, id: id, more: more}
 	case cuActPick:
 		s.budget.picks--
