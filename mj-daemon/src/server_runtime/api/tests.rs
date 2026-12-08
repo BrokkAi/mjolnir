@@ -1915,6 +1915,7 @@ async fn a_missing_hel_is_recovered_by_staging_the_control_worker() {
         ssh: mj_core::targets::SshTarget {
             destination: "builder".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         workspace: ".local/share/hel/workspaces/x".into(),
         worker_id: None,

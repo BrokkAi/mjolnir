@@ -261,7 +261,7 @@ fn resolve_directory_roots(
             .with_context(|| format!("resolve project directory {}", path.display()))?
     } else {
         anyhow::ensure!(
-            crate::target_path::is_absolute(path),
+            crate::target_path::is_absolute(path) || crate::target_path::is_windows_absolute(path),
             "remote project directory must be absolute"
         );
         path.to_owned()

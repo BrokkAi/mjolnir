@@ -337,6 +337,7 @@ pub fn resume_compatibility_config() -> Config {
                 user: Some("dev".into()),
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             permissions: mj_core::config::PermissionMode::Yolo,
             workspace_prefix: ".local/share/hel/workspaces".into(),

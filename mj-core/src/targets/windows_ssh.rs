@@ -1,0 +1,545 @@
+//! Commands for a Windows SSH host.
+//!
+//! OpenSSH for Windows hands the remote command line to `cmd.exe /c`, so a
+//! POSIX command never works there. Every generic builder in [`super::ssh`]
+//! therefore refuses a Windows target when the command runs (see
+//! [`CommandSpec::refuse_unsupported_host`]); only the builders here produce a
+//! command a Windows host accepts, and each validates its input first.
+//!
+//! The quoting rules below were measured against OpenSSH_for_Windows 9.5p2
+//! with `cmd.exe` as the default shell:
+//!
+//! - A quoted program followed by quoted arguments runs as written; wrapping
+//!   the whole line in a second pair of quotes fails.
+//! - A backslash directly before a closing quote escapes it, so trailing
+//!   backslashes are doubled.
+//! - `%NAME%` expands inside double quotes, and `"` cannot be escaped, so
+//!   both are rejected.
+//! - PowerShell 5.1 drops an empty-string argument to a native program,
+//!   strips an embedded `"`, and turns a trailing `\` into a quote, so the
+//!   PowerShell route rejects all three.
+
+use anyhow::{Result, bail, ensure};
+use base64::Engine as _;
+
+use super::{
+    CommandSpec, SshHostOs, SshTarget, SshTrafficClass, ssh_probe_line_command,
+    ssh_validation_line_command,
+};
+
+/// The longest command line `cmd.exe` accepts.
+pub const WINDOWS_CMD_MAX_CHARS: usize = 8191;
+
+/// What a command says about the host it is addressed to.
+///
+/// Executor-local: a command rebuilt from a serialized plan is `Generic`, which
+/// a Windows host refuses, so a stale POSIX command can never reach `cmd.exe`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum WindowsCommand {
+    /// Built by a POSIX builder.
+    #[default]
+    Generic,
+    /// Built by a Windows builder from validated input.
+    Allowed,
+    /// A Windows builder rejected its input; the reason is reported when the
+    /// command would run.
+    Refused(String),
+}
+
+impl CommandSpec {
+    /// Fail a command that must not reach `os`.
+    ///
+    /// Every spawn goes through [`CommandSpec::open_ssh_session`], which calls
+    /// this first, so the check runs for every executor and every entry point
+    /// (plain, to-file, cleanup, no-deadline, streamed stdin), before anything
+    /// is spawned, retried, or read from a caller's stream. The message names
+    /// the command's final purpose.
+    pub fn refuse_unsupported_host(&self, os: SshHostOs) -> Result<()> {
+        match (&self.windows, os) {
+            (WindowsCommand::Refused(reason), _) => {
+                bail!("{reason}: {}", self.purpose)
+            }
+            (WindowsCommand::Generic, SshHostOs::Windows) => {
+                bail!("not supported on Windows targets: {}", self.purpose)
+            }
+            (WindowsCommand::Allowed, SshHostOs::Posix) => {
+                bail!(
+                    "Windows command addressed to a POSIX host: {}",
+                    self.purpose
+                )
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether this command was built for a Windows host.
+    pub(crate) fn is_windows_command(&self) -> bool {
+        matches!(self.windows, WindowsCommand::Allowed)
+    }
+
+    pub(crate) fn with_windows_state(mut self, state: WindowsCommand) -> Self {
+        self.windows = state;
+        self
+    }
+}
+
+fn reject_control_characters(what: &str, value: &str) -> Result<()> {
+    ensure!(
+        !value.contains(['\r', '\n', '\0']),
+        "{what} contains a line break or NUL character"
+    );
+    Ok(())
+}
+
+/// One `cmd.exe` command line that runs `args[0]` with the remaining
+/// arguments, every one in double quotes.
+///
+/// Rejects an empty argument list, `"`, `%`, a line break or NUL, a trailing
+/// `\` on the program, and a line longer than [`WINDOWS_CMD_MAX_CHARS`].
+pub fn windows_direct_command_line(args: &[String]) -> Result<String> {
+    let Some(program) = args.first() else {
+        bail!("a Windows command needs a program");
+    };
+    ensure!(!program.is_empty(), "a Windows command needs a program");
+    ensure!(
+        !program.ends_with('\\'),
+        "Windows program path {program:?} ends with a backslash"
+    );
+    let mut line = String::new();
+    for (index, arg) in args.iter().enumerate() {
+        reject_control_characters("a Windows command argument", arg)?;
+        ensure!(
+            !arg.contains('"'),
+            "Windows command argument {arg:?} contains a double quote"
+        );
+        ensure!(
+            !arg.contains('%'),
+            "Windows command argument {arg:?} contains a percent sign, which cmd.exe expands"
+        );
+        if index > 0 {
+            line.push(' ');
+        }
+        line.push('"');
+        line.push_str(arg);
+        // A backslash run before the closing quote would escape it.
+        let trailing = arg.len() - arg.trim_end_matches('\\').len();
+        line.extend(std::iter::repeat_n('\\', trailing));
+        line.push('"');
+    }
+    ensure!(
+        line.chars().count() <= WINDOWS_CMD_MAX_CHARS,
+        "Windows command line is {} characters, over cmd.exe's limit of {WINDOWS_CMD_MAX_CHARS}",
+        line.chars().count()
+    );
+    Ok(line)
+}
+
+/// The `cmd.exe` command line that runs `script` in PowerShell 5.1 without a
+/// profile, prompt, or progress output, and stops at the first error.
+///
+/// The script travels as base64 of its UTF-16LE text, so it needs no quoting.
+/// Fails when the line would exceed [`WINDOWS_CMD_MAX_CHARS`].
+pub fn powershell_encoded_command(script: &str) -> Result<String> {
+    let full = format!(
+        "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; {script}"
+    );
+    let utf16: Vec<u8> = full.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let line = format!(
+        "powershell.exe -NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand {}",
+        base64::engine::general_purpose::STANDARD.encode(utf16)
+    );
+    ensure!(
+        line.len() <= WINDOWS_CMD_MAX_CHARS,
+        "PowerShell command line is {} characters, over cmd.exe's limit of {WINDOWS_CMD_MAX_CHARS}; \
+         shorten the script",
+        line.len()
+    );
+    Ok(line)
+}
+
+/// The script a [`powershell_encoded_command`] line carries, including the
+/// preferences it prepends. For tests that inspect what a command would run.
+#[doc(hidden)]
+pub fn decode_powershell_command(line: &str) -> Result<String> {
+    let encoded = line
+        .rsplit(' ')
+        .next()
+        .filter(|_| line.starts_with("powershell.exe "))
+        .ok_or_else(|| anyhow::anyhow!("not a PowerShell command line"))?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+    Ok(String::from_utf16(
+        &bytes
+            .chunks(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair.get(1).copied().unwrap_or(0)]))
+            .collect::<Vec<_>>(),
+    )?)
+}
+
+/// `value` as a PowerShell single-quoted string literal.
+pub fn powershell_literal(value: &str) -> Result<String> {
+    ensure!(
+        !value.contains('\0'),
+        "a PowerShell string cannot contain NUL"
+    );
+    Ok(format!("'{}'", value.replace('\'', "''")))
+}
+
+/// A PowerShell statement that runs the native program `program` with `args`
+/// and exits with its status when that is not zero.
+///
+/// Rejects an empty argument, `"`, a line break or NUL, and a trailing `\`,
+/// each of which PowerShell 5.1 mangles on its way to a native program.
+pub fn powershell_native_call(program: &str, args: &[String]) -> Result<String> {
+    let mut statement = format!("& {}", powershell_literal(program)?);
+    for (index, arg) in std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .enumerate()
+    {
+        reject_control_characters("a PowerShell native argument", arg)?;
+        ensure!(
+            !arg.is_empty(),
+            "PowerShell would drop an empty native argument"
+        );
+        ensure!(
+            !arg.contains('"'),
+            "PowerShell native argument {arg:?} contains a double quote"
+        );
+        ensure!(
+            !arg.ends_with('\\'),
+            "PowerShell native argument {arg:?} ends with a backslash"
+        );
+        if index > 0 {
+            statement.push(' ');
+            statement.push_str(&powershell_literal(arg)?);
+        }
+    }
+    statement.push_str("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }");
+    Ok(statement)
+}
+
+fn windows_ssh_command(
+    class: SshTrafficClass,
+    ssh: &SshTarget,
+    line: Result<String>,
+) -> CommandSpec {
+    let (line, state) = match line {
+        Ok(line) => (line, WindowsCommand::Allowed),
+        Err(error) => (String::new(), WindowsCommand::Refused(format!("{error:#}"))),
+    };
+    let mut args = ssh.ssh_args.clone();
+    args.push(ssh.destination.clone());
+    args.push(line);
+    CommandSpec::new("ssh", args)
+        .ssh_session(ssh, class)
+        .with_windows_state(state)
+}
+
+/// Run `args` directly on a Windows host: program first, no shell features.
+/// Input [`windows_direct_command_line`] rejects makes a command that fails
+/// when it would run, naming the reason.
+pub fn ssh_windows_direct_command(
+    class: SshTrafficClass,
+    ssh: &SshTarget,
+    args: &[String],
+) -> CommandSpec {
+    windows_ssh_command(class, ssh, windows_direct_command_line(args))
+}
+
+/// Run `script` in PowerShell on a Windows host. Input
+/// [`powershell_encoded_command`] rejects makes a command that fails when it
+/// would run, naming the reason.
+pub fn ssh_windows_powershell_command(
+    class: SshTrafficClass,
+    ssh: &SshTarget,
+    script: Result<String>,
+) -> CommandSpec {
+    windows_ssh_command(
+        class,
+        ssh,
+        script.and_then(|script| powershell_encoded_command(&script)),
+    )
+}
+
+/// [`ssh_probe_command`](super::ssh_probe_command) for a Windows host: a
+/// read-only PowerShell `script` that never prompts and never accepts an
+/// unknown host key.
+pub fn ssh_windows_probe_command(
+    ssh: &SshTarget,
+    script: Result<String>,
+    purpose: &'static str,
+) -> CommandSpec {
+    probe_state(
+        ssh,
+        script.and_then(|script| powershell_encoded_command(&script)),
+        purpose,
+        ssh_probe_line_command,
+    )
+}
+
+/// [`ssh_validation_command`](super::ssh_validation_command) for a Windows
+/// host: a PowerShell `script` that validates a target quickly.
+pub fn ssh_windows_validation_command(
+    ssh: &SshTarget,
+    script: Result<String>,
+    purpose: &'static str,
+) -> CommandSpec {
+    probe_state(
+        ssh,
+        script.and_then(|script| powershell_encoded_command(&script)),
+        purpose,
+        ssh_validation_line_command,
+    )
+}
+
+fn probe_state(
+    ssh: &SshTarget,
+    line: Result<String>,
+    purpose: &'static str,
+    build: fn(&SshTarget, String, &'static str) -> CommandSpec,
+) -> CommandSpec {
+    match line {
+        Ok(line) => build(ssh, line, purpose).with_windows_state(WindowsCommand::Allowed),
+        Err(error) => build(ssh, String::new(), purpose)
+            .with_windows_state(WindowsCommand::Refused(format!("{error:#}"))),
+    }
+}
+
+/// [`ssh_windows_probe_command`] for a program run directly instead of a
+/// PowerShell script: a read-only, fail-fast probe on a Windows host.
+pub fn ssh_windows_direct_probe_command(
+    ssh: &SshTarget,
+    args: &[String],
+    purpose: &'static str,
+) -> CommandSpec {
+    probe_state(
+        ssh,
+        windows_direct_command_line(args),
+        purpose,
+        ssh_probe_line_command,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::CommandExecutor;
+    use super::*;
+    use std::io::Read;
+    use std::time::Duration;
+
+    fn windows_host() -> SshTarget {
+        SshTarget {
+            destination: "dev@win.test".into(),
+            ssh_args: vec!["-p".into(), "2222".into()],
+            os: SshHostOs::Windows,
+        }
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    // The probes behind these expectations ran on OpenSSH_for_Windows 9.5p2
+    // with cmd.exe as the default shell (see the module documentation).
+    #[test]
+    fn a_direct_windows_command_quotes_every_argument_and_refuses_what_cmd_would_reinterpret() {
+        // No outer pair of quotes, every argument quoted, and `& | < > ^ ( )`
+        // stay literal inside them.
+        assert_eq!(
+            windows_direct_command_line(&strings(&[
+                r"C:\Program Files\Git\git.exe",
+                "a&b|c<d>e^f(g)",
+                ""
+            ]))
+            .unwrap(),
+            r#""C:\Program Files\Git\git.exe" "a&b|c<d>e^f(g)" """#
+        );
+        // A backslash before a closing quote would escape it: double the run.
+        assert_eq!(
+            windows_direct_command_line(&strings(&[r"C:\a b\hel.exe", r"C:\foo bar\", r"x\\"]))
+                .unwrap(),
+            r#""C:\a b\hel.exe" "C:\foo bar\\" "x\\\\""#
+        );
+        for (rejected, argv) in [
+            ("no program", strings(&[])),
+            ("empty program", strings(&[""])),
+            ("program ending in a backslash", strings(&[r"C:\dir\"])),
+            ("double quote", strings(&["git", r#"say "hi""#])),
+            ("percent expansion", strings(&["git", "%TEMP%"])),
+            ("carriage return", strings(&["git", "a\rb"])),
+            ("line feed", strings(&["git", "a\nb"])),
+            ("NUL", strings(&["git", "a\0b"])),
+        ] {
+            assert!(windows_direct_command_line(&argv).is_err(), "{rejected}");
+        }
+        // 8191 characters is cmd.exe's limit, counting the quotes.
+        let at_limit = "x".repeat(WINDOWS_CMD_MAX_CHARS - 2);
+        assert_eq!(
+            windows_direct_command_line(std::slice::from_ref(&at_limit))
+                .unwrap()
+                .len(),
+            WINDOWS_CMD_MAX_CHARS
+        );
+        assert!(windows_direct_command_line(&[format!("{at_limit}x")]).is_err());
+    }
+
+    #[test]
+    fn a_powershell_command_is_encoded_bounded_and_stops_on_a_failed_native_program() {
+        let line = powershell_encoded_command("Write-Output 'é'").unwrap();
+        assert!(line.starts_with(
+            "powershell.exe -NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand "
+        ));
+        let script = decode_powershell_command(&line).unwrap();
+        assert_eq!(
+            script,
+            "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Write-Output 'é'"
+        );
+        assert!(powershell_encoded_command(&"x".repeat(4000)).is_err());
+
+        // Single-quoted, `'` doubled, and the native exit status is checked.
+        assert_eq!(
+            powershell_native_call("git", &strings(&["-C", r"C:\it's here", "rev-parse"])).unwrap(),
+            r"& 'git' '-C' 'C:\it''s here' 'rev-parse'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+        );
+        // PowerShell 5.1 drops an empty argument, strips `"`, and turns a
+        // trailing backslash into a quote on its way to a native program.
+        for (rejected, argument) in [
+            ("empty", ""),
+            ("double quote", r#"say "hi""#),
+            ("trailing backslash", r"C:\foo bar\"),
+            ("carriage return", "a\rb"),
+            ("line feed", "a\nb"),
+            ("NUL", "a\0b"),
+        ] {
+            assert!(
+                powershell_native_call("git", &[argument.to_owned()]).is_err(),
+                "{rejected}"
+            );
+        }
+        assert!(powershell_native_call(r"C:\tools\", &[]).is_err());
+    }
+
+    struct ReadFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Read for ReadFlag {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(0)
+        }
+    }
+
+    fn assert_refused<E: CommandExecutor + Sync>(
+        executor: &E,
+        command: &CommandSpec,
+        purpose: &str,
+    ) {
+        let expected = format!("not supported on Windows targets: {purpose}");
+        let refused = |result: Result<super::super::CommandOutput>, entry: &str| {
+            let error = result.expect_err(entry);
+            assert_eq!(error.root_cause().to_string(), expected, "{entry}");
+        };
+        refused(executor.execute(command), "execute");
+        refused(executor.execute_cleanup(command), "execute_cleanup");
+        refused(
+            executor.execute_cleanup_with_timeout(command, Duration::from_secs(5)),
+            "execute_cleanup_with_timeout",
+        );
+        refused(
+            executor.execute_without_deadline(command),
+            "execute_without_deadline",
+        );
+        refused(
+            executor.execute_to_file(command, &tempfile::tempfile().unwrap()),
+            "execute_to_file",
+        );
+        // A refused command never reads the caller's stream.
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        refused(
+            executor.execute_with_stdin(command, &mut ReadFlag(read.clone())),
+            "execute_with_stdin",
+        );
+        refused(
+            executor.execute_with_stdin_without_deadline(command, &mut ReadFlag(read.clone())),
+            "execute_with_stdin_without_deadline",
+        );
+        assert!(!read.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn every_generic_command_for_a_windows_host_is_refused_by_every_executor_before_it_runs() {
+        let ssh = windows_host();
+        let locator = super::super::TargetLocator::SshBare {
+            ssh: ssh.clone(),
+            workspace: r".local\share\hel\workspaces\session".into(),
+            worker_id: None,
+        };
+        // The purpose is read when the command runs, so a later `purpose`
+        // is the one reported; the direct-argv form is the one that would
+        // otherwise create a directory named `-p` on the host.
+        let mkdir = super::super::locator_command(
+            SshTrafficClass::Control,
+            &locator,
+            strings(&["mkdir", "-p", "workspace"]),
+        )
+        .purpose("create workspace");
+        let generic = super::super::ssh_command(SshTrafficClass::Bulk, &ssh, ["uname", "-sm"])
+            .purpose("detect platform");
+        let probe = super::super::ssh_connectivity_probe(&windows_host());
+        assert!(probe.refuse_unsupported_host(SshHostOs::Windows).is_ok());
+        for (command, purpose) in [(mkdir, "create workspace"), (generic, "detect platform")] {
+            assert_refused(&super::super::ProcessExecutor, &command, purpose);
+            assert_refused(
+                &super::super::CancellableProcessExecutor::new(Default::default()),
+                &command,
+                purpose,
+            );
+            assert_refused(
+                &super::super::BoundedProcessExecutor::new(Duration::from_secs(5)),
+                &command,
+                purpose,
+            );
+        }
+    }
+
+    #[test]
+    fn a_windows_builder_refuses_unsafe_input_when_it_runs_and_only_for_a_windows_host() {
+        let ssh = windows_host();
+        let unsafe_argument = ssh_windows_direct_command(
+            SshTrafficClass::Control,
+            &ssh,
+            &strings(&["git", "%TEMP%"]),
+        )
+        .purpose("clone");
+        let error = unsafe_argument
+            .refuse_unsupported_host(SshHostOs::Windows)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("percent sign") && error.ends_with(": clone"),
+            "{error}"
+        );
+
+        let fine = ssh_windows_direct_command(
+            SshTrafficClass::Control,
+            &ssh,
+            &strings(&["git", "--version"]),
+        );
+        assert_eq!(fine.args.last().unwrap(), r#""git" "--version""#);
+        assert!(fine.refuse_unsupported_host(SshHostOs::Windows).is_ok());
+        // A Windows command line never reaches a POSIX host's shell.
+        assert!(fine.refuse_unsupported_host(SshHostOs::Posix).is_err());
+    }
+
+    #[test]
+    fn a_machine_file_names_a_windows_host_with_os() {
+        let machine: crate::config::Machine =
+            toml::from_str("kind = \"ssh\"\nhost = \"win.test\"\nos = \"windows\"\n").unwrap();
+        let crate::config::Machine::Ssh { ssh, .. } = &machine else {
+            panic!("an ssh machine");
+        };
+        assert_eq!(ssh.os, SshHostOs::Windows);
+        assert!(
+            toml::to_string(&machine)
+                .unwrap()
+                .contains("os = \"windows\"")
+        );
+    }
+}

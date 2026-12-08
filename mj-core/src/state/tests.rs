@@ -2652,6 +2652,7 @@ fn target_runtime_follows_the_recorded_machine_when_its_template_is_gone() {
         user: Some("dev".into()),
         identity_file: Some(key.into()),
         extra_args: vec!["-p".into(), "2222".into()],
+        os: Default::default(),
     };
     let machine = |key: &str| Machine::Ssh {
         ssh: ssh(key),

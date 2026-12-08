@@ -2032,6 +2032,7 @@ fn raw_ssh_permissions_are_required_and_podman_rejects_them() {
         user: None,
         identity_file: None,
         extra_args: Vec::new(),
+        os: Default::default(),
     };
     config.targets = BTreeMap::from([
         (
@@ -2072,6 +2073,7 @@ fn raw_ssh_permissions_are_required_and_podman_rejects_them() {
                 user: None,
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             workspace_prefix: default_named_machine_prefix(),
             build_cache: None,
@@ -4233,6 +4235,7 @@ fn container_gpu_and_shm_target_validation_and_retention() {
         user: None,
         identity_file: None,
         extra_args: vec![],
+        os: Default::default(),
     };
     for target in [
         TargetTemplate::AppleContainer {

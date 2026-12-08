@@ -285,6 +285,11 @@ pub fn resolve_git_path(directory: &Path, output: &str) -> Result<PathBuf> {
         !value.is_empty() && !value.starts_with("--") && lines.next().is_none(),
         "Git returned an invalid path: {output:?}"
     );
+    // A Windows target's Git prints a drive path (`C:/repo/.git`); this
+    // controller's `Path` would read it as a relative name, so keep Git's text.
+    if crate::target_path::is_windows_absolute(Path::new(value)) {
+        return Ok(PathBuf::from(value));
+    }
     // Git separates its output with `/`. Parsed on its own rather than joined
     // as text: inside a verbatim `\\?\` directory `/` is a file name character.
     let value = Path::new(value);

@@ -408,6 +408,7 @@ mod tests {
         SshTarget {
             destination: host.into(),
             ssh_args: vec!["-p".into(), "22".into()],
+            os: Default::default(),
         }
     }
 

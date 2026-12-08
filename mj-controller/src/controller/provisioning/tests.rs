@@ -146,6 +146,7 @@ fn ssh_docker_registration_config() -> Config {
                 user: Some("agent".into()),
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             container: ConfigContainer {
                 gpus: None,
@@ -1141,6 +1142,7 @@ fn failed_node_preflight_retains_error_before_provisioning() {
                 user: Some("agent".into()),
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             permissions: mj_core::config::PermissionMode::Guardian,
             workspace_prefix: PathBuf::from(".local/share/hel/workspaces"),
@@ -1420,6 +1422,7 @@ fn a_failed_launch_is_recorded_before_its_target_is_removed() {
                 user: Some("agent".into()),
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             permissions: mj_core::config::PermissionMode::Guardian,
             workspace_prefix: PathBuf::from(".local/share/hel/workspaces"),
@@ -1653,6 +1656,7 @@ fn podman_inherited_git_settings_use_global_scope_for_every_saved_user() {
     let ssh = SshTarget {
         destination: "worker@example.test".into(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let podman_targets = [
         targets::TargetLocator::LocalPodman {
@@ -1689,6 +1693,7 @@ fn inherited_git_settings_target_only_isolated_workers() {
     let ssh = SshTarget {
         destination: "worker@example.test".into(),
         ssh_args: vec!["-p".into(), "2222".into()],
+        os: Default::default(),
     };
     let ephemeral = [
         targets::TargetLocator::LocalPodman {
@@ -1774,6 +1779,7 @@ fn raw_ssh_targets_select_permissions_and_ssh_podman_is_unconstrained() {
         user: None,
         identity_file: None,
         extra_args: Vec::new(),
+        os: Default::default(),
     };
     let guardian = TargetTemplate::SshBare {
         ssh: ssh.clone(),
@@ -1909,6 +1915,7 @@ fn container_targets() -> Vec<targets::TargetTemplate> {
             ssh: SshTarget {
                 destination: "dev@example.test".into(),
                 ssh_args: vec!["-o".into(), "BatchMode=yes".into()],
+                os: Default::default(),
             },
             container,
         },
@@ -2497,6 +2504,7 @@ fn docker_cgroup_limits_reuse_local_preflight_and_probe_ssh_once() {
     let ssh = SshTarget {
         destination: "dev@docker.example.test".into(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let config = mj_core::config::TargetTemplate::LocalDocker {
         container: ConfigContainer {

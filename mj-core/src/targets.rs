@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use crate::config::SshHostOs;
 use crate::config::{HarnessKind, ImagePullPolicy};
 
 mod diagnostics;
@@ -233,6 +234,10 @@ pub struct CommandSpec {
     /// Executor-local, never persisted in command plans.
     #[serde(skip)]
     pub warn_on_stderr: bool,
+    /// Which operating system's command line this is (see
+    /// [`windows_ssh`]). Executor-local, never persisted in command plans.
+    #[serde(skip)]
+    pub(crate) windows: windows_ssh::WindowsCommand,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<std::path::PathBuf>,
     pub purpose: String,
@@ -322,6 +327,7 @@ impl CommandSpec {
             clear_env: false,
             sensitive_output: false,
             warn_on_stderr: false,
+            windows: windows_ssh::WindowsCommand::Generic,
             cwd: None,
             purpose: String::new(),
             stage: None,
@@ -498,6 +504,8 @@ impl CommandSpec {
             });
         };
         let ssh = &request.target;
+        // Before the lease, the spawn, and any read of a caller's stream.
+        self.refuse_unsupported_host(ssh.os)?;
         let _waiting = BlockingOperation::start(
             &format!(
                 "lease SSH connection to {} for {}",
@@ -521,7 +529,17 @@ impl CommandSpec {
         if self.keep_stdin_open && self.program == "ssh" {
             ssh::configure_stdin_lifetime(&mut command.args);
         }
-        if self.program != "ssh" {
+        // A Windows command line is not POSIX shell text: it takes no `sh -c`
+        // gzip wrapper and no start marker (a stream's writer then does not
+        // wait for one; see `stream_command_with_stdin`).
+        let windows = self.is_windows_command();
+        if windows {
+            ensure!(
+                !self.ssh_gzip_stdin && !self.ssh_gzip_stdout,
+                "SSH gzip is not supported on Windows targets: {}",
+                self.purpose
+            );
+        } else if self.program != "ssh" {
             command.ssh_gzip_stdin = false;
             command.ssh_gzip_stdout = false;
         } else if let Some(line) = command.args.last_mut() {
@@ -530,6 +548,7 @@ impl CommandSpec {
         // The remote command line is the last argument of every `ssh` session
         // the builders in `targets/ssh.rs` make; `scp` has none.
         if marker
+            && !windows
             && self.program == "ssh"
             && let Some(line) = command.args.last_mut()
         {
@@ -677,6 +696,7 @@ esac
             let ssh = SshTarget {
                 destination: "fake-host".to_owned(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             };
             let mut command = ssh_command(SshTrafficClass::Control, &ssh, remote)
                 .purpose("run through the fake ssh");
@@ -2022,8 +2042,10 @@ fn stream_command_with_stdin(
         // Pipe writes can block forever when a remote helper stops reading.
         // Keep the writer off the supervising thread so cancellation can kill
         // the process group and thereby close the blocked pipe.
+        // Only a command that promised a start marker is waited for.
+        let start_gate = gate.filter(|_| command.expects_ssh_start_marker());
         let input_writer = scope.spawn(move || -> Result<bool> {
-            if let Some(gate) = gate {
+            if let Some(gate) = start_gate {
                 match gate.wait_blocking(is_cancelled) {
                     StartWait::Started => {}
                     // The session ended without starting. Nothing was read,
@@ -4122,6 +4144,10 @@ pub struct SshTarget {
     pub destination: String,
     #[serde(default)]
     pub ssh_args: Vec<String>,
+    /// The host's operating system. Only a bare runtime reaches a `Windows`
+    /// host; every generic SSH command builder refuses one.
+    #[serde(default, skip_serializing_if = "SshHostOs::is_posix")]
+    pub os: SshHostOs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4336,6 +4362,16 @@ pub fn command_over_ssh(
 }
 
 impl TargetLocator {
+    /// The operating system of the host this locator's commands run on. Only
+    /// a bare SSH runtime can name `Windows` (see
+    /// [`TargetConversionError::WindowsHostNeedsBareRuntime`]).
+    pub fn host_os(&self) -> SshHostOs {
+        match self {
+            Self::SshBare { ssh, .. } => ssh.os,
+            _ => SshHostOs::Posix,
+        }
+    }
+
     pub fn container_endpoint(&self) -> Option<ContainerEndpoint<'_>> {
         let (ssh, container_id) = match self {
             Self::LocalPodman { container_id, .. }
@@ -4537,9 +4573,10 @@ pub fn workspace_for(template: &TargetTemplate, session_id: &str) -> Result<Stri
             bail!("container targets use the session's recorded container workspace")
         }
         TargetTemplate::SshBare {
-            workspace_prefix, ..
+            ssh,
+            workspace_prefix,
         } => {
-            validate_workspace_prefix(workspace_prefix)?;
+            validate_workspace_prefix_for(ssh.os, workspace_prefix)?;
             // Interpret a leading "~/" as home-relative. Remote commands are
             // single-quoted, so a literal tilde would name a directory called
             // "~"; a relative path resolves against the login home for ssh
@@ -4547,7 +4584,17 @@ pub fn workspace_for(template: &TargetTemplate, session_id: &str) -> Result<Stri
             let prefix = workspace_prefix
                 .strip_prefix("~/")
                 .unwrap_or(workspace_prefix);
-            Ok(format!("{}/{session_id}", prefix.trim_end_matches('/')))
+            Ok(match ssh.os {
+                SshHostOs::Posix => format!("{}/{session_id}", prefix.trim_end_matches('/')),
+                SshHostOs::Windows => crate::target_path::text_for_ssh(
+                    ssh.os,
+                    &crate::target_path::join_for_ssh(
+                        ssh.os,
+                        Path::new(prefix),
+                        Path::new(session_id),
+                    ),
+                ),
+            })
         }
     }
 }
@@ -4631,10 +4678,13 @@ pub fn worker_root(locator: &TargetLocator, session_id: &str) -> Result<String> 
             format!("/var/lib/hel/workers/{session_id}")
         }
         TargetLocator::AwsEc2 { .. } => format!(".local/share/hel/workers/{session_id}"),
-        TargetLocator::SshBare { worker_id, .. } => format!(
-            ".local/share/hel/workers/{}",
-            worker_id.as_deref().unwrap_or(session_id)
-        ),
+        TargetLocator::SshBare { ssh, worker_id, .. } => {
+            let id = worker_id.as_deref().unwrap_or(session_id);
+            match ssh.os {
+                SshHostOs::Posix => format!(".local/share/hel/workers/{id}"),
+                SshHostOs::Windows => format!(r".local\share\hel\workers\{id}"),
+            }
+        }
     })
 }
 mod convert;
@@ -4645,6 +4695,8 @@ pub use convert::{
 
 mod ssh;
 pub use ssh::*;
+mod windows_ssh;
+pub use windows_ssh::*;
 
 pub fn container_exec(
     engine: &str,
@@ -5175,6 +5227,7 @@ mod executor_tests {
         let ssh = SshTarget {
             destination: "master-killed-once-host".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let executor = MasterKilledOnce::default();
         let output = executor.execute(&ssh_command(SshTrafficClass::Control, &ssh, ["true"]));
@@ -5667,6 +5720,7 @@ exit 0
         let ssh = SshTarget {
             destination: "fake-host".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let mut command = ssh::scp_download(&ssh, "remote-file", "local-file");
         let path = std::env::var("PATH").unwrap_or_default();

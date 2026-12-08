@@ -211,6 +211,19 @@ impl RuntimeState {
                     .start_failed_launch_retry(record, serde_json::to_string(&request)?, control)
                     .await;
             }
+            // Refuse before any probe of the host: a Windows target has no
+            // checkpoint to resume from, and a probe would only mislead.
+            blocking({
+                let (id, target) = (
+                    request.session_id.clone(),
+                    request.target_template_id.clone(),
+                );
+                move || {
+                    mj_controller::controller::Controller::load()?
+                        .ensure_supported_on_windows_target(&id, Some(&target), "resume")
+                }
+            })
+            .await?;
             let session_id = request.session_id.clone();
             let profile_id = request.profile_id.clone();
             let target_template_id = request.target_template_id.clone();

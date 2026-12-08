@@ -68,6 +68,21 @@ pub fn preflight_harness(
     use mj_core::config::TargetTemplate;
     if let TargetTemplate::SshBare { ssh, .. } = template {
         let ssh = SshTarget::from(ssh);
+        if ssh.os.is_windows() {
+            // A Windows session takes its harness from the host as it is
+            // (`HarnessRuntimePolicy::Ambient`), so only Git is checked.
+            return execute_checked(
+                executor,
+                crate::targets::ssh_windows_direct_command(
+                    SshTrafficClass::Control,
+                    &ssh,
+                    &["git".to_owned(), "--version".to_owned()],
+                )
+                .purpose("preflight remote Git"),
+            )
+            .map(drop)
+            .context("Git is missing or unusable on the Windows target; install Git for Windows");
+        }
         execute_checked(executor, crate::targets::ssh_login_script(&ssh,
             "git --version >/dev/null || { echo 'Git is missing or unusable; install Git and, on macOS, the Xcode Command Line Tools on the target' >&2; exit 1; }",
         ).purpose("preflight remote Git"))?;

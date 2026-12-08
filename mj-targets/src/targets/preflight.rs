@@ -412,6 +412,7 @@ pub fn observe_ssh_apple_container_on_platform(
 ) -> Result<AppleContainerObservation> {
     let platform = match platform.os {
         TargetOs::Linux => ApplePlatform::Linux,
+        TargetOs::Windows => ApplePlatform::Other("windows".into()),
         TargetOs::Darwin => {
             let major_version = if platform.architecture == "aarch64" {
                 let output = run_apple_container_command(

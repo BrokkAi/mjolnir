@@ -1444,10 +1444,14 @@ impl TargetLocator {
                 if host.trim().is_empty() {
                     bail!("bare SSH target locator has an empty host");
                 }
+                // A Windows host spells its workspace with `\`, which this
+                // locator does not otherwise say, so both separators count.
+                let windows = crate::config::SshHostOs::Windows;
                 let unsafe_path = workspace.as_os_str().is_empty()
                     || workspace
                         .components()
-                        .any(|part| part == Component::ParentDir);
+                        .any(|part| part == Component::ParentDir)
+                    || crate::target_path::has_parent_dir_for_ssh(windows, workspace);
                 match worker_id {
                     // A sub-agent child works in its parent's workspace under
                     // its own worker identity, as cleanup also requires.
@@ -1462,7 +1466,13 @@ impl TargetLocator {
                         }
                     }
                     None => {
-                        if unsafe_path || !workspace.ends_with(session_id) {
+                        if unsafe_path
+                            || workspace
+                                .to_string_lossy()
+                                .rsplit(['/', '\\'])
+                                .find(|part| !part.is_empty())
+                                != Some(session_id)
+                        {
                             bail!(
                                 "bare SSH target locator must be a safe path ending in the session id"
                             );
@@ -2631,8 +2641,15 @@ impl SessionRecord {
         validate_id("workspace", &self.workspace_id)?;
         validate_id("profile", &self.last_profile)?;
         validate_id("bundle", &self.bundle_id)?;
+        let host_os = self
+            .target_runtime
+            .as_deref()
+            .map(TargetRuntimeSettings::host_os)
+            .unwrap_or_default();
         if let Some(project_directory) = &self.project_directory
-            && (!crate::target_path::is_absolute_on_host_or_target(project_directory)
+            && (!(crate::target_path::is_absolute_on_host_or_target(project_directory)
+                || crate::target_path::is_absolute_for_ssh(host_os, project_directory))
+                || crate::target_path::has_parent_dir_for_ssh(host_os, project_directory)
                 || project_directory
                     .components()
                     .any(|part| part == Component::ParentDir))

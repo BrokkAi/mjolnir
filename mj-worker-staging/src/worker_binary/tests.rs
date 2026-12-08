@@ -2142,6 +2142,7 @@ fn stopping_a_worker_runs_the_daemon_stop_script() {
         ssh: SshTarget {
             destination: "user@example.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         workspace: "/workspace/14141414141414141414141414141414".into(),
     };
@@ -2451,6 +2452,7 @@ fn bare_locator_on_the_container_host(session: &str) -> targets::TargetLocator {
         ssh: SshTarget {
             destination: "user@example.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         workspace: format!(".local/share/hel/workspaces/{session}"),
     }
@@ -2464,6 +2466,7 @@ fn host_bare_staging_checks_the_profile_link_and_uses_ssh() {
         ssh: SshTarget {
             destination: "user@example.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         data_root: "/old".into(),
     };
@@ -2538,6 +2541,7 @@ fn host_bare_restage_unlinks_personal_home_before_install() {
         ssh: SshTarget {
             destination: "test".into(),
             ssh_args: vec![],
+            os: Default::default(),
         },
         data_root: root,
     };
@@ -2773,6 +2777,7 @@ fn ssh_bare_and_ssh_container_installs_share_one_worker_cache() {
         ssh: SshTarget {
             destination: "user@example.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         container_id: targets::resource_name(container).unwrap(),
     };
@@ -2974,6 +2979,7 @@ fn podman_worker_start_and_upgrade_use_each_containers_recorded_identity() {
     let ssh = SshTarget {
         destination: "user@example.test".into(),
         ssh_args: Vec::new(),
+        os: Default::default(),
     };
     let locators = [
         (
@@ -5318,6 +5324,7 @@ fn a_child_in_a_remote_container_takes_its_login_in_its_own_staged_home() {
             user: None,
             identity_file: None,
             extra_args: Vec::new(),
+            os: Default::default(),
         },
         container: mj_core::config::ContainerTemplate {
             gpus: None,
@@ -5343,6 +5350,7 @@ fn a_child_in_a_remote_container_takes_its_login_in_its_own_staged_home() {
             ssh: SshTarget {
                 destination: "morannon".into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             container_id: "c".repeat(64),
             workspace_storage: Default::default(),
@@ -5888,6 +5896,7 @@ fn ssh_bare_locator(session_id: &str) -> targets::TargetLocator {
         ssh: SshTarget {
             destination: "user@host.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         workspace: format!("/srv/mj/{session_id}"),
     }
@@ -5954,6 +5963,7 @@ fn remote_upgrade_prepares_managed_harness_without_touching_running_worker() {
         ssh: SshTarget {
             destination: "managed-harness-upgrade@host.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         workspace: format!("/srv/mj/{session}"),
     };
@@ -6887,6 +6897,7 @@ mod container_runtime {
         let ssh = SshTarget {
             destination: "user@host.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let locators = [
             TargetLocator::LocalDocker {
@@ -7498,6 +7509,7 @@ fn ssh_podman_locator() -> targets::TargetLocator {
         ssh: SshTarget {
             destination: "builder@container-host.test".into(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         },
         container_id: "hel-session".into(),
         workspace_storage: targets::PodmanWorkspaceLocator::ContainerLayer,

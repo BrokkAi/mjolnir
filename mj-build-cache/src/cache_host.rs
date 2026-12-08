@@ -110,6 +110,7 @@ pub(crate) fn parse_platform_output(output: &targets::CommandOutput) -> Result<H
     Ok(match platform.os {
         targets::TargetOs::Linux => HostPlatform::Linux,
         targets::TargetOs::Darwin => HostPlatform::Darwin,
+        targets::TargetOs::Windows => HostPlatform::Windows,
     })
 }
 

@@ -41,7 +41,19 @@ pub struct SshSessionRequest {
 /// would leave an `ssh` process behind for the whole `ControlPersist` window
 /// even though the user asked only for a diagnosis.
 pub fn ssh_connectivity_probe(ssh: &SshTarget) -> CommandSpec {
-    ssh_probe_command(ssh, vec!["true".to_owned()], "verify SSH connectivity")
+    match ssh.os {
+        SshHostOs::Posix => {
+            ssh_probe_command(ssh, vec!["true".to_owned()], "verify SSH connectivity")
+        }
+        // `true` does not exist there. `hostname.exe` ships with Windows;
+        // `cmd.exe /c` would not do, because the default shell would hand the
+        // quoted `"/c"` and `"exit 0"` to a second `cmd.exe` that misreads them.
+        SshHostOs::Windows => ssh_windows_direct_probe_command(
+            ssh,
+            &["hostname".to_owned()],
+            "verify SSH connectivity",
+        ),
+    }
 }
 
 /// A read-only `remote_args` command that runs as a probe session on the
@@ -54,6 +66,15 @@ pub fn ssh_probe_command(
     remote_args: Vec<String>,
     purpose: &'static str,
 ) -> CommandSpec {
+    ssh_probe_line_command(ssh, join_remote_command(&remote_args), purpose)
+}
+
+/// [`ssh_probe_command`] for an already built remote command line.
+pub(super) fn ssh_probe_line_command(
+    ssh: &SshTarget,
+    remote_line: String,
+    purpose: &'static str,
+) -> CommandSpec {
     let mut args = vec![
         "-o".to_owned(),
         "BatchMode=yes".to_owned(),
@@ -62,7 +83,7 @@ pub fn ssh_probe_command(
     ];
     args.extend(ssh.ssh_args.iter().cloned());
     args.push(ssh.destination.clone());
-    args.push(join_remote_command(&remote_args));
+    args.push(remote_line);
     // The socket is named after the target as configured, not after these
     // probe-only overrides, so the probe finds the daemon's master.
     CommandSpec::new("ssh", args)
@@ -687,21 +708,29 @@ pub fn validate_bare_project_directory(
     path: &Path,
     executor: &impl CommandExecutor,
 ) -> Result<()> {
-    validate_bare_project_path(path)?;
+    validate_bare_project_path(ssh.os, path)?;
     // One round trip. The script reports a missing directory with its own
     // status and a sentinel, so neither Git's failures nor ssh's (255) can be
     // mistaken for it. The path is a positional argument, never script text.
-    let output = executor.execute(&ssh_validation_command(
-        ssh,
-        vec![
-            "sh".into(),
-            "-c".into(),
-            BARE_PROJECT_VALIDATION_SCRIPT.into(),
-            "mj-validate-bare-project".into(),
-            path.to_string_lossy().into_owned(),
-        ],
-        "validate bare SSH Git project",
-    ))?;
+    let command = match ssh.os {
+        SshHostOs::Posix => ssh_validation_command(
+            ssh,
+            vec![
+                "sh".into(),
+                "-c".into(),
+                BARE_PROJECT_VALIDATION_SCRIPT.into(),
+                "mj-validate-bare-project".into(),
+                path.to_string_lossy().into_owned(),
+            ],
+            "validate bare SSH Git project",
+        ),
+        SshHostOs::Windows => ssh_windows_validation_command(
+            ssh,
+            windows_project_validation_script(path),
+            "validate bare SSH Git project",
+        ),
+    };
+    let output = executor.execute(&command)?;
     if output.status == MISSING_DIRECTORY_STATUS
         && String::from_utf8_lossy(&output.stderr).contains(MISSING_DIRECTORY_SENTINEL)
     {
@@ -737,11 +766,31 @@ pub fn validate_bare_project_directory(
     Ok(())
 }
 
-pub fn validate_bare_project_path(path: &Path) -> Result<()> {
-    if !crate::target_path::is_absolute(path)
-        || path
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
+/// The same check as [`BARE_PROJECT_VALIDATION_SCRIPT`] for a Windows host.
+/// A path PowerShell would mangle on its way to Git is an error the command
+/// reports when it would run.
+fn windows_project_validation_script(path: &Path) -> Result<String> {
+    let path = crate::target_path::text_for_ssh(SshHostOs::Windows, path);
+    let literal = powershell_literal(&path)?;
+    let call = powershell_native_call(
+        "git",
+        &[
+            "-C".to_owned(),
+            path,
+            "rev-parse".to_owned(),
+            "--verify".to_owned(),
+            "HEAD".to_owned(),
+        ],
+    )?;
+    Ok(format!(
+        "if (-not (Test-Path -LiteralPath {literal} -PathType Container)) {{ \
+         [Console]::Error.WriteLine('{MISSING_DIRECTORY_SENTINEL}'); exit {MISSING_DIRECTORY_STATUS} }}; {call}"
+    ))
+}
+
+pub fn validate_bare_project_path(os: SshHostOs, path: &Path) -> Result<()> {
+    if !crate::target_path::is_absolute_for_ssh(os, path)
+        || crate::target_path::has_parent_dir_for_ssh(os, path)
     {
         bail!("bare project directory must be an absolute safe path");
     }
@@ -751,6 +800,15 @@ pub fn validate_bare_project_path(path: &Path) -> Result<()> {
 pub fn ssh_validation_command(
     ssh: &SshTarget,
     remote_args: Vec<String>,
+    purpose: &'static str,
+) -> CommandSpec {
+    ssh_validation_line_command(ssh, remote_command_line(&remote_args), purpose)
+}
+
+/// [`ssh_validation_command`] for an already built remote command line.
+pub(super) fn ssh_validation_line_command(
+    ssh: &SshTarget,
+    remote_line: String,
     purpose: &'static str,
 ) -> CommandSpec {
     let mut args = ssh.ssh_args.clone();
@@ -764,7 +822,7 @@ pub fn ssh_validation_command(
         "-o".into(),
         "ServerAliveCountMax=1".into(),
     ]);
-    args.extend([ssh.destination.clone(), remote_command_line(&remote_args)]);
+    args.extend([ssh.destination.clone(), remote_line]);
     CommandSpec::new("ssh", args)
         .ssh_probe_session(ssh)
         .purpose(purpose)
@@ -867,18 +925,18 @@ pub fn verify_locator(locator: &TargetLocator, session_id: &str) -> Result<()> {
             }
         }
         TargetLocator::SshBare {
+            ssh,
             workspace,
             worker_id,
-            ..
         } => match worker_id {
             Some(worker_id) => {
                 validate_session_id(worker_id)?;
                 if worker_id != session_id {
                     bail!("refusing cleanup: SSH worker identity does not match session ID");
                 }
-                validate_workspace_prefix(workspace)?;
+                validate_workspace_prefix_for(ssh.os, workspace)?;
             }
-            None => verify_session_workspace(workspace, session_id)?,
+            None => verify_session_workspace_for(ssh.os, workspace, session_id)?,
         },
     }
     Ok(())
@@ -904,8 +962,25 @@ pub fn is_borrowed(locator: &TargetLocator) -> bool {
 }
 
 pub fn verify_session_workspace(workspace: &str, session_id: &str) -> Result<()> {
-    validate_workspace_prefix(workspace)?;
-    let final_component = workspace.trim_end_matches('/').rsplit('/').next();
+    verify_session_workspace_for(SshHostOs::Posix, workspace, session_id)
+}
+
+/// [`verify_session_workspace`] for a host of the given operating system,
+/// whose paths end in the session id after that system's separator.
+pub fn verify_session_workspace_for(
+    os: SshHostOs,
+    workspace: &str,
+    session_id: &str,
+) -> Result<()> {
+    validate_workspace_prefix_for(os, workspace)?;
+    let separators: &[char] = match os {
+        SshHostOs::Posix => &['/'],
+        SshHostOs::Windows => &['/', '\\'],
+    };
+    let final_component = workspace
+        .trim_end_matches(separators)
+        .rsplit(separators)
+        .next();
     if final_component != Some(session_id) {
         bail!("refusing cleanup: workspace does not end in the exact session ID");
     }
@@ -938,12 +1013,23 @@ pub fn validate_relative_path(value: &str) -> Result<()> {
 }
 
 pub fn validate_workspace_prefix(value: &str) -> Result<()> {
+    validate_workspace_prefix_for(SshHostOs::Posix, value)
+}
+
+/// [`validate_workspace_prefix`] for a host of the given operating system. A
+/// Windows host also refuses an absolute drive root, which would name a whole
+/// volume rather than a directory under the login home.
+pub fn validate_workspace_prefix_for(os: SshHostOs, value: &str) -> Result<()> {
     if value.is_empty()
         || value == "/"
         || value == "~"
         || value == "~/"
         || value.contains('\0')
-        || value.split('/').any(|part| part == "..")
+        || crate::target_path::has_parent_dir_for_ssh(os, Path::new(value))
+        || (os.is_windows()
+            && (value.starts_with(['/', '\\'])
+                || (crate::target_path::is_windows_absolute(Path::new(value))
+                    && value[3..].trim_matches(['/', '\\']).is_empty())))
     {
         bail!("unsafe workspace path");
     }
@@ -2131,6 +2217,7 @@ fn remove_stale_master_locks_in(dir: &Path) {
             let ssh = SshTarget {
                 destination: "mj-stale-master-check".into(),
                 ssh_args: vec!["-F".into(), "/dev/null".into()],
+                os: Default::default(),
             };
             match master_running(&ssh, &socket, &ProcessExecutor) {
                 Ok(true) => continue,
@@ -2883,6 +2970,7 @@ mod tests {
                 "-o".to_owned(),
                 "ProxyCommand=nc %h %p".to_owned(),
             ],
+            os: Default::default(),
         };
         let command = ssh_command(SshTrafficClass::Control, &ssh, ["true"]);
         let remote = remote_command_line(&["true".to_owned()]);
@@ -2956,6 +3044,7 @@ mod tests {
         let ssh = SshTarget {
             destination: "socket-spaces.invalid".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         set_ssh_connection_sharing_for_test(Some(SshSharingForTest::Directory(dir.clone())));
         let mut args = Vec::new();
@@ -3044,10 +3133,12 @@ mod tests {
         let plain = SshTarget {
             destination: "host".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let other_port = SshTarget {
             destination: "host".to_owned(),
             ssh_args: vec!["-p".to_owned(), "2222".to_owned()],
+            os: Default::default(),
         };
         let first = control_socket_name(&plain, SshTrafficClass::Control, 0);
         let second = control_socket_name(&plain, SshTrafficClass::Control, 1);
@@ -3076,6 +3167,7 @@ mod tests {
         let ssh = SshTarget {
             destination: "host".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let masters = FakeMasters::default();
         let validation = spawned_args(
@@ -3151,6 +3243,7 @@ mod tests {
         let ssh = SshTarget {
             destination: "host".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let masters = FakeMasters::default();
         let args = spawned_args(
@@ -3195,6 +3288,7 @@ mod tests {
         let ssh = SshTarget {
             destination: "long-path-host".to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         };
         let masters = FakeMasters::default();
         let args = spawned_args(
@@ -3230,6 +3324,7 @@ mod tests {
         let ssh = SshTarget {
             destination: host.clone(),
             ssh_args: vec!["-o".to_owned(), "BatchMode=yes".to_owned()],
+            os: Default::default(),
         };
         set_ssh_connection_sharing_for_test(Some(SshSharingForTest::Directory(
             socket_dir.path().to_path_buf(),
@@ -3344,6 +3439,7 @@ mod tests {
                 ]
                 .map(str::to_owned)
                 .to_vec(),
+                os: Default::default(),
             };
             let server = Self {
                 child,
@@ -4184,6 +4280,7 @@ printf done > "$1""#,
         SshTarget {
             destination: destination.to_owned(),
             ssh_args: Vec::new(),
+            os: Default::default(),
         }
     }
 
@@ -4201,6 +4298,7 @@ printf done > "$1""#,
         let ssh = SshTarget {
             destination: "build@10.0.0.1".into(),
             ssh_args: vec!["-p".into(), "2222".into()],
+            os: Default::default(),
         };
 
         let upload = scp_upload(&ssh, Path::new("/tmp/local"), "remote/path", true);
@@ -4681,6 +4779,7 @@ printf done > "$1""#,
                 "-o".into(),
                 "ConnectTimeout=1".into(),
             ],
+            os: Default::default(),
         };
         let started = Instant::now();
         // Exercise one open: the retry loop around it separately retries
@@ -4886,6 +4985,7 @@ printf done > "$1""#,
         let ssh = SshTarget {
             destination: "dev@203.0.113.7".to_owned(),
             ssh_args: vec!["-p".to_owned(), "2238".to_owned()],
+            os: Default::default(),
         };
         let commands = [
             ssh_command(SshTrafficClass::Control, &ssh, ["git", "status"]),

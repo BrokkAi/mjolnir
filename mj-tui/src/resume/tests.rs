@@ -1132,6 +1132,7 @@ fn golden_resume_dialog_table() {
                 user: None,
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             permissions: mj_core::config::PermissionMode::Yolo,
             workspace_prefix: ".local/share/hel/workspaces".into(),

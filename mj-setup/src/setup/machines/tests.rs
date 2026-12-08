@@ -9,6 +9,7 @@ fn ssh_machine(host: &str) -> Machine {
             user: Some("dev".to_owned()),
             identity_file: None,
             extra_args: vec![],
+            os: Default::default(),
         },
         workspace_prefix: DEFAULT_WORKSPACE_PREFIX.into(),
         build_cache: None,

@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = CLOSE_KIND_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = WINDOWS_SSH_TARGET_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4358,6 +4358,20 @@ PRAGMA user_version=171;"#)?;
             PRAGMA user_version={CLOSE_KIND_REVISION};"))?;
         transaction.commit()?;
     }
+    // Breaking, O(1): a Windows SSH host's `os` lives in the serialized
+    // runtime settings (`environment_workers.runtime_json`), which an older
+    // daemon rewrites without it, so the session would then run POSIX commands
+    // on a Windows host. No stored row changes.
+    if version < WINDOWS_SSH_TARGET_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!(
+            "UPDATE schema_compatibility SET minimum_compatible_version = {WINDOWS_SSH_TARGET_REVISION} WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({WINDOWS_SSH_TARGET_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={WINDOWS_SSH_TARGET_REVISION};"
+        ))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -6759,7 +6773,92 @@ mod reader_tests {
         }
         assert_eq!(
             read_schema_state(&connection).unwrap().minimum_compatible,
-            Some(CLOSE_KIND_REVISION)
+            Some(WINDOWS_SSH_TARGET_REVISION)
+        );
+    }
+
+    // Breaking: a daemon older than revision 187 rewrites a session's runtime
+    // without `os`, and the session would then run POSIX commands on a
+    // Windows host.
+    #[test]
+    fn windows_target_migration_refuses_older_daemons_and_the_hosts_system_stays_in_the_runtime() {
+        use mj_core::config::{PermissionMode, SshConnection, SshHostOs, TargetTemplate};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("windows-target.sqlite3");
+        let template = |os| TargetTemplate::SshBare {
+            ssh: SshConnection {
+                host: "win.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: Vec::new(),
+                os,
+            },
+            permissions: PermissionMode::Guardian,
+            workspace_prefix: ".local/share/hel/workspaces".into(),
+        };
+        for (id, os) in [
+            ("posix-session", SshHostOs::Posix),
+            ("windows-session", SshHostOs::Windows),
+        ] {
+            let mut record = super::super::tests::session(id, "project");
+            record.target_runtime = Some((&template(os)).into());
+            record.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+                host: "win.test".into(),
+                workspace: std::path::PathBuf::from(format!(r".local\share\hel\workspaces\{id}")),
+                worker_id: None,
+            }));
+            save_session_to(&path, &record).unwrap();
+        }
+        stamp_schema_version(&path, CLOSE_KIND_REVISION);
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            read_schema_state(&connection).unwrap().revision,
+            CLOSE_KIND_REVISION
+        );
+        migrate_schema(&connection, None).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, WINDOWS_SSH_TARGET_REVISION);
+        assert_eq!(WINDOWS_SSH_TARGET_REVISION, 187);
+        assert_eq!(state.minimum_compatible, Some(WINDOWS_SSH_TARGET_REVISION));
+        assert!(state.ensure_supported_by(CLOSE_KIND_REVISION).is_err());
+        assert!(
+            state
+                .ensure_supported_by(WINDOWS_SSH_TARGET_REVISION)
+                .is_ok()
+        );
+
+        // The system is in the stored runtime of the session and of its
+        // environment worker; a POSIX one stores nothing new.
+        for (id, expected) in [("posix-session", false), ("windows-session", true)] {
+            for query in [
+                "SELECT target_runtime_json FROM sessions WHERE session_id=?1",
+                "SELECT runtime_json FROM environment_workers WHERE worker_session_id=?1",
+            ] {
+                let stored: String = connection.query_row(query, [id], |row| row.get(0)).unwrap();
+                assert_eq!(
+                    stored.contains(r#""os":"windows""#),
+                    expected,
+                    "{id}: {stored}"
+                );
+                assert!(!stored.contains(r#""os":"posix""#));
+            }
+        }
+        let loaded = load_state_from(&path).unwrap();
+        assert_eq!(
+            loaded.sessions["windows-session"]
+                .target_runtime
+                .as_deref()
+                .unwrap()
+                .host_os(),
+            SshHostOs::Windows
+        );
+        assert_eq!(
+            loaded.sessions["posix-session"]
+                .target_runtime
+                .as_deref()
+                .unwrap()
+                .host_os(),
+            SshHostOs::Posix
         );
     }
 

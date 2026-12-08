@@ -1687,6 +1687,7 @@ fn connection_for_user(
                 directory.join("known_hosts").display()
             ),
         ],
+        os: Default::default(),
     })
 }
 
@@ -3680,6 +3681,7 @@ else:
                         user: Some("ubuntu".into()),
                         identity_file: None,
                         extra_args: Vec::new(),
+                        os: Default::default(),
                     },
                     workspace_prefix: mj_core::config::DEFAULT_WORKSPACE_PREFIX.into(),
                     build_cache: None,
@@ -3921,6 +3923,7 @@ else:
                 serde_json::to_string(&mj_core::targets::SshTarget {
                     destination: "ubuntu@192.0.2.9".into(),
                     ssh_args: vec!["-i".into(), identity],
+                    os: Default::default(),
                 })
                 .unwrap()
             );
@@ -4221,6 +4224,7 @@ else:
                         user: None,
                         identity_file: None,
                         extra_args: vec![],
+                        os: Default::default(),
                     },
                     workspace_prefix: "workspaces".into(),
                     build_cache: None,

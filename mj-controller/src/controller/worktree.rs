@@ -25,6 +25,20 @@ pub use mj_client::target::{ResumePlan, resume_compatibility, resume_compatibili
 
 use super::{BranchDisposition, Controller, execute_checked, now};
 
+/// What a Windows session does not have, said once when it is created.
+const WINDOWS_DIRECT_CHECKOUT_NOTICE: &str = "This Windows session runs directly in the selected checkout, not in a managed clone. \
+It has no pre-push review gate, no git sandbox or `gh` rules, and no Mjolnir MCP tools \
+(sub-agents, utility and history tools, mailbox hooks).";
+
+/// The notice a new session on `template` gets about the checkout it runs in:
+/// the Windows one, which also covers the missing review gate, or none.
+pub(super) fn direct_checkout_notice(template: &TargetTemplate) -> Option<&'static str> {
+    template
+        .ssh_host_os()
+        .is_windows()
+        .then_some(WINDOWS_DIRECT_CHECKOUT_NOTICE)
+}
+
 /// The persisted checkout intent; materialization may run alongside worker setup.
 pub(super) struct PreparedManagedCheckout {
     worktree: ManagedWorktree,
@@ -448,14 +462,30 @@ impl Controller {
         let Some(selected) = selected else {
             return Ok(None);
         };
-        if session.create_managed_worktree == Some(false) {
-            return Ok(None);
-        }
         let template = self
             .config
             .targets
             .get(&session.target_template_id)
             .context("raw session target template disappeared during provisioning")?;
+        if template.ssh_host_os().is_windows() {
+            // The only checkout a Windows session has is the selected one.
+            if session.create_managed_worktree == Some(true) {
+                return Err(mj_core::refusal::Refusal::unusable(
+                    "a managed clone is not yet supported on Windows targets (#1791)",
+                )
+                .into());
+            }
+            self.validate_existing_project_directory(
+                &session,
+                &session.target_template_id,
+                &selected,
+                executor,
+            )?;
+            return Ok(None);
+        }
+        if session.create_managed_worktree == Some(false) {
+            return Ok(None);
+        }
         if matches!(template, TargetTemplate::SshBare { .. }) {
             self.validate_existing_project_directory(
                 &session,

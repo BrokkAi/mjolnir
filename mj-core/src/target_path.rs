@@ -9,6 +9,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::config::SshHostOs;
+
 /// Whether `path` starts at the POSIX root of its target. On Unix this is
 /// `Path::is_absolute`.
 pub fn is_absolute(path: &Path) -> bool {
@@ -39,8 +41,9 @@ pub fn validate_host_bare(data_root: &Path, session_id: &str) -> anyhow::Result<
 /// Whether `path` is absolute on this controller or on a session target. For
 /// records and drafts that may name either side, such as a mount source on a
 /// local or an SSH container host; the side that uses the path checks it again.
+/// A Windows drive path counts: it names a Windows SSH target on every controller.
 pub fn is_absolute_on_host_or_target(path: &Path) -> bool {
-    path.is_absolute() || is_absolute(path)
+    path.is_absolute() || is_absolute(path) || is_windows_absolute(path)
 }
 
 /// `path` with `.` removed and `..` resolved lexically, without touching the
@@ -114,6 +117,123 @@ pub fn text(path: &Path) -> String {
         text.replace('\\', "/")
     } else {
         text.into_owned()
+    }
+}
+
+/// Whether `path` starts at a drive root of a Windows target (`C:\` or `C:/`),
+/// whatever this controller's operating system is.
+pub fn is_windows_absolute(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Whether `path` has a `..` component when read as target text. A Windows
+/// target takes both `/` and `\` as separators, so both split here on every
+/// controller; a POSIX path keeps `\` as an ordinary file name character.
+pub fn has_parent_dir_for_ssh(os: SshHostOs, path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    // Split the text rather than call `Path::components`, which would also
+    // split on `\` when this controller is Windows.
+    match os {
+        SshHostOs::Posix => text.split('/').any(|part| part == ".."),
+        SshHostOs::Windows => text.split(['/', '\\']).any(|part| part == ".."),
+    }
+}
+
+/// [`is_absolute`] for a target of the given operating system.
+pub fn is_absolute_for_ssh(os: SshHostOs, path: &Path) -> bool {
+    match os {
+        SshHostOs::Posix => is_absolute(path),
+        SshHostOs::Windows => is_windows_absolute(path),
+    }
+}
+
+/// [`text`] for a target of the given operating system: a Windows target
+/// spells every path with `\`.
+pub fn text_for_ssh(os: SshHostOs, path: &Path) -> String {
+    match os {
+        SshHostOs::Posix => text(path),
+        SshHostOs::Windows => path.to_string_lossy().replace('/', "\\"),
+    }
+}
+
+/// [`join`] for a target of the given operating system. A Windows target
+/// joins with `\`, and an absolute `relative` replaces the base.
+pub fn join_for_ssh(os: SshHostOs, base: &Path, relative: &Path) -> PathBuf {
+    match os {
+        SshHostOs::Posix => join(base, relative),
+        SshHostOs::Windows => {
+            let relative = text_for_ssh(os, relative);
+            if is_windows_absolute(Path::new(&relative)) {
+                return PathBuf::from(relative);
+            }
+            let mut joined = text_for_ssh(os, base);
+            for part in relative
+                .split('\\')
+                .filter(|part| !part.is_empty() && *part != ".")
+            {
+                if !joined.is_empty() && !joined.ends_with('\\') {
+                    joined.push('\\');
+                }
+                joined.push_str(part);
+            }
+            PathBuf::from(joined)
+        }
+    }
+}
+
+#[cfg(test)]
+mod ssh_os_tests {
+    use super::*;
+
+    #[test]
+    fn windows_target_paths_are_read_the_same_on_every_controller() {
+        assert!(is_windows_absolute(Path::new(r"C:\Users\dev")));
+        assert!(is_windows_absolute(Path::new("d:/work")));
+        assert!(!is_windows_absolute(Path::new("/work")));
+        assert!(!is_windows_absolute(Path::new(r"C:work")));
+        assert!(!is_windows_absolute(Path::new(r"\\server\share")));
+        for escaping in [r"C:\a\..\b", "C:/a/../b", r"C:\a/..\b", r"..\x"] {
+            assert!(
+                has_parent_dir_for_ssh(SshHostOs::Windows, Path::new(escaping)),
+                "{escaping}"
+            );
+        }
+        assert!(!has_parent_dir_for_ssh(
+            SshHostOs::Windows,
+            Path::new(r"C:\a\..b\c")
+        ));
+        // A backslash is an ordinary name character on a POSIX target.
+        assert!(!has_parent_dir_for_ssh(
+            SshHostOs::Posix,
+            Path::new(r"/a\..\b")
+        ));
+        assert!(has_parent_dir_for_ssh(
+            SshHostOs::Posix,
+            Path::new("/a/../b")
+        ));
+        assert_eq!(
+            join_for_ssh(
+                SshHostOs::Windows,
+                Path::new(".local/share/hel"),
+                Path::new("workers/s1")
+            ),
+            Path::new(r".local\share\hel\workers\s1")
+        );
+        assert_eq!(
+            join_for_ssh(
+                SshHostOs::Windows,
+                Path::new(r"C:\repo"),
+                Path::new(r"D:\other")
+            ),
+            Path::new(r"D:\other")
+        );
+        assert_eq!(text_for_ssh(SshHostOs::Windows, Path::new("a/b")), r"a\b");
+        assert_eq!(text_for_ssh(SshHostOs::Posix, Path::new("a/b")), "a/b");
     }
 }
 

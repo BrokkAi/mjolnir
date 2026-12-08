@@ -397,6 +397,7 @@ fn probe_ssh_machine(ssh: &SshConnection, executor: &impl CommandExecutor) -> Ma
                 match platform.os {
                     TargetOs::Linux => "Linux",
                     TargetOs::Darwin => "macOS",
+                    TargetOs::Windows => "Windows",
                 },
                 platform.architecture
             ),

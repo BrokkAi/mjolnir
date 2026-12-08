@@ -57,8 +57,12 @@ pub fn expand_local(path: &Path) -> Result<PathBuf> {
 
 /// Keep target-specific validation after resolution, but reject unsafe drafts early.
 pub fn validate_absolute_input(path: &Path) -> Result<()> {
+    // A drive path names a Windows target's directory; the target checks it
+    // again once it is known (`validate_bare_project_path`).
     ensure!(
-        crate::target_path::is_absolute_on_host_or_target(path) || needs_home(path)?,
+        crate::target_path::is_absolute_on_host_or_target(path)
+            || crate::target_path::is_windows_absolute(path)
+            || needs_home(path)?,
         "Enter an absolute path or a path starting with ~/."
     );
     ensure!(
