@@ -586,12 +586,7 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		reportDir,
 		&category,
 		ownsEnvironment,
-		func(state *core.StateState, relation *core.SubagentRecord) error {
-			if relation.Kind == core.SubagentKindWorker {
-				return ensureSubagentSlotAvailable(state, relation.ParentSessionID, nil, maximum)
-			}
-			return nil
-		},
+		&maximum,
 	); err != nil {
 		return core.SubagentRecord{}, err
 	}

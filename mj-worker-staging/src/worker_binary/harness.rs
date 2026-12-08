@@ -416,11 +416,13 @@ pub fn strip_staged_refresh_token(
         return Ok(());
     }
     let path = destination.join(harness.credential_file_name());
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("read staged login {}", path.display()));
+    let bytes = match mj_core::regular_file::read_regular_file(&path)
+        .with_context(|| format!("read staged login {}", path.display()))?
+    {
+        mj_core::regular_file::RegularFile::Bytes(bytes) => bytes,
+        mj_core::regular_file::RegularFile::Absent => return Ok(()),
+        mj_core::regular_file::RegularFile::NotRegular => {
+            bail!("staged login {} is not a regular file", path.display())
         }
     };
     let copy = mj_core::credentials::credential_copy_for_harness(harness, &bytes);

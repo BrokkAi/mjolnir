@@ -426,6 +426,29 @@ func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, er
 	if err != nil {
 		return core.StateState{}, err
 	}
+	// Migration fixtures load historical schemas before this column exists.
+	hasCloseKind := true
+	if closeKindColumnMayBeMissing {
+		if hasCloseKind, err = tableHasColumn(connection, "sessions", "close_kind"); err != nil {
+			return core.StateState{}, err
+		}
+	}
+	if hasCloseKind {
+		kinds, err := valuesQueryMap(connection, "SELECT session_id, close_kind FROM sessions WHERE close_kind IS NOT NULL", nil,
+			func(rows *sql.Rows) ([2]string, error) {
+				var pair [2]string
+				err := rows.Scan(&pair[0], &pair[1])
+				return pair, err
+			})
+		if err != nil {
+			return core.StateState{}, err
+		}
+		for _, pair := range kinds {
+			if kind, ok := core.CloseKindFromStored(pair[1]); ok {
+				state.CloseKinds.Insert(pair[0], kind)
+			}
+		}
+	}
 	// Rust's cfg(test) hook between the two reads.
 	afterStateSessionsRead()
 	err = func() error {
@@ -1130,6 +1153,7 @@ func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *st
              last_profile = excluded.last_profile,
              target_template_id = excluded.target_template_id,
              state = excluded.state,
+             close_kind = CASE WHEN excluded.state IN ('destroying', 'stopped') THEN sessions.close_kind ELSE NULL END,
              native_session_id = excluded.native_session_id,
              acp_session_title = excluded.acp_session_title,
              session_title_override = excluded.session_title_override,
@@ -1288,6 +1312,7 @@ func updateLifecycleFields(tx *sql.Tx, session *core.SessionRecord) error {
              oracle = ?17,
              oracle_choice = ?18,
              staged_aws_profile = ?19,
+             close_kind = CASE WHEN ?6 IN ('destroying', 'stopped') THEN close_kind ELSE NULL END,
              closing_consent = CASE WHEN ?6 = 'closing' THEN closing_consent ELSE NULL END
          WHERE session_id = ?1`,
 		session.ID,

@@ -35,9 +35,3 @@ func StagedCredentialSessionsWithCache(controller *Controller, wakes *sessionrun
 func CredentialSyncTargetsFromSources(controller *Controller, schemes map[string]bool, staged sessionruntime.StagedCredentialSessions) []core.CredentialSyncTarget {
 	return sessionruntime.CredentialSyncTargetsFromSources(&controller.Config, &controller.State, schemes, staged)
 }
-
-// Revalidate a copied target while holding background admission: a lifecycle
-// may have completed since the dashboard published its target list.
-func CredentialSyncTargetIsCurrent(controller Controller, candidate *core.CredentialSyncTarget) bool {
-	return sessionruntime.CredentialSyncTargetIsCurrent(&controller.Config, controller.State, candidate)
-}

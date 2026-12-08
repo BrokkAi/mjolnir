@@ -17,6 +17,12 @@ import (
 // duplexRelayClient is a RelayClient over an in-memory connection, for a peer
 // that plays the worker in the test (Rust's `duplex_relay_client`).
 func duplexRelayClient(controller net.Conn, sessionID string) *RelayClient {
+	return duplexRelayClientAt(controller, sessionID, core.RelayProtocolVersion)
+}
+
+// duplexRelayClientAt is a duplex client that negotiated protocolVersion
+// (Rust's `duplex_relay_client_at`).
+func duplexRelayClientAt(controller net.Conn, sessionID string, protocolVersion uint32) *RelayClient {
 	return &RelayClient{
 		input:                controller,
 		output:               bufio.NewReader(controller),
@@ -24,7 +30,7 @@ func duplexRelayClient(controller net.Conn, sessionID string) *RelayClient {
 		requestTimeout:       relayRPCTimeout,
 		nextRequest:          1,
 		connectionNonce:      1,
-		protocolVersion:      core.RelayProtocolVersion,
+		protocolVersion:      protocolVersion,
 		sessionID:            sessionID,
 		relayVersion:         "duplex-test-peer",
 		latestDigest:         core.RelayEventGenesisDigest,

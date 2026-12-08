@@ -22,7 +22,7 @@ func rootHelp(t *testing.T) string {
 	t.Helper()
 	unsetHelpEnvironment(t)
 	var stdout, stderr bytes.Buffer
-	if code := Main([]string{"--help"}, &stdout, &stderr); code != 0 {
+	if code := Main([]string{"--help"}, &stdout, &stderr, DaemonHooks{}); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	return stdout.String()

@@ -19,7 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 
@@ -397,7 +397,7 @@ func TestAProseQuestionSurvivesWorkerPollingAndBackgroundProjection(t *testing.T
 
 func TestCriticalOperationsHoldShutdownUntilTheirGuardsDrop(t *testing.T) {
 	tracker, generation := client.NewCriticalOperationTracker()
-	changed := daemon.NewWatchSource(generation)
+	changed := daemonfeed.NewWatchSource(generation)
 	first := tracker.Begin("saving draft for 01234567")
 	second := tracker.Begin("stopping session 89abcdef")
 

@@ -19,7 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -418,7 +418,7 @@ func (c *dashboardContext) drainQuotaUpdates() {
 	cycles := latest.Cycles
 	c.quotaCycles = cycles
 	c.dashboard.SetQuotaSnapshot(latest)
-	if daemon.CompleteManualQuotaRefresh(&c.manualQuotaRefreshCycles, cycles) {
+	if daemonfeed.CompleteManualQuotaRefresh(&c.manualQuotaRefreshCycles, cycles) {
 		c.dashboard.ReplaceNoticeIf(quotaRefreshNotice, quotaRefreshedNotice)
 	}
 }
@@ -456,7 +456,7 @@ func (c *dashboardContext) drainWorkerUpdates() {
 }
 
 func (c *dashboardContext) drainRuntimeState() {
-	var update daemon.RuntimeStateUpdate
+	var update daemonfeed.RuntimeStateUpdate
 	arrived := false
 	for {
 		latest, ok := c.runtimeState.NextReady()
@@ -600,7 +600,7 @@ func (c *dashboardContext) refreshChatContext() {
 }
 
 func (c *dashboardContext) drainRuntimeConfig() {
-	var latest daemon.RuntimeLaunchConfig
+	var latest daemonfeed.RuntimeLaunchConfig
 	arrived := false
 	for {
 		config, ok := c.runtimeConfig.NextReady()

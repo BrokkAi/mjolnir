@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -329,11 +330,11 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 // Hard-won: eb348fefb: empty unchanged alert updates woke the dashboard on every stream revision.
 func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 	skipWhenUnported(t, func() {
-		stateWatch := core.NewWatch(RuntimeStateUpdate{})
+		stateWatch := core.NewWatch(daemonfeed.RuntimeStateUpdate{})
 		noticesWatch := core.NewWatch([]client.RuntimeNotice{})
-		state := NewFeed[RuntimeStateUpdate](NewWatchSource(stateWatch))
-		notices := NewFeed[[]client.RuntimeNotice](NewWatchSource(noticesWatch))
-		first := RuntimeStateUpdate{
+		state := daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](daemonfeed.NewWatchSource(stateWatch))
+		notices := daemonfeed.NewFeed[[]client.RuntimeNotice](daemonfeed.NewWatchSource(noticesWatch))
+		first := daemonfeed.RuntimeStateUpdate{
 			Revision:       1,
 			WorkspaceNames: map[string]string{"w": "work"},
 		}
@@ -361,7 +362,7 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 			t.Fatalf("the revision is still current: %d", got)
 		}
 
-		alerts := core.NewUnbounded[AlertBatch]()
+		alerts := core.NewUnbounded[daemonfeed.AlertBatch]()
 		previous := uint64(7)
 		metadata := client.RuntimeMetadata{AlertHighSequence: 7}
 		if err := publishAlerts(alerts, &previous, &metadata); err != nil {

@@ -62,7 +62,7 @@ func (s *HostState) prepared(request uint64, prepared Result[Prepared]) {
 		slog.Info("a review base moved while a review was being prepared; capturing again", "session_id", sessionID)
 		preparation.BaseGeneration = s.BaseGeneration(sessionID)
 		s.Preparations[request] = preparation
-		s.SpawnPreparation(request, sessionID, preparation.Scope, preparation.Cancel, s.Config(sessionID))
+		s.SpawnPreparation(request, sessionID, preparation.Scope, preparation.DefaultBase, preparation.Cancel, s.Config(sessionID))
 		return
 	}
 	roots := make([]string, len(ready.Captured))

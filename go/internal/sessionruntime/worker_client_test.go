@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -56,7 +57,7 @@ func directAccess() *SessionAccess {
 // reconcileProfileGuarded is the profile's pass without a coordinator
 // (Rust's `reconcile_profile_guarded`).
 func reconcileProfileGuarded(ctx context.Context, access *SessionAccess, targets []core.CredentialSyncTarget, triggeredBy *string, slopcopLogin SlopcopLoginSource) []core.CredentialSyncOutcome {
-	return reconcileProfileObserved(ctx, access, targets, triggeredBy, slopcopLogin, syncLog{},
+	return reconcileProfileObserved(ctx, access, passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}, triggeredBy, slopcopLogin, syncLog{},
 		NewProfileLogin(nil, &DeliveryRegistry{}), nil)
 }
 
@@ -3063,10 +3064,6 @@ func slowCountingAwsCli(t *testing.T, dir string, millis uint32) string {
 func TestASessionThatIsNoLongerCurrentIsNotMintedFor(t *testing.T) {
 	home := t.TempDir()
 	scratch := t.TempDir()
-	// The session records on disk decide: an empty instance of its own, so the
-	// developer's is never read.
-	t.Setenv("MJ_CONFIG_DIR", filepath.Join(scratch, "config"))
-	t.Setenv("MJ_DATA_DIR", filepath.Join(scratch, "data"))
 	token := filepath.Join(scratch, "token-source")
 	mustWrite(t, token, "pat")
 	cli := slowCountingAwsCli(t, scratch, 0)
@@ -3076,8 +3073,35 @@ func TestASessionThatIsNoLongerCurrentIsNotMintedFor(t *testing.T) {
 	}
 	target := AwsSyncSessionNamed(home, root, token, cli, "gone-session", nil)
 	// No daemon says it is current, and nothing on disk lists it.
-	sessionsAreNotCurrent.Store(true)
-	defer sessionsAreNotCurrent.Store(false)
+	sessionsAreCurrent.Store(sessionsAreCurrentNo)
+	defer sessionsAreCurrent.Store(sessionsAreCurrentDefault)
+
+	_, result := AwsCycle(context.Background(), directAccess(), &target, DefaultAwsCycleOptions())
+
+	if exists(filepath.Join(scratch, "mints")) {
+		t.Fatalf("AssumeRole was called: %v, %v", result.Value != nil, result.Err)
+	}
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials were installed")
+	}
+}
+
+func TestASyncWithNoOwnerAndNoFixtureAdmitsNothing(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := slowCountingAwsCli(t, scratch, 0)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "ownerless-session", nil)
+	// The production shape: no daemon owner, and no fixture says the session
+	// is current. Nothing is minted or reconciled for a target nothing can
+	// vouch for.
+	sessionsAreCurrent.Store(sessionsAreCurrentNone)
+	defer sessionsAreCurrent.Store(sessionsAreCurrentDefault)
 
 	_, result := AwsCycle(context.Background(), directAccess(), &target, DefaultAwsCycleOptions())
 
@@ -3102,7 +3126,7 @@ func requireGithubApp(t *testing.T) {
 // a session's AWS renewal after retry instead of after the sync interval
 // (Rust's `spawn_with_renewal_retry`).
 func spawnCredentialSyncCoordinatorWithRenewalRetry(ctx context.Context, retry time.Duration) *CredentialSyncCoordinator {
-	return spawnCredentialSyncCoordinatorInner(ctx, SessionRelaysDirect{}, nil, unknownSlopcopLogin, retry)
+	return SpawnOwnerlessCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysDirect{}, unknownSlopcopLogin, retry, &DeliveryRegistry{})
 }
 
 // tracked is how many sessions the lock map has an entry for.
@@ -4384,12 +4408,15 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	defer client.Close()
-	claimed, peerAccepted, err := client.ClaimSubagentRequests(ctx, []string{"claimed", "withdrawn"})
+	claim, err := client.ClaimSubagentRequests(ctx, []string{"claimed", "withdrawn"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireEqual(t, []string{"claimed"}, claimed, "claimed")
-	requireEqual(t, []string{"claimed"}, peerAccepted, "peer accepted")
+	requireEqual(t, []string{"claimed"}, claim.Claimed, "claimed")
+	requireEqual(t, []string{"claimed"}, claim.PeerAcceptedRequestIDs, "peer accepted")
+	if claim.PeerMayHaveDeliveredRequestIDs != nil || len(claim.PeerEventKeys) != 0 {
+		t.Fatalf("unexpected peer delivery detail: %v, %v", claim.PeerMayHaveDeliveredRequestIDs, claim.PeerEventKeys)
+	}
 }
 
 func TestProjectMemoryWireFormatTracksWorkerProtocolAndDecodesBothForms(t *testing.T) {
@@ -4848,7 +4875,7 @@ func requireRequests(t *testing.T, want []core.SubagentToolRequest, got []core.S
 func memoryTransferResponse(request core.RelayRequestEnvelope, result core.ProjectMemoryTransferResult) core.RelayResponseEnvelope {
 	return core.RelayResponseEnvelope{
 		RequestID:       request.RequestID,
-		ProtocolVersion: core.RelayProtocolVersion,
+		ProtocolVersion: request.ProtocolVersion,
 		Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadProjectMemoryTransfer{Result: result}},
 	}
 }
@@ -4885,6 +4912,8 @@ func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
 	}
 	controller, workerEnd := net.Pipe()
 	client := duplexRelayClient(controller, SessionID)
+	// A worker older than the delta protocol still takes the whole-tree path.
+	client.protocolVersion = core.RelayProjectMemoryDeltaProtocol - 1
 	peer := make(chan error, 1)
 	go func() {
 		defer workerEnd.Close()
@@ -4963,36 +4992,52 @@ func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
 
 // Hard-won: 0d930fcd3: a Busy reply does not retire the handout and cannot fence a delivery.
 func TestProjectMemoryFenceRefusesBusySnapshot(t *testing.T) {
-	controller, workerEnd := net.Pipe()
-	client := duplexRelayClient(controller, SessionID)
-	peer := make(chan error, 1)
-	go func() {
-		defer workerEnd.Close()
-		peer <- func() error {
-			request, err := readRequestFrame(bufio.NewReader(workerEnd))
-			if err != nil {
-				return err
-			}
-			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
-			if !ok {
-				return errors.New("unexpected request")
-			}
-			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
-				return fmt.Errorf("unexpected action: %#v", transfer.Action)
-			}
-			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+	for _, delta := range []bool{false, true} {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		if !delta {
+			client.protocolVersion = core.RelayProjectMemoryDeltaProtocol - 1
+		}
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				request, err := readRequestFrame(bufio.NewReader(workerEnd))
+				if err != nil {
+					return err
+				}
+				transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+				if !ok {
+					return errors.New("unexpected request")
+				}
+				// A delta worker fences with a manifest, which skips serializing
+				// both whole trees only to discard them.
+				switch action := transfer.Action.(type) {
+				case core.ProjectMemoryTransferActionBeginTurnManifest:
+					if !delta {
+						return fmt.Errorf("unexpected action: %#v", action)
+					}
+				case core.ProjectMemoryTransferActionBeginTurnSnapshot:
+					if delta {
+						return fmt.Errorf("unexpected action: %#v", action)
+					}
+				default:
+					return fmt.Errorf("unexpected action: %#v", action)
+				}
+				return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+			}()
 		}()
-	}()
-	absorbed := "absorbed"
-	empty := core.ProjectMemorySnapshot{}
-	err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
-	if err == nil || !strings.Contains(err.Error(), "busy") {
-		t.Fatalf("%v", err)
+		absorbed := "absorbed"
+		empty := core.ProjectMemorySnapshot{}
+		err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
+		if err == nil || !strings.Contains(err.Error(), "busy") {
+			t.Fatalf("%v", err)
+		}
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
 	}
-	if err := <-peer; err != nil {
-		t.Fatal(err)
-	}
-	client.Close()
 }
 
 // Hard-won: 0d930fcd3: a Busy Snapshot did not retire an earlier turn's handout.
@@ -5370,7 +5415,7 @@ func TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := &DeliveryRegistry{}
-	sync := SpawnCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control}, nil,
+	sync := SpawnOwnerlessCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control},
 		unknownSlopcopLogin, core.SyncInterval, registry)
 	syncHandle := sync.Handle
 	syncHandle.SetTargets([]core.CredentialSyncTarget{target})
@@ -5488,7 +5533,7 @@ func TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt(t *testing.T)
 	}
 	// The gate the session's own actor uses, so a holder is a real one.
 	gate := channels.Control.SessionGate
-	sync := SpawnCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control}, nil,
+	sync := SpawnOwnerlessCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control},
 		unknownSlopcopLogin, core.SyncInterval, &DeliveryRegistry{})
 	syncHandle := sync.Handle
 	syncHandle.SetTargets([]core.CredentialSyncTarget{target})
@@ -5740,7 +5785,7 @@ func TestCredentialInstallReadbackMismatchConcludesTheDelivery(t *testing.T) {
 	target.Spec.Args = append(target.Spec.Args, "", "", "", mismatch)
 	target.Spec.Env = map[string]string{"MJ_TEST_CREDENTIAL_INSTALLS": attempts}
 	registry := &DeliveryRegistry{}
-	coordinator := SpawnCredentialSyncCoordinatorWithRegistry(context.Background(), SessionRelaysDirect{}, nil,
+	coordinator := SpawnOwnerlessCredentialSyncCoordinatorWithRegistry(context.Background(), SessionRelaysDirect{},
 		unknownSlopcopLogin, core.SyncInterval, registry)
 	defer coordinator.Close()
 	handle := coordinator.Handle
@@ -5781,6 +5826,106 @@ func TestCredentialInstallReadbackMismatchConcludesTheDelivery(t *testing.T) {
 	if lines := strings.Count(string(installs), "\n"); lines != 1 {
 		t.Fatalf("install attempts: %d", lines)
 	}
+}
+
+// nextCredentialResult is the coordinator's next result, within five seconds.
+func nextCredentialResult(t *testing.T, coordinator *CredentialSyncCoordinator) core.CredentialSyncResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, ok := coordinator.Result(ctx)
+	if !ok {
+		t.Fatal("no result within the deadline")
+	}
+	return result
+}
+
+// rejectingWorker is a worker whose install of the profile's login reads back
+// as another login, and the file that counts the installs it was sent.
+type rejectingWorker struct {
+	home     string
+	attempts string
+	login    []byte
+	target   core.CredentialSyncTarget
+}
+
+func newRejectingWorker(t *testing.T) *rejectingWorker {
+	t.Helper()
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "held")
+	attempts := filepath.Join(scratch, "attempts")
+	mismatch := filepath.Join(scratch, "mismatch")
+	login := codexLogin(t, "2026-09-25T21:00:00Z")
+	if err := os.WriteFile(mismatch, codexLogin(t, "2026-09-25T20:30:00Z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := codexSyncTarget(t, home, "unreadable", "2026-09-25T20:00:00Z", received)
+	target.Spec.Args = append(target.Spec.Args, "", "", "", mismatch)
+	if target.Spec.Env == nil {
+		target.Spec.Env = map[string]string{}
+	}
+	target.Spec.Env["MJ_TEST_CREDENTIAL_INSTALLS"] = attempts
+	return &rejectingWorker{home: home, attempts: attempts, login: login, target: target}
+}
+
+func (w *rejectingWorker) installs(t *testing.T) int {
+	t.Helper()
+	installs, err := os.ReadFile(w.attempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(installs), "\n")
+}
+
+func assertRejected(t *testing.T, result core.CredentialSyncResult) {
+	t.Helper()
+	if !slices.ContainsFunc(result.Failures(), func(failure core.CredentialSyncFailure) bool {
+		return strings.Contains(failure.Detail, "did not retain")
+	}) {
+		t.Fatalf("%#v", result)
+	}
+}
+
+// A rejected install is not sent again while the profile login and the
+// worker's copy are the same, and a pass that cannot read the login in between
+// does not make it forget.
+func TestAnUnreadableProfileLoginKeepsTheRejectedInstall(t *testing.T) {
+	worker := newRejectingWorker(t)
+	target := worker.target
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	handle.SetTargets([]core.CredentialSyncTarget{target})
+	assertRejected(t, nextCredentialResult(t, coordinator))
+	requireEqual(t, 1, worker.installs(t), "installs")
+	// The profile login cannot be read for one pass: its path is a directory.
+	auth := filepath.Join(worker.home, "auth.json")
+	if err := os.Remove(auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(auth, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	handle.SyncProfileNow(target.ProfileID, nil)
+	unreadable := nextCredentialResult(t, coordinator)
+	if len(unreadable.Failures()) == 0 {
+		t.Fatalf("%#v", unreadable)
+	}
+	// The same login is back and the worker's copy is the one the install
+	// produced: nothing changed on either side, so nothing is sent.
+	if err := os.Remove(auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auth, worker.login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	handle.SyncProfileNow(target.ProfileID, nil)
+	assertRejected(t, nextCredentialResult(t, coordinator))
+	requireEqual(t, 1, worker.installs(t), "installs")
 }
 
 func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.T) {
@@ -7205,4 +7350,200 @@ func TestFinalLiveSyncFailedRepositoryDoesNotPublish(t *testing.T) {
 	}
 	projection.Close()
 	<-responder
+}
+
+// blobPeer is how a worker serving ReadTurnBlobs behaves: honestly, or lying.
+type blobPeer int
+
+const (
+	blobPeerHonest blobPeer = iota
+	blobPeerTampers
+	blobPeerOmits
+)
+
+// servedBlobRequest is the number of digests and the frame size of one
+// ReadTurnBlobs request a peer saw.
+type servedBlobRequest struct{ digests, frame int }
+
+// serveTurnBlobs serves every ReadTurnBlobs request until the client hangs up
+// and returns what it saw.
+func serveTurnBlobs(t *testing.T, worker net.Conn, contents map[string]string, behaviour blobPeer) <-chan []servedBlobRequest {
+	served := make(chan []servedBlobRequest, 1)
+	go func() {
+		defer worker.Close()
+		var seen []servedBlobRequest
+		defer func() { served <- seen }()
+		reader := bufio.NewReader(worker)
+		var active []byte
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var request core.RelayRequestEnvelope
+			if err := request.UnmarshalJSON(line); err != nil {
+				t.Errorf("request: %v", err)
+				return
+			}
+			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+			if !ok {
+				t.Error("unexpected request")
+				return
+			}
+			var result core.ProjectMemoryTransferResult
+			switch action := transfer.Action.(type) {
+			case core.ProjectMemoryTransferActionReadTurnBlobs:
+				seen = append(seen, servedBlobRequest{digests: len(action.Digests), frame: len(line)})
+				blobs := map[string]string{}
+				for _, digest := range action.Digests {
+					blobs[digest] = contents[digest]
+				}
+				ordered := slices.Sorted(maps.Keys(blobs))
+				switch behaviour {
+				case blobPeerHonest:
+				case blobPeerTampers:
+					blobs[ordered[0]] += " tampered"
+				case blobPeerOmits:
+					delete(blobs, ordered[0])
+				}
+				encoded, err := core.EncodeGzipJSON(core.ProjectMemoryBlobBatch{Blobs: blobs})
+				if err != nil {
+					t.Errorf("encode: %v", err)
+					return
+				}
+				active = encoded
+				result = core.ProjectMemoryTransferResultSnapshotStarted{TransferID: 1, TotalBytes: uint64(len(encoded))}
+			case core.ProjectMemoryTransferActionReadSnapshotPage:
+				capacity, err := core.ProjectMemoryTransferResponseChunkBytes(request.ProtocolVersion, request.RequestID)
+				if err != nil {
+					t.Errorf("capacity: %v", err)
+					return
+				}
+				start := int(action.Offset)
+				end := min(start+capacity, len(active))
+				result = core.ProjectMemoryTransferResultSnapshotPage{
+					TransferID: 1,
+					Offset:     action.Offset,
+					NextOffset: uint64(end),
+					Complete:   end == len(active),
+					Chunk:      base64.StdEncoding.EncodeToString(active[start:end]),
+				}
+			default:
+				t.Errorf("unexpected action %#v", action)
+				return
+			}
+			if err := writeResponseFrame(worker, memoryTransferResponse(request, result)); err != nil {
+				return
+			}
+		}
+	}()
+	return served
+}
+
+func TestTurnBlobRequestsSplitAtTheRelayFrameBudgetAndVerifyEveryReply(t *testing.T) {
+	ctx := context.Background()
+
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	perFrame, err := core.ProjectMemoryReadBlobsMaxDigests(client.protocolVersion, client.requestIDFor(math.MaxUint64), "handout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One more request than fits a frame, so the digest list must split.
+	wanted := perFrame + 3
+	contents := map[string]string{}
+	for index := range wanted {
+		text := fmt.Sprintf("memory note %d", index)
+		contents[core.FileContentDigest(text)] = text
+	}
+	digests := slices.Collect(maps.Keys(contents))
+	served := serveTurnBlobs(t, workerEnd, contents, blobPeerHonest)
+	blobs, err := client.ReadProjectMemoryTurnBlobs(ctx, "handout", digests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, wanted, len(blobs), "blobs")
+	for digest, text := range blobs {
+		if contents[digest] != text {
+			t.Fatalf("blob %s: %q", digest, text)
+		}
+	}
+	client.Close()
+	seen := <-served
+	var counts []int
+	for _, request := range seen {
+		counts = append(counts, request.digests)
+		if request.frame > core.MaxFrameBytes {
+			t.Fatalf("a request frame of %d bytes exceeds the relay's %d", request.frame, core.MaxFrameBytes)
+		}
+	}
+	requireEqual(t, []int{perFrame, 3}, counts, "digests per request")
+	if seen[0].frame <= core.MaxFrameBytes-100 {
+		t.Fatalf("the first request did not fill the frame: %d", seen[0].frame)
+	}
+
+	// Asking for nothing asks the worker nothing.
+	controller, workerEnd = net.Pipe()
+	client = duplexRelayClient(controller, SessionID)
+	served = serveTurnBlobs(t, workerEnd, map[string]string{}, blobPeerHonest)
+	empty, err := client.ReadProjectMemoryTurnBlobs(ctx, "handout", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("blobs: %v", empty)
+	}
+	client.Close()
+	if seen := <-served; len(seen) != 0 {
+		t.Fatalf("requests: %v", seen)
+	}
+
+	// A worker that alters or drops a requested content is not believed.
+	for _, tc := range []struct {
+		behaviour blobPeer
+		message   string
+	}{
+		{blobPeerTampers, "does not match its digest"},
+		{blobPeerOmits, "omitted requested project-memory content"},
+	} {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		text := "memory note"
+		digests := []string{core.FileContentDigest(text), core.FileContentDigest("second")}
+		contents := map[string]string{digests[0]: text, digests[1]: "second"}
+		served := serveTurnBlobs(t, workerEnd, contents, tc.behaviour)
+		_, err := client.ReadProjectMemoryTurnBlobs(ctx, "handout", digests)
+		if err == nil || !strings.Contains(err.Error(), tc.message) {
+			t.Fatalf("%v", err)
+		}
+		client.Close()
+		<-served
+	}
+}
+
+func TestAPreDeltaWorkerIsNeverSentADeltaRequest(t *testing.T) {
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	client.protocolVersion = core.RelayProjectMemoryDeltaProtocol - 1
+	if client.SupportsProjectMemoryDelta() {
+		t.Fatal("a pre-delta worker supports the delta protocol")
+	}
+	ctx := context.Background()
+	empty := core.ProjectMemorySnapshot{}
+	version := empty.Version()
+	_, err := client.ProjectMemoryTurnManifest(ctx, nil, version)
+	if err == nil || !strings.Contains(err.Error(), "protocol") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := client.ReadProjectMemoryTurnBlobs(ctx, "handout", []string{core.FileContentDigest("x")}); err == nil {
+		t.Fatal("a delta read was sent to a pre-delta worker")
+	}
+	if _, err := client.DeliverProjectMemoryDelta(ctx, "handout", core.ProjectMemoryDeliverDelta{}, version); err == nil {
+		t.Fatal("a delta delivery was sent to a pre-delta worker")
+	}
+	client.Close()
+	line, err := bufio.NewReader(workerEnd).ReadBytes('\n')
+	if !errors.Is(err, io.EOF) || len(line) != 0 {
+		t.Fatalf("a request a worker cannot parse was written to it: %q, %v", line, err)
+	}
 }
