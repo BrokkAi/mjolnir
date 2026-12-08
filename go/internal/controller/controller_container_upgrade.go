@@ -66,7 +66,7 @@ func (c *Controller) ReconnectLegacyRestart(ctx context.Context, sessionID strin
 		if _, err := c.reconcileInPlaceMoveForRepair(ctx, sessionID, connection, executor); err != nil {
 			return false, err
 		}
-		if err := c.MarkWorkerConnected(sessionID, &native); err != nil {
+		if err := c.MarkWorkerConnected(ctx, sessionID, &native); err != nil {
 			return false, err
 		}
 		return true, nil
