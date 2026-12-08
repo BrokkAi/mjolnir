@@ -250,7 +250,15 @@ func decodeSavedFetch(output []byte) (any, error) {
 // the parent what it started.
 func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, request *core.SubagentToolRequest, prepared *store.PreparedDelegation, action *core.SubagentToolActionSpawn) (any, error) {
 	var selection store.PreparedSpawn
-	var reservation *server.ReservationSlot
+	// The quota placement the selection reserved. Rust's slot releases it when
+	// the last clone drops, on every early return. Here the slot is released by
+	// one deferred call, taken the moment the reservation is, so an error
+	// return, a cancelled context and a panic unwinding all give it back.
+	// Release is a no-op once Commit has emptied the shared slot, so the
+	// success path hands the placement to the child and releases nothing. The
+	// zero slot holds nothing: a replay that already chose its model reserved
+	// no placement.
+	var reservation server.ReservationSlot
 	if prepared != nil && prepared.Spawn != nil {
 		selection = *prepared.Spawn
 	} else {
@@ -281,7 +289,8 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 			return nil, errors.New(apiFailureText(err))
 		}
 		// Hold the atomic placement reservation until registration succeeds.
-		held := resolved.Reservation
+		reservation = resolved.Reservation
+		defer reservation.Release()
 		// This wire queue can contain requests accepted by older workers.
 		var ranges []server.LegacySubagentSourceRange
 		for _, entry := range action.Files {
@@ -309,7 +318,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 				return nil, err
 			}
 		}
-		selection, reservation = selected, &held
+		selection = selected
 	}
 	model := selection.Model
 	relation, err := a.StartSubagent(ctx, sessiontypes.RegisterSubagentRequest{
@@ -333,9 +342,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 	if err != nil {
 		return nil, err
 	}
-	if reservation != nil {
-		reservation.Commit(relation.ChildSessionID)
-	}
+	reservation.Commit(relation.ChildSessionID)
 	report, err := apiBlocking(ctx, "load sub-agent report directory", func() (core.SubagentReport, error) {
 		return store.LoadSubagentReport(relation.ChildSessionID)
 	})
