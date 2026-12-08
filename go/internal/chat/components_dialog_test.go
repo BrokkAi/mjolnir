@@ -100,3 +100,9 @@ func TestDiscardActionsRemainVisibleOnASmallTerminal(t *testing.T) {
 		t.Fatalf("Discard missing from %q", text)
 	}
 }
+
+// interactionsEqual compares two optional interactions as Rust's derived
+// PartialEq does.
+func interactionsEqual[K comparable](a, b Interaction[K]) bool {
+	return formActionsEqual(actionOf(a), actionOf(b))
+}
