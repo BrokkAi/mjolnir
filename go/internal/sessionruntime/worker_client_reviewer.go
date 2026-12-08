@@ -16,7 +16,7 @@ import (
 
 // CaptureReviewDelta captures committed work against the worker's push-review
 // base.
-func (c *RelayClient) CaptureReviewDelta(ctx context.Context, role *string, repositories *[]string) ([]core.RepoDelta, error) {
+func (c *RelayClient) CaptureReviewDelta(ctx context.Context, role *string, repositories *[]string, defaultBase bool) ([]core.RepoDelta, error) {
 	if c.protocolVersion < core.RelayPushReviewProtocol {
 		return nil, errors.New("the session's worker predates push review; restart the session")
 	}
@@ -27,6 +27,7 @@ func (c *RelayClient) CaptureReviewDelta(ctx context.Context, role *string, repo
 		Baselines:    map[string]string{},
 		Scope:        core.CaptureScopePushableCommits,
 		Repositories: repositories,
+		DefaultBase:  defaultBase,
 	})
 	if err != nil {
 		return nil, err
@@ -51,8 +52,8 @@ func reviewedTrees(trees map[string]ReviewedTree) map[string][2]string {
 	return wire
 }
 
-func (c *RelayClient) RecordReviewed(ctx context.Context, role *string, trees map[string]ReviewedTree) error {
-	request, err := c.reviewerRequest(role, core.ReviewerRequestRecordReviewed{Trees: reviewedTrees(trees)})
+func (c *RelayClient) RecordReviewed(ctx context.Context, role *string, trees map[string]ReviewedTree, stacked map[string]string) error {
+	request, err := c.reviewerRequest(role, core.ReviewerRequestRecordReviewed{Trees: reviewedTrees(trees), Stacked: stacked})
 	if err != nil {
 		return err
 	}
@@ -75,8 +76,8 @@ type ReviewedTree struct {
 
 // RecordOverridden records trees as overridden: a push of them is allowed,
 // but they do not become the base of the next push review.
-func (c *RelayClient) RecordOverridden(ctx context.Context, role *string, trees map[string]ReviewedTree) error {
-	request, err := c.reviewerRequest(role, core.ReviewerRequestRecordOverridden{Trees: reviewedTrees(trees)})
+func (c *RelayClient) RecordOverridden(ctx context.Context, role *string, trees map[string]ReviewedTree, stacked map[string]string) error {
+	request, err := c.reviewerRequest(role, core.ReviewerRequestRecordOverridden{Trees: reviewedTrees(trees), Stacked: stacked})
 	if err != nil {
 		return err
 	}
@@ -210,16 +211,16 @@ func (c *RelayClient) WaitForChange(ctx context.Context, afterOrdinal uint64, st
 //
 // A claim the worker no longer holds means the request was withdrawn between
 // the queue page and this call; the caller must not execute it.
-func (c *RelayClient) ClaimSubagentRequests(ctx context.Context, requestIDs []string) (claimed []string, withdrawn []string, err error) {
+func (c *RelayClient) ClaimSubagentRequests(ctx context.Context, requestIDs []string) (core.RelayResponsePayloadSubagentRequestsClaimed, error) {
 	payload, err := c.Call(ctx, core.RelayRequestClaimSubagentRequests{RequestIDs: requestIDs})
 	if err != nil {
-		return nil, nil, err
+		return core.RelayResponsePayloadSubagentRequestsClaimed{}, err
 	}
 	reply, ok := payload.(core.RelayResponsePayloadSubagentRequestsClaimed)
 	if !ok {
-		return nil, nil, errors.New("relay returned an unexpected sub-agent claim response")
+		return core.RelayResponsePayloadSubagentRequestsClaimed{}, errors.New("relay returned an unexpected sub-agent claim response")
 	}
-	return reply.Claimed, reply.PeerAcceptedRequestIDs, nil
+	return reply, nil
 }
 
 func (c *RelayClient) SubagentRequests(ctx context.Context) (SubagentQueueSnapshot, error) {

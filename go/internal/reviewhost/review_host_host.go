@@ -157,8 +157,15 @@ func (h TurnReviewHost) ask(ctx context.Context, request func(reply PushReply) H
 
 // BeginPush starts a push review. The error is a StartRefusal.
 func (h TurnReviewHost) BeginPush(ctx context.Context, sessionID string, scope ReviewScope) (any, error) {
+	return h.BeginPushWithBase(ctx, sessionID, scope, true)
+}
+
+// BeginPushWithBase starts a push review, naming whether it is reviewed
+// against the default branch when the session has no stacked base of its own.
+// The error is a StartRefusal.
+func (h TurnReviewHost) BeginPushWithBase(ctx context.Context, sessionID string, scope ReviewScope, defaultBase bool) (any, error) {
 	return h.ask(ctx, func(reply PushReply) HostEvent {
-		return HostEventStartPush{SessionID: sessionID, Scope: scope, Reply: reply}
+		return HostEventStartPush{SessionID: sessionID, Scope: scope, DefaultBase: defaultBase, Reply: reply}
 	})
 }
 
