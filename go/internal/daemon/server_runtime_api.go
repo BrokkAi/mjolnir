@@ -313,7 +313,7 @@ func (r *RuntimeState) SubscribeGithub(ctx context.Context, session string, subs
 
 // Rust: `ExportRuntime::unsubscribe_github`.
 func (r *RuntimeState) UnsubscribeGithub(ctx context.Context, session string, subscriptionID string) (any, error) {
-	if err := githubwatch.UnsubscribeSessionQuery(ctx, session, subscriptionID); err != nil {
+	if err := githubwatch.UnsubscribeSessionQuery(session, subscriptionID); err != nil {
 		return nil, err
 	}
 	return map[string]any{"unsubscribed": strings.TrimSpace(subscriptionID)}, nil
@@ -321,7 +321,7 @@ func (r *RuntimeState) UnsubscribeGithub(ctx context.Context, session string, su
 
 // Rust: `ExportRuntime::list_github_subscriptions`.
 func (r *RuntimeState) ListGithubSubscriptions(ctx context.Context, session string) (any, error) {
-	queries, err := githubwatch.ListSessionQueries(ctx, session)
+	queries, err := githubwatch.ListSessionQueries(session)
 	if err != nil {
 		return nil, err
 	}
