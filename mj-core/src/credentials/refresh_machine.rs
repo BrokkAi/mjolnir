@@ -108,6 +108,10 @@ pub struct RefreshRule {
     /// Whether a login with exactly `lead` left is due (Claude), or only one
     /// with less (Codex, Kimi, Muse).
     pub inclusive: bool,
+    /// The caller needs a token it can use now (a usage request), not a
+    /// renewal ahead of expiry: a login read that is not due is then used when
+    /// its access token is usable, refreshable or not.
+    pub use_now: bool,
 }
 
 /// Claude access tokens last 8 hours (observed: `expiresAt` is the issue time
@@ -138,6 +142,7 @@ impl RefreshRule {
         lifetime_divisor: None,
         unit_ms: 1,
         inclusive: true,
+        use_now: true,
     };
 
     /// The milliseconds ahead of expiry at which a login whose access token
@@ -162,24 +167,28 @@ impl HarnessKind {
                 lifetime_divisor: None,
                 unit_ms: 1,
                 inclusive: true,
+                use_now: false,
             }),
             Self::Codex => Some(RefreshRule {
                 minimum_lead_ms: ms(CODEX_MINIMUM_REFRESH_MARGIN),
                 lifetime_divisor: Some(10),
                 unit_ms: 1,
                 inclusive: false,
+                use_now: false,
             }),
             Self::Kimi => Some(RefreshRule {
                 minimum_lead_ms: ms(KIMI_MINIMUM_REFRESH_MARGIN),
                 lifetime_divisor: Some(2),
                 unit_ms: 1000,
                 inclusive: false,
+                use_now: false,
             }),
             Self::Muse | Self::MuseNative => Some(RefreshRule {
                 minimum_lead_ms: ms(MUSE_REFRESH_AHEAD),
                 lifetime_divisor: None,
                 unit_ms: 1000,
                 inclusive: false,
+                use_now: false,
             }),
             Self::Grok | Self::Antigravity | Self::OpenCode | Self::Dsh | Self::Mcode => None,
         }
@@ -209,6 +218,45 @@ pub struct GrantFacts {
     /// How long the access token lived when it was issued, when known.
     pub lifetime_ms: Option<i64>,
     pub refusal: Refusal,
+    /// Whether the login holds an access token at all.
+    pub access_present: bool,
+    /// A fingerprint of what the exchange sends for this login: its refresh
+    /// token, and for Claude also the client ID and scopes.
+    pub refresh_fingerprint: Option<u64>,
+    /// The exchange the provider refused (HTTP 400, 401 or 403, or Claude
+    /// Code's warning that it was consumed), as the one refresher of this
+    /// login slot has recorded it. Sending it again can only be refused again,
+    /// until the stored login changes.
+    pub refused_fingerprint: Option<u64>,
+}
+
+/// A fingerprint of a refresh token that is safe to keep in memory and logs.
+pub fn refresh_token_fingerprint(token: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(token.as_bytes());
+    u64::from_be_bytes(
+        digest[..8]
+            .try_into()
+            .expect("a SHA-256 digest has 32 bytes"),
+    )
+}
+
+impl GrantFacts {
+    /// The access token can still be used at `now_ms`: there is one, it has not
+    /// expired, and it is not one that was refused. A login that cannot be
+    /// refreshed can still be used while this holds.
+    fn access_usable(&self, now_ms: i64) -> bool {
+        self.access_present
+            && self.refusal != Refusal::Refused
+            && self
+                .expires_at_ms
+                .is_none_or(|expires_at| expires_at > now_ms)
+    }
+
+    /// This login's refresh token is the one the provider refused.
+    fn refresh_already_refused(&self) -> bool {
+        self.refresh_fingerprint.is_some() && self.refresh_fingerprint == self.refused_fingerprint
+    }
 }
 
 /// The epoch time at which the login becomes due, or `None` when this process
@@ -261,6 +309,10 @@ pub enum RefreshDecision {
     Reuse,
     /// Spend the refresh token.
     Exchange,
+    /// Due, but the provider already refused this login's refresh token:
+    /// spending it again cannot succeed. Nothing is exchanged until the stored
+    /// login changes (or the daemon restarts, which forgets the refusal).
+    Refused,
 }
 
 /// Decide what a refresher does. `first` is the login read before the lock;
@@ -279,7 +331,16 @@ pub fn refresh_decision(
     };
     let Some(locked) = reread else {
         return if !due(rule, first, now_ms) {
-            wait(first)
+            // A caller that needs a usable token takes the login it read when
+            // its access token serves, whether or not it can be refreshed and
+            // whether or not it names an expiry.
+            if rule.use_now && first.access_usable(now_ms) {
+                RefreshDecision::Reuse
+            } else {
+                wait(first)
+            }
+        } else if first.refresh_already_refused() {
+            RefreshDecision::Refused
         } else if admission == Admission::Draining {
             RefreshDecision::Defer(DeferReason::HandoffDraining)
         } else {
@@ -287,11 +348,22 @@ pub fn refresh_decision(
         };
     };
     if !locked.refreshable {
-        RefreshDecision::Wait { due_at_ms: None }
+        // Another writer replaced the login with one that cannot be refreshed
+        // (an access token alone). If it is usable it is what the caller was
+        // waiting for; otherwise there is nothing here to renew.
+        if due(rule, first, now_ms) && locked.access_usable(now_ms) {
+            RefreshDecision::Reuse
+        } else {
+            RefreshDecision::Wait { due_at_ms: None }
+        }
     } else if locked.refusal == Refusal::Superseded {
         RefreshDecision::Reuse
     } else if due(rule, locked, now_ms) {
-        RefreshDecision::Exchange
+        if locked.refresh_already_refused() {
+            RefreshDecision::Refused
+        } else {
+            RefreshDecision::Exchange
+        }
     } else if due(rule, first, now_ms) {
         RefreshDecision::Reuse
     } else {
