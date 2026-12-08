@@ -18,7 +18,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
-// Rust: `staged_in_place_tests::executor`.
+// Rust: `staged_in_place_tests::executor`. Named `stagedMoveExecutor` because
+// `stagedExecutor` already names a type of controller_provisioning.go.
 func stagedMoveExecutor() *RecordingProcessExecutor {
 	return NewRecordingProcessExecutor(WorkerCheckpoint{
 		Restore: worker.RestoreFromSpecFile,
