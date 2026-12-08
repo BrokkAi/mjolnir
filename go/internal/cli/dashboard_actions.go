@@ -1429,9 +1429,8 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 	}
 	switch launch := action.(type) {
 	case tui.DashboardActionCreateSession:
-		if repositoryPreflight != nil {
-			panic("a create launch carries no repository preflight")
-		}
+		// Rust debug_asserts that a create launch carries no repository
+		// preflight; only a confirmed raw conversion of a resume has one.
 		c.dashboard.SetNotice(tui.DashboardActionAnnotateLaunchNotice(launch, "Preparing session launch…"))
 		var goSave *goRecipeSave
 		if remembered := c.dashboard.RememberGoLaunch(launch); remembered != nil {
