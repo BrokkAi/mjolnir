@@ -226,6 +226,9 @@ enum Mutant {
     StaleRereadSession,
     /// `desired_login` stops stripping the refresh token from Claude's copy.
     DesiredKeepsRefreshToken,
+    /// A step that failed (a refused install, a request that never reached the
+    /// worker) leaves the delivery pending instead of ending it.
+    FailedDeliveryStaysPending,
     /// 7deb0633d: a publication under another profile does not count.
     OtherProfileViewIgnored,
     /// 3df2924ed: a pass delivers the reading it already has, not the newest
@@ -1347,7 +1350,7 @@ impl Delivery {
             if self.mutant == Mutant::ConcludeOnPush && pushed {
                 self.mark_confirmed(s, i);
             }
-        } else {
+        } else if !(failed && self.mutant == Mutant::FailedDeliveryStaysPending) {
             self.end_delivery(s, i, job.req_fp);
         }
         s.daemon.reported[i] = if failed { Report::Failed } else { Report::Done };
@@ -2460,14 +2463,16 @@ impl Model for Delivery {
                     }) || !crate::model_check::is_terminal(m, s)
                 },
             ),
+            // At rest, no delivery is still pending for a live, connected
+            // session, whatever it holds: a refused install or a request that
+            // never reached the worker ends it too.
             Property::always("a_delivery_ends", |m: &Delivery, s: &State| {
                 (0..m.sessions).all(|i| {
                     let w = &s.workers[i];
                     !(w.alive
                         && w.life == Life::Live
                         && matches!(s.daemon.delivery[i], Some(delivery) if
-                            delivery.state == DState::Pending
-                            && fp(m.kind, w.held.map(|login| Login { g: login.g, refresh: !m.kind.copies_omit_refresh_token() })) == Some(delivery.fp)))
+                            delivery.state == DState::Pending))
                 }) || !crate::model_check::is_terminal(m, s)
             }),
             Property::always("a_childs_wait_ends", |m: &Delivery, s: &State| {
@@ -2811,6 +2816,7 @@ mod tests {
         login_delivery_machine_mutant_wake_keeps_stale_login: (Mutant::WakeKeepsStaleLogin, "lifecycle", "a_woken_worker_holds_the_current_login"),
         login_delivery_machine_mutant_conclude_on_push: (Mutant::ConcludeOnPush, "renewal", "confirmation_comes_from_the_worker"),
         login_delivery_machine_mutant_registration_ignores_view: (Mutant::RegistrationIgnoresView, "renewal", "a_delivery_ends"),
+        login_delivery_machine_mutant_failed_delivery_stays_pending: (Mutant::FailedDeliveryStaysPending, "renewal", "a_delivery_ends"),
         login_delivery_machine_mutant_no_view_means_no_publication: (Mutant::NoViewMeansNoPublication, "failure", "a_connected_worker_without_a_view_holds_the_child"),
         login_delivery_machine_mutant_stale_reread_session: (Mutant::StaleRereadSession, "race", "a_job_settles_without_looping"),
         login_delivery_machine_mutant_desired_keeps_refresh_token: (Mutant::DesiredKeepsRefreshToken, "renewal", "no_claude_copy_carries_a_refresh_token"),
