@@ -172,55 +172,6 @@ func (r *RuntimeState) ResumeSession(ctx context.Context, request client.ResumeS
 	return err
 }
 
-// The registration gate's read side for a session that borrows its
-// owner's checkout, or nothing for a session that owns its environment. The
-// release is nil when there is no guard.
-//
-// Rust: `RuntimeState::borrower_resume_guard`.
-func (r *RuntimeState) borrowerResumeGuard(sessionID string) (func(), error) {
-	borrower := withOwner(r, func(owner *runtimeStateOwner) bool {
-		owns, known := owner.controller().State.OwnsEnvironment(sessionID)
-		return known && !owns
-	})
-	if !borrower {
-		return nil, nil
-	}
-	gate := r.borrowerRegistrationGate(sessionID)
-	if gate == nil {
-		return nil, nil
-	}
-	if _, acquired := gate.TryRLock(); !acquired {
-		// `repair_refusal(SubagentKind::Worker)`.
-		return nil, core.RefusalPrecondition("Cannot start a sub-agent while suspend blockers are being repaired on its workspace.")
-	}
-	// The closure keeps the gate alive, as the owned guard keeps Rust's
-	// `Arc` alive, while the registry holds only a weak entry for it.
-	return func() { gate.RUnlock() }, nil
-}
-
-// resumeHold is what a resume holds from admission until its lifecycle ends:
-// the workspace resume gate's read side and a borrower's registration gate.
-// Rust moves the guards into the lifecycle's work, so they end with the work
-// or when the work is dropped unrun; Go cannot see a dropped closure, so the
-// hold also ends once the lifecycle publishes its result (see
-// [`endWithLifecycle`]). Given up exactly once.
-type resumeHold struct {
-	once     sync.Once
-	releases []func()
-}
-
-func (h *resumeHold) add(release func()) {
-	h.releases = append(h.releases, release)
-}
-
-func (h *resumeHold) release() {
-	h.once.Do(func() {
-		for index := len(h.releases) - 1; index >= 0; index-- {
-			h.releases[index]()
-		}
-	})
-}
-
 // endWithLifecycle runs end once the lifecycle holds a result, or its task
 // ended without one. What a lifecycle's work took is moved into the work's
 // closure in Rust and goes when the closure does, including when the
@@ -279,29 +230,17 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 }
 
 func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent bool) (startedLifecycle, error) {
-	var hold resumeHold
+	gate := r.workspaceResumeGate(request.WorkspaceID)
+	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
+		return startedLifecycle{}, err
+	}
+	hold := &restartWorkspaceHold{gate: gate}
 	holdTransferred := false
 	defer func() {
 		if !holdTransferred {
 			hold.release()
 		}
 	}()
-	gate := r.workspaceResumeGate(request.WorkspaceID)
-	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
-		return startedLifecycle{}, err
-	}
-	hold.add(gate.RUnlock)
-	// Resuming a borrower attaches it to its owner's checkout, as a
-	// registration does, so it takes the registration gate's read side
-	// for as long as the resume runs. It is refused only while a
-	// suspend-blocker repair holds the gate.
-	borrowerRelease, err := r.borrowerResumeGuard(request.SessionID)
-	if err != nil {
-		return startedLifecycle{}, err
-	}
-	if borrowerRelease != nil {
-		hold.add(borrowerRelease)
-	}
 	retry, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(request.SessionID) })
 	if err != nil {
 		return startedLifecycle{}, err
@@ -323,12 +262,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		}
 		return r.startFailedLaunchRetry(ctx, record, string(encoded), control)
 	}
-	// Rust refuses here, before any probe of the host: a Windows target has
-	// no checkpoint to resume from, and a probe would only mislead.
-	// `Controller::ensure_supported_on_windows_target(id, Some(target),
-	// "resume")` is unexported in the Go controller, where it never refuses
-	// (a documented GAP there: `core.SshConnection` has no `os` field), so
-	// the check cannot be made from here.
 	sessionID := request.SessionID
 	profileID := request.ProfileID
 	targetTemplateID := request.TargetTemplateID
