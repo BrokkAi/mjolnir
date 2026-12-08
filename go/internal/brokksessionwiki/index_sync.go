@@ -41,19 +41,6 @@ func optionalRFC3339(t *time.Time) any {
 	return indexRFC3339(*t)
 }
 
-// addTag adds a tag to a session. Tags are joined with ',' at read time and
-// the JSON/web contract splits on it, so a comma inside a tag would corrupt
-// the array into two elements. Reject it (and the empty tag) at the input
-// boundary.
-func addTag(conn store.Queryer, sessionID, tag string) error {
-	tag = normTag(tag)
-	if tag == "" || strings.Contains(tag, ",") {
-		return fmt.Errorf("a tag must be non-empty and contain no commas")
-	}
-	_, err := conn.Exec("INSERT OR IGNORE INTO tags(session_id, tag) VALUES (?1, ?2)", sessionID, tag)
-	return err
-}
-
 // indexOne inserts one parsed session into the cache tables (files,
 // messages, msgs) and tags it if an oh-my-* harness drove it. key is the
 // stored path/identity, mtime the change-token, size the byte size (0 for
@@ -133,7 +120,7 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	switch session.Tool {
 	case "claude-code", "codex", "opencode":
 		if harness, ok := DetectHarness(session.Project); ok {
-			if err := addTag(tx, session.ID, harness); err != nil {
+			if err := AddTag(tx, session.ID, harness); err != nil {
 				return err
 			}
 		}
