@@ -116,6 +116,11 @@ func ProbeMachine(machineID core.MachineID, machine core.Machine, executor core.
 	case core.MachineAwsEc2:
 		return MachineProbe{}, false
 	case core.MachineSsh:
+		// The probe is a POSIX script, and a Windows machine runs a bare
+		// harness only: there is nothing for it to find.
+		if machine.SSH.Os.IsWindows() {
+			return MachineProbe{}, false
+		}
 		outcome = probeSSHMachine(&machine.SSH, executor)
 	default:
 		panic(fmt.Sprintf("unknown machine %T", machine))
@@ -370,9 +375,14 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 	platform, platformErr := machinesProbePlatform(&target, recorded)
 	var bare RuntimeProbe
 	if platformErr == nil {
-		system := "Linux"
-		if platform.Os == targets.TargetOsDarwin {
+		var system string
+		switch platform.Os {
+		case targets.TargetOsLinux:
+			system = "Linux"
+		case targets.TargetOsDarwin:
 			system = "macOS"
+		case targets.TargetOsWindows:
+			system = "Windows"
 		}
 		bare = RuntimeProbe{
 			Kind:   RuntimeKindBare,

@@ -1734,6 +1734,9 @@ func (s *StandaloneSession) syncProjectMemoryOn(ctx context.Context, relay *Rela
 // surrounding sync. Returns false when cancelled or when a tool prevented the
 // Snapshot.
 func SyncTurnProjectMemory(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, sessionID string, config *core.Config) (bool, error) {
+	if relay.SupportsProjectMemoryDelta() {
+		return syncTurnProjectMemoryDelta(ctx, relay, target, sessionID, config)
+	}
 	resolver := NewUtilityModelConflictResolver(config)
 	resolutions := NewConflictResolutionSession(ctx)
 	defer resolutions.Close()
@@ -1741,24 +1744,7 @@ func SyncTurnProjectMemory(ctx context.Context, relay *RelayClient, target *sess
 	// checkpoint does to ctx.
 	started := context.WithoutCancel(ctx)
 	readCanonical := func() (core.CanonicalMemory, bool, error) {
-		type read struct {
-			state core.CanonicalMemory
-			err   error
-		}
-		reads := make(chan read, 1)
-		go func() {
-			state, err := core.ReadCanonicalState(target.CanonicalRoot)
-			reads <- read{state, err}
-		}()
-		select {
-		case <-ctx.Done():
-			return core.CanonicalMemory{}, false, nil
-		case result := <-reads:
-			if result.err != nil {
-				return core.CanonicalMemory{}, false, fmt.Errorf("canonical read task failed: %w", result.err)
-			}
-			return result.state, true, nil
-		}
+		return readCanonicalCancellable(ctx, target.CanonicalRoot)
 	}
 	dirtyRound := false
 snapshot:
@@ -1845,6 +1831,205 @@ snapshot:
 				continue snapshot
 			case delivery == core.ProjectMemoryDeliveryOutcomeDelivered:
 				if notice, ok := replicaChangeNotice(merged, conflictResolutions, &replica, WorkerInstallOutcomeReplaced); ok {
+					if err := enqueueProjectMemoryNotice(started, sessionID, notice); err != nil {
+						return false, err
+					}
+				}
+				return true, nil
+			default:
+				return true, nil
+			}
+		}
+	}
+}
+
+// readCanonicalCancellable reads the canonical state off the caller's
+// goroutine; false when ctx ended first.
+func readCanonicalCancellable(ctx context.Context, root string) (core.CanonicalMemory, bool, error) {
+	type read struct {
+		state core.CanonicalMemory
+		err   error
+	}
+	reads := make(chan read, 1)
+	go func() {
+		state, err := core.ReadCanonicalState(root)
+		reads <- read{state, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return core.CanonicalMemory{}, false, nil
+	case result := <-reads:
+		if result.err != nil {
+			return core.CanonicalMemory{}, false, fmt.Errorf("canonical read task failed: %w", result.err)
+		}
+		return result.state, true, nil
+	}
+}
+
+// syncTurnProjectMemoryDelta is SyncTurnProjectMemory for a protocol-111
+// worker. The worker sends manifests; the daemon asks only for the contents
+// the merge reads and sends back only the merged contents the worker does not
+// already hold. The merge, the compare-and-swap commit and the
+// handout/absorption rules are the same.
+func syncTurnProjectMemoryDelta(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, sessionID string, config *core.Config) (bool, error) {
+	resolver := NewUtilityModelConflictResolver(config)
+	resolutions := NewConflictResolutionSession(ctx)
+	defer resolutions.Close()
+	// A commit or delivery that has started runs to its end, whatever the
+	// checkpoint does to ctx.
+	started := context.WithoutCancel(ctx)
+	dirtyRound := false
+snapshot:
+	for {
+		canonical, ok, err := readCanonicalCancellable(ctx, target.CanonicalRoot)
+		if err != nil {
+			return false, err
+		}
+		if !ok || ctx.Err() != nil {
+			return false, nil
+		}
+		var absorbed *string
+		if value, found := canonical.Absorbed[sessionID]; found {
+			absorbed = &value
+		}
+		taken, err := relay.ProjectMemoryTurnManifest(ctx, absorbed, canonical.Version)
+		if err != nil {
+			return false, err
+		}
+		var manifest core.ProjectMemoryTurnManifest
+		switch result := taken.(type) {
+		case ProjectMemoryTurnManifestBusy:
+			return false, nil
+		case ProjectMemoryTurnManifestInSync:
+			return true, nil
+		case ProjectMemoryTurnManifestTaken:
+			manifest = result.Manifest
+		default:
+			return false, fmt.Errorf("unexpected project-memory turn manifest %T", taken)
+		}
+		id := manifest.ID
+		baseManifest := manifest.Base
+		replicaManifest := baseManifest
+		if manifest.Tree != nil {
+			replicaManifest = *manifest.Tree
+		}
+		workerKnown := map[string]struct{}{}
+		for _, known := range []core.ProjectMemoryManifest{baseManifest, replicaManifest} {
+			for _, digest := range known {
+				workerKnown[digest] = struct{}{}
+			}
+		}
+		// Contents read from the worker stay valid across compare-and-swap
+		// retries of this snapshot; only newly needed ones are requested.
+		fetchedBlobs := map[string]string{}
+		for {
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			// Hashing the canonical tree is blocking work.
+			type hashed struct {
+				manifest core.ProjectMemoryManifest
+				missing  []string
+			}
+			current, fetched := canonical, fetchedBlobs
+			hashing, err := relayBlocking(started, "project-memory manifest task failed", func() (hashed, error) {
+				canonicalManifest := current.Tree.Manifest()
+				available := map[string]struct{}{}
+				for _, digest := range canonicalManifest {
+					available[digest] = struct{}{}
+				}
+				for digest := range fetched {
+					available[digest] = struct{}{}
+				}
+				return hashed{
+					manifest: canonicalManifest,
+					missing:  core.MissingTurnMergeDigests(baseManifest, canonicalManifest, replicaManifest, available),
+				}, nil
+			})
+			if err != nil {
+				return false, err
+			}
+			canonicalManifest := hashing.manifest
+			if len(hashing.missing) != 0 {
+				blobs, err := relay.ReadProjectMemoryTurnBlobs(ctx, id, hashing.missing)
+				if err != nil {
+					return false, err
+				}
+				maps.Copy(fetchedBlobs, blobs)
+			}
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			merged, conflictResolutions, err := resolutions.MergeTurnManifest(ctx, baseManifest, &canonical.Tree, canonicalManifest, replicaManifest, fetchedBlobs, resolver)
+			if err != nil {
+				return false, err
+			}
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			expected := canonical
+			tree := merged
+			handout := id
+			outcome, err := relayBlocking(started, "canonical commit task failed", func() (core.SwapOutcome, error) {
+				return core.CommitCanonical(target.CanonicalRoot, &expected, sessionID, &tree, &handout)
+			})
+			if err != nil {
+				return false, fmt.Errorf("canonical commit task failed: %w", err)
+			}
+			if outcome != core.SwapOutcomeSwapped {
+				previousAbsorbed, hadAbsorbed := canonical.Absorbed[sessionID]
+				reread, ok, err := readCanonicalCancellable(ctx, target.CanonicalRoot)
+				if err != nil {
+					return false, err
+				}
+				if !ok {
+					return false, nil
+				}
+				canonical = reread
+				if current, has := canonical.Absorbed[sessionID]; has != hadAbsorbed || current != previousAbsorbed {
+					continue snapshot
+				}
+				continue
+			}
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			type built struct {
+				manifest core.ProjectMemoryManifest
+				version  core.TreeVersion
+				delta    core.ProjectMemoryDeliverDelta
+			}
+			delivery, err := relayBlocking(started, "project-memory delta task failed", func() (built, error) {
+				mergedManifest := merged.Manifest()
+				blobs := map[string]string{}
+				for path, content := range merged.Files {
+					digest := mergedManifest[path]
+					if _, known := workerKnown[digest]; !known {
+						blobs[digest] = content
+					}
+				}
+				return built{
+					manifest: mergedManifest,
+					version:  merged.Version(),
+					delta:    core.ProjectMemoryDeliverDelta{Manifest: mergedManifest, Blobs: blobs},
+				}, nil
+			})
+			if err != nil {
+				return false, err
+			}
+			// Every delivery, including a pull-only round, follows a commit
+			// recording this handout as absorbed. A later Snapshot can fence
+			// it.
+			outcomeOfDelivery, err := relay.DeliverProjectMemoryDelta(ctx, id, delivery.delta, delivery.version)
+			if err != nil {
+				return false, err
+			}
+			switch {
+			case outcomeOfDelivery == core.ProjectMemoryDeliveryOutcomeDirty && !dirtyRound:
+				dirtyRound = true
+				continue snapshot
+			case outcomeOfDelivery == core.ProjectMemoryDeliveryOutcomeDelivered:
+				if notice, ok := replicaChangeNoticeFromManifests(merged, delivery.manifest, conflictResolutions, replicaManifest); ok {
 					if err := enqueueProjectMemoryNotice(started, sessionID, notice); err != nil {
 						return false, err
 					}
