@@ -133,9 +133,9 @@ impl Model for MonotonicModel {
                 out.push(Action::MarkNew);
             }
         }
-        if s.daemon_up && s.mark_reply.is_some() {
+        if let Some(turn) = s.mark_reply.filter(|_| s.daemon_up) {
             out.push(Action::MarkReply);
-            if s.faults.available(notice_fault(s.mark_reply.unwrap())) {
+            if s.faults.available(notice_fault(turn)) {
                 out.push(Action::LoseMarkReply);
             }
         }
@@ -147,11 +147,9 @@ impl Model for MonotonicModel {
                 out.push(Action::EnqueueNew);
             }
         }
-        if s.daemon_up && s.enqueue_reply.is_some() {
+        if let Some(turn) = s.enqueue_reply.filter(|_| s.daemon_up) {
             out.push(Action::EnqueueReply);
-            if s.faults
-                .available(settlement_fault(s.enqueue_reply.unwrap()))
-            {
+            if s.faults.available(settlement_fault(turn)) {
                 out.push(Action::LoseEnqueueReply);
             }
         }

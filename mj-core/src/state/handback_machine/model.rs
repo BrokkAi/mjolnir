@@ -133,7 +133,7 @@ impl std::hash::Hash for State {
             stale_loaded,
             stale_written,
         } = self;
-        let flags = ((*handback_store_reply_pending as u64) << 0)
+        let flags = (*handback_store_reply_pending as u64)
             | ((*daemon_handback_reply_pending as u64) << 1)
             | ((*local_cached as u64) << 2)
             | ((*local_result_needs_cache as u64) << 3)
