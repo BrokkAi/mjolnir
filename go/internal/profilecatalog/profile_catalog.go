@@ -231,9 +231,14 @@ type homeFiles struct {
 // from. Recorded when the probe succeeds, so the home watch compares what
 // the catalog serves against what it was built from, never against when the
 // probe finished.
+//
+// probed is whether the harness ran, and failure the failed probe that
+// out-of-date cached choices hide; both feed the failure reports.
 type probeOutcome struct {
 	choices    core.ProfileConfig
 	homeDigest *[32]byte
+	probed     bool
+	failure    *attemptError
 }
 
 // retryDelays are the delays before the owner of a failed entry tries
@@ -256,6 +261,9 @@ var retryDelays = [6]time.Duration{
 // against so a fresh edit bypasses it.
 type attemptError struct {
 	message string
+	// diagnostics is the worker's own log of the failure. It goes to the
+	// failure report and never into message, which clients read.
+	diagnostics string
 	// refusal is the refusal the failure carries, kept so a reader serving
 	// the cached message still reports it as the person's to fix.
 	refusal    *core.Refusal
@@ -269,10 +277,11 @@ func newAttemptError(err error, homeDigest *[32]byte) *attemptError {
 		refusal = &found
 	}
 	return &attemptError{
-		message:    err.Error(),
-		refusal:    refusal,
-		retryable:  !DiscoveryIsUnsupported(err),
-		homeDigest: homeDigest,
+		message:     err.Error(),
+		diagnostics: probeDiagnostics(err),
+		refusal:     refusal,
+		retryable:   !DiscoveryIsUnsupported(err),
+		homeDigest:  homeDigest,
 	}
 }
 
@@ -408,6 +417,8 @@ type inner struct {
 	// refreshing is the probes replacing out-of-date ready entries, which
 	// stay served until a probe succeeds.
 	refreshing map[cacheKey]*probeAttempt
+	// reportedFailures is the retryability of each ongoing failure episode.
+	reportedFailures map[cacheKey]bool
 	// homeStats is the catalog-input state of each watched home, a pure
 	// polling optimization: content hashes are reused while a file's stat
 	// holds, so a pass that no edit touched reads no file.
@@ -425,6 +436,46 @@ type inner struct {
 	// against the new digest. Bounded like the expiry refresh: a persistent
 	// failure is retried rarely, not every pass.
 	homeEditRetryAfter map[string]homeEditRetry
+}
+
+// reportProbeResult reports what a finished probe says about its entry's
+// failure episode.
+func (in *inner) reportProbeResult(key cacheKey, outcome probeOutcome, failure *attemptError) {
+	switch {
+	case failure != nil:
+		in.reportProbe(key, failure)
+	case outcome.failure != nil:
+		in.reportProbe(key, outcome.failure)
+	case outcome.probed:
+		in.reportProbe(key, nil)
+	}
+}
+
+// reportProbe logs a change in an entry's failure episode, once: a failure
+// that starts or changes retryability, then recovery. An episode that
+// continues with the same retryability is debug-level. The report carries the
+// worker's diagnostics, which the entry's client-visible message does not.
+func (in *inner) reportProbe(key cacheKey, failure *attemptError) {
+	definition := in.definitions[key.identity]
+	profile := definition.id
+	harness := definition.config.Profiles[profile].Kind
+	if failure == nil {
+		if _, ongoing := in.reportedFailures[key]; ongoing {
+			delete(in.reportedFailures, key)
+			slog.Info("profile discovery recovered", "profile", profile, "harness", harness, "model", debugModel(key))
+		}
+		return
+	}
+	previous, reported := in.reportedFailures[key]
+	in.reportedFailures[key] = failure.retryable
+	switch {
+	case reported && previous == failure.retryable:
+		slog.Debug("profile discovery still failing", "profile", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
+	case failure.retryable:
+		slog.Warn("profile discovery failed", "profile", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
+	default:
+		slog.Info("profile capabilities stay unknown", "profile", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
+	}
 }
 
 // probesAutomatically reports whether background work (periodic refresh,
@@ -1477,6 +1528,7 @@ func (c *ProfileCatalog) driveRefresh(key cacheKey, attempt *probeAttempt, cance
 		unlock()
 		return
 	}
+	in.reportProbeResult(key, attempt.outcome, attempt.err)
 	if failure := attempt.err; failure != nil {
 		// The re-probe failed: the entry keeps its pre-edit copy and the
 		// identity stays stale. Re-arm the retry window so the next pass
@@ -1616,7 +1668,11 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 		if discovery.Probed {
 			settled = digestAtStart
 		}
-		return probeOutcome{choices: discovery.Choices, homeDigest: settled}, nil
+		var hidden *attemptError
+		if discovery.Failure != nil {
+			hidden = newAttemptError(discovery.Failure, digestAtStart)
+		}
+		return probeOutcome{choices: discovery.Choices, homeDigest: settled, probed: discovery.Probed, failure: hidden}, nil
 	})
 }
 
@@ -1650,6 +1706,7 @@ func (c *ProfileCatalog) drive(key cacheKey, attempt *probeAttempt) {
 			unlock()
 			return
 		}
+		in.reportProbeResult(key, outcome, failure)
 		if failure == nil {
 			if outcome.homeDigest != nil {
 				in.homeSettled[key] = *outcome.homeDigest
@@ -1680,12 +1737,6 @@ func (c *ProfileCatalog) drive(key cacheKey, attempt *probeAttempt) {
 				refusal:    failure.refusal,
 				homeDigest: failure.homeDigest,
 				retryAt:    retryAt,
-			}
-			profile := in.definitions[key.identity].id
-			if failure.retryable {
-				slog.Warn("profile capability hydration failed; retrying with backoff", "profile", profile, "model", debugModel(key), "error", failure.message)
-			} else {
-				slog.Info("profile capabilities stay unknown", "profile", profile, "model", debugModel(key), "error", failure.message)
 			}
 		}
 		unlock()
@@ -2371,6 +2422,7 @@ func (c *ProfileCatalog) lock() (in *inner, unlock func()) {
 		c.inner.entries = map[cacheKey]entry{}
 		c.inner.wanted = map[string]map[string]bool{}
 		c.inner.refreshing = map[cacheKey]*probeAttempt{}
+		c.inner.reportedFailures = map[cacheKey]bool{}
 		c.inner.homeStats = map[homeKey]homeFiles{}
 		c.inner.homeSettled = map[cacheKey][32]byte{}
 		c.inner.homeEditRetryAfter = map[string]homeEditRetry{}

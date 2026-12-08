@@ -42,13 +42,10 @@ func BorderedContent(area uv.Rectangle) uv.Rectangle {
 	return uv.Rect(area.Min.X+1, area.Min.Y+1, area.Dx()-2, area.Dy()-2)
 }
 
-// DismissibleModalTitle builds the shared upper-left modal title and
-// registers its mouse target.
+// dismissibleModalTitle is the non-generic body of [DismissibleModalTitle].
 //
-// The leading ` × ` occupies the three title cells immediately inside the
-// popup's left border. It is deliberately not a form control, so it never
-// enters keyboard focus traversal; Escape remains the keyboard equivalent.
-func DismissibleModalTitle[K comparable](form *Form[K], popup uv.Rectangle, title string, titleStyle Style, enabled bool) Line {
+//go:noinline
+func dismissibleModalTitle(form *formCore, popup uv.Rectangle, title string, titleStyle Style, enabled bool) Line {
 	hitbox := uv.Rect(popup.Min.X+1, popup.Min.Y, min(max(popup.Dx()-2, 0), 3), min(popup.Dy(), 1))
 	form.RegisterDismiss(hitbox, enabled)
 	var dismissStyle Style
@@ -65,6 +62,16 @@ func DismissibleModalTitle[K comparable](form *Form[K], popup uv.Rectangle, titl
 		StyledSpan(title, titleStyle),
 		StyledSpan(" ", titleStyle),
 	)
+}
+
+// DismissibleModalTitle builds the shared upper-left modal title and
+// registers its mouse target.
+//
+// The leading ` × ` occupies the three title cells immediately inside the
+// popup's left border. It is deliberately not a form control, so it never
+// enters keyboard focus traversal; Escape remains the keyboard equivalent.
+func DismissibleModalTitle[K comparable](form *Form[K], popup uv.Rectangle, title string, titleStyle Style, enabled bool) Line {
+	return dismissibleModalTitle(&form.core, popup, title, titleStyle, enabled)
 }
 
 // clearModal clears a modal and the empty cells it keeps around its border.

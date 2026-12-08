@@ -1117,19 +1117,14 @@ func (r SshRefusal) retryMessage() string {
 
 // logRetry logs one retry of a command this refusal turned away.
 //
-// A refused session on a live shared connection is routine while many
-// sessions start at once, and the retry nearly always gets in (launch
-// finding R3-5 counted 98 in one dashboard log, all answered), so it is
-// logged at debug level. A connection closed before authentication can mean
-// a master died, so it stays a warning.
+// A retry is routine: MaxSessions refusals are common while many sessions
+// start at once, and a server dropping connections before authentication
+// (MaxStartups or a restarting master) answers a later attempt. A refusal
+// that lasts is reported once, when the retries give up.
 func (r SshRefusal) logRetry(destination, purpose string, attempt int, delay time.Duration, stderr string) {
 	attrs := []any{"destination", destination, "purpose", purpose, "attempt", attempt,
 		"delay_ms", uint64(delay.Milliseconds()), "stderr", stderr}
-	if r == SshRefusalSessionLimit {
-		slog.Debug(r.retryMessage(), attrs...)
-	} else {
-		slog.Warn(r.retryMessage(), attrs...)
-	}
+	slog.Debug(r.retryMessage(), attrs...)
 }
 
 // sshPersistentRefusal is how long a refusal that the command's walk cannot
