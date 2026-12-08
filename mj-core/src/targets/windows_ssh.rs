@@ -16,8 +16,11 @@
 //! - `%NAME%` expands inside double quotes, and `"` cannot be escaped, so
 //!   both are rejected.
 //! - PowerShell 5.1 drops an empty-string argument to a native program,
-//!   strips an embedded `"`, and turns a trailing `\` into a quote, so the
-//!   PowerShell route rejects all three.
+//!   strips an embedded `"`, turns a trailing `\` into a quote, and passes
+//!   the program's output through the console code page. A native program is
+//!   therefore started with `ProcessStartInfo` instead (see
+//!   [`powershell_native_call`]): it is given the command line quoted as the
+//!   Windows runtime reads it, and keeps the raw stdout pipe.
 
 use anyhow::{Result, bail, ensure};
 use base64::Engine as _;
@@ -236,37 +239,65 @@ pub fn powershell_literal(value: &str) -> Result<String> {
     Ok(literal)
 }
 
+/// `args` as one Windows command line tail: each argument in double quotes,
+/// with the backslashes before a `"` doubled and the `"` escaped, and those
+/// before the closing quote doubled (the rule `CommandLineToArgvW` and the C
+/// runtime read back). An empty argument is `""`.
+pub fn windows_process_arguments(args: &[String]) -> String {
+    let mut line = String::new();
+    for (index, arg) in args.iter().enumerate() {
+        if index > 0 {
+            line.push(' ');
+        }
+        line.push('"');
+        let mut backslashes = 0usize;
+        for character in arg.chars() {
+            match character {
+                '\\' => backslashes += 1,
+                '"' => {
+                    line.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                    line.push('"');
+                    backslashes = 0;
+                }
+                other => {
+                    line.extend(std::iter::repeat_n('\\', backslashes));
+                    line.push(other);
+                    backslashes = 0;
+                }
+            }
+        }
+        line.extend(std::iter::repeat_n('\\', backslashes * 2));
+        line.push('"');
+    }
+    line
+}
+
 /// A PowerShell statement that runs the native program `program` with `args`
 /// and exits with its status when that is not zero.
 ///
-/// Rejects an empty argument, `"`, a line break or NUL, and a trailing `\`,
-/// each of which PowerShell 5.1 mangles on its way to a native program.
+/// The program is started with `ProcessStartInfo` and no redirection, so it
+/// is created with the arguments exactly as [`windows_process_arguments`]
+/// quotes them (an empty one, a `"`, a trailing `\` and `%` arrive as
+/// written) and writes to the session's own stdout, bytes unchanged. The
+/// environment set in the script before it (`$env:NAME = ...`) is inherited.
+/// Rejects an empty program, a trailing `\` on it, and a line break or NUL.
 pub fn powershell_native_call(program: &str, args: &[String]) -> Result<String> {
-    let mut statement = format!("& {}", powershell_literal(program)?);
-    for (index, arg) in std::iter::once(program)
-        .chain(args.iter().map(String::as_str))
-        .enumerate()
-    {
+    ensure!(!program.is_empty(), "a native call needs a program");
+    ensure!(
+        !program.ends_with('\\'),
+        "PowerShell native program {program:?} ends with a backslash"
+    );
+    for arg in std::iter::once(program).chain(args.iter().map(String::as_str)) {
         reject_control_characters("a PowerShell native argument", arg)?;
-        ensure!(
-            !arg.is_empty(),
-            "PowerShell would drop an empty native argument"
-        );
-        ensure!(
-            !arg.contains('"'),
-            "PowerShell native argument {arg:?} contains a double quote"
-        );
-        ensure!(
-            !arg.ends_with('\\'),
-            "PowerShell native argument {arg:?} ends with a backslash"
-        );
-        if index > 0 {
-            statement.push(' ');
-            statement.push_str(&powershell_literal(arg)?);
-        }
     }
-    statement.push_str("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }");
-    Ok(statement)
+    Ok(format!(
+        "$__psi = New-Object Diagnostics.ProcessStartInfo; $__psi.FileName = {}; \
+         $__psi.Arguments = {}; $__psi.UseShellExecute = $false; \
+         $__p = [Diagnostics.Process]::Start($__psi); $__p.WaitForExit(); \
+         $__ec = $__p.ExitCode; $__p.Dispose(); if ($__ec -ne 0) {{ exit $__ec }}",
+        powershell_literal(program)?,
+        powershell_literal(&windows_process_arguments(args))?,
+    ))
 }
 
 fn windows_ssh_command(
@@ -482,27 +513,39 @@ mod tests {
         );
         assert!(powershell_encoded_command(&"x".repeat(4000)).is_err());
 
-        // Single-quoted, `'` doubled, and the native exit status is checked.
-        assert_eq!(
-            powershell_native_call("git", &strings(&["-C", r"C:\it's here", "rev-parse"])).unwrap(),
-            r"& 'git' '-C' 'C:\it''s here' 'rev-parse'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+        // Started with `ProcessStartInfo`, every argument quoted as the runtime
+        // reads it (`'` doubled in the PowerShell literal), the exit status kept.
+        let call =
+            powershell_native_call("git", &strings(&["-C", r"C:\it's here\", "", "a\"b"])).unwrap();
+        assert!(call.contains("$__psi.FileName = 'git'"), "{call}");
+        assert!(
+            call.contains(r#"$__psi.Arguments = '"-C" "C:\it''s here\\" "" "a\"b"'"#),
+            "{call}"
         );
-        // PowerShell 5.1 drops an empty argument, strips `"`, and turns a
-        // trailing backslash into a quote on its way to a native program.
-        for (rejected, argument) in [
-            ("empty", ""),
-            ("double quote", r#"say "hi""#),
-            ("trailing backslash", r"C:\foo bar\"),
-            ("carriage return", "a\rb"),
-            ("line feed", "a\nb"),
-            ("NUL", "a\0b"),
+        assert!(call.contains("$__psi.UseShellExecute = $false"));
+        assert!(!call.contains("RedirectStandardOutput") && !call.contains("& '"));
+        assert!(call.ends_with("if ($__ec -ne 0) { exit $__ec }"));
+        // An empty argument, `"`, a trailing `\`, `%` and `C:\` all arrive as written.
+        let quoted = windows_process_arguments(&strings(&[
+            "", "a\"b", "x\\", "C:\\", "%TEMP%", "a\\\"b", "d\\\\",
+        ]));
+        assert_eq!(
+            quoted,
+            "\"\" \"a\\\"b\" \"x\\\\\" \"C:\\\\\" \"%TEMP%\" \"a\\\\\\\"b\" \"d\\\\\\\\\""
+        );
+        // Only a program that cannot be named, or a line break, is refused.
+        for (rejected, program, argument) in [
+            ("empty program", "", "x"),
+            ("trailing backslash on the program", r"C:\tools\", "x"),
+            ("carriage return", "git", "a\rb"),
+            ("line feed", "git", "a\nb"),
+            ("NUL", "git", "a\0b"),
         ] {
             assert!(
-                powershell_native_call("git", &[argument.to_owned()]).is_err(),
+                powershell_native_call(program, &[argument.to_owned()]).is_err(),
                 "{rejected}"
             );
         }
-        assert!(powershell_native_call(r"C:\tools\", &[]).is_err());
     }
 
     struct ReadFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
@@ -653,7 +696,7 @@ mod tests {
             "'p \u{201C}q\u{201D} \u{201E}r\u{201F}'"
         );
         let call = powershell_native_call("C:\\p.exe", &["O\u{2019}Brien".into()]).unwrap();
-        assert!(call.contains("'O\u{2019}\u{2019}Brien'"), "{call}");
+        assert!(call.contains("\"O\u{2019}\u{2019}Brien\""), "{call}");
     }
 
     // The start marker is what lets a stream's writer wait for the session

@@ -42,7 +42,7 @@ pub fn expand_home(path: &Path, home: Option<&Path>) -> Result<PathBuf> {
     }
     let home = home.context("Cannot expand ~: the home directory is unavailable.")?;
     ensure!(
-        crate::target_path::is_absolute_on_host_or_target(home),
+        crate::target_path::is_project_absolute(home),
         "Cannot expand ~: the home directory must be absolute."
     );
     let rest = path.components().skip(1).collect::<PathBuf>();

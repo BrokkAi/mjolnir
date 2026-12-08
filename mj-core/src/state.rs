@@ -2645,9 +2645,11 @@ impl SessionRecord {
             .map(TargetRuntimeSettings::host_os)
             .unwrap_or_default();
         if let Some(project_directory) = &self.project_directory
-            && (!(crate::target_path::is_absolute_on_host_or_target(project_directory)
-                || crate::target_path::is_absolute_for_ssh(host_os, project_directory))
-                || crate::target_path::has_parent_dir_for_ssh(host_os, project_directory)
+            && (!(if host_os.is_windows() {
+                crate::target_path::is_windows_absolute(project_directory)
+            } else {
+                crate::target_path::is_absolute_on_host_or_target(project_directory)
+            }) || crate::target_path::has_parent_dir_for_ssh(host_os, project_directory)
                 || project_directory
                     .components()
                     .any(|part| part == Component::ParentDir))

@@ -4988,15 +4988,15 @@ impl CommandExecutor for WindowsGitHost {
         self.scripts.borrow_mut().push(script.clone());
         let (status, stdout) = if script.contains("$env:USERPROFILE } else { $HOME }") {
             (0, "C:\\Users\\Jörg\n".trim_end())
-        } else if script.contains("'branch' '--show-current'") {
+        } else if script.contains(r#""branch" "--show-current""#) {
             (0, "main\n")
-        } else if script.contains("'remote' 'get-url'") {
+        } else if script.contains(r#""remote" "get-url""#) {
             (0, "https://github.com/acme/repo.git\n")
-        } else if script.contains("'config' '--get' 'branch.main.remote'") {
+        } else if script.contains(r#""config" "--get" "branch.main.remote""#) {
             (0, "origin\n")
-        } else if script.contains("'config' '--get'") {
+        } else if script.contains(r#""config" "--get""#) {
             (1, "")
-        } else if script.contains("'remote'; if") {
+        } else if script.contains(r#""remote""#) {
             (0, "origin\n")
         } else {
             (0, "")

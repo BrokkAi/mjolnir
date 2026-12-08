@@ -2249,6 +2249,51 @@ fn a_bare_ssh_workspace_is_read_with_the_separators_of_its_host() {
     state.validate().unwrap();
 }
 
+/// A project path is absolute the way its host spells it: a Windows session's
+/// is a drive path, and a POSIX session's is not one, whatever the controller is.
+#[test]
+fn a_project_directory_is_absolute_in_the_spelling_of_its_host() {
+    let template = |os| crate::config::TargetTemplate::SshBare {
+        ssh: crate::config::SshConnection {
+            host: "builder".into(),
+            user: None,
+            identity_file: None,
+            extra_args: Vec::new(),
+            os,
+        },
+        permissions: crate::config::PermissionMode::Guardian,
+        workspace_prefix: ".local/share/hel/workspaces".into(),
+    };
+    let mut state = sample_state();
+    let mut check = |os: Option<crate::config::SshHostOs>, directory: &str| {
+        let session = state.sessions.first_value_mut().unwrap();
+        session.target_runtime = os.map(|os| Arc::new(TargetRuntimeSettings::from(&template(os))));
+        session.project_directory = Some(PathBuf::from(directory));
+        state.validate().is_ok()
+    };
+    let posix = Some(crate::config::SshHostOs::Posix);
+    let windows = Some(crate::config::SshHostOs::Windows);
+    assert!(check(windows, r"C:\work\repo"));
+    assert!(check(windows, "C:/work/repo"));
+    assert!(
+        !check(windows, "/work/repo"),
+        "a Windows project is a drive path"
+    );
+    assert!(!check(windows, r"relative\repo"));
+    assert!(check(posix, "/work/repo"));
+    // On a Windows controller a drive path is also a host path, which a POSIX
+    // record may name; on any other it is not absolute.
+    #[cfg(unix)]
+    {
+        assert!(!check(posix, "C:/work/repo"));
+        assert!(!check(posix, r"C:\work\repo"));
+        assert!(
+            !check(None, "C:/work/repo"),
+            "a record with no runtime is POSIX"
+        );
+    }
+}
+
 #[test]
 fn awaiting_input_is_a_handoff_instead_of_an_error() {
     for reason in [

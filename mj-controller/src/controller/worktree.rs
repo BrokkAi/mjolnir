@@ -1099,8 +1099,9 @@ fn resolve_git_root(
             .context("project Git root was not UTF-8")?
             .trim_end_matches(['\r', '\n']),
     );
-    // A local project's root is a host path; a remote one is POSIX.
-    if !mj_core::target_path::is_absolute_on_host_or_target(&root) {
+    // A local project's root is a host path; a remote one is POSIX or a
+    // Windows drive path.
+    if !mj_core::target_path::is_project_absolute(&root) {
         bail!(
             "resolve project Git root returned a non-absolute path: {}",
             root.display()

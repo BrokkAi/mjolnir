@@ -9,7 +9,7 @@
 //! same computer, so they share one identity here and one inspection of it.
 
 use mj_core::targets::SshTrafficClass;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -22,9 +22,29 @@ use crate::targets::{self, CommandExecutor, CommandSpec, SshTarget};
 /// screen is open, and a burst of completions must not probe it per keystroke.
 const HOME_LIFETIME: Duration = Duration::from_secs(600);
 
-/// Successfully resolved login homes, keyed by `CacheHost::key`.
-static HOMES: LazyLock<Mutex<BTreeMap<String, (Instant, PathBuf)>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+/// The connection a login home belongs to. A destination alone is not one:
+/// two targets may reach different accounts or machines through the same name
+/// with another port (`-p`), identity (`-i`) or option (`-o`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HomeCacheKey {
+    os: mj_core::config::SshHostOs,
+    destination: String,
+    ssh_args: Vec<String>,
+}
+
+impl From<&SshTarget> for HomeCacheKey {
+    fn from(ssh: &SshTarget) -> Self {
+        Self {
+            os: ssh.os,
+            destination: ssh.destination.clone(),
+            ssh_args: ssh.ssh_args.clone(),
+        }
+    }
+}
+
+/// Successfully resolved login homes.
+static HOMES: LazyLock<Mutex<HashMap<HomeCacheKey, (Instant, PathBuf)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// `$0` for the shell that prints a remote home.
 const HOME_LABEL: &str = "hel-home";
@@ -60,7 +80,7 @@ fn parse_home_output(
     Ok(home)
 }
 
-fn remember_home(key: String, home: &Path) {
+fn remember_home(key: HomeCacheKey, home: &Path) {
     HOMES
         .lock()
         .expect("resolved homes")
@@ -214,7 +234,7 @@ impl CacheHost {
             return mj_core::path_input::user_home()
                 .context("Cannot expand ~: the home directory is unavailable.");
         };
-        let key = self.key();
+        let key = HomeCacheKey::from(ssh);
         if let Some((recorded, home)) = HOMES.lock().expect("resolved homes").get(&key)
             && recorded.elapsed() < HOME_LIFETIME
         {
@@ -277,7 +297,7 @@ impl CacheHost {
             .context("the host did not report its home")
             .and_then(|output| parse_home_output(output, ssh.os));
         if let Ok(home) = &home {
-            remember_home(self.key(), home);
+            remember_home(HomeCacheKey::from(ssh), home);
         }
         Ok((platform, home))
     }
@@ -295,7 +315,6 @@ impl CacheHost {
     pub fn key(&self) -> String {
         match self {
             Self::Local => "local".to_owned(),
-            Self::Ssh(ssh) if ssh.os.is_windows() => format!("ssh-windows:{}", ssh.destination),
             Self::Ssh(ssh) => format!("ssh:{}", ssh.destination),
         }
     }
@@ -376,6 +395,7 @@ mod tests {
     struct Host {
         stdout: Vec<u8>,
         seen: RefCell<Vec<CommandSpec>>,
+        os: SshHostOs,
     }
 
     impl CommandExecutor for Host {
@@ -404,7 +424,7 @@ mod tests {
 
         fn execute(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
             // Whatever reaches the host must be one it accepts.
-            command.refuse_unsupported_host(SshHostOs::Windows)?;
+            command.refuse_unsupported_host(self.os)?;
             self.seen.borrow_mut().push(command.clone());
             Ok(targets::CommandOutput {
                 status: 0,
@@ -429,6 +449,7 @@ mod tests {
         let host = Host {
             stdout: "C:\\Users\\Jörg".as_bytes().to_vec(),
             seen: RefCell::default(),
+            os: SshHostOs::Windows,
         };
         let cache_host = ssh("win-home-test", SshHostOs::Windows);
         let home = cache_host.home(&host).unwrap();
@@ -441,10 +462,10 @@ mod tests {
         // Cached: a second ask runs nothing.
         assert_eq!(cache_host.home(&host).unwrap(), home);
         assert_eq!(host.seen.borrow().len(), 1);
-        // A POSIX host of the same name is another host, and must answer with a POSIX path.
+        // A POSIX host of the same name is another host.
         assert_ne!(
-            cache_host.key(),
-            ssh("win-home-test", SshHostOs::Posix).key()
+            HomeCacheKey::from(cache_host.ssh().unwrap()),
+            HomeCacheKey::from(ssh("win-home-test", SshHostOs::Posix).ssh().unwrap())
         );
         let posix_answer = parse_home_output(
             &targets::CommandOutput {
@@ -473,5 +494,37 @@ mod tests {
         let (platform, answered) = cache_host.platform_and_home(&host).unwrap();
         assert_eq!(platform, HostPlatform::Windows);
         assert_eq!(answered.unwrap(), home);
+    }
+
+    // The same destination reached on another port (or with another identity or
+    // option) is another account: it never shares a cached home.
+    #[test]
+    fn the_same_destination_with_other_ssh_arguments_has_its_own_home() {
+        let on_port = |port: &str, os| {
+            CacheHost::Ssh(SshTarget {
+                destination: "same-name-home-test".into(),
+                ssh_args: vec!["-p".into(), port.into()],
+                os,
+            })
+        };
+        for (os, first, second) in [
+            (SshHostOs::Windows, "C:\\Users\\one", "C:\\Users\\two"),
+            (SshHostOs::Posix, "/home/one", "/home/two"),
+        ] {
+            let host = |home: &str| Host {
+                stdout: home.as_bytes().to_vec(),
+                seen: RefCell::default(),
+                os,
+            };
+            let (one, two) = (host(first), host(second));
+            let a = on_port("2222", os);
+            let b = on_port("2223", os);
+            assert_eq!(a.home(&one).unwrap(), Path::new(first));
+            assert_eq!(b.home(&two).unwrap(), Path::new(second), "{os:?}");
+            // Each is asked once and then answered from its own entry.
+            assert_eq!(a.home(&two).unwrap(), Path::new(first));
+            assert_eq!(b.home(&one).unwrap(), Path::new(second));
+            assert_eq!((one.seen.borrow().len(), two.seen.borrow().len()), (1, 1));
+        }
     }
 }

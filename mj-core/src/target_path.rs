@@ -41,9 +41,16 @@ pub fn validate_host_bare(data_root: &Path, session_id: &str) -> anyhow::Result<
 /// Whether `path` is absolute on this controller or on a session target. For
 /// records and drafts that may name either side, such as a mount source on a
 /// local or an SSH container host; the side that uses the path checks it again.
-/// A Windows drive path counts: it names a Windows SSH target on every controller.
+/// A drive path is not one: a POSIX container mount source or cache directory
+/// must stay a POSIX path on every controller (see [`is_project_absolute`]).
 pub fn is_absolute_on_host_or_target(path: &Path) -> bool {
-    path.is_absolute() || is_absolute(path) || is_windows_absolute(path)
+    path.is_absolute() || is_absolute(path)
+}
+
+/// [`is_absolute_on_host_or_target`], or a Windows drive path: for the paths of
+/// a project, which may live on a Windows SSH target whatever this controller is.
+pub fn is_project_absolute(path: &Path) -> bool {
+    is_absolute_on_host_or_target(path) || is_windows_absolute(path)
 }
 
 /// `path` with `.` removed and `..` resolved lexically, without touching the
@@ -296,5 +303,35 @@ mod normalize_tests {
             Path::new("/cache2/targets"),
             Path::new("/cache")
         ));
+    }
+}
+
+// A POSIX container mount source or cache directory stays a POSIX path on a
+// Linux controller; only a project path may be a Windows drive path.
+#[cfg(all(test, unix))]
+mod posix_controller_tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_path_is_absolute_only_for_a_project() {
+        for path in ["C:/work", r"C:\work", r"C:\"] {
+            let path = Path::new(path);
+            assert!(!is_absolute_on_host_or_target(path), "{path:?}");
+            assert!(is_project_absolute(path), "{path:?}");
+        }
+        assert!(is_absolute_on_host_or_target(Path::new("/work")));
+        assert!(!is_project_absolute(Path::new("work")));
+        let mount = |source: &str| crate::targets::AdditionalMount {
+            source: source.into(),
+            destination: "/mnt/data".into(),
+            access: crate::targets::MountAccess::Ro,
+        };
+        assert!(crate::targets::validate_additional_mounts(&[mount("/work")]).is_ok());
+        for source in ["C:/work", r"C:\work"] {
+            assert!(
+                crate::targets::validate_additional_mounts(&[mount(source)]).is_err(),
+                "{source}"
+            );
+        }
     }
 }

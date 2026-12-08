@@ -8,13 +8,14 @@ pub struct RemoteGitExecutor<'a, E> {
 }
 
 /// A Git command on a Windows host. `cmd.exe` expands `%` even inside double
-/// quotes, and Git formats (`--format=%(objectname)`) contain it, so a command
-/// with a `%` argument or an environment override runs through PowerShell,
-/// whose single-quoted strings are literal; every other command runs directly.
+/// quotes (Git formats such as `--format=%(objectname)` contain it) and cannot
+/// carry a `"`, so a command with either, or an environment override, runs
+/// through PowerShell, which starts Git with the arguments as written; every
+/// other command runs directly. Both leave Git's stdout bytes unchanged.
 fn windows_git_command(ssh: &SshTarget, command: &CommandSpec) -> CommandSpec {
     let mut argv = vec![command.program.clone()];
     argv.extend(command.args.iter().cloned());
-    if command.env.is_empty() && !argv.iter().any(|argument| argument.contains('%')) {
+    if command.env.is_empty() && !argv.iter().any(|argument| argument.contains(['%', '"'])) {
         return ssh_windows_direct_command(SshTrafficClass::Control, ssh, &argv);
     }
     let script = (|| -> Result<String> {
@@ -137,9 +138,13 @@ mod tests {
             ]),
         );
         let script = decode_powershell_command(format.args.last().unwrap()).unwrap();
-        assert!(script.ends_with(
-            "& 'git' 'for-each-ref' '--format=%(objectname)' 'refs/remotes/origin'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
-        ));
+        assert!(script.contains("$__psi.FileName = 'git'"), "{script}");
+        assert!(
+            script.contains(
+                r#"$__psi.Arguments = '"for-each-ref" "--format=%(objectname)" "refs/remotes/origin"'"#
+            ),
+            "{script}"
+        );
 
         let mut with_env = git(&["config", "--list"]);
         with_env
@@ -148,18 +153,21 @@ mod tests {
         let script =
             decode_powershell_command(windows_git_command(&ssh, &with_env).args.last().unwrap())
                 .unwrap();
-        assert!(script.contains("$env:GIT_CONFIG_NOSYSTEM = '1'; & 'git' 'config' '--list'"));
+        assert!(script.contains("$env:GIT_CONFIG_NOSYSTEM = '1'; $__psi = New-Object"));
+        assert!(script.contains(r#"$__psi.Arguments = '"config" "--list"'"#));
 
-        // An argument PowerShell would mangle makes a command that refuses to
-        // run, naming why, instead of one that runs with other arguments.
-        for argument in ["", r#"a"b"#, r"C:\work\"] {
-            let mangled = windows_git_command(&ssh, &git(&["log", "--format=%H", argument]))
-                .purpose("read history");
-            let error = mangled
-                .refuse_unsupported_host(SshHostOs::Windows)
-                .unwrap_err()
-                .to_string();
-            assert!(error.ends_with(": read history"), "{argument:?}: {error}");
-        }
+        // A trailing `\`, an empty argument and a `"` are what `cmd.exe` cannot
+        // carry or PowerShell's own call would mangle: they are started with
+        // `ProcessStartInfo`, quoted as the runtime reads them, and run.
+        let odd = windows_git_command(&ssh, &git(&["log", r"C:\work\repo\", "", r#"a"b"#]));
+        assert!(odd.refuse_unsupported_host(SshHostOs::Windows).is_ok());
+        let script = decode_powershell_command(odd.args.last().unwrap()).unwrap();
+        assert!(
+            script.contains(r#"$__psi.Arguments = '"log" "C:\work\repo\\" "" "a\"b"'"#),
+            "{script}"
+        );
+        // A trailing `\` is doubled on the direct route too, and a drive root keeps its `\`.
+        let root = windows_git_command(&ssh, &git(&["-C", r"C:\", "status"]));
+        assert_eq!(root.args.last().unwrap(), r#""git" "-C" "C:\\" "status""#);
     }
 }
