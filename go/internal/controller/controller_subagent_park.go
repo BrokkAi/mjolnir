@@ -48,17 +48,18 @@ const parkReleaseTimeout time.Duration = 15 * time.Second
 var restartFromParked = workerRestartMessages{Stop: "stop the parked sub-agent's worker", Replace: "install the current Mjolnir worker binary for the parked sub-agent", Start: "start the parked sub-agent's worker", Connect: "connect to the parked sub-agent's worker after starting it", ProjectMemory: "project memory will not be synchronized for the restarted sub-agent", NativeSession: "wait for the parked sub-agent's harness to load its conversation"}
 
 // How one park attempt ended. Only [`ParkOutcome::Parked`] changed anything.
-type ParkOutcome int
+// The type is the child-park machine's (Rust re-exports it here).
+type ParkOutcome = core.ParkOutcome
 
 const (
 	// The worker was stopped and the record says `Parked`.
-	ParkOutcomeParked ParkOutcome = iota
+	ParkOutcomeParked = core.ParkOutcomeParked
 	// The child had work in flight or queued, such as a prompt its parent
 	// sent after the turn ended, so it was left running.
-	ParkOutcomeBusy
+	ParkOutcomeBusy = core.ParkOutcomeBusy
 	// The child is not a running sub-agent any more (it is closing, already
 	// parked, or gone), so there was nothing to park.
-	ParkOutcomeNotRunning
+	ParkOutcomeNotRunning = core.ParkOutcomeNotRunning
 )
 
 // An executor for stopping what a failed unpark started. The unpark's own
