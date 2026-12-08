@@ -87,10 +87,7 @@ impl From<PurgeUntrackedFailure> for ApiFailure {
                 message,
                 handoff: false,
             } => ApiFailure::unavailable(message),
-            // Per-session purge failures are logged by the supervisor, including in batches.
-            PurgeUntrackedFailure::Internal(message) => {
-                ApiFailure::new(StatusCode::INTERNAL_SERVER_ERROR, message)
-            }
+            PurgeUntrackedFailure::Internal(message) => ApiFailure::internal(message),
         }
     }
 }
