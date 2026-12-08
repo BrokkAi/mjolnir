@@ -364,6 +364,9 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
          DROP TRIGGER subagent_accounting_kind_update;
          DROP TABLE subagent_accounting;
          DROP TABLE session_turn_selections;
+         DROP TABLE IF EXISTS github_query_subscriptions;
+         DROP TABLE IF EXISTS github_query_requests;
+         DROP TABLE IF EXISTS github_query_cancellations;
          DROP TABLE IF EXISTS github_watch_subscriptions;
          DROP TABLE IF EXISTS github_watch_self_actions;
          DROP TABLE IF EXISTS github_watch_tool_cursors;
