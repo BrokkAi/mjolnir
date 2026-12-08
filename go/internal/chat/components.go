@@ -34,18 +34,22 @@ func PathFieldPopupRows(input *PathInput) int {
 	return min(rows, 0xFFFF) + 2
 }
 
-// PathFieldRender draws the field with its popup confined to the frame.
-func PathFieldRender[K comparable](frame *Frame, area uv.Rectangle, input *PathInput, form *Form[K], id K) {
-	PathFieldRenderWithin(frame, frame.Area(), area, input, form, id)
+// pathFieldRender is the non-generic body of [PathFieldRender].
+//
+//go:noinline
+func pathFieldRender(frame *Frame, area uv.Rectangle, input *PathInput, form *formCore, id any) {
+	pathFieldRenderWithin(frame, frame.Area(), area, input, form, id)
 }
 
-// PathFieldRenderWithin draws the field with its popup confined to bounds.
+// PathFieldRender draws the field with its popup confined to the frame.
+func PathFieldRender[K comparable](frame *Frame, area uv.Rectangle, input *PathInput, form *Form[K], id K) {
+	pathFieldRender(frame, area, input, &form.core, id)
+}
+
+// pathFieldRenderWithin is the non-generic body of [PathFieldRenderWithin].
 //
-// The popup belongs to the surface that owns the field, so that surface
-// says which rows it can spare: pass the region above a dialog's button row
-// and the popup opens upward, or shrinks, instead of painting over the
-// buttons, the frame, or the screen behind the dialog.
-func PathFieldRenderWithin[K comparable](frame *Frame, bounds uv.Rectangle, area uv.Rectangle, input *PathInput, form *Form[K], id K) {
+//go:noinline
+func pathFieldRenderWithin(frame *Frame, bounds uv.Rectangle, area uv.Rectangle, input *PathInput, form *formCore, id any) {
 	textFieldRenderWithKind(frame, area, &input.TextInput, input.ControlKind(), form, id)
 	if !form.IsFocused(id) {
 		return
@@ -100,6 +104,16 @@ func PathFieldRenderWithin[K comparable](frame *Frame, bounds uv.Rectangle, area
 			frame.RenderWidget(NewParagraph(RawText(waiting)), inner)
 		}
 	}
+}
+
+// PathFieldRenderWithin draws the field with its popup confined to bounds.
+//
+// The popup belongs to the surface that owns the field, so that surface
+// says which rows it can spare: pass the region above a dialog's button row
+// and the popup opens upward, or shrinks, instead of painting over the
+// buttons, the frame, or the screen behind the dialog.
+func PathFieldRenderWithin[K comparable](frame *Frame, bounds uv.Rectangle, area uv.Rectangle, input *PathInput, form *Form[K], id K) {
+	pathFieldRenderWithin(frame, bounds, area, input, &form.core, id)
 }
 
 // PathFieldApply applies a form edit to the path input, dismissing the
