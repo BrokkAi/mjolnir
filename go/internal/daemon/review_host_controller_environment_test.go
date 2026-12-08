@@ -1,0 +1,148 @@
+//go:build unix
+
+// Port of the inline test module `tests` of
+// mj-daemon/src/review_host/controller_environment.rs.
+
+package daemon
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// testRuntimeStateLoadingTheStore is `test_runtime_state_loading_the_store`: a
+// runtime whose controller comes from the real store, for the tests that
+// exercise a daemon operation end to end in an isolated data directory.
+func testRuntimeStateLoadingTheStore(t *testing.T) *RuntimeState {
+	t.Helper()
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remote.Shutdown.Close)
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+}
+
+// Review cleanup keeps the conversations left by suspend-only close while
+// removing newer finished reviewers and preserving their usage accounting.
+// Hard-won: #1612: startup sweep destroyed pre-existing Stopped reviewer records
+func TestReviewCleanupPreservesStoppedReviewersAndRemovesOtherFinishedReviewers(t *testing.T) {
+	const child = "MJ_TEST_REVIEW_CLEANUP"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		directory := t.TempDir()
+		home := filepath.Join(directory, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::review_host::controller_environment::tests", t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "review-cleanup-retention").
+			IsolatedStore(directory).
+			Env(core.SessionIndexEnv, filepath.Join(directory, "sessionwiki")).
+			Env("HOME", home).
+			Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
+			Env("XDG_CONFIG_HOME", filepath.Join(home, ".config")))
+		return
+	}
+	skipWhenUnported(t, func() {
+		store.InstallIsolatedTestWriter()
+		workspace, err := store.CreateWorkspace("Reviewer destroy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		const parentID = "0123456789abcdef0123456789abcdef"
+		const stoppedID = "33333333333333333333333333333333"
+		const reviewerID = "44444444444444444444444444444444"
+		parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+		parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, parentID)}
+		if err := store.SaveSession(&parent); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []struct {
+			id    string
+			state core.SessionState
+		}{{stoppedID, core.SessionStateStopped}, {reviewerID, core.SessionStateError}} {
+			reviewer := runtimeTestSession(entry.id, workspace.ID, entry.state)
+			relation := runtimeTestSubagent(entry.id, parentID)
+			relation.Kind = core.SubagentKindReviewer
+			relation.TaskName = "review"
+			if err := store.SaveSubagentSession(&reviewer, &relation); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		state := testRuntimeStateLoadingTheStore(t)
+		environment := &ControllerEnvironment{runtimeField: new(sessionruntime.OnceLock[*RuntimeState])}
+		environment.runtimeField.Set(state)
+		relations, err := environment.ReviewerChildren()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidates []string
+		for _, relation := range relations {
+			candidates = append(candidates, relation.ChildSessionID)
+		}
+		if !slices.Equal(candidates, []string{reviewerID}) {
+			t.Fatalf("candidates = %v", candidates)
+		}
+
+		// Even a close requested directly must preserve the historical reviewer.
+		for _, closing := range []string{stoppedID, reviewerID, reviewerID} {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			err := environment.CloseChild(ctx, closing)
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		stored, err := store.LoadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stored.Sessions.GetShared(stoppedID); got == nil || got.State != core.SessionStateStopped {
+			t.Fatalf("the stopped reviewer = %v", got)
+		}
+		if !stored.Subagents.ContainsKey(stoppedID) {
+			t.Fatal("the stopped reviewer lost its sub-agent record")
+		}
+		if stored.Sessions.ContainsKey(reviewerID) || stored.Subagents.ContainsKey(reviewerID) {
+			t.Fatal("the finished reviewer was kept")
+		}
+		if !stored.Sessions.ContainsKey(parentID) {
+			t.Fatal("the parent was removed")
+		}
+		database, err := sql.Open("sqlite", store.DatabasePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer database.Close()
+		var accounted int64
+		if err := database.QueryRow(
+			"SELECT COUNT(*) FROM subagent_accounting WHERE child_session_id=?1 AND task_name='review'", reviewerID,
+		).Scan(&accounted); err != nil {
+			t.Fatal(err)
+		}
+		if accounted != 1 {
+			t.Fatalf("accounting rows = %d", accounted)
+		}
+	})
+}

@@ -197,9 +197,17 @@ func serveInner(ctx context.Context, options server.ServerOptions, ready client.
 }
 
 // listenViewer binds the viewer's address, giving up when shutdown wins.
+//
+// An IPv4 address binds an IPv4 socket, as Rust's `bind` does: Go's plain
+// "tcp" turns the IPv4 wildcard into a dual-stack IPv6 one, which would also
+// answer on addresses the configuration did not name.
 func listenViewer(ctx context.Context, address netip.AddrPort) (net.Listener, error) {
+	network := "tcp"
+	if address.Addr().Is4() {
+		network = "tcp4"
+	}
 	var config net.ListenConfig
-	return config.Listen(ctx, "tcp", address.String())
+	return config.Listen(ctx, network, address.String())
 }
 
 // addressInUse is `io::ErrorKind::AddrInUse`.
