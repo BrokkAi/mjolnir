@@ -48,6 +48,8 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 - Observation (review): `history_through >= history_until` is not completion. A full page ending at `history_until` can leave tied items on the next page. Evidence: `history_is_complete_only_after_its_range_is_read_through_ties_at_the_end`.
 
+- Observation (live check): GitHub's issues endpoint returns nothing for a `since` on 1970-01-01, so a history read that began at the epoch found an empty first page, counted it as complete, and stored nothing; a comment on an old issue was then reported as a new issue. Evidence, 2026-12-07: `gh api 'repos/BrokkAi/mjolnir/issues?state=all&sort=updated&direction=asc&per_page=100&since=…'` returned 0 items for `since=1970-01-01T00:00:00Z` and `1970-01-01T00:00:01Z`, and 100 for `1970-01-02T00:00:00Z` and `2007-01-01T00:00:00Z`. The history now starts at `2007-01-01T00:00:00Z`, and the fake server in the tests refuses a 1970-01-01 `since` as GitHub does.
+
 
 ## Decision Log
 
@@ -79,7 +81,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
   Rationale: a separate activation transaction left a window in which an existing item could start to match between the last history page and activation, unreported. One transaction closes it and removes the "known gap" for that window; only changes during the history read itself remain unreported.
   Date/Author: 2026-12-07, Claude (implementer).
 
-- Decision: the history read starts at `1970-01-01T00:00:01Z`, not `00:00:00Z`.
+- Decision (superseded by the live-check observation above: the history starts at `2007-01-01T00:00:00Z`): the history read starts at `1970-01-01T00:00:01Z`, not `00:00:00Z`.
   Rationale: the feed reader steps back one second to overlap its range, so the first request would otherwise ask GitHub for a time before the epoch.
   Date/Author: 2026-12-07, Claude (implementer).
 

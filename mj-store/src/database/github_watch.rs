@@ -638,9 +638,11 @@ pub fn insert_github_query_subscription(
     Ok(subscribed)
 }
 
-/// The first instant the history read asks GitHub for: the epoch, a second in
-/// so the read's one-second overlap stays a valid time.
-const GITHUB_HISTORY_START: &str = "1970-01-01T00:00:01Z";
+/// The first instant the history read asks GitHub for. GitHub's issues
+/// endpoint returns no items for a `since` anywhere on 1970-01-01 (verified
+/// 2026-12-07), so the read starts before GitHub's launch in 2008, which no
+/// item can precede.
+const GITHUB_HISTORY_START: &str = "2007-01-01T00:00:00Z";
 
 /// The session's query subscriptions, each with whether its repository's
 /// history is read, which is the one thing that makes a subscription active.

@@ -2277,9 +2277,12 @@ mod tests {
         assert_eq!(query["sort"], "updated");
         assert_eq!(query["direction"], "asc");
         let page: usize = query["page"].parse().unwrap();
+        // GitHub returns no items for a `since` anywhere on 1970-01-01.
+        let since_epoch_day = query["since"].starts_with("1970-01-01");
         let mut items = data
             .items
             .iter()
+            .filter(|_| !since_epoch_day)
             // GitHub's `since` includes items updated at exactly that time.
             .filter(|item| {
                 !timestamp_precedes(item["updated_at"].as_str().unwrap(), &query["since"])
