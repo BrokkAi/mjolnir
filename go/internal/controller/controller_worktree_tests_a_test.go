@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -14,7 +15,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -609,4 +612,261 @@ func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
 		t.Fatal("the primary checkout got no managed worktree by default")
 	}
 	requireNoError(t, worktreeTestsCleanup(controller, record.ID, executor))
+}
+
+func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
+	directory := t.TempDir()
+	record := RawSessionOn("localhost", directory)
+	explicit := true
+	record.CreateManagedWorktree = &explicit
+	id := record.ID
+	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), record)
+	options, err := controller.ManagedWorktreeOptions("localhost", directory, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if options != (core.ManagedWorktreeOptions{}) {
+		t.Fatalf("options for a plain directory = %+v", options)
+	}
+	_, err = controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
+	requireErrorContains(t, err, "requires a Git project")
+	if _, err := os.Stat(filepath.Join(directory, ".git")); err == nil {
+		t.Fatal("the plain directory became a repository")
+	}
+}
+
+func TestALaunchBaseStartsTheWorktreeAtThatCommit(t *testing.T) {
+	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
+	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_LAUNCH_BASE_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	repository := CommittedRepository(t)
+	root := worktreeTestsCanonical(t, repository)
+	first := store.TestGit(root, []string{"rev-parse", "HEAD"})
+	requireNoError(t, os.WriteFile(filepath.Join(root, "nested/file.txt"), []byte("second\n"), 0o666))
+	store.TestGit(root, []string{"commit", "-am", "second"})
+
+	config := worktreeTestsLocalBareConfig()
+	requireNoError(t, config.Save())
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	executor := core.ProcessExecutor{}
+
+	record := RawSessionOn("localhost", filepath.Join(root, "nested"))
+	record.LaunchBase = ctlStr("HEAD~1")
+	requireNoError(t, store.SaveSession(&record))
+	requireNoError(t, controller.Reload())
+	prepared, err := controller.prepareManagedRawWorktree(record.ID, executor)
+	requireNoError(t, err)
+	if !prepared {
+		t.Fatal("a launch base got no managed worktree")
+	}
+	requireNoError(t, controller.Reload())
+	managed := *worktreeTestsSession(t, controller, record.ID).ManagedWorktree
+	// The revision is resolved once, at creation, and the checkout starts there.
+	if managed.BaseCommit == nil || *managed.BaseCommit != first {
+		t.Fatalf("base commit = %v, want %q", managed.BaseCommit, first)
+	}
+	if got := store.TestGit(managed.WorktreeRoot, []string{"rev-parse", "HEAD"}); got != first {
+		t.Fatalf("HEAD = %q, want %q", got, first)
+	}
+	requireNoError(t, worktreeTestsCleanup(controller, record.ID, executor))
+
+	// A revision the repository does not hold fails provisioning rather than
+	// launching at HEAD and ignoring what the caller asked for.
+	record = RawSessionOn("localhost", filepath.Join(root, "nested"))
+	record.ManagedWorktree = nil
+	record.LaunchBase = ctlStr("no-such-revision")
+	requireNoError(t, store.SaveSession(&record))
+	requireNoError(t, controller.Reload())
+	_, err = controller.prepareManagedRawWorktree(record.ID, executor)
+	if err == nil || !strings.Contains(err.Error(), "resolve the launch base") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// Hard-won: 90fc17a2b: a new clone started from the host's stale cached origin ref.
+func TestANewCloneStartsAtTheRemoteTipTheHostHadNotFetched(t *testing.T) {
+	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
+	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_FETCHES_ORIGIN_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	repository := CommittedRepository(t)
+	root := worktreeTestsCanonical(t, repository)
+	remote := t.TempDir()
+	store.TestGit(remote, []string{"init", "--bare", "--initial-branch=master"})
+	store.TestGit(root, []string{"remote", "add", "origin", remote})
+	store.TestGit(root, []string{"push", "--set-upstream", "origin", "master"})
+	store.TestGit(root, []string{"remote", "set-head", "origin", "master"})
+	store.TestGit(root, []string{"fetch", "origin"})
+	fetchHead, err := os.ReadFile(filepath.Join(root, ".git/FETCH_HEAD"))
+	requireNoError(t, err)
+	hostHead := store.TestGit(root, []string{"rev-parse", "HEAD"})
+	// A teammate pushes after the host's last fetch.
+	teammate := t.TempDir()
+	store.TestGit(teammate, []string{"clone", remote, "."})
+	store.TestGit(teammate, []string{"config", "user.name", "Teammate"})
+	store.TestGit(teammate, []string{"config", "user.email", "teammate@example.invalid"})
+	requireNoError(t, os.WriteFile(filepath.Join(teammate, "nested/file.txt"), []byte("pushed\n"), 0o666))
+	store.TestGit(teammate, []string{"commit", "-am", "pushed"})
+	store.TestGit(teammate, []string{"push"})
+	pushed := store.TestGit(teammate, []string{"rev-parse", "HEAD"})
+
+	config := worktreeTestsLocalBareConfig()
+	requireNoError(t, config.Save())
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	record := RawSessionOn("localhost", filepath.Join(root, "nested"))
+	requireNoError(t, store.SaveSession(&record))
+	requireNoError(t, controller.Reload())
+	prepared, err := controller.prepareManagedRawWorktree(record.ID, git231Executor{})
+	requireNoError(t, err)
+	if !prepared {
+		t.Fatal("the session got no managed worktree")
+	}
+	managed := *worktreeTestsSession(t, controller, record.ID).ManagedWorktree
+	if managed.BaseCommit == nil || *managed.BaseCommit != pushed {
+		t.Fatalf("base commit = %v, want %q", managed.BaseCommit, pushed)
+	}
+	if after, err := os.ReadFile(filepath.Join(root, ".git/FETCH_HEAD")); err != nil || !bytes.Equal(after, fetchHead) {
+		t.Fatalf("FETCH_HEAD changed: %q, %v", after, err)
+	}
+	if got := store.TestGit(managed.WorktreeRoot, []string{"rev-parse", "HEAD"}); got != pushed {
+		t.Fatalf("HEAD = %q, want %q", got, pushed)
+	}
+	// The base reached the source repository, where clone recovery looks for
+	// it, and the host's own branch and files did not move.
+	if got := store.TestGit(root, []string{"rev-parse", "refs/remotes/origin/master"}); got != pushed {
+		t.Fatalf("origin/master = %q, want %q", got, pushed)
+	}
+	if got := store.TestGit(root, []string{"rev-parse", "master"}); got != hostHead {
+		t.Fatalf("master moved to %q", got)
+	}
+	if got := store.TestGit(root, []string{"status", "--porcelain"}); got != "" {
+		t.Fatalf("the host checkout changed: %q", got)
+	}
+	requireNoError(t, worktreeTestsCleanup(controller, record.ID, core.ProcessExecutor{}))
+
+	// A workspace session moving into a checkout gets its clone the same way.
+	requireNoError(t, os.WriteFile(filepath.Join(teammate, "nested/file.txt"), []byte("pushed again\n"), 0o666))
+	store.TestGit(teammate, []string{"commit", "-am", "pushed again"})
+	store.TestGit(teammate, []string{"push"})
+	pushedAgain := store.TestGit(teammate, []string{"rev-parse", "HEAD"})
+	controller.Config.Bundles["project"] = store.LocalBundle(root)
+	workspace := store.CheckpointTestSession("fedcba9876543210fedcba9876543210")
+	workspace.State = core.SessionStateStopped
+	workspace.BundleID = "project"
+	conversion, err := controller.planWorkspaceToRaw(&workspace, "localhost", false, git231Executor{})
+	requireNoError(t, err)
+	if conversion.worktree.BaseCommit == nil || *conversion.worktree.BaseCommit != pushedAgain {
+		t.Fatalf("base commit = %v, want %q", conversion.worktree.BaseCommit, pushedAgain)
+	}
+}
+
+func TestConcurrentSessionStartsFetchOneRepositoryOneAtATime(t *testing.T) {
+	var fetching, most, fetches atomic.Int64
+	executor := &ctlTestExecutor{}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if slices.Contains(command.Args, "fetch") {
+			now := fetching.Add(1)
+			for {
+				seen := most.Load()
+				if now <= seen || most.CompareAndSwap(seen, now) {
+					break
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+			fetching.Add(-1)
+			fetches.Add(1)
+		}
+		return core.CommandOutput{Status: 0, Stdout: []byte("https://example.test/repo.git\n"), Stderr: []byte{}}, nil
+	}
+	repository := "/home/dev/concurrent-fetch-project"
+	var wait sync.WaitGroup
+	var failures [4]error
+	for i := range failures {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository)
+		}()
+	}
+	wait.Wait()
+	for i, err := range failures {
+		if err != nil {
+			t.Fatalf("fetch %d: %v", i, err)
+		}
+	}
+	if got := fetches.Load(); got != 4 {
+		t.Fatalf("fetches = %d, want 4", got)
+	}
+	if got := most.Load(); got != 1 {
+		t.Fatalf("most simultaneous fetches = %d, want 1", got)
+	}
+}
+
+func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
+	type fetchResult struct {
+		err     error
+		fetches [][]string
+	}
+	fetch := func(url string, httpsWorks bool) fetchResult {
+		var mu sync.Mutex
+		var fetches [][]string
+		executor := &ctlTestExecutor{}
+		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if !slices.Contains(command.Args, "fetch") {
+				return core.CommandOutput{Status: 0, Stdout: []byte(url + "\n"), Stderr: []byte{}}, nil
+			}
+			mu.Lock()
+			fetches = append(fetches, slices.Clone(command.Args))
+			mu.Unlock()
+			https := slices.ContainsFunc(command.Args, func(arg string) bool { return strings.Contains(arg, "insteadOf") })
+			if https && httpsWorks {
+				return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
+			}
+			stderr := "publickey"
+			if https {
+				stderr = "https refused"
+			}
+			return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte(stderr)}, nil
+		}
+		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project")
+		mu.Lock()
+		defer mu.Unlock()
+		return fetchResult{err, fetches}
+	}
+
+	for _, url := range []string{"git@github.com:owner/repo.git", "ssh://git@github.com/owner/repo.git"} {
+		result := fetch(url, true)
+		requireNoError(t, result.err)
+		if len(result.fetches) != 2 {
+			t.Fatalf("%s: %d fetches, want 2", url, len(result.fetches))
+		}
+		for _, prefix := range []string{"git@github.com:", "ssh://git@github.com/"} {
+			rewrite := "url.https://github.com/.insteadOf=" + prefix
+			if !slices.Contains(result.fetches[1], rewrite) {
+				t.Fatalf("%s: %q", url, result.fetches[1])
+			}
+		}
+		if last := result.fetches[1][len(result.fetches[1])-1]; last != "origin" {
+			t.Fatalf("%s: the retry ends with %q, want origin", url, last)
+		}
+	}
+
+	// Both failures reach the person, so neither credential problem hides.
+	result := fetch("git@github.com:owner/repo.git", false)
+	if result.err == nil {
+		t.Fatal("two refused fetches succeeded")
+	}
+	if text := result.err.Error(); !strings.Contains(text, "publickey") || !strings.Contains(text, "https refused") {
+		t.Fatalf("%s", text)
+	}
+
+	// Another server's SSH failure is not retried against GitHub.
+	result = fetch("git@gitlab.com:owner/repo.git", true)
+	if result.err == nil || !strings.Contains(result.err.Error(), "publickey") {
+		t.Fatalf("error = %v", result.err)
+	}
+	if len(result.fetches) != 1 {
+		t.Fatalf("%d fetches, want 1", len(result.fetches))
+	}
 }
