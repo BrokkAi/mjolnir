@@ -1,0 +1,421 @@
+// Port of the tests of mj-controller/src/controller/resume/tests.rs whose
+// first call into resume.rs is one of the repository-origin repair, source
+// probe or Move-snapshot functions: the accepted-source repair across a
+// reload, the two configured-source probes, and the persisted steering hold
+// of a direct Move.
+//
+// The helpers carry the `resumeOrigin` prefix because the other units that
+// port tests.rs define the Rust helpers of the same names in their own files.
+
+package controller
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+)
+
+// resumeOriginTestsInChild runs the calling test alone in a child with its own
+// store (Rust: `IsolatedTest::new(..).env(CHILD, "1").isolated_store(..)
+// .run()`) and reports whether this is that child.
+func resumeOriginTestsInChild(t *testing.T, marker string) bool {
+	t.Helper()
+	return checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	})
+}
+
+// resumeOriginSourceExists is the `SourceExists` executor of the Rust tests:
+// every command succeeds and prints nothing.
+func resumeOriginSourceExists() *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
+	}}
+}
+
+func resumeOriginGit(t *testing.T, repository string, arguments ...string) {
+	t.Helper()
+	output, err := checkpoint.SystemGit{}.Run(repository, &checkpoint.GitCommand{Arguments: arguments})
+	requireNoError(t, err)
+	if output.Status != 0 {
+		t.Fatalf("git %q: %s", arguments, strings.ToValidUTF8(string(output.Stderr), "�"))
+	}
+}
+
+func TestRepairingAnAcceptedSourcePreservesRepositoryIdsAndLayoutAcrossReload(t *testing.T) {
+	const child = "MJ_ACCEPTED_SOURCE_REPAIR_TEST_CHILD"
+	if !resumeOriginTestsInChild(t, child) {
+		return
+	}
+	sourceExists := resumeOriginSourceExists()
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	id := "0123456789abcdef0123456789abcdef"
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateStopped
+	archive := WriteNetworkCheckpointArchive(directory, id, 0)
+	session.Checkpoint = &archive
+	bundle := core.ProjectBundle{
+		PrimaryRepo: "project",
+		Repositories: []core.ProjectRepository{{
+			ID:           "project",
+			Github:       ctlStr("acme/original"),
+			Local:        nil,
+			Destination:  "custom-layout",
+			GitRef:       nil,
+			MbxNamespace: nil,
+		}},
+	}
+	project, err := mjimport.Snapshot(&bundle, sourceExists, true)
+	requireNoError(t, err)
+	accepted := project
+	session.Project = &accepted
+	_, err = store.StoreCatalogProject("project", &project, true)
+	requireNoError(t, err)
+	requireNoError(t, store.SaveSession(&session))
+	config := core.DefaultConfig()
+	config.Bundles = map[string]core.ProjectBundle{"project": bundle}
+	requireNoError(t, config.Save())
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert(id, id)
+	state.Sessions.Insert(id, session)
+	controller := &Controller{Config: config, State: state}
+	skipWhenUnported(t, func() {
+		preflight, err := controller.ReplaceResumeRepositoryOrigin(t.Context(), id, "project", "acme/moved", sourceExists)
+		requireNoError(t, err)
+		if _, ready := preflight.(core.ResumeRepositorySourcePreflightReady); !ready {
+			t.Fatalf("preflight = %#v", preflight)
+		}
+	})
+	reloaded, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	if reloaded == nil || reloaded.Project == nil {
+		t.Fatalf("the session lost its accepted project: %#v", reloaded)
+	}
+	repaired := reloaded.Project
+	if repaired.Bundle.PrimaryRepo != "project" {
+		t.Fatalf("primary repository = %q", repaired.Bundle.PrimaryRepo)
+	}
+	if repaired.Bundle.Repositories[0].Destination != "custom-layout" {
+		t.Fatalf("destination = %q", repaired.Bundle.Repositories[0].Destination)
+	}
+	if got := repaired.NetworkSources["project"].FetchURL; got != "https://github.com/acme/moved.git" {
+		t.Fatalf("fetch url = %q", got)
+	}
+	if !reflect.DeepEqual(repaired.Identities, project.Identities) {
+		t.Fatalf("identities = %#v, want %#v", repaired.Identities, project.Identities)
+	}
+}
+
+func TestRepositoryPreflightDistinguishesTheOriginalSourceFromAReusedName(t *testing.T) {
+	skipWhenUnported(t, func() {
+		directory := t.TempDir()
+		origin := filepath.Join(directory, "original")
+		requireNoError(t, os.Mkdir(origin, 0o777))
+		resumeOriginGit(t, origin, "init", "-q", "-b", "main")
+		resumeOriginGit(t, origin, "config", "user.name", "Hel Test")
+		resumeOriginGit(t, origin, "config", "user.email", "hel@example.test")
+		resumeOriginGit(t, origin, "commit", "--allow-empty", "-qm", "base")
+		source := filepath.Join(directory, "source")
+		resumeOriginGit(t, directory, "clone", "-q", origin, "source")
+		resumeOriginGit(t, source, "config", "user.name", "Hel Test")
+		resumeOriginGit(t, source, "config", "user.email", "hel@example.test")
+		resumeOriginGit(t, source, "commit", "--allow-empty", "-qm", "session")
+		snapshot, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, source, &checkpoint.GitCollectionSpec{
+			ID:                  "project",
+			RelativeDestination: "project",
+			History:             checkpoint.GitHistoryModeSessionDelta{},
+			OriginOverride:      nil,
+		})
+		requireNoError(t, err)
+		configured := core.ProjectRepository{
+			ID:           "project",
+			Github:       nil,
+			Local:        &origin,
+			Destination:  "project",
+			GitRef:       nil,
+			MbxNamespace: nil,
+		}
+		archived := checkpoint.CheckpointRepositoryBundle{
+			Metadata:        snapshot.Metadata,
+			CommittedBundle: snapshot.CommittedBundle,
+		}
+		missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, nil)
+		requireNoError(t, err)
+		if found {
+			t.Fatalf("the original source is missing %s", missing)
+		}
+
+		replacement := filepath.Join(directory, "replacement")
+		requireNoError(t, os.Mkdir(replacement, 0o777))
+		resumeOriginGit(t, replacement, "init", "-q", "-b", "main")
+		resumeOriginGit(t, replacement, "config", "user.name", "Hel Test")
+		resumeOriginGit(t, replacement, "config", "user.email", "hel@example.test")
+		resumeOriginGit(t, replacement, "commit", "--allow-empty", "-qm", "different history")
+		configured.Local = &replacement
+		archived = checkpoint.CheckpointRepositoryBundle{
+			Metadata:        snapshot.Metadata,
+			CommittedBundle: snapshot.CommittedBundle,
+		}
+		if _, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, nil); err != nil {
+			t.Fatal(err)
+		} else if !found {
+			t.Fatal("a reused name with different history passed the source check")
+		}
+	})
+}
+
+func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t *testing.T) {
+	skipWhenUnported(t, func() {
+		prerequisite := strings.Repeat("a", 40)
+		head := strings.Repeat("b", 40)
+		branch := "main"
+		archived := checkpoint.CheckpointRepositoryBundle{
+			Metadata: core.RepositoryMetadata{
+				OriginDelta:            nil,
+				ReviewBaselineRef:      nil,
+				ReviewRefsMetadataOnly: false,
+				SavedRefs:              nil,
+				StashStack:             nil,
+				GitOperation:           nil,
+				PushURLs:               nil,
+				RemoteWorkspace:        false,
+				PlainDirectory:         false,
+				ID:                     "project",
+				RelativeDestination:    "project",
+				CheckoutSubdirectory:   nil,
+				Origin:                 "https://github.com/archived/should-not-be-contacted.git",
+				BaseCommit:             prerequisite,
+				HeadCommit:             head,
+				Branch:                 &branch,
+			},
+			CommittedBundle: []byte("# v2 git bundle\n-" + prerequisite + " base\n" + head + " HEAD\n\nPACKnot-read"),
+		}
+		configured := core.ProjectRepository{
+			ID:           "project",
+			Github:       ctlStr("configured/project"),
+			Local:        nil,
+			Destination:  "project",
+			GitRef:       nil,
+			MbxNamespace: nil,
+		}
+		var commands []core.CommandSpec
+		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			commands = append(commands, *command)
+			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
+		}}
+
+		token := "secret-token"
+		if missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, executor, &token); err != nil {
+			t.Fatal(err)
+		} else if found {
+			t.Fatalf("missing commit %s", missing)
+		}
+
+		if len(commands) != 2 {
+			t.Fatalf("commands: %#v", commands)
+		}
+		purposes := []string{commands[0].Purpose, commands[1].Purpose}
+		if !reflect.DeepEqual(purposes, []string{"initialize repository source preflight", "check checkpoint base commit"}) {
+			t.Fatalf("purposes = %q", purposes)
+		}
+		sourceCheck := &commands[1]
+		// Ask real Git which helper answers under the check's own configuration.
+		// A host that rewrites github.com to a mirror makes Git ask about the
+		// mirror; the token must reach only GitHub, and the host's helper must
+		// still answer for the mirror.
+		directory := t.TempDir()
+		configPath := filepath.Join(directory, ".gitconfig")
+		requireNoError(t, os.WriteFile(configPath, []byte("[credential]\n\thelper = \"!f() { echo username=host; echo password=host-helper; }; f\"\n"), 0o666))
+		var configArguments []string
+		for _, argument := range sourceCheck.Args {
+			if argument == "-C" {
+				break
+			}
+			configArguments = append(configArguments, argument)
+		}
+		fill := func(host string) string {
+			command := core.NewCommandSpec("git", append(append([]string{}, configArguments...), "credential", "fill")).
+				WithSensitiveStdin([]byte("protocol=https\nhost=" + host + "\n\n"))
+			command.ClearEnv = true
+			for key, value := range sourceCheck.Env {
+				command.Env[key] = value
+			}
+			command.Env["PATH"] = os.Getenv("PATH")
+			command.Env["HOME"] = directory
+			command.Env["GIT_CONFIG_GLOBAL"] = configPath
+			command.Env["GIT_CONFIG_NOSYSTEM"] = "1"
+			output, err := core.ProcessExecutor{}.Execute(&command)
+			requireNoError(t, err)
+			if output.Status != 0 {
+				t.Fatalf("%s", output.Stderr)
+			}
+			return string(output.Stdout)
+		}
+		// Hard-won: #1460: the base-commit check handed the GitHub token to any host Git asked about.
+		github := fill("github.com")
+		if !strings.Contains(github, "password=secret-token\n") {
+			t.Fatalf("%s", github)
+		}
+		mirror := fill("mirror.example")
+		if !strings.Contains(mirror, "password=host-helper\n") {
+			t.Fatalf("%s", mirror)
+		}
+		if strings.Contains(mirror, "secret-token") {
+			t.Fatalf("%s", mirror)
+		}
+		if got := sourceCheck.Env["GIT_NO_LAZY_FETCH"]; got != "1" {
+			t.Fatalf("GIT_NO_LAZY_FETCH = %q", got)
+		}
+		if got := sourceCheck.Env["GIT_TERMINAL_PROMPT"]; got != "0" {
+			t.Fatalf("GIT_TERMINAL_PROMPT = %q", got)
+		}
+		if got := sourceCheck.Args[len(sourceCheck.Args)-1]; got != prerequisite {
+			t.Fatalf("last argument = %q", got)
+		}
+		for _, argument := range sourceCheck.Args {
+			if strings.Contains(argument, "archived") {
+				t.Fatalf("the check contacted the archived origin: %q", argument)
+			}
+		}
+	})
+}
+
+// resumeOriginClaudePriorSnapshot is `claude_prior_snapshot`.
+func resumeOriginClaudePriorSnapshot() core.CanonicalSessionSnapshot {
+	bodies := []core.CanonicalTranscriptBody{
+		core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"text":"work","type":"text"}`)}},
+		core.CanonicalTranscriptBodyTool{
+			Call:            json.RawMessage(`{"kind":"execute","status":"completed","title":"Run","toolCallId":"tool-a"}`),
+			TerminalOutputs: nil,
+			TerminalRefs:    nil,
+			Presentation:    nil,
+		},
+	}
+	transcriptItems := make([]core.CanonicalTranscriptItem, 0, len(bodies))
+	for index, body := range bodies {
+		transcriptItems = append(transcriptItems, core.CanonicalTranscriptItem{
+			StableID:                  "entry-" + string(rune('0'+index)),
+			Position:                  uint64(index) + 1,
+			LatestContentEventOrdinal: nil,
+			CreatedAtMs:               1_767_225_000_000,
+			LastChangedAtMs:           1_767_225_000_000,
+			Body:                      body,
+		})
+	}
+	return core.CanonicalSessionSnapshot{
+		EventFrontier:       10,
+		EventFrontierDigest: strings.Repeat("a", 64),
+		Session: core.CanonicalSessionState{
+			Execution:        core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle},
+			LastActivityAtMs: nil,
+			SessionTitle:     nil,
+			Configuration:    core.SessionConfiguration{},
+		},
+		Transcript:    transcriptItems,
+		QueuedPrompts: []core.CanonicalQueuedPrompt{},
+	}
+}
+
+// resumeOriginMissingNativeHistorySession is `missing_native_history_session`.
+func resumeOriginMissingNativeHistorySession(t *testing.T, directory string, sessionID string) (core.SessionRecord, string) {
+	t.Helper()
+	checkout := filepath.Join(directory, "retained checkout")
+	requireNoError(t, os.MkdirAll(checkout, 0o777))
+	root := filepath.Join("/worker roots", sessionID)
+	session := store.CheckpointTestSession(sessionID)
+	session.State = core.SessionStateError
+	session.NativeSessionID = ctlStr("missing-native-thread")
+	session.Checkpoint = nil
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	session.TargetTemplateID = "local-bare"
+	session.ProjectDirectory = &checkout
+	session.LastProfile = "codex"
+	return session, checkout
+}
+
+func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
+	const child = "MJ_TEST_HOLD_RECOVERY_CHILD"
+	if !resumeOriginTestsInChild(t, child) {
+		return
+	}
+	installIsolatedWriter(t)
+	steering := core.CanonicalUncertainSteering{
+		CommandID:      "steer",
+		ActivePromptID: "active",
+		QueuedPromptID: "mailbox-wake-held",
+		Message:        ctlStr("delivery uncertain"),
+	}
+	snapshot := core.MoveSourceSnapshot{
+		ArchivePath: "source.zip",
+		Sha256:      "digest",
+		Manifest:    nil,
+		QueuedPrompts: []core.CanonicalQueuedPrompt{{
+			CommandID:  "mailbox-wake-held",
+			Content:    []json.RawMessage{json.RawMessage(`{"text":"held","type":"text"}`)},
+			QueuedAtMs: 1,
+		}},
+		Mailbox:           nil,
+		UncertainSteering: &steering,
+	}
+	stored, err := json.Marshal(snapshot)
+	requireNoError(t, err)
+	var recovered core.MoveSourceSnapshot
+	requireNoError(t, json.Unmarshal(stored, &recovered))
+	canonical := resumeOriginClaudePriorSnapshot()
+	applyMoveSourceSnapshot(&canonical, &recovered)
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, checkpoint.QueueRestorePolicyDefer)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(seed.UncertainSteering, &steering) {
+		t.Fatalf("uncertain steering = %#v", seed.UncertainSteering)
+	}
+	if !reflect.DeepEqual(seed.QueuedPrompts, snapshot.QueuedPrompts) {
+		t.Fatalf("queued prompts = %#v", seed.QueuedPrompts)
+	}
+	// The rest runs the parent repair of resume/repair.rs.
+	skipWhenUnported(t, func() {
+		directory := t.TempDir()
+		sessionID := "0123456789abcdef0123456789abcdef"
+		session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+		requireNoError(t, store.SaveSession(&session))
+		projection, err := transcript.MaterializedSessionFromCanonical(sessionID, &canonical)
+		requireNoError(t, err)
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		restored, lost, err := currentParentProjection(sessionID, &canonical, checkpoint.QueueRestorePolicyRestore)
+		requireNoError(t, err)
+		if len(lost) != 0 {
+			t.Fatalf("lost = %q", lost)
+		}
+		if !reflect.DeepEqual(restored.QueuedPrompts, canonical.QueuedPrompts) {
+			t.Fatalf("queued prompts = %#v", restored.QueuedPrompts)
+		}
+		if !reflect.DeepEqual(restored.UncertainSteering, canonical.UncertainSteering) {
+			t.Fatalf("uncertain steering = %#v", restored.UncertainSteering)
+		}
+		discarded, _, err := currentParentProjection(sessionID, &canonical, checkpoint.QueueRestorePolicyDiscard)
+		requireNoError(t, err)
+		if discarded.UncertainSteering != nil {
+			t.Fatalf("uncertain steering = %#v", discarded.UncertainSteering)
+		}
+		withoutHeld := canonical
+		withoutHeld.QueuedPrompts = []core.CanonicalQueuedPrompt{}
+		projection, err = transcript.MaterializedSessionFromCanonical(sessionID, &withoutHeld)
+		requireNoError(t, err)
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		removed, _, err := currentParentProjection(sessionID, &canonical, checkpoint.QueueRestorePolicyRestore)
+		requireNoError(t, err)
+		if removed.UncertainSteering != nil {
+			t.Fatalf("uncertain steering = %#v", removed.UncertainSteering)
+		}
+	})
+}
