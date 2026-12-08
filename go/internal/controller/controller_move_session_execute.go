@@ -28,10 +28,7 @@ func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdm
 	if operation.InPlace && c.State.Sessions.Index(id).State == core.SessionStateParked {
 		return c.executeParkedInPlaceMove(ctx, admission, operation, executor)
 	}
-	var retained *store.WorkerPermit
-	if permit, ok := sourceRelay.owner(); ok {
-		retained = &permit
-	}
+	retained := sourceRelay.owner()
 	admissionID := operation.Selection.SessionID
 	_, err := store.RunWithOwner(ctx, admission, admissionID, "execute move", executor, retained,
 		func(ctx context.Context) (struct{}, error) {
