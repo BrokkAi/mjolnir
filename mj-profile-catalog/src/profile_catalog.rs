@@ -114,6 +114,8 @@ struct HomeFiles {
 struct ProbeOutcome {
     choices: ProfileConfig,
     home_digest: Option<[u8; 32]>,
+    probed: bool,
+    failure: Option<AttemptError>,
 }
 
 /// Delays before the owner of a failed entry tries again. Every attempt
@@ -207,6 +209,8 @@ struct Inner {
     /// Probes replacing out-of-date ready entries, which stay served
     /// until a probe succeeds.
     refreshing: BTreeMap<CacheKey, Attempt>,
+    /// Last reported failure, retained across retries and refreshes.
+    reported_failures: BTreeMap<CacheKey, Arc<str>>,
     /// The catalog-input state of each watched home, a pure polling
     /// optimization: content hashes are reused while a file's stat holds,
     /// so a pass that no edit touched reads no file.
@@ -227,6 +231,29 @@ struct Inner {
 }
 
 impl Inner {
+    fn report_probe(&mut self, key: &CacheKey, error: Option<&AttemptError>) {
+        let definition = &self.definitions[&key.0];
+        let profile = &definition.id;
+        let harness = definition.config.profiles[profile].kind;
+        match error {
+            Some(error) => {
+                let previous = self
+                    .reported_failures
+                    .insert(key.clone(), error.message.clone());
+                if previous.as_deref() == Some(error.message.as_ref()) {
+                    tracing::debug!(%profile, ?harness, model = ?key.1, error = %error.message, "profile discovery still failing");
+                } else if error.retryable {
+                    tracing::warn!(%profile, ?harness, model = ?key.1, error = %error.message, "profile discovery failed");
+                } else {
+                    tracing::info!(%profile, ?harness, model = ?key.1, error = %error.message, "profile capabilities stay unknown");
+                }
+            }
+            None if self.reported_failures.remove(key).is_some() => {
+                tracing::info!(%profile, ?harness, model = ?key.1, "profile discovery recovered");
+            }
+            None => {}
+        }
+    }
     /// Whether background work (periodic refresh, home watching) may probe
     /// `definition`'s profile. A retained definition keeps the configuration
     /// it was built from, so ask the live one: disabling a profile ends its
@@ -1316,6 +1343,16 @@ impl ProfileCatalog {
                 return;
             }
             inner.refreshing.remove(&key);
+            if let Some(result) = &result {
+                match result {
+                    Ok(outcome) if outcome.failure.is_some() => {
+                        inner.report_probe(&key, outcome.failure.as_ref())
+                    }
+                    Ok(outcome) if outcome.probed => inner.report_probe(&key, None),
+                    Err(error) => inner.report_probe(&key, Some(error)),
+                    _ => {}
+                }
+            }
             let outcome = match result {
                 Some(Ok(outcome)) => outcome,
                 Some(Err(error)) => {
@@ -1431,6 +1468,7 @@ impl ProfileCatalog {
                     Ok::<_, anyhow::Error>(crate::profile_config::Discovery {
                         choices,
                         probed: true,
+                        failure: None,
                     })
                 }
                 .boxed()
@@ -1468,6 +1506,11 @@ impl ProfileCatalog {
             Ok(ProbeOutcome {
                 choices: discovery.choices,
                 home_digest,
+                probed: discovery.probed,
+                failure: discovery
+                    .failure
+                    .as_ref()
+                    .map(|error| AttemptError::new(error, digest_at_start)),
             })
         }
         .boxed()
@@ -1507,6 +1550,14 @@ impl ProfileCatalog {
                         .is_some_and(|entry| entry.owns(&attempt))
                     {
                         return;
+                    }
+                    match &result {
+                        Ok(outcome) if outcome.failure.is_some() => {
+                            inner.report_probe(&key, outcome.failure.as_ref())
+                        }
+                        Ok(outcome) if outcome.probed => inner.report_probe(&key, None),
+                        Err(error) => inner.report_probe(&key, Some(error)),
+                        _ => {}
                     }
                     match &result {
                         Ok(outcome) => {
@@ -1553,12 +1604,6 @@ impl ProfileCatalog {
                                     retry_at,
                                 },
                             );
-                            let profile = &inner.definitions[&key.0].id;
-                            if *retryable {
-                                tracing::warn!(%profile, model = ?key.1, error = %message, "profile capability hydration failed; retrying with backoff");
-                            } else {
-                                tracing::info!(%profile, model = ?key.1, error = %message, "profile capabilities stay unknown");
-                            }
                         }
                     }
                 }
@@ -4094,13 +4139,23 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1, "no background retry");
+        let key = (config.profiles["parent"].capabilities_key("parent"), None);
+        let first = catalog.lock().reported_failures[&key].clone();
+        assert!(
+            catalog
+                .fetch_settled(&config, "parent", None)
+                .await
+                .is_err()
+        );
+        assert_eq!(catalog.lock().reported_failures[&key], first);
 
         failing.store(false, Ordering::SeqCst);
         catalog
             .fetch_settled(&config, "parent", None)
             .await
             .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(!catalog.lock().reported_failures.contains_key(&key));
     }
 
     // Hard-won: a5eb2adae: re-enabling a profile kept its failed entry with no supervisor to retry it.

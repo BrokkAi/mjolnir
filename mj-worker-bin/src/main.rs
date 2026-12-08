@@ -686,6 +686,7 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    let discovery = matches!(&args.command, WorkerCommand::DiscoverConfig { .. });
     let root_owner = match &args.command {
         WorkerCommand::Run { root, .. } => {
             #[cfg(unix)]
@@ -755,6 +756,9 @@ fn main() -> Result<()> {
         record_worker_exit(owner, &result);
     }
     drop(runtime);
+    if discovery && result.is_err() {
+        std::process::exit(1);
+    }
     if let Err(error) = &result
         && let Some(refusal) = error.downcast_ref::<ExportRefused>()
     {

@@ -341,7 +341,6 @@ fn preserve_discovery(
             CleanupResult::Runtime(Err(cause)) => {
                 // The bridge's raw stderr is for the log; the caller gets
                 // the cause alone.
-                tracing::warn!(error = %acp::worker_exit_reason(&cause), "profile discovery harness failed");
                 let mut reason = acp::worker_exit_cause(&cause);
                 if !warning.is_empty() && !reason.contains(&warning) {
                     reason = format!("{warning}: {reason}");

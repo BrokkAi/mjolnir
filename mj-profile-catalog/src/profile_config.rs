@@ -294,7 +294,7 @@ where
         let _cancel_on_drop = CancelOnDrop(cancelled.clone());
         let job_cancelled = cancelled.clone();
         let mut task = mj_core::runtime::spawn_blocking(move || job(job_cancelled));
-        let result = tokio::select! {
+        tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
                 cancelled.store(true, std::sync::atomic::Ordering::Release);
@@ -306,17 +306,7 @@ where
             }
             result = &mut task => result,
         }
-        .context("profile discovery task panicked")?;
-        match &result {
-            Err(error) if discovery_is_unsupported(error) => {
-                tracing::debug!(error = %format!("{error:#}"), "profile discovery unsupported");
-            }
-            Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "profile discovery failed");
-            }
-            Ok(_) => {}
-        }
-        result
+        .context("profile discovery task panicked")?
     })
     .await
     .context("profile discovery supervisor panicked")?
@@ -448,6 +438,7 @@ fn discover_blocking(
 pub struct Discovery {
     pub choices: ProfileConfig,
     pub probed: bool,
+    pub failure: Option<anyhow::Error>,
 }
 
 fn discover_with_provenance(
@@ -476,6 +467,7 @@ fn discover_with_provenance(
         return Ok(Discovery {
             choices: probe_profile(profile_id, profile, environment, model, cancelled)?,
             probed: true,
+            failure: None,
         });
     }
     let fingerprint = fingerprint(profile);
@@ -547,6 +539,7 @@ fn resolve_cached_discovery(
         return Ok(Discovery {
             choices: choices.clone(),
             probed: false,
+            failure: None,
         });
     }
     match probe() {
@@ -555,18 +548,15 @@ fn resolve_cached_discovery(
             Ok(Discovery {
                 choices,
                 probed: true,
+                failure: None,
             })
         }
         Err(error) => match cached {
-            Some(choices) => {
-                if !discovery_is_unsupported(&error) {
-                    tracing::warn!(error = %format!("{error:#}"), "profile discovery failed; serving out-of-date cached choices");
-                }
-                Ok(Discovery {
-                    choices,
-                    probed: false,
-                })
-            }
+            Some(choices) => Ok(Discovery {
+                choices,
+                probed: false,
+                failure: Some(error),
+            }),
             None => Err(error),
         },
     }
@@ -678,8 +668,6 @@ fn probe_profile(
         // The worker's stderr is its log, which may hold raw harness output;
         // it stays here. What reaches a client is the cause the worker
         // printed on stdout.
-        let diagnostics = String::from_utf8_lossy(&output.stderr);
-        tracing::warn!(harness = ?profile.kind, diagnostics = %diagnostics.trim(), "profile discovery worker failed");
         bail!(
             "profile discovery failed: {}",
             discovery_failure_summary(&output.stdout, &output.stderr)
@@ -1600,6 +1588,7 @@ mod tests {
         .unwrap();
         assert_eq!(served.choices, cached);
         assert!(!served.probed);
+        assert_eq!(served.failure.unwrap().to_string(), "provider offline");
     }
 
     /// Muse models and efforts change server-side without a managed-pin bump,
