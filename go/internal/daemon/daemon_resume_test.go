@@ -7,12 +7,21 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // preemptActiveLifecycle is `RuntimeState::preempt_active_lifecycle`, a
@@ -222,4 +231,536 @@ func TestForceDestructionPreemptionTimesOutWithoutDestroying(t *testing.T) {
 		}
 		return struct{}{}
 	})
+}
+
+// resumeInIsolatedParkedTest is `in_isolated_parked_test`: it runs the calling
+// test alone in a child with its own store, session index and home, and
+// reports whether the caller is that child (the caller returns when it is
+// not).
+func resumeInIsolatedParkedTest(t *testing.T) bool {
+	t.Helper()
+	const child = "MJ_TEST_PARKED_SUBAGENT_DAEMON_CHILD"
+	if _, isChild := os.LookupEnv(child); isChild {
+		return true
+	}
+	directory := t.TempDir()
+	home := filepath.Join(directory, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+		Env(child, "1").
+		IsolatedStore(directory).
+		Env(core.SessionIndexEnv, filepath.Join(directory, "sessionwiki")).
+		Env("HOME", home).
+		Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
+		Env("XDG_CONFIG_HOME", filepath.Join(home, ".config")))
+	return false
+}
+
+// resumeStoreRuntimeWithManager is `store_runtime_with_manager`: a runtime
+// whose controller comes from the real store, over a remote session manager
+// that serves the given sessions.
+func resumeStoreRuntimeWithManager(t *testing.T, ids ...string) (*RuntimeState, *testRemoteManager) {
+	t.Helper()
+	manager := newTestRemoteManager(t, ids...)
+	gate := manager.control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(manager.control, gate)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtimeStateNewWithControllerLoader(manager.control, loaded, gate, upgrades.Observer(), nil, controller.ControllerLoad), manager
+}
+
+// resumeMust fails the test on an error Rust's `unwrap()` turns into a panic.
+func resumeMust(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resumeSaveSession is `mj_controller::database::save_session(&session).unwrap()`.
+func resumeSaveSession(t *testing.T, session *core.SessionRecord) {
+	t.Helper()
+	resumeMust(t, store.SaveSession(session))
+}
+
+// resumeSaveLifecycleSession is `save_lifecycle_session(&session).unwrap()`.
+func resumeSaveLifecycleSession(t *testing.T, session *core.SessionRecord) {
+	t.Helper()
+	resumeMust(t, store.SaveLifecycleSession(session))
+}
+
+// resumeRegisterSubagent is `register_subagent_with_startup(&session,
+// &relation, vec![], None, None, own_environment).unwrap()`.
+func resumeRegisterSubagent(t *testing.T, session *core.SessionRecord, relation core.SubagentRecord, ownEnvironment bool) {
+	t.Helper()
+	resumeMust(t, store.RegisterSubagentWithStartup(session, &relation, nil, nil, nil, ownEnvironment))
+}
+
+// resumeDurableState is `load_session_state(id).unwrap()`.
+func resumeDurableState(t *testing.T, sessionID string) (core.SessionState, bool) {
+	t.Helper()
+	state, found, err := store.LoadSessionState(sessionID)
+	resumeMust(t, err)
+	return state, found
+}
+
+// resumeDurableRecord is `read_durable_session_record(id).unwrap()`.
+func resumeDurableRecord(t *testing.T, sessionID string) *core.SessionRecord {
+	t.Helper()
+	record, err := store.ReadDurableSessionRecord(sessionID)
+	resumeMust(t, err)
+	return record
+}
+
+// resumeRequest is the `ResumeSessionRequest` of a session with nothing
+// changed from its record.
+func resumeRequest(sessionID string, workspaceID string, profileID string, targetTemplateID string) client.ResumeSessionRequest {
+	return client.ResumeSessionRequest{
+		SessionID:        sessionID,
+		WorkspaceID:      workspaceID,
+		ProfileID:        profileID,
+		TargetTemplateID: targetTemplateID,
+	}
+}
+
+// resumeWaitConnected is the wait `tokio::time::timeout(5 s, ...)` makes for
+// the session manager to hold a connected view of the session.
+func resumeWaitConnected(t *testing.T, manager *testRemoteManager, sessionID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		handle, err := manager.control.FindSession(ctx, sessionID)
+		resumeMust(t, err)
+		if handle != nil && handle.CurrentView().Connected {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("session %s did not become connected in the session manager", sessionID)
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+func TestAttachedRunningSessionSkipsTargetLossClassification(t *testing.T) {
+	isolateTestStore(t)
+	manager := newTestRemoteManager(t, "session-1")
+	if err := manager.publisher.Publish(t.Context(), "session-1", client.ManagedSessionView{Connected: true}); err != nil {
+		t.Fatal(err)
+	}
+	resumeWaitConnected(t, manager, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	// This target is deliberately absent. Querying it would fail, so None
+	// proves attachment short-circuited before target classification.
+	session := runtimeTestSession("session-1", "workspace", core.SessionStateRunning)
+	_, found, err := state.inspectDisconnectedTarget(t.Context(), &session, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("an attached session was classified as having lost its target")
+	}
+}
+
+func TestAttachedChildPreventsOwnerTargetLoss(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Shared host")
+	resumeMust(t, err)
+	owner := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateRunning)
+	machine, err := core.NewMachineID("gone")
+	resumeMust(t, err)
+	owner.MachineID = &machine
+	owner.Target = core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/workspace/" + owner.ID}
+	resumeSaveSession(t, &owner)
+	child := owner
+	child.ID = "22222222222222222222222222222222"
+	child.Target = core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/workspace/" + child.ID}
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, owner.ID), false)
+	state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+	if err := manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}); err != nil {
+		t.Fatal(err)
+	}
+	resumeWaitConnected(t, manager, child.ID)
+	attached, err := state.lossAffectedWorkerIsAttached(t.Context(), owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !attached {
+		t.Fatal("a connected child of the owner is not an attached worker of its placement")
+	}
+	_, found, err := state.inspectDisconnectedTarget(t.Context(), &owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("an owner with an attached child was classified as having lost its target")
+	}
+}
+
+func TestRunningLocalResumeSucceedsWhileWorkerReconnects(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Reconnecting local")
+	resumeMust(t, err)
+	session := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &session)
+	state, _ := resumeStoreRuntimeWithManager(t, "other-session")
+	if err := state.ResumeSession(t.Context(), resumeRequest(session.ID, workspace.ID, "missing-profile", "missing-target")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDisconnectedLocalResumeDoesNotReturnEarly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Disconnected local")
+	resumeMust(t, err)
+	session := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateDisconnected)
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.ResumeSession(t.Context(), resumeRequest(session.ID, workspace.ID, "missing-profile", "missing-target"))
+	if err == nil {
+		t.Fatal("resume should reach preflight, not return success for a disconnected local session")
+	}
+}
+
+// Hard-won: 41e5b2ddd: a phone Resume could outlive cancellation while queued for workspace admission.
+func TestCancellingResumeRetiresItsWorkspaceWaitWithoutAdmission(t *testing.T) {
+	isolateTestStore(t)
+	state := testRuntimeState(t)
+	workspaceID := "resume-cancellation"
+	closing := state.workspaceResumeGate(workspaceID)
+	closing.Lock()
+	defer closing.Unlock()
+	control := NewLifecycleControl()
+	resumed := make(chan error, 1)
+	go func() {
+		_, err := state.startResumeSession(t.Context(), client.ResumeSessionRequest{
+			SessionID:        "waiting-resume",
+			WorkspaceID:      workspaceID,
+			ProfileID:        "profile",
+			TargetTemplateID: "target",
+		}, control)
+		resumed <- err
+	}()
+	// The resume waits for the workspace admission the close holds.
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-resumed:
+		t.Fatalf("a resume ended while the workspace admission was held: %v", err)
+	default:
+	}
+	if !control.RequestCancel("phone cancellation") {
+		t.Fatal("the cancel was refused")
+	}
+	select {
+	case err := <-resumed:
+		if err == nil {
+			t.Fatal("cancelled Resume admitted a lifecycle")
+		}
+		if !strings.Contains(errorChainText(err), "cancelled before workspace admission") {
+			t.Fatalf("resume error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled Resume did not end")
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		if len(owner.lifecycle) != 0 {
+			t.Errorf("lifecycles left behind: %d", len(owner.lifecycle))
+		}
+		return struct{}{}
+	})
+}
+
+// Resuming a stopped borrower attaches it to its owner's checkout, so it
+// takes the registration gate's read side: refused while a repair holds the
+// gate, and not refused otherwise (here it goes on and stops at the test
+// store's missing target).
+func TestResumingAStoppedBorrowerWaitsOutARepairOfItsWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	const child = "MJ_TEST_RESUME_BORROWER_DURING_REPAIR"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		directory := t.TempDir()
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			IsolatedStore(directory))
+		return
+	}
+	installIsolatedWriter(t)
+	parent := "resume-owner"
+	borrower := "resume-borrower"
+	parentRecord := runtimeTestSession(parent, "default", core.SessionStateRunning)
+	resumeSaveSession(t, &parentRecord)
+	session := runtimeTestSession(borrower, "default", core.SessionStateStopped)
+	session.Target = nil
+	resumeRegisterSubagent(t, &session, runtimeTestSubagent(borrower, parent), false)
+	state := testRuntimeStateLoadingTheStore(t)
+	request := func() client.ResumeSessionRequest {
+		return resumeRequest(borrower, session.WorkspaceID, session.LastProfile, session.TargetTemplateID)
+	}
+	gate := state.borrowerRegistrationGate(borrower)
+	if gate == nil {
+		t.Fatal("a borrower has a registration gate")
+	}
+	if _, acquired := gate.TryLock(); !acquired {
+		t.Fatal("the repair could not take the registration gate")
+	}
+	err := state.ResumeSession(t.Context(), request())
+	if err == nil || !strings.Contains(errorChainText(err), "suspend blockers are being repaired") {
+		t.Fatalf("resume during a repair = %v", err)
+	}
+	gate.Unlock()
+	err = state.ResumeSession(t.Context(), request())
+	if err == nil {
+		t.Fatal("resume of a borrower without a target should fail at the test store's missing target")
+	}
+	if strings.Contains(errorChainText(err), "suspend blockers are being repaired") {
+		t.Fatalf("resume after the repair = %v", err)
+	}
+}
+
+func TestArchiveParentWaitsForStoppedChild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	workspace, err := store.CreateWorkspace("Archive children")
+	resumeMust(t, err)
+	parentID := "11111111111111111111111111111111"
+	childID := "22222222222222222222222222222222"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	archive := filepath.Join(root, "checkpoint.zip")
+	resumeMust(t, os.WriteFile(archive, []byte("recovery"), 0o666))
+	parent.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath: archive,
+		Sha256:      strings.Repeat("a", 64),
+		CreatedAt:   "2026-01-01T00:00:00Z",
+	}
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession(childID, workspace.ID, core.SessionStateRunning)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, parentID), false)
+	parent.State = core.SessionStateStopped
+	child.State = core.SessionStateStopped
+	resumeSaveLifecycleSession(t, &parent)
+	resumeSaveLifecycleSession(t, &child)
+	state := testRuntimeStateLoadingTheStore(t)
+	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	if recovered, err := os.ReadFile(archive); err != nil || string(recovered) != "recovery" {
+		t.Fatalf("the parent's archive = %q, %v", recovered, err)
+	}
+	if resumeDurableRecord(t, parentID) == nil {
+		t.Fatal("the parent was archived before its child")
+	}
+	resumeMust(t, state.archiveStoppedSession(t.Context(), childID))
+	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	if resumeDurableRecord(t, parentID) != nil {
+		t.Fatal("the parent was not archived after its child")
+	}
+	if _, err := os.Stat(archive); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the archived parent's checkpoint still exists: %v", err)
+	}
+}
+
+func TestArchiveRefusesParentWithLiveOrResumeEligibleOwnedChild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Archive protection")
+	resumeMust(t, err)
+	parentID := "11111111111111111111111111111111"
+	childID := "22222222222222222222222222222222"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession(childID, workspace.ID, core.SessionStateRunning)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, parentID), true)
+	parent.State = core.SessionStateStopped
+	resumeSaveLifecycleSession(t, &parent)
+	state := testRuntimeStateLoadingTheStore(t)
+	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	child.State = core.SessionStateStopped
+	resumeSaveLifecycleSession(t, &child)
+	resumeMust(t, store.SetSubagentResumeWithParent(childID, true))
+	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	if err := state.archiveStoppedSession(t.Context(), childID); err == nil {
+		t.Fatal("a child its parent resumes with was archived")
+	}
+	for _, id := range []string{parentID, childID} {
+		if got, found := resumeDurableState(t, id); !found || got != core.SessionStateStopped {
+			t.Fatalf("session %s state = %v (found %v), want Stopped", id, got, found)
+		}
+	}
+	// Even after the owning child is manually stopped (resume_with_parent = false),
+	// its foreign-key subagent_sessions row still references the parent, so archive
+	// must keep the parent intact until the child is removed first.
+	resumeMust(t, store.SetSubagentResumeWithParent(childID, false))
+	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	if got, found := resumeDurableState(t, parentID); !found || got != core.SessionStateStopped {
+		t.Fatalf("parent state = %v (found %v), want Stopped", got, found)
+	}
+}
+
+// Hard-won: #1739: archive could remove the only recovery copy after the source disappeared.
+func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Rust test is unix only")
+	}
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	workspace, err := store.CreateWorkspace("Archive recovery")
+	resumeMust(t, err)
+	id := "11111111111111111111111111111111"
+	session := runtimeTestSession(id, workspace.ID, core.SessionStateStopped)
+	source := filepath.Join(root, "missing-source")
+	session.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindWorktree,
+		SourceProjectDirectory: source,
+		SourceRepository:       source,
+		WorktreeRoot:           filepath.Join(source, ".mj/worktrees", id),
+		Branch:                 "mj/" + id,
+		Target:                 core.ManagedWorktreeTargetLocal{},
+	}
+	archive := filepath.Join(root, "checkpoint.hel.zip")
+	resumeMust(t, os.WriteFile(archive, []byte("recovery data"), 0o666))
+	session.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath: archive,
+		Sha256:      strings.Repeat("a", 64),
+		CreatedAt:   "2026-01-01T00:00:00Z",
+	}
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx := t.Context()
+	archiveRecovery := func() string {
+		t.Helper()
+		data, err := os.ReadFile(archive)
+		resumeMust(t, err)
+		return string(data)
+	}
+	refusalCode := func(err error) string {
+		t.Helper()
+		refusal, refused := core.RefusalOf(err)
+		if !refused {
+			t.Fatalf("archive error %v is not a refusal", err)
+		}
+		code, _ := refusal.Code()
+		return code
+	}
+	loadSessions := func() controller.Controller {
+		t.Helper()
+		loaded, err := controller.ControllerLoad()
+		resumeMust(t, err)
+		return loaded
+	}
+	err = state.archiveStoppedSession(ctx, id)
+	if err == nil || refusalCode(err) != controller.ArchiveRecoveryRefusal {
+		t.Fatalf("archive of a session whose repository is missing = %v", err)
+	}
+	if got := archiveRecovery(); got != "recovery data" {
+		t.Fatalf("recovery archive = %q", got)
+	}
+	saved := loadSessions()
+	if lastError := saved.State.Sessions.GetShared(id).LastError; lastError == nil || !strings.Contains(*lastError, "Restore the repository") {
+		t.Fatalf("last error = %v", lastError)
+	}
+	resumeMust(t, os.MkdirAll(filepath.Join(source, ".mj/worktrees", id), 0o777))
+	err = state.archiveStoppedSession(ctx, id)
+	if err == nil || refusalCode(err) != controller.ArchiveRecoveryRefusal {
+		t.Fatalf("archive of a session whose checkout is empty = %v", err)
+	}
+	if got := archiveRecovery(); got != "recovery data" {
+		t.Fatalf("recovery archive = %q", got)
+	}
+	resumeMust(t, os.RemoveAll(source))
+	resumeMust(t, os.Mkdir(source, 0o777))
+	if err := state.archiveStoppedSession(ctx, id); err == nil {
+		t.Fatal("archive of a session whose repository is an empty directory succeeded")
+	}
+	if got := archiveRecovery(); got != "recovery data" {
+		t.Fatalf("recovery archive = %q", got)
+	}
+	resumeMust(t, os.Remove(source))
+	unrelated := controller.CommittedRepository(t)
+	resumeMust(t, os.Rename(unrelated, source))
+	if err := state.archiveStoppedSession(ctx, id); err == nil {
+		t.Fatal("archive of a session whose repository lacks its branch succeeded")
+	}
+	if got := archiveRecovery(); got != "recovery data" {
+		t.Fatalf("recovery archive = %q", got)
+	}
+	saved = loadSessions()
+	lastError := saved.State.Sessions.GetShared(id).LastError
+	if lastError == nil || !strings.Contains(*lastError, "mj/"+id) || !strings.Contains(*lastError, "explicitly destroy") {
+		t.Fatalf("last error = %v", lastError)
+	}
+	// A borrower has no indexed conversation and must retain its own recovery
+	// data until the shared checkout or branch is available.
+	childID := "22222222222222222222222222222222"
+	session.State = core.SessionStateRunning
+	resumeSaveLifecycleSession(t, &session)
+	child := runtimeTestSession(childID, workspace.ID, core.SessionStateRunning)
+	childArchive := filepath.Join(root, "child-checkpoint.hel.zip")
+	resumeMust(t, os.WriteFile(childArchive, []byte("child recovery"), 0o666))
+	child.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath: childArchive,
+		Sha256:      strings.Repeat("b", 64),
+		CreatedAt:   "2026-01-01T00:00:00Z",
+	}
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, id), false)
+	session.State = core.SessionStateStopped
+	child.State = core.SessionStateStopped
+	resumeSaveLifecycleSession(t, &session)
+	resumeSaveLifecycleSession(t, &child)
+	if err := state.archiveStoppedSession(ctx, childID); err == nil {
+		t.Fatal("archive of a borrower whose shared checkout is missing succeeded")
+	}
+	if recovered, err := os.ReadFile(childArchive); err != nil || string(recovered) != "child recovery" {
+		t.Fatalf("the borrower's recovery archive = %q, %v", recovered, err)
+	}
+	saved = loadSessions()
+	kept := saved.State.Sessions.GetShared(childID)
+	if kept == nil {
+		t.Fatal("the borrower was archived")
+	}
+	if kept.LastError == nil || !controller.IsArchiveRecoveryRefusal(*kept.LastError) {
+		t.Fatalf("the borrower's last error = %v", kept.LastError)
+	}
+	store.TestGit(source, []string{"branch", "mj/" + id})
+	loaded := loadSessions()
+	resumeMust(t, loaded.GuardStoppedArchiveRecovery(id, core.ProcessExecutor{}))
+	if lastError := loadSessions().State.Sessions.GetShared(id).LastError; lastError != nil {
+		t.Fatalf("last error = %q after the branch returned", *lastError)
+	}
 }
