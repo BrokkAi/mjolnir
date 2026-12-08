@@ -1394,6 +1394,47 @@ fn a_delivery_entry_changes_only_for_the_pass_that_owns_it() {
             reason: "profile has no current readable login".into()
         })
     );
+
+    // A worker's rejection is a fact about one login on one target, not about
+    // the entry. It survives the session leaving the list and coming back at a
+    // new generation, and goes when the login changes.
+    let mut rejected = RejectedLogins::default();
+    let before = rejected.consume_targets(vec![old.clone()]);
+    let pass = before.pass_target_of(&old);
+    rejected.start_delivery(&pass, "renewed");
+    rejected.conclude_delivery(
+        &pass,
+        "renewed",
+        LoginDeliveryState::Concluded {
+            reason: "rejected".into(),
+        },
+        Some(read_back.clone()),
+    );
+    rejected.consume_targets(vec![]);
+    let returned = rejected.consume_targets(vec![old.clone()]);
+    let back = returned.pass_target_of(&old);
+    assert!(back.generation > pass.generation);
+    rejected.start_delivery(&back, "renewed");
+    assert!(rejected.delivery_mismatch(&old, "renewed", &read_back));
+    assert_eq!(
+        current(&rejected),
+        Some(LoginDeliveryState::Concluded {
+            reason: "rejected".into()
+        }),
+        "the entry follows the new generation and keeps its state"
+    );
+    // The returned pass owns the entry: it can conclude it.
+    rejected.end_delivery(&back, None, "ended".into());
+    assert_eq!(
+        current(&rejected),
+        Some(LoginDeliveryState::Concluded {
+            reason: "ended".into()
+        })
+    );
+    // A different login ends the rejection.
+    rejected.start_delivery(&back, "next login");
+    assert!(!rejected.delivery_mismatch(&old, "renewed", &read_back));
+    assert!(!rejected.delivery_mismatch(&old, "next login", &read_back));
 }
 
 fn claude_login_with_token(token: &str) -> Vec<u8> {

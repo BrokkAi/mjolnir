@@ -5281,4 +5281,68 @@ mod delivery_registration_tests {
             Some(LoginDeliveryState::Concluded { .. })
         ));
     }
+
+    // A worker rejected an install, then the session was left out of a
+    // publication and came back with the same target and the same profile
+    // login, at a new generation. What the worker read back is still the
+    // evidence, so reconciliation does not send the login again.
+    #[tokio::test]
+    async fn a_returning_target_keeps_what_the_worker_read_back() {
+        let home = tempfile::tempdir().unwrap();
+        let login = serde_json::to_vec(&serde_json::json!({
+            "auth_mode": "chatgpt",
+            "tokens": {"access_token": "access"},
+            "last_refresh": "2026-09-25T21:00:00Z",
+        }))
+        .unwrap();
+        std::fs::write(home.path().join("auth.json"), &login).unwrap();
+        let mut target = target();
+        target.harness = mj_core::config::HarnessKind::Codex;
+        target.profile_home = home.path().to_path_buf();
+        let registry = DeliveryRegistry::default();
+        let profile = ProfileLogin::new(None, registry.clone());
+        profile.refresh(None, &target, false).await;
+        let fingerprint = profile.fingerprint(&target).expect("a readable login");
+        let observed = CredentialSnapshot::of(
+            mj_core::config::HarnessKind::Codex,
+            br#"{"auth_mode":"chatgpt","tokens":{"access_token":"kept"},"last_refresh":"2026-09-25T20:30:00Z"}"#,
+        );
+        let first = registry
+            .lock()
+            .unwrap()
+            .consume_targets(vec![target.clone()]);
+        let pass = first.pass_target_of(&target);
+        profile.begin_delivery(None, &pass);
+        let _ = login_install_mismatch(
+            Some(&profile),
+            &target,
+            pass.generation,
+            &login,
+            observed.clone(),
+        );
+        let rejected = |registry: &DeliveryRegistry| {
+            registry
+                .lock()
+                .unwrap()
+                .delivery_mismatch(&target, &fingerprint, &observed)
+        };
+        assert!(rejected(&registry));
+        registry.lock().unwrap().consume_targets(vec![]);
+        let returned = registry
+            .lock()
+            .unwrap()
+            .consume_targets(vec![target.clone()]);
+        let pass = returned.pass_target_of(&target);
+        profile.begin_delivery(None, &pass);
+        assert!(rejected(&registry));
+        // A changed profile login ends it.
+        std::fs::write(
+            home.path().join("auth.json"),
+            br#"{"auth_mode":"chatgpt","tokens":{"access_token":"next"},"last_refresh":"2026-09-26T21:00:00Z"}"#,
+        )
+        .unwrap();
+        profile.refresh(None, &target, false).await;
+        profile.begin_delivery(None, &pass);
+        assert!(!rejected(&registry));
+    }
 }
