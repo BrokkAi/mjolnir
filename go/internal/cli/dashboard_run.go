@@ -24,7 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
@@ -84,7 +84,7 @@ func (a *loopArms) finish() []loopArmResult {
 // whether an earlier pass already holds a message the drain has not taken:
 // that feed is ready at once, as its channel would be in Rust, and its wait
 // must not take a second message over the first.
-func startFeedArm[T any](arms *loopArms, name string, gate *time.Time, feed *daemon.Feed[T], stashed map[string]bool) {
+func startFeedArm[T any](arms *loopArms, name string, gate *time.Time, feed *daemonfeed.Feed[T], stashed map[string]bool) {
 	if !feed.IsOpen() {
 		return
 	}
@@ -120,12 +120,12 @@ func startFeedArm[T any](arms *loopArms, name string, gate *time.Time, feed *dae
 
 // runDashboardForWorkspace runs the dashboard over loaded until the person
 // quits, detaches, or an upgraded daemon asks the terminal to restart.
-func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice) (exit dashboardExit, runErr error) {
+func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice, hooks DaemonHooks) (exit dashboardExit, runErr error) {
 	// The loop's scheduler statistics are the OS thread's, and Rust's loop
 	// never leaves the main thread; see dashboard_loop_stalls.go.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	c, err := openDashboardContext(loaded, screen.terminal, screen.events, daemonPresence)
+	c, err := openDashboardContext(loaded, screen.terminal, screen.events, daemonPresence, hooks)
 	if err != nil {
 		// Rust moves the terminal guard into open, which drops it on failure.
 		screen.terminal.close()
@@ -1059,7 +1059,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 
 // openDashboardContext takes the terminal and starts every background feed
 // over the state loaded before it (DashboardContext::open).
-func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *core.Watch[DaemonPresence]) (*dashboardContext, error) {
+func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *core.Watch[DaemonPresence], hooks DaemonHooks) (*dashboardContext, error) {
 	workspaceNames := make(map[string]string, len(loaded.workspaces))
 	for _, workspace := range loaded.workspaces {
 		workspaceNames[workspace.ID] = workspace.Name
@@ -1091,11 +1091,11 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		dashboard.ApplyQueuedPrompts(sessionID, loaded.queuedPrompts[sessionID])
 	}
 
-	remoteWorker, err := daemon.SpawnRemoteDashboardWorkerPoller(workspaceID, bootstrap)
+	remoteWorker, err := hooks.SpawnRemoteDashboardWorkerPoller(workspaceID, bootstrap)
 	if err != nil {
 		return nil, err
 	}
-	runtimeStateSource := daemon.NewWatchSource(remoteWorker.State)
+	runtimeStateSource := daemonfeed.NewWatchSource(remoteWorker.State)
 	// Apply bootstrap lifecycle and resource views even when the first
 	// delta contains no changes and therefore causes no watch wakeup.
 	runtimeStateSource.MarkChanged()
@@ -1186,34 +1186,34 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		loopStalls:                      newLoopStallsMeter(),
 		daemonPresence:                  daemonPresence,
 		autoAfk:                         newAutoAfkReporter(autoAfkEnabled, autoAfkAway),
-		quota:                           daemon.NewFeed[client.QuotaSnapshot](daemon.NewWatchSource(remoteWorker.Quotas)),
-		worker:                          daemon.NewFeed[sessionruntime.SessionManagerUpdate](daemon.NewSessionManagerSource(remoteWorker.Updates)),
-		runtimeState:                    daemon.NewFeed[daemon.RuntimeStateUpdate](runtimeStateSource),
-		runtimeAlerts:                   daemon.NewFeed[daemon.AlertBatch](daemon.NewUnboundedSource(remoteWorker.Alerts)),
+		quota:                           daemonfeed.NewFeed[client.QuotaSnapshot](daemonfeed.NewWatchSource(remoteWorker.Quotas)),
+		worker:                          daemonfeed.NewFeed[sessionruntime.SessionManagerUpdate](daemonfeed.NewSessionManagerSource(remoteWorker.Updates)),
+		runtimeState:                    daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](runtimeStateSource),
+		runtimeAlerts:                   daemonfeed.NewFeed[daemonfeed.AlertBatch](daemonfeed.NewUnboundedSource(remoteWorker.Alerts)),
 		runtimeSubagentParents:          remoteWorker.SubagentParents,
-		runtimeHealth:                   daemon.NewFeed[daemon.RuntimeFeedHealth](daemon.NewWatchSource(remoteWorker.Health)),
-		runtimeReviews:                  daemon.NewFeed[[]client.RuntimeReviewView](daemon.NewWatchSource(remoteWorker.Reviews)),
-		runtimeNotices:                  daemon.NewFeed[[]client.RuntimeNotice](daemon.NewWatchSource(remoteWorker.Notices)),
+		runtimeHealth:                   daemonfeed.NewFeed[daemonfeed.RuntimeFeedHealth](daemonfeed.NewWatchSource(remoteWorker.Health)),
+		runtimeReviews:                  daemonfeed.NewFeed[[]client.RuntimeReviewView](daemonfeed.NewWatchSource(remoteWorker.Reviews)),
+		runtimeNotices:                  daemonfeed.NewFeed[[]client.RuntimeNotice](daemonfeed.NewWatchSource(remoteWorker.Notices)),
 		reportedNoticeID:                reportedNoticeID,
-		runtimeUIRequests:               daemon.NewFeed[[]client.UiRequest](daemon.NewWatchSource(remoteWorker.UIRequests)),
+		runtimeUIRequests:               daemonfeed.NewFeed[[]client.UiRequest](daemonfeed.NewWatchSource(remoteWorker.UIRequests)),
 		uiRequestCursor:                 uiRequestCursor,
 		runtimeReviewViews:              runtimeReviewViews,
-		runtimeConfig:                   daemon.NewFeed[daemon.RuntimeLaunchConfig](daemon.NewWatchSource(remoteWorker.Config)),
-		profileCapabilities:             daemon.NewFeed[core.ProfileCapabilitiesSnapshot](daemon.NewWatchSource(remoteWorker.ProfileCapabilities)),
+		runtimeConfig:                   daemonfeed.NewFeed[daemonfeed.RuntimeLaunchConfig](daemonfeed.NewWatchSource(remoteWorker.Config)),
+		profileCapabilities:             daemonfeed.NewFeed[core.ProfileCapabilitiesSnapshot](daemonfeed.NewWatchSource(remoteWorker.ProfileCapabilities)),
 		remoteLifecycleOperations:       map[string]remoteLifecycleObservation{},
 		workerCommandsTx:                remoteWorker.Control,
 		workerShutdown:                  remoteWorker.Shutdown,
 		lifecycleUpdatesTx:              lifecycleUpdates,
-		lifecycle:                       daemon.NewFeed[dashboardLifecycleUpdate](daemon.NewUnboundedSource(lifecycleUpdates)),
+		lifecycle:                       daemonfeed.NewFeed[dashboardLifecycleUpdate](daemonfeed.NewUnboundedSource(lifecycleUpdates)),
 		lifecycleOperations:             map[string]*activeLifecycleOperation{},
 		importUpdatesTx:                 importUpdates,
-		importProfiles:                  daemon.NewFeed[importProfileUpdate](daemon.NewChannelSource[importProfileUpdate](importUpdates)),
+		importProfiles:                  daemonfeed.NewFeed[importProfileUpdate](daemonfeed.NewChannelSource[importProfileUpdate](importUpdates)),
 		importTaskTx:                    importTasks,
-		importTasks:                     daemon.NewFeed[dashboardImportUpdate](daemon.NewChannelSource[dashboardImportUpdate](importTasks)),
+		importTasks:                     daemonfeed.NewFeed[dashboardImportUpdate](daemonfeed.NewChannelSource[dashboardImportUpdate](importTasks)),
 		nativeScanCache:                 mjimport.NewNativeScanCache(),
 		selection:                       chat.NewSelectionState(),
 		dashboardIoTx:                   dashboardIo,
-		dashboardIo:                     daemon.NewFeed[dashboardIoUpdate](daemon.NewUnboundedSource(dashboardIo)),
+		dashboardIo:                     daemonfeed.NewFeed[dashboardIoUpdate](daemonfeed.NewUnboundedSource(dashboardIo)),
 		summaryReads:                    newSummaryReads(),
 		materializedProjectionPermits:   make(chan struct{}, 2),
 		materializedProjectionsInFlight: map[string]struct{}{},

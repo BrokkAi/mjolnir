@@ -195,6 +195,15 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 ## Decision Log
 
+- Decision: Amend the 2026-11-20 one-package-per-crate rule for
+  `go/internal/logfmt` and `go/internal/daemonfeed`. The CLI must not
+  import the daemon: shared poller types and helpers belong in daemonfeed
+  when they need only client, core, sessionruntime, and targets; daemon-private
+  operations are injected through cli.DaemonHooks by cmd/mj.
+  Rationale: This removes build dependencies while retaining the port boundary.
+  Date/Author: 2026-12-08 / coordinator.
+
+
 - Decision (2026-12-08, owner): sync to Rust master 2097d8203 now, as one net diff in three dependency waves of Sonnet worktree agents that commit without pushing; the coordinator integrates and pushes each wave. Prompted by the Windows bare-SSH gap (`SshConnection.os`, Rust #1777), which landed after the 1087a9799 pin, and the owner's choice of a full sync over porting that feature out of order.
   Rationale: the port must match one Rust revision; the new mj-core machines are used by seven other crates, so their production code lands before those crates are ported.
 

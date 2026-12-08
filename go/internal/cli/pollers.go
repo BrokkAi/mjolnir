@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -24,7 +24,7 @@ import (
 // of success and failure is set. Declared for the dashboard (slice 2b).
 type dashboardLifecycleUpdate struct {
 	sessionID string
-	success   daemon.LifecycleSuccess
+	success   daemonfeed.LifecycleSuccess
 	failure   *dashboardLifecycleFailure
 	operation *atomic.Bool
 }
@@ -79,7 +79,7 @@ const workerDiagnosisTimeout = 15 * time.Second
 // dashboard. The daemon owns durable missing-target findings and publishes
 // their notice. It returns the poll's projection when it carried one, and
 // nil otherwise.
-func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemon.WorkerPollUpdate) *materializedProjection {
+func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.WorkerPollUpdate) *materializedProjection {
 	failure := update.View.Error
 	switch {
 	case failure != nil && failure.Kind == client.ViewErrorKindUnreachable:
