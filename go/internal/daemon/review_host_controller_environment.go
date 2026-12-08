@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -51,7 +50,7 @@ func alternateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(strings.Join(core.ErrorChain(err), ": "))
+	return errors.New(alternateText(err))
 }
 
 // subagentBackendOf is the daemon's profile service as the review code reads
