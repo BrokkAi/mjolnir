@@ -1169,13 +1169,6 @@ impl DurableRelay {
         let busy_turn_fact = state.running_turn_or_retry().or_else(|| {
             [
                 (
-                    !matches!(
-                        state.execution,
-                        RelayExecutionState::Idle | RelayExecutionState::Closed
-                    ),
-                    "execution is not idle",
-                ),
-                (
                     !state.tools_in_flight.is_empty(),
                     "a tool call is in flight",
                 ),
@@ -1206,6 +1199,15 @@ impl DurableRelay {
                 (
                     !no_live_harness && facts.acp_ready == Some(false),
                     "the harness session is still opening",
+                ),
+                // Last, so that a specific fact which also sets the flag (a
+                // context clear, a steer) names itself instead.
+                (
+                    !matches!(
+                        state.execution,
+                        RelayExecutionState::Idle | RelayExecutionState::Closed
+                    ),
+                    "execution is not idle",
                 ),
             ]
             .into_iter()
