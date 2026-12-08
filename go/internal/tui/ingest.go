@@ -1288,6 +1288,7 @@ func (d *DashboardState) MovePromptOrigins() []MovePromptOrigin {
 			*terminal = true
 		case core.MovePhaseFailed, core.MovePhaseCancelled:
 			terminal = new(bool)
+		default:
 		}
 		origins = append(origins, MovePromptOrigin{
 			SessionID:   operation.Selection.SessionID,

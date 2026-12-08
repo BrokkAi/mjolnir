@@ -329,6 +329,8 @@ func (d *DashboardState) goContext() []string {
 				sharing = "separate checkout"
 			case core.CheckoutAttached, core.CheckoutBorrowed:
 				sharing = "shared folder"
+			case core.CheckoutManagedWorkspace:
+				sharing = "isolated checkout"
 			}
 		}
 		switch context, ok := d.goContexts[session.ID]; {

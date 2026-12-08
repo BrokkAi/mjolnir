@@ -195,8 +195,9 @@ func settingKindEqual(a, b SettingKind) bool {
 	case SettingKindChoices:
 		other, ok := b.(SettingKindChoices)
 		return ok && slices.EqualFunc(a.values, other.values, setupValueEqual)
+	default:
+		return a == b
 	}
-	return a == b
 }
 
 // sameSettingKindVariant compares the variants of two kinds, ignoring their

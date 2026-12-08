@@ -325,6 +325,7 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	case chat.ScrollbarPointerConsumed:
 		d.recordEventHandled()
 		return DashboardActionNone{}
+	case chat.ScrollbarPointerIgnored:
 	}
 	if action, ok := d.handleSurfaceMouse(mouse); ok {
 		return action
@@ -420,6 +421,7 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 			switch hit.(type) {
 			case QuotaRowPool, QuotaRowProviderText:
 				d.toggleQuotaPool()
+			default:
 			}
 			d.recordEventHandled()
 			return DashboardActionNone{}

@@ -476,8 +476,10 @@ func colorHex(color chat.Color, fallback string) string {
 		return "#a5ecf5"
 	case chat.ColorWhite:
 		return "#f4f0fa"
+	case chat.ColorReset:
+		return fallback
 	}
-	// Reset, and a color the cell does not set.
+	// A color the cell does not set.
 	return fallback
 }
 

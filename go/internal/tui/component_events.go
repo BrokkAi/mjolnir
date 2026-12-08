@@ -35,6 +35,7 @@ func (d *DashboardState) RouteQuestionPress(selection *chat.SelectionState, chat
 					answerRow = true
 				case chat.SurfaceIdModalBody:
 					answerRow = surfaces.Surface(chat.SurfaceIdElicitationMessage{}) != nil
+				default:
 				}
 			}
 		}
@@ -202,6 +203,7 @@ func (d *DashboardState) handleComponentEvent(event tea.Msg) DashboardAction {
 		return d.handleResumeDialogEvent(event)
 	case ModeWorkspaceManager:
 		return d.handleWorkspaceManagerEvent(event)
+	default:
 	}
 	mode := d.mode
 	d.mode = ModeDashboard{}
