@@ -400,9 +400,16 @@ pub enum NativeLocking {
     /// The harness takes a different lock, and only while it commits the file:
     /// never during the token exchange, and not the lock Mjolnir takes. Two
     /// processes can spend one refresh token, and a Mjolnir write is not
-    /// excluded from the harness's commit. Codex 0.170.0 (`auth.json.lock`,
-    /// `.agents/docs/login-model/codex-auth-behaviour.md`).
-    CommitOnly { lock: PathBuf },
+    /// excluded from the harness's commit unless it takes this lock too, for
+    /// one read-compare-write and never across I/O. Codex 0.170.0
+    /// (`auth.json.lock`, `.agents/docs/login-model/codex-auth-behaviour.md`).
+    CommitOnly {
+        lock: PathBuf,
+        /// How long the harness waits for the lock before it gives up and
+        /// drops the login it just obtained: its bound, which a Mjolnir hold
+        /// must stay far inside.
+        wait: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,6 +421,10 @@ pub struct LockSpec {
     pub steps: Vec<LockStep>,
     pub native: NativeLocking,
 }
+
+/// Codex polls its commit lock every 10 ms for 5 s, then fails with "credential
+/// commit lock timed out" (`storage_commit.rs`, Codex 0.170.0).
+const CODEX_COMMIT_LOCK_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) const KIMI_LOCK_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const KIMI_LOCK_STALE_AFTER: Duration = Duration::from_secs(10);
@@ -486,6 +497,7 @@ pub fn lock_slot(kind: HarnessKind, canonical_dir: &Path) -> Result<LockSpec> {
             let native = if kind == HarnessKind::Codex {
                 NativeLocking::CommitOnly {
                     lock: dir.join("auth.json.lock"),
+                    wait: CODEX_COMMIT_LOCK_WAIT,
                 }
             } else {
                 NativeLocking::None

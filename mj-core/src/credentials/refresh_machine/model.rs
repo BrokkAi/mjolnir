@@ -507,9 +507,6 @@ struct Login {
     cache: Arc<Mutex<Cache>>,
 }
 
-/// A constructor for one scenario of the model.
-type Scenario = fn(HarnessKind, Mutant) -> Login;
-
 const OLD: Grant = Grant {
     family: 0,
     stamp: 1,
@@ -534,6 +531,11 @@ impl Login {
             budget,
             cache: Arc::new(Mutex::new(Cache::default())),
         };
+        // Mjolnir takes the harness's own commit lock for its installs where
+        // `lock_slot` names one (Codex): one read-compare-write, no I/O.
+        if model.commit_only() {
+            model.commit_lock = CommitLock::Local;
+        }
         // A session started from the host's login and holds its copy.
         model.init = vec![Init {
             canon: Some(OLD),
@@ -648,11 +650,6 @@ impl Login {
             },
         ];
         model
-    }
-
-    fn with_commit_lock(mut self, lock: CommitLock) -> Self {
-        self.commit_lock = lock;
-        self
     }
 
     // ----- production decisions, by the abstract grant ----------------------
@@ -2038,29 +2035,15 @@ fn login_refresh_machine_switch_scenario() {
         Login::switch(HarnessKind::Claude, Mutant::None),
         &[],
     );
-    for kind in [HarnessKind::Codex, HarnessKind::Kimi, HarnessKind::Muse] {
-        check_scenario("switch", Login::switch(kind, Mutant::None), KNOWN_DEFECTS);
-    }
-}
-
-/// The proposed fix for the lost update between a Mjolnir write and the
-/// harness's own commit: Mjolnir takes Codex's `auth.json.lock` for one
-/// read-compare-write. Everything but the explicit login holds.
-#[test]
-fn login_refresh_machine_commit_lock_scenarios() {
-    let local = |kind, scenario: Scenario, mutant| {
-        scenario(kind, mutant).with_commit_lock(CommitLock::Local)
-    };
+    // The commit lock closes the adopt-versus-login lost update for Codex.
     check_scenario(
-        "outsider with the commit lock",
-        local(HarnessKind::Codex, Login::outsider, Mutant::None),
-        &[],
-    );
-    check_scenario(
-        "switch with the commit lock",
-        local(HarnessKind::Codex, Login::switch, Mutant::None),
+        "switch",
+        Login::switch(HarnessKind::Codex, Mutant::None),
         &["canonical_stays_on_the_signed_in_account"],
     );
+    for kind in [HarnessKind::Kimi, HarnessKind::Muse] {
+        check_scenario("switch", Login::switch(kind, Mutant::None), KNOWN_DEFECTS);
+    }
 }
 
 // -- mutants: one removed rule each, a past defect reintroduced ---------------
@@ -2093,10 +2076,10 @@ fn mutants() -> Vec<MutantCase> {
         (
             Mutant::InstallWithoutReread,
             "older_copy_never_replaces_newer",
-            |m| Login::switch(HarnessKind::Codex, m).with_commit_lock(CommitLock::Local),
+            |m| Login::switch(HarnessKind::Codex, m),
         ),
         (Mutant::AdoptsOlderCopy, "canonical_never_regresses", |m| {
-            Login::switch(HarnessKind::Codex, m).with_commit_lock(CommitLock::Local)
+            Login::switch(HarnessKind::Codex, m)
         }),
         (
             Mutant::CanonicalAdoptsStrippedCopy,
@@ -2156,7 +2139,7 @@ fn mutants() -> Vec<MutantCase> {
         (
             Mutant::CommitLockAcrossIo,
             "commit_lock_is_never_held_across_io",
-            |m| Login::outsider(HarnessKind::Codex, m).with_commit_lock(CommitLock::Local),
+            |m| Login::outsider(HarnessKind::Codex, m),
         ),
     ]
 }
@@ -2176,8 +2159,8 @@ fn login_refresh_machine_mutants() {
 // -- known defects -------------------------------------------------------------
 
 /// Where a session's copy holds the refresh token (every harness but Claude),
-/// the copy's harness and the daemon both spend one single-use token. Tracked
-/// in #1824; the daemon cannot strip the other harnesses' copies until it is
+/// the copy's harness and the daemon both spend one single-use token. Known
+/// defect #1824; the daemon cannot strip the other harnesses' copies until it is
 /// verified that they run from a copy without one.
 #[test]
 fn login_refresh_machine_known_defect_copies_spend_the_refresh_token_twice() {
@@ -2195,6 +2178,7 @@ fn login_refresh_machine_known_defect_copies_spend_the_refresh_token_twice() {
 /// After the person signs in to another account, a refresh of the old
 /// account's copy is newer than the new login, and the pull makes it the
 /// profile's login again. Freshness orders the copies and knows no account.
+/// Known defect #1830.
 #[test]
 fn login_refresh_machine_known_defect_an_account_switch_is_undone_by_a_refreshed_copy() {
     run(Login::switch(HarnessKind::Claude, Mutant::None))
@@ -2209,27 +2193,44 @@ fn login_refresh_machine_known_defect_an_account_switch_is_undone_by_a_refreshed
 }
 
 /// A pull decides under the profile's lock and writes a moment later. The
-/// person's own `login` writes outside every lock, so it can land between,
-/// and the pull writes the old copy over the new login. Taking Codex's own
-/// commit lock (`auth.json.lock`) for that read-compare-write closes it for
-/// Codex; the other harnesses' logins take no lock Mjolnir can take.
+/// person's own `login` writes outside every lock Mjolnir can take, so it can
+/// land between, and the pull writes the old copy over the new login. The
+/// window is microseconds.
+///
+/// Fixed for Codex: Mjolnir's installs take Codex's own commit lock
+/// (`auth.json.lock`, `lock_slot`'s `CommitOnly`) around that one
+/// read-compare-write, and Codex's login commits under it. Known limit for
+/// Kimi and Muse (and Claude, whose explicit `auth login` takes no lock): their
+/// logins take no lock Mjolnir can wait on, so the model still finds the lost
+/// update there.
 #[test]
-fn login_refresh_machine_known_defect_an_adopt_overwrites_a_login_written_during_it() {
-    for kind in [HarnessKind::Codex, HarnessKind::Kimi, HarnessKind::Muse] {
+fn login_refresh_machine_an_adopt_cannot_overwrite_a_codex_login_written_during_it() {
+    run(Login::switch(HarnessKind::Codex, Mutant::None))
+        .assert_no_discovery("canonical_never_regresses");
+    run(Login::switch(HarnessKind::Codex, Mutant::None))
+        .assert_no_discovery("older_copy_never_replaces_newer");
+    // Control: without the commit lock the same run loses the login.
+    let mut without = Login::switch(HarnessKind::Codex, Mutant::None);
+    without.commit_lock = CommitLock::NotTaken;
+    finds(
+        "switch without the lock",
+        without,
+        "canonical_never_regresses",
+    );
+    // Known limit.
+    for kind in [HarnessKind::Kimi, HarnessKind::Muse] {
         finds(
             "switch",
             Login::switch(kind, Mutant::None),
             "canonical_never_regresses",
         );
     }
-    run(Login::switch(HarnessKind::Codex, Mutant::None).with_commit_lock(CommitLock::Local))
-        .assert_no_discovery("canonical_never_regresses");
 }
 
 /// A renewal writes its new login without comparing it with what the file
 /// holds, so a login the person made while it ran is overwritten by the
 /// renewal of the account they left. Codex's own commit compares first, and
-/// drops the new tokens instead.
+/// drops the new tokens instead. Known defect #1831.
 #[test]
 fn login_refresh_machine_known_defect_a_login_during_a_renewal_is_overwritten() {
     run(Login::refreshing_login(HarnessKind::Codex, Mutant::None))
@@ -2255,18 +2256,55 @@ fn login_refresh_machine_without_rotation_no_grant_is_lost() {
     checker.assert_no_discovery("grant_lost_then_sign_in");
 }
 
+/// The worst case for a Claude renewal: the daemon, and the `claude auth login`
+/// child it runs, die after the provider spent the refresh token and before the
+/// new login reached the file. Nothing can reverse the spend; the profile holds
+/// a spent token, the next renewal is refused, and the person is told to sign in
+/// again.
+#[test]
+fn login_refresh_machine_a_crash_between_spend_and_persist_ends_in_sign_in_needed() {
+    let model = Login::schedule(HarnessKind::Claude, Mutant::None);
+    let mut state = model.init_states().remove(0);
+    let step = |state: &mut State, action| {
+        *state = model.next_state(state, action).expect("an enabled action");
+    };
+    step(&mut state, Action::Tick);
+    step(&mut state, Action::Wake(0));
+    step(&mut state, Action::Acquire(0));
+    step(&mut state, Action::Decide(0));
+    // The exchange has spent the token: the reply is in flight, the file is
+    // unchanged.
+    assert_eq!(state.world.canon, Some(OLD));
+    step(&mut state, Action::DaemonCrash(0));
+    assert_eq!(
+        state.world.canon,
+        Some(OLD),
+        "the new login was never stored"
+    );
+    assert_ne!(state.world.lost & bit(OLD.stamp), 0);
+    assert!(!state.world.visible);
+    // The restarted daemon finds the login still due, spends the spent token,
+    // and the provider refuses it.
+    step(&mut state, Action::BreakStale(0));
+    step(&mut state, Action::Wake(0));
+    step(&mut state, Action::Acquire(0));
+    step(&mut state, Action::Decide(0));
+    step(&mut state, Action::Deliver(Request::Exchange(0)));
+    assert!(state.world.visible, "the person is told to sign in again");
+    assert!(state.world.revoked[0]);
+    assert!(!state.world.reuse_unexplained);
+}
+
 /// Mutating Mjolnir's holds of the commit lock: a hold across the worker's
 /// replies makes a native commit wait out its bound and drop the grant it
 /// just obtained.
 #[test]
 fn login_refresh_machine_commit_lock_held_across_io_loses_a_grant() {
-    let base =
-        Login::outsider(HarnessKind::Codex, Mutant::None).with_commit_lock(CommitLock::Local);
+    let base = Login::outsider(HarnessKind::Codex, Mutant::None);
     run(base).assert_no_discovery("commit_times_out");
     finds(
         "across io",
-        Login::outsider(HarnessKind::Codex, Mutant::CommitLockAcrossIo)
-            .with_commit_lock(CommitLock::Local),
+        Login::outsider(HarnessKind::Codex, Mutant::CommitLockAcrossIo),
         "commit_times_out",
     );
 }

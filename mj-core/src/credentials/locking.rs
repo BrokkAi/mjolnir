@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result, bail};
 
 use super::refresh_machine::{
-    InstallOutcome, InstallPolicy, LockStep, LockWait, install_outcome, lock_slot,
+    InstallOutcome, InstallPolicy, LockSpec, LockStep, LockWait, NativeLocking, install_outcome,
+    lock_slot,
 };
 #[cfg(test)]
 use super::refresh_machine::{KIMI_LOCK_STALE_AFTER, KIMI_LOCK_WAIT};
@@ -40,15 +41,7 @@ impl CredentialWriteGuard {
         marker: &Path,
         claude_wait: Duration,
     ) -> Result<Self> {
-        let marker = marker.to_owned();
-        let spec = crate::runtime::spawn_blocking(move || -> Result<_> {
-            let parent = marker.parent().context("credential marker has no parent")?;
-            std::fs::create_dir_all(parent)?;
-            let parent = std::fs::canonicalize(parent).context("resolve credential home")?;
-            lock_slot(kind, &parent)
-        })
-        .await
-        .context("resolve credential slot task")??;
+        let spec = slot_of(kind, marker).await?;
         let mut guard = Self {
             _directories: Vec::new(),
             _file: None,
@@ -92,6 +85,31 @@ impl CredentialWriteGuard {
     }
 }
 
+/// The locks of the slot whose credential file is `marker`.
+async fn slot_of(kind: HarnessKind, marker: &Path) -> Result<LockSpec> {
+    let marker = marker.to_owned();
+    crate::runtime::spawn_blocking(move || -> Result<_> {
+        let parent = marker.parent().context("credential marker has no parent")?;
+        std::fs::create_dir_all(parent)?;
+        let parent = std::fs::canonicalize(parent).context("resolve credential home")?;
+        lock_slot(kind, &parent)
+    })
+    .await
+    .context("resolve credential slot task")?
+}
+
+/// The commit lock a harness takes next to its own credential file, taken
+/// for one read-compare-write: Mjolnir's write is then excluded from the
+/// harness's own commit, which gives up after a bound and drops the login it
+/// just obtained. The holder must do no I/O to another process or the network
+/// while it holds it. `None` for a harness that has no such lock.
+async fn acquire_commit_lock(kind: HarnessKind, marker: &Path) -> Result<Option<FileLock>> {
+    let NativeLocking::CommitOnly { lock, wait } = slot_of(kind, marker).await?.native else {
+        return Ok(None);
+    };
+    acquire_file_lock(lock, Some(wait)).await.map(Some)
+}
+
 /// The snapshot actually retained by the destination after convergence.
 pub struct CredentialInstall {
     pub snapshot: CredentialSnapshot,
@@ -127,11 +145,14 @@ async fn install_credentials(
 ) -> Result<CredentialInstall> {
     validate_credential_payload(kind, bytes)?;
     let guard = CredentialWriteGuard::acquire(kind, path).await?;
+    // Taken after the sidecar and only around the read-compare-write below.
+    let commit_lock = acquire_commit_lock(kind, path).await?;
     let path = path.to_owned();
     let bytes = bytes.to_owned();
     crate::runtime::spawn_blocking(move || {
         // Blocking writes cannot be cancelled: ownership follows the write.
         let _guard = guard;
+        let _commit_lock = commit_lock;
         refuse_symlinked_token("credential", &path)?;
         let (current, current_bytes) = read_credential_file(kind, &path)?;
         let incoming = CredentialSnapshot::of(kind, &bytes);
@@ -568,6 +589,64 @@ mod tests {
             );
             assert_eq!(std::fs::read(marker).unwrap(), refreshed.as_bytes());
         }
+    }
+
+    /// Codex commits `auth.json` under `auth.json.lock`, next to the file, and
+    /// gives up after 5 s. A Mjolnir install waits for it, holds it only for
+    /// its read-compare-write, and lets go of it when done. Other harnesses
+    /// have no such lock, and none is created for them.
+    #[tokio::test]
+    async fn a_codex_install_takes_the_harness_commit_lock_only_around_its_write() {
+        let home = tempfile::tempdir().unwrap();
+        let marker = home.path().join("auth.json");
+        let commit_lock = home.path().join("auth.json.lock");
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&commit_lock)
+            .unwrap();
+        held.lock().unwrap();
+        let incoming = br#"{"last_refresh":"2026-01-01T00:00:00Z"}"#;
+        let install_marker = marker.clone();
+        let mut install = crate::runtime::spawn(async move {
+            install_credentials_if_newer(HarnessKind::Codex, &install_marker, incoming)
+                .await
+                .unwrap()
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut install)
+                .await
+                .is_err(),
+            "the install must wait for the harness's commit lock"
+        );
+        assert!(
+            !marker.exists(),
+            "nothing is written under a held commit lock"
+        );
+        held.unlock().unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), install)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.installed);
+        let after = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&commit_lock)
+            .unwrap();
+        after
+            .try_lock()
+            .expect("the commit lock is released once the install returns");
+
+        let other = tempfile::tempdir().unwrap();
+        install_credentials_if_newer(
+            HarnessKind::Kimi,
+            &other.path().join("credentials/kimi-code.json"),
+            br#"{"access_token":"a","refresh_token":"r","expires_at":1}"#,
+        )
+        .await
+        .unwrap();
+        assert!(!other.path().join("credentials/auth.json.lock").exists());
     }
 
     // Hard-won: #1485: aliases must share the same credential-slot owner.
