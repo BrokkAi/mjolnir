@@ -5,12 +5,25 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -91,15 +104,81 @@ type checkpointWorkerUpgradeFailure struct{}
 
 // Rust: `Display::fmt`.
 func (c *checkpointWorkerUpgradeFailure) Error() string {
-	panic("unported: mj-controller/src/controller/lifecycle.rs CheckpointWorkerUpgradeFailure::fmt")
+	return "checkpoint worker upgrade failed"
+}
+
+// checkpointWorkerUpgradeContext is `error.context(CheckpointWorkerUpgradeFailure)`:
+// the marker over the failure, which stays on the chain.
+type checkpointWorkerUpgradeContext struct {
+	source error
+}
+
+func (c *checkpointWorkerUpgradeContext) Error() string {
+	return (&checkpointWorkerUpgradeFailure{}).Error() + ": " + c.source.Error()
+}
+
+func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
+	return []error{&checkpointWorkerUpgradeFailure{}, c.source}
 }
 
 func checkpointWorkerUpgradeError(errorArg error, checkpointing bool) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs checkpoint_worker_upgrade_error")
+	if checkpointing {
+		return core.RefusalPrecondition(
+			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
+		).Wrap(&checkpointWorkerUpgradeContext{source: errorArg})
+	}
+	return errorArg
 }
 
+// hasLifecycleFailureReason is Rust's
+// `error.downcast_ref::<LifecycleFailureReason>() == Some(&reason)`.
+func hasLifecycleFailureReason(errorArg error, reason sessiontypes.LifecycleFailureReason) bool {
+	var found sessiontypes.LifecycleFailureReason
+	return errors.As(errorArg, &found) && found == reason
+}
+
+// The first result is the failure to continue with and the third is the
+// failure of the classification itself; exactly one of them is set.
 func classifyPostStopError(errorArg error, shutdownOrCancelled bool, quotaUnrequested bool, probe func() (core.WorkerRunMode, bool, error)) (error, core.PostStopErrorDecision, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs classify_post_stop_error")
+	pending := hasLifecycleFailureReason(errorArg, sessiontypes.LifecycleFailureReasonSuspendPending)
+	var upgradeMarker *checkpointWorkerUpgradeFailure
+	upgrade := errors.As(errorArg, &upgradeMarker)
+	deferred := CheckpointWasDeferred(errorArg)
+	if core.PostStopError(
+		shutdownOrCancelled,
+		pending,
+		upgrade,
+		deferred,
+		quotaUnrequested,
+		core.PostStopWorkerModeUnchecked,
+	) == core.PostStopErrorDecisionReturnError {
+		return nil, 0, errorArg
+	}
+	var mode core.PostStopWorkerMode
+	var probeError error
+	worker, present, err := probe()
+	switch {
+	case err != nil:
+		mode, probeError = core.PostStopWorkerModeProbeFailed, err
+	case !present:
+		mode = core.PostStopWorkerModeAbsent
+	case worker == core.WorkerRunModeCheckpointOnly:
+		mode = core.PostStopWorkerModeCheckpointOnly
+	default:
+		mode = core.PostStopWorkerModeHarness
+	}
+	decision := core.PostStopError(
+		shutdownOrCancelled,
+		pending,
+		upgrade,
+		deferred,
+		quotaUnrequested,
+		mode,
+	)
+	if decision == core.PostStopErrorDecisionProbeFailed {
+		return nil, 0, fmt.Errorf("could not establish worker liveness after failed suspend stop: %s: %w", alternateErrorText(probeError), errorArg)
+	}
+	return errorArg, decision, nil
 }
 
 type finalCheckpoint struct {
@@ -128,47 +207,748 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 // wait for its processes can last indefinitely, so startup recovery of
 // it must not hold daemon handoff admission.
 func (c *Controller) SuspendWaitIsWorkerOwned(sessionID string) bool {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_wait_is_worker_owned")
+	backend, _, err := c.workerPlacement(context.Background(), sessionID)
+	if err != nil {
+		return false
+	}
+	if backend.Kind == core.TargetsTargetLocatorLocalBare {
+		attempt, err := originDeltaSuspendLoad(c, sessionID, core.ProcessExecutor{})
+		return err == nil && attempt.accepted()
+	}
+	// Remote and container suspend waits are resumable from durable
+	// Closing state and must never block daemon startup or hold handoff
+	// admission on synchronous SSH/container I/O.
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return false
+	}
+	switch checkout := checkout.(type) {
+	case core.CheckoutManagedWorktree:
+		return checkout.Worktree.UsesOriginDeltaSuspend()
+	case core.CheckoutManagedWorkspace, core.CheckoutAttached:
+		owns, known := c.State.OwnsEnvironment(sessionID)
+		return known && owns
+	}
+	return false
+}
+
+// Port of controller.rs `Controller::ensure_supported_on_windows_target`, which
+// controller.go does not have.
+//
+// Refuse `operation` for a session that runs on a Windows host, or for a
+// move or resume toward one (`destination`), before anything is
+// mutated or probed. A Windows worker cannot yet checkpoint, suspend,
+// resume or move, and their POSIX commands would only fail later.
+//
+// GAP: `core.SshConnection` has no `os` field (Rust's `SshHostOs`), so no
+// target the Go config can express is a Windows host and this never refuses.
+func (c *Controller) ensureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
+	return nil
 }
 
 func (c *Controller) explicitSuspendExportPolicyWithExecutor(sessionID string, executor core.CommandExecutor) (checkpointExportPolicy, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::explicit_suspend_export_policy_with_executor")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return 0, fmt.Errorf("unknown session %s", sessionID)
+	}
+	owns, known := c.State.OwnsEnvironment(sessionID)
+	if !known {
+		return 0, errors.New("session has no environment binding")
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if _, hasDirectory := checkout.ProjectDirectory(); owns && !hasDirectory {
+		_, cutoff, err := sessionHistoryCutoff(session)
+		if err != nil {
+			return 0, err
+		}
+		if cutoff {
+			return checkpointExportPolicyOriginDeltaCutoff, nil
+		}
+	}
+	originDelta := false
+	switch checkout := checkout.(type) {
+	case core.CheckoutManagedWorktree:
+		if checkout.Worktree.UsesOriginDeltaSuspend() {
+			originDelta, err = originDeltaSuspendApplies(c, sessionID, executor)
+		}
+	case core.CheckoutManagedWorkspace:
+		if owns && session.Target != nil {
+			originDelta, err = originDeltaSuspendApplies(c, sessionID, executor)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	if originDelta {
+		return checkpointExportPolicyOriginDelta, nil
+	}
+	if _, attached := checkout.(core.CheckoutAttached); attached &&
+		!(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) {
+		return checkpointExportPolicyOriginDeltaRaw, nil
+	}
+	return checkpointExportPolicyReuseUnchangedArchive, nil
+}
+
+// Rust: the `#[cfg(test)]` `explicit_suspend_export_policy`.
+func (c *Controller) explicitSuspendExportPolicy(sessionID string) (checkpointExportPolicy, error) {
+	return c.explicitSuspendExportPolicyWithExecutor(sessionID, core.ProcessExecutor{})
 }
 
 // Preflight and remediation must inspect the same repository set.
 func (c *Controller) suspendRepositorySpecs(sessionID string, executor core.CommandExecutor) ([]core.WorkerPreflightRepo, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_repository_specs")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, errors.New("unknown session")
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	exportPolicy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+	if err != nil {
+		return nil, err
+	}
+	var repoSpecs []core.WorkerPreflightRepo
+	switch exportPolicy {
+	case checkpointExportPolicyOriginDelta:
+		switch checkout := checkout.(type) {
+		case core.CheckoutManagedWorktree:
+			keepDir := checkpoint.CheckoutKeepDir(checkout.Worktree.WorktreeRoot)
+			repo := core.WorkerPreflightRepo{
+				AcceptedOriginOverride: false,
+				ID:                     HostCheckoutRepository,
+				Path:                   checkout.Worktree.WorktreeRoot,
+				Raw:                    false,
+				ExcludeCommits:         nil,
+				KeepDir:                &keepDir,
+			}
+			if override, ok := managedOriginOverride(checkout.Worktree); ok {
+				repo.OriginOverride = &override
+			}
+			repoSpecs = []core.WorkerPreflightRepo{repo}
+		case core.CheckoutManagedWorkspace:
+			bundle := session.ProjectBundle(&c.Config)
+			if bundle == nil {
+				return nil, errors.New("session bundle is missing")
+			}
+			backend, _, err := c.workerPlacement(context.Background(), sessionID)
+			if err != nil {
+				return nil, err
+			}
+			workspaceRoot := targets.WorkspaceRoot(&backend, session.ContainerWorkspace, session.ID)
+			for _, repository := range bundle.Repositories {
+				path := core.Join(workspaceRoot, repository.Destination)
+				keepDir := checkpoint.CheckoutKeepDir(path)
+				repoSpecs = append(repoSpecs, core.WorkerPreflightRepo{
+					AcceptedOriginOverride: false,
+					ID:                     repository.ID,
+					KeepDir:                &keepDir,
+					Path:                   path,
+					Raw:                    false,
+					ExcludeCommits:         nil,
+					OriginOverride:         nil,
+				})
+			}
+		}
+	case checkpointExportPolicyOriginDeltaCutoff:
+		cutoff, hasCutoff, err := sessionHistoryCutoff(session)
+		if err != nil {
+			return nil, err
+		}
+		excludeCommits := []string{}
+		if hasCutoff {
+			excludeCommits = append(excludeCommits, cutoff.Head)
+			if cutoff.Base != nil && !slices.Contains(excludeCommits, *cutoff.Base) {
+				excludeCommits = append(excludeCommits, *cutoff.Base)
+			}
+		}
+		cutoffRepo := func(id string, path string, exclude []string) core.WorkerPreflightRepo {
+			keepDir := checkpoint.CheckoutKeepDir(path)
+			return core.WorkerPreflightRepo{
+				AcceptedOriginOverride: false,
+				ID:                     id,
+				KeepDir:                &keepDir,
+				Path:                   path,
+				Raw:                    false,
+				ExcludeCommits:         &exclude,
+				OriginOverride:         nil,
+			}
+		}
+		switch checkout := checkout.(type) {
+		case core.CheckoutManagedWorktree:
+			repoSpecs = []core.WorkerPreflightRepo{cutoffRepo(HostCheckoutRepository, checkout.Worktree.WorktreeRoot, excludeCommits)}
+		case core.CheckoutAttached:
+			repoSpecs = []core.WorkerPreflightRepo{cutoffRepo(HostCheckoutRepository, checkout.Path, excludeCommits)}
+		case core.CheckoutManagedWorkspace:
+			if bundle := session.ProjectBundle(&c.Config); bundle != nil {
+				backend, _, err := c.workerPlacement(context.Background(), sessionID)
+				if err != nil {
+					return nil, err
+				}
+				workspaceRoot := targets.WorkspaceRoot(&backend, session.ContainerWorkspace, session.ID)
+				for _, repository := range bundle.Repositories {
+					repoSpecs = append(repoSpecs, cutoffRepo(repository.ID, core.Join(workspaceRoot, repository.Destination), slices.Clone(excludeCommits)))
+				}
+			} else {
+				fallbackID := "workspace"
+				if session.Checkout != nil {
+					fallbackID = session.Checkout.RepositoryID
+				}
+				if session.Target != nil {
+					if backend, err := targets.BackendLocator(session.Target, session, &c.Config); err == nil {
+						path := targets.WorkspaceRoot(&backend, nil, sessionID)
+						repoSpecs = append(repoSpecs, cutoffRepo(fallbackID, path, slices.Clone(excludeCommits)))
+					}
+				}
+			}
+		}
+	case checkpointExportPolicyOriginDeltaRaw:
+		if directory, ok := checkout.ProjectDirectory(); ok {
+			repoSpecs = []core.WorkerPreflightRepo{{
+				AcceptedOriginOverride: false,
+				ID:                     HostCheckoutRepository,
+				Path:                   directory,
+				Raw:                    true,
+				ExcludeCommits:         nil,
+				KeepDir:                nil,
+				OriginOverride:         nil,
+			}}
+		}
+	}
+	return repoSpecs, nil
 }
 
 func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.CommandExecutor) (core.ResolveSuspendBlockersResponse, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::resolve_suspend_blockers")
+	repositories, err := c.suspendRepositorySpecs(sessionID, executor)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	spec := core.WorkerResolveBlockersSpec{Repositories: repositories}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return core.ResolveSuspendBlockersResponse{}, errors.New("unknown session")
+	}
+	var result core.WorkerResolveBlockersResult
+	remote := false
+	if session.Target != nil {
+		_, local := session.Target.(core.TargetLocatorLocalBare)
+		remote = !local
+	}
+	if remote {
+		backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+		body, err := core.SerdeJSON(spec)
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+		result, err = func() (core.WorkerResolveBlockersResult, error) {
+			command, err := sessionruntime.ResolveSuspendBlockersStdinCommand(&backend, sessionID)
+			if err != nil {
+				return core.WorkerResolveBlockersResult{}, err
+			}
+			output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(body))
+			if err != nil {
+				return core.WorkerResolveBlockersResult{}, err
+			}
+			if output.Status != 0 &&
+				strings.Contains(core.LossyUTF8(output.Stderr), "unrecognized subcommand 'resolve-suspend-blockers'") {
+				worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+				if err != nil {
+					return core.WorkerResolveBlockersResult{}, err
+				}
+				staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
+				if err != nil {
+					return core.WorkerResolveBlockersResult{}, err
+				}
+				defer staging.Close()
+				command, err := sessionruntime.ResolveSuspendBlockersStdinCommandWithBinary(&backend, sessionID, staging.Name())
+				if err != nil {
+					return core.WorkerResolveBlockersResult{}, err
+				}
+				output, err = executor.ExecuteWithStdin(&command, bytes.NewReader(body))
+				if err != nil {
+					return core.WorkerResolveBlockersResult{}, err
+				}
+			}
+			if output.Status != 0 {
+				return core.WorkerResolveBlockersResult{}, fmt.Errorf("resolve suspend blockers failed: %s", core.LossyUTF8(output.Stderr))
+			}
+			var decoded core.WorkerResolveBlockersResult
+			if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
+				return core.WorkerResolveBlockersResult{}, fmt.Errorf("decode resolve suspend blockers result: %w", err)
+			}
+			return decoded, nil
+		}()
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+	} else {
+		git := executorGitLocal(executor)
+		result, err = checkpoint.ResolveWorkerSuspendBlockers(&git, &spec)
+		if err != nil {
+			return core.ResolveSuspendBlockersResponse{}, err
+		}
+	}
+	preflight, err := c.SuspendPreflight(sessionID, false, false, false, executor)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	return core.ResolveSuspendBlockersResponse{
+		ClearedHiddenPaths: result.ClearedHiddenPaths,
+		MovedWorktrees:     result.MovedWorktrees,
+		SkippedWorktrees:   result.SkippedWorktrees,
+		Preflight:          preflight,
+	}, nil
 }
 
 func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, executor core.CommandExecutor) (core.SuspendPreflight, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_preflight")
+	preflight, _, err := c.checkpointPreflight(sessionID, dryRun, withoutCheckpoint, historyOnly, preflightCapture{}, executor)
+	return preflight, err
 }
 
 func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, capture preflightCapture, executor core.CommandExecutor) (core.SuspendPreflight, []struct {
 	V0 string
 	V1 uint64
 }, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::checkpoint_preflight")
+	if err := c.ensureSupportedOnWindowsTarget(sessionID, nil, "checkpoint and suspend"); err != nil {
+		return core.SuspendPreflight{}, nil, err
+	}
+	moveKeep, acceptedOrigins := capture.V0, capture.V1
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return core.SuspendPreflight{}, nil, fmt.Errorf("unknown session %s", sessionID)
+	}
+	session := *current
+	var existingCheckpoint *core.ExistingCheckpointSummary
+	if session.Checkpoint != nil {
+		verified := verifyInstalledCheckpointGate(sessionID, session.Checkpoint) == nil
+		var ageSeconds *uint64
+		if created, err := time.Parse(time.RFC3339, session.Checkpoint.CreatedAt); err == nil {
+			age := uint64(0)
+			if elapsed := int64(time.Since(created) / time.Second); elapsed > 0 {
+				age = uint64(elapsed)
+			}
+			ageSeconds = &age
+		}
+		createdAt := session.Checkpoint.CreatedAt
+		existingCheckpoint = &core.ExistingCheckpointSummary{
+			Verified:   verified,
+			CreatedAt:  &createdAt,
+			AgeSeconds: ageSeconds,
+		}
+	}
+
+	preflight := core.SuspendPreflight{
+		AcceptedOrigins:         map[string]core.AcceptedOrigin{},
+		SessionID:               sessionID,
+		OwningChildrenToSuspend: uint64(len(c.State.SuspendableOwnedChildIDs(sessionID))),
+		ExistingCheckpoint:      existingCheckpoint,
+	}
+
+	if withoutCheckpoint || historyOnly {
+		return preflight, nil, nil
+	}
+
+	isRemoteTarget := false
+	if session.Target != nil {
+		_, local := session.Target.(core.TargetLocatorLocalBare)
+		isRemoteTarget = !local
+	}
+	repoSpecs, err := c.suspendRepositorySpecs(sessionID, executor)
+	if err != nil {
+		return core.SuspendPreflight{}, nil, err
+	}
+	if acceptedOrigins != nil {
+		for index := range repoSpecs {
+			if origin, ok := (*acceptedOrigins)[repoSpecs[index].ID]; ok && origin.Kind == core.AcceptedOriginKindURL {
+				url := origin.URL
+				repoSpecs[index].OriginOverride = &url
+				repoSpecs[index].AcceptedOriginOverride = true
+			}
+		}
+	}
+
+	if len(repoSpecs) != 0 {
+		if isRemoteTarget {
+			backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			root, err := core.WorkerRoot(&backend, sessionID)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			buildProbe, err := core.CommandOnLocator(
+				core.SshTrafficClassControl,
+				&backend,
+				sessionID,
+				[]string{root + "/hel", "worker", "build-id"},
+				"identify worker preflight protocol",
+			)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			// An exact current build has protocol 105. Unknown builds keep
+			// receiving the old preflight shape, which they can parse.
+			probed, probeErr := executor.Execute(&buildProbe)
+			includeOrigins := probeErr == nil && probed.Status == 0 &&
+				strings.TrimSpace(core.LossyUTF8(probed.Stdout)) == core.WorkerBuildID()
+			workerRepositories := slices.Clone(repoSpecs)
+			if !includeOrigins {
+				for index := range workerRepositories {
+					workerRepositories[index].AcceptedOriginOverride = false
+				}
+			}
+			workerSpec := core.WorkerSuspendPreflightSpec{
+				SessionID:      sessionID,
+				Repositories:   workerRepositories,
+				DryRun:         dryRun,
+				IncludeOrigins: includeOrigins,
+			}
+			specBytes, err := core.SerdeJSON(workerSpec)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			workerResult, err := func() (core.WorkerSuspendPreflightResult, error) {
+				command, err := sessionruntime.SuspendPreflightStdinCommand(&backend, sessionID)
+				if err != nil {
+					return core.WorkerSuspendPreflightResult{}, err
+				}
+				output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(specBytes))
+				if err != nil {
+					return core.WorkerSuspendPreflightResult{}, err
+				}
+				if output.Status != 0 {
+					stderr := core.LossyUTF8(output.Stderr)
+					if strings.Contains(stderr, "unrecognized subcommand") && strings.Contains(stderr, "suspend-preflight") {
+						// Pre-upgrade SSH/container workers lack `suspend-preflight`.
+						// Stage the current worker binary beside `{root}/hel` without
+						// disturbing the running worker, run preflight once, and let
+						// the prepared binary's close remove the temporary copy.
+						worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+						if err != nil {
+							return core.WorkerSuspendPreflightResult{}, fmt.Errorf("resolve current worker binary for suspend preflight: %w", err)
+						}
+						staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
+						if err != nil {
+							return core.WorkerSuspendPreflightResult{}, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
+						}
+						defer staging.Close()
+						stagedCommand, err := sessionruntime.SuspendPreflightStdinCommandWithBinary(&backend, sessionID, staging.Name())
+						if err != nil {
+							return core.WorkerSuspendPreflightResult{}, err
+						}
+						output, err = executor.ExecuteWithStdin(&stagedCommand, bytes.NewReader(specBytes))
+						if err != nil {
+							return core.WorkerSuspendPreflightResult{}, err
+						}
+					}
+				}
+				if output.Status != 0 {
+					stderr := core.LossyUTF8(output.Stderr)
+					return core.WorkerSuspendPreflightResult{}, fmt.Errorf("target suspend-preflight failed (status %d): %s", output.Status, strings.TrimSpace(stderr))
+				}
+				var decoded core.WorkerSuspendPreflightResult
+				if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
+					return core.WorkerSuspendPreflightResult{}, fmt.Errorf("decode target suspend-preflight result: %w", err)
+				}
+				return decoded, nil
+			}()
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			preflight.Untracked = workerResult.Untracked
+			for _, repo := range repoSpecs {
+				var accepted core.AcceptedOrigin
+				var reported *string
+				present := false
+				if workerResult.AcceptedOrigins != nil {
+					reported, present = (*workerResult.AcceptedOrigins)[repo.ID]
+				}
+				switch {
+				case present && reported != nil:
+					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: *reported}
+				case present:
+					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
+				// Before 105 the inventory omitted origins. Passing a managed
+				// inventory proves an origin was present; raw is retained and
+				// cutoff capture uses explicit commits instead of a remote.
+				case repo.Raw || repo.ExcludeCommits != nil:
+					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNotAccepted}
+				default:
+					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindPresentURLUnknown}
+				}
+				preflight.AcceptedOrigins[repo.ID] = accepted
+			}
+			preflight.NestedRepositories = workerResult.NestedRepositories
+			preflight.UntrackedStashes = workerResult.UntrackedStashes
+			preflight.KeepDirEntries = workerResult.KeepDirEntries
+			preflight.KeepDirBytes = workerResult.KeepDirBytes
+			preflight.Operations = workerResult.Operations
+			preflight.Raw = workerResult.Raw
+			preflight.Blockers = make([]core.SuspendBlocker, 0, len(workerResult.Blockers))
+			for _, blocker := range workerResult.Blockers {
+				blocker.Kind = blocker.NormalizedKind()
+				preflight.Blockers = append(preflight.Blockers, blocker)
+			}
+			preflight.DryRun = workerResult.DryRun
+		} else {
+			git := executorGitLocal(executor)
+			var gitDeltaTotal *uint64
+			if dryRun {
+				gitDeltaTotal = new(uint64)
+			}
+			var gitDeltaUnavailable *string
+			var totalKeepBytes uint64
+
+			for _, repo := range repoSpecs {
+				var input checkpoint.RepositoryInput
+				var err error
+				switch {
+				case repo.Raw:
+					input = checkpoint.RawSnapshotInput(repo.ID, repo.Path, nil, nil, "")
+				case repo.ExcludeCommits != nil:
+					input, err = checkpoint.CutoffSnapshotInput(repo.ID, repo.Path, &sessionID, slices.Clone(*repo.ExcludeCommits), "")
+				default:
+					input, err = checkpoint.ManagedCloneSnapshotInput(repo.ID, repo.Path, &sessionID, "", repo.OriginOverride)
+				}
+				if err != nil {
+					return core.SuspendPreflight{}, nil, err
+				}
+				input.KeepDir = repo.KeepDir
+				inventories, err := checkpoint.SessionInventoryWithAcceptedOrigin(&git, []checkpoint.RepositoryInput{input}, repo.AcceptedOriginOverride)
+				if err != nil {
+					return core.SuspendPreflight{}, nil, err
+				}
+				inventory, ok := inventories[input.ID]
+				if !ok {
+					return core.SuspendPreflight{}, nil, errors.New("session inventory returned no repository")
+				}
+				if inventory.ObservedOrigin != nil {
+					preflight.AcceptedOrigins[repo.ID] = core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: *inventory.ObservedOrigin}
+				} else {
+					preflight.AcceptedOrigins[repo.ID] = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
+				}
+				if input.KeepDir != nil {
+					keepEntries, keepBytes, err := checkpoint.ScanKeepDir(inventory.Checkout, *input.KeepDir)
+					if err != nil {
+						return core.SuspendPreflight{}, nil, err
+					}
+					preflight.KeepDirEntries = append(preflight.KeepDirEntries, keepEntries...)
+					totalKeepBytes = core.SaturatingAddUint64(totalKeepBytes, keepBytes)
+				}
+				if dryRun && gitDeltaUnavailable == nil {
+					if inventory.Operation != nil {
+						gitDeltaTotal = nil
+						reason := fmt.Sprintf("Git size estimate unavailable during %s", inventory.Operation.Kind)
+						gitDeltaUnavailable = &reason
+					} else if estimate, err := checkpoint.EstimateRepositoryDelta(&git, input); err != nil {
+						gitDeltaTotal = nil
+						reason := "Git size estimate unavailable: " + core.ErrorChain(err)[0]
+						gitDeltaUnavailable = &reason
+					} else if gitDeltaTotal != nil && estimate.TotalBytes != nil {
+						total := core.SaturatingAddUint64(*gitDeltaTotal, *estimate.TotalBytes)
+						gitDeltaTotal = &total
+					} else {
+						gitDeltaTotal = nil
+					}
+				}
+
+				preflight.Untracked = append(preflight.Untracked, inventory.Untracked...)
+				preflight.NestedRepositories = append(preflight.NestedRepositories, inventory.NestedRepositories...)
+				for _, stash := range inventory.UntrackedStashes {
+					preflight.UntrackedStashes = append(preflight.UntrackedStashes, core.SuspendUntrackedStash{
+						Checkout: stash.Checkout,
+						Commit:   stash.Value.Commit,
+						Message:  stash.Value.Message,
+					})
+				}
+				if inventory.Operation != nil {
+					preflight.Operations = append(preflight.Operations, *inventory.Operation)
+				}
+				preflight.Raw = preflight.Raw || inventory.Raw
+				for _, blocker := range inventory.Blockers {
+					paths := make([]string, 0, len(blocker.Paths))
+					for _, path := range blocker.Paths {
+						if !filepath.IsAbs(path.Value) && path.Checkout.CheckoutPath != "" {
+							paths = append(paths, core.Join(path.Checkout.CheckoutPath, path.Value))
+						} else {
+							paths = append(paths, path.Value)
+						}
+					}
+					preflight.Blockers = append(preflight.Blockers, core.SuspendBlocker{
+						Kind:   checkpoint.SnapshotRefusedKindCode(blocker.Kind),
+						Paths:  paths,
+						Remedy: blocker.Remedy,
+					})
+				}
+			}
+
+			preflight.KeepDirBytes = totalKeepBytes
+			if dryRun {
+				preflight.DryRun = &core.DryRunEstimate{
+					GitDeltaBytes:             gitDeltaTotal,
+					GitDeltaUnavailableReason: gitDeltaUnavailable,
+					SessionStateBytes:         nil,
+					KeepDirBytes:              totalKeepBytes,
+					TransferRoute:             nil,
+				}
+			}
+		}
+	} else if dryRun {
+		preflight.DryRun = &core.DryRunEstimate{
+			GitDeltaBytes:             nil,
+			GitDeltaUnavailableReason: nil,
+			SessionStateBytes:         nil,
+			KeepDirBytes:              0,
+			TransferRoute:             nil,
+		}
+	}
+
+	var skipKeepSizes []struct {
+		V0 string
+		V1 uint64
+	}
+	if moveKeep != nil {
+		for _, path := range moveKeep.SkippedPaths() {
+			skipKeepSizes = append(skipKeepSizes, struct {
+				V0 string
+				V1 uint64
+			}{path, 0})
+		}
+		keepRoots := map[string]string{}
+		for _, repo := range repoSpecs {
+			if repo.KeepDir != nil {
+				keepRoots[repo.ID] = *repo.KeepDir
+			}
+		}
+		retained := make([]core.KeepDirEntry, 0, len(preflight.KeepDirEntries))
+		for _, entry := range preflight.KeepDirEntries {
+			root, ok := keepRoots[entry.Checkout.RepositoryID]
+			if !ok {
+				retained = append(retained, entry)
+				continue
+			}
+			if relative, ok := moveKeep.RelativePath(root, entry.Path); ok {
+				for index := range skipKeepSizes {
+					if core.PathStartsWith(relative, skipKeepSizes[index].V0) {
+						skipKeepSizes[index].V1 = core.SaturatingAddUint64(skipKeepSizes[index].V1, entry.Bytes)
+					}
+				}
+			}
+			if !moveKeep.Carries(root, entry.Path) {
+				retained = append(retained, entry)
+			}
+		}
+		preflight.KeepDirEntries = retained
+		preflight.KeepDirBytes = 0
+		for _, entry := range preflight.KeepDirEntries {
+			preflight.KeepDirBytes += entry.Bytes
+		}
+		if preflight.DryRun != nil {
+			preflight.DryRun.KeepDirBytes = preflight.KeepDirBytes
+		}
+	}
+	return preflight, skipKeepSizes, nil
 }
 
 func (c *Controller) PreflightOriginDeltaSuspension(sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::preflight_origin_delta_suspension")
+	return c.checkOriginDeltaPreflight(sessionID, consent, nil, nil, executor)
 }
 
 func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::check_origin_delta_preflight")
+	if consent.WithoutCheckpoint || consent.HistoryOnly {
+		return map[string]core.AcceptedOrigin{}, nil
+	}
+	policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+	if err != nil {
+		return nil, err
+	}
+	capture := preflightCapture{V0: moveKeep, V1: acceptedOrigins}
+	if policy != checkpointExportPolicyOriginDelta && policy != checkpointExportPolicyOriginDeltaCutoff {
+		preflight, _, err := c.checkpointPreflight(sessionID, false, false, false, capture, executor)
+		if err != nil {
+			return nil, err
+		}
+		return preflight.AcceptedOrigins, nil
+	}
+	preflight, _, err := c.checkpointPreflight(sessionID, false, false, false, capture, executor)
+	if err != nil {
+		return nil, err
+	}
+	if preflight.HasBlockers() {
+		return nil, core.RefusalPrecondition(core.FormatSuspendBlockers(preflight.Blockers))
+	}
+	for index := range preflight.Operations {
+		operation := &preflight.Operations[index]
+		if !consent.AbortOperations.Covers(operation) {
+			return nil, core.RefusalPrecondition(fmt.Sprintf("in-progress %s requires `--abort-operation` consent before suspending", operation.Kind))
+		}
+	}
+	var uncoveredPaths []string
+	shown := preflight.ShownUntrackedConsent()
+	if shown.Kind != core.ConsentShown {
+		shown.Shown = nil
+	}
+	for index := range shown.Shown {
+		item := &shown.Shown[index]
+		if consent.DiscardUntracked.Covers(item) {
+			continue
+		}
+		var display string
+		switch item.Kind {
+		case core.UntrackedItemPath, core.UntrackedItemNestedRepository:
+			display = item.Path
+		case core.UntrackedItemKeepDirFile:
+			display = ".mj/keep/" + item.Path
+		case core.UntrackedItemStash:
+			display = fmt.Sprintf("stash %s (%s)", item.Commit[:min(len(item.Commit), 8)], item.Message)
+		}
+		uncoveredPaths = append(uncoveredPaths, display)
+	}
+	if len(uncoveredPaths) != 0 {
+		formatRefusal := core.FormatUntrackedRefusal
+		if moveKeep != nil {
+			formatRefusal = core.FormatMoveUntrackedRefusal
+		}
+		return nil, core.RefusalPrecondition(formatRefusal(len(uncoveredPaths), uncoveredPaths))
+	}
+	return preflight.AcceptedOrigins, nil
 }
 
 func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::record_origin_delta_suspend_acceptance")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return errors.New("unknown session")
+	}
+	parked := session.State == core.SessionStateParked
+	if !parked {
+		policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+		if err != nil {
+			return err
+		}
+		if policy != checkpointExportPolicyOriginDelta && policy != checkpointExportPolicyOriginDeltaCutoff {
+			return nil
+		}
+	}
+	attempt, err := originDeltaSuspendLoad(c, sessionID, executor)
+	if err != nil {
+		return err
+	}
+	return attempt.accept(executor, parked)
 }
 
 func (c *Controller) ClearOriginDeltaSuspendAcceptance(sessionID string, executor core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::clear_origin_delta_suspend_acceptance")
+	backend, _, err := c.workerPlacement(context.Background(), sessionID)
+	if err != nil {
+		return err
+	}
+	return clearSuspendRecordsAtTarget(&backend, sessionID, executor)
 }
 
 // Checkpoint, ask the harness to close, and only then tear down the exact
@@ -189,12 +969,34 @@ func (c *Controller) ensureSuspendTargetRunning(admission *core.SessionAdmission
 
 // Rust: `Controller::record_suspend_cancellation`.
 func controllerRecordSuspendCancellation(attempt *originDeltaSuspend, executor core.CommandExecutor) (string, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::record_suspend_cancellation")
+	reason, present, err := attempt.restartReason(executor)
+	if err != nil {
+		return "", err
+	}
+	if present {
+		return reason, nil
+	}
+	text := "suspend was cancelled"
+	if attempt.alreadyQuiescent() {
+		text = "operation cancelled before parked capture"
+	}
+	if err := attempt.recordRestart(errors.New(text), executor); err != nil {
+		return "", err
+	}
+	return text, nil
 }
 
 // Return whether the session's target worker is confirmed dead.
 func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.CommandExecutor) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_worker_confirmed_dead")
+	backend, workerRoot, err := c.workerPlacement(context.Background(), sessionID)
+	if err != nil {
+		return false, err
+	}
+	liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)
+	if err != nil {
+		return false, err
+	}
+	return liveness.Status == 0 && strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) == "dead", nil
 }
 
 func (c *Controller) SuspendSessionManagedControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
@@ -231,7 +1033,14 @@ func (c *Controller) parkQuiescentSession(sessionID string, executor core.Comman
 // next daemon to clear them; that is not a failure of this rollback.
 // Rust: `Controller::clear_suspend_records`.
 func controllerClearSuspendRecords(attempt *originDeltaSuspend, executor core.CommandExecutor, cleanup core.CommandExecutor) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::clear_suspend_records")
+	if err := executor.BeginResumableWork(); err != nil {
+		return err
+	}
+	cleared := attempt.clearAfterRestart(cleanup)
+	if executor.EndResumableWork("clear suspend records") != nil {
+		return nil
+	}
+	return cleared
 }
 
 func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, attempt *originDeltaSuspend, previous *core.SessionRecord, errorArg error) error {
@@ -276,8 +1085,23 @@ func (c *Controller) RecoverInterruptedCloseManagedReserved(ctx context.Context,
 // Stop the worker a close started without its harness, once the close
 // has failed. Failing to stop it does not change the close's outcome; it
 // is reported here.
-func (c *Controller) stopWorkerStartedWithoutHarness(sessionID string, executor core.CommandExecutor) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::stop_worker_started_without_harness")
+func (c *Controller) stopWorkerStartedWithoutHarness(ctx context.Context, sessionID string, executor core.CommandExecutor) {
+	stopped := func() error {
+		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		owner, err := store.Require(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		return workerstaging.StopWorker(owner, executor, &backend, workerRoot)
+	}()
+	if stopped != nil {
+		slog.Warn("could not stop the worker a failed close started without its harness; "+
+			"a Resume may attach to it instead of starting the harness",
+			"session_id", sessionID, "error", alternateErrorText(stopped))
+	}
 }
 
 // Start a closing session's worker again without its harness, so the
@@ -288,14 +1112,51 @@ func (c *Controller) stopWorkerStartedWithoutHarness(sessionID string, executor 
 // close needs only the relay journal and the files on the target, as a
 // checkpoint whose restarted harness did not come back does (R4-3).
 func (c *Controller) reopenClosingRelayWithoutHarness(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, failure *core.WorkerHarnessStartupFailure) (controllerRelayLease, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::reopen_closing_relay_without_harness")
+	slog.Warn("the closing session's harness failed to open; finishing the close without it",
+		"session_id", sessionID, "failure", failure.Error())
+	executor.NotifyNotice(fmt.Sprintf("Saving the session without starting its harness, which failed to open: %s", failure.Error()))
+	backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := targets.ReconnectPlan(&backend, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(plan.Commands) == 0 {
+		return nil, errors.New("reconnect plan is empty")
+	}
+	reconnect := plan.Commands[0]
+	connection, err := c.restartWorkerForCheckpointOnly(ctx, sessionID, executor, &backend, workerRoot, &reconnect)
+	if err != nil {
+		return nil, err
+	}
+	return adoptRestartedCheckpointRelay(ctx, admission, sessionID, manager, connection)
 }
 
 // A missing socket does not establish worker death or a safe checkpoint
 // cut. Gather its own records and process state without changing either,
 // and return them for the caller to judge.
-func (c *Controller) diagnoseSuspensionWorker(ctx context.Context, sessionID string, phase string) (workerstaging.WorkerProbe, bool) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::diagnose_suspension_worker")
+func (c *Controller) diagnoseSuspensionWorker(ctx context.Context, sessionID string, phase string) *workerstaging.WorkerProbe {
+	var probe *workerstaging.WorkerProbe
+	backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		err = fmt.Errorf("resolve the retained suspension worker: %w", err)
+	} else {
+		// A diagnosis reports; it never installs or waits on the store.
+		bounded := core.NewBoundedProcessExecutor(5 * time.Second)
+		probe, err = workerstaging.DiagnoseWorkerReadOnly(&bounded, &backend, workerRoot)
+	}
+	if err != nil {
+		slog.Warn("suspension failure worker diagnostic was unavailable; worker state remains unknown",
+			"session_id", sessionID, "phase", phase, "error", alternateErrorText(err))
+		return nil
+	}
+	step, _ := probe.Step()
+	slog.Warn("suspension failure worker diagnostic",
+		"session_id", sessionID, "phase", phase, "worker_pids", probe.Pids,
+		"worker_startup_step", step, "worker_state", probe.String())
+	return probe
 }
 
 // Record that an in-flight lifecycle state has no operation left to
@@ -305,11 +1166,32 @@ func (c *Controller) diagnoseSuspensionWorker(ctx context.Context, sessionID str
 // caller decided what to reconcile from a startup snapshot. Returns
 // whether anything changed.
 func (c *Controller) FailInterruptedLifecycle(sessionID string, cause string) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::fail_interrupted_lifecycle")
+	return c.failInterruptedLifecycleWith(sessionID, cause, store.SaveLifecycleSession)
 }
 
 func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string, persist func(*core.SessionRecord) error) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::fail_interrupted_lifecycle_with")
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return false, nil
+	}
+	if _, interrupted := InterruptedLifecycleCause(current); !interrupted {
+		return false, nil
+	}
+	previous := *current
+	record := c.State.Sessions.GetMut(sessionID)
+	record.State = core.SessionStateError
+	record.UpdatedAt = now()
+	record.LastError = &cause
+	if err := persistSessionRecordTransitionOrRestore(
+		&c.State,
+		sessionID,
+		&previous,
+		"persist the failure of an interrupted lifecycle state",
+		persist,
+	); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Record that a live session's harness never became usable, so a driver
@@ -321,27 +1203,77 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // the session, and its own outcome must not be overwritten by this one.
 // Returns whether anything changed.
 func (c *Controller) FailUnreadySession(sessionID string, cause string, observedUpdatedAt string) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::fail_unready_session")
+	if record := c.State.Sessions.GetShared(sessionID); record != nil {
+		cause = launchFailureText(&c.Config, record.LastProfile, cause, "use Restart agent in the existing session")
+	}
+	record, err := store.FailUnreadySession(sessionID, cause, core.SessionStateRunning, observedUpdatedAt)
+	if err != nil {
+		return false, fmt.Errorf("persist a session whose harness never became usable: %w", err)
+	}
+	if record == nil {
+		return false, nil
+	}
+	c.State.Sessions.Insert(sessionID, *record)
+	return true, nil
 }
 
 // Persist a worker-reported harness failure from an async lifecycle
 // method that only has a shared controller reference. The revision check
 // still belongs to the controller loaded from the current store.
 func (c *Controller) persistHarnessPreparationFailure(ctx context.Context, sessionID string, cause string, observedUpdatedAt string) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::persist_harness_preparation_failure")
+	loaded, err := ControllerLoad()
+	if err != nil {
+		return err
+	}
+	_, err = loaded.FailUnreadySession(sessionID, cause, observedUpdatedAt)
+	return err
 }
 
 // Publish a safe lifecycle failure even if a previous internal error exists.
 // Detailed diagnostics belong in logs; the stored outcome must be visible
 // on all control surfaces. Reports whether the session still exists.
 func (c *Controller) RecordFailedClose(sessionID string, cause string, reason *sessiontypes.LifecycleFailureReason) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::record_failed_close")
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return false, nil
+	}
+	// The supervisor logs the detailed failure. Always publish this safe
+	// outcome, including when an older raw error was already recorded.
+	record := *current
+	record.LastError = &cause
+	record.UpdatedAt = now()
+	// The writer decides from the durable close owner in the same
+	// transaction as failure publication; admission may have been refused.
+	saved, err := store.SaveFailedClose(&record, reason != nil && *reason == sessiontypes.LifecycleFailureReasonSuspendPending)
+	if err != nil {
+		return false, fmt.Errorf("persist the reason a close did not finish: %w", err)
+	}
+	c.State.Sessions.Insert(sessionID, saved)
+	return true, nil
 }
 
 // Forget only the public lifecycle failure observed at turn start. Raw
 // errors and failures recorded after that observation are left alone.
 func (c *Controller) ClearRecordedLifecycleFailure(sessionID string, recordedError string) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::clear_recorded_lifecycle_failure")
+	record := c.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return false, nil
+	}
+	if public, ok := record.PublicError(); !ok || public != recordedError {
+		return false, nil
+	}
+	updatedAt := now()
+	cleared, err := store.ClearRecordedLifecycleFailure(record, updatedAt)
+	if err != nil {
+		return false, err
+	}
+	if !cleared {
+		return false, nil
+	}
+	mutable := c.State.Sessions.GetMut(sessionID)
+	mutable.LastError = nil
+	mutable.UpdatedAt = updatedAt
+	return true, nil
 }
 
 // Close a session that has nothing to checkpoint.
@@ -374,7 +1306,12 @@ func (c *Controller) suspendWithoutCheckpointWith(sessionID string, confirmNoChe
 }
 
 func (c *Controller) recordInterruptedClose(sessionID string, errorArg error) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::record_interrupted_close")
+	record := c.State.Sessions.GetMut(sessionID)
+	if record == nil {
+		panic("interrupted close session disappeared")
+	}
+	applyInterruptedCloseError(record, errorArg, now())
+	return c.persistSessionState(sessionID)
 }
 
 // Execute cleanup only after the close state machine has installed a
@@ -416,7 +1353,48 @@ func (c *Controller) destroyAfterVerifiedSourceWith(sessionID string, verified v
 // quiescence transition. The locator stays durable until every command
 // succeeds, making daemon restart and explicit retry idempotent.
 func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::deferred_cleanup_failure_unchanged")
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return false
+	}
+	if session.LastError == nil || !strings.HasPrefix(*session.LastError, "deferred target cleanup failed:") {
+		return false
+	}
+	failure := *session.LastError
+	if session.Target == nil {
+		return false
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		return false
+	}
+	if strings.Contains(failure, "retained a non-Podman target after stopping") {
+		plan, err := targets.QuiescePlan(&backend, sessionID)
+		return err == nil && plan == nil
+	}
+	if !strings.Contains(failure, "Identity file") {
+		return false
+	}
+	switch backend.Kind {
+	case core.TargetsTargetLocatorAwsEc2,
+		core.TargetsTargetLocatorSshHostBare,
+		core.TargetsTargetLocatorSshBare,
+		core.TargetsTargetLocatorSshPodman,
+		core.TargetsTargetLocatorSshDocker,
+		core.TargetsTargetLocatorSshAppleContainer,
+		core.TargetsTargetLocatorSshNitro:
+	default:
+		return false
+	}
+	for _, path := range core.SSHIdentityFiles(backend.SSH) {
+		if !strings.Contains(failure, path) {
+			continue
+		}
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Controller) CleanupStoppedTarget(sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
@@ -571,8 +1549,17 @@ const (
 	destroyCleanupBestEffort
 )
 
-func (d *DestroyOutcome) cleanup(result sessionruntime.Result[struct{}], session *core.SessionRecord, resource string, policy destroyCleanup, executor core.CommandExecutor) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs DestroyOutcome::cleanup")
+func (d *DestroyOutcome) cleanup(result error, session *core.SessionRecord, resource string, policy destroyCleanup, executor core.CommandExecutor) (bool, error) {
+	if result == nil {
+		return true, nil
+	}
+	if policy == destroyCleanupRequired || executor.CancellationRequested() {
+		return false, result
+	}
+	slog.Warn("Destroy is proceeding after cleanup failed; target resources may remain",
+		"session_id", session.ID, "target_id", session.TargetTemplateID, "resource", resource, "error", alternateErrorText(result))
+	d.Warnings = append(d.Warnings, fmt.Sprintf("Cleanup of the %s on target %s failed during Destroy for session %s. Resources may remain; details are in the daemon logs.", resource, session.TargetTemplateID, session.ID))
+	return false, nil
 }
 
 // The durable disposition of a session stopped by the close machinery.
@@ -580,15 +1567,36 @@ type SuspendSettlement int
 
 const (
 	SuspendSettlementSuspend SuspendSettlement = iota
+	SuspendSettlementPermanentClose
 	SuspendSettlementTemporaryStop
 )
 
-func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs SuspendSettlement::without_checkpoint")
+// Rust: `SuspendSettlement::is_suspend_like`.
+func (s SuspendSettlement) isSuspendLike() bool {
+	return s == SuspendSettlementSuspend || s == SuspendSettlementPermanentClose
 }
 
+// GAP: Rust records the close kind (`close_kind()`: `Close` for
+// `PermanentClose`, `Suspend` otherwise) through
+// `save_suspended_session_with_close_kind`, which the Go store lacks (it has
+// no `close_kind` column, `core.CloseKind` or `SessionState` projection of
+// it). Until it lands, the kind-less writers below run and the kind is not
+// persisted.
+func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
+	switch s {
+	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+		return store.SaveSuspendedSession(record)
+	}
+	return store.SaveLifecycleSession(record)
+}
+
+// GAP: see `withoutCheckpoint`; Rust uses `save_closed_session_with_close_kind`.
 func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs SuspendSettlement::with_checkpoint")
+	switch s {
+	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+		return store.SaveClosedSession(record)
+	}
+	return store.SaveTemporaryClose(record)
 }
 
 // Whether an owning session has no workspace to archive. A record still
@@ -598,19 +1606,59 @@ func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
 // from at all. Every other state may hold work and must take the graceful
 // close's checkpoint.
 func HasNothingToCheckpoint(session *core.SessionRecord) bool {
-	panic("unported: mj-controller/src/controller/lifecycle.rs has_nothing_to_checkpoint")
+	switch session.State {
+	case core.SessionStateProvisioning, core.SessionStateStartupCleanup:
+		return true
+	case core.SessionStateParked,
+		core.SessionStateClosing,
+		core.SessionStateDestroying,
+		core.SessionStateError,
+		core.SessionStateLost:
+		return session.Target == nil
+	}
+	return false
 }
 
-func holdLiveSyncOnBlockingThread(owner *store.WorkerPermit) (core.ProjectMemorySyncGuard, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs hold_live_sync_on_blocking_thread")
+// The slot is taken on the caller's goroutine, which blocks until the
+// checkpoint holder before it lets go (Rust blocks on a runtime handle or
+// a futures executor); ctx ends the wait.
+func holdLiveSyncOnBlockingThread(ctx context.Context, owner *store.WorkerPermit) (*core.ProjectMemorySyncGuard, error) {
+	admission := owner.Admission()
+	gate, sessionID := admission.GateAndSession()
+	slot := gate.ProjectMemorySyncSlot(sessionID)
+	return slot.Checkpoint(ctx)
 }
 
 func removeSessionMirrorData(sessionID string) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs remove_session_mirror_data")
+	path := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
+	if err := os.RemoveAll(path); err != nil {
+		return fmt.Errorf("remove session mirror %s: %w", path, err)
+	}
+	return nil
 }
 
 func finishRetiredSessionDestroy(sessionID string) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs finish_retired_session_destroy")
+	checkpoint, err := store.LoadSessionCheckpoint(sessionID)
+	if err != nil {
+		return err
+	}
+	if err := removeSessionCheckpointArchives(core.CurrentDataLayout().SessionsDir(), sessionID, checkpoint); err != nil {
+		return err
+	}
+	if err := removeSessionMirrorData(sessionID); err != nil {
+		return err
+	}
+	attachments, err := core.AttachmentStoreController(sessionID)
+	if err != nil {
+		return err
+	}
+	if err := attachments.RemoveSessionData(); err != nil {
+		return fmt.Errorf("remove retired-harness session image attachments: %w", err)
+	}
+	if _, err := store.DeleteRetiredHarnessSession(sessionID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Stop access to a placed environment and report whether retirement was deferred.
@@ -622,12 +1670,21 @@ func teardownStoppingSession(session *core.SessionRecord, config *core.Config, e
 // preserved. Retire the intent before publishing a different placement. A
 // sub-agent's teardown removes only its own worker and private state, which
 // is all its intent covers.
-func retireWorkerRestartIntent(sessionID string) error {
-	panic("unported: mj-controller/src/controller/lifecycle.rs retire_worker_restart_intent")
+func retireWorkerRestartIntent(ctx context.Context, sessionID string) error {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return err
+	}
+	if intent != nil {
+		return store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+	}
+	return nil
 }
 
 func applyCloseCheckpointStarted(record *core.SessionRecord, updatedAt string) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs apply_close_checkpoint_started")
+	record.State = core.SessionStateClosing
+	record.UpdatedAt = updatedAt
+	record.LastCheckpointError = nil
 }
 
 // Record a close whose checkpoint failed.
@@ -639,7 +1696,23 @@ func applyCloseCheckpointStarted(record *core.SessionRecord, updatedAt string) {
 // Neither can a close running on a worker started without its harness, which
 // failed to open (`harness_failure`): nothing there can run a turn.
 func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.SessionRecord, errorArg error, updatedAt string, harnessFailure *core.WorkerHarnessStartupFailure) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs apply_close_checkpoint_failure")
+	detail := alternateErrorText(errorArg)
+	if harnessFailure != nil {
+		record.State = core.SessionStateError
+		text := fmt.Sprintf("the harness failed to open the session (%s), and the close could not save "+
+			"the session without it; resume to retry the harness, or explicitly destroy it "+
+			"with mj destroy: %s", harnessFailure.Error(), detail)
+		record.LastError = &text
+	} else if WorkerRestartLeftNoWorkerMarks(errorArg) {
+		record.State = core.SessionStateError
+		text := fmt.Sprintf("close failed and left the session without a live worker; retry the close, "+
+			"resume from its checkpoint, or explicitly destroy it with mj destroy: %s", detail)
+		record.LastError = &text
+	} else {
+		record.State = stateAfterUnsealedClose(previous)
+	}
+	record.LastCheckpointError = &detail
+	record.UpdatedAt = updatedAt
 }
 
 // The state a session goes back to when its close stops before sealing the
@@ -647,9 +1720,23 @@ func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.Sess
 // interrupted before it sealed the relay, and the relay is still open, so the
 // session is running.
 func stateAfterUnsealedClose(previous *core.SessionRecord) core.SessionState {
-	panic("unported: mj-controller/src/controller/lifecycle.rs state_after_unsealed_close")
+	if previous.State == core.SessionStateClosing {
+		return core.SessionStateRunning
+	}
+	return previous.State
 }
 
 func applyInterruptedCloseError(record *core.SessionRecord, errorArg error, updatedAt string) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs apply_interrupted_close_error")
+	destroying := record.State == core.SessionStateDestroying
+	if !destroying {
+		record.State = core.SessionStateClosing
+	}
+	record.UpdatedAt = updatedAt
+	var text string
+	if destroying {
+		text = "target cleanup is safely retryable from its verified checkpoint: " + alternateErrorText(errorArg)
+	} else {
+		text = "close is safely resumable from its verified checkpoint: " + alternateErrorText(errorArg)
+	}
+	record.LastError = &text
 }
