@@ -27,7 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -1149,7 +1149,7 @@ func ec2CreateAttempt(
 				warming.Add(1)
 				go func() {
 					defer warming.Done()
-					if _, err := daemon.RefreshPreparedHostImage(&refresh, core.ProcessExecutor{}, func(daemon.ImageRefreshReport) {}); err != nil {
+					if _, err := daemonfeed.RefreshPreparedHostImage(&refresh, core.ProcessExecutor{}, func(daemonfeed.ImageRefreshReport) {}); err != nil {
 						fmt.Fprintf(os.Stderr, "Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.\n", refresh.Image, err)
 					}
 				}()

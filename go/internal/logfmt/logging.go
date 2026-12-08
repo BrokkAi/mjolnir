@@ -530,6 +530,7 @@ var goPackageCrates = map[string]string{
 	"internal/controller":       "mj_controller",
 	"internal/core":             "mj_core",
 	"internal/daemon":           "mj_daemon",
+	"internal/daemonfeed":       "mj_daemon",
 	"internal/githubrelevance":  "mj_github_relevance",
 	"internal/githubwatch":      "mj_github_watch",
 	"internal/harnessinstall":   "mj_harness_install",

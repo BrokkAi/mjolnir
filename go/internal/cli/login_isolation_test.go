@@ -142,7 +142,7 @@ func loginIsolationRun(t *testing.T, arguments ...string) (string, error) {
 	defer func() { os.Stdin = savedStdin }()
 	var runErr error
 	stdout := captureStdout(t, func() error {
-		runErr = runCommand(context.Background(), parsed.command, parsed.workspace, parsed.noSplash, nil)
+		runErr = runCommand(context.Background(), parsed.command, parsed.workspace, parsed.noSplash, nil, DaemonHooks{})
 		return nil
 	})
 	return stdout, runErr

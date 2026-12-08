@@ -44,7 +44,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemon"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -520,8 +520,8 @@ type dashboardContext struct {
 
 	// quota is what the daemon says about quota. The daemon is the only
 	// prober; this process never asks a provider.
-	quota               *daemon.Feed[client.QuotaSnapshot]
-	profileCapabilities *daemon.Feed[core.ProfileCapabilitiesSnapshot]
+	quota               *daemonfeed.Feed[client.QuotaSnapshot]
+	profileCapabilities *daemonfeed.Feed[core.ProfileCapabilitiesSnapshot]
 	// manualQuotaRefreshCycles is the daemon's finished-cycle count when the
 	// person last pressed Refresh, until a later cycle ends.
 	manualQuotaRefreshCycles *uint64
@@ -538,22 +538,22 @@ type dashboardContext struct {
 	// requested it.
 	sessionPreflightCancel *sessionPreflight
 
-	worker                 *daemon.Feed[sessionruntime.SessionManagerUpdate]
-	runtimeState           *daemon.Feed[daemon.RuntimeStateUpdate]
-	runtimeAlerts          *daemon.Feed[daemon.AlertBatch]
+	worker                 *daemonfeed.Feed[sessionruntime.SessionManagerUpdate]
+	runtimeState           *daemonfeed.Feed[daemonfeed.RuntimeStateUpdate]
+	runtimeAlerts          *daemonfeed.Feed[daemonfeed.AlertBatch]
 	runtimeSubagentParents *core.Watch[map[string]struct{}]
-	runtimeHealth          *daemon.Feed[daemon.RuntimeFeedHealth]
+	runtimeHealth          *daemonfeed.Feed[daemonfeed.RuntimeFeedHealth]
 	// runtimeReviews are the reviews the daemon is running. The chat renders
 	// one of these rather than driving a review of its own.
-	runtimeReviews *daemon.Feed[[]client.RuntimeReviewView]
+	runtimeReviews *daemonfeed.Feed[[]client.RuntimeReviewView]
 	// runtimeNotices are background events the daemon reported. Only ones
 	// newer than reportedNoticeID reach the notice bar, so a surface that
 	// attaches late does not replay a backlog.
-	runtimeNotices   *daemon.Feed[[]client.RuntimeNotice]
+	runtimeNotices   *daemonfeed.Feed[[]client.RuntimeNotice]
 	reportedNoticeID *uint64
 	// runtimeUIRequests are dashboard requests made on the person's behalf
 	// (`mj ui`). Only ones newer than those present at attach are applied.
-	runtimeUIRequests *daemon.Feed[[]client.UiRequest]
+	runtimeUIRequests *daemonfeed.Feed[[]client.UiRequest]
 	uiRequestCursor   client.UiRequestCursor
 	// uiRequestActions are what the applied requests asked of the host, run
 	// after the frame's own action.
@@ -562,7 +562,7 @@ type dashboardContext struct {
 	// even while the session list is on screen so a subsequently opened chat
 	// starts in the right state.
 	runtimeReviewViews        map[string][]client.RuntimeReviewView
-	runtimeConfig             *daemon.Feed[daemon.RuntimeLaunchConfig]
+	runtimeConfig             *daemonfeed.Feed[daemonfeed.RuntimeLaunchConfig]
 	pendingRuntimeUpdates     []pendingRuntimeUpdate
 	remoteLifecycleOperations map[string]remoteLifecycleObservation
 	// pendingWorkspaceSelection is a workspace the user just created, opened
@@ -570,16 +570,16 @@ type dashboardContext struct {
 	pendingWorkspaceSelection *string
 	workerCommandsTx          sessionruntime.SessionManagerControl
 	workerShutdown            *sessionruntime.SessionManagerShutdown
-	workerDiagnoses           daemon.WorkerDiagnosisTracker
+	workerDiagnoses           daemonfeed.WorkerDiagnosisTracker
 
 	lifecycleUpdatesTx  *core.Unbounded[dashboardLifecycleUpdate]
-	lifecycle           *daemon.Feed[dashboardLifecycleUpdate]
+	lifecycle           *daemonfeed.Feed[dashboardLifecycleUpdate]
 	lifecycleOperations map[string]*activeLifecycleOperation
 
 	importUpdatesTx   chan<- importProfileUpdate
-	importProfiles    *daemon.Feed[importProfileUpdate]
+	importProfiles    *daemonfeed.Feed[importProfileUpdate]
 	importTaskTx      chan<- dashboardImportUpdate
-	importTasks       *daemon.Feed[dashboardImportUpdate]
+	importTasks       *daemonfeed.Feed[dashboardImportUpdate]
 	pendingImport     *pendingDashboardImport
 	importDiscoveryID uint64
 	// nativeScanCache is one scan cache for the process, so reopening the
@@ -610,7 +610,7 @@ type dashboardContext struct {
 	usageReport      usageReportLoader
 
 	dashboardIoTx        *core.Unbounded[dashboardIoUpdate]
-	dashboardIo          *daemon.Feed[dashboardIoUpdate]
+	dashboardIo          *daemonfeed.Feed[dashboardIoUpdate]
 	webRequestGeneration uint64
 	webRequestCancel     context.CancelFunc
 	summaryReads         *summaryReads
