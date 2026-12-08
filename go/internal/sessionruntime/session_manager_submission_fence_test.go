@@ -511,6 +511,11 @@ func TestActorRetryFencedAfterReconnectKeepsConnection(t *testing.T) {
 	// The peer goes away: the next submission fails and reconnects.
 	relayClient.Close()
 	<-peer
+	// The peer's relay is dropped, so the worker the reconnect starts can open
+	// the journal.
+	relay.mu.Lock()
+	opened.Shutdown()
+	relay.mu.Unlock()
 	gate := core.NewRecoveryGate()
 	var repairWaiting *core.RefusalCause
 	command := smPrompt("retry")
