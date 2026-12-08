@@ -454,13 +454,32 @@ pub fn list_github_query_subscriptions(session_id: &str) -> Result<Vec<GithubQue
         .collect()
 }
 
-/// Whether `session_id` owned subscription `id`; only its owner can delete it.
+/// Whether subscription `id` is now cancelled for `session_id`, which only its
+/// owner can do. The cancellation is recorded in the transaction that deletes
+/// the row, so a replayed request, which finds no row, still succeeds; an id the
+/// session never held is not found. Ids are never reused, so a record cannot
+/// be mistaken for a later subscription, and `/clear` keeps them.
 pub fn delete_github_query_subscription(session_id: String, id: i64) -> Result<bool> {
     submit_database_write("delete_github_query_subscription", move |connection| {
-        Ok(connection.execute(
+        let tx = connection.transaction()?;
+        let deleted = tx.execute(
             "DELETE FROM github_query_subscriptions WHERE id=?1 AND session_id=?2",
             params![id, session_id],
-        )? > 0)
+        )? > 0;
+        if deleted {
+            tx.execute(
+                "INSERT OR IGNORE INTO github_query_cancellations(session_id, subscription_id) VALUES (?1, ?2)",
+                params![session_id, id],
+            )?;
+        }
+        let cancelled = deleted
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM github_query_cancellations WHERE session_id=?1 AND subscription_id=?2)",
+                params![session_id, id],
+                |row| row.get(0),
+            )?;
+        tx.commit()?;
+        Ok(cancelled)
     })
 }
 

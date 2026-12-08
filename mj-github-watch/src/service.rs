@@ -5095,6 +5095,21 @@ mod tests {
         unsubscribe_session_query(&fixture.session.id, &first.subscription_id)
             .await
             .unwrap();
+        // A replay after a lost reply cancels again and still succeeds, but
+        // neither another session nor an id never handed out is cancelled.
+        unsubscribe_session_query(&fixture.session.id, &first.subscription_id)
+            .await
+            .unwrap();
+        assert!(
+            unsubscribe_session_query("someone-else", &first.subscription_id)
+                .await
+                .is_err()
+        );
+        assert!(
+            unsubscribe_session_query(&fixture.session.id, "ghq-99")
+                .await
+                .is_err()
+        );
         assert!(
             list_session_queries(&fixture.session.id)
                 .await
