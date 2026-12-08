@@ -615,13 +615,17 @@ pub fn write_credential_file(kind: HarnessKind, path: &Path, bytes: &[u8]) -> Re
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        crate::config::create_directories_durably(parent, false)?;
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        // Restrict the directory before syncing it: the sync opens it for
+        // reading, which a directory left without read permission (mode 0300,
+        // say) would refuse.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
                 .with_context(|| format!("restrict permissions on {}", parent.display()))?;
         }
+        crate::config::make_path_durable(parent)?;
     }
     // `atomic_write` creates the temporary file with mode 0600 and renames it
     // over the destination, so the installed file is never world-readable.
