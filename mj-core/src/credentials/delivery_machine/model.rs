@@ -243,8 +243,9 @@ enum Mutant {
     EmptyEntrySkipsTheRule,
     /// A pass changes a session's delivery entry whoever it belongs to.
     SettleUnconditionally,
-    /// #1837: a pass skips a session that takes no login from its profile
-    /// without settling the delivery entry it holds for another profile.
+    /// #1837: the new profile's pass is never queued for a session that moved
+    /// to it (or skips it without settling), so the entry the old profile
+    /// registered stays.
     SkipWithoutSettling,
     /// 7deb0633d: a publication under another profile does not count.
     OtherProfileViewIgnored,
@@ -633,7 +634,7 @@ enum Action {
     /// A pass reads the login and registers its deliveries.
     Register(usize),
     /// The profile a session moved to registers a delivery for it.
-    QRegister(usize),
+    OtherPass(usize),
     JobStart(usize),
     /// The job sends its next request; the flag says the worker refuses it.
     Send(usize, bool),
@@ -1310,6 +1311,7 @@ impl Delivery {
                 i,
                 DeliveryChange::Conclude,
                 Some((delivery.owner, delivery.stamp)),
+                0,
                 pass_stamp,
             ) == EntryUpdate::Replace
         {
@@ -1347,6 +1349,7 @@ impl Delivery {
                     i,
                     DeliveryChange::Conclude,
                     Some((delivery.owner, delivery.stamp)),
+                    0,
                     pass_stamp,
                 ) == EntryUpdate::Replace
             {
@@ -1407,6 +1410,7 @@ impl Delivery {
         i: usize,
         change: DeliveryChange,
         entry: Option<(u8, u8)>,
+        pass_owner: u8,
         pass_stamp: u8,
     ) -> EntryUpdate {
         let (zero, one) = (0u8, 1u8);
@@ -1423,7 +1427,7 @@ impl Delivery {
             Life::Parked | Life::Closed => CurrentTarget::NotTarget,
         };
         let pass = Stamped {
-            target: &zero,
+            target: if pass_owner == 0 { &zero } else { &one },
             generation: u64::from(pass_stamp),
         };
         if self.mutant == Mutant::SettleUnconditionally {
@@ -1494,7 +1498,7 @@ impl Delivery {
             // longer the session's current one registers nothing. The mutant
             // skips it when the registry is empty.
             let allowed = (entry.is_none() && self.mutant == Mutant::EmptyEntrySkipsTheRule)
-                || self.entry_update(s, i, DeliveryChange::Register, entry, stamps[i])
+                || self.entry_update(s, i, DeliveryChange::Register, entry, 0, stamps[i])
                     == EntryUpdate::Replace;
             if allowed {
                 // A registration for a target that is no longer the
@@ -2024,6 +2028,7 @@ impl Delivery {
                         i,
                         DeliveryChange::Conclude,
                         Some((delivery.owner, delivery.stamp)),
+                        0,
                         self.pass_stamp(s, job.pass, i),
                     ) == EntryUpdate::Replace
                 {
@@ -2221,11 +2226,14 @@ impl Model for Delivery {
         }
         for i in 0..self.sessions {
             let w = &s.workers[i];
-            if self.q_registers
-                && w.life == Life::Moved
+            // The other profile's pass runs once its publication is consumed;
+            // the mutant never queues it.
+            if w.life == Life::Moved
+                && d.channel[i] == d.stamp[i]
+                && self.mutant != Mutant::SkipWithoutSettling
                 && d.delivery[i].is_none_or(|delivery| delivery.owner != 1)
             {
-                out.push(Action::QRegister(i));
+                out.push(Action::OtherPass(i));
             }
             // Jobs and their requests.
             match d.jobs[i].phase {
@@ -2422,14 +2430,29 @@ impl Model for Delivery {
                     self.register_pass(&mut s, slot);
                 }
             }
-            Action::QRegister(i) => {
-                s.daemon.delivery[i] = Some(Deliv {
-                    fp: 0,
-                    owner: 1,
-                    stamp: s.daemon.stamp[i],
-                    state: DState::Pending,
-                    mismatch: None,
-                });
+            Action::OtherPass(i) => {
+                // The new profile's pass takes the session from the consumed
+                // publication and registers or settles its entry through the
+                // one rule, replacing the old profile's.
+                let entry = s.daemon.delivery[i].map(|delivery| (delivery.owner, delivery.stamp));
+                let stamp = s.daemon.stamp[i];
+                if self.entry_update(&s, i, DeliveryChange::Register, entry, 1, stamp)
+                    == EntryUpdate::Replace
+                {
+                    s.daemon.delivery[i] = Some(Deliv {
+                        fp: 0,
+                        owner: 1,
+                        stamp,
+                        // It registers a delivery of its own when it has a login
+                        // to deliver, and settles when it has none.
+                        state: if self.q_registers {
+                            DState::Pending
+                        } else {
+                            DState::Concluded { confirmed: false }
+                        },
+                        mismatch: None,
+                    });
+                }
             }
             Action::Register(slot) => {
                 if s.daemon.passes[slot]
@@ -2710,13 +2733,10 @@ impl Model for Delivery {
                             s.budget.moves -= 1;
                             w.life = Life::Moved;
                             s.daemon.owed[i] = false;
+                            // The publication changes; the coordinator's consume
+                            // and the other profile's pass (`OtherPass`) settle
+                            // the session's entry, not this transition.
                             self.target_changed(&mut s, i);
-                            // The other profile's pass settles the session's
-                            // delivery entry (`settle_delivery`); the mutant
-                            // skips the session without settling it.
-                            if self.mutant != Mutant::SkipWithoutSettling {
-                                s.daemon.delivery[i] = None;
-                            }
                         } else {
                             // The target list changes: the session is wanted
                             // again.
