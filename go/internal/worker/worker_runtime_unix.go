@@ -1672,18 +1672,29 @@ func finishSignalShutdownOf(relay *RelayCell, abortClients context.CancelFunc, c
 // returns once every reply that was admitted before has been delivered.
 func waitForSuspendBeforeHarness(ctx context.Context, signal *SuspendSignal, shutdown *quiesceShutdown) (core.SuspendRequest, error) {
 	waitContext, stop := context.WithCancel(ctx)
-	defer stop()
+	// Rust's select! drops the branch that lost at once. Each branch is a
+	// goroutine here, and the caller goes on to wait on the same signal, so
+	// the losers are stopped and joined first: left running, one would poll
+	// the signal's state beside the next waiter and could take its wakeup.
+	var waiters sync.WaitGroup
+	defer func() {
+		stop()
+		waiters.Wait()
+	}()
 	type signalResult struct {
 		request core.SuspendRequest
 		err     error
 	}
 	signalled := make(chan signalResult, 1)
 	accepted := make(chan core.SuspendRequest, 1)
+	waiters.Add(2)
 	go func() {
+		defer waiters.Done()
 		request, err := waitForSuspend(waitContext, signal)
 		signalled <- signalResult{request, err}
 	}()
 	go func() {
+		defer waiters.Done()
 		request := shutdown.waitForAccepted(waitContext)
 		if waitContext.Err() == nil {
 			accepted <- request
