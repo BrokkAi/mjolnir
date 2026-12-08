@@ -86,7 +86,7 @@ type StagedConfigRewriteSpec struct {
 	SourceMachineID core.MachineID     `json:"source_machine_id"`
 	SourceSSH       core.SshConnection `json:"source_ssh"`
 	// Every old template ID and local kind recorded by the store inventory.
-	HistoricalLocalTemplates map[string]map[string]struct{} `json:"historical_localTemplatestemplates"`
+	HistoricalLocalTemplates map[string]map[string]struct{} `json:"historical_local_templates"`
 }
 
 // stagedConfigRewriteSpecWire is the spec as serde writes it: the kinds of
@@ -98,7 +98,7 @@ type stagedConfigRewriteSpecWire struct {
 	NewHome                  string              `json:"new_home"`
 	SourceMachineID          core.MachineID      `json:"source_machine_id"`
 	SourceSSH                core.SshConnection  `json:"source_ssh"`
-	HistoricalLocalTemplates map[string][]string `json:"historical_localTemplatestemplates"`
+	HistoricalLocalTemplates map[string][]string `json:"historical_local_templates"`
 }
 
 // MarshalJSON writes the template kinds as serde writes a BTreeSet: sorted,
