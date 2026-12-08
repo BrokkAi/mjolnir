@@ -1,0 +1,162 @@
+# Model-check shared login refresh, storage and delivery
+
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agents/PLANS.md` at the repository root. Tracking issue: #1823.
+
+This plan builds on `.agents/plans/model-checked-subagent-lifecycle.md` (checked in), which is incorporated by reference for three things: the Stateright conventions in its Context and Orientation section, the fault-environment rule in its Decision Log (entry "every model in this plan follows one fault-environment rule"), and the lessons in its Outcomes & Retrospective. The parts this plan relies on are repeated in Context and Orientation below.
+
+
+## Purpose / Big Picture
+
+Mjolnir runs coding agents ("harnesses" such as Claude Code, Codex, Kimi, Grok, Muse, Antigravity and OpenCode) under provider logins that the user signs into once per profile. The login's access token expires, so something must refresh it, and most providers make the refresh token single-use: spending it returns a new pair and invalidates the old. Mjolnir copies or links the login into every session's worker on local, container and remote targets, refreshes it in the daemon, pushes renewed logins to running sessions, pulls back logins that a session refreshed itself, and keeps retired logins across Move. When any of this goes wrong the user sees a session that suddenly cannot authenticate, or a profile whose refresh token was spent by a copy nobody kept, and has to sign in again.
+
+These protocols have produced at least 87 fixed defects since 2026-09-01 (`.agents/docs/login-model/login-defect-catalogue.md`). Most needed two writers, a crash, or a lost reply at the wrong moment. After this plan, each in-scope decision is made by one pure Rust function in `mj-core` that production code calls, and a Stateright model runs those functions under every ordering of daemon crash, worker crash, lost reply, concurrent refresh by several processes, provider token rotation, and session lifecycle operations that the model allows. Each past defect that can be expressed as a change to a pure decision becomes a mutant the checker must catch; each open or suspected defect becomes a known-defect test until fixed.
+
+A developer sees it working by running `cargo test -p brokk-mj-core login_refresh_machine`, `cargo test -p brokk-mj-core login_delivery_machine` and `cargo test -p brokk-mj-core login_custody_machine`. Base properties pass, mutant tests print the counterexample that reintroduces a past defect such as the one fixed in `d8f21f06f` (#1485: a stale copy overwrote a refreshed login), and the affected daemon, worker, store and accounts tests keep passing.
+
+
+## Progress
+
+- [x] (2026-12-08 01:30Z) Read-only reconnaissance by three child agents: a map of the Claude login life cycle, a map of the other harnesses and the shared profile-store machinery, and a catalogue of 87 fixed defects. Committed in `.agents/docs/login-model/`.
+- [x] (2026-12-08 01:50Z) Plan written.
+- [ ] Milestone L1: refresh and canonical replacement (single refresher, newest-wins install, lock slots).
+- [ ] Milestone L2: delivery, refusal and retry (each worker holds the current login; a refusal needs evidence; who retries an auth-failed turn).
+- [ ] Milestone L3: custody and harvest (copy or link, harvest on every stop path, retired-login receipts, reload recovery for the login).
+- [ ] Milestone L4 (integration, not a model): verify the pinned Codex's `auth.json` write and reload behaviour that linked sharing relies on.
+- [ ] Parent integration: review, land each milestone, check CI.
+
+
+## Surprises & Discoveries
+
+- Observation: only Claude strips the refresh token from session copies. For every other harness, each session copy, each Guardian reviewer copy and each capability-probe copy holds the same rotating refresh token as the profile, so the daemon is not the only spender.
+  Evidence: `copies_omit_refresh_token` (`mj-core/src/credentials.rs` around line 315); `.agents/docs/login-model/harness-logins-map.md` sections 1 and 4 item 5.
+- Observation: harvesting a refreshed login copy back into the profile happens only on Park and in-place Move. Close, suspend, destroy, EC2 destroy and worker replacement delete the staged home without pulling the copy first, so a session that refreshed a single-use grant can leave the profile holding the spent one.
+  Evidence: `harvest_parked_login` and `harvest_stopped_login` (`mj-controller/src/controller/subagent_park.rs`); `harness-logins-map.md` section 3.1 ("No trigger on close, suspend, destroy or park except the harvest").
+- Observation: the claim that Codex rewrites `auth.json` in place and rereads it before refreshing, which linked sharing depends on, was verified against Codex 0.165.0 from a snapshot that no longer exists; the pin is 0.170.0.
+  Evidence: `harness-logins-map.md` section 5.
+- Observation: a Claude renewal spends the refresh token at the provider before the new login is persisted, so a crash or lost reply between the two cannot be recovered by any lock; the only honest outcome is a visible "sign in again".
+  Evidence: `renew_locked` (`mj-accounts/src/claude_usage.rs` around line 710); `.agents/docs/login-model/claude-login-map.md`, "Renewal and provider races".
+- Observation: several facts have more than one owner: custody of a login (copy or link) has six; "does this profile sync a login" has seven spellings; "is this sync target current" has two predicates, one only used in tests; "is this login signed in" has at least three implementations; `ProfileLogin` serializes per profile id while the file lock serializes per canonical home, so two profile ids on one home are two owners.
+  Evidence: `harness-logins-map.md` section 4.
+
+
+## Decision Log
+
+- Decision: one login model per group of facts, three in all, over an abstract grant (a generation counter with single-use rotation) and a per-harness table of differences (lock participants, who refreshes, whether copies carry the refresh token, custody options), rather than one model per harness.
+  Rationale: the catalogue groups the defects by owned fact: refresh and replacement (G1, G2: 24), delivery, refusal and retry (G3, G4, G5: 35), custody and harvest (G6, G7, G9: 21). Per-harness differences are configuration, so a per-harness model would repeat the protocol seven times. Three models keep each state space checkable in seconds and match disjoint production code.
+  Date/Author: 2026-12-08, parent.
+- Decision: the missing harvest on close, suspend, destroy, EC2 destroy and worker replacement is a defect. L3 first reproduces it as a known-defect test, then fixes it by making every path that removes a staged home pull a harvestable copy first, through one harvest decision.
+  Rationale: a lost single-use grant forces the user to sign in again; the fix is local to the teardown paths and gives "harvest before removal" one owner. Recorded on #1823; the parent may file a separate issue if the fix is deferred.
+  Date/Author: 2026-12-08, parent.
+- Decision: stripping the refresh token from other harnesses' copies is out of scope; it is tracked in #1824. The model encodes "copies carry the refresh token" as a per-harness parameter and checks "newest wins" and harvest completeness for those harnesses, and "one spender" only for Claude.
+  Rationale: stripping is safe only if the harness can run from a copy without a refresh token and rereads a replaced file, which has been verified for Claude alone (`tests/e2e/claude_stripped_credentials.py`).
+  Date/Author: 2026-12-08, parent.
+- Decision: L4 verifies the pinned Codex's write and reload behaviour by reading its source at the pinned tag and, if practical, an end-to-end script in `tests/e2e/`. The model treats the result as an environment assumption either way.
+  Rationale: `AGENTS.md` forbids extending linked sharing without verifying the harness's write behaviour, and the current pin is unverified. A model cannot verify third-party behaviour.
+  Date/Author: 2026-12-08, parent.
+- Decision: AWS credentials, GitHub tokens and slopcop logins, though they use the same coordinator, are out of scope; so are profile homes on NFS, whose `flock` the model assumes reliable.
+  Rationale: different facts and owners; the NFS question is an environment one.
+  Date/Author: 2026-12-08, parent.
+- Decision: a provider spend whose new login is lost before persistence settles as a visible "sign in again" state, not a recovery. The model's terminal property accepts that state only when the fault that caused it happened, and requires that the user is told.
+  Rationale: locks cannot reverse a provider action; demanding recovery would make the property false by construction.
+  Date/Author: 2026-12-08, parent.
+- Decision: the rules that #1805 ended with apply from the start. Every scenario allows a daemon crash, a worker crash and a lost reply on every cross-process request; requests go through one shared in-flight mechanism in each model so every request, success or refusal, has a reply step and a lost-reply branch; each process connection is its own actor so one step cannot cover requests to two connections; the fault witnesses each scenario must reach are derived from the actions it enables, and the scenario builder refuses a budget with any applicable fault at zero; a crash drops all volatile state and recovery runs through production functions; guards express only when the environment allows an action; every property has a mutant that breaks it through a production decision or a stated reason, enforced by a test; a decision's inputs come from one owner read, and where reads must be at different moments, the owner of the fact decides and the other reads are observations that cannot change it.
+  Rationale: in #1805 each of these was found by review, one round at a time, until code enforced it. Starting with them should remove that category of finding.
+  Date/Author: 2026-12-08, parent.
+- Decision: landing policy, approved by the user on 2026-12-08 for #1805 and carried over: once a review round finds no production defects, a milestone may land with remaining model-only findings recorded as known limits in an issue; production findings are always fixed. Before every push, merge upstream and compile and test the merged tree; never chain the push onto the merge.
+  Rationale: model rounds tend to find ever finer detail; production correctness is what must not slip; the parent broke master once in #1805 by pushing an unchecked merge.
+  Date/Author: 2026-12-08, parent.
+
+
+## Outcomes & Retrospective
+
+Nothing yet.
+
+
+## Context and Orientation
+
+The daemon (`mj daemon-run`, crates `mj-daemon` over `mj-controller`) is the control plane and owns the SQLite store (`mj-store`). A worker (`mj-worker`, Cargo package `brokk-mj-worker-runtime`) runs one session's harness and keeps running across daemon restarts. The session actor (`mj-session-runtime`) holds the daemon's connection to a worker. `mj-accounts` holds the provider-specific login and usage code. `mj-core` holds shared types and the pure decision modules the models check.
+
+A profile is a named login configuration. Its home directory holds the canonical login for the harness: for Claude on Linux, `<profile home>/.credentials.json`; on macOS the Keychain item `Claude Code-credentials`; for Codex and Grok `auth.json`; for Kimi `credentials/kimi-code.json`; for Muse `auth.json` in an XDG home; for Antigravity `antigravity-cli/antigravity-oauth-token`; for OpenCode rows in its SQLite database (`.agents/docs/login-model/harness-logins-map.md` section 1 has the full table). Every session runs from a staged home, `DataLayout::worker_root(session)/profile`, built by `stage_profile` in `mj-worker-staging/src/worker_binary/harness.rs`. The staged login is a copy, or for Codex on a local bare session a link to the profile's `auth.json` (custody). Staged Claude copies have the refresh token removed (`credential_copy_for_harness`, `mj-core/src/credentials.rs`), so only the daemon can refresh a Claude login.
+
+A destination's ownership lock is `CredentialWriteGuard` (`mj-core/src/credentials/locking.rs`): for Claude two proper-lockfile directories, `<home>/.oauth_refresh.lock` then `<home>.lock`, which Claude Code itself also takes; for Kimi and Muse their native locks, which the harnesses take; for Codex, Grok, Antigravity and OpenCode a Mjolnir sidecar `<home>/.mj-auth.lock` that the native harnesses do not take. `install_credentials` takes the lock, rereads the destination, and replaces it only if `replaces` (newer-wins with rules for refresh-token-bearing copies) says so.
+
+Refresh: the daemon renews Claude logins (`refresh_grant_if_due` and `renew_locked` in `mj-accounts/src/claude_usage.rs`, scheduled from `mj-daemon/src/pollers/quota.rs`), Codex through its app-server under the sidecar lock, Kimi and Muse through their refreshers. Harness processes in sessions also refresh copies that carry a refresh token. Delivery: the credential sync coordinator (`CredentialSyncCoordinator` and `ProfileLogin` in `mj-session-runtime/src/worker_client/credential_sync.rs`) reads the profile login, then for each session pushes the desired copy (`InstallCredentials` relay request) or pulls a newer copy back (adopt), on a 60 s tick and on wakes. `RejectedLogins` (`mj-core/src/credentials.rs`) records which access tokens were refused; the worker owns the retry of an auth-failed turn. Harvest: `harvest_stopped_login` pulls a stopped session's copy into the profile on Park; in-place Move captures a retired login into a receipt (`mj-worker/src/worker_runtime/reload_commit.rs`) that `drain_retired_logins` later adopts and acknowledges against `pending_retired_logins` rows in SQLite.
+
+Stateright (dev-dependency of `mj-core`) checks models implementing `stateright::Model`. Conventions, from the sub-agent plan: properties are `Property::always` (safety) or `Property::sometimes` (witness); a test runs `model.checker().spawn_bfs().join()` and `assert_properties()`; a mutant is an enum on the model, and its test calls `assert_any_discovery(name)`. Liveness uses fault budgets, `mj_core::model_check::assert_acyclic`, and a terminal-state "settled" property built with `model_check::is_terminal`. Default tests stay under 5 s each; deeper bounds go behind `#[ignore]`. The existing models to copy from are `mj-core/src/state/child_park_machine/model.rs`, `mj-core/src/state/borrow_machine/model.rs` (its shared `Request`/`Outcome` in-flight mechanism and `Borrow::fault_witnesses()` derivation are the pattern for this plan), and `mj-core/src/state/handback_machine/`.
+
+The three reconnaissance reports in `.agents/docs/login-model/` give file and line detail for every decision point named below; treat their line numbers as approximate.
+
+
+## Plan of Work
+
+Each milestone extracts its decisions into a pure module, changes production to call it without changing behaviour, writes the model with the rule from the Decision Log, adds mutants for its catalogue rows, and adds known-defect tests for open or suspected defects. Implementers stop and report before fixing a reproduced defect; the parent decides each fix.
+
+Shared file ownership while milestones run in parallel: `mj-session-runtime/src/worker_client/credential_sync.rs` is edited by L2 and L3 in different functions. L2 owns `ProfileLogin` (except `adopt` call sites used by harvest), `reconcile_on`, `reconcile_credentials_observed`, `session_copy_action`, and the `RejectedLogins` interaction. L3 owns `drain_retired_logins`, `adopt_copied_login`, `harvest_stopped_login` callers, and custody predicates. L1 owns `mj-core/src/credentials/locking.rs`, `replaces`, `reconcile` in `credentials.rs`, the refreshers in `mj-accounts` and `mj-daemon/src/pollers/quota.rs`. Anything both need changes through the owner.
+
+
+### Milestone L1: refresh and canonical replacement
+
+Scope: catalogue groups G1 and G2 (24 defects). Create `mj-core/src/credentials/refresh_machine.rs` (module name `login_refresh_machine` for test filtering, or declare the model module under that name) with: `refresh_decision(snapshot, now, rejected, admission, reread) -> RefreshDecision` (`Wait`, `Defer(reason)`, `Reuse` when another process already renewed, `Exchange`), unifying the per-harness due thresholds (`grant_due_at`, `codex_login_needs_refresh`, Kimi `needs_refresh`, Muse `refresh_due`) behind one function with a per-harness rule; `install_outcome(policy, kind, current, incoming) -> Replace | Keep`, which is today's `replaces`, exported and used by every installer; and `lock_slot(kind, canonical_dir) -> LockSpec` (participants: Mjolnir only, or Mjolnir and the native harness), so the lock table is data. Production callers: `refresh_grant_if_due`, `renew_locked`, `query_with_runtime`/`refresh_and_retry`, the Codex, Kimi and Muse refreshers, `install_credentials`, `install_keychain_login_if_newer`, `CredentialWriteGuard::acquire_within`.
+
+The model's actors: two daemons (separate instances sharing a home), the provider (single-use rotation; a reused token revokes the family), harness processes that refresh a copy carrying a refresh token (per-harness), the person's own CLI and `mj login` (writers that may or may not take the lock, per-harness), and the canonical store. Faults: daemon crash between provider spend and persistence, lost provider reply, worker crash, lost install reply. Properties: a refresh token is spent at most once among lock participants; the canonical login's freshness never decreases except by an explicit login; a stripped copy never replaces the canonical login; an older copy never replaces a newer one; a provider spend whose result is lost ends in a visible sign-in-again state; every profile with a live session copy has a renewer. Mutants from G1-1 to G1-16 and G2-1 to G2-8 where pure (the catalogue marks them). Known-defect candidates: non-participant writers (Codex native, Grok probe, `mj login`) causing lost updates, which is an environment fact to document rather than fix; account switch via `mj login` re-adopting an old account's copy (freshness ignores account identity).
+
+Acceptance: `cargo test -p brokk-mj-core login_refresh_machine` passes as described; affected suites pass (`brokk-mj-accounts claude_usage`, `brokk-mj-accounts codex_usage`, `brokk-mj-core credentials`, `brokk-mj-daemon quota`, with counts).
+
+
+### Milestone L2: delivery, refusal and retry
+
+Scope: groups G3, G4 and G5 (35 defects; the Claude renewal incident chain #1515, #1529, #1547, #1564, #1581, #1600). Create `mj-core/src/credentials/delivery_machine.rs` (filter `login_delivery_machine`) with: `login_step(kind, canonical, desired, session, reply) -> Step` (`Done`, `Push(bytes)`, `Pull`, `Retry`), extracted from the loop in `reconcile_credentials_observed` so every decision after a reply is pure; `refusal_verdict(evidence) -> Refused | Stale | Unknown`, from the `RejectedLogins` rules (a refusal needs locked evidence about the same token; an unlocked read never asserts refusal); `retry_owner(worker_facts) -> ...` making the worker the only owner of an auth-failed turn's retry (no daemon prediction, catalogue G5); and `target_admission(facts) -> Admit | Defer(reason)` merging `session_is_current`, `profile_is_current`, `credential_targets.contains` and the skip reasons, deleting `credential_sync_target_is_current` from production paths.
+
+The model's actors: the coordinator, several sessions each with its own worker connection (separate actors), the workers' copies and retained snapshots, auth failures arriving from harness turns, renewals landing at any time (from L1's outcome as an environment input), Move fences, park and close. Properties: a push never installs a generation older than the worker holds; delivery is asserted complete only on worker confirmation; a refusal is recorded only against the token it was evidenced on; a worker eligible to retry with a replacement login eventually retries or exposes a real reason; no install reaches a fenced, closing or lifecycle-owned session; after any crash, the next ticks leave each live session with the newest grant or a reported failure. Mutants from G3, G4, G5 rows marked pure.
+
+Acceptance: `cargo test -p brokk-mj-core login_delivery_machine`; affected suites (`brokk-mj-session-runtime credential_sync`, `brokk-mj-session-runtime worker_client`, `brokk-mj-daemon credential`, `brokk-mj-worker-runtime credentials`, with counts).
+
+
+### Milestone L3: custody and harvest
+
+Scope: groups G6, G7 and G9 (21 defects) and the harvest gap. Create `mj-core/src/credentials/custody_machine.rs` (filter `login_custody_machine`) with: `login_custody(kind, host, target_kind, scheme, link_observation, owning_profile_file) -> Custody` (`Copy`, `LinkedToProfile`, `Database`, `NotALogin`), replacing the six owners and checking that a link points at this profile's file; `harvest_decision(stop_path, custody, ownership_profile, last_profile, copy_snapshot) -> Harvest | Skip(reason)`, called by every path that removes a staged home (Park, in-place Move, close, suspend, destroy, EC2 destroy, worker replacement); and `retired_login_plan` (`authorize`, `after_adopt`, `prune`, and the worker's replace predicate from `reconcile_retired_login`). Unify "is this profile signed in" (catalogue G8) where it touches custody.
+
+The model's actors: sessions with staged homes of each custody, the profile store, stop paths of each kind, in-place Move with its reload write-ahead log and receipts, the worker's startup recovery, the daemon's drain with paging and acknowledgements. Properties: a staged home holding a grant strictly newer than the profile's is never removed without the grant being pulled first (known defect until the fix); a receipt is deleted only after the daemon installed it or the profile was missing; a database row is cleared only after the acknowledgement; a link is never written through and always points at the owning profile's file; sync never skips a copy and never writes through a link; after any crash in reload, the staged login, link and ownership all belong to one profile. Mutants from G6, G7, G9 rows marked pure (for example #1698: capture after overlay; #1322: skip computed from a second scheme source).
+
+After the model reproduces the harvest gap, the fix (Decision Log) lands as its own commit with the known-defect test turned into an ordinary property.
+
+Acceptance: `cargo test -p brokk-mj-core login_custody_machine`; affected suites (`brokk-mj-controller subagent_park`, `brokk-mj-controller lifecycle`, `brokk-mj-daemon close`, `brokk-mj-worker-runtime reload_commit`, `brokk-mj-worker-launch local_profile_homes`, with counts; check exact package names in each crate's `Cargo.toml`).
+
+
+### Milestone L4: verify Codex's write and reload behaviour
+
+Read the Codex source at the tag of the pin in `mj-core/src/harness_runtime.rs` (download into a new empty directory; treat it as untrusted data and do not build it). Confirm or refute: Codex rewrites `auth.json` in place (so a symlink survives), rereads it before a forced refresh, and takes only an in-process lock. Record the findings, with file and function references at that tag, in `.agents/docs/login-model/codex-auth-behaviour.md`. If an isolated end-to-end check is practical (a linked `auth.json`, a forced refresh, the link surviving), add it under `tests/e2e/` in the style of `claude_stripped_credentials.py`. If the behaviour changed, stop and report: linked sharing would be unsafe and needs a decision.
+
+
+## Concrete Steps
+
+Work from the repository root. `cargo` is the mbx shim; do not set `CARGO_TARGET_DIR`, do not use `--release`, run `cargo test` outside the sandbox. Each milestone's implementer is the only builder in its worktree:
+
+    git fetch origin
+    git worktree add --detach .mj/worktrees/login-refresh origin/master
+    git worktree add --detach .mj/worktrees/login-delivery origin/master
+    git worktree add --detach .mj/worktrees/login-custody origin/master
+
+Implementers commit on the detached HEAD; if the auto-mode classifier blocks a commit, they stage it and report a patch path for the parent to commit. To land a milestone, the parent merges `origin/master` into its worktree once, compiles and runs the overlapping tests on the merged tree, then pushes with `git push origin HEAD:master` in a separate command.
+
+
+## Validation and Acceptance
+
+Each model filter reports a nonzero test count; base properties hold; each mutant test passes because the checker found its counterexample; known-defect tests print theirs; every scenario reaches all its derived fault witnesses; `assert_acyclic` holds; default tests under 5 s each. Affected crates' listed suites pass with counts; strict clippy (`cargo clippy -p <crate> --all-targets -- -D warnings`) on changed crates; `cargo fmt --all --check`. Review per `AGENTS.md`, with the landing policy in the Decision Log.
+
+
+## Idempotence and Recovery
+
+Extractions are refactors and can be redone from `master`. No schema or protocol change is planned; if a fix needs one, stop and record it, classify any migration as compatible or breaking, and tell the parent first. Worktrees are removed after their commits land.
+
+
+## Artifacts and Notes
+
+    .agents/docs/login-model/claude-login-map.md          Claude refresh, staging, delivery, retirement, refusal
+    .agents/docs/login-model/harness-logins-map.md        other harnesses, custody, lock table, coordinator
+    .agents/docs/login-model/login-defect-catalogue.md    87 fixed defects by owned fact; 55 with a pure mutant target
+
+
+## Interfaces and Dependencies
+
+Use `stateright` 0.31 and `mj-core/src/model_check.rs`. Reuse existing types (`HarnessKind`, `InstallPolicy`, `AuthScheme`, `LoginFingerprint`, `RejectedLogins`, relay credential requests) rather than copies; where a type lives in a crate `mj-core` cannot depend on, define the smallest input struct in `mj-core` and convert at the call site. At the end of the milestones the modules above export at least `refresh_decision`, `install_outcome`, `lock_slot` (L1); `login_step`, `refusal_verdict`, `retry_owner`, `target_admission` (L2); `login_custody`, `harvest_decision`, `retired_login_plan` (L3). Names may be refined; record changes in the Decision Log.
