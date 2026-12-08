@@ -98,16 +98,49 @@ async fn slot_of(kind: HarnessKind, marker: &Path) -> Result<LockSpec> {
     .context("resolve credential slot task")?
 }
 
-/// The commit lock a harness takes next to its own credential file, taken
-/// for one read-compare-write: Mjolnir's write is then excluded from the
-/// harness's own commit, which gives up after a bound and drops the login it
-/// just obtained. The holder must do no I/O to another process or the network
-/// while it holds it. `None` for a harness that has no such lock.
-async fn acquire_commit_lock(kind: HarnessKind, marker: &Path) -> Result<Option<FileLock>> {
-    let NativeLocking::CommitOnly { lock, wait } = slot_of(kind, marker).await?.native else {
-        return Ok(None);
-    };
-    acquire_file_lock(lock, Some(wait)).await.map(Some)
+/// The commit lock a harness takes next to its own credential file, as the
+/// path and how long the harness waits for it. Mjolnir takes it for one
+/// read-compare-write: its write is then excluded from the harness's own
+/// commit, which gives up after that bound and drops the login it just
+/// obtained. The holder must do no I/O to another process or the network, and
+/// wait in no queue, while it holds it, so it is taken by
+/// [`acquire_commit_lock`] inside the blocking work, not before the work is
+/// queued. `None` for a harness that has no such lock.
+async fn commit_lock_of(kind: HarnessKind, marker: &Path) -> Result<Option<(PathBuf, Duration)>> {
+    Ok(match slot_of(kind, marker).await?.native {
+        NativeLocking::CommitOnly { lock, wait } => Some((lock, wait)),
+        NativeLocking::None | NativeLocking::SameLocks => None,
+    })
+}
+
+/// Take the harness's commit lock, waiting as the harness does (it polls every
+/// 10 ms). Runs on the thread that does the write.
+fn acquire_commit_lock(lock: &Path, wait: Duration) -> Result<FileLock> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)
+        .with_context(|| format!("open credential commit lock {}", lock.display()))?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(FileLock::new(file)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    bail!(
+                        "timed out waiting for credential commit lock {}",
+                        lock.display()
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error)
+                    .with_context(|| format!("lock credential commit {}", lock.display()));
+            }
+        }
+    }
 }
 
 /// The snapshot actually retained by the destination after convergence.
@@ -145,15 +178,18 @@ async fn install_credentials(
 ) -> Result<CredentialInstall> {
     validate_credential_payload(kind, bytes)?;
     let guard = CredentialWriteGuard::acquire(kind, path).await?;
-    // Taken after the sidecar and only around the read-compare-write below.
-    let commit_lock = acquire_commit_lock(kind, path).await?;
+    let commit_lock = commit_lock_of(kind, path).await?;
     let path = path.to_owned();
     let bytes = bytes.to_owned();
     crate::runtime::spawn_blocking(move || {
         // Blocking writes cannot be cancelled: ownership follows the write.
         let _guard = guard;
-        let _commit_lock = commit_lock;
         refuse_symlinked_token("credential", &path)?;
+        // Taken here, after this work left its queue, and dropped with the
+        // write: the harness's own commit never waits on Mjolnir's queue.
+        let _commit_lock = commit_lock
+            .map(|(lock, wait)| acquire_commit_lock(&lock, wait))
+            .transpose()?;
         let (current, current_bytes) = read_credential_file(kind, &path)?;
         let incoming = CredentialSnapshot::of(kind, &bytes);
         if install_outcome(
