@@ -159,8 +159,24 @@ func SelectSiblingWorker(controller, triple string, isFile func(path string) boo
 	if !ok {
 		return "", "", false
 	}
-	names := WorkerSiblingNames(controller)
 	type candidate struct{ path, source string }
+	if strings.HasSuffix(triple, "-pc-windows-msvc") {
+		// A Windows worker is its own `.exe`. The controller's own file names
+		// below are POSIX executables and must never stand in for it.
+		candidates := []candidate{{pathJoin(directory, "mj-worker-"+triple+".exe"), "beside the mj binary"}}
+		profile, hasProfile := pathFileName(directory)
+		targetDir, hasTargetDir := pathParent(directory)
+		if hasProfile && hasTargetDir {
+			candidates = append(candidates, candidate{pathJoin(targetDir, triple, profile, "mj-worker.exe"), "development Windows worker"})
+		}
+		for _, c := range candidates {
+			if isFile(c.path) {
+				return c.path, c.source, true
+			}
+		}
+		return "", "", false
+	}
+	names := WorkerSiblingNames(controller)
 	// Packaged worker beside the controller, named for the target triple.
 	candidates := []candidate{{PackagedWorkerBinaryPath(directory, triple), "beside the mj binary"}}
 	darwin := strings.HasSuffix(triple, "-apple-darwin")
@@ -212,19 +228,32 @@ type WorkerBinaryRequirement string
 const (
 	WorkerBinaryRequirementPortableLinux WorkerBinaryRequirement = "PortableLinux"
 	WorkerBinaryRequirementDarwin        WorkerBinaryRequirement = "Darwin"
-	WorkerBinaryRequirementLocalHost     WorkerBinaryRequirement = "LocalHost"
+	// WorkerBinaryRequirementWindows is `mj-worker.exe` for a Windows SSH
+	// host, installed there as `hel.exe`.
+	WorkerBinaryRequirementWindows   WorkerBinaryRequirement = "Windows"
+	WorkerBinaryRequirementLocalHost WorkerBinaryRequirement = "LocalHost"
 )
 
 // WorkerBinaryRequirementForOs is Rust's `WorkerBinaryRequirement::for_os`.
 func WorkerBinaryRequirementForOs(os targets.TargetOs) WorkerBinaryRequirement {
-	if os == targets.TargetOsDarwin {
+	switch os {
+	case targets.TargetOsLinux:
+		return WorkerBinaryRequirementPortableLinux
+	case targets.TargetOsDarwin:
 		return WorkerBinaryRequirementDarwin
+	case targets.TargetOsWindows:
+		return WorkerBinaryRequirementWindows
 	}
-	return WorkerBinaryRequirementPortableLinux
+	panic(fmt.Sprintf("unclassified target os %d", os))
 }
 
 func (r WorkerBinaryRequirement) Triple(arch string) string {
-	if r == WorkerBinaryRequirementDarwin || (r == WorkerBinaryRequirementLocalHost && runtime.GOOS == "darwin") {
+	switch {
+	case r == WorkerBinaryRequirementDarwin:
+		return arch + "-apple-darwin"
+	case r == WorkerBinaryRequirementWindows:
+		return arch + "-pc-windows-msvc"
+	case r == WorkerBinaryRequirementLocalHost && runtime.GOOS == "darwin":
 		return arch + "-apple-darwin"
 	}
 	return arch + "-unknown-linux-musl"
@@ -244,6 +273,8 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 		{"aarch64", WorkerBinaryRequirementPortableLinux},
 		{"x86_64", WorkerBinaryRequirementDarwin},
 		{"aarch64", WorkerBinaryRequirementDarwin},
+		{"x86_64", WorkerBinaryRequirementWindows},
+		{"aarch64", WorkerBinaryRequirementWindows},
 	}
 	type resolution struct {
 		availability WorkerBinaryAvailability
@@ -694,6 +725,8 @@ func buildPinEntry(cacheRoot, buildID, arch string, requirement WorkerBinaryRequ
 		requirementKey = "portable-linux"
 	case WorkerBinaryRequirementDarwin:
 		requirementKey = "darwin"
+	case WorkerBinaryRequirementWindows:
+		requirementKey = "windows"
 	}
 	key.Write([]byte(requirementKey))
 	return pathJoin(cacheRoot, pinnedCacheIndex, core.LowerHex(key.Sum(nil)))
@@ -1179,6 +1212,11 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 		candidates := []string{
 			PackagedWorkerBinaryPath(directory, triple),
 			pathJoin(directory, triple, "hel"),
+		}
+		if strings.HasSuffix(triple, "-pc-windows-msvc") {
+			candidates = append(candidates,
+				pathJoin(directory, "mj-worker-"+triple+".exe"),
+				pathJoin(directory, triple, "mj-worker.exe"))
 		}
 		if strings.HasSuffix(triple, "-apple-darwin") {
 			candidates = append(candidates, PackagedWorkerBinaryPath(directory, "universal-apple-darwin"))

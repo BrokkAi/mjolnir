@@ -132,7 +132,7 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 		}
 		skipsLogin = skipsLogin ||
 			ownership == workerlaunch.StagedProfileOwnedSharedLogin ||
-			workerlaunch.SessionSharesProfileLogin(session, profile.Kind)
+			workerlaunch.SessionSharesProfileLogin(session, profile.Kind, workerlaunch.ProfileLoginFile(&profile))
 		if session.Target == nil {
 			continue
 		}

@@ -80,6 +80,7 @@ export default defineConfig({
             { label: 'Install Mjolnir', slug: 'install' },
             { label: 'Quickstart', slug: 'quickstart' },
             { label: 'Mjolnir vs T3 Code', slug: 'vs-t3code' },
+            { label: 'Mjolnir vs Amp', slug: 'vs-ampcode' },
           ],
         },
         {

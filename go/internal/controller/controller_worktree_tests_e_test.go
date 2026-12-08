@@ -1,0 +1,295 @@
+// The tests of mj-controller/src/controller/worktree/tests.rs that follow
+// group D (cached origin HEAD preservation and Windows direct checkouts).
+
+package controller
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// worktreeOriginHeadSymbolicRef is the `symbolic-ref --quiet
+// refs/remotes/origin/HEAD` of staging, as its Git exit status and output.
+func worktreeOriginHeadSymbolicRef(t *testing.T, staging string) core.CommandOutput {
+	t.Helper()
+	command := core.NewCommandSpec("git", []string{"-C", staging, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"})
+	output, err := core.ProcessExecutor{}.Execute(&command)
+	requireNoError(t, err)
+	return output
+}
+
+func TestCopySourceOriginRefsPreservesOnlyValidOriginHead(t *testing.T) {
+	source := CommittedRepository(t)
+	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	store.TestGit(source, []string{"update-ref", "refs/remotes/origin/trunk", base})
+	for _, target := range []*string{
+		ctlStr("refs/remotes/origin/trunk"),
+		nil,
+		ctlStr("refs/remotes/origin/missing"),
+		ctlStr("refs/heads/main"),
+	} {
+		staging := t.TempDir()
+		store.TestGit(staging, []string{"init", "-q"})
+		if target != nil {
+			store.TestGit(source, []string{"symbolic-ref", "refs/remotes/origin/HEAD", *target})
+		} else {
+			store.TestGit(source, []string{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"})
+		}
+		checkout := core.ManagedWorktree{
+			Kind:                   core.ManagedCheckoutKindClone,
+			SourceProjectDirectory: source,
+			SourceRepository:       source,
+			WorktreeRoot:           staging,
+			Branch:                 "main",
+			Target:                 core.ManagedWorktreeTargetLocal{},
+			BaseCommit:             &base,
+		}
+		requireNoError(t, copySourceOriginRefs(core.ProcessExecutor{}, &checkout, staging))
+		output := worktreeOriginHeadSymbolicRef(t, staging)
+		if target != nil && *target == "refs/remotes/origin/trunk" {
+			if output.Status != 0 {
+				t.Fatalf("status = %d", output.Status)
+			}
+			if got := strings.TrimSpace(string(output.Stdout)); got != "refs/remotes/origin/trunk" {
+				t.Fatalf("origin HEAD = %q", got)
+			}
+		} else if output.Status != 1 {
+			t.Fatalf("target=%v: status = %d, want 1", target, output.Status)
+		}
+	}
+	// APFS rejects non-UTF-8 file names with EILSEQ, so this fixture can only
+	// be laid down on Unix filesystems that store names as bytes. Linux
+	// covers the byte-preserving ref copy this exercises.
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return
+	}
+	refsDir := filepath.Join(source, ".git/refs/remotes/origin")
+	requireNoError(t, os.WriteFile(filepath.Join(refsDir, "invalid-\xff"), []byte(base+"\n"), 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(refsDir, "HEAD"), []byte("ref: refs/remotes/origin/invalid-\xff\n"), 0o666))
+	staging := t.TempDir()
+	store.TestGit(staging, []string{"init", "-q"})
+	checkout := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: source,
+		SourceRepository:       source,
+		WorktreeRoot:           staging,
+		Branch:                 "main",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             &base,
+	}
+	requireNoError(t, copySourceOriginRefs(core.ProcessExecutor{}, &checkout, staging))
+	if output := worktreeOriginHeadSymbolicRef(t, staging); output.Status != 1 {
+		t.Fatalf("status = %d, want 1", output.Status)
+	}
+}
+
+// windowsGitHost is a Windows host answering the Git questions a direct
+// checkout asks, and keeping the notices it is told.
+type windowsGitHost struct {
+	ctlTestExecutor
+	mu      sync.Mutex
+	notices []string
+	scripts []string
+}
+
+func newWindowsGitHost() *windowsGitHost {
+	host := &windowsGitHost{}
+	host.notice = func(notice string) {
+		host.mu.Lock()
+		host.notices = append(host.notices, notice)
+		host.mu.Unlock()
+	}
+	host.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		// Nothing but a Windows command line may reach the host.
+		if err := command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
+			return core.CommandOutput{}, err
+		}
+		line := ""
+		if len(command.Args) != 0 {
+			line = command.Args[len(command.Args)-1]
+		}
+		script, err := core.DecodePowershellCommand(line)
+		if err != nil {
+			script = line
+		}
+		host.mu.Lock()
+		host.scripts = append(host.scripts, script)
+		host.mu.Unlock()
+		status := 0
+		stdout := ""
+		switch {
+		case strings.Contains(script, "$env:USERPROFILE } else { $HOME }"):
+			stdout = "C:\\Users\\Jörg"
+		case strings.Contains(script, `"branch" "--show-current"`):
+			stdout = "main\n"
+		case strings.Contains(script, `"remote" "get-url"`):
+			stdout = "https://github.com/acme/repo.git\n"
+		case strings.Contains(script, `"config" "--get" "branch.main.remote"`):
+			stdout = "origin\n"
+		case strings.Contains(script, `"config" "--get"`):
+			status = 1
+		case strings.Contains(script, `"remote"`):
+			stdout = "origin\n"
+		}
+		return core.CommandOutput{Status: status, Stdout: []byte(stdout), Stderr: nil}, nil
+	}
+	return host
+}
+
+func (h *windowsGitHost) scriptsSnapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.scripts)
+}
+
+func windowsWinboxConfig() core.Config {
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = core.TargetTemplateSshBare{
+		SSH: core.SshConnection{
+			Host:         "win.test",
+			User:         nil,
+			IdentityFile: nil,
+			ExtraArgs:    nil,
+			Os:           core.SshHostOsWindows,
+		},
+		Permissions:     core.PermissionModeGuardian,
+		WorkspacePrefix: ".local/share/hel/workspaces",
+	}
+	return config
+}
+
+// A Windows session has one checkout, the selected one: the notice says what
+// that costs, once, and nothing is cloned.
+func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *testing.T) {
+	config := windowsWinboxConfig()
+	session := RawSessionOn("winbox", `C:\Users\dev\repo`)
+	controller := worktreeTestsController(config, session)
+	host := newWindowsGitHost()
+	_, planned, err := controller.planManagedRawWorktree(session.ID, host)
+	requireNoError(t, err)
+	if planned {
+		t.Fatal("a Windows session planned a managed checkout")
+	}
+	// The notice is not an executor notice: registration returns it.
+	if len(host.notices) != 0 {
+		t.Fatalf("executor notices = %q", host.notices)
+	}
+	notice, ok := directCheckoutNotice(controller.Config.Targets["winbox"])
+	if !ok {
+		t.Fatal("a Windows target has no direct checkout notice")
+	}
+	for _, lacking := range []string{"selected checkout", "pre-push review gate", "git sandbox", "MCP tools"} {
+		if !strings.Contains(notice, lacking) {
+			t.Fatalf("%s: %s", lacking, notice)
+		}
+	}
+	if _, ok := directCheckoutNotice(core.TargetTemplateLocalBare{}); ok {
+		t.Fatal("a local target has a direct checkout notice")
+	}
+	// The project is checked on the host, with Git run
+	// through PowerShell because its environment is set.
+	scripts := host.scriptsSnapshot()
+	if len(scripts) == 0 || !strings.Contains(scripts[0], `Test-Path -LiteralPath 'C:\Users\dev\repo'`) {
+		t.Fatalf("scripts = %q", scripts)
+	}
+	if !slices.ContainsFunc(scripts, func(script string) bool { return strings.Contains(script, "$env:GIT_TERMINAL_PROMPT = '0'") }) {
+		t.Fatalf("scripts = %q", scripts)
+	}
+
+	// A starting branch or base needs a clone, so a session that carries one
+	// is refused, not run in the wrong revision.
+	for _, choice := range []struct{ branch, base *string }{{ctlStr("topic"), nil}, {nil, ctlStr("main")}} {
+		record := controller.State.Sessions.GetMut(session.ID)
+		record.LaunchBranch = choice.branch
+		record.LaunchBase = choice.base
+		_, _, err := controller.planManagedRawWorktree(session.ID, host)
+		requireErrorContains(t, err, "`branch` and `base`")
+	}
+	record := controller.State.Sessions.GetMut(session.ID)
+	record.LaunchBranch = nil
+	record.LaunchBase = nil
+
+	// An explicit managed clone is refused, naming the issue.
+	managed := true
+	controller.State.Sessions.GetMut(session.ID).CreateManagedWorktree = &managed
+	_, _, err = controller.planManagedRawWorktree(session.ID, host)
+	requireErrorContains(t, err, "#1791")
+}
+
+// The dashboard asks these two questions before it creates the session. On a
+// Windows host both run only Windows commands, and the answer is the direct
+// checkout that creation accepts.
+func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
+	controller := worktreeTestsController(windowsWinboxConfig())
+	host := newWindowsGitHost()
+	directory := `C:\Users\dev\repo`
+	// `~` expands to the host's login home, and the result is the project path
+	// the rest of the preflight takes.
+	expanded, err := controller.ResolveInputPath("winbox", "~/dir/repo", host)
+	requireNoError(t, err)
+	if want := `C:\Users\Jörg\dir\repo`; expanded != want {
+		t.Fatalf("expanded = %q, want %q", expanded, want)
+	}
+	tilde := "~/dir/repo"
+	preflight, err := controller.PreflightNewSession("", "winbox", &tilde, host)
+	requireNoError(t, err)
+	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != `C:\Users\Jörg\dir\repo` {
+		t.Fatalf("project directory = %v", preflight.ProjectDirectory)
+	}
+	// Completion has no Windows listing: no candidates, and no command sent.
+	before := len(host.scriptsSnapshot())
+	completion, err := controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, "~/dir/", core.CompletionKindDirectories, host)
+	requireNoError(t, err)
+	if len(completion.Candidates) != 0 {
+		t.Fatalf("candidates = %q", completion.Candidates)
+	}
+	if after := len(host.scriptsSnapshot()); after != before {
+		t.Fatalf("completion ran %d commands", after-before)
+	}
+	host.mu.Lock()
+	host.scripts = nil
+	host.mu.Unlock()
+	options, err := controller.ManagedWorktreeOptions("winbox", directory, host)
+	requireNoError(t, err)
+	if options.Available || options.DefaultCreate {
+		t.Fatalf("options = %+v", options)
+	}
+
+	preflight, err = controller.PreflightNewSession("", "winbox", &directory, host)
+	requireNoError(t, err)
+	if preflight.ManagedWorktree != options {
+		t.Fatalf("managed worktree = %+v, want %+v", preflight.ManagedWorktree, options)
+	}
+	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != directory {
+		t.Fatalf("project directory = %v", preflight.ProjectDirectory)
+	}
+	// The project was checked on the host, and nothing else ran there.
+	scripts := host.scriptsSnapshot()
+	if !slices.ContainsFunc(scripts, func(script string) bool {
+		return strings.Contains(script, `Test-Path -LiteralPath 'C:\Users\dev\repo'`)
+	}) {
+		t.Fatalf("scripts = %q", scripts)
+	}
+	if len(host.notices) != 0 {
+		t.Fatalf("executor notices = %q", host.notices)
+	}
+
+	// What the dashboard submits for these options creates a session.
+	session := RawSessionOn("winbox", `C:\Users\dev\repo`)
+	create := options.Available && options.DefaultCreate
+	session.CreateManagedWorktree = &create
+	controller = worktreeTestsController(controller.Config, session)
+	_, planned, err := controller.planManagedRawWorktree(session.ID, host)
+	requireNoError(t, err)
+	if planned {
+		t.Fatal("a Windows session planned a managed checkout")
+	}
+}

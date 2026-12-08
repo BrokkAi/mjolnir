@@ -30,10 +30,8 @@ func StopWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locato
 // root is removed next and nothing in it needs an orderly shutdown.
 func KillRetiredWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) error {
 	return runOwnedWorkerStop(owner, executor, locator, workerRoot, func(locator *core.TargetsTargetLocator, root string) targets.ControlCommand {
-		return targets.KillWorkerDaemonScript(root).IntoCommand(func(script string) core.CommandSpec {
-			return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
-				WithPurpose("kill retired Mjolnir worker daemon")
-		})
+		return targets.KillWorkerDaemonScript(root).IntoLocatorCommand(
+			core.SshTrafficClassControl, locator, "kill retired Mjolnir worker daemon")
 	})
 }
 
@@ -178,17 +176,13 @@ func StopWorkerAfterTargetRecovery(ctx context.Context, executor core.CommandExe
 }
 
 func StopWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
-	return targets.StopWorkerDaemonScript(workerRoot).IntoCommand(func(script string) core.CommandSpec {
-		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
-			WithPurpose("stop Mjolnir worker daemon")
-	})
+	return targets.StopWorkerDaemonScript(workerRoot).IntoLocatorCommand(
+		core.SshTrafficClassControl, locator, "stop Mjolnir worker daemon")
 }
 
 func WorkerLivenessCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
-	return targets.WorkerDaemonLivenessScript(workerRoot).IntoCommand(func(script string) core.CommandSpec {
-		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
-			WithPurpose("probe Mjolnir worker daemon liveness")
-	})
+	return targets.WorkerDaemonLivenessScript(workerRoot).IntoLocatorCommand(
+		core.SshTrafficClassControl, locator, "probe Mjolnir worker daemon liveness")
 }
 
 // WorkerRecovery is whether a session's worker root holds anything a worker
@@ -351,6 +345,9 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 // when it left none. Reads only, so it works on a target whose disk is
 // full.
 func WorkerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+	if ssh := WindowsHost(locator); ssh != nil {
+		return targets.WindowsWorkerExitRecordCommand(ssh, workerRoot)
+	}
 	path := workerRoot + "/" + core.WorkerExitFile
 	missing := provePathAbsent(path, "null")
 	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
@@ -417,7 +414,8 @@ func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locat
 	if err := store.AdmitEnvironmentWorker(owner.SessionID(), target); err != nil {
 		return err
 	}
-	if github.SessionTokenPath != nil {
+	// A Windows session has no `gh` rules and no git credential helper.
+	if github.SessionTokenPath != nil && WindowsHost(locator) == nil {
 		session, err := store.ReadDurableSessionRecord(owner.SessionID())
 		if err != nil {
 			return err
@@ -543,6 +541,9 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 }
 
 func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+	if ssh := WindowsHost(locator); ssh != nil {
+		return targets.WindowsWorkerLaunchCommand(ssh, workerRoot)
+	}
 	binary := workerRoot + "/hel"
 	config := workerRoot + "/launch.json"
 	// A launch attempt cannot touch the incumbent's diagnostics or socket.
@@ -607,10 +608,13 @@ func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTa
 	diagnostic := probe.String()
 	if probe.Exit != nil && probe.Exit.HarnessStartupFailure != nil {
 		// The worker may have died after accepting the initial relay
-		// connection. Preserve its startup scope with the probe text.
+		// connection. Keep the probe text for diagnosis, and put the
+		// failure it recorded, untouched, outermost: its message and kind
+		// are what callers classify, and the exit reason around it can say
+		// something else.
 		return &startupFailureContext{
-			failure: core.WorkerHarnessStartupFailure{Message: diagnostic, Kind: probe.Exit.HarnessStartupFailure.Kind},
-			err:     err,
+			failure: *probe.Exit.HarnessStartupFailure,
+			err:     fmt.Errorf("%s: %w", diagnostic, err),
 		}
 	}
 	return fmt.Errorf("%s: %w", diagnostic, err)
@@ -619,9 +623,16 @@ func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTa
 // WorkerBinaryProbeFailure is why the installed worker binary fails to run
 // in the target; false when it runs.
 func WorkerBinaryProbeFailure(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (string, bool) {
-	binary := workerRoot + "/hel"
-	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{binary, "--version"}).
-		WithPurpose("probe installed worker binary")
+	var binary string
+	var command core.CommandSpec
+	if ssh := WindowsHost(locator); ssh != nil {
+		binary = targets.WindowsWorkerBinary(workerRoot)
+		command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, ssh, []string{binary, "--version"})
+	} else {
+		binary = workerRoot + "/hel"
+		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{binary, "--version"})
+	}
+	command = command.WithPurpose("probe installed worker binary")
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "worker probe failed: " + err.Error(), true
@@ -883,6 +894,9 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 }
 
 func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
+	if ssh := WindowsHost(locator); ssh != nil {
+		return targets.ControlCommandFromCommandSpec(targets.WindowsWorkerProbeCommand(ssh, workerRoot))
+	}
 	return workerProbeScript(workerRoot).IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 			WithPurpose("probe worker state")
