@@ -266,7 +266,7 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 // Rust: `settle_superseded_move_source_with_close_kind(record, environment,
 // operation_id, settlement.is_suspend_like(), settlement.close_kind())`.
 func settleSupersededMoveSource(record *core.SessionRecord, environmentID *string, operationID string, settlement SuspendSettlement) error {
-	return store.SettleSupersededMoveSourceWithCloseKind(record, environmentID, operationID, settlement.isSuspendLike(), settlement.closeKind())
+	return store.SettleSupersededMoveSourceWithCloseKind(record, environmentID, operationID, settlement.IsSuspendLike(), settlement.CloseKind())
 }
 
 func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {

@@ -1925,7 +1925,7 @@ func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context
 	if consent.WithoutCheckpoint {
 		return c.settleWithoutCheckpointAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, heldReservation)
 	}
-	if settlement.isSuspendLike() {
+	if settlement.IsSuspendLike() {
 		if err := c.ensureSuspendTargetRunning(ctx, admission, sessionID, executor); err != nil {
 			return false, err
 		}
@@ -2017,7 +2017,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 	// returns is dropped, as Rust drops its `mut held_relay` parameter.
 	heldRelay := heldRelayArg
 	defer func() { dropHeldRelay(&heldRelay) }()
-	owningSuspend := settlement.isSuspendLike() && moveIntent == nil && disposition == SourceTargetDispositionDestroy
+	owningSuspend := settlement.IsSuspendLike() && moveIntent == nil && disposition == SourceTargetDispositionDestroy
 	plainDirectory := false
 	if owningSuspend {
 		if session := c.State.Sessions.GetShared(sessionID); session != nil && session.Project != nil {
@@ -2670,7 +2670,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	if state != core.SessionStateClosing {
 		return false, fmt.Errorf("session %s has no relay close to recover", sessionID)
 	}
-	if settlement.isSuspendLike() {
+	if settlement.IsSuspendLike() {
 		if err := c.ensureSuspendTargetRunning(ctx, admission, sessionID, executor); err != nil {
 			return false, err
 		}
@@ -2716,7 +2716,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		return policy, resumeOrigin, nil
 	}
 	policy, resumeOrigin, err := prepare()
-	if err != nil && settlement.isSuspendLike() {
+	if err != nil && settlement.IsSuspendLike() {
 		err = withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 	}
 	if err != nil {
@@ -2812,7 +2812,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			wait := waitForRelayClosed(ctx, controllerRelayLeaseConnectionMut(&relay))
 			closing.End()
 			if wait != nil {
-				if settlement.isSuspendLike() {
+				if settlement.IsSuspendLike() {
 					return false, withLifecycleFailureReason(wait, sessiontypes.LifecycleFailureReasonSuspendPending)
 				}
 				return false, wait
@@ -2841,7 +2841,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		}
 		controllerRelayLeaseRelease(relay)
 		relay = nil
-		if settlement.isSuspendLike() {
+		if settlement.IsSuspendLike() {
 			return c.finishObservedSealedSuspend(ctx, sessionID, verified, executor, settlement)
 		}
 		if verified == nil {
@@ -4359,7 +4359,7 @@ const (
 	SuspendSettlementTemporaryStop
 )
 
-func (s SuspendSettlement) isSuspendLike() bool {
+func (s SuspendSettlement) IsSuspendLike() bool {
 	switch s {
 	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
 		return true
@@ -4369,7 +4369,7 @@ func (s SuspendSettlement) isSuspendLike() bool {
 	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
-func (s SuspendSettlement) closeKind() core.CloseKind {
+func (s SuspendSettlement) CloseKind() core.CloseKind {
 	switch s {
 	case SuspendSettlementPermanentClose:
 		return core.CloseKindClose
@@ -4382,7 +4382,7 @@ func (s SuspendSettlement) closeKind() core.CloseKind {
 func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
 	switch s {
 	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
-		return store.SaveSuspendedSessionWithCloseKind(record, s.closeKind())
+		return store.SaveSuspendedSessionWithCloseKind(record, s.CloseKind())
 	case SuspendSettlementTemporaryStop:
 		return store.SaveLifecycleSession(record)
 	}
@@ -4392,7 +4392,7 @@ func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
 func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
 	switch s {
 	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
-		return store.SaveClosedSessionWithCloseKind(record, s.closeKind())
+		return store.SaveClosedSessionWithCloseKind(record, s.CloseKind())
 	case SuspendSettlementTemporaryStop:
 		return store.SaveTemporaryClose(record)
 	}
