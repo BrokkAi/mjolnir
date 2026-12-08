@@ -291,7 +291,7 @@ func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	excluded = append(excluded, core.FastinoKeyEnvironment)
 	if config.NoGithubCredentials {
 		for _, name := range core.GithubAuthenticationEnvironment {
-			if !slices.Contains(excluded, name) {
+			if !slices.ContainsFunc(excluded, func(existing string) bool { return envKeyMatches(existing, name) }) {
 				excluded = append(excluded, name)
 			}
 		}

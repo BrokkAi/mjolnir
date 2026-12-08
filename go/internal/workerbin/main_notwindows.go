@@ -15,6 +15,9 @@ import (
 // setupWorkerJob does nothing without Windows job objects.
 func setupWorkerJob() error { return nil }
 
+// finishAcpSupervisor returns the supervisor's result unchanged.
+func finishAcpSupervisor(err error) error { return err }
+
 // workerLaunchLeaf declares nothing: `worker launch` exists only on Windows.
 func workerLaunchLeaf(
 	_ func(name, about string, hidden bool, declare func(flags *pflag.FlagSet), command func() workerCommand) *cobra.Command,

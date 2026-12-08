@@ -803,7 +803,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		return worker.RunACPSupervisor(ctx, spec)
+		return finishAcpSupervisor(worker.RunACPSupervisor(ctx, spec))
 	case workerCommandAuthorizedKeys:
 		switch keys := command.command.(type) {
 		case authorizedKeysCommandInstall:

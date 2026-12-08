@@ -6,6 +6,7 @@ package workerbin
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,18 @@ func setupWorkerJob() error {
 		return err
 	}
 	workerJob = job
+	return nil
+}
+
+// finishAcpSupervisor ends the process with the supervisor's result: the
+// stdin reader of a finished supervisor can outlive a child that exited
+// first, so returning into shutdown could hang.
+func finishAcpSupervisor(err error) error {
+	if err != nil {
+		slog.Error("ACP supervisor failed", "error", err.Error())
+		os.Exit(1)
+	}
+	os.Exit(0)
 	return nil
 }
 

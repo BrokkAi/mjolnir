@@ -31,47 +31,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
 
-// envKeyMatches compares environment variable names: exactly here, where
-// names are case-sensitive (Rust: case-insensitive on Windows only).
-func envKeyMatches(a, b string) bool { return a == b }
-
-// removeEnvKey removes the variable called name from environment.
-func removeEnvKey(environment map[string]string, name string) {
-	for key := range environment {
-		if envKeyMatches(key, name) {
-			delete(environment, key)
-		}
-	}
-}
-
-// applyEnvOverrides sets every override on environment, replacing a
-// variable whose name matches under envKeyMatches and keeping its spelling.
-func applyEnvOverrides(environment map[string]string, overrides map[string]string) {
-	for name, value := range overrides {
-		key := name
-		for existing := range environment {
-			if envKeyMatches(existing, name) {
-				key = existing
-				break
-			}
-		}
-		removeEnvKey(environment, name)
-		environment[key] = value
-	}
-}
-
-func supervisorEnvironment(spec *AcpSupervisorSpec, inherited map[string]string) map[string]string {
-	environment := make(map[string]string, len(inherited)+len(spec.Environment))
-	maps.Copy(environment, inherited)
-	applyEnvOverrides(environment, spec.Environment)
-	// Remove exclusions after the merge so a target's login environment
-	// cannot reintroduce a variable already stripped from the spec (#1160).
-	for _, name := range spec.ExcludedEnvironment {
-		removeEnvKey(environment, name)
-	}
-	return environment
-}
-
 // finalizeSessionBridge refreshes the accepted model and the
 // temporary-directory record for the session bridge that is about to start.
 func finalizeSessionBridge(launch *LaunchSpec) error {
