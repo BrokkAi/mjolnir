@@ -24,6 +24,12 @@
 //
 // To add missing //sumtype:decl markers, run the built binary from go/ with
 // `-exhaustive=false -sumtype=false -fix ./...`.
+//
+// baseline.txt lists the switches the port had when this check arrived; see
+// baseline.go. Remove a line when its switch is fixed. To regenerate it, run
+// the built binary from go/ with
+// `-baseline-write="$PWD/scripts/sumcheck/baseline.txt" ./...` on an emptied
+// file, then `sort -u -o` it.
 package main
 
 import (
@@ -39,5 +45,10 @@ func main() {
 	if err := exhaustive.Analyzer.Flags.Set("d", "true"); err != nil {
 		panic(err)
 	}
-	multichecker.Main(exhaustive.Analyzer, gochecksumtype.Analyzer, sealeddecl.Analyzer)
+	entries := baselineEntries()
+	multichecker.Main(
+		withBaseline(exhaustive.Analyzer, entries),
+		withBaseline(gochecksumtype.Analyzer, entries),
+		sealeddecl.Analyzer,
+	)
 }
