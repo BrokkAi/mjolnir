@@ -412,8 +412,8 @@ func TestARestartedWorkerThatDiesDuringHarnessStartupReportsWhy(t *testing.T) {
 		t.Fatalf("%s", failure.Message)
 	}
 	// The recorded failure leads; the probe's account of the exit follows it.
-	if err.Error() != noNativeHistory {
-		t.Fatalf("error text %q, want %q", err.Error(), noNativeHistory)
+	if outermost := core.ErrorChain(err)[0]; outermost != noNativeHistory {
+		t.Fatalf("outermost error text %q, want %q", outermost, noNativeHistory)
 	}
 	if !strings.Contains(alternateErrorText(err), "the worker exited: Claude Code has no native history") {
 		t.Fatalf("%s", alternateErrorText(err))
