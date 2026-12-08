@@ -148,7 +148,6 @@ fn start_scripted_harness(
     endpoint: Option<Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>>,
     configure: impl FnOnce(&mut LaunchSpec),
 ) -> ScriptedSession {
-    let _ = mj_harness_install::login_environment::initialize_from_parent();
     let script = root.join("harness.py");
     std::fs::write(&script, SCRIPTED_HARNESS).unwrap();
     let mut spec = silent_bridge_spec(mj_core::activity::StallPolicy {

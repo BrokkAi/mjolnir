@@ -24,6 +24,8 @@ pub mod checkpoint;
 
 pub mod mailbox_hook;
 
+mod login_environment;
+
 #[cfg(all(test, unix))]
 mod checkpoint_tests;
 #[cfg(test)]
