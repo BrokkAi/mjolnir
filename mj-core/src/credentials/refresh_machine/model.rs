@@ -81,6 +81,8 @@ enum Mutant {
     DueRuleNeverFires,
     /// A deferral for a handoff is reported as a login to redo.
     DeferralReportedAsSignIn,
+    /// A new login leaves the sign-in notice of the old one standing.
+    NoticeSurvivesLogin,
     /// The decision under the lock is judged at the time the refresher
     /// decided to wait for it, not at the time it read the login.
     StaleClock,
@@ -416,6 +418,11 @@ struct World {
     reuse_skipped: bool,
     /// A refresher reused a login that was already due when it was read.
     reused_while_due: bool,
+    /// Per daemon, the refresh tokens it has seen the provider refuse since it
+    /// started.
+    refused_seen: [u16; REFRESHERS],
+    /// A daemon spent a refresh token it had seen the provider refuse.
+    retried_refused: bool,
     renewed: bool,
     adopted: bool,
     installed: bool,
@@ -595,6 +602,17 @@ impl Login {
         Self::scenario(kind, mutant, |b| {
             b.spends = 3;
             b.ticks = 2;
+        })
+    }
+
+    /// A renewal whose result is lost leaves a spent token; the provider refuses
+    /// it, and the person then signs in again.
+    fn refusal(kind: HarnessKind, mutant: Mutant) -> Self {
+        Self::scenario(kind, mutant, |b| {
+            b.spends = 3;
+            b.ticks = 2;
+            b.logins = 1;
+            b.passes = 1;
         })
     }
 
@@ -854,7 +872,9 @@ impl Login {
                 return None;
             }
         } else {
-            if !self.daemon_exists(r) || !rs.armed || w.visible {
+            // A refusal sets the notice; it does not stop the renewal task,
+            // which rechecks after its interval whatever the last check found.
+            if !self.daemon_exists(r) || !rs.armed {
                 return None;
             }
             if !self.renewer(r == 0 && Self::live_copy(w)) {
@@ -950,6 +970,8 @@ impl Login {
             w.stripped_adopted = true;
         }
         w.canon = Some(new);
+        // A new login is not the one that was refused.
+        w.visible = false;
     }
 
     /// A daemon's volatile state is gone: a crash, or a handoff's end.
@@ -989,6 +1011,8 @@ impl Login {
             armed: true,
             draining: false,
         };
+        // What the task learned about refused tokens is in its memory only.
+        w.refused_seen[d] = 0;
         if d == 0 {
             // The coordinator's pass dies with the daemon, and so do the
             // replies it was waiting for.
@@ -1059,6 +1083,8 @@ impl Model for Login {
                         lost_replies: 0,
                         reuse_skipped: false,
                         reused_while_due: false,
+                        refused_seen: [0; REFRESHERS],
+                        retried_refused: false,
                         renewed: false,
                         adopted: false,
                         installed: false,
@@ -1273,6 +1299,9 @@ impl Model for Login {
                 match decision {
                     RefreshDecision::Exchange => {
                         let token = reread?;
+                        if w.refused_seen[r] & bit(token.stamp) != 0 {
+                            w.retried_refused = true;
+                        }
                         // Refreshers that decided together may overshoot the
                         // budget by the ones already waiting.
                         b.spends = b.spends.saturating_sub(1);
@@ -1503,7 +1532,9 @@ impl Model for Login {
                 w.canon = Some(grant);
                 w.canon_floor = grant.stamp;
                 w.signed_family = 1;
-                w.visible = false;
+                if self.mutant != Mutant::NoticeSurvivesLogin {
+                    w.visible = false;
+                }
             }
             Action::DaemonCrash(d) => {
                 b.crash -= 1;
@@ -1604,7 +1635,10 @@ impl Login {
                     }
                     Outcome::Refused => {
                         if r != CLI {
-                            w.visible = true;
+                            // The notice follows the stored login: a refusal of
+                            // a login the person has since replaced is stale.
+                            w.visible = w.canon.is_none_or(|canon| !valid(w, canon));
+                            w.refused_seen[r] |= bit(token.stamp);
                         }
                         self.release(w, r);
                         w.refreshers[r].step = Step::Idle;
@@ -1675,11 +1709,15 @@ const fn lost_bit(request: Request, outcome: Outcome) -> u16 {
 
 /// Properties production does not satisfy, each with a known-defect test.
 const KNOWN_DEFECTS: &[&str] = &[
+    "refused_refresh_token_is_not_retried",
     "refresh_token_spent_once",
     "canonical_stays_on_the_signed_in_account",
     "canonical_never_regresses",
     "older_copy_never_replaces_newer",
 ];
+
+/// Known defects that every scenario with a renewal reproduces.
+const KNOWN_DEFECTS_EVERYWHERE: &[&str] = &["refused_refresh_token_is_not_retried"];
 
 /// The grant the provider will still honour.
 fn valid(w: &World, grant: Grant) -> bool {
@@ -1736,6 +1774,16 @@ fn properties() -> Vec<Property<Login>> {
         // is read: the decision is made at the time of the read.
         Property::always("reuse_never_hands_back_a_due_login", |_, s: &State| {
             !s.world.reused_while_due
+        }),
+        // A refresh token the provider refused for good is not sent again by
+        // the task that saw it refused. Known defect #1832.
+        Property::always("refused_refresh_token_is_not_retried", |_, s: &State| {
+            !s.world.retried_refused
+        }),
+        // The sign-in notice follows the login: it stands while the stored
+        // login is one the provider refused, and not after the login changed.
+        Property::always("sign_in_notice_matches_the_login", |_, s: &State| {
+            !s.world.visible || s.world.canon.is_none_or(|canon| !valid(&s.world, canon))
         }),
         // A sign-in is asked for only after the provider refused the login.
         Property::always("sign_in_only_after_the_provider_refused", |_, s: &State| {
@@ -1901,6 +1949,7 @@ fn check_scenario(name: &str, model: Login, known: &[&str]) {
     for property in properties {
         if matches!(property.expectation, stateright::Expectation::Always)
             && !known.contains(&property.name)
+            && !KNOWN_DEFECTS_EVERYWHERE.contains(&property.name)
         {
             checker.assert_no_discovery(property.name);
         }
@@ -2008,6 +2057,22 @@ fn login_refresh_machine_outsider_scenario() {
 fn login_refresh_machine_schedule_scenario() {
     for kind in KINDS {
         check_scenario("schedule", Login::schedule(kind, Mutant::None), &[]);
+    }
+}
+
+#[test]
+fn login_refresh_machine_refusal_scenario() {
+    for kind in KINDS {
+        let known: &[&str] = if kind == HarnessKind::Codex {
+            &[]
+        } else {
+            &[
+                "canonical_never_regresses",
+                "canonical_stays_on_the_signed_in_account",
+                "live_grant_reaches_canonical",
+            ]
+        };
+        check_scenario("refusal", Login::refusal(kind, Mutant::None), known);
     }
 }
 
@@ -2159,6 +2224,11 @@ fn mutants() -> Vec<MutantCase> {
             |m| Login::refresh(HarnessKind::Claude, m),
         ),
         (
+            Mutant::NoticeSurvivesLogin,
+            "sign_in_notice_matches_the_login",
+            |m| Login::refusal(HarnessKind::Claude, m),
+        ),
+        (
             Mutant::DeferralReportedAsSignIn,
             "sign_in_only_after_the_provider_refused",
             |m| Login::handoff(HarnessKind::Claude, m),
@@ -2276,6 +2346,20 @@ fn login_refresh_machine_known_defect_a_login_during_a_renewal_is_overwritten() 
     }
 }
 
+/// A definite refusal sets the sign-in notice but does not stop the renewal
+/// task: it rechecks after its interval and sends the spent token again.
+/// Known defect #1832.
+#[test]
+fn login_refresh_machine_known_defect_a_refused_refresh_token_is_retried() {
+    run(Login::schedule(HarnessKind::Claude, Mutant::None))
+        .assert_no_discovery("sign_in_notice_matches_the_login");
+    finds(
+        "schedule",
+        Login::schedule(HarnessKind::Claude, Mutant::None),
+        "refused_refresh_token_is_not_retried",
+    );
+}
+
 /// Where the provider does not rotate refresh tokens, copies cannot diverge,
 /// and the properties that depend on rotation are vacuous: no spend is
 /// refused, so no grant is lost.
@@ -2344,11 +2428,18 @@ fn login_refresh_machine_commit_lock_held_across_io_loses_a_grant() {
 // -- coverage of the catalogue -----------------------------------------------
 
 /// The properties each mutant, a known defect or a reason covers.
-const NO_MUTANT: &[(&str, &str)] = &[(
-    "canonical_stays_on_the_signed_in_account",
-    "known defect: freshness orders copies and knows no account, so there is no production \
-     decision to remove; the fix adds one",
-)];
+const NO_MUTANT: &[(&str, &str)] = &[
+    (
+        "canonical_stays_on_the_signed_in_account",
+        "known defect: freshness orders copies and knows no account, so there is no production \
+         decision to remove; the fix adds one",
+    ),
+    (
+        "refused_refresh_token_is_not_retried",
+        "known defect #1832: production has no decision that stops the retry; the fix adds one, \
+         and removing it is the mutant",
+    ),
+];
 
 #[test]
 fn login_refresh_machine_every_property_has_a_mutant_or_a_reason() {
@@ -2460,6 +2551,7 @@ fn login_refresh_machine_every_pure_row_has_a_mutant() {
         Mutant::AdoptsOlderCopy,
         Mutant::DeferralReportedAsSignIn,
         Mutant::StaleClock,
+        Mutant::NoticeSurvivesLogin,
         Mutant::CommitLockAcrossIo,
         Mutant::CommitLockBeforeQueue,
     ] {
