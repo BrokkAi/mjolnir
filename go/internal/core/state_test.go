@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1704,6 +1705,98 @@ func TestBorrowedSshBareLocatorValidatesByItsWorkerIdentity(t *testing.T) {
 	}
 }
 
+// `\` separates a bare SSH workspace only on a Windows host. On a POSIX host
+// it is an ordinary file name character, so a stored workspace that holds one
+// must keep validating.
+func TestABareSshWorkspaceIsReadWithTheSeparatorsOfItsHost(t *testing.T) {
+	template := func(os SshHostOs) TargetTemplate {
+		return TargetTemplateSshBare{
+			SSH:             SshConnection{Host: "builder", Os: os},
+			Permissions:     PermissionModeGuardian,
+			WorkspacePrefix: ".local/share/hel/workspaces",
+		}
+	}
+	state := stateSampleState()
+	id := state.Sessions.FirstValueMut().ID
+	check := func(os SshHostOs, workspace string) bool {
+		session := state.Sessions.FirstValueMut()
+		settings := TargetRuntimeSettingsFromTemplate(template(os))
+		session.TargetRuntime = &settings
+		session.Target = TargetLocatorSshBare{Host: "builder", Workspace: workspace}
+		return state.Validate() == nil
+	}
+	// POSIX: a backslash is part of a name, so `..` between two is not
+	// traversal.
+	if !check(SshHostOsPosix, `/srv/build\..\cache/`+id) {
+		t.Error("a POSIX workspace with backslashes was refused")
+	}
+	// The last name is what follows the last `/`, not the last `\`.
+	if check(SshHostOsPosix, `/srv/foo\`+id) {
+		t.Error("a POSIX workspace ending in a backslash name was accepted")
+	}
+	if check(SshHostOsPosix, "/srv/../"+id) {
+		t.Error("a traversing POSIX workspace was accepted")
+	}
+	// Windows: both separators count.
+	if check(SshHostOsWindows, `C:\srv\build\..\cache\`+id) {
+		t.Error("a traversing Windows workspace was accepted")
+	}
+	if !check(SshHostOsWindows, `C:\srv\workspaces\`+id) {
+		t.Error("a Windows workspace was refused")
+	}
+	// A record with no runtime is a POSIX one.
+	session := state.Sessions.FirstValueMut()
+	session.TargetRuntime = nil
+	session.Target = TargetLocatorSshBare{Host: "builder", Workspace: `/srv/build\..\cache/` + id}
+	if err := state.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A project path is absolute the way its host spells it: a Windows session's
+// is a drive path, and a POSIX session's is not one, whatever the controller
+// is.
+func TestAProjectDirectoryIsAbsoluteInTheSpellingOfItsHost(t *testing.T) {
+	state := stateSampleState()
+	check := func(os *SshHostOs, directory string) bool {
+		session := state.Sessions.FirstValueMut()
+		session.TargetRuntime = nil
+		if os != nil {
+			settings := TargetRuntimeSettingsFromTemplate(TargetTemplateSshBare{
+				SSH:             SshConnection{Host: "builder", Os: *os},
+				Permissions:     PermissionModeGuardian,
+				WorkspacePrefix: ".local/share/hel/workspaces",
+			})
+			session.TargetRuntime = &settings
+		}
+		session.ProjectDirectory = stateStr(directory)
+		return state.Validate() == nil
+	}
+	posix, windows := SshHostOsPosix, SshHostOsWindows
+	if !check(&windows, `C:\work\repo`) || !check(&windows, "C:/work/repo") {
+		t.Error("a Windows drive path was refused")
+	}
+	if check(&windows, "/work/repo") {
+		t.Error("a Windows project is a drive path")
+	}
+	if check(&windows, `relative\repo`) {
+		t.Error("a relative Windows path was accepted")
+	}
+	if !check(&posix, "/work/repo") {
+		t.Error("a POSIX path was refused")
+	}
+	// On a Windows controller a drive path is also a host path, which a POSIX
+	// record may name; on any other it is not absolute.
+	if runtime.GOOS != "windows" {
+		if check(&posix, "C:/work/repo") || check(&posix, `C:\work\repo`) {
+			t.Error("a drive path is not a POSIX path")
+		}
+		if check(nil, "C:/work/repo") {
+			t.Error("a record with no runtime is POSIX")
+		}
+	}
+}
+
 func TestAwaitingInputIsAHandoffInsteadOfAnError(t *testing.T) {
 	for _, reason := range []string{AwaitingInputStopReason, "AwaitingInput", "awaiting-input"} {
 		if ClassifyPromptCompletion(reason) != PromptCompletionInputRequired {
@@ -1915,6 +2008,33 @@ func TestSessionAndRememberedPolicyReadLegacySelectorAndBooleanJSON(t *testing.T
 		if got := state.LastSubagentPolicyFor("profile"); !statePolicyEqual(got, SubagentPolicy{}) {
 			t.Fatalf("%s: %+v", value, got)
 		}
+	}
+}
+
+func TestCloseKindStateReadsExistingJSONAndSharesSnapshotOnClone(t *testing.T) {
+	stored := `{"version": ` + itoa(uint64(StateVersion)) + `, "close_kinds": {"stopped": "suspend", "destroying": "close"}}`
+	var original StateState
+	if err := json.Unmarshal([]byte(stored), &original); err != nil {
+		t.Fatal(err)
+	}
+	next := original
+	if original.CloseKinds.GetShared("stopped") != next.CloseKinds.GetShared("stopped") {
+		t.Fatal("a clone does not share its entries")
+	}
+	next.CloseKinds.Insert("destroying", CloseKindSuspend)
+	if kind, _ := original.CloseKinds.Get("destroying"); kind != CloseKindClose {
+		t.Fatalf("the original changed to %q", kind)
+	}
+	encoded, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(decoded["close_kinds"]); got != `{"destroying":"close","stopped":"suspend"}` {
+		t.Fatalf("close_kinds = %s", got)
 	}
 }
 

@@ -403,6 +403,11 @@ func FindUndeliverableDshInstructions(path string) (UndeliverableDshInstructions
 // directory.
 const DshHomeDirectory = "dsh-home"
 
+// DshSdkProfilePatchPath is the profile-home-relative path of DSH's SDK
+// composition patch, the file Mjolnir stages into sessions and discovery
+// reads.
+const DshSdkProfilePatchPath = "dsh-home/profiles/sdk/cordis.patch.yml"
+
 // DshHomePatchFile is the home-level patch layer DSH applies over every
 // profile's composition.
 const DshHomePatchFile = "cordis.patch.yml"
@@ -593,6 +598,45 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 		return "sh", []string{"-c", fmt.Sprintf("if command -v grok >/dev/null 2>&1; then exec grok %s; elif [ -x \"$GROK_HOME/bin/grok\" ]; then exec \"$GROK_HOME/bin/grok\" %s; elif [ -x \"$HOME/.grok/bin/grok\" ]; then exec \"$HOME/.grok/bin/grok\" %s; else echo 'Mjolnir needs compatible Grok Build on PATH or a Mjolnir-managed installation' >&2; exit 127; fi", acp, acp, acp)}
 	case HarnessKindOpenCode:
 		return "sh", []string{"-c", "if command -v opencode >/dev/null 2>&1; then opencode=opencode; elif [ -x \"$HOME/.opencode/bin/opencode\" ]; then opencode=\"$HOME/.opencode/bin/opencode\"; else echo 'Mjolnir needs compatible OpenCode on PATH or a Mjolnir-managed installation' >&2; exit 127; fi; " + OpencodeACPScript()}
+	}
+	panic(fmt.Sprintf("unknown harness kind %v", harness))
+}
+
+// WindowsAmbientLaunch is the command that starts harness's ACP server on a
+// Windows host, which has no `sh`: the harness's own executable, found on
+// `PATH` (`Ambient`), with the arguments it takes everywhere.
+//
+// Every harness is named, so a new one has to be decided here. A harness whose
+// POSIX launcher does more than start the server is refused: it would start
+// without that setup.
+func WindowsAmbientLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []string, error) {
+	args := func() []string { return slices.Clone(harness.BridgeArgs(policy)) }
+	switch harness {
+	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse:
+		bridge, ok := NpmBridgeFor(harness)
+		if !ok {
+			panic("npm harness has a bridge")
+		}
+		return bridge.Command, []string{}, nil
+	case HarnessKindKimi:
+		return "kimi", args(), nil
+	case HarnessKindGrok:
+		return "grok", args(), nil
+	case HarnessKindMuseNative:
+		return "muse", args(), nil
+	case HarnessKindMcode:
+		return "mcode", args(), nil
+	case HarnessKindOpenCode:
+		// OpenCode 2 needs `opencode auth import --standalone` before
+		// `opencode acp`.
+		return "", nil, errors.New("OpenCode sessions are not yet supported on Windows targets: its launcher imports the login before it starts")
+	case HarnessKindAntigravity:
+		// agy takes `--gemini-dir` as an absolute path, which a staged home is
+		// not.
+		return "", nil, errors.New("Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory")
+	case HarnessKindDsh:
+		// dsh-acp's launcher sets its home, system prompt and version check.
+		return "", nil, errors.New("DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version")
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }

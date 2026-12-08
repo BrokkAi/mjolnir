@@ -324,7 +324,18 @@ const (
 	RelayManagedWorktreeSyncProtocol uint32 = RelayAtomicSuspendProtocol
 	RelayAtomicSuspendProtocol       uint32 = 106
 	RelayCutCheckedQuiesceProtocol   uint32 = 107
-	RelayProtocolVersion             uint32 = RelayCutCheckedQuiesceProtocol
+	// RelayStackedReviewProtocol: stacked push-review bases and scoped
+	// review receipts.
+	RelayStackedReviewProtocol        uint32 = 108
+	RelayPeerDeliveryEvidenceProtocol uint32 = 109
+	// RelayGithubQueryMatchProtocol: 110 adds the `GithubQueryMatch` mailbox
+	// body. Older workers get the match as text rendered by the daemon.
+	RelayGithubQueryMatchProtocol uint32 = 110
+	// RelayProjectMemoryDeltaProtocol: 111 syncs project-memory turns by
+	// per-file digest manifests and only the file contents a merge reads,
+	// instead of whole trees.
+	RelayProjectMemoryDeltaProtocol uint32 = 111
+	RelayProtocolVersion            uint32 = RelayProjectMemoryDeltaProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

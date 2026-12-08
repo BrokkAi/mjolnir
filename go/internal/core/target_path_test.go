@@ -56,3 +56,116 @@ func TestDotDotCannotMakeAnOutsidePathLookInside(t *testing.T) {
 		t.Error("/cache2/targets is not within /cache")
 	}
 }
+
+func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
+	for path, want := range map[string]bool{
+		`C:\Users\dev`:   true,
+		"d:/work":        true,
+		"/work":          false,
+		`C:work`:         false,
+		`\\server\share`: false,
+	} {
+		if got := IsWindowsAbsolute(path); got != want {
+			t.Errorf("IsWindowsAbsolute(%q) = %v, want %v", path, got, want)
+		}
+	}
+	for _, escaping := range []string{`C:\a\..\b`, "C:/a/../b", `C:\a/..\b`, `..\x`} {
+		if !HasParentDirForSSH(SshHostOsWindows, escaping) {
+			t.Errorf("%s: want a parent directory", escaping)
+		}
+	}
+	if HasParentDirForSSH(SshHostOsWindows, `C:\a\..b\c`) {
+		t.Error(`C:\a\..b\c has no parent directory`)
+	}
+	// A backslash is an ordinary name character on a POSIX target.
+	if HasParentDirForSSH(SshHostOsPosix, `/a\..\b`) {
+		t.Error(`/a\..\b has no parent directory on POSIX`)
+	}
+	if !HasParentDirForSSH(SshHostOsPosix, "/a/../b") {
+		t.Error("/a/../b has a parent directory")
+	}
+	if got := JoinForSSH(SshHostOsWindows, ".local/share/hel", "workers/s1"); got != `.local\share\hel\workers\s1` {
+		t.Errorf("join = %q", got)
+	}
+	if got := JoinForSSH(SshHostOsWindows, `C:\repo`, `D:\other`); got != `D:\other` {
+		t.Errorf("join = %q", got)
+	}
+	if got := TextForSSH(SshHostOsWindows, "a/b"); got != `a\b` {
+		t.Errorf("text = %q", got)
+	}
+	if got := TextForSSH(SshHostOsPosix, "a/b"); got != "a/b" {
+		t.Errorf("text = %q", got)
+	}
+}
+
+// Rust: the `posix_controller_tests` module, cfg(unix). A POSIX container
+// mount source or cache directory stays a POSIX path on a Linux controller;
+// only a project path may be a Windows drive path.
+func TestADrivePathIsAbsoluteOnlyForAProject(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix only, as in Rust")
+	}
+	for _, path := range []string{"C:/work", `C:\work`, `C:\`} {
+		if IsAbsoluteOnHostOrTarget(path) {
+			t.Errorf("%q is absolute on the host or target", path)
+		}
+		if !IsProjectAbsolute(path) {
+			t.Errorf("%q is not project-absolute", path)
+		}
+	}
+	if !IsAbsoluteOnHostOrTarget("/work") {
+		t.Error("/work is absolute")
+	}
+	if IsProjectAbsolute("work") {
+		t.Error("work is not project-absolute")
+	}
+	mount := func(source string) []AdditionalMount {
+		return []AdditionalMount{{Source: source, Destination: "/mnt/data", Access: MountAccessRo}}
+	}
+	if err := ValidateAdditionalMounts(mount("/work")); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"C:/work", `C:\work`} {
+		if ValidateAdditionalMounts(mount(source)) == nil {
+			t.Errorf("%s: want an error", source)
+		}
+	}
+}
+
+// A Windows host's Git prints drive paths with `/`, and a repository can sit
+// at a drive root; the helpers read them the same on every controller.
+func TestADrivePathKeepsItsRootAndReadsBothSeparators(t *testing.T) {
+	type row struct {
+		path      string
+		parent    string
+		hasParent bool
+		name      string
+		hasName   bool
+	}
+	for _, r := range []row{
+		{"D:/repo/.git", "D:/repo", true, ".git", true},
+		{`D:\repo\.git`, `D:\repo`, true, ".git", true},
+		{"D:/.git", "D:/", true, ".git", true},
+		{`D:\.git`, `D:\`, true, ".git", true},
+		{"D:/repo/sub/", "D:/repo", true, "sub", true},
+		{"D:/repo", "D:/", true, "repo", true},
+		{"D:/", "", false, "", false},
+		{`D:\`, "", false, "", false},
+		{"D://", "", false, "", false},
+		{"/srv/repo/.git", "/srv/repo", true, ".git", true},
+	} {
+		parent, hasParent := ProjectParent(r.path)
+		if parent != r.parent || hasParent != r.hasParent {
+			t.Errorf("ProjectParent(%q) = %q, %v; want %q, %v", r.path, parent, hasParent, r.parent, r.hasParent)
+		}
+		name, hasName := ProjectFileName(r.path)
+		if name != r.name || hasName != r.hasName {
+			t.Errorf("ProjectFileName(%q) = %q, %v; want %q, %v", r.path, name, hasName, r.name, r.hasName)
+		}
+	}
+	// A parent that is a drive root is still a project path.
+	parent, _ := ProjectParent("D:/.git")
+	if !IsProjectAbsolute(parent) {
+		t.Error("D:/ is not project-absolute")
+	}
+}

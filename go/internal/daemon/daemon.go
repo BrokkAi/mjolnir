@@ -710,7 +710,7 @@ func (a *activeLifecycle) isJoinable() bool {
 func (a *activeLifecycle) checkRequest(sessionID string, kind lifecycleKind, key *string, workspace *string, childClose bool) error {
 	sameRequest := (a.requestKey == nil) == (key == nil) && (key == nil || *a.requestKey == *key)
 	sameWorkspace := workspace == nil || (a.resumeWorkspaceID != nil && *a.resumeWorkspaceID == *workspace)
-	switch core.AdmitJoin(childClose, sameRequest, a.kind == kind, sameWorkspace) {
+	switch core.AdmitJoin(childClose, sameRequest, a.kind == kind, sameWorkspace, true) {
 	case core.JoinDecisionDifferentRequest:
 		return fmt.Errorf("another lifecycle request with different selections is already running for session %s", sessionID)
 	case core.JoinDecisionDifferentOperation:

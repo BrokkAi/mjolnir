@@ -1301,3 +1301,19 @@ func TestCopiedLoginWithANonDirectoryParentIsAbsent(t *testing.T) {
 		}
 	}
 }
+
+func TestGithubCredentialsAreRemovedWithoutCaseSensitivity(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows only, as in Rust")
+	}
+	environment := map[string]string{
+		"gh_token":                "secret",
+		"Gh_Enterprise_Token":     "secret",
+		"github_enterprise_token": "secret",
+		"keep":                    "value",
+	}
+	RemoveGithubAuthenticationEnvironment(environment)
+	if len(environment) != 1 || environment["keep"] != "value" {
+		t.Fatalf("environment = %v", environment)
+	}
+}

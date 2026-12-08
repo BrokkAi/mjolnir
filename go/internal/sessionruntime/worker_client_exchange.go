@@ -50,6 +50,10 @@ func transferAction(request core.RelayRequest) (string, bool) {
 		return "begin_snapshot", true
 	case core.ProjectMemoryTransferActionBeginTurnSnapshot:
 		return "begin_turn_snapshot", true
+	case core.ProjectMemoryTransferActionBeginTurnManifest:
+		return "begin_turn_manifest", true
+	case core.ProjectMemoryTransferActionReadTurnBlobs:
+		return "read_turn_blobs", true
 	case core.ProjectMemoryTransferActionReadSnapshotPage:
 		return "read_snapshot_page", true
 	case core.ProjectMemoryTransferActionBeginUpload:

@@ -1079,6 +1079,8 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 			Complete:   page.Complete,
 			Chunk:      page.Chunk,
 		}), nil
+	case core.ProjectMemoryTransferActionBeginTurnManifest, core.ProjectMemoryTransferActionReadTurnBlobs:
+		return nil, errors.New("project-memory delta transfers are not supported yet")
 	case core.ProjectMemoryTransferActionBeginUpload:
 		if transfer.active != nil {
 			return nil, errors.New("this connection already owns a project-memory transfer; abort it first")

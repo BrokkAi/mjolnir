@@ -11,6 +11,42 @@ import (
 	"testing"
 )
 
+// A Windows host has no `sh`: every harness either launches its own
+// executable with the arguments it takes everywhere, or is refused by name.
+func TestEveryHarnessHasAShellFreeWindowsLaunchOrAClearRefusal(t *testing.T) {
+	var refused []HarnessKind
+	for _, harness := range HarnessKindAll {
+		for _, policy := range []ExecutionPolicy{ExecutionPolicyConfiguredApprovals, ExecutionPolicyUnconstrained} {
+			command, args, err := WindowsAmbientLaunch(harness, policy)
+			if err != nil {
+				if !strings.Contains(err.Error(), "not yet supported on Windows") {
+					t.Fatalf("%v: %v", harness, err)
+				}
+				refused = append(refused, harness)
+				continue
+			}
+			if command == "sh" {
+				t.Fatalf("%v: launches sh", harness)
+			}
+			expected := []string{}
+			if bridge, ok := NpmBridgeFor(harness); ok {
+				if command != bridge.Command {
+					t.Fatalf("%v: command = %q, want %q", harness, command, bridge.Command)
+				}
+			} else {
+				expected = slices.Clone(harness.BridgeArgs(policy))
+			}
+			if !slices.Equal(args, expected) {
+				t.Fatalf("%v: args = %q, want %q", harness, args, expected)
+			}
+		}
+	}
+	refused = slices.Compact(refused)
+	if !slices.Equal(refused, []HarnessKind{HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity}) {
+		t.Fatalf("refused = %v", refused)
+	}
+}
+
 func TestNativeMuseFallbackRunsTheMuseAcpSubcommand(t *testing.T) {
 	for _, tc := range []struct {
 		policy ExecutionPolicy

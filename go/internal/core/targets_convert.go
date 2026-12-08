@@ -36,6 +36,9 @@ const (
 	// TargetConversionErrorMissingAwsAddress: an EC2 locator was stored
 	// before its instance reported an address.
 	TargetConversionErrorMissingAwsAddress
+	// TargetConversionErrorWindowsHostNeedsBareRuntime: only a bare runtime
+	// reaches a Windows host. Carries Locator.
+	TargetConversionErrorWindowsHostNeedsBareRuntime
 )
 
 // TargetConversionError says why a stored locator and its target template
@@ -62,9 +65,12 @@ func (e *TargetConversionError) Error() string {
 	case TargetConversionErrorSshHostMismatch:
 		// %q matches Rust's {:?} for the printable host names this carries.
 		return fmt.Sprintf("session locator/template SSH host mismatch: locator is %q, template is %q", e.Locator, e.Template)
-	default:
+	case TargetConversionErrorMissingAwsAddress:
 		return "AWS locator has no address"
+	case TargetConversionErrorWindowsHostNeedsBareRuntime:
+		return fmt.Sprintf("os = \"windows\" is supported only for a bare runtime, not %s", e.Locator)
 	}
+	panic(fmt.Sprintf("unclassified target conversion error kind %d", e.Kind))
 }
 
 // SSHArgsWithIdentity is the OpenSSH arguments that keep `ssh`
@@ -100,7 +106,7 @@ func SshTargetFromSshConnection(ssh *SshConnection) SshTarget {
 	if ssh.User != nil {
 		destination = *ssh.User + "@" + ssh.Host
 	}
-	return SshTarget{Destination: destination, SSHArgs: SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile)}
+	return SshTarget{Destination: destination, SSHArgs: SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile), Os: ssh.Os}
 }
 
 // TargetTemplateImageHost is the host that downloads this configured
@@ -263,6 +269,14 @@ func TargetsTargetLocatorFromRecordedTarget(stored RecordedTarget) (TargetsTarge
 				Template: connection.SSH.Host,
 			}
 		}
+		// The one place a recorded or configured SSH connection becomes an
+		// execution plan: a Windows host is reachable by a bare runtime only.
+		if _, bare := locator.(TargetLocatorSshBare); connection.SSH.Os.IsWindows() && !bare {
+			return nil, &TargetConversionError{
+				Kind:    TargetConversionErrorWindowsHostNeedsBareRuntime,
+				Locator: LocatorKindName(locator),
+			}
+		}
 		target := SshTargetFromSshConnection(&connection.SSH)
 		return &target, nil
 	}
@@ -349,6 +363,7 @@ func TargetsTargetLocatorFromRecordedTarget(stored RecordedTarget) (TargetsTarge
 			SSH: &SshTarget{
 				Destination: connection.SSHUser + "@" + *locator.Address,
 				SSHArgs:     SSHArgsWithIdentity(connection.SSHArgs, connection.IdentityFile),
+				Os:          SshHostOsPosix,
 			},
 			Workspace: AWSWorkspace(stored.SessionID),
 		}, nil

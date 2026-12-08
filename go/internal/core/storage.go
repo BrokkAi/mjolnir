@@ -834,7 +834,9 @@ type ReviewerRegistration struct {
 }
 
 type PushFindingsRecord struct {
-	ReviewID string `json:"review_id"`
+	BaseCommits map[string]string `json:"base_commits,omitempty"`
+	Stacked     map[string]string `json:"stacked,omitempty"`
+	ReviewID    string            `json:"review_id"`
 	// Trees maps each repository to its pair of trees, a two-element JSON
 	// array as serde writes a tuple.
 	Trees     map[string][2]string `json:"trees"`

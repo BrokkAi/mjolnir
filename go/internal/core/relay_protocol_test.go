@@ -5,6 +5,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -130,7 +131,10 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 		"checkpoint_mailbox_page":   `{"page":"","next_offset":null}`,
 		"checkpoint_quota_input":    `{"page":"","next_offset":null}`,
 		"begin_turn_snapshot":       `{"absorbed":null,"head_version":""}`,
+		"begin_turn_manifest":       `{"absorbed":null,"head_version":""}`,
+		"read_turn_blobs":           `{"id":"","digests":[]}`,
 		"deliver":                   `{"id":"","version":""}`,
+		"deliver_delta":             `{"id":"","version":""}`,
 		"delivered":                 `{"outcome":"delivered"}`,
 		"peer_mailbox_accepted":     `{"command_id":"","ordinal":0}`,
 		"subagent_requests_claimed": `{"claimed":[]}`,
@@ -748,5 +752,289 @@ func TestAcceptedOriginAndRetainedCaptureWireForms(t *testing.T) {
 	var decodedCapture RepositoryGitCapture
 	if err := json.Unmarshal(encoded, &decodedCapture); err != nil || !reflect.DeepEqual(decodedCapture, retained) {
 		t.Fatalf("decoded %#v (%v)", decodedCapture, err)
+	}
+}
+
+func TestStackedReviewFieldsGateProtocolAndRoundTrip(t *testing.T) {
+	capture := func(defaultBase bool, repositories *[]string) RelayRequest {
+		return RelayRequestReviewer{Request: ReviewerRequestCaptureDelta{
+			Repositories: repositories,
+			Scope:        CaptureScopePushableCommits,
+			Baselines:    map[string]string{},
+			DefaultBase:  defaultBase,
+		}}
+	}
+	empty := []string{}
+	if got := RelayRequestMinimumProtocol(capture(false, nil)); got != 43 {
+		t.Fatalf("got %d", got)
+	}
+	if got := RelayRequestMinimumProtocol(capture(false, &empty)); got != 49 {
+		t.Fatalf("got %d", got)
+	}
+	if got := RelayRequestMinimumProtocol(capture(true, nil)); got != 108 {
+		t.Fatalf("got %d", got)
+	}
+	for _, row := range []struct {
+		overridden bool
+		expected   uint32
+	}{{false, 43}, {true, 52}} {
+		for _, stacked := range []map[string]string{nil, {"/repo": strings.Repeat("a", 40)}} {
+			var request ReviewerRequest = ReviewerRequestRecordReviewed{Trees: map[string][2]string{}, Stacked: stacked}
+			if row.overridden {
+				request = ReviewerRequestRecordOverridden{Trees: map[string][2]string{}, Stacked: stacked}
+			}
+			want := row.expected
+			if len(stacked) != 0 {
+				want = 108
+			}
+			if got := RelayRequestMinimumProtocol(RelayRequestReviewer{Request: request}); got != want {
+				t.Fatalf("overridden=%v stacked=%v: got %d, want %d", row.overridden, stacked, got, want)
+			}
+		}
+	}
+	var delta RepoDelta
+	encoded, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"stacked"`) {
+		t.Fatalf("%s", encoded)
+	}
+	stacked := strings.Repeat("a", 40)
+	delta.Stacked = &stacked
+	encoded, err = json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded RepoDelta
+	if err := json.Unmarshal(encoded, &decoded); err != nil || !reflect.DeepEqual(decoded, delta) {
+		t.Fatalf("decoded = %+v (%v)", decoded, err)
+	}
+}
+
+func TestLegacyPushFindingsDefaultToNoStackedRoots(t *testing.T) {
+	var record PushFindingsRecord
+	if err := json.Unmarshal([]byte(`{"review_id":"old", "trees":{}, "synthesis":"findings"}`), &record); err != nil {
+		t.Fatal(err)
+	}
+	if len(record.Stacked) != 0 || len(record.BaseCommits) != 0 {
+		t.Fatalf("record = %+v", record)
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := members["base_commits"]; ok {
+		t.Fatalf("%s", encoded)
+	}
+	if _, ok := members["stacked"]; ok {
+		t.Fatalf("%s", encoded)
+	}
+}
+
+func TestDeltaTransferRequestsNeedProtocol111AndBlobRequestsFillExactlyOneFrame(t *testing.T) {
+	delta := RelayProjectMemoryDeltaProtocol
+	transfer := func(action ProjectMemoryTransferAction) RelayRequest {
+		return RelayRequestProjectMemoryTransfer{Action: action}
+	}
+	version := TreeVersion("v")
+	for _, request := range []RelayRequest{
+		transfer(ProjectMemoryTransferActionBeginTurnManifest{HeadVersion: version}),
+		transfer(ProjectMemoryTransferActionReadTurnBlobs{ID: "h", Digests: []string{}}),
+		transfer(ProjectMemoryTransferActionBeginUpload{Kind: ProjectMemoryUploadKindDeliverDelta{ID: "h", Version: version}}),
+	} {
+		if got := RelayRequestMinimumProtocol(request); got != delta {
+			t.Fatalf("%T: minimum %d", request, got)
+		}
+		if RelayRequestSupportedAt(request, delta-1) || !RelayRequestSupportedAt(request, delta) {
+			t.Fatalf("%T: wrong support", request)
+		}
+	}
+	// The whole-tree turn sync older workers speak keeps its version.
+	for _, request := range []RelayRequest{
+		transfer(ProjectMemoryTransferActionBeginTurnSnapshot{HeadVersion: version}),
+		transfer(ProjectMemoryTransferActionBeginUpload{Kind: ProjectMemoryUploadKindDeliver{ID: "h", Version: version}}),
+	} {
+		if got := RelayRequestMinimumProtocol(request); got != RelayProjectMemoryTurnSyncProtocol {
+			t.Fatalf("%T: minimum %d", request, got)
+		}
+	}
+
+	requestID, handout := "relay-0123456789abcdef-18446744073709551615", "handout-1"
+	most, err := ProjectMemoryReadBlobsMaxDigests(delta, requestID, handout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if most <= 1000 {
+		t.Fatalf("most = %d", most)
+	}
+	frameWith := func(count int) int {
+		digests := make([]string, count)
+		for i := range digests {
+			digests[i] = strings.Repeat("f", 64)
+		}
+		encoded, err := relayMarshalJSON(RelayRequestEnvelope{
+			RequestID:       requestID,
+			ProtocolVersion: delta,
+			Request:         transfer(ProjectMemoryTransferActionReadTurnBlobs{ID: handout, Digests: digests}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(encoded) + 1
+	}
+	if frameWith(most) > MaxFrameBytes {
+		t.Fatalf("%d digests overflow the frame", most)
+	}
+	if frameWith(most+1) <= MaxFrameBytes {
+		t.Fatalf("%d digests still fit the frame", most+1)
+	}
+}
+
+func TestGzipJSONRoundtripsPastAPipeBufferAndRejectsTruncation(t *testing.T) {
+	batch := ProjectMemoryBlobBatch{Blobs: map[string]string{}}
+	for index := 0; index < 64; index++ {
+		content := strings.Repeat(fmt.Sprintf("memory note %d\n", index), 500)
+		batch.Blobs[FileContentDigest(content)] = content
+	}
+	plain, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain) <= 64*1024 {
+		t.Fatalf("batch is %d bytes", len(plain))
+	}
+	compressed, err := EncodeGzipJSON(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compressed) >= len(plain)/4 {
+		t.Fatalf("compressed to %d of %d bytes", len(compressed), len(plain))
+	}
+	var decoded ProjectMemoryBlobBatch
+	if err := DecodeGzipJSON(compressed, &decoded); err != nil || !reflect.DeepEqual(decoded, batch) {
+		t.Fatalf("decoded = %v", err)
+	}
+	var truncated ProjectMemoryBlobBatch
+	if DecodeGzipJSON(compressed[:len(compressed)-20], &truncated) == nil {
+		t.Fatal("a truncated stream must not decode")
+	}
+	var other ProjectMemoryDeliverDelta
+	if DecodeGzipJSON(compressed, &other) == nil {
+		t.Fatal("a different shape must not decode")
+	}
+}
+
+// oldSuspendBusyReason is the enum as a worker that predates `detail` shipped
+// it: the kind, and the count of the two variants that carry one.
+type oldSuspendBusyReason struct {
+	Kind  string `json:"kind"`
+	Count int    `json:"count,omitempty"`
+}
+
+func TestBusyReasonDetailsAreCompatibleBothWays(t *testing.T) {
+	decodeNew := func(text string) SuspendBusyReason {
+		t.Helper()
+		reason, err := UnmarshalSuspendBusyReasonJSON([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reason
+	}
+	encode := func(reason SuspendBusyReason) string {
+		t.Helper()
+		encoded, err := json.Marshal(reason)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	decodeOld := func(text string) oldSuspendBusyReason {
+		t.Helper()
+		var old oldSuspendBusyReason
+		if err := json.Unmarshal([]byte(text), &old); err != nil {
+			t.Fatal(err)
+		}
+		return old
+	}
+	detail := func(text string) *string { return &text }
+
+	old := decodeNew(`{"kind":"running_or_starting_turn"}`)
+	if !reflect.DeepEqual(old, SuspendBusyReason(SuspendBusyReasonRunningOrStartingTurn{})) {
+		t.Fatalf("old = %#v", old)
+	}
+	if got := encode(old); got != `{"kind":"running_or_starting_turn"}` {
+		t.Fatalf("got %s", got)
+	}
+	var newReason SuspendBusyReason = SuspendBusyReasonRunningOrStartingTurn{Detail: detail("tool call in flight")}
+	text := encode(newReason)
+	if got := decodeOld(text); got != (oldSuspendBusyReason{Kind: "running_or_starting_turn"}) {
+		t.Fatalf("old reads %+v", got)
+	}
+	if got := decodeNew(text); !reflect.DeepEqual(got, newReason) {
+		t.Fatalf("new reads %#v", got)
+	}
+	if newReason.String() != "tool call in flight" || old.String() != "a turn is running or starting" {
+		t.Fatalf("%q, %q", newReason.String(), old.String())
+	}
+
+	old = decodeNew(`{"kind":"unknown_background_work"}`)
+	if !reflect.DeepEqual(old, SuspendBusyReason(SuspendBusyReasonUnknownBackgroundWork{})) {
+		t.Fatalf("old = %#v", old)
+	}
+	if got := encode(old); got != `{"kind":"unknown_background_work"}` {
+		t.Fatalf("got %s", got)
+	}
+	if old.String() != "background work inventory is unknown" {
+		t.Fatal(old.String())
+	}
+	newReason = SuspendBusyReasonUnknownBackgroundWork{Detail: detail("goal state not reported")}
+	text = encode(newReason)
+	if got := decodeOld(text); got != (oldSuspendBusyReason{Kind: "unknown_background_work"}) {
+		t.Fatalf("old reads %+v", got)
+	}
+	if got := decodeNew(text); !reflect.DeepEqual(got, newReason) {
+		t.Fatalf("new reads %#v", got)
+	}
+	if newReason.String() != "goal state not reported" {
+		t.Fatal(newReason.String())
+	}
+
+	for _, row := range []struct {
+		json      string
+		oldReason oldSuspendBusyReason
+		new       SuspendBusyReason
+		fixed     string
+	}{
+		{`{"kind":"queued_prompts","count":2}`, oldSuspendBusyReason{Kind: "queued_prompts", Count: 2},
+			SuspendBusyReasonQueuedPrompts{Count: 2, Detail: detail("two prompts waiting")}, "2 queued prompt(s)"},
+		{`{"kind":"undelivered_mailbox","count":2}`, oldSuspendBusyReason{Kind: "undelivered_mailbox", Count: 2},
+			SuspendBusyReasonUndeliveredMailbox{Count: 2, Detail: detail("two events waiting")}, "2 undelivered mailbox event(s)"},
+		{`{"kind":"review_in_progress"}`, oldSuspendBusyReason{Kind: "review_in_progress"},
+			SuspendBusyReasonReviewInProgress{Detail: detail("review running")}, "a review is in progress"},
+		{`{"kind":"active_checkpoint_barrier"}`, oldSuspendBusyReason{Kind: "active_checkpoint_barrier"},
+			SuspendBusyReasonActiveCheckpointBarrier{Detail: detail("reservation cancelled")}, "a checkpoint barrier is active"},
+	} {
+		old := decodeNew(row.json)
+		if got := encode(old); got != row.json {
+			t.Fatalf("got %s, want %s", got, row.json)
+		}
+		if old.String() != row.fixed {
+			t.Fatalf("old displays %q", old.String())
+		}
+		text := encode(row.new)
+		if got := decodeOld(text); got != row.oldReason {
+			t.Fatalf("old reads %+v, want %+v", got, row.oldReason)
+		}
+		if got := decodeNew(text); !reflect.DeepEqual(got, row.new) {
+			t.Fatalf("new reads %#v", got)
+		}
+		if row.new.String() == row.fixed {
+			t.Fatalf("detail %q did not replace the fixed text", row.new.String())
+		}
 	}
 }

@@ -123,65 +123,368 @@ func MergeTrees(base, canonical, replica *ProjectMemorySnapshot) TreeMerge {
 			pathSet[path] = struct{}{}
 		}
 	}
+	// Whole texts identify themselves, so equality is a text comparison.
+	side := func(files map[string]string, path string) *mergeSide {
+		text, ok := files[path]
+		if !ok {
+			return nil
+		}
+		return &mergeSide{id: text, text: &text}
+	}
+	merge, err := mergePaths(
+		sortedMemoryPaths(pathSet),
+		func(path string) [3]*mergeSide {
+			return [3]*mergeSide{side(base.Files, path), side(canonical.Files, path), side(replica.Files, path)}
+		},
+		func(path string) bool { _, ok := replica.Files[path]; return ok },
+	)
+	if err != nil {
+		panic(fmt.Sprintf("merge_trees supplies the text of every side: %v", err))
+	}
+	return merge
+}
+
+// mergeSide is one side of a three-way merge at a path. id decides whether two
+// sides are equal: the whole text for an in-memory merge, its digest for a
+// manifest merge. text is needed only for the outcomes that read it; nil when
+// it is not at hand.
+type mergeSide struct {
+	id   string
+	text *string
+}
+
+// pathMerge is what the three-way rules do with one path. The single source
+// of truth for both the merge and the choice of which worker contents a merge
+// needs.
+type pathMerge int
+
+const (
+	// pathMergeCanonical: the canonical side wins (it may be absent, which
+	// deletes the path).
+	pathMergeCanonical pathMerge = iota
+	// pathMergeReplica: the replica side wins (it may be absent).
+	pathMergeReplica
+	// pathMergeAddAdd: both sides added the path with different content; the
+	// replica wins and the file is reported as a conflict.
+	pathMergeAddAdd
+	// pathMergeThreeWay: all three sides exist and differ: merge line by line.
+	pathMergeThreeWay
+	// pathMergeAbsent: nothing survives.
+	pathMergeAbsent
+)
+
+func decidePath(base, canonical, replica *string) pathMerge {
+	switch {
+	case memoryContentEqual(canonical, replica) || memoryContentEqual(base, replica):
+		return pathMergeCanonical
+	case memoryContentEqual(base, canonical):
+		return pathMergeReplica
+	case base == nil && canonical != nil && replica != nil:
+		return pathMergeAddAdd
+	case base != nil && canonical == nil && replica != nil:
+		return pathMergeReplica
+	case base != nil && canonical != nil && replica == nil:
+		return pathMergeCanonical
+	case base != nil && canonical != nil && replica != nil:
+		return pathMergeThreeWay
+	}
+	// These cases are covered by the unchanged-side rules above.
+	return pathMergeAbsent
+}
+
+// sideID is the id of a side, nil for an absent one.
+func sideID(side *mergeSide) *string {
+	if side == nil {
+		return nil
+	}
+	return &side.id
+}
+
+func mergePaths(paths []string, sides func(string) [3]*mergeSide, replicaHas func(string) bool) (TreeMerge, error) {
 	tree := ProjectMemorySnapshot{Files: map[string]string{}}
 	var conflicts []ConflictedFile
-
-	for _, path := range sortedMemoryPaths(pathSet) {
-		baseContent := memoryFile(base.Files, path)
-		canonicalContent := memoryFile(canonical.Files, path)
-		replicaContent := memoryFile(replica.Files, path)
+	for _, path := range paths {
+		trio := sides(path)
+		base, canonical, replica := trio[0], trio[1], trio[2]
+		text := func(side *mergeSide) (*string, error) {
+			if side == nil {
+				return nil, nil
+			}
+			if side.text == nil {
+				return nil, fmt.Errorf("project-memory content for %s is unavailable", path)
+			}
+			return side.text, nil
+		}
 		var merged *string
-		switch {
-		case memoryContentEqual(canonicalContent, replicaContent):
-			merged = canonicalContent
-		case memoryContentEqual(baseContent, canonicalContent):
-			merged = replicaContent
-		case memoryContentEqual(baseContent, replicaContent):
-			merged = canonicalContent
-		case baseContent == nil && canonicalContent != nil && replicaContent != nil:
+		switch decidePath(sideID(base), sideID(canonical), sideID(replica)) {
+		case pathMergeCanonical:
+			var err error
+			if merged, err = text(canonical); err != nil {
+				return TreeMerge{}, err
+			}
+		case pathMergeReplica:
+			var err error
+			if merged, err = text(replica); err != nil {
+				return TreeMerge{}, err
+			}
+		case pathMergeAddAdd:
+			canonicalText, err := text(canonical)
+			if err != nil {
+				return TreeMerge{}, err
+			}
+			replicaText, err := text(replica)
+			if err != nil {
+				return TreeMerge{}, err
+			}
+			if canonicalText == nil || replicaText == nil {
+				panic("an add/add path has both sides")
+			}
 			conflicts = append(conflicts, ConflictedFile{
 				Path:        path,
 				Base:        nil,
-				Canonical:   *canonicalContent,
-				Replica:     *replicaContent,
-				ReplicaWins: *replicaContent,
+				Canonical:   *canonicalText,
+				Replica:     *replicaText,
+				ReplicaWins: *replicaText,
 			})
-			merged = replicaContent
-		case baseContent != nil && canonicalContent == nil && replicaContent != nil:
-			merged = replicaContent
-		case baseContent != nil && canonicalContent != nil && replicaContent == nil:
-			merged = canonicalContent
-		case baseContent != nil && canonicalContent != nil && replicaContent != nil:
-			replicaWins, conflicted := mergeFileLines(*baseContent, *canonicalContent, *replicaContent)
+			merged = replicaText
+		case pathMergeThreeWay:
+			baseText, err := text(base)
+			if err != nil {
+				return TreeMerge{}, err
+			}
+			canonicalText, err := text(canonical)
+			if err != nil {
+				return TreeMerge{}, err
+			}
+			replicaText, err := text(replica)
+			if err != nil {
+				return TreeMerge{}, err
+			}
+			if baseText == nil || canonicalText == nil || replicaText == nil {
+				panic("a three-way path has every side")
+			}
+			replicaWins, conflicted := mergeFileLines(*baseText, *canonicalText, *replicaText)
 			if conflicted {
-				baseText := *baseContent
+				baseCopy := *baseText
 				conflicts = append(conflicts, ConflictedFile{
 					Path:        path,
-					Base:        &baseText,
-					Canonical:   *canonicalContent,
-					Replica:     *replicaContent,
+					Base:        &baseCopy,
+					Canonical:   *canonicalText,
+					Replica:     *replicaText,
 					ReplicaWins: replicaWins,
 				})
 			}
 			merged = &replicaWins
-		default:
-			// These cases are covered by the unchanged-side rules above.
-			merged = nil
+		case pathMergeAbsent:
 		}
-
 		if merged != nil && IsMemoryDocument(*merged) {
 			tree.Files[path] = *merged
 		}
 	}
+	resolvePathCollisions(&tree, replicaHas)
+	return TreeMerge{Tree: tree, Conflicts: conflicts}, nil
+}
 
-	resolvePathCollisions(&tree, replica)
-	return TreeMerge{Tree: tree, Conflicts: conflicts}
+// FileContentDigest is the lowercase SHA-256 of one file's text.
+func FileContentDigest(content string) string {
+	digest := sha256.Sum256([]byte(content))
+	return LowerHex(digest[:])
+}
+
+// ProjectMemoryManifest is the paths of a tree with the digest of each file's
+// content. Serializes as a JSON object in path order.
+type ProjectMemoryManifest map[string]string
+
+// ValidateFileDigest requires 64 lowercase hexadecimal characters.
+func ValidateFileDigest(digest string) error {
+	if len(digest) != 64 {
+		return errors.New("project-memory file digest must be 64 lowercase hexadecimal characters")
+	}
+	for i := 0; i < len(digest); i++ {
+		if b := digest[i]; !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') {
+			return errors.New("project-memory file digest must be 64 lowercase hexadecimal characters")
+		}
+	}
+	return nil
+}
+
+// ValidateManifest fails closed on a path a replica could not hold or a
+// malformed digest.
+func ValidateManifest(manifest ProjectMemoryManifest) error {
+	for _, path := range sortedMemoryPaths(manifest) {
+		if _, err := validateVirtualPath(path); err != nil {
+			return fmt.Errorf("invalid project-memory manifest path %s: %w", debugString(path), err)
+		}
+		if err := ValidateFileDigest(manifest[path]); err != nil {
+			return fmt.Errorf("invalid project-memory digest for %s: %w", debugString(path), err)
+		}
+	}
+	return nil
+}
+
+// ManifestVersion is the version of a manifest, standing in for
+// ProjectMemorySnapshot.Version where only the manifest is known.
+func ManifestVersion(manifest ProjectMemoryManifest) TreeVersion {
+	hash := sha256.New()
+	hash.Write([]byte("mj-project-memory-manifest-v1\x00"))
+	var length [8]byte
+	writeLength := func(n int) {
+		binary.BigEndian.PutUint64(length[:], uint64(n))
+		hash.Write(length[:])
+	}
+	writeLength(len(manifest))
+	for _, path := range sortedMemoryPaths(manifest) {
+		writeLength(len(path))
+		hash.Write([]byte(path))
+		hash.Write([]byte(manifest[path]))
+	}
+	return TreeVersion(LowerHex(hash.Sum(nil)))
+}
+
+// VerifyBlobBatch requires every blob to hash to the digest it is filed
+// under.
+func VerifyBlobBatch(blobs map[string]string) error {
+	for _, digest := range sortedMemoryPaths(blobs) {
+		if err := ValidateFileDigest(digest); err != nil {
+			return err
+		}
+		if FileContentDigest(blobs[digest]) != digest {
+			return fmt.Errorf("project-memory blob does not match its digest %s", digest)
+		}
+	}
+	return nil
+}
+
+// ReconstructSnapshot rebuilds a tree from its manifest and the contents
+// behind its digests.
+func ReconstructSnapshot(manifest ProjectMemoryManifest, lookup func(digest string) (string, bool)) (ProjectMemorySnapshot, error) {
+	if err := ValidateManifest(manifest); err != nil {
+		return ProjectMemorySnapshot{}, err
+	}
+	files := map[string]string{}
+	for _, path := range sortedMemoryPaths(manifest) {
+		content, ok := lookup(manifest[path])
+		if !ok {
+			return ProjectMemorySnapshot{}, fmt.Errorf("project-memory content for %s is missing", debugString(path))
+		}
+		files[path] = content
+	}
+	return ProjectMemorySnapshot{Files: files}, nil
+}
+
+// Manifest is the digest of every file's content, by path.
+func (s *ProjectMemorySnapshot) Manifest() ProjectMemoryManifest {
+	manifest := make(ProjectMemoryManifest, len(s.Files))
+	for path, content := range s.Files {
+		manifest[path] = FileContentDigest(content)
+	}
+	return manifest
+}
+
+// ContentBlobs is the distinct file contents keyed by their digest.
+func (s *ProjectMemorySnapshot) ContentBlobs() map[string]string {
+	blobs := make(map[string]string, len(s.Files))
+	for _, content := range s.Files {
+		blobs[FileContentDigest(content)] = content
+	}
+	return blobs
+}
+
+// MissingTurnMergeDigests is the digests of worker-held contents that
+// MergeTreesWithManifests reads and that are not in available. It never
+// includes a content only the canonical side or a rule that discards the
+// worker's side would use.
+func MissingTurnMergeDigests(base, canonical, replica ProjectMemoryManifest, available map[string]struct{}) []string {
+	missing := map[string]struct{}{}
+	need := func(digest *string) {
+		if digest == nil {
+			return
+		}
+		if _, ok := available[*digest]; !ok {
+			missing[*digest] = struct{}{}
+		}
+	}
+	entry := func(manifest ProjectMemoryManifest, path string) *string {
+		digest, ok := manifest[path]
+		if !ok {
+			return nil
+		}
+		return &digest
+	}
+	paths := map[string]struct{}{}
+	for _, manifest := range []ProjectMemoryManifest{base, canonical, replica} {
+		for path := range manifest {
+			paths[path] = struct{}{}
+		}
+	}
+	for _, path := range sortedMemoryPaths(paths) {
+		b, c, r := entry(base, path), entry(canonical, path), entry(replica, path)
+		switch decidePath(b, c, r) {
+		case pathMergeReplica, pathMergeAddAdd:
+			need(r)
+		case pathMergeThreeWay:
+			need(b)
+			need(r)
+		case pathMergeCanonical, pathMergeAbsent:
+		}
+	}
+	return sortedMemoryPaths(missing)
+}
+
+// MergeTreesWithManifests is MergeTrees where the base and the replica are
+// known by manifest and only the contents the merge reads are supplied in
+// blobs. Contents the canonical tree holds are found there.
+func MergeTreesWithManifests(
+	base ProjectMemoryManifest,
+	canonical *ProjectMemorySnapshot,
+	canonicalManifest, replica ProjectMemoryManifest,
+	blobs map[string]string,
+) (TreeMerge, error) {
+	canonicalByDigest := map[string]string{}
+	for path, digest := range canonicalManifest {
+		if text, ok := canonical.Files[path]; ok {
+			canonicalByDigest[digest] = text
+		}
+	}
+	byDigest := func(digest string) *string {
+		if text, ok := blobs[digest]; ok {
+			return &text
+		}
+		if text, ok := canonicalByDigest[digest]; ok {
+			return &text
+		}
+		return nil
+	}
+	pathSet := map[string]struct{}{}
+	for _, manifest := range []ProjectMemoryManifest{base, canonicalManifest, replica} {
+		for path := range manifest {
+			pathSet[path] = struct{}{}
+		}
+	}
+	held := func(manifest ProjectMemoryManifest, path string) *mergeSide {
+		digest, ok := manifest[path]
+		if !ok {
+			return nil
+		}
+		return &mergeSide{id: digest, text: byDigest(digest)}
+	}
+	return mergePaths(
+		sortedMemoryPaths(pathSet),
+		func(path string) [3]*mergeSide {
+			var canonicalSide *mergeSide
+			if digest, ok := canonicalManifest[path]; ok {
+				canonicalSide = &mergeSide{id: digest, text: memoryFile(canonical.Files, path)}
+			}
+			return [3]*mergeSide{held(base, path), canonicalSide, held(replica, path)}
+		},
+		func(path string) bool { _, ok := replica[path]; return ok },
+	)
 }
 
 // resolvePathCollisions: a file/descendant collision cannot be installed as a
 // tree. Keep the colliding path present in the replica; if both or neither
 // are present, retain the ancestor as a deterministic tie-break.
-func resolvePathCollisions(tree *ProjectMemorySnapshot, replica *ProjectMemorySnapshot) {
+func resolvePathCollisions(tree *ProjectMemorySnapshot, replicaHas func(string) bool) {
 	retained := map[string]struct{}{}
 	for _, path := range sortedMemoryPaths(tree.Files) {
 		ancestor, ok := firstRetainedAncestor(path, retained)
@@ -190,8 +493,8 @@ func resolvePathCollisions(tree *ProjectMemorySnapshot, replica *ProjectMemorySn
 			continue
 		}
 
-		_, ancestorIsReplica := replica.Files[ancestor]
-		_, pathIsReplica := replica.Files[path]
+		ancestorIsReplica := replicaHas(ancestor)
+		pathIsReplica := replicaHas(path)
 		if pathIsReplica && !ancestorIsReplica {
 			delete(retained, ancestor)
 			retained[path] = struct{}{}

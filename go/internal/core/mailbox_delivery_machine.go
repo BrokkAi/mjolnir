@@ -28,6 +28,13 @@ type RowEvent interface {
 	isRowEvent()
 }
 
+// RowEventPeerAccepted is a direct peer acceptance, before an outbox attempt
+// exists.
+type RowEventPeerAccepted struct {
+	CommandID string
+	Ordinal   uint64
+}
+
 type RowEventAccepted struct {
 	CommandID string
 	Ordinal   uint64
@@ -54,10 +61,19 @@ type RowEventPrune struct {
 	Reason string
 }
 
+// RowEventRestore: Delivered is Rust's Option<(String, u64)>: nil for none.
 type RowEventRestore struct {
 	CutOrdinal uint64
 	Retained   bool
+	Delivered  *RowDelivered
 	Discarded  bool
+}
+
+// RowDelivered is the command ID and ordinal a restore found already
+// delivered.
+type RowDelivered struct {
+	CommandID string
+	Ordinal   uint64
 }
 
 type RowEventClear struct {
@@ -65,6 +81,7 @@ type RowEventClear struct {
 	ExplicitlyAcknowledged bool
 }
 
+func (RowEventPeerAccepted) isRowEvent()   {}
 func (RowEventAccepted) isRowEvent()       {}
 func (RowEventBeginAttempt) isRowEvent()   {}
 func (RowEventFailed) isRowEvent()         {}
@@ -153,6 +170,74 @@ func mailboxBodiesEqual(left, right MailboxEventBody) bool {
 		return left == nil && right == nil
 	}
 	return ValueEqual(left, right)
+}
+
+// PeerEvidence is what a peer attempt proves about the mailbox route.
+type PeerEvidence struct {
+	Mailbox          bool
+	MayHaveDelivered bool
+}
+
+// PeerEvidenceFromMailbox is `From<bool> for PeerEvidence`.
+func PeerEvidenceFromMailbox(mailbox bool) PeerEvidence {
+	return PeerEvidence{Mailbox: mailbox, MayHaveDelivered: mailbox}
+}
+
+// PeerClaimEvidence is the claim of a worker that reports one: Rust's
+// `Option<(bool, Option<bool>)>`.
+type PeerClaimEvidence struct {
+	Mailbox bool
+	// Evidence is nil for an older worker that cannot distinguish a refusal.
+	Evidence *bool
+}
+
+// PeerEvidenceFor is peer_evidence: a claim supersedes the page; older
+// workers cannot distinguish a refusal. claim is nil for no claim.
+func PeerEvidenceFor(pageRoute bool, claim *PeerClaimEvidence) PeerEvidence {
+	if claim == nil {
+		return PeerEvidenceFromMailbox(pageRoute)
+	}
+	mayHaveDelivered := claim.Mailbox
+	if claim.Evidence != nil {
+		mayHaveDelivered = *claim.Evidence
+	}
+	return PeerEvidence{Mailbox: claim.Mailbox, MayHaveDelivered: mayHaveDelivered}
+}
+
+// PeerBypassesAdmission is peer_bypasses_admission.
+func PeerBypassesAdmission(evidence PeerEvidence) bool {
+	return evidence.Mailbox && evidence.MayHaveDelivered
+}
+
+// UnattemptedDisposition is what a row that never had an attempt becomes when
+// its recipient is closed for good.
+type UnattemptedDisposition uint8
+
+const (
+	UnattemptedDispositionFail UnattemptedDisposition = iota
+	UnattemptedDispositionPrune
+	UnattemptedDispositionKeep
+)
+
+// SettleForRecipient settles against the recipient state read in the same
+// transaction as the row.
+func SettleForRecipient(row *OutboxRow, disposition RecipientDisposition, unattempted UnattemptedDisposition, reason string) RowDecision {
+	if row.Accepted || row.Failure != nil || row.AcceptedCommandID != nil || row.AcceptedOrdinal != nil ||
+		disposition != RecipientDispositionClosedForGood {
+		return RowDecisionUnchanged{}
+	}
+	if row.AttemptID != nil {
+		return RowDecisionUncertain{Reason: reason}
+	}
+	switch unattempted {
+	case UnattemptedDispositionFail:
+		return RowDecisionFailed{Reason: reason}
+	case UnattemptedDispositionPrune:
+		return RowDecisionPruned{}
+	case UnattemptedDispositionKeep:
+		return RowDecisionUnchanged{}
+	}
+	panic("unclassified unattempted disposition")
 }
 
 // RequestSlot is the sender queue, which serializes peer and daemon claims
@@ -368,9 +453,10 @@ type DeliveryEventWorkerObserved struct {
 }
 
 type DeliveryEventRecipientReady struct {
-	State   SessionState
-	Unpark  bool
-	Failure string
+	State        SessionState
+	Disposition  RecipientDisposition
+	RefuseClosed bool
+	Failure      string
 }
 
 type DeliveryEventAttemptResult struct{ Result AttemptResult }
@@ -542,8 +628,12 @@ func DeliveryStep(state *RecipientDelivery, event DeliveryEvent) []DeliveryEffec
 	popFront := func() { state.pending = state.pending[1:] }
 	switch event := event.(type) {
 	case DeliveryEventRecipientReady:
-		if event.State == SessionStateError && event.Unpark {
+		if event.Disposition == RecipientDispositionClosedForGood && event.RefuseClosed {
 			return []DeliveryEffect{DeliveryEffectRefuse{Reason: event.Failure}}
+		}
+		if event.Disposition == RecipientDispositionClosedForGood {
+			return []DeliveryEffect{DeliveryEffectHold{Reason: fmt.Sprintf(
+				"the session is permanently closed (state %s)", deliverySessionStateDebug(event.State))}}
 		}
 		if !event.State.HasLiveWorker() {
 			return []DeliveryEffect{DeliveryEffectHold{Reason: fmt.Sprintf(
@@ -665,6 +755,7 @@ func DeliveryStep(state *RecipientDelivery, event DeliveryEvent) []DeliveryEffec
 		if state.phase == DeliveryPhasePersisting {
 			state.phase = DeliveryPhaseReady
 			state.blocked = &key
+			state.attemptID = nil
 			return []DeliveryEffect{DeliveryEffectWait{Key: key}}
 		}
 	default:
@@ -679,6 +770,11 @@ func RetryReady(blockedPresent, sweep bool) bool {
 // ApplyRow decides against the row read under the store writer's transaction.
 func ApplyRow(row *OutboxRow, event RowEvent) RowDecision {
 	switch event := event.(type) {
+	case RowEventPeerAccepted:
+		if !row.Accepted && row.Failure == nil && row.AttemptID == nil &&
+			row.AcceptedCommandID == nil && row.AcceptedOrdinal == nil {
+			return RowDecisionAccepted{CommandID: event.CommandID, Ordinal: event.Ordinal}
+		}
 	case RowEventPrune:
 		if !row.Accepted {
 			if row.AttemptID != nil {
@@ -721,9 +817,23 @@ func ApplyRow(row *OutboxRow, event RowEvent) RowDecision {
 			return RowDecisionDiscarded{}
 		}
 	case RowEventRestore:
-		if !event.Retained && !event.Discarded && row.Failure == nil &&
-			((row.AttemptID != nil && (!row.Accepted || row.UncertainReason != nil)) ||
-				(row.Accepted && row.AcceptedOrdinal != nil && *row.AcceptedOrdinal > event.CutOrdinal)) {
+		if event.Discarded || row.Failure != nil {
+			break
+		}
+		if event.Delivered != nil {
+			if row.UncertainReason != nil || (row.AttemptID != nil && !row.Accepted) {
+				commandID := event.Delivered.CommandID
+				if row.AttemptCommandID != nil {
+					commandID = *row.AttemptCommandID
+				}
+				return RowDecisionAccepted{CommandID: commandID, Ordinal: event.Delivered.Ordinal}
+			}
+			return RowDecisionUnchanged{}
+		}
+		if row.UncertainReason != nil ||
+			(!event.Retained &&
+				((row.AttemptID != nil && !row.Accepted) ||
+					(row.Accepted && row.AcceptedOrdinal != nil && *row.AcceptedOrdinal > event.CutOrdinal))) {
 			return RowDecisionReoffer{}
 		}
 	}

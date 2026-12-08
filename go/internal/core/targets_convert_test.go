@@ -79,6 +79,62 @@ func TestEverySshLocatorChecksHostAndPreservesTheSavedConnection(t *testing.T) {
 	}
 }
 
+// `os = "windows"` reaches an execution plan for a bare runtime only. An EC2
+// locator has no SSH connection of its own to carry it (its access comes from
+// the AWS settings), so the rest are every SSH locator.
+func TestAWindowsHostConvertsForABareRuntimeOnlyAndSurvivesTheStoredRuntime(t *testing.T) {
+	connection := SshConnection{Host: "win.test", Os: SshHostOsWindows}
+	locators := []TargetLocator{
+		TargetLocatorSshHostBare{Host: connection.Host, DataRoot: "/old"},
+		TargetLocatorSshBare{Host: connection.Host, Workspace: "workspace"},
+		TargetLocatorSshPodman{Host: connection.Host, ContainerID: "podman-id", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}},
+		TargetLocatorSshDocker{Host: connection.Host, ContainerID: "docker-id"},
+		TargetLocatorSshAppleContainer{Host: connection.Host, ContainerID: "apple-id"},
+		TargetLocatorSshNitro{Host: connection.Host, ContainerID: "nitro-id"},
+	}
+	for _, locator := range locators {
+		runtime := TargetRuntimeSettingsFromTemplate(TargetTemplateLocalBare{})
+		runtime.Kind = LocatorKindName(locator)
+		runtime.Connection = TargetConnectionSsh{SSH: connection}
+		// The stored form carries the host's system, and a POSIX one omits it.
+		stored, err := json.Marshal(runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(stored), `"os":"windows"`) {
+			t.Fatalf("%s", stored)
+		}
+		var restored TargetRuntimeSettings
+		if err := json.Unmarshal(stored, &restored); err != nil {
+			t.Fatal(err)
+		}
+		converted, err := TargetsTargetLocatorFromRecordedTarget(RecordedTarget{Locator: locator, Runtime: &restored, SessionID: "session"})
+		if _, bare := locator.(TargetLocatorSshBare); bare {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if converted.Kind != TargetsTargetLocatorSshBare || converted.SSH.Os != SshHostOsWindows {
+				t.Fatalf("%+v", converted)
+			}
+			continue
+		}
+		var conversion *TargetConversionError
+		if !errors.As(err, &conversion) || conversion.Kind != TargetConversionErrorWindowsHostNeedsBareRuntime ||
+			conversion.Locator != LocatorKindName(locator) {
+			t.Fatalf("%s: %v", LocatorKindName(locator), err)
+		}
+	}
+	posix := connection
+	posix.Os = SshHostOsPosix
+	encoded, err := json.Marshal(posix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"os"`) {
+		t.Fatalf("%s", encoded)
+	}
+}
+
 // Hard-won: #1018: removing a target template left running sessions without the access data needed to reconnect.
 func TestRecordedEc2AccessPreservesRegionProfileAndIdentityWithoutLaunchTemplate(t *testing.T) {
 	template, err := UnmarshalTargetTemplateJSON([]byte(`{

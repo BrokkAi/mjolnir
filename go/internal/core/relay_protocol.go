@@ -663,6 +663,139 @@ func (s *ProjectMemoryTurnSnapshot) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ProjectMemoryTurnManifest is the manifests of a turn snapshot (protocol
+// 111). Tree is nil when the replica equals Base, so a worker that made no
+// edits sends one manifest. Unknown fields are refused.
+type ProjectMemoryTurnManifest struct {
+	ID   string                 `json:"id"`
+	Base ProjectMemoryManifest  `json:"base"`
+	Tree *ProjectMemoryManifest `json:"tree"`
+}
+
+// MarshalJSON writes an absent manifest as an empty object.
+func (m ProjectMemoryTurnManifest) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryTurnManifest
+	if m.Base == nil {
+		m.Base = ProjectMemoryManifest{}
+	}
+	if m.Tree != nil && *m.Tree == nil {
+		empty := ProjectMemoryManifest{}
+		m.Tree = &empty
+	}
+	return relayMarshalJSON(plain(m))
+}
+
+// UnmarshalJSON refuses unknown fields and a missing `id` or `base`.
+func (m *ProjectMemoryTurnManifest) UnmarshalJSON(data []byte) error {
+	type plain ProjectMemoryTurnManifest
+	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireFields(data, reflect.TypeFor[plain]()); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(m))
+}
+
+// ProjectMemoryBlobBatch is file contents keyed by their SHA-256 digest.
+// Unknown fields are refused.
+type ProjectMemoryBlobBatch struct {
+	Blobs map[string]string `json:"blobs"`
+}
+
+// MarshalJSON writes an absent map as an empty object.
+func (b ProjectMemoryBlobBatch) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryBlobBatch
+	if b.Blobs == nil {
+		b.Blobs = map[string]string{}
+	}
+	return relayMarshalJSON(plain(b))
+}
+
+// UnmarshalJSON refuses unknown fields and a missing `blobs`.
+func (b *ProjectMemoryBlobBatch) UnmarshalJSON(data []byte) error {
+	type plain ProjectMemoryBlobBatch
+	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireFields(data, reflect.TypeFor[plain]()); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(b))
+}
+
+// ProjectMemoryDeliverDelta is the merged tree as a manifest, with only the
+// contents the worker does not already hold from its frozen snapshot.
+// Unknown fields are refused.
+type ProjectMemoryDeliverDelta struct {
+	Manifest ProjectMemoryManifest `json:"manifest"`
+	Blobs    map[string]string     `json:"blobs"`
+}
+
+// MarshalJSON writes absent maps as empty objects.
+func (d ProjectMemoryDeliverDelta) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryDeliverDelta
+	if d.Manifest == nil {
+		d.Manifest = ProjectMemoryManifest{}
+	}
+	if d.Blobs == nil {
+		d.Blobs = map[string]string{}
+	}
+	return relayMarshalJSON(plain(d))
+}
+
+// UnmarshalJSON refuses unknown fields and a missing member.
+func (d *ProjectMemoryDeliverDelta) UnmarshalJSON(data []byte) error {
+	type plain ProjectMemoryDeliverDelta
+	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireFields(data, reflect.TypeFor[plain]()); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(d))
+}
+
+// EncodeGzipJSON serializes value as gzip-compressed JSON bytes. Run on a
+// blocking goroutine.
+func EncodeGzipJSON(value any) ([]byte, error) {
+	encoded, err := relayMarshalJSON(value)
+	if err != nil {
+		return nil, fmt.Errorf("compress project-memory transfer: %w", err)
+	}
+	var buffer bytes.Buffer
+	// flate2::Compression::fast() is level 1.
+	encoder, err := gzip.NewWriterLevel(&buffer, gzip.BestSpeed)
+	if err != nil {
+		return nil, fmt.Errorf("compress project-memory transfer: %w", err)
+	}
+	if _, err := encoder.Write(encoded); err != nil {
+		return nil, fmt.Errorf("compress project-memory transfer: %w", err)
+	}
+	if err := encoder.Close(); err != nil {
+		return nil, fmt.Errorf("finish project-memory gzip: %w", err)
+	}
+	return buffer.Bytes(), nil
+}
+
+// DecodeGzipJSON is the inverse of EncodeGzipJSON into target. Run on a
+// blocking goroutine; expansion has no size cap because both endpoints are
+// trusted mj processes.
+func DecodeGzipJSON(data []byte, target any) error {
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("decompress project-memory transfer: %w", err)
+	}
+	decoded, err := io.ReadAll(reader)
+	if err != nil {
+		return fmt.Errorf("decompress project-memory transfer: %w", err)
+	}
+	if err := json.Unmarshal(decoded, target); err != nil {
+		return fmt.Errorf("decompress project-memory transfer: %w", err)
+	}
+	return nil
+}
+
 func ProjectMemoryWireSnapshotEncode(baseline, replica ProjectMemorySnapshot, protocol uint32) ([]byte, error) {
 	encodedBaseline, err := ProjectMemoryWireTreeEncode(baseline, protocol)
 	if err != nil {
@@ -723,6 +856,35 @@ func ProjectMemoryTransferResponseChunkBytes(protocolVersion uint32, requestID s
 	})
 }
 
+// ProjectMemoryReadBlobsMaxDigests is the most digests a protocol-111
+// `ReadTurnBlobs` request can carry, from the exact serialized envelope
+// overhead and the frame budget. Each digest adds 64 characters, two quotes and
+// a comma.
+func ProjectMemoryReadBlobsMaxDigests(protocolVersion uint32, requestID, handoutID string) (int, error) {
+	const digestBytes = 64 + 3
+	envelope := RelayRequestEnvelope{
+		RequestID:       requestID,
+		ProtocolVersion: protocolVersion,
+		Request: RelayRequestProjectMemoryTransfer{Action: ProjectMemoryTransferActionReadTurnBlobs{
+			ID:      handoutID,
+			Digests: []string{},
+		}},
+	}
+	encoded, err := relayMarshalJSON(envelope)
+	if err != nil {
+		return 0, err
+	}
+	overhead := len(encoded) + 1
+	if overhead > MaxFrameBytes {
+		return 0, errors.New("blob request envelope exceeds relay frame budget")
+	}
+	most := (MaxFrameBytes - overhead) / digestBytes
+	if most < 1 {
+		return 0, errors.New("blob request envelope leaves no room for a digest")
+	}
+	return most, nil
+}
+
 func RelayTransferChunkCapacity(envelope any) (int, error) {
 	// The base64 field is empty in the serialized template, so its encoded
 	// length can be added without JSON escaping. Include the newline because
@@ -749,6 +911,8 @@ const CaptureScopePushableCommits CaptureScope = "pushable_commits"
 // RepoDelta is what one repository contributed to a cumulative review delta.
 // Unknown fields are refused.
 type RepoDelta struct {
+	// Stacked is the published prerequisite the review base was stacked on.
+	Stacked    *string `json:"stacked,omitempty"`
 	Root       string  `json:"root"`
 	BaseCommit *string `json:"base_commit,omitempty"`
 	HeadCommit *string `json:"head_commit,omitempty"`
@@ -1055,11 +1219,17 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayProjectMemoryReplaceProtocol
 	case RelayRequestProjectMemoryTransfer:
 		switch action := request.Action.(type) {
+		case ProjectMemoryTransferActionBeginTurnManifest, ProjectMemoryTransferActionReadTurnBlobs:
+			return RelayProjectMemoryDeltaProtocol
 		case ProjectMemoryTransferActionBeginTurnSnapshot:
 			return RelayProjectMemoryTurnSyncProtocol
 		case ProjectMemoryTransferActionBeginUpload:
-			if _, deliver := action.Kind.(ProjectMemoryUploadKindDeliver); deliver {
+			switch action.Kind.(type) {
+			case ProjectMemoryUploadKindDeliverDelta:
+				return RelayProjectMemoryDeltaProtocol
+			case ProjectMemoryUploadKindDeliver:
 				return RelayProjectMemoryTurnSyncProtocol
+			default:
 			}
 		default:
 		}
@@ -1085,17 +1255,28 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestReviewer:
 		switch reviewer := request.Request.(type) {
 		case ReviewerRequestCaptureDelta:
+			if reviewer.DefaultBase {
+				return RelayStackedReviewProtocol
+			}
 			if reviewer.Repositories != nil {
 				return RelayWorktreeReviewProtocol
 			}
 			if reviewer.Scope == CaptureScopePushableCommits {
 				return RelayPushReviewProtocol
 			}
-		case ReviewerRequestRecordOverridden, ReviewerRequestSetReviewBase:
+		case ReviewerRequestRecordOverridden:
+			if len(reviewer.Stacked) != 0 {
+				return RelayStackedReviewProtocol
+			}
+			return RelayReviewBaseProtocol
+		case ReviewerRequestSetReviewBase:
 			return RelayReviewBaseProtocol
 		case ReviewerRequestResolveRepositories:
 			return RelayConcurrentReviewProtocol
 		case ReviewerRequestRecordReviewed:
+			if len(reviewer.Stacked) != 0 {
+				return RelayStackedReviewProtocol
+			}
 			return RelayPushReviewProtocol
 		}
 	default:
@@ -1753,6 +1934,38 @@ func (v ProjectMemoryTransferActionBeginTurnSnapshot) MarshalJSON() ([]byte, err
 	return relayAdjacentJSON("action", "params", "begin_turn_snapshot", plain(v))
 }
 
+// ProjectMemoryTransferActionBeginTurnManifest (protocol 111) is
+// BeginTurnSnapshot answered with a ProjectMemoryTurnManifest instead of both
+// trees.
+type ProjectMemoryTransferActionBeginTurnManifest struct {
+	Absorbed    *string     `json:"absorbed"`
+	HeadVersion TreeVersion `json:"head_version"`
+}
+
+func (ProjectMemoryTransferActionBeginTurnManifest) isProjectMemoryTransferAction() {}
+
+// MarshalJSON writes the serde-tagged form of ProjectMemoryTransferActionBeginTurnManifest.
+func (v ProjectMemoryTransferActionBeginTurnManifest) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryTransferActionBeginTurnManifest
+	return relayAdjacentJSON("action", "params", "begin_turn_manifest", plain(v))
+}
+
+// ProjectMemoryTransferActionReadTurnBlobs (protocol 111) reads the contents
+// of the frozen turn snapshot, by digest.
+type ProjectMemoryTransferActionReadTurnBlobs struct {
+	ID      string   `json:"id"`
+	Digests []string `json:"digests"`
+}
+
+func (ProjectMemoryTransferActionReadTurnBlobs) isProjectMemoryTransferAction() {}
+
+// MarshalJSON writes the serde-tagged form of ProjectMemoryTransferActionReadTurnBlobs.
+func (v ProjectMemoryTransferActionReadTurnBlobs) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryTransferActionReadTurnBlobs
+	v.Digests = relayNonNil(v.Digests)
+	return relayAdjacentJSON("action", "params", "read_turn_blobs", plain(v))
+}
+
 type ProjectMemoryTransferActionReadSnapshotPage struct {
 	TransferID uint64 `json:"transfer_id"`
 	Offset     uint64 `json:"offset"`
@@ -1841,6 +2054,8 @@ func (v ProjectMemoryTransferActionAbort) MarshalJSON() ([]byte, error) {
 var projectMemoryTransferActionVariants = map[string]func(json.RawMessage) (ProjectMemoryTransferAction, error){
 	"begin_snapshot":      relayVariant[ProjectMemoryTransferActionBeginSnapshot, ProjectMemoryTransferAction](true),
 	"begin_turn_snapshot": relayRequiredVariant[ProjectMemoryTransferActionBeginTurnSnapshot, ProjectMemoryTransferAction](),
+	"begin_turn_manifest": relayRequiredVariant[ProjectMemoryTransferActionBeginTurnManifest, ProjectMemoryTransferAction](),
+	"read_turn_blobs":     relayRequiredVariant[ProjectMemoryTransferActionReadTurnBlobs, ProjectMemoryTransferAction](),
 	"read_snapshot_page":  relayVariant[ProjectMemoryTransferActionReadSnapshotPage, ProjectMemoryTransferAction](true),
 	"begin_upload":        relayVariant[ProjectMemoryTransferActionBeginUpload, ProjectMemoryTransferAction](true),
 	"append_upload":       relayVariant[ProjectMemoryTransferActionAppendUpload, ProjectMemoryTransferAction](true),
@@ -1904,6 +2119,21 @@ func (v ProjectMemoryUploadKindDeliver) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("kind", "params", "deliver", plain(v))
 }
 
+// ProjectMemoryUploadKindDeliverDelta (protocol 111): the upload is a
+// ProjectMemoryDeliverDelta.
+type ProjectMemoryUploadKindDeliverDelta struct {
+	ID      string      `json:"id"`
+	Version TreeVersion `json:"version"`
+}
+
+func (ProjectMemoryUploadKindDeliverDelta) isProjectMemoryUploadKind() {}
+
+// MarshalJSON writes the serde-tagged form of ProjectMemoryUploadKindDeliverDelta.
+func (v ProjectMemoryUploadKindDeliverDelta) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryUploadKindDeliverDelta
+	return relayAdjacentJSON("kind", "params", "deliver_delta", plain(v))
+}
+
 // ProjectMemoryDeliveryOutcome is a worker's answer to a delivery: the tree
 // was rendered (delivered), the replica changed since the handout (dirty),
 // the handout is not the current one (stale), or a tool call is in flight
@@ -1936,6 +2166,7 @@ var projectMemoryUploadKindVariants = map[string]func(json.RawMessage) (ProjectM
 	"install_snapshot": relayVariant[ProjectMemoryUploadKindInstallSnapshot, ProjectMemoryUploadKind](true),
 	"replace_tree":     relayVariant[ProjectMemoryUploadKindReplaceTree, ProjectMemoryUploadKind](true),
 	"deliver":          relayRequiredVariant[ProjectMemoryUploadKindDeliver, ProjectMemoryUploadKind](),
+	"deliver_delta":    relayRequiredVariant[ProjectMemoryUploadKindDeliverDelta, ProjectMemoryUploadKind](),
 }
 
 // UnmarshalProjectMemoryUploadKindJSON decodes the serde-tagged form of ProjectMemoryUploadKind.
@@ -3404,6 +3635,7 @@ type ReviewerRequestCaptureDelta struct {
 	Repositories *[]string         `json:"repositories,omitempty"`
 	Scope        CaptureScope      `json:"scope"`
 	Baselines    map[string]string `json:"baselines"`
+	DefaultBase  bool              `json:"default_base,omitempty"`
 }
 
 func (ReviewerRequestCaptureDelta) isReviewerRequest() {}
@@ -3429,7 +3661,8 @@ func (v *ReviewerRequestCaptureDelta) UnmarshalJSON(data []byte) error {
 // Record Trees, the current_tree ids of a reviewed capture, as the new
 // review baselines, pinning each so a later git gc cannot collect it.
 type ReviewerRequestRecordReviewed struct {
-	Trees map[string][2]string `json:"trees"`
+	Trees   map[string][2]string `json:"trees"`
+	Stacked map[string]string    `json:"stacked,omitempty"`
 }
 
 func (ReviewerRequestRecordReviewed) isReviewerRequest() {}
@@ -3443,7 +3676,8 @@ func (v ReviewerRequestRecordReviewed) MarshalJSON() ([]byte, error) {
 // Record Trees as overridden: a push of that tree is allowed, but unlike
 // RecordReviewed it does not become the base of the next push review.
 type ReviewerRequestRecordOverridden struct {
-	Trees map[string][2]string `json:"trees"`
+	Trees   map[string][2]string `json:"trees"`
+	Stacked map[string]string    `json:"stacked,omitempty"`
 }
 
 func (ReviewerRequestRecordOverridden) isReviewerRequest() {}
@@ -3676,6 +3910,12 @@ type RelayResponsePayloadSubagentRequestsClaimed struct {
 	// peer mailbox route, returned atomically with the claim so the daemon
 	// never needs a stale queue snapshot to choose the route.
 	PeerAcceptedRequestIDs []string `json:"peer_accepted_request_ids,omitempty"`
+	// PeerMayHaveDeliveredRequestIDs is Rust's Option<Vec<String>>: nil for a
+	// worker that cannot tell a refused peer attempt from an accepted one.
+	PeerMayHaveDeliveredRequestIDs *[]string `json:"peer_may_have_delivered_request_ids,omitempty"`
+	// PeerEventKeys maps a claimed request ID to the mailbox event key its peer
+	// attempt used.
+	PeerEventKeys map[string]string `json:"peer_event_keys,omitempty"`
 }
 
 func (RelayResponsePayloadSubagentRequestsClaimed) isRelayResponsePayload() {}
@@ -3684,6 +3924,10 @@ func (RelayResponsePayloadSubagentRequestsClaimed) isRelayResponsePayload() {}
 func (v RelayResponsePayloadSubagentRequestsClaimed) MarshalJSON() ([]byte, error) {
 	type plain RelayResponsePayloadSubagentRequestsClaimed
 	v.Claimed = relayNonNil(v.Claimed)
+	if v.PeerMayHaveDeliveredRequestIDs != nil {
+		ids := relayNonNil(*v.PeerMayHaveDeliveredRequestIDs)
+		v.PeerMayHaveDeliveredRequestIDs = &ids
+	}
 	return relayAdjacentJSON("type", "data", "subagent_requests_claimed", plain(v))
 }
 
@@ -4916,21 +5160,34 @@ type SuspendBusyReasonBackgroundTask struct {
 	Detail string `json:"detail"`
 }
 
-type SuspendBusyReasonUnknownBackgroundWork struct{}
+// The variants below carry an optional Detail that replaces the variant's
+// fixed text when displayed, so it must read on its own as the reason. Only
+// workers that predate it send none.
+type SuspendBusyReasonUnknownBackgroundWork struct {
+	Detail *string `json:"detail,omitempty"`
+}
 
-type SuspendBusyReasonRunningOrStartingTurn struct{}
+type SuspendBusyReasonRunningOrStartingTurn struct {
+	Detail *string `json:"detail,omitempty"`
+}
 
 type SuspendBusyReasonQueuedPrompts struct {
-	Count int `json:"count"`
+	Count  int     `json:"count"`
+	Detail *string `json:"detail,omitempty"`
 }
 
 type SuspendBusyReasonUndeliveredMailbox struct {
-	Count int `json:"count"`
+	Count  int     `json:"count"`
+	Detail *string `json:"detail,omitempty"`
 }
 
-type SuspendBusyReasonReviewInProgress struct{}
+type SuspendBusyReasonReviewInProgress struct {
+	Detail *string `json:"detail,omitempty"`
+}
 
-type SuspendBusyReasonActiveCheckpointBarrier struct{}
+type SuspendBusyReasonActiveCheckpointBarrier struct {
+	Detail *string `json:"detail,omitempty"`
+}
 
 func (SuspendBusyReasonLiveMonitor) isSuspendBusyReason()             {}
 func (SuspendBusyReasonBackgroundTask) isSuspendBusyReason()          {}
@@ -4955,12 +5212,14 @@ func (v SuspendBusyReasonBackgroundTask) MarshalJSON() ([]byte, error) {
 
 // MarshalJSON writes the serde-tagged form of SuspendBusyReasonUnknownBackgroundWork.
 func (v SuspendBusyReasonUnknownBackgroundWork) MarshalJSON() ([]byte, error) {
-	return relayInternalJSON("kind", "unknown_background_work", nil)
+	type plain SuspendBusyReasonUnknownBackgroundWork
+	return relayInternalJSON("kind", "unknown_background_work", plain(v))
 }
 
 // MarshalJSON writes the serde-tagged form of SuspendBusyReasonRunningOrStartingTurn.
 func (v SuspendBusyReasonRunningOrStartingTurn) MarshalJSON() ([]byte, error) {
-	return relayInternalJSON("kind", "running_or_starting_turn", nil)
+	type plain SuspendBusyReasonRunningOrStartingTurn
+	return relayInternalJSON("kind", "running_or_starting_turn", plain(v))
 }
 
 // MarshalJSON writes the serde-tagged form of SuspendBusyReasonQueuedPrompts.
@@ -4977,12 +5236,14 @@ func (v SuspendBusyReasonUndeliveredMailbox) MarshalJSON() ([]byte, error) {
 
 // MarshalJSON writes the serde-tagged form of SuspendBusyReasonReviewInProgress.
 func (v SuspendBusyReasonReviewInProgress) MarshalJSON() ([]byte, error) {
-	return relayInternalJSON("kind", "review_in_progress", nil)
+	type plain SuspendBusyReasonReviewInProgress
+	return relayInternalJSON("kind", "review_in_progress", plain(v))
 }
 
 // MarshalJSON writes the serde-tagged form of SuspendBusyReasonActiveCheckpointBarrier.
 func (v SuspendBusyReasonActiveCheckpointBarrier) MarshalJSON() ([]byte, error) {
-	return relayInternalJSON("kind", "active_checkpoint_barrier", nil)
+	type plain SuspendBusyReasonActiveCheckpointBarrier
+	return relayInternalJSON("kind", "active_checkpoint_barrier", plain(v))
 }
 
 // UnmarshalSuspendBusyReasonJSON decodes the serde-tagged form of
@@ -5000,9 +5261,11 @@ func UnmarshalSuspendBusyReasonJSON(data []byte) (SuspendBusyReason, error) {
 		var v SuspendBusyReasonBackgroundTask
 		return v, SerdeDecodeStruct(data, &v, false)
 	case "unknown_background_work":
-		return SuspendBusyReasonUnknownBackgroundWork{}, nil
+		var v SuspendBusyReasonUnknownBackgroundWork
+		return v, SerdeDecodeStruct(data, &v, false)
 	case "running_or_starting_turn":
-		return SuspendBusyReasonRunningOrStartingTurn{}, nil
+		var v SuspendBusyReasonRunningOrStartingTurn
+		return v, SerdeDecodeStruct(data, &v, false)
 	case "queued_prompts":
 		var v SuspendBusyReasonQueuedPrompts
 		return v, SerdeDecodeStruct(data, &v, false)
@@ -5010,9 +5273,11 @@ func UnmarshalSuspendBusyReasonJSON(data []byte) (SuspendBusyReason, error) {
 		var v SuspendBusyReasonUndeliveredMailbox
 		return v, SerdeDecodeStruct(data, &v, false)
 	case "review_in_progress":
-		return SuspendBusyReasonReviewInProgress{}, nil
+		var v SuspendBusyReasonReviewInProgress
+		return v, SerdeDecodeStruct(data, &v, false)
 	case "active_checkpoint_barrier":
-		return SuspendBusyReasonActiveCheckpointBarrier{}, nil
+		var v SuspendBusyReasonActiveCheckpointBarrier
+		return v, SerdeDecodeStruct(data, &v, false)
 	}
 	return nil, serdeUnknownVariant(name, "live_monitor", "background_task", "unknown_background_work",
 		"running_or_starting_turn", "queued_prompts", "undelivered_mailbox", "review_in_progress",
@@ -5031,24 +5296,44 @@ func (v SuspendBusyReasonBackgroundTask) String() string {
 	return "background work: " + v.Detail
 }
 
-func (SuspendBusyReasonUnknownBackgroundWork) String() string {
+func (v SuspendBusyReasonUnknownBackgroundWork) String() string {
+	if v.Detail != nil {
+		return *v.Detail
+	}
 	return "background work inventory is unknown"
 }
 
-func (SuspendBusyReasonRunningOrStartingTurn) String() string {
+func (v SuspendBusyReasonRunningOrStartingTurn) String() string {
+	if v.Detail != nil {
+		return *v.Detail
+	}
 	return "a turn is running or starting"
 }
 
 func (v SuspendBusyReasonQueuedPrompts) String() string {
+	if v.Detail != nil {
+		return *v.Detail
+	}
 	return fmt.Sprintf("%d queued prompt(s)", v.Count)
 }
 
 func (v SuspendBusyReasonUndeliveredMailbox) String() string {
+	if v.Detail != nil {
+		return *v.Detail
+	}
 	return fmt.Sprintf("%d undelivered mailbox event(s)", v.Count)
 }
 
-func (SuspendBusyReasonReviewInProgress) String() string { return "a review is in progress" }
+func (v SuspendBusyReasonReviewInProgress) String() string {
+	if v.Detail != nil {
+		return *v.Detail
+	}
+	return "a review is in progress"
+}
 
-func (SuspendBusyReasonActiveCheckpointBarrier) String() string {
+func (v SuspendBusyReasonActiveCheckpointBarrier) String() string {
+	if v.Detail != nil {
+		return *v.Detail
+	}
 	return "a checkpoint barrier is active"
 }

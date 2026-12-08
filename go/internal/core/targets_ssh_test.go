@@ -1411,6 +1411,64 @@ func TestTheStartMarkerIsStrippedHoweverItIsSplitAcrossReads(t *testing.T) {
 	}
 }
 
+// `cmd.exe`'s `echo` ends its line with `\r\n`; the marker is stripped whole,
+// and a lone `\r` is ordinary output.
+func TestACrlfStartMarkerIsStrippedHoweverItIsSplitAcrossReads(t *testing.T) {
+	name := strings.TrimRight(SSHStartMarker, "\n")
+	stream := name + "\r\npayload\r\nmore"
+	for split := 1; split < len(stream); split++ {
+		scan := NewStartScan()
+		var out []byte
+		head, tail := []byte(stream[:split]), []byte(stream[split:])
+		if !scan.Push(head, &out) {
+			t.Fatal("the first byte starts the session")
+		}
+		if scan.Push(tail, &out) {
+			t.Fatal("only the first byte starts the session")
+		}
+		scan.Finish(&out)
+		if string(out) != "payload\r\nmore" {
+			t.Fatalf("split at %d: %q", split, out)
+		}
+	}
+	// Right between the `\r` and the `\n`, and one byte at a time.
+	scan := NewStartScan()
+	var out []byte
+	scan.Push([]byte(name+"\r"), &out)
+	if len(out) != 0 {
+		t.Fatal("held: the `\\n` may follow")
+	}
+	scan.Push([]byte("\nok"), &out)
+	if string(out) != "ok" {
+		t.Fatalf("%q", out)
+	}
+	scan = NewStartScan()
+	out = nil
+	for index := 0; index < len(stream); index++ {
+		scan.Push([]byte{stream[index]}, &out)
+	}
+	if string(out) != "payload\r\nmore" {
+		t.Fatalf("%q", out)
+	}
+	// A lone `\r` is not the marker.
+	for _, text := range []string{name + "\rX", "foo"} {
+		scan := NewStartScan()
+		var out []byte
+		scan.Push([]byte(text), &out)
+		scan.Finish(&out)
+		if string(out) != text {
+			t.Fatalf("%q came out as %q", text, out)
+		}
+	}
+	scan = NewStartScan()
+	out = nil
+	scan.Push([]byte(name+"\r"), &out)
+	scan.Finish(&out)
+	if string(out) != name+"\r" {
+		t.Fatalf("a stream ending inside it came out as %q", out)
+	}
+}
+
 // `scp` spells the port `-P`; passing an `ssh` `-p` through would ask it to
 // preserve file times and read the port as a file name. Every `scp` also
 // opens a connection, so it is retried like `ssh`.

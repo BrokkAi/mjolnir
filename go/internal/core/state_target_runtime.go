@@ -98,6 +98,15 @@ func (s *TargetRuntimeSettings) IsYolo() bool {
 	return s.ExecutionPolicy == ExecutionPolicyUnconstrained
 }
 
+// HostOS is the operating system of the SSH host these settings reach;
+// `SshHostOsPosix` for every other connection.
+func (s *TargetRuntimeSettings) HostOS() SshHostOs {
+	if connection, ok := s.Connection.(TargetConnectionSsh); ok {
+		return connection.SSH.Os
+	}
+	return SshHostOsPosix
+}
+
 // ContainerSettings: desired settings and the applied creation snapshot
 // share one representation.
 type ContainerSettings struct {

@@ -36,6 +36,35 @@ func TestExpandsOnlyTheLeadingHomeComponent(t *testing.T) {
 	}
 }
 
+// A Windows target's home is a drive path, which joins with `\` and keeps
+// non-ASCII names; a POSIX host's literal backslash stays a name character.
+func TestExpandsAWindowsHomeWithItsOwnSeparators(t *testing.T) {
+	home := `C:\Users\Jörg`
+	for _, row := range [][2]string{
+		{"~", `C:\Users\Jörg`},
+		{"~/repo", `C:\Users\Jörg\repo`},
+		{"~/dir/日本語/repo", `C:\Users\Jörg\dir\日本語\repo`},
+		{"~/a\\b", `C:\Users\Jörg\a\b`},
+		{"relative/~", "relative/~"},
+	} {
+		expanded, err := ExpandHome(row[0], &home)
+		if err != nil {
+			t.Fatalf("%q: %v", row[0], err)
+		}
+		if comparePaths(expanded, row[1]) != 0 {
+			t.Fatalf("%q expanded to %q, want %q", row[0], expanded, row[1])
+		}
+	}
+	if _, err := ExpandHome("~alice/x", &home); err == nil {
+		t.Fatal("expanded a named user")
+	}
+	posix := "/home/dev"
+	expanded, err := ExpandHome("~/foo\\bar", &posix)
+	if err != nil || comparePaths(expanded, "/home/dev/foo\\bar") != 0 {
+		t.Fatalf("expanded = %q, %v", expanded, err)
+	}
+}
+
 // The expected texts are what a compiled Rust 1.99.1 prints for
 // `format!("{:?}", OsStr::from_bytes(bytes))`.
 func TestRustOsStrDebugMatchesWhatRustPrints(t *testing.T) {

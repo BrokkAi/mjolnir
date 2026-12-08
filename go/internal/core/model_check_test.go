@@ -286,7 +286,7 @@ func findCycle[S, A any](model Model[S, A]) (string, bool) {
 		state      S
 		key        any
 		via        *A
-		unexplored []modelTransition[S, A]
+		unexplored []A
 	}
 	const (
 		onPath = iota + 1
@@ -302,7 +302,7 @@ func findCycle[S, A any](model Model[S, A]) (string, bool) {
 			continue
 		}
 		marks[key] = onPath
-		path := []frame{{state: init, key: key, unexplored: modelSuccessors(model, init)}}
+		path := []frame{{state: init, key: key, unexplored: model.Actions(init)}}
 		for len(path) > 0 {
 			top := &path[len(path)-1]
 			if len(top.unexplored) == 0 {
@@ -311,9 +311,13 @@ func findCycle[S, A any](model Model[S, A]) (string, bool) {
 				continue
 			}
 			last := len(top.unexplored) - 1
-			transition := top.unexplored[last]
+			action := top.unexplored[last]
 			top.unexplored = top.unexplored[:last]
-			key := modelIdentity(model, transition.next)
+			next, ok := model.NextState(top.state, action)
+			if !ok || !withinBoundary(model, next) {
+				continue
+			}
+			key := modelIdentity(model, next)
 			switch marks[key] {
 			case onPath:
 				start := -1
@@ -334,19 +338,18 @@ func findCycle[S, A any](model Model[S, A]) (string, bool) {
 						cycle = append(cycle, *f.via)
 					}
 				}
-				cycle = append(cycle, transition.action)
+				cycle = append(cycle, action)
 				return fmt.Sprintf("the model can loop forever without settling\n"+
 					"actions into the cycle: %v\n"+
 					"cycle: %v\n"+
 					"state where the cycle starts: %s", into, cycle, model.Key(path[start].state)), true
 			case 0:
 				marks[key] = onPath
-				action := transition.action
 				path = append(path, frame{
-					state:      transition.next,
+					state:      next,
 					key:        key,
 					via:        &action,
-					unexplored: modelSuccessors(model, transition.next),
+					unexplored: model.Actions(next),
 				})
 			}
 		}
@@ -358,26 +361,12 @@ func findCycle[S, A any](model Model[S, A]) (string, bool) {
 // walks, so the cycle check and the settled properties judge the same graph.
 // Use it in a property as `!isTerminal(model, state) || settled(state)`.
 func isTerminal[S, A any](model Model[S, A], state S) bool {
-	return len(modelSuccessors(model, state)) == 0
-}
-
-type modelTransition[S, A any] struct {
-	action A
-	next   S
-}
-
-// modelSuccessors are the transitions the cycle search follows: each enabled
-// action whose NextState is some and whose result is within the model's
-// boundary, the same filter Stateright's checker applies.
-func modelSuccessors[S, A any](model Model[S, A], state S) []modelTransition[S, A] {
-	var transitions []modelTransition[S, A]
 	for _, action := range model.Actions(state) {
-		next, ok := model.NextState(state, action)
-		if ok && withinBoundary(model, next) {
-			transitions = append(transitions, modelTransition[S, A]{action: action, next: next})
+		if next, ok := model.NextState(state, action); ok && withinBoundary(model, next) {
+			return false
 		}
 	}
-	return transitions
+	return true
 }
 
 // modelKey renders a state as the text two equal states share, as Rust's

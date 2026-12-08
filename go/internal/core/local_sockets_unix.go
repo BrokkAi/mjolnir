@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // LogSocketOperation records what the filesystem says about a socket path
@@ -67,25 +68,6 @@ func socketErrorText(err error) any {
 	return err.Error()
 }
 
-// SocketGuard owns the filesystem entry for a bound listener. Call Drop when
-// the listener shuts down.
-type SocketGuard struct {
-	path string
-}
-
-// Path is the socket's filesystem path.
-func (g *SocketGuard) Path() string { return g.path }
-
-// Drop is Rust's Drop: unlink the socket, logging both sides of the unlink.
-func (g *SocketGuard) Drop() {
-	LogSocketOperation(g.path, "shutdown: before unlink", nil)
-	err := os.Remove(g.path)
-	LogSocketOperation(g.path, "shutdown: unlink", err)
-	if err != nil {
-		slog.Warn("unlink unix socket failed", "socket", g.path, "error", err)
-	}
-}
-
 // BindOwnedUnixListener binds an owner-only worker socket and retains its
 // full path for cleanup.
 func BindOwnedUnixListener(path string) (*net.UnixListener, *SocketGuard, error) {
@@ -111,4 +93,25 @@ func BindOwnedUnixListener(path string) (*net.UnixListener, *SocketGuard, error)
 		return nil, nil, fmt.Errorf("restrict unix socket %s: %w", guard.path, err)
 	}
 	return listener, guard, nil
+}
+
+// BindOwnedLocalListener binds an owner-only worker socket and retains its
+// full path for cleanup. On Unix it is a Unix domain socket.
+func BindOwnedLocalListener(path string) (*LocalListener, *SocketGuard, error) {
+	listener, guard, err := BindOwnedUnixListener(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &LocalListener{inner: listener}, guard, nil
+}
+
+// finishWithin: a Unix socket needs no handshake, and its peer is the owner
+// by file permission.
+func (p *LocalPendingConn) finishWithin(time.Duration) (net.Conn, error) {
+	return p.conn, nil
+}
+
+// ConnectLocalStream connects to the local socket at path.
+func ConnectLocalStream(path string) (net.Conn, error) {
+	return ConnectUnixStream(path)
 }

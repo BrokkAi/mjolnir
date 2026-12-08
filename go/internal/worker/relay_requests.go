@@ -39,9 +39,11 @@ const (
 // shared project-memory tree.
 func projectMemoryTransferMutates(action core.ProjectMemoryTransferAction) bool {
 	switch action.(type) {
-	case core.ProjectMemoryTransferActionCommitUpload, core.ProjectMemoryTransferActionBeginTurnSnapshot:
+	case core.ProjectMemoryTransferActionCommitUpload, core.ProjectMemoryTransferActionBeginTurnSnapshot,
+		core.ProjectMemoryTransferActionBeginTurnManifest:
 		return true
 	case core.ProjectMemoryTransferActionBeginSnapshot,
+		core.ProjectMemoryTransferActionReadTurnBlobs,
 		core.ProjectMemoryTransferActionReadSnapshotPage,
 		core.ProjectMemoryTransferActionBeginUpload,
 		core.ProjectMemoryTransferActionAppendUpload,

@@ -201,6 +201,12 @@ func gitRootsExecutor(roots string) fakeGitExecutor {
 
 func TestRemoteDirectoryResolutionSupportsSubdirectoriesAndLinkedCheckouts(t *testing.T) {
 	for _, row := range [][4]string{
+		// A repository at a drive root keeps the root.
+		{"D:/", "D:/\nD:/.git\n", "D:/", "D:/"},
+		{`D:\`, "D:/\nD:\\.git\n", "D:/", `D:\`},
+		{"D:/sub", "D:/\nD:/.git\n", "D:/", "D:/"},
+		// A Windows host's Git prints drive paths with `/`.
+		{`C:\work\repo\sub`, "C:/work/repo\nC:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
 		{"/projects/app/subdir", "/projects/app\n/projects/app/.git\n", "/projects/app", "/projects/app"},
 		{"/worktrees/app-side", "/worktrees/app-side\n/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
 	} {

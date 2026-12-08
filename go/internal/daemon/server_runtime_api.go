@@ -1222,6 +1222,7 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 		action.SessionID = resolved
 		request.Action = action
 	case core.SubagentToolActionListProfiles, core.SubagentToolActionSubscribeGithub, core.SubagentToolActionRequestReview,
+		core.SubagentToolActionUnsubscribeGithub, core.SubagentToolActionListGithubSubscriptions,
 		core.SubagentToolActionAskOracle, core.SubagentToolActionOverrideReview, core.SubagentToolActionSetReviewBaseline,
 		core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator, core.SubagentToolActionListAgents,
 		core.SubagentToolActionListTargets, core.SubagentToolActionSendInput, core.SubagentToolActionLegacyWaitAgents,
@@ -1352,7 +1353,12 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 	requestCreatedAtMs := request.CreatedAtMs
 	switch action := request.Action.(type) {
 	case core.SubagentToolActionSubscribeGithub:
-		return a.exports.SubscribeGithub(ctx, parentSessionID, action.Target, requestCreatedAtMs)
+		if action.Target == nil {
+			return nil, errors.New("GitHub query subscriptions are not supported yet")
+		}
+		return a.exports.SubscribeGithub(ctx, parentSessionID, *action.Target, requestCreatedAtMs)
+	case core.SubagentToolActionUnsubscribeGithub, core.SubagentToolActionListGithubSubscriptions:
+		return nil, errors.New("GitHub query subscriptions are not supported yet")
 	case core.SubagentToolActionFetch:
 		return a.executeFetch(ctx, parentSessionID, &action)
 	case core.SubagentToolActionRequestReview:

@@ -263,6 +263,11 @@ func MissingConfigSelectorRefusal(harness *HarnessKind, key string) string {
 	return fmt.Sprintf("%s does not offer %s %s setting", subject, article, setting)
 }
 
+// BridgeStderrContext heads the context a failed bridge's stderr tail is
+// attached as. The tail is raw harness output, for diagnostics only: nothing
+// a client receives carries it.
+const BridgeStderrContext = "ACP bridge stderr:"
+
 // EffortOptionIDs are the option ids harnesses use for the effort selector
 // when they publish no thought-level category. The canonical key is `effort`.
 var EffortOptionIDs = [2]string{"effort", "reasoning_effort"}

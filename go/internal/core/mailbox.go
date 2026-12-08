@@ -355,6 +355,21 @@ type MailboxEventBodyGithubPullRequestLifecycle struct {
 	Repo      *string                  `json:"repo,omitempty"`
 }
 
+// MailboxEventBodyGithubQueryMatch: a new item matched a session's GitHub
+// query subscription.
+type MailboxEventBodyGithubQueryMatch struct {
+	// SubscriptionID is `ghq-<id>`.
+	SubscriptionID string `json:"subscription_id"`
+	// Query is the normalized query text the session subscribed with.
+	Query    string         `json:"query"`
+	ItemKind GithubItemKind `json:"item_kind"`
+	Number   uint64         `json:"number"`
+	Title    string         `json:"title"`
+	Author   string         `json:"author"`
+	Body     string         `json:"body"`
+	Repo     *string        `json:"repo,omitempty"`
+}
+
 type MailboxEventBodyParentMessage struct {
 	Text string `json:"text"`
 }
@@ -377,6 +392,7 @@ func (MailboxEventBodyGithubComment) isMailboxEventBody()              {}
 func (MailboxEventBodyGithubReview) isMailboxEventBody()               {}
 func (MailboxEventBodyGithubReviewComment) isMailboxEventBody()        {}
 func (MailboxEventBodyGithubPullRequestLifecycle) isMailboxEventBody() {}
+func (MailboxEventBodyGithubQueryMatch) isMailboxEventBody()           {}
 func (MailboxEventBodyParentMessage) isMailboxEventBody()              {}
 func (MailboxEventBodySessionMessage) isMailboxEventBody()             {}
 func (MailboxEventBodyPlainText) isMailboxEventBody()                  {}
@@ -437,6 +453,10 @@ func (b MailboxEventBodyGithubPullRequestLifecycle) MinimumRelayProtocol() uint3
 		return RelayFollowedLifecycleProtocol
 	}
 	return RelayLegacyMailboxProtocol
+}
+
+func (MailboxEventBodyGithubQueryMatch) MinimumRelayProtocol() uint32 {
+	return RelayGithubQueryMatchProtocol
 }
 
 func (MailboxEventBodyParentMessage) MinimumRelayProtocol() uint32 {
@@ -510,6 +530,11 @@ func (b MailboxEventBodyGithubPullRequestLifecycle) MarshalJSON() ([]byte, error
 		v.Recipient = ""
 	}
 	return transcriptMarshalTagged("type", "github_pull_request_lifecycle", v)
+}
+
+func (b MailboxEventBodyGithubQueryMatch) MarshalJSON() ([]byte, error) {
+	type plain MailboxEventBodyGithubQueryMatch
+	return transcriptMarshalTagged("type", "github_query_match", plain(b))
 }
 
 func (b MailboxEventBodyParentMessage) MarshalJSON() ([]byte, error) {
@@ -613,6 +638,11 @@ func DecodeMailboxEventBody(data []byte) (MailboxEventBody, error) {
 			v.Recipient = LifecycleRecipientCreator
 		}
 		return MailboxEventBodyGithubPullRequestLifecycle(v), err
+	case "github_query_match":
+		type plain MailboxEventBodyGithubQueryMatch
+		var v plain
+		err = transcriptStrictDecode(data, &v, true, "type")
+		return MailboxEventBodyGithubQueryMatch(v), err
 	case "parent_message":
 		type plain MailboxEventBodyParentMessage
 		var v plain
@@ -1018,6 +1048,20 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 			header = fmt.Sprintf("%s %s \"%s\" was reopened.", owner, reference, title)
 			transcriptLine = fmt.Sprintf("%s %s was reopened.", owner, reference)
 		}
+	case MailboxEventBodyGithubQueryMatch:
+		phrase := itemKindPhrase(b.ItemKind)
+		reference := itemReference(b.Repo, b.Number)
+		title := escapeUntrusted(b.Title)
+		header = fmt.Sprintf("New %s %s matches your GitHub query %s: \"%s\"", phrase, reference, b.SubscriptionID, title)
+		opened := fmt.Sprintf("Opened by %s.", escapeUntrusted(b.Author))
+		text := opened
+		if b.Body != "" {
+			text = opened + "\n" + b.Body
+		}
+		body = some(text)
+		context = some(fmt.Sprintf("You subscribed with gh_subscribe(query: %s). Cancel with gh_unsubscribe(\"%s\").",
+			quotedTitle(b.Query), b.SubscriptionID))
+		transcriptLine = fmt.Sprintf("New %s %s matches %s: %s", phrase, reference, b.SubscriptionID, shortFirstLine(title, 96))
 	case MailboxEventBodyParentMessage:
 		header = "Message from your parent agent:"
 		transcriptLine = "Message from your parent agent: " + shortFirstLine(b.Text, 96)
@@ -1211,6 +1255,10 @@ func MailboxDeliveryModeForCodexProvider(provider *CodexProvider) MailboxDeliver
 	}
 	return MailboxDeliveryModeToolBoundary
 }
+
+// DestroyedDeliveryUncertainty is the reason recorded when a recipient session
+// was destroyed before a delivery could be confirmed.
+const DestroyedDeliveryUncertainty = "target session was destroyed before delivery could be confirmed"
 
 // MailboxCommandID is the relay command id that delivers the mailbox event
 // eventKey: "mailbox-" and the key's SHA-256 in lowercase hex.

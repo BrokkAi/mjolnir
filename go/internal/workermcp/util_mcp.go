@@ -123,6 +123,16 @@ func utilMCPDefinition(name string) any {
 			{Key: "target", Value: utilMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "GitHub issue or pull request URL (e.g. https://github.com/owner/repo/pull/123), owner/repo#123, or #123 when this session has a single GitHub repository."})},
 		}
 		required = []any{"target"}
+	case "gh_unsubscribe":
+		description = "Cancel one of this session's GitHub query subscriptions."
+		properties = jsonvalue.Object{
+			{Key: "subscription_id", Value: utilMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "The ghq-<id> a query subscription returned."})},
+		}
+		required = []any{"subscription_id"}
+	case "gh_subscriptions":
+		description = "List this session's GitHub query subscriptions."
+		properties = jsonvalue.Object{}
+		required = []any{}
 	case "web_fetch":
 		description = "Fetch an HTTP(S) URL as Markdown, text, or raw content with character paging."
 		properties = jsonvalue.Object{
