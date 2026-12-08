@@ -36,6 +36,13 @@ func wordText(word *syntax.Word, source string) string {
 	return text
 }
 
+// isNonCommandBuiltin reports shell builtins that tree-sitter-bash parses as
+// dedicated syntax nodes (test_command, unset_command) rather than simple
+// commands, so neither summaries nor the GitHub scanner treat them as steps.
+func isNonCommandBuiltin(name string) bool {
+	return name == "[" || name == "unset"
+}
+
 // isDynamicWord is whether a word holds an expansion, so its text is not what
 // the program receives.
 func isDynamicWord(word *syntax.Word) bool {

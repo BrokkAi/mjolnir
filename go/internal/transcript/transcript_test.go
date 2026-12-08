@@ -415,6 +415,7 @@ func TestShellSummarySkipsArithmeticCommandsAndTestExpressions(t *testing.T) {
 		{"((i++)); echo done", "echo"},
 		{"for ((i=0; i<3; i++)); do echo $i; done; ((j++)); rm out", "echo ; rm"},
 		{"[ -f x ] && rm x; [[ -d y ]] || mkdir y", "rm || mkdir"},
+		{"unset GH_REPO; echo done", "echo"},
 	})
 }
 

@@ -573,6 +573,9 @@ func ghScript(script string) bool {
 		return false
 	}
 	for _, word := range call.Args {
+		if syntax.SplitBraces(word) {
+			return false
+		}
 		for _, part := range word.Parts {
 			switch part := part.(type) {
 			case *syntax.Lit:

@@ -1074,8 +1074,8 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 			// value. An assignment before a command is part of that command
 			// and never gets here.
 			c.assignmentSubstitutions(node)
-		case wordText(node.Args[0], c.source) == "[":
-			// A test expression, like `[[`, is syntax rather than a step.
+		case isNonCommandBuiltin(wordText(node.Args[0], c.source)):
+			// Test expressions (`[`) and `unset` are syntax/builtins rather than steps.
 		default:
 			c.addCommand(node)
 		}

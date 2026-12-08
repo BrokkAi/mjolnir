@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // ProcessRunsThisExecutable is whether process pid runs the same executable

@@ -228,7 +228,7 @@ func githubShellCommands(source string, out *[][]string) {
 	}
 	syntax.Walk(file, func(node syntax.Node) bool {
 		call, ok := node.(*syntax.CallExpr)
-		if !ok || len(call.Args) == 0 {
+		if !ok || len(call.Args) == 0 || isNonCommandBuiltin(wordText(call.Args[0], source)) {
 			return true
 		}
 		var words []string
