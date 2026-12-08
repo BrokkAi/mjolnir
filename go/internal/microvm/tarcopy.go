@@ -91,8 +91,10 @@ func (c microvmComponent) text() string {
 		return "."
 	case microvmComponentParentDir:
 		return ".."
+	case microvmComponentNormal:
+		return c.name
 	}
-	return c.name
+	panic(fmt.Sprintf("unclassified path component kind %d", c.kind))
 }
 
 // microvmPathComponents is Rust's Path::components on Unix: repeated and
@@ -176,6 +178,7 @@ func microvmTarHeaderPath(path string, isLink bool) (string, error) {
 				if len(components) != 1 {
 					continue
 				}
+			case microvmComponentNormal:
 			}
 		}
 		if needsSlash {

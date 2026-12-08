@@ -1117,6 +1117,7 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 					return delegationResult{}, errors.New("legacy wait result disappeared before conversion")
 				}
 				return delegationResultFromStoredDelegationResult(*retired), nil
+			default:
 			}
 			return delegationResultFromStoredDelegationResult(*loaded.result), nil
 		}
@@ -1220,8 +1221,14 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 	case core.SubagentToolActionFetch:
 		action.SessionID = resolved
 		request.Action = action
-	default:
+	case core.SubagentToolActionListProfiles, core.SubagentToolActionSubscribeGithub, core.SubagentToolActionRequestReview,
+		core.SubagentToolActionAskOracle, core.SubagentToolActionOverrideReview, core.SubagentToolActionSetReviewBaseline,
+		core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator, core.SubagentToolActionListAgents,
+		core.SubagentToolActionListTargets, core.SubagentToolActionSendInput, core.SubagentToolActionLegacyWaitAgents,
+		core.SubagentToolActionLegacyAwaitChildren, core.SubagentToolActionLegacyInterruptAgent, core.SubagentToolActionHandback:
 		panic("only target-bearing actions are canonicalized")
+	default:
+		panic(fmt.Sprintf("unclassified subagent tool action %T", action))
 	}
 	return nil
 }
@@ -1270,6 +1277,7 @@ func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSess
 		childSessionID, kind = action.ChildSessionID, "input"
 	case core.SubagentToolActionSendMessage:
 		childSessionID, kind = action.ChildSessionID, "message"
+	default:
 	}
 	if kind != "" {
 		var value *jsonvalue.Object
@@ -1483,6 +1491,7 @@ func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, err
 				detail = "could not start the parked sub-agent again; it is still parked, so you can retry"
 			case core.SessionStateRunning:
 				detail = "could not finish starting the sub-agent; an accepted wake remains recoverable"
+			default:
 			}
 		}
 		return false, fmt.Errorf("%s: %w", detail, err)
@@ -1872,6 +1881,7 @@ func (a *ApiBackend) describeChildProfileFailure(ctx context.Context, id string,
 				fault = "was rate-limited"
 			case accounts.ProfileFaultQuotaExhausted:
 				fault = "ran out of quota"
+			default:
 			}
 		}
 		text = fmt.Sprintf("profile %s %s: %s", profile, fault, diagnostic.Message)
@@ -2660,8 +2670,9 @@ func recordMayBeRunning(state core.SessionState) bool {
 	switch state {
 	case core.SessionStateProvisioning, core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (map[string]any, error) {
@@ -2677,6 +2688,7 @@ func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.Mana
 				requests = append(requests, spawnRequest{request.RequestID, action.TaskName})
 			case core.SubagentToolActionSpawnOrchestrator:
 				requests = append(requests, spawnRequest{request.RequestID, action.TaskName})
+			default:
 			}
 		}
 	}
@@ -2935,6 +2947,7 @@ func subagentStatus(record *core.SessionRecord, summary *core.MaterializedSessio
 			if summary == nil || startPending {
 				return "preparing", nil, false
 			}
+		default:
 		}
 	} else {
 		return "stopped", nil, true
@@ -2961,10 +2974,12 @@ func subagentStatus(record *core.SessionRecord, summary *core.MaterializedSessio
 	switch progress.Report.(type) {
 	case core.ReportStatePending, core.ReportStateHeld:
 		owesReport = true
+	default:
 	}
 	switch progress.state.(type) {
 	case childStateWaitingForWorker, childStateDeciding, childStateRetryOwed:
 		return "running", summary.LastAgentMessage, false
+	default:
 	}
 	if progress.awaitingPrompt(submitted) || owesReport {
 		return "running", summary.LastAgentMessage, false
@@ -3185,8 +3200,11 @@ func childStateFailureOutput(self childState) (string, string, bool) {
 		return "failed", state.reason, true
 	case childStateFailed:
 		return state.state, state.reason, true
+	case childStateNoFailure, childStateWaitingForWorker, childStateDeciding, childStateRetryOwed:
+		return "", "", false
+	default:
+		panic(fmt.Sprintf("unclassified child state %T", self))
 	}
-	return "", "", false
 }
 
 // Whether the child still owes its initial answer or the parent's newest
@@ -3394,6 +3412,7 @@ func waitAgentEntry(id string, state string, output *string, finished bool, prog
 					{Key: "summary", Value: failure.reason},
 				})
 			}
+		default:
 		}
 	}
 	if len(progress.unansweredEventKeys) != 0 {

@@ -64,8 +64,10 @@ func CandidateQuotaFromReport(report *client.ProfileQuota) CandidateQuota {
 			PaidCredits:             report.PaidCredits,
 			RefreshedAtEpochSeconds: report.RefreshedAtEpochSeconds,
 		}
+	case client.QuotaBillingUnknown:
+		return CandidateQuota{Kind: CandidateQuotaUnknown}
 	}
-	return CandidateQuota{Kind: CandidateQuotaUnknown}
+	panic(fmt.Sprintf("unclassified quota billing %d", report.BillingClass()))
 }
 
 // CandidateQuotaFromPublication is the reading selection should trust.
@@ -149,8 +151,10 @@ func (q CandidateQuota) Billing(harness core.HarnessKind) client.QuotaBilling {
 		return client.QuotaBillingUsage
 	case CandidateQuotaSubscription:
 		return client.QuotaBillingSubscription
+	case CandidateQuotaUnknown:
+		return client.HarnessBilling(harness)
 	}
-	return client.HarnessBilling(harness)
+	panic(fmt.Sprintf("unclassified candidate quota kind %d", q.Kind))
 }
 
 // SubagentCandidate is a candidate profile with its discovered choices and
@@ -212,22 +216,24 @@ func quotaRankOf(candidate *SubagentCandidate, model string, nowSeconds int64) q
 		return quotaRank{kind: quotaRankUnknown}
 	case CandidateQuotaUsagePriced:
 		return quotaRank{kind: quotaRankUsagePriced}
-	}
-	score, scored := QuotaScore(quota.Windows, model, nowSeconds)
-	if scored && score > 0 {
-		price := 1.0
-		if quota.MonthlyPriceUsd != nil && *quota.MonthlyPriceUsd > 0 {
-			price = float64(*quota.MonthlyPriceUsd) / 100.0
+	case CandidateQuotaSubscription:
+		score, scored := QuotaScore(quota.Windows, model, nowSeconds)
+		if scored && score > 0 {
+			price := 1.0
+			if quota.MonthlyPriceUsd != nil && *quota.MonthlyPriceUsd > 0 {
+				price = float64(*quota.MonthlyPriceUsd) / 100.0
+			}
+			return quotaRank{kind: quotaRankAvailable, value: float64(score * price)}
 		}
-		return quotaRank{kind: quotaRankAvailable, value: float64(score * price)}
+		if weight, ok := paidWeight(quota.PaidCredits); ok {
+			return quotaRank{kind: quotaRankPaid, value: weight}
+		}
+		if scored || (len(quota.Windows) == 0 && quota.PaidCredits != nil) {
+			return quotaRank{kind: quotaRankExhausted}
+		}
+		return quotaRank{kind: quotaRankUnknown}
 	}
-	if weight, ok := paidWeight(quota.PaidCredits); ok {
-		return quotaRank{kind: quotaRankPaid, value: weight}
-	}
-	if scored || (len(quota.Windows) == 0 && quota.PaidCredits != nil) {
-		return quotaRank{kind: quotaRankExhausted}
-	}
-	return quotaRank{kind: quotaRankUnknown}
+	panic(fmt.Sprintf("unclassified candidate quota kind %d", quota.Kind))
 }
 
 func paidWeight(credits *client.PaidCredits) (float64, bool) {
@@ -241,10 +247,12 @@ func paidWeight(credits *client.PaidCredits) (float64, bool) {
 			return 0, false
 		}
 		return balance, true
+	case client.PaidCreditsUnlimited, client.PaidCreditsAvailable:
+		// No finite balance to compare: give known usable accounts equal
+		// weight.
+		return 1.0, true
 	}
-	// No finite balance to compare: give known usable accounts equal
-	// weight.
-	return 1.0, true
+	panic(fmt.Sprintf("unclassified paid credits kind %d", credits.Kind))
 }
 
 // Ineligible is why load balancing must not offer a candidate for a model.
@@ -374,8 +382,10 @@ func (r PlacementDecisionReason) String() string {
 	case PlacementDecisionPaidSpill:
 		return fmt.Sprintf("PaidSpill { sub_5h_unsafe: %d, sub_weekly_unsafe: %d, sub_cross_role_reserved: %d, sub_exhausted_or_absent: %d }",
 			r.Sub5hUnsafe, r.SubWeeklyUnsafe, r.SubCrossRoleReserved, r.SubExhaustedOrAbsent)
+	case PlacementDecisionUnsafeSubscriptionFallback:
+		return "UnsafeSubscriptionFallback"
 	}
-	return "UnsafeSubscriptionFallback"
+	panic(fmt.Sprintf("unclassified placement decision reason %d", r.Kind))
 }
 
 // PlacementDecision describes the candidate a draw placed first.
@@ -1068,6 +1078,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			exhausted := len(evals) == 0 || slices.ContainsFunc(evals, func(eval windowEval) bool { return eval.remainingPct <= 0 })
 			_, credits := paidWeight(quota.PaidCredits)
 			isPaidPool = exhausted && credits
+		case CandidateQuotaUnknown:
 		}
 		key := poolKey{profileID: candidate.ProfileID, scope: telemetryScopeOf(bindingWindowScope(candidate))}
 		next := poolEntry{

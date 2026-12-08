@@ -94,6 +94,7 @@ func unsupportedChannel(ctx context.Context, spec *LaunchSpec, events *RuntimeEv
 			return fmt.Errorf("Cannot start the relation brief writer: %s", message)
 		case core.InstructionRoleReviewer:
 			return fmt.Errorf("Cannot start the automated reviewer: %s", message)
+		default:
 		}
 	}
 	return emitRuntimeEvent(ctx, events, core.RuntimeEventWarning{Message: message})

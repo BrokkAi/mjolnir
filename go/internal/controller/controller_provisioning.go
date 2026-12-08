@@ -1235,6 +1235,7 @@ func (c *Controller) rememberLaunchDirectory(sessionID string) error {
 		case core.TargetTemplateSshBare:
 			name := template.SSH.Host
 			host = &name
+		default:
 		}
 	}
 	if directory != nil && host != nil {
@@ -2048,8 +2049,9 @@ func inheritsControllerGitSettings(locator *core.TargetsTargetLocator) bool {
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		return false
+	default:
+		return true
 	}
-	return true
 }
 
 func inheritedGitSettingCommands(locator *core.TargetsTargetLocator, sessionID string, settings map[string]string) ([]core.CommandSpec, error) {

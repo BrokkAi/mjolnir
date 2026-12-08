@@ -254,6 +254,7 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 				warning = event.Message
 			case core.RuntimeEventStopped:
 				return core.ProfileConfig{}, fmt.Errorf("discovery harness stopped: %s", warning)
+			default:
 			}
 		}
 	}()

@@ -443,6 +443,7 @@ func (c *ChatState) finishAttachment(sequence uint64, ready readyAttachment, fai
 	case attachmentFallbackCommand:
 		payload := PromptPayloadText(string(fallback))
 		c.replaceAttachmentMarker(r, &payload, silent)
+	case attachmentFallbackFailedMarker:
 	}
 	if !silent {
 		c.SetNotice(fmt.Sprintf("Attachment failed: %s", failure.Message()))

@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -108,8 +109,11 @@ func launchAvailability(verdict client.AvailabilityVerdict) LaunchAvailability {
 		return LaunchAvailabilityReady
 	case client.AvailabilityVerdictMissing:
 		return LaunchAvailabilityUnavailable
+	case client.AvailabilityVerdictUnknown:
+		return LaunchAvailabilityUnknown
+	default:
+		panic(fmt.Sprintf("unclassified availability verdict %v", verdict.Kind))
 	}
-	return LaunchAvailabilityUnknown
 }
 
 // savedDefault reads the pair the user saved as their default, which the

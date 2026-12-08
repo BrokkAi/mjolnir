@@ -1543,6 +1543,7 @@ func TestARestartDuringAHarnessTurnLeavesAnIdleSessionWithNoOpenStreams(t *testi
 			if body.Streaming {
 				t.Fatalf("open thought stream %q", item.StableID)
 			}
+		default:
 		}
 	}
 	if _, err := CanonicalSessionFromMaterialized(&session); err != nil {

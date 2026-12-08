@@ -519,6 +519,7 @@ func captureAudio(onLevel func(float32), onStatus func(string), commandRx <-chan
 	// down. Drain that second command before turning captured bytes into an
 	// upload, so EOF always wins the upload decision.
 	switch command, disconnected := tryRecvCommand(commandRx); command := command.(type) {
+	case stdinCommandFinish:
 	case stdinCommandCancel:
 		dropSource()
 		return captureOutcomeCancelled{}, nil

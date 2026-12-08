@@ -45,6 +45,7 @@ func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
 		activeOwner = &event.SessionID
 	case HostEventHasOpenReview:
 		activeOwner = &event.SessionID
+	default:
 	}
 	if activeOwner != nil && s.HasSlot(*activeOwner) {
 		return s.handleWithoutStartupFailure(ctx, event)
@@ -77,6 +78,7 @@ func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
 	case HostEventHasOpenReview:
 		event.Reply.Send(Result[bool]{Err: OpenReviewUnknownRecoveryFailed(reason)})
 		return false
+	default:
 	}
 	return s.handleWithoutStartupFailure(ctx, event)
 }
@@ -88,6 +90,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 			HostEventSetPushBase, HostEventResolve, HostEventQuestionTarget:
 			s.DeferredAdmissions = append(s.DeferredAdmissions, event)
 			return false
+		default:
 		}
 	}
 	// These need the session's stored review state, which the host reads
@@ -102,6 +105,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		waitsFor = &event.SessionID
 	case HostEventSetPushBase:
 		waitsFor = &event.SessionID
+	default:
 	}
 	if waitsFor != nil {
 		if event = s.WhenLoaded(*waitsFor, event); event == nil {
@@ -214,6 +218,8 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		result := s.Shutdown(ctx)
 		event.Reply.Send(result)
 		return true
+	case HostEventChildClosed:
+		panic("a child close is handled by Handle, outside dispatch")
 	default:
 		panic(fmt.Sprintf("review host event %T has no handler", event))
 	}
@@ -363,8 +369,16 @@ func (s *HostState) startupRecoveryFailed(reason string) {
 			}
 		case HostEventQuestionTarget:
 			event.Reply.Send(nil)
-		default:
+		case HostEventView, HostEventReviewOpenPublished, HostEventConfirmReviewOpen, HostEventRetain,
+			HostEventOperationRequest, HostEventOperationFinished, HostEventPrepared, HostEventSessionLoaded,
+			HostEventStateSaved, HostEventStep, HostEventCloseChild, HostEventChildEnded, HostEventReviewerFinished,
+			HostEventReviewerEndNotSaved, HostEventReviewerOutcomeSaved, HostEventChildRegistered, HostEventRoleFailed,
+			HostEventRetryPushDelivery, HostEventReviewerStandingUnread, HostEventRetryReviewerStanding,
+			HostEventInterrupted, HostEventRestoreGroups, HostEventStartupRecoveryFailed, HostEventReviewOpenSessions,
+			HostEventShutdown, HostEventChildClosed:
 			panic(fmt.Sprintf("review host event %T was never deferred", deferred))
+		default:
+			panic(fmt.Sprintf("unclassified review host event %T", deferred))
 		}
 	}
 }

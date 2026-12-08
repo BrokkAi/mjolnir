@@ -505,6 +505,7 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 			return nil, workErr
 		}
 		moving = active
+	default:
 	}
 	observation := core.DeliveryEventRecipientObserved{
 		Moving: moving,
@@ -529,7 +530,8 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 		}
 		record = refreshed
 	case core.DeliveryEffectProceed:
-	default:
+	case core.DeliveryEffectSubmit, core.DeliveryEffectPersistRow, core.DeliveryEffectWait, core.DeliveryEffectReady,
+		core.DeliveryEffectDeferred, core.DeliveryEffectHold, core.DeliveryEffectRefuse:
 		panic("recipient observation has one effect")
 	}
 	cause := "Child startup failed"
@@ -560,7 +562,9 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	case core.DeliveryEffectHold:
 		return store.MailboxEventDeliveryPending{Value: effect.Reason}, nil
 	case core.DeliveryEffectProceed:
-	default:
+	case core.DeliveryEffectSubmit, core.DeliveryEffectPersistRow, core.DeliveryEffectWait, core.DeliveryEffectReady,
+		core.DeliveryEffectDeferred, core.DeliveryEffectRefuse, core.DeliveryEffectHoldMoving, core.DeliveryEffectHoldParked,
+		core.DeliveryEffectUnpark:
 		panic("recipient readiness has one effect")
 	}
 
@@ -583,6 +587,7 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 		if text, found := store.SessionMessageProtocolError(protocol); found {
 			protocolError = &text
 		}
+	default:
 	}
 	quotaCommand, quota := core.QuotaPromptID(sessionID, event.Key)
 	workerObserved := core.DeliveryStep(machine, core.DeliveryEventWorkerObserved{
@@ -600,7 +605,8 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	case core.DeliveryEffectHold:
 		return store.MailboxEventDeliveryPending{Value: effect.Reason}, nil
 	case core.DeliveryEffectProceed:
-	default:
+	case core.DeliveryEffectSubmit, core.DeliveryEffectPersistRow, core.DeliveryEffectWait, core.DeliveryEffectReady,
+		core.DeliveryEffectDeferred, core.DeliveryEffectHoldMoving, core.DeliveryEffectHoldParked, core.DeliveryEffectUnpark:
 		panic("worker observation has one effect")
 	}
 	key := event.Key

@@ -366,8 +366,10 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			return WorkerRecoveryOutcome{}, err
 		}
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead}, nil
+	case core.WorkerRestartMachineRecoveryUnknown:
+		return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
 	}
-	return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
+	panic(fmt.Sprintf("unclassified worker restart recovery %d", core.WorkerRestartMachineRecoveryOf(liveness, restartPending, restartUnresponsive)))
 }
 
 // workspaceMissing is the WorkspaceMissing outcome when the plan's workspace

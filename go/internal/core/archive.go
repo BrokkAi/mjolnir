@@ -1789,6 +1789,7 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 			streaming = body.Streaming
 		case CanonicalTranscriptBodyThought:
 			streaming = body.Streaming
+		default:
 		}
 		if streaming {
 			return fmt.Errorf("canonical transcript item '%s' is still streaming at the checkpoint barrier", item.StableID)
@@ -1847,6 +1848,7 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 			if strings.TrimSpace(body.ProposalID) == "" {
 				return fmt.Errorf("canonical transcript item '%s' has an empty plan proposal id", item.StableID)
 			}
+		case CanonicalTranscriptBodySystem:
 		}
 		previousPosition = item.Position
 	}

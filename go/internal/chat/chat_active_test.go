@@ -3606,6 +3606,7 @@ func TestNativeAcknowledgementsSurviveDroppingTheViewThatSubmittedThem(t *testin
 					case chatRemoteResultPrompt, chatRemoteResultPlanCommand,
 						chatRemoteResultDeliveryUnconfirmed, chatRemoteResultFollowupUnconfirmed:
 						done = true
+					default:
 					}
 				}
 				owner.applyComposerUpdate(result)

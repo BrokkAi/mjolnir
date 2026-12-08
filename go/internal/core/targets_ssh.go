@@ -1416,6 +1416,7 @@ func (g *StartGate) WaitBlocking(cancelled func() bool) StartWait {
 			return StartWaitStarted
 		case StartPhaseEnded:
 			return StartWaitEnded
+		case StartPhaseWaiting:
 		}
 		if cancelled() {
 			return StartWaitCancelled

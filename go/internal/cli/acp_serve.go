@@ -813,6 +813,7 @@ func acpWatch(
 			return nil
 		case acpVerdictKindFailed:
 			return fmt.Errorf("could not %s session %s: %s", operation, sessionID, verdict.why)
+		case acpVerdictKindPending:
 		}
 		if !time.Now().Before(deadline) {
 			last := "gone"
@@ -953,11 +954,17 @@ func acpRunTurn(
 		return schema.StopReasonEndTurn, nil
 	case sessionruntime.WaitOutcomeCancelled:
 		return schema.StopReasonCancelled, nil
-	}
 	// Input required is normally answered above, with the request named. Kept
 	// so the mapping stays total if a wait ever reports input without a
 	// pending request.
-	return schema.StopReasonRefusal, nil
+	case sessionruntime.WaitOutcomeInputRequired,
+		sessionruntime.WaitOutcomeError,
+		sessionruntime.WaitOutcomeQuotaLimit,
+		sessionruntime.WaitOutcomeTimeout,
+		sessionruntime.WaitOutcomeStopped:
+		return schema.StopReasonRefusal, nil
+	}
+	panic(fmt.Sprintf("unclassified WaitOutcome %v", waited.Outcome))
 }
 
 // acpInterruptRetryInterval is how often a cancelled turn's interrupt is sent

@@ -253,8 +253,10 @@ func (d *legacyStartupDeadline) deadline() (time.Time, bool) {
 	switch d.kind {
 	case legacyStartupDeadlineLegacy, legacyStartupDeadlineStarted:
 		return d.at, true
+	case legacyStartupDeadlineUnobserved, legacyStartupDeadlinePreparing:
+		return time.Time{}, false
 	}
-	return time.Time{}, false
+	panic(fmt.Sprintf("unclassified legacy startup deadline %d", d.kind))
 }
 
 func (d *legacyStartupDeadline) observe(readiness *NativeSessionReadiness, now time.Time) {
@@ -269,6 +271,7 @@ func (d *legacyStartupDeadline) observe(readiness *NativeSessionReadiness, now t
 		if d.kind == legacyStartupDeadlineUnobserved || d.kind == legacyStartupDeadlinePreparing {
 			*d = legacyStartupDeadline{kind: legacyStartupDeadlineLegacy, at: now.Add(core.NativeSessionStartupTimeout)}
 		}
+	case NativeSessionReadinessKindReady, NativeSessionReadinessKindPreparationFailed, NativeSessionReadinessKindClosed:
 	}
 }
 
@@ -464,6 +467,7 @@ func waitForStartup(ctx context.Context, relay NativeSessionProbe, executor core
 			return "", false, sessiontypes.HarnessPreparationFailure{Step: readiness.Step, ErrorText: readiness.Error}
 		case NativeSessionReadinessKindClosed:
 			return "", false, errors.New("ACP runtime stopped before starting its session")
+		case NativeSessionReadinessKindPreparing:
 		}
 		if executor.CancellationRequested() {
 			return "", false, errors.New(startupCancelledMessage)

@@ -269,6 +269,7 @@ func (r *RuntimeState) cancelAndWaitLifecycles(ctx context.Context) error {
 			deadline = startupCleanupDeadline
 		case lifecycleKindUpgradeContainer:
 			deadline = joinStarted.Add(2 * time.Second)
+		default:
 		}
 		r.interruptOperation(operation.sessionID, operation.operationID)
 		joinCtx, cancelJoin := context.WithDeadline(ctx, deadline)
@@ -640,6 +641,7 @@ func (r *RuntimeState) recordLifecycleCommandActivity(sessionID string, operatio
 	case core.CommandActivityStageFinished:
 		r.changeLifecycleStage(sessionID, operationID, activity.Stage, false)
 		return
+	default:
 	}
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		operation, ok := owner.lifecycle[sessionID]
@@ -664,6 +666,10 @@ func (r *RuntimeState) recordLifecycleCommandActivity(sessionID string, operatio
 				delete(progress.streams, streamID)
 				progress.lastStageChange = now
 			}
+		case core.CommandActivityStageStarted, core.CommandActivityStageFinished:
+			panic("stage activity was handled above")
+		default:
+			panic(fmt.Sprintf("unclassified command activity %v", activity.Kind))
 		}
 		return struct{}{}
 	})

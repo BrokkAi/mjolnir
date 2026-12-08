@@ -138,6 +138,7 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 			original = &id
 		case core.RuntimeEventSessionConfigured:
 			configured = true
+		default:
 		}
 	}
 	for _, prompt := range []struct{ id, text string }{
@@ -153,6 +154,7 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 				if event.RequestID == prompt.id {
 					t.Fatalf("%s: %s", prompt.id, event.Message)
 				}
+			default:
 			}
 		}
 		t.Logf("live adapter: %s completed", prompt.id)
@@ -169,6 +171,7 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 			configured = true
 		case core.RuntimeEventCommandRejected:
 			t.Fatalf("clear: %s", event.Message)
+		default:
 		}
 	}
 	close(requests)
@@ -338,6 +341,7 @@ func acpTestsDropPending(entry *PendingElicitation) {
 		responder.answer.drop()
 	case *PendingResponderAcp:
 		responder.answer.drop()
+	default:
 	}
 }
 
@@ -658,6 +662,7 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 					switch event.(type) {
 					case core.RuntimeEventSessionStarted, core.RuntimeEventSessionConfigured:
 						t.Fatalf("%v %s: a session that cannot take its instructions opened: %#v", harness, phase, event)
+					default:
 					}
 				}
 				_, err := driver.wait(t, ioTimeout, "the runtime ends")
@@ -711,6 +716,7 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 					}
 				case core.RuntimeEventSessionConfigured:
 					configured = true
+				default:
 				}
 			}
 			if want := (phase == "unreadable-load" || phase == "fifo-load") && harness != core.HarnessKindClaude; indexWarning != want {

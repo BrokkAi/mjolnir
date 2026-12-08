@@ -902,6 +902,7 @@ func containerRunArgs(
 			// The host directory belongs to the host user, which rootless
 			// Podman's default namespace maps to container uid 0.
 			args = append(args, "--volume", fmt.Sprintf("%s:%s:rw", workspace.Path, workspaceRoot))
+		case core.TargetsPodmanWorkspaceLocatorContainerLayer:
 		}
 	}
 	for ordinal, mount := range additionalMounts {

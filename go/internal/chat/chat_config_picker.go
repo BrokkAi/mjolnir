@@ -221,6 +221,7 @@ func configOptionKey(option *schema.SessionConfigOption) string {
 			return "model"
 		case schema.SessionConfigOptionCategoryThoughtLevel:
 			return "effort"
+		default:
 		}
 	}
 	if id == "model" {

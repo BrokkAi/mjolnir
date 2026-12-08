@@ -79,8 +79,10 @@ func (e *clapError) exitCode() int {
 	switch e.kind {
 	case clapErrorDisplayHelp, clapErrorDisplayVersion:
 		return 0
+	case clapErrorHelpOnMissingSubcommand, clapErrorUsage:
+		return 2
 	}
-	return 2
+	panic(fmt.Sprintf("unclassified clap error kind %d", e.kind))
 }
 
 // print writes the text where clap writes it, help and version to standard
@@ -1077,6 +1079,7 @@ func (l *clapLevel) react(option *clapArg, values []string) error {
 		return &clapError{kind: clapErrorDisplayHelp, text: clapHelpText(l.cmd, l.bin)}
 	case clapVersion:
 		return &clapError{kind: clapErrorDisplayVersion, text: cliBinaryName + " " + l.cmd.Version + "\n"}
+	case clapSetTrue, clapSet, clapAppend:
 	}
 	if option.takesValue() && len(values) == 0 {
 		return l.emptyValueError(option)

@@ -209,8 +209,10 @@ func (p *SubagentPolicy) OverrideChoice(taskType SubagentTaskType) *SubagentChoi
 		return p.Straightforward
 	case SubagentTaskTypeSubtle:
 		return p.Subtle
+	case SubagentTaskTypeOracle, SubagentTaskTypeOrchestrator:
+		return nil
 	}
-	return nil
+	panic(fmt.Sprintf("unclassified subagent task type %q", string(taskType)))
 }
 
 func (p *SubagentPolicy) SuppressesNative() bool { return !p.IsNative() }
@@ -1313,12 +1315,16 @@ func (k SubagentKind) RequestKey(key string) string {
 // StartupRequestKey distinguishes startup groups by role without reusing
 // the colon separator from RequestKey, which relay command IDs reject.
 func (k SubagentKind) StartupRequestKey(key string) string {
-	role := "worker"
+	var role string
 	switch k {
+	case SubagentKindWorker, "":
+		role = "worker"
 	case SubagentKindReviewer:
 		role = "reviewer"
 	case SubagentKindOracle:
 		role = "oracle"
+	default:
+		panic(fmt.Sprintf("unclassified subagent kind %q", string(k)))
 	}
 	return role + "-" + key
 }
@@ -2590,8 +2596,10 @@ func HasHandedBack(
 		return true
 	case ReportStateFallback:
 		return subagentTurnFinished(lastTurn)
+	case ReportStatePending, ReportStateHeld:
+		return false
 	}
-	return false
+	panic("unclassified report state")
 }
 
 // SubagentReportKey is the stable outbox identity for a child's finished

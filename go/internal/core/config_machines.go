@@ -141,9 +141,11 @@ func machineBuildCache(m Machine) *TargetBuildCache {
 		return m.TargetBuildCache
 	case MachineSsh:
 		return m.TargetBuildCache
+	case MachineAwsEc2:
+		// An EC2 instance is created per session, so it shares no cache.
+		return nil
 	}
-	// An EC2 instance is created per session, so it shares no cache.
-	return nil
+	panic(fmt.Sprintf("unknown machine %T", m))
 }
 
 // machineSetBuildCache replaces the build cache of the machine machine holds
@@ -156,6 +158,7 @@ func machineSetBuildCache(machine *Machine, value *TargetBuildCache) {
 	case MachineSsh:
 		m.TargetBuildCache = value
 		*machine = m
+	case MachineAwsEc2:
 	}
 }
 

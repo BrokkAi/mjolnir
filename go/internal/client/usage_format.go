@@ -181,6 +181,7 @@ func SessionActivityOfState(state core.ActivityState) SessionActivity {
 	case core.ActivityStateClosed:
 		execution := core.RelayExecutionStateClosed
 		activity.Execution = &execution
+	default:
 	}
 	return activity
 }
@@ -255,6 +256,7 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 		return "Idle"
 	case SessionActivityKindLifecycle:
 		return a.lifecycleLabel()
+	default:
 	}
 	turn := currentTurnStartedAt
 	if turn == nil {
@@ -292,8 +294,12 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 			return elapsedLabel("S", nowEpochSeconds, optionalSeconds(a.foregroundToolSince())) + quiet
 		case SessionActivityKindBackground:
 			return elapsedLabel("BG", nowEpochSeconds, optionalSeconds(a.backgroundSince()))
+		default:
+			// Rust's `_ => unreachable!()`. The message is built first so the
+			// default is not a bare panic, which the sumtype check rejects.
+			message := fmt.Sprintf("unreachable: every other activity kind returned above, got %v", kind)
+			panic(message)
 		}
-		panic("unreachable: every other activity kind returned above")
 	}
 	var started *uint64
 	switch kind {
@@ -306,6 +312,7 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 		}
 	case SessionActivityKindBackground:
 		started = optionalSeconds(a.backgroundSince())
+	default:
 	}
 	label := "Working"
 	if kind == SessionActivityKindBackground {
@@ -382,6 +389,7 @@ func (a *SessionActivity) Details(currentTurnStartedAtMs, currentStepStartedAtMs
 			}
 		}
 		details.BackgroundStartedAtMs = oldest
+	default:
 	}
 	var label string
 	switch kind {
@@ -393,6 +401,7 @@ func (a *SessionActivity) Details(currentTurnStartedAtMs, currentStepStartedAtMs
 		label = "Checking quota"
 	case SessionActivityKindExpecting:
 		label = "expecting the agent to continue"
+	default:
 	}
 	if label != "" {
 		details.Label = &label
@@ -488,32 +497,50 @@ func (a *SessionActivity) facts() core.ActivityFacts {
 func (a *SessionActivity) kind(currentTurnStartedAt *uint64) SessionActivityKind {
 	state := a.State()
 	lastKnown := state.LastKnownState()
+	// A turn the durable record knows about wins over every state but a
+	// closing or closed one.
+	projectedTurn := currentTurnStartedAt != nil
 	switch lastKnown.Kind {
 	case core.ActivityStateClosing, core.ActivityStateClosed:
 		return SessionActivityKindLifecycle
-	}
-	if currentTurnStartedAt != nil {
-		return SessionActivityKindTurn
-	}
-	switch lastKnown.Kind {
 	case core.ActivityStateTurn:
 		return SessionActivityKindTurn
 	case core.ActivityStateTool:
+		if projectedTurn {
+			return SessionActivityKindTurn
+		}
 		return SessionActivityKindStep
 	case core.ActivityStateBackground:
+		if projectedTurn {
+			return SessionActivityKindTurn
+		}
 		return SessionActivityKindBackground
 	case core.ActivityStateGoal, core.ActivityStateRetry:
+		if projectedTurn {
+			return SessionActivityKindTurn
+		}
 		return SessionActivityKindGoal
 	case core.ActivityStateIdle:
+		if projectedTurn {
+			return SessionActivityKindTurn
+		}
 		return SessionActivityKindIdle
 	case core.ActivityStateExpecting:
+		if projectedTurn {
+			return SessionActivityKindTurn
+		}
 		return SessionActivityKindExpecting
 	case core.ActivityStateCheckingQuota:
+		if projectedTurn {
+			return SessionActivityKindTurn
+		}
 		return SessionActivityKindCheckingQuota
-	}
 	// A state this build does not know is something happening, and "Turn"
 	// is the honest way to render an unnamed something.
-	return SessionActivityKindTurn
+	case core.ActivityStateUnknown, core.ActivityStateUnrecognized:
+		return SessionActivityKindTurn
+	}
+	panic(fmt.Sprintf("unclassified ActivityState kind %v", lastKnown.Kind))
 }
 
 func (a *SessionActivity) lifecycleLabel() string {
@@ -523,6 +550,7 @@ func (a *SessionActivity) lifecycleLabel() string {
 			return "Closing"
 		case core.RelayExecutionStateClosed:
 			return "Closed"
+		default:
 		}
 	}
 	return "Lifecycle"

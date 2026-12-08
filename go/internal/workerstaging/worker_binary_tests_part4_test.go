@@ -84,6 +84,7 @@ func TestStagingLeavesHarnessOwnedSkillsToTheHarness(t *testing.T) {
 				"skills/.system/.codex-system-skills.marker",
 				"skills/.system/imagegen/SKILL.md",
 			}
+		default:
 		}
 		home := t.TempDir()
 		skill := kind.SyncedSkillDirs()[0] + "/review/SKILL.md"

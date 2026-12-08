@@ -1009,6 +1009,7 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 			if manager.selectedDraft != interaction.Index {
 				manager.selectedDraft = interaction.Index
 			}
+		default:
 		}
 	case chat.InteractionActivate[WorkspaceControl]:
 		switch control := interaction.ID; {
@@ -1067,6 +1068,7 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 				next = WorkspaceControlCreate
 			case WorkspaceManagerViewRename:
 				next = WorkspaceControlSave
+			default:
 			}
 			manager.form.Focus(next)
 		case control == WorkspaceControlCreate:

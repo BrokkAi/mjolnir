@@ -213,6 +213,7 @@ func wzEqualValues(a, b reflect.Value) bool {
 		return a.String() == b.String()
 	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
 		return a.Pointer() == b.Pointer()
+	case reflect.Invalid:
 	}
 	panic(fmt.Sprintf("wzEqual: unsupported kind %v", a.Kind()))
 }
@@ -311,6 +312,7 @@ func wzDebug(action DashboardAction) string {
 			wzDebugAllocation(action.ResourceAllocation), action.ClearResourceAllocation,
 			wzDebugOption(action.PreparationRequestID, func(id uint64) string { return strconv.FormatUint(id, 10) }),
 			wzDebugOption(action.Queue, func(queue core.ResumeQueueDisposition) string { return wzDebugQueue(queue) }))
+	default:
 	}
 	return fmt.Sprintf("%T%+v", action, action)
 }
@@ -357,6 +359,8 @@ func wzDebugPolicy(policy core.SubagentPolicy) string {
 			wzDebugOption(policy.Straightforward, wzDebugChoice),
 			wzDebugOption(policy.Subtle, wzDebugChoice),
 			policy.Orchestrators)
+	case core.SubagentPolicyNative:
+		return "Native"
 	}
 	return "Native"
 }
@@ -390,6 +394,8 @@ func wzDebugAllocation(allocation core.SessionResourceAllocation) string {
 		return "None"
 	case core.SessionResourceAllocationContainer:
 		return fmt.Sprintf("Some(Container { cpus: %d, memory_bytes: %d })", allocation.Cpus, allocation.MemoryBytes)
+	case core.SessionResourceAllocationAwsEc2:
+		return fmt.Sprintf("Some(%+v)", allocation)
 	}
 	return fmt.Sprintf("Some(%+v)", allocation)
 }
@@ -408,6 +414,8 @@ func wzDebugConsentKind[T any](kind core.ConsentKind, shown []T) string {
 		return "Any"
 	case core.ConsentShown:
 		return fmt.Sprintf("Shown(%+v)", shown)
+	case core.ConsentNone:
+		return "None"
 	}
 	return "None"
 }
@@ -2584,7 +2592,7 @@ func pressBack(t testing.TB, dashboard *DashboardState) DashboardAction {
 	case ModeResume:
 		mode.form.Focus(WizardControlCancel)
 	default:
-		panic("expected a wizard")
+		t.Fatalf("expected a wizard, got %T", mode)
 	}
 	dashboard.HandleKey(key(tea.KeyTab))
 	var focused *WizardControl
@@ -2597,6 +2605,7 @@ func pressBack(t testing.TB, dashboard *DashboardState) DashboardAction {
 		if control, ok := mode.form.Focused(); ok {
 			focused = &control
 		}
+	default:
 	}
 	if focused == nil || *focused != WizardControlBack {
 		t.Fatalf("Tab from Cancel focuses Back, got %v", focused)
@@ -3012,6 +3021,7 @@ func wzSnapshotMode(mode Mode) Mode {
 	case ModeNew:
 		snapshot := *mode.NewWizard
 		return ModeNew{&snapshot}
+	default:
 	}
 	return mode
 }
@@ -3026,6 +3036,7 @@ func wzModeEqual(a, b Mode) bool {
 	case ModeNew:
 		other, ok := b.(ModeNew)
 		return ok && a.equal(other.NewWizard)
+	default:
 	}
 	return wzEqual(a, b)
 }
@@ -3278,6 +3289,7 @@ func resumeLaunch(t testing.TB, check DashboardAction) DashboardAction {
 			t.Fatalf("launch %s", wzDebug(check.Launch))
 		}
 		return check.Launch
+	default:
 	}
 	t.Fatalf("expected the resume check, got %s", wzDebug(check))
 	return nil
@@ -5778,6 +5790,7 @@ func newSessionWizardKeepsItsFrameAcrossSteps(t *testing.T) {
 				title = "Add attached directory"
 			case WizardStepLaunching:
 				title = "Creating session"
+			default:
 			}
 			top := wizardsRowOf(lines, title)
 			row := []rune(lines[top])

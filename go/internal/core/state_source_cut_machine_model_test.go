@@ -7,6 +7,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -181,6 +182,7 @@ func (m cutModel) Actions(s cutState) []cutAction {
 	switch s.phase {
 	case cutPhaseDone, cutPhaseRecoverable, cutPhaseRecoveryRefused, cutPhaseRestoredRunning:
 		return a
+	default:
 	}
 	a = append(a, cutActionAdvance)
 	if s.phase == cutPhaseRecover && s.pinned && s.receipt {
@@ -503,6 +505,7 @@ func (m cutModel) Properties() []ModelProperty[cutState] {
 			switch s.phase {
 			case cutPhaseCapture, cutPhaseSync, cutPhasePin, cutPhaseVerify, cutPhaseChildren, cutPhaseSeal:
 				return false
+			default:
 			}
 			return !s.destroyed
 		}),
@@ -511,6 +514,7 @@ func (m cutModel) Properties() []ModelProperty[cutState] {
 			switch s.phase {
 			case cutPhaseSync, cutPhasePin, cutPhaseVerify, cutPhaseChildren, cutPhaseSeal:
 				return s.syncSlot
+			default:
 			}
 			return true
 		}),
@@ -534,6 +538,7 @@ func (m cutModel) Properties() []ModelProperty[cutState] {
 			switch s.phase {
 			case cutPhaseDone, cutPhaseRecoverable, cutPhaseRecoveryRefused, cutPhaseRestoredRunning:
 				return true
+			default:
 			}
 			return false
 		}),
@@ -757,8 +762,10 @@ func (m reconcileModel) Properties() []ModelProperty[reconcileState] {
 		return properties
 	case reconcileMutantTerminalBeforeReconcile:
 		return modelKeepNamed(properties, "terminal only after source restored")
+	case reconcileMutantContinueAfterFailure, reconcileMutantResumeFailedAfterCrash:
+		return modelKeepNamed(properties, "failure does not resume move")
 	}
-	return modelKeepNamed(properties, "failure does not resume move")
+	panic(fmt.Sprintf("unclassified reconcile mutant %v", m.mutant))
 }
 
 func TestSourceCutMachineReconciliationModel(t *testing.T) {

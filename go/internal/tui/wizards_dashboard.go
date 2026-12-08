@@ -238,6 +238,7 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 				wizard.FormMut().Focus(WizardControlReviewAttachments)
 			}
 			return d.keep(wizard)
+		default:
 		}
 	}
 	wizard.ApplyExtraInteraction(d, interaction)
@@ -313,6 +314,7 @@ func (d *DashboardState) activateWizardControl(wizard WizardDraft, id WizardCont
 			} else {
 				step = WizardStepTarget
 			}
+		default:
 		}
 		wizard.SetStep(step)
 		wizard.FormMut().Focus(stepInitial(step))
@@ -373,12 +375,13 @@ func (d *DashboardState) activateNewBundleControl(wizard *NewWizard, id WizardCo
 		WizardControlSubmit:
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
+	default:
+		if _, recent := id.RecentProjectIndex(); recent {
+			d.mode = ModeNew{wizard}
+			return DashboardActionNone{}
+		}
+		return d.activateProjectControl(wizard, id)
 	}
-	if _, recent := id.RecentProjectIndex(); recent {
-		d.mode = ModeNew{wizard}
-		return DashboardActionNone{}
-	}
-	return d.activateProjectControl(wizard, id)
 }
 
 func (d *DashboardState) addOrReportNewBundleRepository(wizard *NewWizard) DashboardAction {
@@ -518,6 +521,7 @@ func (d *DashboardState) activateWizardMount(id WizardControl, wizard WizardDraf
 		wizard.SetStep(WizardStepReview)
 		wizard.FormMut().Focus(WizardControlAdd)
 		return wizard.ReenterReview(d)
+	default:
 	}
 	return d.keep(wizard)
 }

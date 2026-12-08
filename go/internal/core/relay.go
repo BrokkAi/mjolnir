@@ -927,6 +927,7 @@ func serdeEmptyCollection(value reflect.Value) reflect.Value {
 		if value.IsNil() && !serdeEncodesItself(value.Type()) {
 			return reflect.MakeMap(value.Type())
 		}
+	default:
 	}
 	return reflect.Value{}
 }
@@ -1014,8 +1015,9 @@ func serdeCollectionsValue(value reflect.Value) (reflect.Value, bool) {
 			return value, false
 		}
 		return normalized, true
+	default:
+		return value, false
 	}
-	return value, false
 }
 
 func serdeCollectionsStruct(value reflect.Value) (reflect.Value, bool) {

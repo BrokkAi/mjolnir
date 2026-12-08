@@ -525,8 +525,10 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					record := c.State.Sessions.GetMut(sessionID)
 					applyCloseCheckpointFailure(record, previous, classified, now(), harnessFailure)
 					return c.persistFailedCheckpointStateOrRestore(sessionID, previous, classified)
+				case core.PostStopErrorDecisionReturnError, core.PostStopErrorDecisionProbeWorker, core.PostStopErrorDecisionProbeFailed:
+					panic("classification resolved the stop error")
 				}
-				panic("classification resolved the stop error")
+				panic(fmt.Sprintf("unclassified post-stop error decision %v", decision))
 			}()
 			if liveStop != nil {
 				if !owningSuspend || !userCancelled() {
@@ -986,6 +988,7 @@ func (c *Controller) SuspendWaitIsWorkerOwned(sessionID string) bool {
 	case core.CheckoutManagedWorkspace, core.CheckoutAttached:
 		owns, known := c.State.OwnsEnvironment(sessionID)
 		return known && owns
+	default:
 	}
 	return false
 }
@@ -1022,6 +1025,7 @@ func (c *Controller) explicitSuspendExportPolicyWithExecutor(sessionID string, e
 		if owns && session.Target != nil {
 			originDelta, err = originDeltaSuspendApplies(c, sessionID, executor)
 		}
+	default:
 	}
 	if err != nil {
 		return 0, err
@@ -1096,6 +1100,7 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, executor core.Comm
 					OriginOverride:         nil,
 				})
 			}
+		default:
 		}
 	case checkpointExportPolicyOriginDeltaCutoff:
 		cutoff, hasCutoff, err := sessionHistoryCutoff(session)
@@ -1148,6 +1153,7 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, executor core.Comm
 					}
 				}
 			}
+		case core.CheckoutBorrowed:
 		}
 	case checkpointExportPolicyOriginDeltaRaw:
 		if directory, ok := checkout.ProjectDirectory(); ok {
@@ -1161,6 +1167,7 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, executor core.Comm
 				OriginOverride:         nil,
 			}}
 		}
+	default:
 	}
 	return repoSpecs, nil
 }
@@ -3098,6 +3105,7 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 			clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy)
 		}
 		verifiedCheckpoint = &checkpointCopy
+	case restoreSourceNone:
 	}
 	if !hasVerifiedSource && !confirmNoCheckpoint {
 		return nil, cloneRetirementPrerequisiteNone, core.RefusalPrecondition(
@@ -4193,6 +4201,7 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 			return fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
 		}
 		return nil
+	default:
 	}
 	return nil
 }
@@ -4338,16 +4347,20 @@ func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
 	switch s {
 	case SuspendSettlementSuspend:
 		return store.SaveSuspendedSession(record)
+	case SuspendSettlementTemporaryStop:
+		return store.SaveLifecycleSession(record)
 	}
-	return store.SaveLifecycleSession(record)
+	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
 func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
 	switch s {
 	case SuspendSettlementSuspend:
 		return store.SaveClosedSession(record)
+	case SuspendSettlementTemporaryStop:
+		return store.SaveTemporaryClose(record)
 	}
-	return store.SaveTemporaryClose(record)
+	panic(fmt.Sprintf("unclassified suspend settlement %d", s))
 }
 
 // Whether an owning session has no workspace to archive. A record still
@@ -4366,8 +4379,14 @@ func HasNothingToCheckpoint(session *core.SessionRecord) bool {
 		core.SessionStateError,
 		core.SessionStateLost:
 		return session.Target == nil
+	case core.SessionStateRunning,
+		core.SessionStateDisconnected,
+		core.SessionStateCheckpointing,
+		core.SessionStateStopped,
+		core.SessionStateDestroyedWithDataLoss:
+		return false
 	}
-	return false
+	panic(fmt.Sprintf("unclassified session state %q", session.State))
 }
 
 // The slot is taken on the caller's goroutine, which blocks until the

@@ -333,8 +333,9 @@ func crossStage(phase MovePhase) uint8 {
 		return 8
 	case MovePhaseFailed:
 		return 9
+	default:
+		return 10
 	}
-	return 10
 }
 
 func crossOperation(s *crossTargetState) MoveOperation {
@@ -832,6 +833,7 @@ func (m crossTargetModel) NextState(s crossTargetState, action crossTargetAction
 			accepted.AcceptedOrigins["repo"] = AcceptedOrigin{Kind: AcceptedOriginKindNoOrigin}
 		case durableOriginURLA:
 			accepted.AcceptedOrigins["repo"] = AcceptedOrigin{Kind: AcceptedOriginKindURL, URL: "origin-a"}
+		case durableOriginMissing:
 		}
 		if !s.store.acceptedConsent {
 			accepted.Selection.Consent.DiscardUntracked = UntrackedConsent{Kind: ConsentNone}
@@ -1093,6 +1095,20 @@ func (m crossTargetModel) NextState(s crossTargetState, action crossTargetAction
 				request = LifecycleRequestForceDestroy
 			case crossChildHandback:
 				request = LifecycleRequestChildHandback
+			case crossHandbackBeforeAcceptance, crossQuotaPreflight, crossBeginClosing, crossFinishClosingDisposition,
+				crossSourceDies, crossDestinationDies, crossRecordWorkerDeath, crossSourceUnreachable,
+				crossSourceReachable, crossDestinationUnreachable, crossDestinationReachable, crossRetrySealedSourcePolicy,
+				crossSourceLookupFails, crossResolveSourceLookup, crossChangeSourceOrigin, crossCutSource,
+				crossRecordSourceStopped, crossCapture, crossCaptureFails, crossTransfer,
+				crossRecordDestinationPlacement, crossStartDestination, crossBootDestinationWorker, crossReady,
+				crossRecordDestinationReady, crossCommit, crossRetire, crossPinDestinationStore,
+				crossQueue, crossQueueAckLost, crossRecreateDestinationStore, crossRetryDifferentTarget,
+				crossRetryDifferentQueue, crossComplete, crossCancel, crossCleanupOk,
+				crossCleanupSuccessLive, crossCleanupUncertain, crossRecordRollbackSource, crossRecordRollbackDestination,
+				crossRecordRollbackError, crossObserveRollbackRecord, crossConfirmRollback, crossRetainCancelledDestination,
+				crossDrain, crossStartLifecycle, crossFinishLifecycle, crossCrash,
+				crossWrongReadyIdentity, crossRecover:
+				panic("unreachable")
 			}
 			admission := MoveMachineAdmit(AdmissionInput{
 				Request:         request,
@@ -2488,6 +2504,7 @@ func crossMutantTest(t *testing.T, mutant crossMutant, properties ...string) {
 	case crossMutantOmitQueueLock, crossMutantUnlockDestination, crossMutantAllowPendingLifecycle,
 		crossMutantRetryDefaultQueue, crossMutantAllowChangedStore, crossMutantRejectHandbackSettlement:
 		depth = 18
+	default:
 	}
 	checker := modelCheck(crossTargetModel{mutant: mutant}, depth)
 	for _, property := range properties {

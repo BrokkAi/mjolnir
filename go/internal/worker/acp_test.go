@@ -1347,6 +1347,7 @@ func policyIsEnforcedBeforeSessionIsReported(t *testing.T, harness core.HarnessK
 			options := acpTestsPlain(t, event.ConfigOptions)
 			current, _ := acpTestsString(acpTestsGet(options, 0, "currentValue"))
 			configuredMode = &current
+		default:
 		}
 	}
 	if *reportedMode != expectedLabel {

@@ -254,6 +254,7 @@ func importProgressMut(mode *Mode) *ImportProgress {
 		if dismiss, ok := current.confirmation.(ConfirmationDismiss); ok {
 			return importProgressMut(&dismiss.Mode)
 		}
+	default:
 	}
 	return nil
 }
@@ -1698,6 +1699,7 @@ func confirmationBody(confirmation Confirmation, sessionName *string, width int)
 			outcome = "failed"
 		case core.MovePhaseCancelled:
 			outcome = "was cancelled"
+		default:
 		}
 		profile := "current profile"
 		if operation.Selection.ProfileID != nil {

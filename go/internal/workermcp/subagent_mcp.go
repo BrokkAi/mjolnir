@@ -60,8 +60,9 @@ func isSpawn(action core.SubagentToolAction) bool {
 	switch action.(type) {
 	case core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // unansweredAdvice is what to do about a request Mjolnir has not answered,
@@ -74,11 +75,12 @@ func unansweredAdvice(action core.SubagentToolAction) string {
 		return "The fetch is safe to repeat; call fetch again for its result."
 	case core.SubagentToolActionRequestReview:
 		return reviewUnansweredAdvice
+	default:
+		if isSpawn(action) {
+			return spawnLookupAdvice
+		}
+		return unansweredAdviceText
 	}
-	if isSpawn(action) {
-		return spawnLookupAdvice
-	}
-	return unansweredAdviceText
 }
 
 // DaemonContact is what the worker can say about a request the daemon has

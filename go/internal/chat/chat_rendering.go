@@ -420,6 +420,7 @@ func (w *markdownWriter) renderTableRow(row []tableCell, columnWidths []int, ali
 			remaining := max(width-value.Width(), 0)
 			left, right := 0, remaining
 			switch alignments[column] {
+			case tableAlignmentNone, tableAlignmentLeft:
 			case tableAlignmentCenter:
 				left, right = remaining/2, remaining-remaining/2
 			case tableAlignmentRight:
@@ -518,6 +519,7 @@ func markdownLines(source string, bodyStyle, accentStyle Style, width int) []log
 				push(writer.style.Foreground(ThemePalette().Text).Add(ModifierUnderlined))
 			case markdownTagTable:
 				writer.table = &tableState{alignments: event.alignments}
+			default:
 			}
 		case markdownEnd:
 			switch event.tag {
@@ -563,7 +565,10 @@ func markdownLines(source string, bodyStyle, accentStyle Style, width int) []log
 					writer.renderTable(*table)
 				}
 				writer.finishBlock()
+			default:
 			}
+		case markdownText:
+			// Collected before the switch.
 		case markdownCode:
 			writer.pushLinkified(event.text, writer.style.Foreground(ThemePalette().Secondary).Patch(Raised()))
 		case markdownBreak:
@@ -761,6 +766,7 @@ func walkMarkdown(source string, emit func(markdownEvent)) {
 					alignments[i] = tableAlignmentCenter
 				case extast.AlignRight:
 					alignments[i] = tableAlignmentRight
+				case extast.AlignNone:
 				}
 			}
 			element(node, markdownEvent{tag: markdownTagTable, alignments: alignments})

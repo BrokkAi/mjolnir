@@ -496,6 +496,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			hint := "Choose a project to get started."
 			emptyHint = &hint
 		}
+	default:
 	}
 	renderPicker(
 		frame,
@@ -1056,6 +1057,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			focusedRow = summaryHeight + min(mounts.selectedMount, max(len(mounts.mounts)-1, 0))
 		case WizardControlDiscardQueue:
 			focusedRow = summaryHeight + listHeight
+		default:
 		}
 	}
 	var focusedBlock *chat.RowRange
@@ -1354,7 +1356,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		// Reachable when a wizard that already holds attachments moves to a
 		// sandbox: the launch drops them and says so.
 		protection = "Nitro sandboxes cannot attach host directories; these are dropped when the session starts."
-	default:
+	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 		panic("bare targets do not attach resources")
 	}
 	if reason, ok := mounts.overlayUnavailable(); ok {
@@ -1406,6 +1408,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 			row = infoHeight + 4
 		case WizardControlMountHistory:
 			row = infoHeight + 7 + min(mounts.historySelection, 4)
+		default:
 		}
 		if row >= 0 {
 			focusedRow = &chat.RowRange{Start: row, End: row + 1}
@@ -1644,6 +1647,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			switch config.Targets[targetID].(type) {
 			case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 				clearResourceAllocation = true
+			default:
 			}
 		}
 	}

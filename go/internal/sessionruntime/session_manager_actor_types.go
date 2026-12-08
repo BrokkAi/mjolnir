@@ -256,6 +256,9 @@ func dropActorCommand(command ActorCommand) {
 	case ActorCommandLease:
 		command.Reply.Drop()
 		command.Admission.Release()
+	case ActorCommandSubmit:
+		command.Reply.Drop()
+	case ActorCommandRelayJob:
 	}
 }
 

@@ -415,6 +415,7 @@ func TestABlockedSessionLoadDoesNotStopOtherSessionsWithFourWorkers(t *testing.T
 			}
 		case RuntimeFeedUpdateError:
 			t.Fatalf("unexpected feed error: %s", update.Value)
+		case RuntimeFeedUpdateSnapshot, RuntimeFeedUpdateSessionRemoved:
 		}
 	}
 	slices.Sort(sessionUpdates)
@@ -489,6 +490,7 @@ func nextSessionUpdate(t *testing.T, feed *RuntimeFeed) client.ManagedSessionVie
 			return *update.View
 		case RuntimeFeedUpdateError:
 			t.Fatalf("unexpected feed error: %s", update.Value)
+		case RuntimeFeedUpdateSnapshot, RuntimeFeedUpdateSessionRemoved:
 		}
 	}
 }

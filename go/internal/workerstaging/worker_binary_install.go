@@ -577,8 +577,12 @@ func mbxContainer(locator *core.TargetsTargetLocator) (engine string, containerI
 		return "docker", locator.ContainerID, locator.SSH, nil
 	case core.TargetsTargetLocatorSshNitro:
 		return core.MicrovmEngine, locator.ContainerID, locator.SSH, nil
+	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorAppleContainer,
+		core.TargetsTargetLocatorSshAppleContainer, core.TargetsTargetLocatorAwsEc2,
+		core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
+		return "", "", nil, errors.New("the build cache is only installed into Podman, Docker and Nitro sessions")
 	}
-	return "", "", nil, errors.New("the build cache is only installed into Podman, Docker and Nitro sessions")
+	panic(fmt.Sprintf("unclassified target locator kind %v", locator.Kind))
 }
 
 // mbxShimBodies are the bodies of the marked `cargo` and `mbx` launchers for
@@ -1140,6 +1144,7 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
+	default:
 	}
 	endpoint, ok := locator.ContainerEndpoint()
 	if !ok {
