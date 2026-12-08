@@ -307,26 +307,37 @@ pub fn harvest_skip_before_read(facts: &HarvestFacts<'_>) -> Option<SkipReason> 
     None
 }
 
+/// The reasons to skip that need no look at the copy. A caller asks this
+/// before it reads or validates the login file: a home staged for another
+/// profile, or half replaced by a reload, has a login that is not this
+/// profile's to judge, and reading it can fail for reasons that do not matter.
+pub fn harvest_skip_before_copy(facts: &HarvestFacts<'_>) -> Option<SkipReason> {
+    if let Some(skip) = harvest_skip_before_read(facts) {
+        return Some(skip);
+    }
+    if facts
+        .ownership_profile
+        .is_some_and(|owner| owner != facts.expected_profile)
+    {
+        return Some(SkipReason::OwnershipNamesAnotherProfile);
+    }
+    if !facts.writer_gone {
+        return Some(SkipReason::WriterStillRunning);
+    }
+    if facts.reload_commit_pending {
+        return Some(SkipReason::ReloadCommitPending);
+    }
+    None
+}
+
 /// Whether the copy in a stopped session's home is pulled into the profile.
 ///
 /// The copy may be read only after the process that wrote it is gone, and
 /// only from a home that was staged for this profile: ownership naming
 /// another profile means a Move's files are mid-flight.
 pub fn harvest_decision(facts: &HarvestFacts<'_>) -> Harvest {
-    if let Some(skip) = harvest_skip_before_read(facts) {
+    if let Some(skip) = harvest_skip_before_copy(facts) {
         return Harvest::Skip(skip);
-    }
-    if facts
-        .ownership_profile
-        .is_some_and(|owner| owner != facts.expected_profile)
-    {
-        return Harvest::Skip(SkipReason::OwnershipNamesAnotherProfile);
-    }
-    if !facts.writer_gone {
-        return Harvest::Skip(SkipReason::WriterStillRunning);
-    }
-    if facts.reload_commit_pending {
-        return Harvest::Skip(SkipReason::ReloadCommitPending);
     }
     match facts.copy {
         CopyReading::Absent => Harvest::Skip(SkipReason::NoCopy),

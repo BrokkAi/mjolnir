@@ -331,7 +331,7 @@ impl Controller {
     ) -> Result<bool> {
         use mj_core::credentials::custody_machine::{
             CopyReading, Harvest, HarvestFacts, ProfileState, harvest_decision,
-            harvest_skip_before_read,
+            harvest_skip_before_copy, harvest_skip_before_read,
         };
         #[derive(serde::Deserialize)]
         struct StagedOwnershipProfile {
@@ -395,9 +395,9 @@ impl Controller {
                 if harvest_skip_before_read(&facts).is_some() {
                     return Ok(false);
                 }
-                mj_core::runtime::spawn_blocking(
-                    move || -> Result<(Option<String>, Option<Vec<u8>>)> {
-                        let ownership = match std::fs::read(&ownership_path) {
+                let ownership =
+                    mj_core::runtime::spawn_blocking(move || -> Result<Option<String>> {
+                        match std::fs::read(&ownership_path) {
                             Ok(ownership_bytes) => {
                                 let ownership: StagedOwnershipProfile = serde_json::from_slice(
                                     &ownership_bytes,
@@ -405,22 +405,31 @@ impl Controller {
                                 .with_context(|| {
                                     format!("parse worker ownership {}", ownership_path.display())
                                 })?;
-                                Some(ownership.profile_id)
+                                Ok(Some(ownership.profile_id))
                             }
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                            Err(error) => {
-                                return Err(error).with_context(|| {
-                                    format!("read worker ownership {}", ownership_path.display())
-                                });
-                            }
-                        };
-                        let copy =
-                            mj_core::credentials::read_copied_login(kind, &launch.harness_home)?;
-                        Ok((ownership, copy))
-                    },
-                )
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                            Err(error) => Err(error).with_context(|| {
+                                format!("read worker ownership {}", ownership_path.display())
+                            }),
+                        }
+                    })
+                    .await
+                    .context("staged worker ownership read task failed")??;
+                // A home staged for another profile is not read: its login is
+                // not this profile's, and reading it can only fail.
+                let named = HarvestFacts {
+                    ownership_profile: ownership.as_deref(),
+                    ..facts
+                };
+                if harvest_skip_before_copy(&named).is_some() {
+                    return Ok(false);
+                }
+                let copy = mj_core::runtime::spawn_blocking(move || {
+                    mj_core::credentials::read_copied_login(kind, &launch.harness_home)
+                })
                 .await
-                .context("staged native login read task failed")??
+                .context("staged native login read task failed")??;
+                (ownership, copy)
             }
             _ => {
                 let ownership_path =
@@ -474,6 +483,9 @@ impl Controller {
             }
         };
         facts.ownership_profile = ownership_profile.as_deref();
+        if harvest_skip_before_copy(&facts).is_some() {
+            return Ok(false);
+        }
         facts.copy = match &bytes {
             None => CopyReading::Absent,
             Some(bytes) => CopyReading::Present {
@@ -2811,6 +2823,23 @@ pub(in crate::controller) mod tests {
         std::fs::write(&staged, refreshed).unwrap();
         assert!(
             controller
+                .harvest_stopped_login(LATCH_RELAY_SESSION, &stopped, &backend, &executor)
+                .await
+                .unwrap()
+        );
+        assert_eq!(std::fs::read(&canonical).unwrap(), refreshed);
+        // A home staged for another profile (a Move half way through) is
+        // skipped before its login is read or validated, even when that login
+        // is not one this profile's harness could parse.
+        let worker_root = crate::targets::worker_root(&backend, LATCH_RELAY_SESSION).unwrap();
+        std::fs::write(
+            std::path::Path::new(&worker_root).join("ownership.json"),
+            br#"{"profile_id":"codex-b"}"#,
+        )
+        .unwrap();
+        std::fs::write(&staged, b"not a login").unwrap();
+        assert!(
+            !controller
                 .harvest_stopped_login(LATCH_RELAY_SESSION, &stopped, &backend, &executor)
                 .await
                 .unwrap()
