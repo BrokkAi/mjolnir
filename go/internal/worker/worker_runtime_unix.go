@@ -486,7 +486,7 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 			s.endpoint = opened
 			endpoint = opened
 		}
-		if serveSocket && s.guard == nil {
+		if serveSocket && supportsWorkerIntegrations() && s.guard == nil {
 			guard, err := subagentsServe(runtime, root, endpoint)
 			if err != nil {
 				return nil, err
@@ -858,8 +858,10 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	unpublished = nil
-	if err := publishGitSetup(root, setup.gitSetup); err != nil {
-		return nil, err
+	if supportsWorkerIntegrations() {
+		if err := publishGitSetup(root, setup.gitSetup); err != nil {
+			return nil, err
+		}
 	}
 	workerExecutable, err := os.Executable()
 	if err != nil {
@@ -884,7 +886,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		}
 	}()
 	var subagents *SubagentEndpoint
-	if setup.subagentRole != nil || config.GithubSubscribe {
+	if supportsWorkerIntegrations() && (setup.subagentRole != nil || config.GithubSubscribe) {
 		subagents, err = setup.sharedSubagents.ensureEndpoint(setup.runtime, root, relay, config.SubagentKind, config.HandbackTool, setup.subagentRole != nil, nil)
 		if err != nil {
 			return nil, err
@@ -892,9 +894,12 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	} else if err := setup.sharedSubagents.closeSocket(root); err != nil {
 		return nil, err
 	}
-	utilMCPActive, err := controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
-	if err != nil {
-		return nil, err
+	utilMCPActive := false
+	if supportsWorkerIntegrations() {
+		utilMCPActive, err = controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var acpActivity core.AcpActivityClock
@@ -1794,6 +1799,11 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
 	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
+	if !supportsWorkerIntegrations() && config.ProjectMemory != nil {
+		memory := *config.ProjectMemory
+		memory.HistorySocket = nil
+		config.ProjectMemory = &memory
+	}
 	delete(config.TargetEnvironment, core.SessionNitroMbxEnv)
 	if key, ok := config.TargetEnvironment[core.FastinoKeyEnvironment]; ok {
 		delete(config.TargetEnvironment, core.FastinoKeyEnvironment)
@@ -5648,6 +5658,13 @@ func reloadErrorResponse(relay *RelayCell, operationID, message string) core.Rel
 // preparationStatus is the preparation watch a lazily started sub-agent
 // socket is published through; nil without one (Rust's preparation_tx).
 func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, shared *sharedSubagents, preparationStatus *core.Watch[preparationSnapshot]) core.RelayResponseEnvelope {
+	if runtime.GOOS == "windows" {
+		return core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            compactionError(core.RelayErrorCodeInvalidState, "in-place harness reload is not yet supported on Windows (#1794)"),
+		}
+	}
 	// Retain the pre-staging handler contract while old reload callers
 	// migrate.
 	legacyReload := envelope.ProtocolVersion >= core.RelayInPlaceMoveProtocol &&

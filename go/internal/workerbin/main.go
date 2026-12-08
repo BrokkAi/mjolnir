@@ -519,6 +519,10 @@ func recordWorkerLastWords() {
 // and does not return on success; the re-executed process, marked with
 // `--login-environment-ready`, adopts its parent's snapshot.
 func bootstrapLoginEnvironment(parsed *cli, owner *worker.WorkerRootOwner) error {
+	if runtime.GOOS == "windows" {
+		// Windows workers have no login shell to take the environment from.
+		return nil
+	}
 	if parsed.loginEnvironmentReady {
 		return harnessinstall.InitializeFromParent()
 	}
@@ -729,10 +733,11 @@ const workerRuntimeThreads = 4
 // exitRoot is the worker root whose exit record covers startup, or empty
 // when the command is not `worker run`.
 func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) error {
-	if exitRoot != "" {
+	// Rust records this step and recovers a committed reload only on Unix.
+	if exitRoot != "" && runtime.GOOS != "windows" {
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
 	}
-	if run, ok := parsed.command.(commandWorker).command.(workerCommandRun); ok {
+	if run, ok := parsed.command.(commandWorker).command.(workerCommandRun); ok && runtime.GOOS != "windows" {
 		// A reload that committed before the previous worker stopped is
 		// finished before anything reads launch.json.
 		if _, err := worker.RollForwardPendingReloadIfAny(run.root); err != nil {
