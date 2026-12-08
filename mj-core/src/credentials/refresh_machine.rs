@@ -24,6 +24,9 @@ use anyhow::{Context, Result};
 use super::{CredentialSnapshot, SyncAction, credential_holds_refresh_token, reconcile};
 use crate::config::HarnessKind;
 
+#[cfg(test)]
+mod model;
+
 // ---------------------------------------------------------------------------
 // Which copy replaces the stored login
 // ---------------------------------------------------------------------------
