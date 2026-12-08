@@ -40,6 +40,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
@@ -1251,9 +1252,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandDaemon:
 		return runDaemonCommand(ctx, parsed.args)
 	case commandDaemonRun:
-		// daemon::run_daemon_process(parsed.args.launchID, logFile) is the
-		// daemon, which this build does not have.
-		return fmt.Errorf("mj daemon-run: %w", errNotPorted)
+		return runDaemonRun(ctx, parsed.args, logFile)
 	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin:
 		panic("internal command runs before anything else starts")
 	case commandMigrate:
@@ -1336,7 +1335,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		}
 		return login(ctx, parsed.args)
 	case commandImage:
-		return fmt.Errorf("mj image: %w", errNotPorted)
+		return runImage(ctx, parsed.args)
 	case commandNew:
 		return newSession(ctx, parsed.args, parsed.args.workspace.or(requestedWorkspace))
 	case commandPrompt:
@@ -3128,10 +3127,15 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 }
 
 // printSetupInstructions prints mj-setup's host preparation instructions for
-// the platform. mj-setup is not ported, so it says so.
+// the platform.
 func printSetupInstructions(parsed doctorCommand) error {
 	instructions := parsed.(doctorCommandInstructions)
-	return fmt.Errorf("mj doctor instructions --platform %s: the instructions are mj-setup's: %w", instructions.platform, errNotPorted)
+	platform := setup.InstructionsPlatformLinux
+	if instructions.platform == setupPlatformMacos {
+		platform = setup.InstructionsPlatformMacos
+	}
+	fmt.Print(setup.SetupInstructions(platform))
+	return nil
 }
 
 // catalogWait is how long doctor waits for the daemon to report one
@@ -3139,15 +3143,117 @@ func printSetupInstructions(parsed doctorCommand) error {
 // reported as not checked.
 const catalogWait = 10 * time.Second
 
-// doctor_catalogs (the catalogues each enabled profile advertises, read from
-// a daemon that is already running; doctor never starts one) returns
-// mj-setup's doctor::Catalogs and is declared when mj-setup is ported.
+// doctorCatalogs is the catalogues each enabled profile advertises, read
+// from a daemon that is already running. Doctor never starts one: it is a
+// diagnostic, and the answer "not checked" is accurate when nothing has
+// discovered the models.
+func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
+	ids := setup.CatalogProfileIDs(config)
+	if len(ids) == 0 {
+		return setup.CatalogsRead{Value: map[string]sessionruntime.Result[core.ProfileConfig]{}}
+	}
+	connecting, cancel := context.WithTimeout(ctx, catalogWait)
+	api, err := apiClientConnectRunning(connecting)
+	cancel()
+	if err != nil {
+		return setup.CatalogsNotChecked{Value: "no running Mjolnir daemon reported the models"}
+	}
+	read := make([]sessionruntime.Result[core.ProfileConfig], len(ids))
+	var reading sync.WaitGroup
+	for index, id := range ids {
+		reading.Add(1)
+		go func() {
+			defer reading.Done()
+			asking, cancel := context.WithTimeout(ctx, catalogWait)
+			defer cancel()
+			choices, err := api.models(asking, id, nil, true, false)
+			switch {
+			case err == nil:
+				read[index] = sessionruntime.Result[core.ProfileConfig]{Value: choices}
+			case errors.Is(asking.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+				read[index] = sessionruntime.Result[core.ProfileConfig]{Err: fmt.Errorf(
+					"its models were still being discovered after %d seconds", uint64(catalogWait/time.Second))}
+			default:
+				read[index] = sessionruntime.Result[core.ProfileConfig]{Err: err}
+			}
+		}()
+	}
+	reading.Wait()
+	catalogs := make(map[string]sessionruntime.Result[core.ProfileConfig], len(ids))
+	for index, id := range ids {
+		catalogs[id] = read[index]
+	}
+	return setup.CatalogsRead{Value: catalogs}
+}
 
-// doctor runs `mj doctor`'s prerequisite checks, which are mj-setup's. Its
-// "daemon.ancestry" warning (core.DaemonAncestryWarning for a running host
-// daemon with a worker ancestor) lands with them.
+// doctor runs `mj doctor`'s prerequisite checks and reports them.
 func doctor(ctx context.Context, args doctorArgs) error {
-	return fmt.Errorf("mj doctor: the prerequisite checks are mj-setup's: %w", errNotPorted)
+	checks := setup.RunCurrent(setup.DoctorOptions{Smoke: args.smoke})
+	// An unreadable configuration is already reported by the checks above.
+	if config, err := core.ConfigLoadFrom(core.ConfigPath()); err == nil {
+		catalogs := doctorCatalogs(ctx, &config)
+		checks = append(checks, setup.CatalogChecks(&config, catalogs)...)
+	}
+	if api, err := apiClientConnectRunning(ctx); err == nil {
+		failures, err := api.profileLoginErrors(ctx)
+		if err == nil {
+			checks = append(checks, setup.LoginChecks(failures)...)
+		} else {
+			checks = append(checks, setup.DoctorCheck{
+				ID:     "harness.logins",
+				Title:  "Profile login status",
+				Status: setup.CheckStatusWarning,
+				Detail: fmt.Sprintf("The running daemon did not report profile login status: %v", err),
+			})
+		}
+	}
+	if ancestry, ok := daemonAncestryCheck(ctx); ok {
+		checks = append(checks, ancestry)
+	}
+	if args.json {
+		if checks == nil {
+			checks = []setup.DoctorCheck{}
+		}
+		encoded, err := core.SerdeJSONPretty(checks)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(encoded))
+	} else if err := setup.RenderHuman(checks, os.Stdout); err != nil {
+		return err
+	}
+	if setup.AllReady(checks) {
+		return nil
+	}
+	return doctorFailure(args.json)
+}
+
+// daemonAncestryCheck warns about a running host daemon that is a
+// descendant of a session's worker, which stopping that session can stop.
+func daemonAncestryCheck(ctx context.Context) (setup.DoctorCheck, bool) {
+	daemon, err := client.ConnectManagement(ctx)
+	if err != nil {
+		return setup.DoctorCheck{}, false
+	}
+	defer daemon.Close()
+	status, err := daemon.Status(ctx)
+	if err != nil {
+		return setup.DoctorCheck{}, false
+	}
+	identity, err := daemon.Identity(ctx)
+	if err != nil || identity.Placement.Kind != client.DaemonPlacementKindHost {
+		return setup.DoctorCheck{}, false
+	}
+	worker, found := core.FindWorkerAncestor(status.Pid)
+	if !found {
+		return setup.DoctorCheck{}, false
+	}
+	return setup.DoctorCheck{
+		ID:     "daemon.ancestry",
+		Title:  "Daemon ancestry",
+		Status: setup.CheckStatusWarning,
+		Detail: core.DaemonAncestryWarning(&worker),
+	}, true
 }
 
 // doctorFailure is doctor's closing error. The human report already prints
