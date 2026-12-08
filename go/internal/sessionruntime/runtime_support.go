@@ -358,6 +358,13 @@ func (r *MpscReceiver[T]) TryRecv() (value T, ok bool, closed bool) {
 	return value, false, st.closed
 }
 
+// Len is the number of queued values (`Receiver::len`).
+func (r *MpscReceiver[T]) Len() int {
+	r.state.mu.Lock()
+	defer r.state.mu.Unlock()
+	return len(r.state.queue)
+}
+
 // Close stops further sends; values already queued stay receivable
 // (`Receiver::close`). Dropping the receiver is Close.
 func (r *MpscReceiver[T]) Close() {

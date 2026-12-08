@@ -1285,6 +1285,7 @@ mod tests {
                 user: Some("build".into()),
                 identity_file: None,
                 extra_args: Vec::new(),
+                os: Default::default(),
             },
             workspace_prefix: PathBuf::from(".local/share/mjolnir/workspaces"),
             build_cache: Some(TargetBuildCache::default()),

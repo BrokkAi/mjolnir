@@ -111,6 +111,7 @@ impl WorkerUpgradeCoordinator {
         let coordinator_gate = gate.clone();
         let supervisor = mj_core::runtime::spawn(async move {
             let mut policies = BTreeMap::<String, PolicyState>::new();
+            let mut windows_skipped = std::collections::BTreeSet::<String>::new();
             let mut attempts = JoinSet::new();
             let mut closing = false;
             loop {
@@ -122,6 +123,14 @@ impl WorkerUpgradeCoordinator {
                     observed = observations_rx.recv(), if !closing => {
                         let Some(observation) = observed else { coordinator_gate.close(); closing = true; continue; };
                         let session_id = observation.session.id.clone();
+                        // A Windows worker is never replaced in place, so
+                        // nothing here prepares or reserves it.
+                        if observation.session.target_runtime.as_deref().is_some_and(|runtime| runtime.host_os().is_windows()) {
+                            if windows_skipped.insert(session_id.clone()) {
+                                tracing::info!(%session_id, "worker upgrade skipped: replacing a worker on a Windows target is not yet supported");
+                            }
+                            continue;
+                        }
                         let policy = policies.entry(session_id.clone()).or_default();
                         policy.observe(&observation);
                         if !policy.due(&observation, Utc::now()) {

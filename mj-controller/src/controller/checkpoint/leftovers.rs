@@ -713,6 +713,7 @@ mod tests {
             ssh: mj_core::targets::SshTarget {
                 destination: destination.into(),
                 ssh_args: Vec::new(),
+                os: Default::default(),
             },
             workspace: "/work".into(),
             worker_id: None,

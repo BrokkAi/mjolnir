@@ -239,6 +239,21 @@ exit "$status""#;
                     .purpose("stop the remote worker and remove its exact host-bare state")
             })
         }
+        TargetLocator::SshBare { ssh, workspace, .. } if ssh.os.is_windows() => {
+            // The private workspace, worker root and profile home only: the
+            // attached repository of a direct checkout is never named here.
+            windows_cleanup_command(
+                ssh,
+                &session_worker_root,
+                &[
+                    workspace,
+                    &session_worker_root,
+                    &super::profile_home::session_profile_root(locator, session_id),
+                ],
+                stopped.is_none(),
+            )
+            .into()
+        }
         TargetLocator::SshBare { ssh, workspace, .. } => {
             // Same ordering constraint as the local bare target: stop the
             // daemon before deleting the root it keeps writing to.
@@ -291,6 +306,7 @@ fn borrowed_worker_cleanup_plan_scoped(
     stopped: Option<&dyn StoppedWorkerProof>,
 ) -> Result<WorkerControlPlan> {
     verify_locator(locator, child_session_id)?;
+    ensure_not_windows(locator, "cleaning up a sub-agent worker")?;
     let worker_root = worker_root(locator, child_session_id)?;
     let script = stopped
         .map(|_| ControlScript::without_control(String::new()))
@@ -831,7 +847,7 @@ esac
 /// This authority does not assert containment of arbitrary detached writers.
 pub struct StoppedCleanupPlan<P> {
     _proof: P,
-    plan: WorkerControlPlan,
+    pub(super) plan: WorkerControlPlan,
 }
 
 /// Proof that the managed Stop of one exact worker completed and that its

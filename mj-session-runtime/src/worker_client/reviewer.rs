@@ -220,18 +220,30 @@ impl RelayClient {
     pub async fn claim_subagent_requests(
         &mut self,
         request_ids: Vec<String>,
-    ) -> Result<(Vec<String>, Vec<String>)> {
+    ) -> Result<(
+        Vec<String>,
+        Vec<String>,
+        Option<Vec<String>>,
+        std::collections::BTreeMap<String, String>,
+    )> {
         let payload = self
             .call(RelayRequest::ClaimSubagentRequests { request_ids })
             .await?;
         let RelayResponsePayload::SubagentRequestsClaimed {
             claimed,
             peer_accepted_request_ids,
+            peer_may_have_delivered_request_ids,
+            peer_event_keys,
         } = payload
         else {
             bail!("relay returned an unexpected sub-agent claim response");
         };
-        Ok((claimed, peer_accepted_request_ids))
+        Ok((
+            claimed,
+            peer_accepted_request_ids,
+            peer_may_have_delivered_request_ids,
+            peer_event_keys,
+        ))
     }
 
     pub async fn subagent_requests(&mut self) -> Result<SubagentQueueSnapshot> {

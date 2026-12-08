@@ -200,6 +200,7 @@ struct PendingNativeResume {
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) struct ReportableLocalFinish {
+    pub source: mj_core::state::handback_machine::FinishSource,
     pub start_position: u64,
     pub completed_ordinal: u64,
     /// The relay command whose turn this was: the outer prompt when a steer
@@ -262,13 +263,13 @@ impl LocalTurnReport {
         self.segment_message_id = None;
     }
 
-    fn last_message(&self) -> Option<String> {
+    fn last_message(&self) -> Option<&str> {
         let text = if self.segment.trim().is_empty() {
             &self.last_segment
         } else {
             &self.segment
         };
-        (!text.trim().is_empty()).then(|| text.clone())
+        (!text.trim().is_empty()).then_some(text.as_str())
     }
 }
 

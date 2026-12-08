@@ -1,0 +1,658 @@
+// Port of the tests of mj-daemon/src/pollers/tests.rs that exercise
+// pollers/capacity.rs.
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+func TestGoldenAwsCapacityAggregatesRealProbeRowsAndRejectsOverflow(t *testing.T) {
+	// These are the key/value rows emitted by the EC2 capacity probe script.
+	first, err := targets.ParseAWSAllocatedCapacity(
+		[]byte("memory.total=17179869184\nlogical.cores=4\ndisk.total=42949672960\n"),
+		"i-0123456789abcdef0",
+	)
+	if err != nil {
+		t.Fatalf("first EC2 probe row: %v", err)
+	}
+	second, err := targets.ParseAWSAllocatedCapacity(
+		[]byte("memory.total=34359738368\nlogical.cores=8\ndisk.total=85899345920\n"),
+		"i-0abcdef0123456789",
+	)
+	if err != nil {
+		t.Fatalf("second EC2 probe row: %v", err)
+	}
+	aggregate, err := AggregateAwsCapacity([]core.DeploymentCapacityUsage{first, second})
+	if err != nil {
+		t.Fatalf("fleet capacity totals: %v", err)
+	}
+	disk := uint64(0)
+	if aggregate.DiskTotalBytes != nil {
+		disk = *aggregate.DiskTotalBytes
+	}
+	cpu := "unknown"
+	if aggregate.CPUPercent != nil {
+		cpu = fmt.Sprintf("%d%%", *aggregate.CPUPercent)
+	}
+	rendered := fmt.Sprintf("Fleet memory: %d bytes\nFleet logical cores: %d\nFleet disk: %d bytes\nCPU usage: %s\nMemory used: %d bytes\nStorage samples: %d",
+		aggregate.MemoryTotalBytes,
+		aggregate.LogicalCores,
+		disk,
+		cpu,
+		aggregate.MemoryUsedBytes,
+		len(aggregate.Storage),
+	)
+	core.AssertGolden(t, "testdata", "aws-capacity-aggregate", rendered)
+
+	usage := func(memoryTotalBytes, logicalCores, diskTotalBytes uint64) core.DeploymentCapacityUsage {
+		return core.DeploymentCapacityUsage{
+			MemoryTotalBytes: memoryTotalBytes,
+			LogicalCores:     logicalCores,
+			DiskTotalBytes:   &diskTotalBytes,
+			Storage:          []core.HostStorageSample{},
+		}
+	}
+	for _, test := range []struct {
+		samples  []core.DeploymentCapacityUsage
+		expected string
+	}{
+		{[]core.DeploymentCapacityUsage{usage(math.MaxUint64, 0, 0), usage(1, 0, 0)}, "aggregate EC2 RAM overflow"},
+		{[]core.DeploymentCapacityUsage{usage(0, math.MaxUint64, 0), usage(0, 1, 0)}, "aggregate EC2 core count overflow"},
+		{[]core.DeploymentCapacityUsage{usage(0, 0, math.MaxUint64), usage(0, 0, 1)}, "aggregate EC2 disk overflow"},
+	} {
+		_, err := AggregateAwsCapacity(test.samples)
+		if err == nil {
+			t.Fatalf("overflow must not wrap: %s", test.expected)
+		}
+		if err.Error() != test.expected {
+			t.Fatalf("error = %q, want %q", err.Error(), test.expected)
+		}
+	}
+}
+
+// capacityProbeResult is what a test finishes a probe with: Rust's
+// `Result<Option<DeploymentCapacityUsage>>`.
+type capacityProbeResult struct {
+	usage *core.DeploymentCapacityUsage
+	err   error
+}
+
+type pendingCapacityProbe struct {
+	target core.DeploymentCapacityTarget
+	finish *sessionruntime.OneshotSender[capacityProbeResult]
+}
+
+type capacityPollerFixture struct {
+	t        *testing.T
+	targets  *sessionruntime.WatchSender[capacityProbeSet]
+	triggers sessionruntime.MpscSender[struct{}]
+	updates  *sessionruntime.MpscReceiver[capacityPollUpdate]
+	started  *core.Unbounded[pendingCapacityProbe]
+}
+
+func newCapacityPollerFixture(t *testing.T) *capacityPollerFixture {
+	t.Helper()
+	started := core.NewUnbounded[pendingCapacityProbe]()
+	targets, triggers, updates := spawnCapacityPollerWith(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		finish, result := sessionruntime.NewOneshot[capacityProbeResult]()
+		// A probe the poller drops (aborts) drops its receiver.
+		defer result.Drop()
+		if err := started.Send(pendingCapacityProbe{target: target, finish: finish}); err != nil {
+			panic(err)
+		}
+		finished, err := result.Recv(ctx)
+		if err != nil {
+			return core.DeploymentCapacityUsage{}, false, fmt.Errorf("test probe completion dropped: %w", err)
+		}
+		if finished.err != nil {
+			return core.DeploymentCapacityUsage{}, false, finished.err
+		}
+		if finished.usage == nil {
+			return core.DeploymentCapacityUsage{}, false, nil
+		}
+		return *finished.usage, true, nil
+	})
+	fixture := &capacityPollerFixture{t: t, targets: targets, triggers: triggers, updates: updates, started: started}
+	t.Cleanup(fixture.close)
+	return fixture
+}
+
+// close ends the poller, as dropping the fixture's senders does.
+func (f *capacityPollerFixture) close() {
+	f.targets.Close()
+	f.updates.Close()
+}
+
+func (f *capacityPollerFixture) publishTargets(targets []core.DeploymentCapacityTarget) {
+	f.targets.SendModify(func(inputs *capacityProbeSet) { inputs.targets = targets })
+}
+
+func (f *capacityPollerFixture) assertNoStart() {
+	f.t.Helper()
+	time.Sleep(time.Millisecond)
+	if probe, ok, _ := f.started.TryRecv(); ok {
+		f.t.Fatalf("a probe started: %+v", probe.target)
+	}
+}
+
+func (f *capacityPollerFixture) nextStart() pendingCapacityProbe {
+	f.t.Helper()
+	probe, ok := f.started.Recv(context.Background())
+	if !ok {
+		f.t.Fatal("the started feed ended")
+	}
+	return probe
+}
+
+func (f *capacityPollerFixture) nextUpdate() capacityPollUpdate {
+	f.t.Helper()
+	update, ok := f.updates.Recv(context.Background())
+	if !ok {
+		f.t.Fatal("the poller's updates ended")
+	}
+	return update
+}
+
+func (f *capacityPollerFixture) assertNoUpdate(message string) {
+	f.t.Helper()
+	if update, ok, _ := f.updates.TryRecv(); ok {
+		f.t.Fatalf("%s: %+v", message, update)
+	}
+}
+
+func (p pendingCapacityProbe) finishWith(result capacityProbeResult) {
+	if !p.finish.Send(result) {
+		panic("the probe's receiver is gone")
+	}
+}
+
+func capacityTarget(id string) core.DeploymentCapacityTarget {
+	return core.DeploymentCapacityTarget{
+		ID:        id,
+		Host:      id,
+		TargetIDs: []string{id},
+		Kind:      core.DeploymentCapacityKindHost,
+		Local:     true,
+		Probes:    []core.CommandSpec{},
+	}
+}
+
+func requireSameTarget(t *testing.T, got, want core.DeploymentCapacityTarget) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("target = %+v, want %+v", got, want)
+	}
+}
+
+func TestARefreshRequestIsAnsweredOnlyByAProbeThatStartedAfterIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newCapacityPollerFixture(t)
+		target := capacityTarget("local")
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		// A scheduled probe is already running when Refresh rebuilds the paths.
+		running := fixture.nextStart()
+		target.LocalStoragePaths = []string{"new-cache-filesystem"}
+		fixture.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}, refreshGeneration: 1})
+		fixture.assertNoStart()
+		running.finishWith(capacityProbeResult{})
+		// A result for obsolete paths cannot answer the request. The poller
+		// starts the follow-up immediately, with the new paths.
+		followUp := fixture.nextStart()
+		requireSameTarget(t, followUp.target, target)
+		fixture.assertNoUpdate("a result for obsolete paths was published")
+		// A second refresh keeps the same paths but still requires a new sample.
+		fixture.targets.SendModify(func(inputs *capacityProbeSet) { inputs.refreshGeneration = 2 })
+		fixture.assertNoStart()
+		followUp.finishWith(capacityProbeResult{})
+		if got := fixture.nextUpdate().RefreshGeneration; got != 1 {
+			t.Fatalf("refresh generation = %d, want 1", got)
+		}
+		fixture.nextStart().finishWith(capacityProbeResult{})
+		if got := fixture.nextUpdate().RefreshGeneration; got != 2 {
+			t.Fatalf("refresh generation = %d, want 2", got)
+		}
+		fixture.assertNoStart()
+	})
+}
+
+// Hard-won: 2d2476348: a disk-full wake could start a probe with obsolete inputs.
+func TestCapacityCoReadyDiskWakeAndRefreshUseTheLatestPaths(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Let the runtime choose either ready branch. The first probe must use
+		// the new definitions regardless of which branch wins.
+		for range 32 {
+			fixture := newCapacityPollerFixture(t)
+			target := capacityTarget("local")
+			fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+			fixture.nextStart().finishWith(capacityProbeResult{})
+			fixture.nextUpdate()
+
+			target.LocalStoragePaths = []string{"new-cache-filesystem"}
+			fixture.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}, refreshGeneration: 1})
+			if err := fixture.triggers.TrySend(struct{}{}); err != nil {
+				t.Fatal(err)
+			}
+			refreshed := fixture.nextStart()
+			requireSameTarget(t, refreshed.target, target)
+			refreshed.finishWith(capacityProbeResult{})
+			if got := fixture.nextUpdate().RefreshGeneration; got != 1 {
+				t.Fatalf("refresh generation = %d, want 1", got)
+			}
+			fixture.close()
+			synctest.Wait()
+		}
+	})
+}
+
+func TestCapacitySamplesFollowTimerAndManualRefreshNotUnchangedPublications(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newCapacityPollerFixture(t)
+		targets := []core.DeploymentCapacityTarget{capacityTarget("local")}
+		fixture.publishTargets(targets)
+		fixture.nextStart().finishWith(capacityProbeResult{})
+		if update := fixture.nextUpdate(); update.Result.Err != nil {
+			t.Fatalf("probe failed: %v", update.Result.Err)
+		}
+
+		fixture.publishTargets(targets)
+		fixture.assertNoStart()
+		time.Sleep(29 * time.Second)
+		fixture.assertNoStart()
+		time.Sleep(time.Second)
+		fixture.nextStart().finishWith(capacityProbeResult{})
+		if update := fixture.nextUpdate(); update.Result.Err != nil {
+			t.Fatalf("probe failed: %v", update.Result.Err)
+		}
+
+		fixture.targets.SendModify(func(inputs *capacityProbeSet) { inputs.refreshGeneration = 1 })
+		fixture.nextStart().finishWith(capacityProbeResult{})
+		if update := fixture.nextUpdate(); update.Result.Err != nil {
+			t.Fatalf("probe failed: %v", update.Result.Err)
+		}
+		fixture.assertNoStart()
+	})
+}
+
+func TestCapacityBusyTargetsCoalesceRequestsWithoutBlockingOtherTargets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newCapacityPollerFixture(t)
+		firstTarget := capacityTarget("first")
+		fixture.publishTargets([]core.DeploymentCapacityTarget{firstTarget})
+		first := fixture.nextStart()
+		fixture.publishTargets([]core.DeploymentCapacityTarget{firstTarget, capacityTarget("second")})
+		second := fixture.nextStart()
+		if second.target.ID != "second" {
+			t.Fatalf("second target = %q", second.target.ID)
+		}
+
+		requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+		fixture.assertNoStart()
+		time.Sleep(CapacityPollInterval)
+		fixture.assertNoStart()
+		first.finishWith(capacityProbeResult{})
+		second.finishWith(capacityProbeResult{})
+		for range 2 {
+			if update := fixture.nextUpdate(); update.Result.Err != nil {
+				t.Fatalf("probe failed: %v", update.Result.Err)
+			}
+		}
+		fixture.assertNoStart()
+	})
+}
+
+func TestCapacityChangedTargetsGetOneFollowUpAndRemovedResultsAreDiscarded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newCapacityPollerFixture(t)
+		target := capacityTarget("local")
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		first := fixture.nextStart()
+		target.Host = "new-host"
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		fixture.assertNoStart()
+		first.finishWith(capacityProbeResult{})
+		changed := fixture.nextStart()
+		requireSameTarget(t, changed.target, target)
+		fixture.assertNoUpdate("old configuration result escaped")
+		changed.finishWith(capacityProbeResult{err: errors.New("new host unavailable")})
+		if err := fixture.nextUpdate().Result.Err; err == nil || !strings.Contains(err.Error(), "new host unavailable") {
+			t.Fatalf("result error = %v", err)
+		}
+
+		requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+		removed := fixture.nextStart()
+		fixture.publishTargets(nil)
+		fixture.assertNoStart()
+		removed.finishWith(capacityProbeResult{})
+		time.Sleep(time.Millisecond)
+		fixture.assertNoUpdate("a removed target's result was published")
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		last := fixture.nextStart()
+		fixture.updates.Close()
+		<-last.finish.Closed()
+	})
+}
+
+func TestCapacityProbePanicsAreReportedAndDoNotPreventRetry(t *testing.T) {
+	var first atomic.Bool
+	first.Store(true)
+	targetsTx, triggers, updates := spawnCapacityPollerWith(func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		if first.Swap(false) {
+			panic("test capacity probe panic")
+		}
+		return core.DeploymentCapacityUsage{}, false, nil
+	})
+	t.Cleanup(func() {
+		targetsTx.Close()
+		updates.Close()
+	})
+	targetsTx.SendModify(func(inputs *capacityProbeSet) {
+		inputs.targets = []core.DeploymentCapacityTarget{capacityTarget("local")}
+	})
+	failure, ok := updates.Recv(context.Background())
+	if !ok {
+		t.Fatal("the poller's updates ended")
+	}
+	if failure.target.ID != "local" {
+		t.Fatalf("failed target = %q", failure.target.ID)
+	}
+	if failure.Result.Err == nil || !strings.Contains(failure.Result.Err.Error(), "test capacity probe panic") {
+		t.Fatalf("result error = %v", failure.Result.Err)
+	}
+	requireNoError(t, triggers.Send(context.Background(), struct{}{}))
+	retried, ok := updates.Recv(context.Background())
+	if !ok {
+		t.Fatal("the poller's updates ended")
+	}
+	if retried.Result.Err != nil {
+		t.Fatalf("the retry failed: %v", retried.Result.Err)
+	}
+}
+
+func TestCapacityResultsAreRevalidatedAfterOutputBackpressure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newCapacityPollerFixture(t)
+		targets := make([]core.DeploymentCapacityTarget, 0, 65)
+		for id := range 65 {
+			targets = append(targets, capacityTarget(fmt.Sprint(id)))
+		}
+		fixture.publishTargets(targets)
+		pending := make([]pendingCapacityProbe, 0, 65)
+		for range 65 {
+			pending = append(pending, fixture.nextStart())
+		}
+		last := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		lastID := last.target.ID
+		for _, probe := range pending {
+			probe.finishWith(capacityProbeResult{})
+		}
+		fixture.assertNoStart()
+		if got := fixture.updates.Len(); got != 64 {
+			t.Fatalf("queued updates = %d, want 64", got)
+		}
+		last.finishWith(capacityProbeResult{})
+		fixture.assertNoStart()
+
+		for index := range targets {
+			if targets[index].ID == lastID {
+				targets[index].Host = "changed"
+				break
+			}
+		}
+		fixture.publishTargets(targets)
+		for range 64 {
+			if update := fixture.nextUpdate(); update.target.ID == lastID {
+				t.Fatalf("the blocked result escaped: %q", update.target.ID)
+			}
+		}
+		changed := fixture.nextStart()
+		if changed.target.ID != lastID {
+			t.Fatalf("follow-up target = %q, want %q", changed.target.ID, lastID)
+		}
+		if changed.target.Host != "changed" {
+			t.Fatalf("follow-up host = %q", changed.target.Host)
+		}
+		fixture.assertNoUpdate("stale blocked result escaped")
+		changed.finishWith(capacityProbeResult{})
+		if got := fixture.nextUpdate().target.ID; got != lastID {
+			t.Fatalf("update target = %q, want %q", got, lastID)
+		}
+		fixture.assertNoStart()
+	})
+}
+
+// Launch finding R3-5: while SSH-bare sessions were starting, the capacity
+// probe was refused a session on a shared connection ("Session open refused
+// by peer", MaxSessions) and failed without a retry, where the relay and
+// every executor-run ssh command retry. The command never ran, so it is
+// retried; a probe that fails for its own reasons is not.
+//
+// Hard-won: 1b36c736: SSH MaxSessions refusal abandoned capacity probing for the session
+func TestACapacityProbeRefusedASharedSessionIsRetried(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust compiles this test for Unix only")
+	}
+	delay := 5 * time.Millisecond
+	core.SetSSHRetryBackoffForTest(&delay)
+	t.Cleanup(func() { core.SetSSHRetryBackoffForTest(nil) })
+	directory := t.TempDir()
+	probe := func(name, refusal string, exit int) (core.CommandSpec, string) {
+		counter := filepath.Join(directory, name)
+		script := fmt.Sprintf(`
+count=$(cat %[1]s 2>/dev/null || echo 0)
+echo $((count + 1)) > %[1]s
+if [ "$count" -eq 0 ]; then
+  echo '%[2]s' >&2
+  exit %[3]d
+fi
+echo sampled
+`, counter, refusal, exit)
+		command := core.NewCommandSpec("sh", []string{"-c", script}).
+			WithSSHDestination("ubuntu@203.0.113.9").
+			WithPurpose("sample deployment host capacity")
+		return command, counter
+	}
+	attempts := func(counter string) string {
+		contents, err := os.ReadFile(counter)
+		requireNoError(t, err)
+		return strings.TrimSpace(string(contents))
+	}
+
+	command, counter := probe(
+		"refused",
+		"mux_client_request_session: session request failed: Session open refused by peer",
+		255,
+	)
+	output, err := executeResourceCommand(context.Background(), &command)
+	if err != nil {
+		t.Fatalf("a refused session is retried, not reported as a failed probe: %v", err)
+	}
+	if string(output.Stdout) != "sampled\n" {
+		t.Fatalf("stdout = %q", output.Stdout)
+	}
+	if got := attempts(counter); got != "2" {
+		t.Fatalf("attempts = %s, want 2", got)
+	}
+
+	command, counter = probe("broken", "sh: free: not found", 1)
+	if _, err := executeResourceCommand(context.Background(), &command); err == nil {
+		t.Fatal("a probe that fails by itself is reported")
+	}
+	if got := attempts(counter); got != "1" {
+		t.Fatalf("attempts = %s, want 1", got)
+	}
+}
+
+func TestCapacityTimeoutRetainsBlockingSampleUntilItExits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		finish := make(chan struct{})
+		defer close(finish)
+		sample := core.Spawn(func() sessionruntime.Result[core.DeploymentCapacityUsage] {
+			usage, err := collectLocalCapacityWith(context.Background(), func() (core.DeploymentCapacityUsage, error) {
+				close(started)
+				// Closing finish on a test failure also releases this goroutine.
+				if _, ok := <-finish; !ok {
+					return core.DeploymentCapacityUsage{}, errors.New("test sample was cancelled")
+				}
+				cpu := uint8(10)
+				return core.DeploymentCapacityUsage{
+					CPUPercent:       &cpu,
+					MemoryUsedBytes:  1,
+					MemoryTotalBytes: 2,
+					LogicalCores:     4,
+					Storage:          []core.HostStorageSample{},
+				}, nil
+			})
+			return sessionruntime.Result[core.DeploymentCapacityUsage]{Value: usage, Err: err}
+		})
+		<-started
+		time.Sleep(resourcePollTimeout + time.Second)
+		synctest.Wait()
+		select {
+		case <-sample.Done():
+			t.Fatal("timeout released a still-running blocking sample")
+		default:
+		}
+		finish <- struct{}{}
+		result, err := sample.Join(context.Background())
+		requireNoError(t, err)
+		if result.Err == nil || !strings.Contains(result.Err.Error(), "timed out") {
+			t.Fatalf("result error = %v, want a timeout", result.Err)
+		}
+	})
+}
+
+func TestCapacitySessionPathsPreserveCadenceAndInflightRefreshes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newCapacityPollerFixture(t)
+		target := capacityTarget("host")
+		target.StableIdentity = &core.HostCapacityIdentity{
+			Connections:        []core.HostCapacityConnection{},
+			LocalTemplatePaths: []string{"/template"},
+		}
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		initial := fixture.nextStart()
+		initial.finishWith(capacityProbeResult{})
+		fixture.nextUpdate()
+
+		target.LocalStoragePaths = append(append([]string{}, target.LocalStoragePaths...), "/session-one")
+		target.Probes = append(append([]core.CommandSpec{}, target.Probes...), core.NewCommandSpec("session-one", []string{}))
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		fixture.assertNoStart()
+		time.Sleep(30 * time.Second)
+		periodic := fixture.nextStart()
+		requireSameTarget(t, periodic.target, target)
+
+		target.LocalStoragePaths = append(append([]string{}, target.LocalStoragePaths...), "/session-two")
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		fixture.assertNoStart()
+		periodic.finishWith(capacityProbeResult{})
+		if update := fixture.nextUpdate(); update.Result.Err != nil {
+			t.Fatalf("probe failed: %v", update.Result.Err)
+		}
+		fixture.assertNoStart()
+
+		requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+		old := fixture.nextStart()
+		requireSameTarget(t, old.target, target)
+		fixture.targets.SendModify(func(inputs *capacityProbeSet) { inputs.refreshGeneration = 1 })
+		fixture.assertNoStart()
+		target.LocalStoragePaths = append(append([]string{}, target.LocalStoragePaths...), "/session-three")
+		target.Probes = append(append([]core.CommandSpec{}, target.Probes...), core.NewCommandSpec("session-three", []string{}))
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		fixture.assertNoStart()
+		old.finishWith(capacityProbeResult{})
+		if got := fixture.nextUpdate().RefreshGeneration; got != 0 {
+			t.Fatalf("refresh generation = %d, want 0", got)
+		}
+		followUp := fixture.nextStart()
+		requireSameTarget(t, followUp.target, target)
+		followUp.finishWith(capacityProbeResult{})
+		if got := fixture.nextUpdate().RefreshGeneration; got != 1 {
+			t.Fatalf("refresh generation = %d, want 1", got)
+		}
+		fixture.assertNoStart()
+
+		// A changed template starts immediately when idle.
+		identity := *target.StableIdentity
+		identity.LocalTemplatePaths = append(append([]string{}, identity.LocalTemplatePaths...), "/new-template")
+		target.StableIdentity = &identity
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		obsolete := fixture.nextStart()
+		newer := *target.StableIdentity
+		newer.LocalTemplatePaths = append(append([]string{}, newer.LocalTemplatePaths...), "/newer-template")
+		target.StableIdentity = &newer
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		fixture.assertNoStart()
+		obsolete.finishWith(capacityProbeResult{})
+		replacement := fixture.nextStart()
+		requireSameTarget(t, replacement.target, target)
+		fixture.assertNoUpdate("a result for the obsolete template escaped")
+		replacement.finishWith(capacityProbeResult{})
+		requireSameTarget(t, fixture.nextUpdate().target, target)
+		fixture.assertNoStart()
+	})
+}
+
+func TestCapacitySessionPathPublicationDuringBackpressureKeepsRefreshFollowup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newCapacityPollerFixture(t)
+		target := capacityTarget("host")
+		target.StableIdentity = &core.HostCapacityIdentity{
+			Connections:        []core.HostCapacityConnection{},
+			LocalTemplatePaths: []string{"/template"},
+		}
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		// Fill the poller's 64-entry output channel, leaving the next completion
+		// waiting on reserve() so its latest watch value is read after publication.
+		for index := range 64 {
+			if index != 0 {
+				requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+			}
+			fixture.nextStart().finishWith(capacityProbeResult{})
+			fixture.assertNoStart()
+		}
+		if got := fixture.updates.Len(); got != 64 {
+			t.Fatalf("queued updates = %d, want 64", got)
+		}
+		requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+		old := fixture.nextStart()
+		fixture.targets.SendModify(func(inputs *capacityProbeSet) { inputs.refreshGeneration = 1 })
+		fixture.assertNoStart()
+		old.finishWith(capacityProbeResult{})
+		fixture.assertNoStart()
+		target.LocalStoragePaths = append(append([]string{}, target.LocalStoragePaths...), "/newest-session")
+		fixture.publishTargets([]core.DeploymentCapacityTarget{target})
+		for range 64 {
+			fixture.nextUpdate()
+		}
+		if got := fixture.nextUpdate().RefreshGeneration; got != 0 {
+			t.Fatalf("refresh generation = %d, want 0", got)
+		}
+		followUp := fixture.nextStart()
+		requireSameTarget(t, followUp.target, target)
+		followUp.finishWith(capacityProbeResult{})
+		if got := fixture.nextUpdate().RefreshGeneration; got != 1 {
+			t.Fatalf("refresh generation = %d, want 1", got)
+		}
+		fixture.assertNoStart()
+	})
+}

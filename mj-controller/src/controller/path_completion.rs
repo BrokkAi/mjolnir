@@ -42,6 +42,12 @@ impl Controller {
             }
             CompletionHost::Machine(machine) => CacheHost::for_path_machine(machine)?,
         };
+        // Completion lists directories with a POSIX command, which a Windows
+        // host does not run: it offers no candidates, and the path is checked
+        // when it is entered.
+        if host.ssh().is_some_and(|ssh| ssh.os.is_windows()) {
+            return Ok(PathCompletion::default());
+        }
         let home = if mj_core::path_input::needs_home(Path::new(prefix))? {
             Some(host.home(executor)?)
         } else {
