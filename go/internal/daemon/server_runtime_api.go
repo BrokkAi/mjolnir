@@ -1275,11 +1275,193 @@ func (a *ApiBackend) handbackReview(ctx context.Context, requester string, reque
 }
 
 func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSessionID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted bool) core.SubagentToolResult {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::execute_subagent_tool_prepared")
+	outcome, outcomeErr := a.executeSubagentToolInner(ctx, parentSessionID, &request, prepared, handbackReview, peerAccepted)
+	var childSessionID, kind string
+	switch action := request.Action.(type) {
+	case core.SubagentToolActionSendInput:
+		childSessionID, kind = action.ChildSessionID, "input"
+	case core.SubagentToolActionSendMessage:
+		childSessionID, kind = action.ChildSessionID, "message"
+	}
+	if kind != "" {
+		var value *jsonvalue.Object
+		isError := false
+		if outcomeErr != nil {
+			isError = true
+			via := "turn"
+			var failure *inputDeliveryFailure
+			if errors.As(outcomeErr, &failure) {
+				via = failure.Via
+			}
+			value = &jsonvalue.Object{
+				{Key: "status", Value: "failed"},
+				{Key: "via", Value: via},
+				{Key: "error", Value: errorChainText(outcomeErr)},
+			}
+		} else {
+			value = apiValueObject(outcome)
+		}
+		resultSessionID := childSessionID
+		if kind == "message" && !isError {
+			if member, found := value.Get("child_session_id"); found {
+				if text, ok := member.(string); ok {
+					resultSessionID = text
+				}
+			} else if member, found := value.Get("session_id"); found {
+				if text, ok := member.(string); ok {
+					resultSessionID = text
+				}
+			}
+		}
+		value.Set("child_session_id", resultSessionID)
+		value.Set("request_id", request.RequestID)
+		value.Set("created_at_ms", request.CreatedAtMs)
+		value.Set("kind", kind)
+		message, err := core.SerdeJSON(value)
+		if err != nil {
+			panic(fmt.Sprintf("a JSON value always encodes: %v", err))
+		}
+		return core.SubagentToolResult{
+			RequestID:     request.RequestID,
+			CompletedAtMs: core.EpochMillis(),
+			IsError:       isError,
+			Message:       string(message),
+		}
+	}
+	if outcomeErr != nil {
+		return core.SubagentToolResult{
+			RequestID:     request.RequestID,
+			CompletedAtMs: core.EpochMillis(),
+			IsError:       true,
+			Message:       errorChainText(outcomeErr),
+		}
+	}
+	message, err := core.SerdeJSONPretty(outcome)
+	if err != nil {
+		compact, compactErr := core.SerdeJSON(outcome)
+		if compactErr != nil {
+			panic(fmt.Sprintf("a JSON value always encodes: %v", compactErr))
+		}
+		message = compact
+	}
+	return core.SubagentToolResult{
+		RequestID:     request.RequestID,
+		CompletedAtMs: core.EpochMillis(),
+		IsError:       false,
+		Message:       string(message),
+	}
 }
 
 func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSessionID string, request *core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted bool) (any, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::execute_subagent_tool_inner")
+	requestCreatedAtMs := request.CreatedAtMs
+	switch action := request.Action.(type) {
+	case core.SubagentToolActionSubscribeGithub:
+		return a.exports.SubscribeGithub(ctx, parentSessionID, action.Target, requestCreatedAtMs)
+	case core.SubagentToolActionFetch:
+		return a.executeFetch(ctx, parentSessionID, &action)
+	case core.SubagentToolActionRequestReview:
+		return a.exports.RequestReview(ctx, parentSessionID, action.Paths)
+	case core.SubagentToolActionAskOracle:
+		return a.askOracle(ctx, parentSessionID, request, prepared, action.Message)
+	case core.SubagentToolActionOverrideReview:
+		return a.exports.OverrideReview(ctx, parentSessionID, action.Path, action.Overrides)
+	case core.SubagentToolActionSetReviewBaseline:
+		return a.exports.SetReviewBaseline(ctx, parentSessionID, action.Commit, action.Path)
+	case core.SubagentToolActionListProfiles:
+		return nil, errors.New("list_profiles is no longer available")
+	case core.SubagentToolActionSpawn:
+		return a.executeSpawn(ctx, parentSessionID, request, prepared, &action)
+	case core.SubagentToolActionSpawnOrchestrator:
+		relation, err := a.exports.SpawnOrchestrator(ctx, parentSessionID, *request, prepared)
+		if err != nil {
+			return nil, err
+		}
+		return jsonvalue.Object{
+			{Key: "child_session_id", Value: relation.ChildSessionID},
+			{Key: "task_name", Value: relation.TaskName},
+			{Key: "name", Value: relation.TaskName},
+			{Key: "profile_id", Value: relation.ProfileID},
+			{Key: "model", Value: optionalValue(relation.Model)},
+			{Key: "effort", Value: optionalValue(relation.Effort)},
+		}, nil
+	case core.SubagentToolActionListTargets:
+		projection, found, err := a.exports.RuntimeProjection()
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, errors.New("target listing is unavailable")
+		}
+		return listTargets(&projection, parentSessionID, core.EpochSeconds())
+	case core.SubagentToolActionListAgents:
+		return a.executeListAgents(ctx, parentSessionID)
+	case core.SubagentToolActionSendInput:
+		if err := a.requireOwnedChild(ctx, parentSessionID, action.ChildSessionID); err != nil {
+			return nil, err
+		}
+		delivery, err := a.deliverToOwnChild(ctx, action.ChildSessionID, action.Message, request.RequestID, requestCreatedAtMs, peerAccepted)
+		if err != nil {
+			return nil, err
+		}
+		if delivery.TurnID != nil {
+			child, ordinal := delivery.SessionID, *delivery.TurnID
+			if _, err := apiBlocking(ctx, "record legacy sub-agent prompt", func() (struct{}, error) {
+				return struct{}{}, store.RecordSubagentPrompt(child, ordinal)
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return subagentMessageResult(ctx, delivery, request.RequestID)
+	case core.SubagentToolActionSendMessage:
+		delivery, err := a.deliverSessionMessage(ctx, parentSessionID, action.ChildSessionID, action.Message, request.RequestID, requestCreatedAtMs, peerAccepted)
+		if err != nil {
+			return nil, err
+		}
+		return subagentMessageResult(ctx, delivery, request.RequestID)
+	case core.SubagentToolActionLegacyWaitAgents, core.SubagentToolActionLegacyAwaitChildren:
+		return jsonvalue.Object{
+			{Key: "status", Value: "reports_arrive_as_messages"},
+			{Key: "next_action", Value: core.ReportNotificationNextAction},
+		}, nil
+	case core.SubagentToolActionLegacyInterruptAgent:
+		return nil, errors.New("the legacy interrupt action is no longer supported; use send_message")
+	case core.SubagentToolActionCloseAgent:
+		childSessionID, err := a.resolveOwnedChild(ctx, parentSessionID, action.ChildSessionID)
+		if err != nil {
+			return nil, err
+		}
+		ownsEnvironment, err := apiBlocking(ctx, "read child environment ownership", func() (bool, error) {
+			return store.SessionOwnsEnvironment(childSessionID)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if ownsEnvironment {
+			result, err := a.exports.CloseOrchestrator(ctx, childSessionID)
+			if err != nil {
+				return nil, parentUnsealedMoveGuidance(ctx, childSessionID, err)
+			}
+			return result, nil
+		}
+		var closeErr error
+		if prepared != nil {
+			closeErr = a.exports.CloseSubagentRequest(ctx, childSessionID, parentSessionID, request.RequestID)
+		} else {
+			closeErr = a.exports.CloseSubagent(ctx, childSessionID)
+		}
+		if closeErr != nil {
+			return nil, parentUnsealedMoveGuidance(ctx, childSessionID, closeErr)
+		}
+		return jsonvalue.Object{
+			{Key: "child_session_id", Value: childSessionID},
+			{Key: "closed", Value: true},
+		}, nil
+	case core.SubagentToolActionHandback:
+		// The requester is the child itself: only a child's worker serves
+		// this action.
+		return a.executeHandback(ctx, parentSessionID, prepared, handbackReview, &action)
+	}
+	panic(fmt.Sprintf("unhandled sub-agent tool action %T", request.Action))
 }
 
 // Start a parked child's worker again and wait until its session can
@@ -1287,7 +1469,56 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 // running child with no park in progress needs nothing and returns
 // false. A failed wake reports the outcome of the lifecycle operation.
 func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::unpark_child")
+	record, found := a.exports.SessionRecord(childID)
+	parked := (found && record.State == core.SessionStateParked) || a.exports.SubagentParkRunning(childID)
+	if !parked {
+		return false, nil
+	}
+	if _, err := apiBlocking(ctx, "admit parked child restart", func() (struct{}, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return struct{}{}, err
+		}
+		relation, found := loaded.State.Subagents.Get(childID)
+		if !found {
+			return struct{}{}, errors.New("child relationship no longer exists")
+		}
+		return struct{}{}, loaded.EnsureSubagentSlotAvailable(relation.ParentSessionID, &childID)
+	}); err != nil {
+		return false, err
+	}
+	if err := a.exports.UnparkSubagent(ctx, childID); err != nil {
+		detail := "could not start the parked sub-agent again"
+		if record, found := a.exports.SessionRecord(childID); found {
+			switch record.State {
+			case core.SessionStateParked:
+				detail = "could not start the parked sub-agent again; it is still parked, so you can retry"
+			case core.SessionStateRunning:
+				detail = "could not finish starting the sub-agent; an accepted wake remains recoverable"
+			}
+		}
+		return false, fmt.Errorf("%s: %w", detail, err)
+	}
+	if record, found := a.exports.SessionRecord(childID); !found || record.State != core.SessionStateRunning {
+		return false, nil
+	}
+	deadline := time.Now().Add(unparkAttachTimeout)
+	handle, err := a.sessions.WaitForSession(ctx, childID, unparkAttachTimeout)
+	if err != nil {
+		return false, &wakeNotReady{value: fmt.Sprintf("the restarted sub-agent did not reattach: %s", errorChainText(err))}
+	}
+	for {
+		view := handle.View()
+		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
+			return true, nil
+		}
+		if !time.Now().Before(deadline) {
+			return false, &wakeNotReady{value: fmt.Sprintf("the restarted sub-agent was not ready for a prompt within %d seconds", int64(unparkAttachTimeout/time.Second))}
+		}
+		changed, cancel := context.WithTimeout(ctx, startPoll)
+		_, _ = handle.Changed(changed)
+		cancel()
+	}
 }
 
 // What the store and the start tracker say about each of `ids`.
