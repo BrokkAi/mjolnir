@@ -128,51 +128,49 @@ func isReadyAccess(access client.WebViewerAccess) bool {
 // ten-second timeout during a remote provisioning run (issue 1061).
 // Hard-won: #1061: a sessions API request timed out during remote provisioning.
 func TestTheAPIAnswersWhileTheControlLoopTakesALongTurn(t *testing.T) {
-	skipWhenUnported(t, func() {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		address := netip.MustParseAddrPort(listener.Addr().String())
-		options := viewerTestOptions(t, address)
-		options.SetAPIToken("test-api-token")
-		cancel := options.ShutdownCancel
-		viewer := viewerServerSpawn(func(ctx context.Context) error {
-			return server.RunServerOnListener(ctx, options, listener)
-		})
-
-		busy := make(chan struct{})
-		// A turn that occupies its task for far longer than the client waits.
-		control := make(chan struct{})
-		go func() {
-			close(busy)
-			time.Sleep(3 * time.Second)
-			close(control)
-		}()
-		response := make(chan string, 1)
-		go func() {
-			<-busy
-			response <- viewerAPIResponse(t, address, time.Second)
-		}()
-
-		// The same composition `run_server` uses: whatever the control loop is
-		// doing, the server keeps its own schedule.
-		stopped := make(chan error, 1)
-		go func() { stopped <- viewer.stopped(context.Background()) }()
-		select {
-		case err := <-stopped:
-			t.Fatalf("the viewer stopped early: %v", err)
-		case <-control:
-		}
-		got := <-response
-		if !strings.HasPrefix(got, "HTTP/1.1 200") {
-			t.Fatalf("the sessions list must answer during a long control-loop turn: %s", got)
-		}
-		if !strings.Contains(got, "\"sessions\"") {
-			t.Fatal(got)
-		}
-		cancel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := netip.MustParseAddrPort(listener.Addr().String())
+	options := viewerTestOptions(t, address)
+	options.SetAPIToken("test-api-token")
+	cancel := options.ShutdownCancel
+	viewer := viewerServerSpawn(func(ctx context.Context) error {
+		return server.RunServerOnListener(ctx, options, listener)
 	})
+
+	busy := make(chan struct{})
+	// A turn that occupies its task for far longer than the client waits.
+	control := make(chan struct{})
+	go func() {
+		close(busy)
+		time.Sleep(3 * time.Second)
+		close(control)
+	}()
+	response := make(chan string, 1)
+	go func() {
+		<-busy
+		response <- viewerAPIResponse(t, address, time.Second)
+	}()
+
+	// The same composition `run_server` uses: whatever the control loop is
+	// doing, the server keeps its own schedule.
+	stopped := make(chan error, 1)
+	go func() { stopped <- viewer.stopped(context.Background()) }()
+	select {
+	case err := <-stopped:
+		t.Fatalf("the viewer stopped early: %v", err)
+	case <-control:
+	}
+	got := <-response
+	if !strings.HasPrefix(got, "HTTP/1.1 200") {
+		t.Fatalf("the sessions list must answer during a long control-loop turn: %s", got)
+	}
+	if !strings.Contains(got, "\"sessions\"") {
+		t.Fatal(got)
+	}
+	cancel()
 }
 
 // viewerAPIResponse reads one API route over a fresh connection, the way a
