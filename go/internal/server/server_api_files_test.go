@@ -200,6 +200,73 @@ func TestTerminalSuspendInternalFailureIsLoggedWithRequestContext(t *testing.T) 
 	}
 }
 
+// A client that disconnects from an admitted mutation is not a daemon failure,
+// and the failure the mutation later returns is logged with the request's
+// context even though nobody is waiting for it. Rust's admitted task runs in
+// the request span, so it logs its own failure.
+func TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext(t *testing.T) {
+	log := &lockedLog{}
+	if !globalLogInIsolatedChild(t, "server::api::tests", "TestAdmittedMutationFailureAfterDisconnectIsLoggedWithRequestContext", slog.NewTextHandler(log, nil)) {
+		return
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	state := &serverState{upgradeGate: core.NewGate()}
+	app := NewRouter().
+		Route(http.MethodPost, "/probe", func(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+			recordRequestSession(ctx, "session-1")
+			return runAdmittedMutation(ctx, state, "probe", func(ctx context.Context) (*Response, error) {
+				close(started)
+				<-release
+				return nil, errors.New("probe fixture failed")
+			})
+		}).
+		Layer(requestTraceLayer).
+		Serve(state)
+
+	ctx, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	httpRequest := httptest.NewRequest(http.MethodPost, "/probe", nil).WithContext(ctx)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		app.ServeHTTP(httptest.NewRecorder(), httpRequest)
+	}()
+	<-started
+	disconnect()
+	<-served
+	if got := log.String(); got != "" {
+		t.Fatalf("the disconnect was logged: %s", got)
+	}
+
+	// The mutation keeps running without its caller, and its failure is logged
+	// once, with the request's context, when it ends.
+	close(release)
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(log.String(), "HTTP API internal error") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the admitted failure was never logged: %q", log.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	logged := log.String()
+	if got := strings.Count(logged, "HTTP API internal error"); got != 1 {
+		t.Fatalf("internal error log entries = %d, want 1: %s", got, logged)
+	}
+	for _, expected := range []string{
+		"level=WARN",
+		"method=POST",
+		"path=/probe",
+		"session_id=session-1",
+		"status=500",
+		`error="probe fixture failed"`,
+	} {
+		if !strings.Contains(logged, expected) {
+			t.Fatalf("missing %s: %s", expected, logged)
+		}
+	}
+}
+
 func TestImportAcknowledgementKeepsAdmissionWithItsResponseBytes(t *testing.T) {
 	gate := core.NewGate()
 	admission, err := gate.EnterUnlessDraining("import registration")

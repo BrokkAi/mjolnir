@@ -29,6 +29,9 @@ type ApiFailure struct {
 	// the router logs it with the request context when it renders the failure
 	// (logInternalFailure).
 	internal bool
+	// logged marks an internal failure that was already logged where it was
+	// made (runAdmittedMutation), so the router does not log it again.
+	logged bool
 }
 
 // ApiFailureInternal is `ApiFailure::internal`: a 500 that the daemon logs, at

@@ -208,7 +208,10 @@ func requestErrorResponse(r *http.Request, err error) *Response {
 		return rejection.IntoResponse()
 	}
 	failure := ApiFailureFromError(err)
-	if failure.internal {
+	// A client that disconnected abandoned the request: the context error that
+	// answers it is not a daemon failure. Rust drops the cancelled handler.
+	disconnected := r.Context().Err() != nil && errors.Is(err, r.Context().Err())
+	if failure.internal && !failure.logged && !disconnected {
 		logInternalFailure(r.Context(), failure)
 	}
 	return failure.IntoResponse()

@@ -110,6 +110,14 @@ func runAdmittedMutation[T any](ctx context.Context, state *serverState, label s
 		result.value, result.err = work(workCtx)
 		if result.err != nil {
 			slog.Debug("daemon HTTP mutation failed", "label", label, "error", result.err)
+			// Rust's admitted task runs in the request's span and logs an
+			// internal failure itself, so it is logged even when the caller
+			// has disconnected. The failure goes back marked as logged.
+			if failure := ApiFailureFromError(result.err); failure.internal {
+				logInternalFailure(workCtx, failure)
+				failure.logged = true
+				result.err = failure
+			}
 		}
 	}()
 	select {
