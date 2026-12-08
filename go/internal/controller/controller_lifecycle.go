@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -186,7 +187,7 @@ func classifyPostStopError(errorArg error, shutdownOrCancelled bool, quotaUnrequ
 
 type finalCheckpoint struct {
 	generation    int64
-	syncExclusion core.ProjectMemorySyncGuard
+	syncExclusion *core.ProjectMemorySyncGuard
 }
 
 // Take the relay out of its slot, leaving the slot empty (Rust's
@@ -240,7 +241,7 @@ func readCloseRecoveryRelay(ctx context.Context, manager *sessionruntime.Session
 
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (bool, bool, error) {
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -667,7 +668,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				}
 			}
 			dropHeldRelay(heldRelay)
-			deferred, err := c.finishObservedSealedSuspend(ctx, sessionID, previous.Checkpoint, executor, settlement)
+			deferred, err := c.finishObservedSealedSuspend(ctx, sessionID, previous.Checkpoint, executor)
 			if err != nil {
 				return false, false, err
 			}
@@ -717,8 +718,245 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 	return errorArg
 }
 
-func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (finalCheckpointOutcome, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::take_final_checkpoint")
+func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (finalCheckpointOutcome, error) {
+	legacy, sealed, err := c.prepareCheckpointStop(
+		ctx,
+		admission,
+		sessionID,
+		executor,
+		manager,
+		originDelta,
+		previous,
+		heldRelay,
+		beforeClose != nil,
+		harnessFailure,
+		owningSuspend,
+		true,
+		exclusivity,
+		relaySealed,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if sealed {
+		return finalCheckpointOutcomeLegacySealed{value: legacy}, nil
+	}
+	attempt := originDelta
+	if attempt == nil {
+		return nil, errors.New("final suspend sync requires quiescence")
+	}
+	if _, err := c.checkOriginDeltaPreflight(sessionID, consent, moveKeep, &acceptedOrigins, executor); err != nil {
+		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+	}
+	if manager == nil {
+		err := errors.New("final suspend sync requires a session manager")
+		return nil, withLifecycleFailureReason(
+			c.rollbackFinalCapture(ctx, admission, sessionID, executor, nil, attempt, previous, heldRelay, err),
+			sessiontypes.LifecycleFailureReasonCheckpoint,
+		)
+	}
+	// A standalone capture relay was not registered with the actor and
+	// therefore cannot serve its final sync.
+	if _, standalone := (*heldRelay).(controllerRelayLeaseStandalone); standalone {
+		dropHeldRelay(heldRelay)
+		err := errors.New("final suspend worker could not be registered with its session actor")
+		return nil, withLifecycleFailureReason(
+			c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
+			sessiontypes.LifecycleFailureReasonCheckpoint,
+		)
+	}
+	// Recovery may reattach an older checkpoint-only worker. Replace it
+	// with the current build before asking the actor for its final sync.
+	if *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < core.RelayManagedWorktreeSyncProtocol {
+		if relay := takeHeldRelay(heldRelay); relay != nil {
+			controllerRelayLeaseRelease(relay)
+		}
+		relay, err := attempt.startWorker(
+			ctx,
+			c,
+			admission,
+			sessionID,
+			executor,
+			manager,
+			core.WorkerRunModeCheckpointOnly,
+			false,
+			true,
+		)(ctx)
+		if err != nil {
+			err = checkpointWorkerUpgradeError(err, true)
+			return nil, withLifecycleFailureReason(
+				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
+				sessiontypes.LifecycleFailureReasonCheckpoint,
+			)
+		}
+		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < core.RelayManagedWorktreeSyncProtocol {
+			controllerRelayLeaseRelease(relay)
+			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true)
+			return nil, withLifecycleFailureReason(
+				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
+				sessiontypes.LifecycleFailureReasonCheckpoint,
+			)
+		}
+		*heldRelay = relay
+	}
+	// The actor needs its relay connection to project through the final frontier.
+	if relay := takeHeldRelay(heldRelay); relay != nil {
+		controllerRelayLeaseRelease(relay)
+	}
+	repositories, err = func() (*[]core.SyncRepository, error) {
+		if repositories != nil {
+			return repositories, nil
+		}
+		live, err := c.LiveSyncRepositories(sessionID, executor)
+		if err != nil {
+			return nil, err
+		}
+		var specs []core.WorkerPreflightRepo
+		legacy := len(acceptedOrigins) == 0
+		if legacy {
+			specs, err = c.suspendRepositorySpecs(sessionID, executor)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for index := range live {
+			repository := &live[index]
+			if legacy {
+				position := slices.IndexFunc(specs, func(spec core.WorkerPreflightRepo) bool { return spec.ID == repository.ID })
+				if position < 0 {
+					return nil, errors.New("checkpoint repository is missing from the legacy inventory")
+				}
+				if specs[position].Raw || specs[position].ExcludeCommits != nil {
+					repository.AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNotAccepted}
+				} else {
+					repository.AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindPresentURLUnknown}
+				}
+			} else {
+				origin, ok := acceptedOrigins[repository.ID]
+				if !ok {
+					return nil, errors.New("accepted origin is missing for a checkpoint repository")
+				}
+				repository.AcceptedOrigin = origin
+			}
+		}
+		return &live, nil
+	}()
+	if err != nil {
+		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+	}
+	if err := executor.BeginResumableWork(); err != nil {
+		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+	}
+	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly)
+	// The receipt's sync exclusion is released on every path that does not
+	// hand it to the caller, as Rust's drop of the receipt does.
+	keepExclusion := false
+	defer func() {
+		if syncErr == nil && !keepExclusion {
+			receipt.SyncExclusion.Release()
+		}
+	}()
+	if err := executor.EndResumableWork("record final suspend sync"); err != nil {
+		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+	}
+	var failure error
+	checkpointFailure := true
+	hasReceipt := syncErr == nil
+	if !hasReceipt {
+		failure = fmt.Errorf("final suspend live sync failed: %w", syncErr)
+	}
+	effect := core.SourceCutMachineAfter(core.SourceCutMachineStageCapture, hasReceipt)
+	pendingBeforeClose := beforeClose
+seal:
+	for {
+		switch effect {
+		case core.SourceCutMachineEffectPin:
+			if !hasReceipt {
+				return nil, errors.New("final sync receipt is missing")
+			}
+			if err := store.RecordSuspendGeneration(sessionID, receipt.Generation, historyOnly); err != nil {
+				failure = err
+				effect = core.SourceCutMachineAfter(core.SourceCutMachineStagePin, false)
+			} else {
+				effect = core.SourceCutMachineAfter(core.SourceCutMachineStagePin, true)
+			}
+		case core.SourceCutMachineEffectVerify:
+			if !hasReceipt {
+				return nil, errors.New("final sync receipt is missing")
+			}
+			if err := c.verifySuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
+				failure = err
+				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageVerify, false)
+			} else {
+				if err := core.ReachTestHook("live_suspend_published_intent"); err != nil {
+					return nil, err
+				}
+				if err := core.ReachTestHook("live_suspend_cancel_after_publication"); err != nil {
+					return nil, err
+				}
+				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageVerify, true)
+			}
+		case core.SourceCutMachineEffectStopChildren:
+			var result error
+			if pendingBeforeClose != nil {
+				run := pendingBeforeClose
+				pendingBeforeClose = nil
+				result = run(ctx)
+			}
+			if result != nil {
+				failure = result
+				checkpointFailure = false
+				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageChildren, false)
+			} else {
+				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageChildren, true)
+			}
+		case core.SourceCutMachineEffectSeal:
+			break seal
+		case core.SourceCutMachineEffectRollback:
+			if failure == nil {
+				return nil, errors.New("source-cut rollback has no failure")
+			}
+			rolledBack := c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, failure)
+			failure = nil
+			if checkpointFailure {
+				rolledBack = withLifecycleFailureReason(rolledBack, sessiontypes.LifecycleFailureReasonCheckpoint)
+			}
+			return nil, rolledBack
+		}
+	}
+	if !hasReceipt {
+		return nil, errors.New("final sync receipt is missing")
+	}
+	*relaySealed = true
+	backend, root, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := executor.BeginResumableWork(); err != nil {
+		return nil, err
+	}
+	stopped := workerstaging.StopWorker(owner, executor, &backend, root)
+	if err := executor.EndResumableWork("record final suspend worker stop"); err != nil {
+		return nil, err
+	}
+	if stopped != nil {
+		if err := c.recordInterruptedClose(sessionID, stopped); err != nil {
+			return nil, err
+		}
+		return nil, withLifecycleFailureReason(stopped, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
+	if err := core.ReachTestHook("live_suspend_worker_stopped"); err != nil {
+		return nil, err
+	}
+	keepExclusion = true
+	return finalCheckpointOutcomeCaptured{value: finalCheckpoint{
+		generation:    receipt.Generation,
+		syncExclusion: receipt.SyncExclusion,
+	}}, nil
 }
 
 // Whether an interrupted suspend of this session is an accepted
@@ -749,20 +987,6 @@ func (c *Controller) SuspendWaitIsWorkerOwned(sessionID string) bool {
 		return known && owns
 	}
 	return false
-}
-
-// Port of controller.rs `Controller::ensure_supported_on_windows_target`, which
-// controller.go does not have.
-//
-// Refuse `operation` for a session that runs on a Windows host, or for a
-// move or resume toward one (`destination`), before anything is
-// mutated or probed. A Windows worker cannot yet checkpoint, suspend,
-// resume or move, and their POSIX commands would only fail later.
-//
-// GAP: `core.SshConnection` has no `os` field (Rust's `SshHostOs`), so no
-// target the Go config can express is a Windows host and this never refuses.
-func (c *Controller) ensureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
-	return nil
 }
 
 func (c *Controller) explicitSuspendExportPolicyWithExecutor(sessionID string, executor core.CommandExecutor) (checkpointExportPolicy, error) {
@@ -1034,9 +1258,6 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	V0 string
 	V1 uint64
 }, error) {
-	if err := c.ensureSupportedOnWindowsTarget(sessionID, nil, "checkpoint and suspend"); err != nil {
-		return core.SuspendPreflight{}, nil, err
-	}
 	moveKeep, acceptedOrigins := capture.V0, capture.V1
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
@@ -1479,9 +1700,6 @@ func (c *Controller) SuspendSession(ctx context.Context, admission *core.Session
 }
 
 func (c *Controller) SuspendSessionControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor) error {
-	if err := c.ensureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-		return err
-	}
 	owns, known := c.State.OwnsEnvironment(sessionID)
 	if !known {
 		return errors.New("session has no environment binding")
@@ -1622,22 +1840,385 @@ func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.
 }
 
 func (c *Controller) SuspendSessionManagedControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_session_managed_controlled")
+	return c.SuspendSessionManagedControlledReserved(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, nil)
+}
+
+// Close without a checkpoint, under the session's admission. The reservation
+// it was handed is dropped when the stop is done. Nested in the
+// `consent.without_checkpoint` branch of `suspend_session_managed_controlled_reserved`
+// and `recover_interrupted_close_managed_reserved` in Rust, which repeat it.
+func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, heldReservation *SuspendRelayReservation) (bool, error) {
+	return store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (bool, error) {
+		if heldReservation != nil {
+			defer heldReservation.Close()
+		}
+		if err := func() error {
+			syncExclusion, err := manager.HoldLiveSync(ctx, sessionID)
+			if err != nil {
+				return err
+			}
+			defer syncExclusion.Release()
+			_, _, err = c.verifyExistingCheckpointForWithoutCheckpoint(sessionID, consent.ConfirmNoCheckpoint, executor)
+			return err
+		}(); err != nil {
+			return false, err
+		}
+		if beforeClose != nil {
+			if err := beforeClose(ctx); err != nil {
+				if executor.CancellationRequested() {
+					return false, err
+				}
+				warning := fmt.Sprintf(
+					"Stopping sub-agents before suspend without checkpoint failed for session %s: %s. Continuing best-effort teardown.",
+					sessionID, alternateErrorText(err),
+				)
+				slog.Warn("suspend without checkpoint warning", "session_id", sessionID, "warning", warning)
+				executor.NotifyNotice(warning)
+			}
+		}
+		syncExclusion, err := manager.HoldLiveSync(ctx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		defer syncExclusion.Release()
+		outcome, err := c.suspendWithoutCheckpointWith(ctx, sessionID, consent.ConfirmNoCheckpoint, executor, settlement.withoutCheckpoint)
+		if err != nil {
+			return false, err
+		}
+		for _, warning := range outcome.Warnings {
+			slog.Warn("suspend without checkpoint warning", "session_id", sessionID, "warning", warning)
+			executor.NotifyNotice(warning)
+		}
+		return outcome.Deferred, nil
+	})
 }
 
 func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, heldReservation *SuspendRelayReservation) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_session_managed_controlled_reserved")
+	// An early return drops the reservation, which closes its lease; a lease
+	// handed to the close below is taken out of it first.
+	defer func() {
+		if heldReservation != nil {
+			heldReservation.Close()
+		}
+	}()
+	if err := consent.Validate(); err != nil {
+		return false, err
+	}
+	if consent.WithoutCheckpoint {
+		return c.settleWithoutCheckpointAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, heldReservation)
+	}
+	if settlement == SuspendSettlementSuspend {
+		if err := c.ensureSuspendTargetRunning(ctx, admission, sessionID, executor); err != nil {
+			return false, err
+		}
+	}
+	exportPolicy := checkpointExportPolicyHistoryOnly
+	if !consent.HistoryOnly {
+		policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+		if err != nil {
+			return false, err
+		}
+		exportPolicy = policy
+	}
+	return c.suspendSessionControlledWithManager(
+		ctx,
+		admission,
+		sessionID,
+		executor,
+		manager,
+		nil,
+		SourceTargetDispositionDestroy,
+		exportPolicy,
+		consent,
+		beforeClose,
+		takeReservationLease(heldReservation),
+		latchExclusivityInterrupt,
+		nil,
+		settlement,
+	)
 }
 
 func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, preparation *core.MovePreparation, disposition SourceTargetDisposition, sourceRelay MoveSourceRelay) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_session_for_move")
+	// Rust: `source_relay.owner()`, a clone of the permit the relay holds.
+	var retained *store.WorkerPermit
+	if sourceRelay.v1 != nil {
+		retained = sourceRelay.v1.Clone()
+	}
+	return store.RunWithOwner(ctx, admission, sessionID, "suspend session for move", executor, retained, func(ctx context.Context) (bool, error) {
+		if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, operation, &sourceRelay); err != nil {
+			return false, err
+		}
+		var exportPolicy checkpointExportPolicy
+		switch {
+		case operation.InPlace && disposition == SourceTargetDispositionRetainForInPlaceSwap:
+			exportPolicy = checkpointExportPolicySessionHandoff
+		case !operation.InPlace:
+			// Cross-target Move captures with the same OriginDelta
+			// quiescence and policy as suspend, keeping the archive on
+			// the source target for direct streaming to destination.
+			policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+			if err != nil {
+				return false, err
+			}
+			exportPolicy = policy
+		default:
+			exportPolicy = checkpointExportPolicyReuseUnchangedArchive
+		}
+		exclusivity := latchExclusivityInterrupt
+		if operation.QuotaStopReason != nil {
+			exclusivity = latchExclusivityQuota
+		}
+		consent := *moveCaptureAuthorization(operation).Consent
+		return c.suspendSessionControlledWithManager(
+			ctx,
+			admission,
+			sessionID,
+			executor,
+			manager,
+			&struct {
+				V0 *core.MoveOperation
+				V1 *core.MovePreparation
+			}{operation, preparation},
+			disposition,
+			exportPolicy,
+			&consent,
+			nil,
+			sourceRelay.take(),
+			exclusivity,
+			nil,
+			SuspendSettlementTemporaryStop,
+		)
+	})
 }
 
 func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *struct {
 	V0 *core.MoveOperation
 	V1 *core.MovePreparation
-}, disposition SourceTargetDisposition, checkpointExportPolicy checkpointExportPolicy, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelay controllerRelayLease, exclusivity latchExclusivity, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::suspend_session_controlled_with_manager")
+}, disposition SourceTargetDisposition, checkpointExportPolicy checkpointExportPolicy, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, exclusivity latchExclusivity, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement) (bool, error) {
+	// The relay slot this close owns: whatever is still in it when the close
+	// returns is dropped, as Rust drops its `mut held_relay` parameter.
+	heldRelay := heldRelayArg
+	defer func() { dropHeldRelay(&heldRelay) }()
+	owningSuspend := settlement == SuspendSettlementSuspend && moveIntent == nil && disposition == SourceTargetDispositionDestroy
+	plainDirectory := false
+	if owningSuspend {
+		if session := c.State.Sessions.GetShared(sessionID); session != nil && session.Project != nil {
+			plainDirectory = session.Project.PrimaryIsPlainDirectory()
+		}
+	}
+	result, err := store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (bool, error) {
+		owner, err := store.Require(ctx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if err := owner.VerifyCachedTarget(&c.State); err != nil {
+			return false, err
+		}
+		current := c.State.Sessions.GetShared(sessionID)
+		if current == nil {
+			return false, fmt.Errorf("unknown session %s", sessionID)
+		}
+		previous := *current
+		userCancelled := func() bool {
+			return executor.CancellationRequested() && !executor.ShutdownInterrupted()
+		}
+		// After a person cancels, the stop's records and worker still need
+		// their cleanup, but daemon shutdown must still be able to end it.
+		cleanup := core.NewShutdownOnly(executor)
+		yieldOriginDeltaPreflight := moveIntent != nil
+		if yieldOriginDeltaPreflight {
+			if err := executor.BeginResumableWork(); err != nil {
+				return false, err
+			}
+		}
+		var loaded originDeltaSuspend
+		var loadErr error
+		if userCancelled() {
+			loaded, loadErr = originDeltaSuspendLoad(c, sessionID, cleanup)
+		} else {
+			loaded, loadErr = originDeltaSuspendLoad(c, sessionID, executor)
+		}
+		preflight := func() (core.CaptureConsent, error) {
+			captureConsent := consent.CaptureConsent()
+			if moveIntent != nil && !moveIntent.V0.InPlace {
+				keep, err := c.moveKeepSelection(&previous, &moveIntent.V0.Selection, executor)
+				if err != nil {
+					return captureConsent, err
+				}
+				captureConsent.MoveKeep = &keep
+			}
+			if loadErr == nil && (!loaded.accepted() || (beforeClose == nil && !loaded.requestRecorded())) {
+				var accepted map[string]core.AcceptedOrigin
+				if moveIntent != nil {
+					accepted = maps.Clone(moveCaptureAuthorization(moveIntent.V0).Origins)
+				} else {
+					accepted, err = store.LoadClosingAcceptedOrigins(sessionID)
+					if err != nil {
+						return captureConsent, err
+					}
+				}
+				var acceptedPointer *map[string]core.AcceptedOrigin
+				if len(accepted) != 0 {
+					acceptedPointer = &accepted
+				}
+				if _, err := c.checkOriginDeltaPreflight(sessionID, consent, captureConsent.MoveKeep, acceptedPointer, executor); err != nil {
+					return captureConsent, err
+				}
+			}
+			return captureConsent, nil
+		}
+		captureConsent, preflightErr := preflight()
+		if yieldOriginDeltaPreflight {
+			if err := executor.EndResumableWork("persist Move source stop"); err != nil {
+				return false, err
+			}
+		}
+		if loadErr != nil {
+			return false, loadErr
+		}
+		originDelta := &loaded
+		if !owningSuspend && originDelta.alreadyQuiescent() && userCancelled() {
+			return false, c.restartAfterRefusedOriginDelta(
+				ctx, admission, sessionID, executor, manager, originDelta, &previous,
+				errors.New("operation cancelled before parked capture"),
+			)
+		}
+		legacyClosingIntent := previous.State == core.SessionStateClosing && !originDelta.accepted()
+		if preflightErr != nil {
+			if waitForStop, recovery := core.AcceptedStopFailureRecovery(
+				originDelta.accepted(),
+				originDelta.requestRecorded(),
+				originDelta.alreadyQuiescent(),
+			); recovery {
+				// The stop request may still be draining the old worker.
+				// Keep its durable intent until recovery has settled it.
+				if waitForStop {
+					if waitErr := originDelta.waitForStop(ctx, executor); waitErr != nil {
+						return false, fmt.Errorf("wait for accepted suspend: %s: %w", alternateErrorText(waitErr), preflightErr)
+					}
+				}
+				dropHeldRelay(&heldRelay)
+				return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, preflightErr)
+			}
+			failure := preflightErr
+			if legacyClosingIntent {
+				failure = core.RefusalPrecondition(fmt.Sprintf(
+					"suspend requested before the upgrade needs consent: %s", alternateErrorText(preflightErr),
+				))
+			}
+			if previous.State == core.SessionStateClosing {
+				record := c.State.Sessions.GetMut(sessionID)
+				applyCloseCheckpointFailure(record, &previous, failure, now(), harnessFailure)
+				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, failure)
+			}
+			return false, failure
+		}
+		if !originDelta.accepted() {
+			if err := originDelta.accept(executor, previous.State == core.SessionStateParked); err != nil {
+				return false, err
+			}
+		}
+		var relaySealed bool
+		var acceptedOrigins map[string]core.AcceptedOrigin
+		if moveIntent != nil {
+			acceptedOrigins = maps.Clone(moveCaptureAuthorization(moveIntent.V0).Origins)
+		} else {
+			acceptedOrigins, err = store.LoadClosingAcceptedOrigins(sessionID)
+			if err != nil {
+				return false, err
+			}
+		}
+		closed, closeErr := func() (bool, error) {
+			operationName := "suspend"
+			if moveIntent != nil {
+				operationName = "move"
+			}
+			var repositories *[]core.SyncRepository
+			if plainDirectory || checkpointExportPolicy == checkpointExportPolicyHistoryOnly {
+				none := []core.SyncRepository{}
+				repositories = &none
+			}
+			outcome, err := c.takeFinalCheckpoint(
+				ctx,
+				admission,
+				sessionID,
+				operationName,
+				repositories,
+				checkpointExportPolicy == checkpointExportPolicyHistoryOnly,
+				consent,
+				captureConsent.MoveKeep,
+				acceptedOrigins,
+				executor,
+				manager,
+				originDelta,
+				&previous,
+				&heldRelay,
+				beforeClose,
+				harnessFailure,
+				owningSuspend,
+				exclusivity,
+				&relaySealed,
+			)
+			if err != nil {
+				return false, err
+			}
+			var checkpoint finalCheckpoint
+			switch outcome := outcome.(type) {
+			case finalCheckpointOutcomeCaptured:
+				checkpoint = outcome.value
+			case finalCheckpointOutcomeLegacySealed:
+				return outcome.value, nil
+			}
+			defer checkpoint.syncExclusion.Release()
+			if moveIntent != nil {
+				operation := moveIntent.V0
+				sealed := previous
+				sealed.State = core.SessionStateClosing
+				operation.RecoverySession = &sealed
+				operation.Checkpoint = nil
+				operation.SourceSnapshot = nil
+				operation.UpdatedAt = now()
+				if saved := store.SaveMoveOperation(operation); saved != nil {
+					return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, saved)
+				}
+				return false, nil
+			}
+			deferred, err := c.settleFinalGeneration(ctx, sessionID, checkpoint.generation, executor, settlement, checkpoint.syncExclusion)
+			if err != nil && c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
+				err = c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, err)
+				if c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
+					if recorded := c.recordInterruptedClose(sessionID, err); recorded != nil {
+						return false, recorded
+					}
+				}
+				return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+			}
+			if err != nil {
+				return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+			}
+			return deferred, nil
+		}()
+		if closeErr != nil && !owningSuspend && !relaySealed &&
+			!hasLifecycleFailureReason(closeErr, sessiontypes.LifecycleFailureReasonSuspendPending) &&
+			c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
+			if originDelta.alreadyQuiescent() {
+				return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, closeErr)
+			}
+			return false, closeErr
+		}
+		return closed, closeErr
+	})
+
+	// Explicit rollbacks settle Closing themselves. If an owning Suspend
+	// cannot prove settlement, its next retry still owns that intent.
+	if err != nil && owningSuspend {
+		session := c.State.Sessions.GetShared(sessionID)
+		if session != nil && session.State == core.SessionStateClosing &&
+			!hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) {
+			return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+		}
+	}
+	return result, err
 }
 
 // Stop the quiescent worker and record the session `Parked`. Admission
@@ -1888,11 +2469,385 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 // leaves the session in `Error` rather than running on a worker that
 // cannot run a turn (#1619).
 func (c *Controller) RecoverInterruptedCloseManaged(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::recover_interrupted_close_managed")
+	return c.RecoverInterruptedCloseManagedReserved(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, nil)
 }
 
 func (c *Controller) RecoverInterruptedCloseManagedReserved(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, heldReservation *SuspendRelayReservation) (bool, error) {
-	panic("unported: mj-controller/src/controller/lifecycle.rs Controller::recover_interrupted_close_managed_reserved")
+	// An early return drops the reservation, which closes its lease; a lease
+	// handed to the close below is taken out of it first.
+	defer func() {
+		if heldReservation != nil {
+			heldReservation.Close()
+		}
+	}()
+	if err := consent.Validate(); err != nil {
+		return false, err
+	}
+	if consent.WithoutCheckpoint {
+		return c.settleWithoutCheckpointAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, heldReservation)
+	}
+	return store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (bool, error) {
+		return c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, heldReservation)
+	})
+}
+
+// The recovery itself, under the session's worker permit. Nested in
+// `recover_interrupted_close_managed_reserved` in Rust (the `run_admitted`
+// block).
+func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, heldReservation *SuspendRelayReservation) (bool, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return false, fmt.Errorf("unknown session %s", sessionID)
+	}
+	if session.State != core.SessionStateClosing && session.State != core.SessionStateDestroying {
+		return false, fmt.Errorf("session %s has no interrupted close to recover", sessionID)
+	}
+	state, verified := session.State, session.Checkpoint
+	intent, err := store.LoadSuspendGeneration(sessionID)
+	if err != nil {
+		return false, err
+	}
+	if intent != nil {
+		generation, historyOnly := intent.Generation, intent.HistoryOnly
+		syncExclusion, err := manager.HoldLiveSync(ctx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		defer syncExclusion.Release()
+		if state == core.SessionStateClosing && c.State.Sessions.Index(sessionID).Target != nil {
+			attempt, err := originDeltaSuspendLoad(c, sessionID, executor)
+			if err != nil {
+				return false, err
+			}
+			reason, present, err := attempt.restartReason(executor)
+			if err != nil {
+				return false, err
+			}
+			if present {
+				previous := *c.State.Sessions.Index(sessionID)
+				restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, &attempt, &previous, errors.New(reason))
+				if c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
+					restarted = withLifecycleFailureReason(restarted, sessiontypes.LifecycleFailureReasonSuspendPending)
+				}
+				return false, restarted
+			}
+		}
+		current, err := store.LoadPublishedGeneration(sessionID)
+		if err != nil {
+			return false, err
+		}
+		var earlyError error
+		if state == core.SessionStateDestroying {
+			recoveryMessage := func() string {
+				var archive *core.CheckpointMetadata
+				if candidate := c.State.Sessions.Index(sessionID).Checkpoint; candidate != nil &&
+					verifyInstalledCheckpointGate(sessionID, candidate) == nil {
+					archive = candidate
+				}
+				if archive != nil {
+					return fmt.Sprintf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; mj destroy will remove the session", archive.CreatedAt)
+				}
+				return "cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use mj destroy to remove the session"
+			}
+			if current == nil {
+				return false, errors.New(recoveryMessage())
+			}
+			if current.Generation < generation {
+				return false, errors.New(recoveryMessage())
+			}
+			if err := verifyPublishedSuspendMirror(
+				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, executor,
+			); err != nil {
+				return false, fmt.Errorf("%s: %w", recoveryMessage(), err)
+			}
+			if current.Generation > generation {
+				generation = current.Generation
+				if err := store.RecordSuspendGeneration(sessionID, generation, historyOnly); err != nil {
+					return false, err
+				}
+			}
+		} else if current != nil && current.Generation == generation {
+			if err := verifyPublishedSuspendMirror(
+				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, executor,
+			); err != nil {
+				earlyError = fmt.Errorf("suspend recovery copy failed verification: %s", alternateErrorText(err))
+			}
+		} else {
+			earlyError = errors.New("suspend recovery copy changed before teardown")
+		}
+		var deferred bool
+		var settled error
+		if earlyError != nil {
+			settled = earlyError
+		} else {
+			if beforeClose != nil {
+				if err := beforeClose(ctx); err != nil {
+					return false, err
+				}
+			}
+			deferred, settled = c.settleFinalGeneration(ctx, sessionID, generation, executor, settlement, syncExclusion)
+		}
+		if settled != nil && state == core.SessionStateClosing && c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
+			previous := *c.State.Sessions.Index(sessionID)
+			attempt, err := originDeltaSuspendLoad(c, sessionID, executor)
+			if err != nil {
+				return false, err
+			}
+			workerStillRunning := false
+			if !attempt.requestRecorded() && !attempt.alreadyQuiescent() {
+				mode, present, err := attempt.liveWorkerMode(executor)
+				if err != nil {
+					return false, err
+				}
+				workerStillRunning = present && mode == core.WorkerRunModeHarness
+			}
+			if workerStillRunning {
+				if historyOnly {
+					relay, err := attempt.startWorker(
+						ctx, c, admission, sessionID, executor, manager,
+						core.WorkerRunModeHarness, true, false,
+					)(ctx)
+					if err != nil {
+						return false, err
+					}
+					controllerRelayLeaseRelease(relay)
+				}
+				if attempt.accepted() {
+					if err := attempt.clearAfterRestart(executor); err != nil {
+						return false, fmt.Errorf("clear unstarted suspend acceptance: %w", err)
+					}
+				}
+				record := c.State.Sessions.GetMut(sessionID)
+				applyCloseCheckpointFailure(record, &previous, settled, now(), nil)
+				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, settled)
+			}
+			restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, &attempt, &previous, settled)
+			reason := sessiontypes.LifecycleFailureReasonCleanup
+			if c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
+				reason = sessiontypes.LifecycleFailureReasonSuspendPending
+			}
+			return false, withLifecycleFailureReason(restarted, reason)
+		}
+		if settled != nil {
+			return false, withLifecycleFailureReason(settled, sessiontypes.LifecycleFailureReasonCleanup)
+		}
+		return deferred, nil
+	}
+	if state == core.SessionStateDestroying {
+		if verified == nil {
+			return false, errors.New("destroying session has no verified checkpoint")
+		}
+		if beforeClose != nil {
+			if err := beforeClose(ctx); err != nil {
+				return false, err
+			}
+		}
+		deferred, err := c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, executor, settlement)
+		if err != nil {
+			return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+		}
+		return deferred, nil
+	}
+	if state != core.SessionStateClosing {
+		return false, fmt.Errorf("session %s has no relay close to recover", sessionID)
+	}
+	if settlement == SuspendSettlementSuspend {
+		if err := c.ensureSuspendTargetRunning(ctx, admission, sessionID, executor); err != nil {
+			return false, err
+		}
+	}
+	cancelled := executor.CancellationRequested() && !executor.ShutdownInterrupted()
+	cleanup := core.NewShutdownOnly(executor)
+	hasBeforeClose := beforeClose != nil
+	prepare := func() (*checkpointExportPolicy, bool, error) {
+		var policy *checkpointExportPolicy
+		if consent.HistoryOnly {
+			historyOnly := checkpointExportPolicyHistoryOnly
+			policy = &historyOnly
+		} else if hasBeforeClose {
+			var chosen checkpointExportPolicy
+			var err error
+			if cancelled {
+				chosen, err = c.explicitSuspendExportPolicyWithExecutor(sessionID, cleanup)
+			} else {
+				chosen, err = c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+			}
+			if err != nil {
+				return nil, false, err
+			}
+			policy = &chosen
+		}
+		// Only a durable quiescence acceptance proves this close used the
+		// final-sync route. Older Closing intents may have sealed their
+		// relay without one and must first ask that relay for its state.
+		resumeOrigin := false
+		if policy != nil && c.State.Sessions.Index(sessionID).Target != nil {
+			var attempt originDeltaSuspend
+			var err error
+			if cancelled {
+				attempt, err = originDeltaSuspendLoad(c, sessionID, cleanup)
+			} else {
+				attempt, err = originDeltaSuspendLoad(c, sessionID, executor)
+			}
+			if err != nil {
+				return nil, false, err
+			}
+			resumeOrigin = attempt.alreadyQuiescent() || attempt.accepted()
+		}
+		return policy, resumeOrigin, nil
+	}
+	policy, resumeOrigin, err := prepare()
+	if err != nil && settlement == SuspendSettlementSuspend {
+		err = withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
+	if err != nil {
+		return false, err
+	}
+	if policy != nil && resumeOrigin {
+		return c.suspendSessionControlledWithManager(
+			ctx, admission, sessionID, executor, manager, nil,
+			SourceTargetDispositionDestroy, *policy, consent, beforeClose, takeReservationLease(heldReservation),
+			latchExclusivityInterrupt, nil, settlement,
+		)
+	}
+	started := time.Now()
+	phase := "wait for session actor"
+	frontier := "None"
+	if verified != nil {
+		frontier = fmt.Sprintf("Some(%d)", verified.EventFrontier)
+	}
+	slog.Info("recovering suspension: asking the worker whether its relay was sealed",
+		"session_id", sessionID, "state", state, "checkpoint_frontier", frontier)
+	var relay controllerRelayLease
+	var execution core.RelayExecutionState
+	var connectErr error
+	if heldReservation != nil {
+		held := takeReservationLease(heldReservation)
+		snapshot, err := controllerRelayLeaseConnectionMut(&held).Sync(ctx)
+		if err == nil {
+			relay, execution = held, snapshot.Operational.Get().Execution
+		} else {
+			dropSubagentCloseRelay(held)
+			connectErr = err
+		}
+	} else {
+		relay, execution, connectErr = readCloseRecoveryRelay(ctx, manager, admission, sessionID, &phase)
+	}
+	// Whatever the close does not hand on or release is dropped.
+	defer func() {
+		if relay != nil {
+			dropSubagentCloseRelay(relay)
+		}
+	}()
+	var harnessFailure *core.WorkerHarnessStartupFailure
+	if connectErr != nil {
+		slog.Warn("suspension could not query its worker",
+			"session_id", sessionID, "phase", phase, "elapsed_ms", time.Since(started).Milliseconds(),
+			"error", alternateErrorText(connectErr))
+		probe := c.diagnoseSuspensionWorker(ctx, sessionID, phase)
+		// Only a worker proved dead, whose own exit record says its
+		// harness could not open the session, is started again here.
+		// Anything else keeps its target and checkpoint untouched.
+		var failure *core.WorkerHarnessStartupFailure
+		if probe != nil && len(probe.Pids) == 0 && sessionruntime.WorkerConnectNeedsRestart(connectErr) && probe.Exit != nil {
+			failure = probe.Exit.HarnessFailedToOpen()
+		}
+		if failure == nil {
+			return false, withLifecycleFailureReason(
+				fmt.Errorf("%s while recovering suspension: %w", phase, connectErr),
+				sessiontypes.LifecycleFailureReasonWorkerContact,
+			)
+		}
+		reopened, reopenedExecution, err := func() (controllerRelayLease, core.RelayExecutionState, error) {
+			reopened, err := c.reopenClosingRelayWithoutHarness(ctx, admission, sessionID, executor, manager, failure)
+			if err != nil {
+				return nil, "", err
+			}
+			snapshot, err := controllerRelayLeaseConnectionMut(&reopened).Sync(ctx)
+			if err != nil {
+				dropSubagentCloseRelay(reopened)
+				return nil, "", err
+			}
+			return reopened, snapshot.Operational.Get().Execution, nil
+		}()
+		if err != nil {
+			return false, withLifecycleFailureReason(
+				fmt.Errorf("start the worker without its harness, which failed to open: %s: %w", failure.Error(), err),
+				sessiontypes.LifecycleFailureReasonWorkerContact,
+			)
+		}
+		relay, execution, harnessFailure = reopened, reopenedExecution, failure
+	}
+	slog.Info("suspension recovery read the worker's execution state",
+		"session_id", sessionID, "execution", execution, "elapsed_ms", time.Since(started).Milliseconds())
+	closed, closeErr := func() (bool, error) {
+		// Legacy sealed-intent compatibility branch (removable only once
+		// the upgrade floor guarantees no older daemon could have left a
+		// sealed legacy Closing intent; also serves crashes after seal on
+		// the current release): wait out Closing and complete teardown from
+		// the already-installed verified checkpoint without any new export.
+		switch execution {
+		case core.RelayExecutionStateClosed:
+		case core.RelayExecutionStateClosing:
+			closing := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageClosing})
+			wait := waitForRelayClosed(ctx, controllerRelayLeaseConnectionMut(&relay))
+			closing.End()
+			if wait != nil {
+				if settlement == SuspendSettlementSuspend {
+					return false, withLifecycleFailureReason(wait, sessiontypes.LifecycleFailureReasonSuspendPending)
+				}
+				return false, wait
+			}
+		case core.RelayExecutionStateIdle, core.RelayExecutionStateRunning:
+			var chosen checkpointExportPolicy
+			switch {
+			case policy != nil:
+				chosen = *policy
+			case consent.HistoryOnly:
+				chosen = checkpointExportPolicyHistoryOnly
+			default:
+				explicit, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+				if err != nil {
+					return false, err
+				}
+				chosen = explicit
+			}
+			moved := relay
+			relay = nil
+			return c.suspendSessionControlledWithManager(
+				ctx, admission, sessionID, executor, manager, nil,
+				SourceTargetDispositionDestroy, chosen, consent, beforeClose, moved,
+				latchExclusivityInterrupt, harnessFailure, settlement,
+			)
+		}
+		controllerRelayLeaseRelease(relay)
+		relay = nil
+		if settlement == SuspendSettlementSuspend {
+			return c.finishObservedSealedSuspend(ctx, sessionID, verified, executor)
+		}
+		if verified == nil {
+			return false, errors.New("closed relay has no verified checkpoint")
+		}
+		// The relay is sealed already, so this close can only go forward.
+		if beforeClose != nil {
+			if err := beforeClose(ctx); err != nil {
+				return false, err
+			}
+		}
+		deferred, err := c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, executor, settlement)
+		if err != nil {
+			return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+		}
+		return deferred, nil
+	}()
+	if closeErr != nil && harnessFailure != nil {
+		// The worker started without its harness existed only to finish
+		// this close. Left running, a Resume would adopt it instead of
+		// starting the harness again, and a running record would point at
+		// a worker that cannot run a turn.
+		c.stopWorkerStartedWithoutHarness(ctx, sessionID, executor)
+	}
+	return closed, closeErr
 }
 
 // Stop the worker a close started without its harness, once the close
@@ -2214,7 +3169,7 @@ func (c *Controller) recordInterruptedClose(sessionID string, errorArg error) er
 
 // Execute cleanup only after the close state machine has installed a
 // verified checkpoint on the record.
-func (c *Controller) finishObservedSealedSuspend(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, settlement SuspendSettlement) (bool, error) {
+func (c *Controller) finishObservedSealedSuspend(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor) (bool, error) {
 	// Close was accepted only after before_close had completed. Replaying
 	// that callback cannot change the seal's authority to finish cleanup.
 	var deferred bool
@@ -2223,9 +3178,9 @@ func (c *Controller) finishObservedSealedSuspend(ctx context.Context, sessionID 
 	case verified == nil:
 		err = errors.New("sealed relay has no verified checkpoint")
 	case executor.CancellationRequested() && !executor.ShutdownInterrupted():
-		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, core.NewShutdownOnly(executor), settlement)
+		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, core.NewShutdownOnly(executor), SuspendSettlementSuspend)
 	default:
-		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, executor, settlement)
+		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, executor, SuspendSettlementSuspend)
 	}
 	if err == nil {
 		return deferred, nil
@@ -3208,9 +4163,6 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		git := executorGitLocal(executor)
 		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
 	case core.TargetTemplateSshBare:
-		// GAP: Rust returns early for a Windows host (`ssh.os.is_windows()`);
-		// the Go `core.SshConnection` has no host OS yet. A Windows session
-		// runs in the attached checkout and never wrote a launch record.
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
 		})
@@ -3377,33 +4329,20 @@ type SuspendSettlement int
 
 const (
 	SuspendSettlementSuspend SuspendSettlement = iota
-	SuspendSettlementPermanentClose
 	SuspendSettlementTemporaryStop
 )
 
-// Rust: `SuspendSettlement::is_suspend_like`.
-func (s SuspendSettlement) isSuspendLike() bool {
-	return s == SuspendSettlementSuspend || s == SuspendSettlementPermanentClose
-}
-
-// GAP: Rust records the close kind (`close_kind()`: `Close` for
-// `PermanentClose`, `Suspend` otherwise) through
-// `save_suspended_session_with_close_kind`, which the Go store lacks (it has
-// no `close_kind` column, `core.CloseKind` or `SessionState` projection of
-// it). Until it lands, the kind-less writers below run and the kind is not
-// persisted.
 func (s SuspendSettlement) withoutCheckpoint(record *core.SessionRecord) error {
 	switch s {
-	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+	case SuspendSettlementSuspend:
 		return store.SaveSuspendedSession(record)
 	}
 	return store.SaveLifecycleSession(record)
 }
 
-// GAP: see `withoutCheckpoint`; Rust uses `save_closed_session_with_close_kind`.
 func (s SuspendSettlement) withCheckpoint(record *core.SessionRecord) error {
 	switch s {
-	case SuspendSettlementSuspend, SuspendSettlementPermanentClose:
+	case SuspendSettlementSuspend:
 		return store.SaveClosedSession(record)
 	}
 	return store.SaveTemporaryClose(record)

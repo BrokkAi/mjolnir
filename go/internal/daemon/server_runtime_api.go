@@ -4049,6 +4049,9 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
 	}
 	reader, uploadAbort := body.IntoParts()
+	if uploadAbort == nil {
+		uploadAbort = func() {}
+	}
 	type transferred struct {
 		output core.CommandOutput
 		bytes  uint64
@@ -4532,10 +4535,21 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 		defer watch()
 		slot, err := slots.Acquire(bounded)
 		if err != nil {
+			admission.Release()
 			if shutdown.Err() != nil {
 				return preflightResult{}, viewerUnavailable()
 			}
 			return preflightResult{}, err
+		}
+		if bounded.Err() != nil {
+			// The blocking work would not start, so it would never give the
+			// upgrade admission back.
+			slot.Release()
+			admission.Release()
+			if shutdown.Err() != nil {
+				return preflightResult{}, viewerUnavailable()
+			}
+			return preflightResult{}, bounded.Err()
 		}
 		answer, err := cancellableBlocking(bounded, slot, func(cancelled *atomic.Bool) preflightResult {
 			defer admission.Release()
@@ -4856,7 +4870,7 @@ func (a *ApiBackend) PurgeUntracked(ctx context.Context, request server.PurgeUnt
 	}).Join(context.WithoutCancel(ctx))
 	cancellation.Drop()
 	if joinErr != nil {
-		return server.InnerErr[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](server.PurgeUntrackedFailureInternal{Message: "purge untracked panicked: " + joinErr.Error()}), nil
+		return server.InnerErr[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](server.PurgeUntrackedFailureInternal{Message: "purge untracked panicked: " + strings.TrimPrefix(joinErr.Error(), "task panicked: ")}), nil
 	}
 	if joined.err == nil {
 		return server.InnerOk[server.PurgeUntrackedResponse, server.PurgeUntrackedFailure](joined.response), nil
@@ -5735,7 +5749,7 @@ func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path
 		"--root",
 		root,
 		"--path",
-		strings.TrimPrefix(targets.TargetJoin("", path), "/"),
+		strings.TrimLeft(targets.TargetJoin("", path), "/"),
 	}
 	return workerCommand(ctx, layout, sessionID, arguments, "sub-agent context file read")
 }
@@ -5933,25 +5947,16 @@ func refreshedProfileChoices(ctx context.Context, model *string, discover func(c
 func subagentMessageResult(ctx context.Context, delivery server.SessionMessageResponse, requestID string) (any, error) {
 	var eventKey *string
 	if delivery.Via == "mailbox" {
-		var key string
-		if delivery.EventKey != nil {
-			key = *delivery.EventKey
-		} else {
-			prefix := "session-message"
-			if delivery.ManagedChild {
-				prefix = "subagent-message"
-			}
-			key = fmt.Sprintf("%s-%s", prefix, requestID)
+		prefix := "session-message"
+		if delivery.ManagedChild {
+			prefix = "subagent-message"
 		}
+		key := fmt.Sprintf("%s-%s", prefix, requestID)
 		eventKey = &key
 	}
 	var accepted store.MailboxDeliveryState
 	var uncertainty *string
-	if delivery.UncertainReason != nil {
-		accepted = store.MailboxDeliveryStatePending{}
-		reason := *delivery.UncertainReason
-		uncertainty = &reason
-	} else if eventKey != nil {
+	if eventKey != nil {
 		session, key := delivery.SessionID, *eventKey
 		receipt, err := apiBlocking(ctx, "read mailbox receipt", func() (mailboxReceipt, error) {
 			state, uncertain, err := store.MailboxDeliveryStateAndUncertainty(session, key)
