@@ -1746,10 +1746,13 @@ mod tests {
             let mut bytes = Vec::new();
             input.read_to_end(&mut bytes)?;
             let line = command.args.last().cloned().unwrap_or_default();
-            if line.contains(r#""-xf""#) {
+            // Both uploads are PowerShell scripts that run `tar.exe` on stdin.
+            let script = mj_core::targets::decode_powershell_command(&line).unwrap_or(line);
+            if script.contains("& $tar -xf - -C $d") {
                 // The worker's private files, as a plain tar.
                 *self.launch.lock().unwrap() = Some(bytes);
-            } else if line.contains("tar.exe") {
+            } else if script.contains("& $tar -xzf - -C $d") {
+                // The profile, as a gzipped tar (a worker upload is `-C $up`).
                 *self.archive.lock().unwrap() = Some(bytes);
             }
             self.execute(command)

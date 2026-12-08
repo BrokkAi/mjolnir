@@ -201,9 +201,16 @@ fn ensure_published(
              & $tar -xzf - -C $up; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; \
              if ((Sha256Of $f) -ne $dg) {{ [Console]::Error.WriteLine('uploaded Mjolnir worker digest mismatch'); exit 77 }}; \
              $pub = Join-Path $store $dg; $pf = Join-Path $pub 'hel.exe'; \
-             if ((Test-Path -LiteralPath $pf -PathType Leaf) -and ((Sha256Of $pf) -eq $dg)) {{ exit 0 }}; \
+             $lf = Join-Path $store ('.' + $dg + '.lock'); $lk = $null; $backoff = 50; \
+             while (-not $lk) {{ try {{ $lk = [IO.File]::Open($lf, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }} \
+             catch {{ $e = if ($_.Exception.InnerException) {{ $_.Exception.InnerException }} else {{ $_.Exception }}; \
+             if (-not ($e -is [IO.IOException]) -or (($e.HResult -band 0xFFFF) -notin 32, 33)) {{ throw }}; \
+             Start-Sleep -Milliseconds $backoff; if ($backoff -lt 250) {{ $backoff += 50 }} }} }}; \
+             try {{ \
+             if (-not ((Test-Path -LiteralPath $pf -PathType Leaf) -and ((Sha256Of $pf) -eq $dg))) {{ \
              if (Test-Path -LiteralPath $pub) {{ Remove-Item -LiteralPath $pub -Recurse -Force }}; \
-             [IO.Directory]::Move($up, $pub) \
+             [IO.Directory]::Move($up, $pub) }} \
+             }} finally {{ $lk.Dispose() }} \
              }} finally {{ if (Test-Path -LiteralPath $up) {{ Remove-Item -LiteralPath $up -Recurse -Force }} }}",
             home = targets::POWERSHELL_HOME_PATH,
         ))
@@ -445,6 +452,16 @@ mod tests {
 
     // The worker is 300 KiB, well over a 64 KiB pipe buffer, so the gzip
     // stream is only complete if it is fed and drained concurrently.
+    /// The characters of the `powershell.exe -EncodedCommand` line a script
+    /// becomes: the preferences it is given, in UTF-16 base64.
+    fn command_line_length(script: &str) -> usize {
+        let text = format!(
+            "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; {script}"
+        );
+        "powershell.exe -NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand ".len()
+            + text.encode_utf16().count() * 2 * 4 / 3
+    }
+
     #[test]
     fn a_build_missing_from_the_windows_store_is_uploaded_once_verified_and_linked() {
         let directory = tempfile::tempdir().unwrap();
@@ -482,6 +499,36 @@ mod tests {
             !upload_script.contains("OpenStandardInput"),
             "{upload_script}"
         );
+        // Another daemon may publish the same build to the same login: the
+        // check and the move happen under a lock file no one else can open,
+        // waited for only while it is held, and released on every exit.
+        let at = |needle: &str| {
+            upload_script
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {upload_script}"))
+        };
+        assert!(upload_script.contains("[IO.FileShare]::None"));
+        assert!(upload_script.contains("($e.HResult -band 0xFFFF) -notin 32, 33"));
+        assert!(
+            upload_script.contains("{ throw }"),
+            "other errors do not spin"
+        );
+        assert!(
+            upload_script.contains("$_.Exception.InnerException"),
+            "PowerShell 5.1 wraps it"
+        );
+        assert!(
+            !upload_script.contains("Remove-Item -LiteralPath $lf"),
+            "the lock file stays"
+        );
+        let lock = at("[IO.File]::Open($lf");
+        let recheck = at("(Sha256Of $pf) -eq $dg");
+        let replace = at("Remove-Item -LiteralPath $pub");
+        let rename = at("[IO.Directory]::Move($up, $pub)");
+        let release = at("$lk.Dispose()");
+        assert!(lock < recheck && recheck < replace && replace < rename && rename < release);
+        // The line, with the start marker added, must fit cmd.exe's limit.
+        assert!(command_line_length(upload_script) + 1500 < 8191);
         let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(upload_input.as_slice()));
         let mut decoded = Vec::new();
         let mut entry = entries.entries().unwrap().next().unwrap().unwrap();
