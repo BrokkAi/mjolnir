@@ -1227,7 +1227,7 @@ enum Delivery {
 /// other session's delivery, which runs in its own task. `None` means the
 /// owner closed. Failures are not handled here, so they keep their WARN and
 /// backoff.
-async fn admit_delivery(
+pub(crate) async fn admit_delivery(
     gate: &Arc<mj_controller::recovery_gate::RecoveryGate>,
     parent: &str,
     deferral: &std::sync::atomic::AtomicBool,

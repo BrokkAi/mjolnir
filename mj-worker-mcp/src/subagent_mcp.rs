@@ -851,7 +851,7 @@ fn role_tool_definitions(role: SubagentMcpRole, options: ParentTools) -> Vec<Val
             ),
             "list_agents" => read_only(tool(
             "list_agents",
-            "List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (mailbox or turn routing; a failed delivery does not change the child's state). A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
+            "List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
             json!({"type":"object","additionalProperties":false}),
         )),
             "list_targets" => read_only(tool(

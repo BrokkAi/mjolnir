@@ -2312,6 +2312,24 @@ impl ApiBackend {
                         entry["model"] = serde_json::json!(selection.model);
                         entry["effort"] = serde_json::json!(selection.effort);
                         inputs.annotate(&relation.child_session_id, &mut entry);
+                        let compacted = entry.get_mut("message_deliveries").and_then(|value| value.as_array_mut()).and_then(|deliveries| {
+                            // A model reads this list and confirms its latest messages here.
+                            const RECENT_SUCCESSES: usize = 3;
+                            let successes = deliveries.iter().filter(|delivery| {
+                                delivery["status"].as_str().is_some_and(mj_core::storage::is_final_success_delivery_status)
+                            }).count();
+                            let omitted = successes.saturating_sub(RECENT_SUCCESSES);
+                            let mut remaining = omitted;
+                            deliveries.retain(|delivery| {
+                                let success = delivery["status"].as_str().is_some_and(mj_core::storage::is_final_success_delivery_status);
+                                if success && remaining > 0 { remaining -= 1; false } else { true }
+                            });
+                            (omitted > 0).then(|| (serde_json::Value::from(deliveries.clone()), omitted))
+                        });
+                        if let Some((deliveries, omitted)) = compacted {
+                            if let Some(alias) = entry.get_mut("input_deliveries") { *alias = deliveries; }
+                            entry["omitted_delivered_count"] = omitted.into();
+                        }
                         if state == "error"
                             && let Some(cause) = output
                         {
