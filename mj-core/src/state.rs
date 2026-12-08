@@ -1402,7 +1402,9 @@ impl TargetLocator {
         }
     }
 
-    fn validate(&self, session_id: &str) -> Result<()> {
+    /// `host_os` is the operating system of the SSH host the session's runtime
+    /// reached: it says whether `\` separates a bare SSH workspace.
+    fn validate(&self, session_id: &str, host_os: crate::config::SshHostOs) -> Result<()> {
         match self {
             Self::LocalBare { worker_root } => {
                 if !crate::target_path::is_absolute(worker_root)
@@ -1444,14 +1446,10 @@ impl TargetLocator {
                 if host.trim().is_empty() {
                     bail!("bare SSH target locator has an empty host");
                 }
-                // A Windows host spells its workspace with `\`, which this
-                // locator does not otherwise say, so both separators count.
-                let windows = crate::config::SshHostOs::Windows;
+                // A Windows host spells its workspace with `\`; on a POSIX
+                // host `\` is an ordinary file name character.
                 let unsafe_path = workspace.as_os_str().is_empty()
-                    || workspace
-                        .components()
-                        .any(|part| part == Component::ParentDir)
-                    || crate::target_path::has_parent_dir_for_ssh(windows, workspace);
+                    || crate::target_path::has_parent_dir_for_ssh(host_os, workspace);
                 match worker_id {
                     // A sub-agent child works in its parent's workspace under
                     // its own worker identity, as cleanup also requires.
@@ -1466,13 +1464,13 @@ impl TargetLocator {
                         }
                     }
                     None => {
-                        if unsafe_path
-                            || workspace
-                                .to_string_lossy()
-                                .rsplit(['/', '\\'])
-                                .find(|part| !part.is_empty())
-                                != Some(session_id)
-                        {
+                        let text = workspace.to_string_lossy();
+                        let last = if host_os.is_windows() {
+                            text.rsplit(['/', '\\']).find(|part| !part.is_empty())
+                        } else {
+                            text.rsplit('/').find(|part| !part.is_empty())
+                        };
+                        if unsafe_path || last != Some(session_id) {
                             bail!(
                                 "bare SSH target locator must be a safe path ending in the session id"
                             );
@@ -2682,7 +2680,7 @@ impl SessionRecord {
             bail!("session {:?} has an empty timestamp", self.id);
         }
         if let Some(target) = &self.target {
-            target.validate(&self.id)?;
+            target.validate(&self.id, host_os)?;
         }
         if let Some(checkpoint) = &self.checkpoint {
             checkpoint.validate()?;

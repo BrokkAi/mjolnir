@@ -176,12 +176,29 @@ pub fn decode_powershell_command(line: &str) -> Result<String> {
 }
 
 /// `value` as a PowerShell single-quoted string literal.
+///
+/// PowerShell's lexer ends a single-quoted string at any of five characters:
+/// the ASCII apostrophe and the typographic ones below. Doubling each keeps it
+/// in the string (checked on PowerShell 5.1); typographic double quotes need no
+/// escape inside single quotes.
 pub fn powershell_literal(value: &str) -> Result<String> {
     ensure!(
         !value.contains('\0'),
         "a PowerShell string cannot contain NUL"
     );
-    Ok(format!("'{}'", value.replace('\'', "''")))
+    let mut literal = String::with_capacity(value.len() + 2);
+    literal.push('\'');
+    for character in value.chars() {
+        literal.push(character);
+        if matches!(
+            character,
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}'
+        ) {
+            literal.push(character);
+        }
+    }
+    literal.push('\'');
+    Ok(literal)
 }
 
 /// A PowerShell statement that runs the native program `program` with `args`
@@ -541,5 +558,31 @@ mod tests {
                 .unwrap()
                 .contains("os = \"windows\"")
         );
+    }
+
+    // Real PowerShell 5.1 ends a single-quoted string at any of these five
+    // characters, so a typographic quote in a path could otherwise run a command.
+    #[test]
+    fn a_powershell_literal_doubles_every_character_that_ends_a_single_quoted_string() {
+        assert_eq!(
+            powershell_literal("C:\\Users\\O\u{2019}Brien\\repo").unwrap(),
+            "'C:\\Users\\O\u{2019}\u{2019}Brien\\repo'"
+        );
+        assert_eq!(
+            powershell_literal("a'\u{2018}\u{2019}\u{201A}\u{201B}b").unwrap(),
+            "'a''\u{2018}\u{2018}\u{2019}\u{2019}\u{201A}\u{201A}\u{201B}\u{201B}b'"
+        );
+        // The injection payload stays inside the string, with no lone quote.
+        assert_eq!(
+            powershell_literal("x\u{2019}; Write-Output INJECTED; \u{2018}y").unwrap(),
+            "'x\u{2019}\u{2019}; Write-Output INJECTED; \u{2018}\u{2018}y'"
+        );
+        // Typographic double quotes need no escape inside single quotes.
+        assert_eq!(
+            powershell_literal("p \u{201C}q\u{201D} \u{201E}r\u{201F}").unwrap(),
+            "'p \u{201C}q\u{201D} \u{201E}r\u{201F}'"
+        );
+        let call = powershell_native_call("C:\\p.exe", &["O\u{2019}Brien".into()]).unwrap();
+        assert!(call.contains("'O\u{2019}\u{2019}Brien'"), "{call}");
     }
 }

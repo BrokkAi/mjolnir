@@ -132,6 +132,13 @@ impl Controller {
         if !mj_core::config::is_bare_project_target(template) {
             return Ok(ManagedWorktreeOptions::default());
         }
+        if template.ssh_host_os().is_windows() {
+            // The only checkout a Windows session has is the selected one
+            // (#1791), so none is offered or chosen by default. The caller
+            // has validated the project through the Windows commands, and the
+            // POSIX inspection below could not run there.
+            return Ok(ManagedWorktreeOptions::default());
+        }
         let target = managed_worktree_target(template)?;
         if matches!(target, ManagedWorktreeTarget::Local)
             && local_project_repository(directory, executor)?.is_none()

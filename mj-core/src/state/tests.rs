@@ -2200,6 +2200,55 @@ fn borrowed_ssh_bare_locator_validates_by_its_worker_identity() {
     assert!(state.validate().is_err());
 }
 
+/// `\` separates a bare SSH workspace only on a Windows host. On a POSIX host it
+/// is an ordinary file name character, so a stored workspace that holds one
+/// must keep validating.
+#[test]
+fn a_bare_ssh_workspace_is_read_with_the_separators_of_its_host() {
+    let template = |os| crate::config::TargetTemplate::SshBare {
+        ssh: crate::config::SshConnection {
+            host: "builder".into(),
+            user: None,
+            identity_file: None,
+            extra_args: Vec::new(),
+            os,
+        },
+        permissions: crate::config::PermissionMode::Guardian,
+        workspace_prefix: ".local/share/hel/workspaces".into(),
+    };
+    let mut state = sample_state();
+    let id = state.sessions.first_value_mut().unwrap().id.clone();
+    let mut check = |os, workspace: String| {
+        let session = state.sessions.first_value_mut().unwrap();
+        session.target_runtime = Some(Arc::new(TargetRuntimeSettings::from(&template(os))));
+        session.target = Some(Box::new(TargetLocator::SshBare {
+            host: "builder".into(),
+            workspace: PathBuf::from(workspace),
+            worker_id: None,
+        }));
+        state.validate().is_ok()
+    };
+    let posix = crate::config::SshHostOs::Posix;
+    let windows = crate::config::SshHostOs::Windows;
+    // POSIX: a backslash is part of a name, so `..` between two is not traversal.
+    assert!(check(posix, format!(r"/srv/build\..\cache/{id}")));
+    // The last name is what follows the last `/`, not the last `\`.
+    assert!(!check(posix, format!(r"/srv/foo\{id}")));
+    assert!(!check(posix, format!("/srv/../{id}")));
+    // Windows: both separators count.
+    assert!(!check(windows, format!(r"C:\srv\build\..\cache\{id}")));
+    assert!(check(windows, format!(r"C:\srv\workspaces\{id}")));
+    // A record with no runtime is a POSIX one.
+    let session = state.sessions.first_value_mut().unwrap();
+    session.target_runtime = None;
+    session.target = Some(Box::new(TargetLocator::SshBare {
+        host: "builder".into(),
+        workspace: PathBuf::from(format!(r"/srv/build\..\cache/{id}")),
+        worker_id: None,
+    }));
+    state.validate().unwrap();
+}
+
 #[test]
 fn awaiting_input_is_a_handoff_instead_of_an_error() {
     for reason in [

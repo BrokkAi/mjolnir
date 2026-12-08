@@ -6804,7 +6804,12 @@ mod reader_tests {
             record.target_runtime = Some((&template(os)).into());
             record.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
                 host: "win.test".into(),
-                workspace: std::path::PathBuf::from(format!(r".local\share\hel\workspaces\{id}")),
+                // Each host spells its workspace its own way.
+                workspace: std::path::PathBuf::from(if os.is_windows() {
+                    format!(r".local\share\hel\workspaces\{id}")
+                } else {
+                    format!(".local/share/hel/workspaces/{id}")
+                }),
                 worker_id: None,
             }));
             save_session_to(&path, &record).unwrap();

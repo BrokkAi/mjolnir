@@ -5080,3 +5080,73 @@ fn a_windows_session_runs_in_the_selected_checkout_and_says_what_that_lacks_once
         .to_string();
     assert!(error.contains("#1791"), "{error}");
 }
+
+// The dashboard asks these two questions before it creates the session. On a
+// Windows host both run only Windows commands, and the answer is the direct
+// checkout that creation accepts.
+#[test]
+fn a_windows_project_preflight_offers_only_the_direct_checkout() {
+    let mut config = Config::default();
+    config.targets.insert(
+        "winbox".into(),
+        TargetTemplate::SshBare {
+            ssh: mj_core::config::SshConnection {
+                host: "win.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: Vec::new(),
+                os: mj_core::config::SshHostOs::Windows,
+            },
+            permissions: mj_core::config::PermissionMode::Guardian,
+            workspace_prefix: ".local/share/hel/workspaces".into(),
+        },
+    );
+    let controller = Controller {
+        config,
+        state: State::default(),
+    };
+    let host = WindowsGitHost {
+        notices: RefCell::default(),
+        scripts: RefCell::default(),
+    };
+    let directory = Path::new(r"C:\Users\dev\repo");
+    let options = controller
+        .managed_worktree_options("winbox", directory, &host)
+        .unwrap();
+    assert!(!options.available && !options.default_create, "{options:?}");
+
+    let preflight = controller
+        .preflight_new_session("", "winbox", Some(directory), &host)
+        .unwrap();
+    assert_eq!(preflight.managed_worktree, options);
+    assert_eq!(preflight.project_directory.as_deref(), Some(directory));
+    // The project was checked on the host, and nothing else ran there.
+    let scripts = host.scripts.borrow();
+    assert!(
+        scripts
+            .iter()
+            .any(|script| script.contains(r"Test-Path -LiteralPath 'C:\Users\dev\repo'")),
+        "{scripts:?}"
+    );
+    assert!(host.notices.borrow().is_empty());
+    drop(scripts);
+
+    // What the dashboard submits for these options creates a session.
+    let mut session = raw_session_on("winbox", r"C:\Users\dev\repo");
+    session.create_managed_worktree = Some(options.available && options.default_create);
+    let mut state = State::default();
+    state.sessions.insert(session.id.clone(), session.clone());
+    state
+        .environment_owners
+        .insert(session.id.clone(), session.id.clone());
+    let mut controller = Controller {
+        config: controller.config,
+        state,
+    };
+    assert!(
+        controller
+            .plan_managed_raw_worktree(&session.id, &host)
+            .unwrap()
+            .is_none()
+    );
+}
