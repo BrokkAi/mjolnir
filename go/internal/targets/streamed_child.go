@@ -121,6 +121,12 @@ func (c *ProxyChild) StartKill() error {
 	}
 	if err := c.child.Process.Kill(); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
+			// The operating system has reaped the child, but done is the one
+			// record of the exit that TryWait and Wait read, and the waiting
+			// goroutine publishes it a few instructions later. Answer from that
+			// record so a caller that asks TryWait next never sees the child
+			// still running.
+			<-c.done
 			return errExitedProcess
 		}
 		return err
