@@ -1858,6 +1858,7 @@ if not (attempt / "recover").exists():
         source.write_text("pub fn first() {}\n")
         git("add", ".")
         git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
         source.write_text("pub fn intro() {}\n")
         git("commit", "-qam", "intro")
         intro = git("rev-parse", "HEAD")
@@ -1872,7 +1873,7 @@ if not (attempt / "recover").exists():
         catalog.write_text(json.dumps({"result": replies[2]}))
         args = SimpleNamespace(mjolnir_clone=repo, bifrost_clone=repo, run_root=self.root / "run",
                                bifrost_binary=binary, bifrost_catalog=catalog, bifrost_version="test")
-        diff = {"repo":"mjolnir", "id":"test", "intro":intro, "fix":fix}
+        diff = {"repo":"mjolnir", "id":"test", "intro":intro, "base":base, "fix":fix}
         from rql_real import seal
         final = args.run_root / "sealed/mjolnir/test"
         marker = final.with_name(final.name + ".ready")
@@ -1893,11 +1894,20 @@ if not (attempt / "recover").exists():
             self.assertEqual(warmed.call_count, 1)
             self.assertEqual(warmed.call_args.args[0], final)
             self.assertTrue(marker.is_file())
+            self.assertEqual(json.loads(marker.read_text())["base"], base)
+            self.assertEqual(subprocess.check_output(["git", "-C", str(final), "status", "--porcelain",
+                                                      "--untracked-files=all", "--ignored"], text=True), "")
+            self.assertEqual(list((final / ".git").rglob("*.lock")), [])
             self.assertEqual(pilot.real_assignment(args, diff), identity)
             self.assertEqual(warmed.call_count, 1)
+            stale_marker = json.loads(marker.read_text())
+            stale_marker['base'] = 'stale-base'
+            marker.write_text(json.dumps(stale_marker))
+            pilot.real_assignment(args, diff)
+            self.assertEqual(warmed.call_count, 2)
             with unittest.mock.patch.dict(os.environ, {"BIFROST_TEST_MARKER_CHANGE": "changed"}):
                 pilot.real_assignment(args, diff)
-            self.assertEqual(warmed.call_count, 2)
+            self.assertEqual(warmed.call_count, 3)
 
     def test_catalog_handshake_keeps_stdin_open_until_large_reply(self):
         from rql_real.protocol import mcp_preflight

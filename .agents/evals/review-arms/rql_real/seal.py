@@ -32,7 +32,7 @@ def validate(mirror, root, intro, fix):
     return actual
 
 
-def seal(mirror, root, intro, fix, binary, cache, *, settings=None, prewarm_before_return=True):
+def seal(mirror, root, intro, fix, binary, cache, *, base=None, settings=None, prewarm_before_return=True):
     if git(mirror, 'rev-parse', '--is-shallow-repository').stdout.strip() != 'false':
         raise ValueError('mirror is shallow')
     if git(mirror, 'config', '--get-regexp', r'^remote\..*\.promisor$', check=False).returncode == 0:
@@ -45,16 +45,16 @@ def seal(mirror, root, intro, fix, binary, cache, *, settings=None, prewarm_befo
     (root / '.git/FETCH_HEAD').unlink()
     tree = validate(mirror, root, intro, fix)
     if prewarm_before_return:
-        prewarm(root, intro, binary, cache, settings=settings)
+        prewarm(root, intro, binary, cache, base=base, settings=settings)
     return tree
 
 
-def prewarm(root, intro, binary, cache, *, settings=None):
+def prewarm(root, intro, binary, cache, *, base=None, settings=None):
     # Step 1 saw 24/52 calls reach 60 seconds; 300 seconds completed them.
     # Prewarming uses 600 seconds unless the host explicitly supplies a budget.
     settings = host_settings() if settings is None else settings
-    def run_query(query):
-        process = launch(binary, ['--root', str(root), '--tool', 'query_code', '--args', json.dumps(query)],
+    def run_query(query, tool='query_code'):
+        process = launch(binary, ['--root', str(root), '--tool', tool, '--args', json.dumps(query)],
                          cache, settings, '600', stdout=subprocess.PIPE, text=True)
         stdout, _ = process.communicate()
         if process.returncode:
@@ -78,6 +78,10 @@ def prewarm(root, intro, binary, cache, *, settings=None):
                  'steps': [{'op': 'procedure_of'}, {'op': 'guarded_paths', 'event': 'call', 'depth': 0}],
                  'limit': 1}
         run_query(query)
+    if base is not None:
+        if git(root, 'merge-base', '--is-ancestor', base, intro, check=False).returncode:
+            raise ValueError('prewarm base is not an ancestor of intro')
+        run_query({'base': base, 'target': intro}, tool='analyze_diff')
 
 
 def main():
@@ -86,9 +90,10 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ('intro', 'fix'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--base')
     args = parser.parse_args()
     print(seal(args.mirror.resolve(), args.root.resolve(), args.intro, args.fix,
-               args.binary.resolve(), args.cache.resolve()))
+               args.binary.resolve(), args.cache.resolve(), base=args.base))
 
 
 if __name__ == '__main__':

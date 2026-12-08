@@ -798,9 +798,11 @@ class PilotFixture(unittest.TestCase):
                                       container=lambda sid: {"container": sid},
                                       inventory=lambda *args: {"head": pin, "head_tree":
                                           "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-                                          "commits": [pin], "object_count": 2, "remotes": [], "alternates": False,
+                                          "commits": [pin], "object_count": 2, "remotes": [], "alternates": True,
+                                          "alternate_paths": ["/run/hel/git-cache/" + ("unknown.git" if failure == "alternate" else "cutoff.git") + "/objects"],
                                           "status": "", "ignored": ""},
-                                      attest_pilot_cache=lambda *a: {"snapshots": {"only": {"commits": [pin]}}},
+                                      attest_pilot_cache=lambda *a: {"passed": True, "snapshots": {"cutoff.git": {"commits": [pin], "outside_pin": []}}},
+                                      unattested_alternates=shared_driver.unattested_alternates,
                                       transcript=transcript)
         configured = lambda *a, **k: {"model": "sonnet", "effort": "high"}
         fake_brief = SimpleNamespace(sealed_launch=launch, configure_pilot_model=configured,
@@ -823,7 +825,8 @@ class PilotFixture(unittest.TestCase):
                     runpy.run_path(args[0], run_name="__main__")
                 self.assertEqual(finished.exception.code, int(bool(failure)), output.getvalue())
             if failure:
-                expected = {"version": "expected provider usage", "transcript": "could not be audited"}
+                expected = {"version": "expected provider usage", "transcript": "could not be audited",
+                            "alternate": "checkout is not a clean empty parentless commit"}
                 self.assertIn(expected[failure], output.getvalue())
                 self.assertIn("session retained", output.getvalue())
             else:
@@ -847,6 +850,10 @@ class PilotFixture(unittest.TestCase):
         self.assertEqual(len(list((self.root / j.INPUT_PATH).glob("sessions/*/void-session-0/audit.json"))), 1)
         self.assertEqual(j.records(self.root, key, "judge"), j.records(self.root, key, "hand-check"))
         self.assertEqual(len(j.records(self.root, key, "judge")), len(key["outputs"]))
+
+    def test_sealed_judge_rejects_unattested_alternate(self):
+        key = setup(self.root, *fixture())
+        self.run_fake_judges(key, failure="alternate")
 
     def test_fabricated_quotes_repair_until_the_catch_verifies(self):
         key = setup(self.root, *fixture())

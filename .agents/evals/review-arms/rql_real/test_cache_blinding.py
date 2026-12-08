@@ -126,6 +126,7 @@ class PrewarmIntegration(unittest.TestCase):
             source.write_text('pub fn before() {}\n')
             git(repo, 'add', '.')
             git(repo, 'commit', '-qm', 'base')
+            base = git(repo, 'rev-parse', 'HEAD')
             source.write_text('pub fn intro() {}\n')
             for name in ('a/tests.rs', 'b/test_example.rs', 'c/widget_test.rs', 'd/tests/integration.rs'):
                 path = repo / name
@@ -153,13 +154,14 @@ print(json.dumps({{'isError': False}}))
             settings = {'BIFROST_OPEN_SEMANTIC_PACK_BUNDLE': '/host/bundle',
                         'BIFROST_POLICY_PACK_ROOT': '/host/policies',
                         'BIFROST_OPEN_PACKS_DISABLE': '1'}
-            sealed_repository.seal(repo, root / 'sealed', intro, fix, fake, root / 'cache', settings=settings)
+            sealed_repository.seal(repo, root / 'sealed', intro, fix, fake, root / 'cache', base=base, settings=settings)
             calls = [json.loads(line) for line in receipt.read_text().splitlines()]
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 3)
             self.assertEqual(calls[0]['args'], {'match': {'kind': 'callable'}, 'limit': 1})
             self.assertEqual(calls[1]['args']['where'], ['src/lib.rs'])
             self.assertEqual(calls[1]['args']['match']['kind'], 'callable')
             self.assertEqual(calls[1]['args']['steps'][-1]['op'], 'guarded_paths')
+            self.assertEqual(calls[2]['args'], {'base': base, 'target': intro})
             for call in calls:
                 self.assertEqual(call['env']['BIFROST_MCP_REQUEST_BUDGET_SECS'], '600')
                 self.assertEqual(call['env']['BIFROST_OPEN_PACKS_OFFLINE'], '1')
@@ -179,7 +181,7 @@ print(json.dumps({{'isError': False}}))
             docs_fix = git(repo, 'rev-parse', 'HEAD')
             sealed_repository.seal(repo, root / 'docs-sealed', docs_intro, docs_fix, fake, root / 'cache', settings=settings)
             calls = [json.loads(line) for line in receipt.read_text().splitlines()]
-            self.assertEqual(len(calls), 5)
+            self.assertEqual(len(calls), 6)
             self.assertNotIn('steps', calls[-1]['args'])
             (repo / 'a/tests.rs').write_text('fn changed_test() {}\n')
             git(repo, 'commit', '-qam', 'test-only intro')

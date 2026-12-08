@@ -430,7 +430,7 @@ def real_assignment(args, diff):
         settings_hash = digest(json.dumps(bifrost_environment, sort_keys=True, separators=(",", ":")).encode())
         expected = {"tree": tree, "settings_sha256": settings_hash,
                     "binary_sha256": digest(args.bifrost_binary.read_bytes()),
-                    "root": str(root.resolve()), "cache": str(cache.resolve()), "prewarm_version": 1}
+                    "root": str(root.resolve()), "cache": str(cache.resolve()), "base": diff.get("base"), "prewarm_version": 2}
         if marker.is_symlink():
             raise ValueError(f"unexpected sealing marker: {marker}")
         try:
@@ -439,7 +439,7 @@ def real_assignment(args, diff):
             ready = False
         if not ready:
             marker.unlink(missing_ok=True)
-            seal.prewarm(root, diff["intro"], args.bifrost_binary, cache, settings=bifrost_environment)
+            seal.prewarm(root, diff["intro"], args.bifrost_binary, cache, base=diff.get("base"), settings=bifrost_environment)
             driver.save(marker, expected)
         process = launch(args.bifrost_binary, ["--root", str(root), "--mcp", "extended|symbol|diff"],
                          cache, bifrost_environment, "300", stdin=subprocess.PIPE, stdout=subprocess.PIPE)

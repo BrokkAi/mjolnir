@@ -13,6 +13,17 @@ Follow up with `query_code` (callers, guarded paths, state events and contract
 cases), `scan_usages_by_location` and `flow_query` on key changed symbols and
 closely related sibling handlers and state producers in the same module, such
 as code that reads or sets the same flag, key, lock or state the diff touches.
+For each changed function or affected caller reading a helper, option, map,
+collection or fallback, state the empty, missing, default, tie and error cases.
+Stay on off-diff relations the diff triggers; omit unrelated hunks and speculation
+about other subsystems. Check `where` paths against the diff or repository first:
+an incorrect path can return no results.
+
+Prefer `query_code` contract cases, guarded paths and state events, and read the
+exact callee lines for return, guard and state contracts. Use `flow_query` only
+on a specific expression, call or return token, never a function header, brace
+or leading whitespace; if a point is refused, move to the call or return column
+or use `query_code`.
 
 How to read results:
 - `query_code` returns `results`, `truncated` and `diagnostics`. A diagnostic
