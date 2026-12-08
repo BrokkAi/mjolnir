@@ -19,13 +19,13 @@ A developer sees it working by running `cargo test -p brokk-mj-core login_refres
 - [x] (2026-12-08 01:30Z) Read-only reconnaissance by three child agents: a map of the Claude login life cycle, a map of the other harnesses and the shared profile-store machinery, and a catalogue of 87 fixed defects. Committed in `.agents/docs/login-model/`.
 - [x] (2026-12-08 01:50Z) Plan written.
 - [x] (2026-12-08) Milestone L1 subset landed on `origin/master` at `a618b6bb2` (overridden commit `1755f9b43`) after six review rounds: `refresh_decision` with one rule per harness, `install_outcome`, `lock_slot` (Codex's `auth.json.lock` recorded as data only), the clock fix, and the refresh model with 22 tests. Mjolnir does not take Codex's commit lock (#1839). Known defects filed: #1824, #1830, #1831, #1832 (being fixed), #1839; model limit #1841.
-- [ ] L1 follow-up: #1832 rebuilt on one Claude refresher per login slot with the stop-until-change rule (in progress in `.mj/worktrees/login-retry`).
+- [x] (2026-12-08) L1 follow-up: #1832 landed at `4cd672df0` after 15 review rounds (clean): one Claude refresher per login slot, refusal keyed on everything the exchange sends, decide/exchange/reread/record as one step under the slot and native lock, lock-free reads that need no exchange with a versioned refusal record, upgrade admission covering only the exchange subprocess. Limits #1860 (other harnesses resend refused tokens) and #1861 (macOS quota probe as on master).
 - [x] (2026-12-08) Milestone L2 subset landed at `59a66f792`: delivery extraction (`login_step`, `refusal_verdict`, `retry_owner`, `target_admission`) and the delivery model; model limits #1855.
-- [ ] L2 follow-up: #1837 rebuilt on one consumed target publication with generation stamps (in progress in `.mj/worktrees/login-delivery-1837`).
+- [x] (2026-12-08) L2 follow-up: #1837 landed at `22c44195b` after 4 review rounds; model limit #1855 item 3.
 - [x] (2026-12-08) Milestone L3 subset landed at `a9b965595`: custody extraction, custody model (28 tests), four regression fixes; model limits #1834; EC2 limit #1829.
-- [ ] L3 follow-up: harvest rebuilt with a read permit and a durable pending-harvest receipt adopted by the coordinator (#1833, in progress in `.mj/worktrees/login-harvest`), narrowed after review round 6 to local and SSH bare homes (container harvest #1856, re-pointed homes #1857).
+- [x] (2026-12-08) L3 follow-up stopped after 18 review rounds: the receipt-based harvest is replaced by making the daemon the only refresher for every harness (#1824, plan `.agents/plans/daemon-only-refresher.md`). Master keeps its park-only harvest. The stopped work's state and reusable pieces are recorded on #1833.
 - [x] (2026-12-08) Milestone L4: Codex 0.170.0 source read (`.agents/docs/login-model/codex-auth-behaviour.md`) and end-to-end check `tests/e2e/codex_linked_login.py` landed at `438099514` after seven review rounds; remaining test-fidelity findings recorded in #1827 under the user's approval. Linked sharing is still safe: Codex saves by temp file and rename after resolving the symlink, rereads before a forced refresh, and takes a cross-process `auth.json.lock` (a 5 s polled try-lock) for the commit only, never the exchange.
-- [ ] Parent integration: review, land each milestone, check CI.
+- [x] (2026-12-08) Parent integration: every landed piece was reviewed, merged with upstream once, compiled and tested on the merged tree before pushing.
 
 
 ## Surprises & Discoveries
@@ -107,11 +107,18 @@ A developer sees it working by running `cargo test -p brokk-mj-core login_refres
 - Decision (2026-12-08, user-approved after #1837's round-3 check-in): the generation decides only a delivery's status. Rejection evidence is written by a conclusion whenever its own inputs (target value, requested login fingerprint, worker read-back) match the session's current values, and is read and cleared by those inputs; no rule about it mentions a generation.
   Rationale: rounds 1 to 3 each found the generation rule reaching a fact it does not own: an unreadable returning target, registration erasing evidence, and a conclusion discarding an in-flight install's evidence.
   Date/Author: 2026-12-08, parent, approved by the user.
+- Decision (2026-12-08, user-chosen after the harvest's round-18 check-in; supersedes the entry that put stripping other harnesses' refresh tokens out of scope, and every harvest-rebuild entry): the daemon is the only refresher of a login for every harness. Session copies hold no refresh token, so no harvest is needed. The receipt-based harvest is stopped; the work moves to #1824 with its own plan, starting with checking the pinned Codex.
+  Rationale: the operator: "i could have sworn we already decided this". It had been decided for Claude (#1490); putting the other harnesses out of scope here is what let a harvest grow back.
+  Date/Author: 2026-12-08, parent, chosen by the user.
 
 
 ## Outcomes & Retrospective
 
-Nothing yet.
+Landed: L1's refresh model and `refresh_decision`/`install_outcome`; #1832's single Claude refresher; L2's delivery model and extraction; #1837's single consumed target publication; L3's custody extraction and model; L4's Codex source read and end-to-end check. Known limits are filed as #1827, #1829, #1834, #1839, #1841, #1855, #1860 and #1861.
+
+Not landed: the harvest on every stop path. Eighteen review rounds of a receipt-based harvest kept finding new corners. Each came from keeping a second, delayed copy of a login and reconciling it with the canonical one under changing configuration, across every harness, host, store and filesystem case. The lesson, which the operator had already applied to Claude (#1490): when a copy can spend a single-use grant, make the copy unable to spend it, rather than bringing it back afterwards. That is #1824.
+
+What worked: landing a clean subset of each milestone and rebuilding the hard part as its own change; model-checking each owned fact; the owner-read rule, which most late findings turned out to be instances of. What did not: extending a fix to a neighbouring path (the macOS quota probe, the container harvest) inside the same review chain; each replacement path surfaced rules the old path had applied implicitly.
 
 
 ## Context and Orientation
