@@ -48,6 +48,8 @@ tasks assigned to other people unless explicitly directed to do so.
 # Go port
 
 Only work on go/ if you are explicitly instructed to do so.
+When authorized, use `go/scripts/go-dev` for fast dev build/test (`-gcflags="all=-N -l -dwarf=false" -ldflags="-w"`, ~40–55% less CPU) sharing `GOCACHE` with dev `go/scripts/build.sh`.
+Keep release/CI checks on plain `go` or `MJ_BUILD_CHANNEL=release go/scripts/build.sh`.
 
 # ExecPlans
 
