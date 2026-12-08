@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,10 +16,22 @@ func TestSnapshotMapDoesNotLeakImmutableIntoDownstreamArchive(t *testing.T) {
 	}
 	list := exec.Command("go", "list", "-export", "-f", "{{.Export}}", "./internal/core/testdata/snapshotcanary")
 	list.Dir = root
-	list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
-	out, err := list.CombinedOutput()
+	// Ignore both inherited and persisted compiler flags: disabled inlining
+	// would hide a missing noinline directive from this canary.
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(key, "GOFLAGS") && !strings.EqualFold(key, "GOENV") && !strings.EqualFold(key, "CGO_ENABLED") {
+			list.Env = append(list.Env, entry)
+		}
+	}
+	list.Env = append(list.Env, "GOENV=off", "GOFLAGS=", "CGO_ENABLED=0")
+	out, err := list.Output()
 	if err != nil {
-		t.Fatalf("go list: %v\n%s", err, out)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			t.Fatalf("go list: %v\n%s", err, exitErr.Stderr)
+		}
+		t.Fatalf("go list: %v", err)
 	}
 	nm := exec.Command("go", "tool", "nm", strings.TrimSpace(string(out)))
 	nm.Dir = root

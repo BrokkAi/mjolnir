@@ -86,6 +86,10 @@ func (s *SharedSnapshot[T]) UnmarshalJSON(data []byte) error {
 // It serializes as a JSON object (serde transparent). The zero value is an
 // empty map.
 type SnapshotMap[K cmp.Ordered, V any] struct {
+	// Preserve type separation without changing size or comparability.
+	_ [0]*K
+	_ [0]*V
+
 	// A nil tree field is the only empty map, so empty maps stay reflect.DeepEqual. A
 	// tree is never edited in place: each edit replaces it with a new tree
 	// that shares every untouched node, so other copies of the map keep

@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"testing"
+	"unsafe"
 )
 
 type namedInt int
@@ -64,5 +65,21 @@ func TestSnapshotTreeOrderedAndIsolation(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`null`), &m); err != nil || !reflect.DeepEqual(m, empty) {
 		t.Fatal("null did not produce empty map")
+	}
+}
+
+// Type erasure must not permit conversions that reinterpret stored values.
+func TestSnapshotMapTypeSeparation(t *testing.T) {
+	if got, want := unsafe.Sizeof(SnapshotMap[string, int]{}), unsafe.Sizeof(snapshotTree{}); got != want {
+		t.Fatalf("SnapshotMap size = %d, want %d", got, want)
+	}
+	source := reflect.TypeFor[SnapshotMap[string, int]]()
+	for _, target := range []reflect.Type{
+		reflect.TypeFor[SnapshotMap[string, string]](),
+		reflect.TypeFor[SnapshotMap[namedString, int]](),
+	} {
+		if source.ConvertibleTo(target) || reflect.PointerTo(source).ConvertibleTo(reflect.PointerTo(target)) {
+			t.Errorf("%v converts to %v", source, target)
+		}
 	}
 }
