@@ -542,9 +542,8 @@ impl RelayConnectionJob for ClaimSubagentRequestsJob {
     }
 
     fn refuse(self: Box<Self>, error: anyhow::Error) {
-        let _ = self
-            .reply
-            .send(Err(anyhow::Error::msg(format!("{error:#}"))));
+        // Keep the error's type: the caller tells a deferral from a failure.
+        let _ = self.reply.send(Err(error));
     }
 }
 
