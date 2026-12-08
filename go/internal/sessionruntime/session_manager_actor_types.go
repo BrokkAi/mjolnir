@@ -490,6 +490,8 @@ const (
 type SubmitFailure struct {
 	Failure client.SubmitFailure
 	Code    *core.RelayErrorCode
+
+	submissionFenced bool
 }
 
 // SubmitFailureFromClient is Rust's `From<client SubmitFailure>`: no code.

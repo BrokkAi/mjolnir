@@ -372,12 +372,12 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if modelSelection == nil && (request.Model != nil || request.Effort != nil) {
 		choices, err := backend.ProfileConfig(ctx, profileID, request.Model, false)
 		if err != nil {
-			return nil, ApiFailureUnavailable(fmt.Sprintf("profile discovery failed: %v", err))
+			return nil, discoveryFailure("profile discovery failed", err)
 		}
 		if ValidateSelectors(&choices, request.Model, request.Effort) != nil {
 			choices, err = backend.ProfileConfig(ctx, profileID, request.Model, true)
 			if err != nil {
-				return nil, ApiFailureUnavailable(fmt.Sprintf("profile discovery failed: %v", err))
+				return nil, discoveryFailure("profile discovery failed", err)
 			}
 		}
 		if err := ValidateSelectors(&choices, request.Model, request.Effort); err != nil {

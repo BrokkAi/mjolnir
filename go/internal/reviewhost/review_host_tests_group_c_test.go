@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"runtime"
 	"slices"
@@ -443,7 +444,7 @@ func TestReviewStartsReportChildRegistrationRefusalToTheirCallers(t *testing.T) 
 			_, isCapture := action.(client.ReviewerActionCaptureDelta)
 			return isCapture
 		})
-		if capture, isCapture := action.(client.ReviewerActionCaptureDelta); !isCapture || capture.Repositories != nil {
+		if capture, isCapture := action.(client.ReviewerActionCaptureDelta); !isCapture || capture.Repositories != nil || capture.DefaultBase {
 			t.Fatalf("push=%v: the capture names every repository, got %+v", push, action)
 		}
 		changed := groupCRepoDelta("/workspace/app")
@@ -485,6 +486,70 @@ func TestEmptyPushDeltaRecordsCleanTreeWithoutAReviewer(t *testing.T) {
 			action, isRecorded := request.Action.(client.ReviewerActionRecordReviewed)
 			if !isRecorded {
 				t.Fatalf("unexpected reviewer action %+v", request.Action)
+			}
+			groupCRecordedTrees(t, action.Trees, "/workspace/app")
+			recorded = true
+			groupCMustSend(t, request.Reply, answerFor(request.Action))
+		case sessionruntime.RemoteSessionRequestSubmit:
+			if _, isNotice := request.Command.(core.RelayCommandRecordNotice); !isNotice {
+				t.Fatalf("expected a notice, got %T", request.Command)
+			}
+			groupCMustSend(t, request.Reply, submitOK())
+		default:
+			t.Fatalf("unexpected request %T", request)
+		}
+	})
+	if !recorded {
+		t.Fatal("the clean tree is recorded as reviewed")
+	}
+	if extra := manager.tryNext(20 * time.Millisecond); extra != nil {
+		t.Fatalf("no further request, got %T", extra)
+	}
+	if children := environment.childList(); len(children) != 0 {
+		t.Fatalf("no reviewer child is registered, got %v", children)
+	}
+	mailbox := environment.mailboxEvents()
+	if len(mailbox) != 1 {
+		t.Fatalf("one verdict is delivered, got %d", len(mailbox))
+	}
+	if rendered := core.RenderMailboxEvent(&mailbox[0]); !strings.HasPrefix(rendered, "Review clean for commits") {
+		t.Fatalf("the verdict renders as a clean review, got %q", rendered)
+	}
+	groupCShutdown(t, host)
+}
+
+func TestStackedEmptyPushDeltaRecordsScopedReceipt(t *testing.T) {
+	session := testSessionID("stackempty00")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	environment.resolveHangs.Store(true)
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1}, core.RelayStackedReviewProtocol))
+	done := make(chan pushOutcome, 1)
+	go func() {
+		value, err := host.BeginPushWithBase(t.Context(), session, ReviewScopeWorkingDirectory{}, false)
+		done <- pushOutcome{value, err}
+	}()
+	_, reply := groupCNextCapture(manager)
+	stacked := strings.Repeat("a", 40)
+	unchanged := pushDelta("/workspace/app", "newtree")
+	unchanged.Stacked = &stacked
+	unchanged.BaselineTree = strPtr("newtree")
+	groupCMustSend(t, reply, accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{unchanged}}))
+	groupCExpectJSON(t, `request["accepted"]`, groupCIndex(groupCAccepted(t, awaitPush(t, done)), "accepted"), true)
+	recorded := false
+	groupCServe(t, manager, "the empty push resolves", func() bool {
+		_, shown := host.View(session)
+		return shown
+	}, func(request sessionruntime.RemoteSessionRequest) {
+		switch request := request.(type) {
+		case sessionruntime.RemoteSessionRequestReviewer:
+			action, isRecorded := request.Action.(client.ReviewerActionRecordReviewed)
+			if !isRecorded {
+				t.Fatalf("unexpected reviewer action %+v", request.Action)
+			}
+			if !maps.Equal(action.Stacked, map[string]string{"/workspace/app": stacked}) {
+				t.Fatalf("stacked = %v", action.Stacked)
 			}
 			groupCRecordedTrees(t, action.Trees, "/workspace/app")
 			recorded = true
@@ -1551,6 +1616,277 @@ func TestExplicitCommitReviewRefusesUnsupportedWorkers(t *testing.T) {
 	_, err := host.BeginPush(testContext(t), session, ReviewScopeWorkingDirectory{})
 	if refusal := groupCRefusal(t, err); refusal != "the session's worker predates push review; restart the session" {
 		t.Fatalf("the old worker is refused with %q", refusal)
+	}
+	groupCShutdown(t, host)
+}
+
+func TestLegacyOverrideRecaptureUsesDefaultBaseWhenSupported(t *testing.T) {
+	for _, tc := range []struct {
+		version  uint32
+		expected bool
+	}{{107, false}, {108, true}} {
+		session := testSessionID(fmt.Sprintf("legacy-override-base-%d", tc.version))
+		manager := newFakeManager(t, session)
+		environment := newFakeEnvironment()
+		pendingPushFindings(environment)
+		publishRelayProtocol(t, manager, session, tc.version)
+		host := SpawnIn(manager.control, pushConfig(), environment)
+		request := groupCOverride(t, host, session, oneOverride("false positive"))
+		capture, reply := groupCNextCapture(manager)
+		if capture.DefaultBase != tc.expected {
+			t.Fatalf("version %d: default_base = %v, want %v", tc.version, capture.DefaultBase, tc.expected)
+		}
+		groupCMustSend(t, reply, accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{pushDelta("/workspace/app", "newtree")}}))
+		notice := finishOverrideWorkerActions(t, manager, "false positive")
+		if !strings.Contains(notice, "aaaaaaa123..bbbbbbb456") {
+			t.Fatalf("the notice names the captured range: %s", notice)
+		}
+		if result := awaitPush(t, request); result.err != nil {
+			t.Fatalf("the override is accepted: %v", result.err)
+		}
+		groupCShutdown(t, host)
+	}
+}
+
+func TestDefaultBaseIsOnlySentToWorkersThatUnderstandIt(t *testing.T) {
+	for _, tc := range []struct {
+		version  uint32
+		expected bool
+	}{{107, false}, {108, true}} {
+		session := testSessionID(fmt.Sprintf("base-protocol-%d", tc.version))
+		manager := newFakeManager(t, session)
+		publishRelayProtocol(t, manager, session, tc.version)
+		host := SpawnIn(manager.control, pushConfig(), newFakeEnvironment())
+		done := make(chan pushOutcome, 1)
+		go func() {
+			value, err := host.BeginPushWithBase(t.Context(), session, ReviewScopeWorkingDirectory{}, true)
+			done <- pushOutcome{value, err}
+		}()
+		capture, reply := groupCNextCapture(manager)
+		if capture.DefaultBase != tc.expected {
+			t.Fatalf("version %d: default_base = %v, want %v", tc.version, capture.DefaultBase, tc.expected)
+		}
+		groupCMustSend(t, reply, sessionruntime.Result[client.ReviewerOutcome]{Err: errors.New("test capture stopped")})
+		if result := awaitPush(t, done); result.err == nil {
+			t.Fatal("the stopped capture refuses the review")
+		}
+		groupCShutdown(t, host)
+	}
+}
+
+func TestHumanStartUsesDefaultBaseWhenWorkerSupportsIt(t *testing.T) {
+	for _, tc := range []struct {
+		version  uint32
+		expected bool
+	}{{107, false}, {108, true}} {
+		session := testSessionID(fmt.Sprintf("human-base-%d", tc.version))
+		manager := newFakeManager(t, session)
+		publishRelayProtocol(t, manager, session, tc.version)
+		host := SpawnIn(manager.control, pushConfig(), newFakeEnvironment())
+		done := make(chan error, 1)
+		go func() { done <- host.Start(t.Context(), session) }()
+		capture, reply := groupCNextCapture(manager)
+		if capture.DefaultBase != tc.expected {
+			t.Fatalf("version %d: default_base = %v, want %v", tc.version, capture.DefaultBase, tc.expected)
+		}
+		groupCMustSend(t, reply, sessionruntime.Result[client.ReviewerOutcome]{Err: errors.New("test capture stopped")})
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("the stopped capture refuses the review")
+			}
+		case <-time.After(testWait):
+			t.Fatal("the request is answered")
+		}
+		groupCShutdown(t, host)
+	}
+}
+
+func TestStackedEqualBaseAndHeadSuggestsDefaultBase(t *testing.T) {
+	for _, stacked := range []bool{false, true} {
+		session := testSessionID(fmt.Sprintf("equal-base-%v", stacked))
+		manager := newFakeManager(t, session)
+		publishRelayProtocol(t, manager, session, 108)
+		host := SpawnIn(manager.control, pushConfig(), newFakeEnvironment())
+		done := make(chan pushOutcome, 1)
+		go func() {
+			value, err := host.BeginPushWithBase(t.Context(), session, ReviewScopeWorkingDirectory{}, false)
+			done <- pushOutcome{value, err}
+		}()
+		_, reply := groupCNextCapture(manager)
+		delta := pushDelta("/workspace/app", "tree")
+		delta.BaseCommit = delta.HeadCommit
+		if stacked {
+			prerequisite := strings.Repeat("a", 40)
+			delta.Stacked = &prerequisite
+		}
+		groupCMustSend(t, reply, accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{delta}}))
+		message := groupCRefusal(t, awaitPush(t, done).err)
+		if strings.Contains(message, `base: "default"`) != stacked {
+			t.Fatalf("stacked=%v: %q", stacked, message)
+		}
+		if !strings.HasPrefix(message, "nothing to review because base == HEAD") {
+			t.Fatalf("stacked=%v: %q", stacked, message)
+		}
+		groupCShutdown(t, host)
+	}
+}
+
+// restoreStoredState round-trips the stored bookkeeping through its JSON
+// representation before the host is restored.
+func restoreStoredState(t *testing.T, environment *fakeEnvironment) {
+	t.Helper()
+	text, err := json.Marshal(environment.storedState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored core.TurnReviewState
+	if err := json.Unmarshal(text, &restored); err != nil {
+		t.Fatal(err)
+	}
+	environment.setState(restored)
+}
+
+func TestOverrideNoticeUsesReviewedDefaultBaseAfterRestart(t *testing.T) {
+	session := testSessionID("override-reviewed-base-restart")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	publishRunning(t, manager)
+	request := beginScoped(t, host, session, "/workspace/app")
+	capture, reply := groupCNextCapture(manager)
+	if !capture.DefaultBase {
+		t.Fatal("the review is captured against the default base")
+	}
+	delta := pushDelta("/workspace/app", "newtree")
+	defaultBase := "default-base"
+	delta.BaseCommit = &defaultBase
+	groupCMustSend(t, reply, accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{delta}}))
+	groupCExpectJSON(t, `request["accepted"]`, groupCIndex(groupCAccepted(t, awaitPush(t, request)), "accepted"), true)
+	children := childrenByRoot(t, environment, 1)
+	settleReview(t, manager, host, environment, session, children["/workspace/app"], "[P1] src/lib.rs:7 -- retry loses the request")
+	if got := environment.storedState().PushFindings[0].BaseCommits["/workspace/app"]; got != "default-base" {
+		t.Fatalf("base_commits = %q", got)
+	}
+	groupCShutdown(t, host)
+	restoreStoredState(t, environment)
+	host = SpawnIn(manager.control, pushConfig(), environment)
+	override := groupCOverride(t, host, session, oneOverride("false positive"))
+	prerequisiteBase := "prereq-base"
+	prerequisite := strings.Repeat("a", 40)
+	delta.BaseCommit = &prerequisiteBase
+	delta.Stacked = &prerequisite
+	answerOverrideCapture(t, manager, []core.RepoDelta{delta})
+	switch request := manager.next().(type) {
+	case sessionruntime.RemoteSessionRequestSubmit:
+		notice, isNotice := request.Command.(core.RelayCommandRecordNotice)
+		if !isNotice {
+			t.Fatalf("expected override notice, got %T", request.Command)
+		}
+		if !strings.Contains(notice.Text, "default-base..bbbbbbb456") {
+			t.Fatal(notice.Text)
+		}
+		if strings.Contains(notice.Text, "prereq-base..") {
+			t.Fatal(notice.Text)
+		}
+		groupCMustSend(t, request.Reply, submitOK())
+	default:
+		t.Fatalf("expected override notice, got %T", request)
+	}
+	_, action, recordReply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
+		_, isOverridden := action.(client.ReviewerActionRecordOverridden)
+		return isOverridden
+	})
+	recordReply.Send(answerFor(action))
+	if result := awaitPush(t, override); result.err != nil {
+		t.Fatalf("the override is accepted: %v", result.err)
+	}
+	groupCShutdown(t, host)
+}
+
+func TestStackedFindingsSurviveRestartAndOverrideKeepsTheirScope(t *testing.T) {
+	session := testSessionID("stacked-findings-restart")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	publishRunning(t, manager)
+	request := beginScoped(t, host, session, "/workspace/app")
+	_, reply := nextScopedCapture(manager)
+	delta := pushDelta("/workspace/app", "newtree")
+	prerequisite := strings.Repeat("a", 40)
+	delta.Stacked = &prerequisite
+	reply.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{delta}}))
+	groupCExpectJSON(t, `request["accepted"]`, groupCIndex(groupCAccepted(t, awaitPush(t, request)), "accepted"), true)
+	children := childrenByRoot(t, environment, 1)
+	settleReview(t, manager, host, environment, session, children["/workspace/app"], "[P1] src/lib.rs:7 -- retry loses the request")
+	want := map[string]string{"/workspace/app": prerequisite}
+	if got := environment.storedState().PushFindings[0].Stacked; !maps.Equal(got, want) {
+		t.Fatalf("stacked = %v", got)
+	}
+	groupCShutdown(t, host)
+	// Exercise the stored JSON representation before restoring the host.
+	restoreStoredState(t, environment)
+	host = SpawnIn(manager.control, pushConfig(), environment)
+	override := groupCOverride(t, host, session, oneOverride("false positive"))
+	answerOverrideCapture(t, manager, []core.RepoDelta{delta})
+	switch request := manager.next().(type) {
+	case sessionruntime.RemoteSessionRequestSubmit:
+		if _, isNotice := request.Command.(core.RelayCommandRecordNotice); !isNotice {
+			t.Fatalf("expected override notice, got %T", request.Command)
+		}
+		groupCMustSend(t, request.Reply, submitOK())
+	default:
+		t.Fatalf("expected override notice, got %T", request)
+	}
+	_, action, recordReply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
+		_, isOverridden := action.(client.ReviewerActionRecordOverridden)
+		return isOverridden
+	})
+	if overridden := action.(client.ReviewerActionRecordOverridden); !maps.Equal(overridden.Stacked, want) {
+		t.Fatalf("stacked = %v", overridden.Stacked)
+	}
+	recordReply.Send(answerFor(action))
+	if result := awaitPush(t, override); result.err != nil {
+		t.Fatalf("the override is accepted: %v", result.err)
+	}
+	groupCShutdown(t, host)
+}
+
+func TestStackedCleanReviewRecordsScopedReceipt(t *testing.T) {
+	session := testSessionID("stacked-clean")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	publishRunning(t, manager)
+	request := beginScoped(t, host, session, "/workspace/app")
+	_, reply := nextScopedCapture(manager)
+	delta := pushDelta("/workspace/app", "newtree")
+	prerequisite := strings.Repeat("a", 40)
+	delta.Stacked = &prerequisite
+	reply.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{delta}}))
+	groupCExpectJSON(t, `request["accepted"]`, groupCIndex(groupCAccepted(t, awaitPush(t, request)), "accepted"), true)
+	children := childrenByRoot(t, environment, 1)
+	child := children["/workspace/app"]
+	finished := make(chan error, 1)
+	go func() {
+		report := "No findings."
+		finished <- host.ReviewerFinished(t.Context(), session, child, &report)
+	}()
+	_, action, recordReply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
+		_, isRecord := action.(client.ReviewerActionRecordReviewed)
+		return isRecord
+	})
+	if reviewed := action.(client.ReviewerActionRecordReviewed); !maps.Equal(reviewed.Stacked, map[string]string{"/workspace/app": prerequisite}) {
+		t.Fatalf("stacked = %v", reviewed.Stacked)
+	}
+	recordReply.Send(answerFor(action))
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatalf("the report is saved: %v", err)
+		}
+	case <-time.After(testWait):
+		t.Fatal("the report is answered")
 	}
 	groupCShutdown(t, host)
 }

@@ -6,7 +6,6 @@
 package store
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -644,10 +643,11 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if err := json.Unmarshal([]byte(stored), &relation); err != nil {
 				return false, err
 			}
-			if relation.Kind == core.SubagentKindReviewer {
-				continue
+			preliminary := core.ChildFinishImage{
+				Reviewer:       relation.Kind == core.SubagentKindReviewer,
+				ReportedFinish: relation.ReportedFinish,
 			}
-			if relation.ReportedFinish != nil && reflect.DeepEqual(*relation.ReportedFinish, identity) {
+			if _, skip := core.SettlementPlanOf(&preliminary, &identity).(core.SettlementPlanSkip); skip {
 				continue
 			}
 			if relation.ReportedFinish != nil {
@@ -655,9 +655,10 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				if err != nil {
 					return false, err
 				}
-				if told {
-					continue
-				}
+				preliminary.Folded = told
+			}
+			if _, skip := core.SettlementPlanOf(&preliminary, &identity).(core.SettlementPlanSkip); skip {
+				continue
 			}
 			// A report only counts as advice if the parent could have read
 			// it, and this filtering decides whether a locally delivered
@@ -686,25 +687,29 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 					report.MessageDeliveries = append(report.MessageDeliveries, delivery)
 				}
 			}
-			if parentAcceptedOrdinal, confirmed := localFinishes.Confirmed[childID]; confirmed && len(report.UnansweredEventKeys) == 0 {
-				key := SubagentReportKey(parent, childID, &identity)
-				// A stale reconciliation may arrive after a newer finish,
-				// and a committed row needs no second write.
-				newer := false
-				if relation.ReportedFinish != nil {
-					if old, ok := relation.ReportedFinish.CompletedOrdinalOf(); ok {
-						if next, ok := identity.CompletedOrdinalOf(); ok {
-							newer = old > next
-						}
-					}
-				}
-				var alreadyEnqueued bool
-				if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&alreadyEnqueued); err != nil {
-					return false, err
-				}
-				if newer || alreadyEnqueued {
-					continue
-				}
+			plainKey := SubagentReportKey(parent, childID, &identity)
+			correctionKey := core.SubagentUnansweredCorrectionKey(parent, childID, &identity)
+			var plainExists, correctionExists bool
+			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1), EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?2)",
+				plainKey, correctionKey).Scan(&plainExists, &correctionExists); err != nil {
+				return false, err
+			}
+			image := core.ChildFinishImage{
+				Newer:            core.NewerFinish(relation.ReportedFinish, &identity),
+				PlainExists:      plainExists,
+				CorrectionExists: correctionExists,
+				Unanswered:       len(report.UnansweredEventKeys) != 0,
+				PlainKey:         plainKey,
+				CorrectionKey:    correctionKey,
+			}
+			if ordinal, confirmed := localFinishes.Confirmed[childID]; confirmed {
+				image.ConfirmedOrdinal = &ordinal
+			}
+			_, image.PeerPossible = localFinishes.PeerDeliveryPossible[childID]
+			var key string
+			switch plan := core.SettlementPlanOf(&image, &identity).(type) {
+			case core.SettlementPlanInsertAccepted:
+				key = image.PlainKey
 				// The peer delivery carried an empty delivery list, so the
 				// local report must not claim any message delivery as told
 				// to the parent.
@@ -713,7 +718,15 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				if err != nil {
 					return false, err
 				}
-				if parentAcceptedOrdinal > math.MaxInt64 {
+				decision := core.ApplyRow(&core.OutboxRow{}, core.RowEventPeerAccepted{
+					CommandID: core.MailboxCommandID(key),
+					Ordinal:   plan.Ordinal,
+				})
+				accepted, ok := decision.(core.RowDecisionAccepted)
+				if !ok {
+					return false, errors.New("peer acceptance was not accepted by the mailbox machine")
+				}
+				if accepted.Ordinal > math.MaxInt64 {
 					return false, errors.New("parent acceptance ordinal exceeds the store's range")
 				}
 				now := core.FormatChronoRFC3339(time.Now())
@@ -726,7 +739,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
                          accepted_ordinal, failure
                      ) VALUES (?1, ?2, ?3, 1, 0, ?4, ?4, ?5, ?6, NULL)
                      ON CONFLICT(event_key) DO NOTHING`,
-					key, parent, event, now, core.MailboxCommandID(key), int64(parentAcceptedOrdinal)); err != nil {
+					key, parent, event, now, accepted.CommandID, int64(accepted.Ordinal)); err != nil {
 					return false, err
 				}
 				relation.ReportedFinish = &identity
@@ -739,39 +752,9 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 					return false, err
 				}
 				continue
-			}
-			_, confirmed := localFinishes.Confirmed[childID]
-			_, peerDeliveryPossible := localFinishes.PeerDeliveryPossible[childID]
-			correction := len(report.UnansweredEventKeys) != 0 && (confirmed || peerDeliveryPossible)
-			var key string
-			if correction {
-				key = core.SubagentUnansweredCorrectionKey(parent, childID, &identity)
-			} else {
-				key = SubagentReportKey(parent, childID, &identity)
-			}
-			// A stale reconciliation may arrive after a newer finish. Its
-			// event is already durable; neither replace its data nor move
-			// the latest marker back to that older finish. A plain report
-			// also stays absent when an earlier correction already told this
-			// finish's unanswered messages: this reconciliation filtered
-			// those keys out as previously advised, so enqueueing the plain
-			// report would deliver the same finish twice.
-			newer := false
-			if relation.ReportedFinish != nil {
-				if old, ok := relation.ReportedFinish.CompletedOrdinalOf(); ok {
-					if next, ok := identity.CompletedOrdinalOf(); ok {
-						newer = old > next
-					}
-				}
-			}
-			var alreadyEnqueued bool
-			if err := transaction.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_outbox
-                 WHERE event_key IN (?1, ?2))`,
-				SubagentReportKey(parent, childID, &identity),
-				core.SubagentUnansweredCorrectionKey(parent, childID, &identity)).Scan(&alreadyEnqueued); err != nil {
-				return false, err
-			}
-			if newer || alreadyEnqueued {
+			case core.SettlementPlanInsertPending:
+				key = plan.Key
+			case core.SettlementPlanSkip:
 				continue
 			}
 			event, err := subagentFinishedEvent(key, report)
@@ -873,15 +856,9 @@ func SubagentReportKey(parent, child string, identity *core.SubagentFinishIdenti
 	return core.SubagentReportKey(parent, child, identity)
 }
 
-// failedDeliveryKey is one key per failed request. It must not start with
-// subagent-message-, which names a parent's message to its child.
+// failedDeliveryKey is one key per failed request (core.FailedDeliveryKey).
 func failedDeliveryKey(parent, child, requestID string) (string, error) {
-	encoded, err := databaseMarshalJSON([]any{parent, child, requestID})
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(encoded)
-	return "subagent-delivery-failed-" + core.LowerHex(digest[:]), nil
+	return core.FailedDeliveryKey(parent, child, requestID)
 }
 
 // RetireLegacyWait moves old wait-owned reports to the mailbox and durably

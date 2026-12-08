@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // router builds the `/api/v1` routes (nested under `/api/v1` by routesRouter):
@@ -297,6 +298,7 @@ func requireAPIAuth(state *serverState, r *http.Request, next Next) (*Response, 
 		return next(r), nil
 	}
 	if token := bearerToken(r.Header); token != nil && constantTimeEq([]byte(state.apiToken), []byte(*token)) {
+		recordClientSSHAgent(r.Header)
 		return next(r), nil
 	}
 	cookie, err := authenticatedViewer(state, r.Header)
@@ -307,11 +309,31 @@ func requireAPIAuth(state *serverState, r *http.Request, next Next) (*Response, 
 		}
 		return nil, ApiFailureFromError(err)
 	}
+	recordClientSSHAgent(r.Header)
 	response := next(r)
 	if err := renewViewerResponse(state, &cookie, response); err != nil {
 		return nil, ApiFailureFromError(err)
 	}
 	return response, nil
+}
+
+// recordClientSSHAgent remembers the agent socket the client's login session
+// is using. An authenticated request is the client telling this daemon where
+// its current agent lives; the daemon validates it before using it (see
+// core.RecordClientSocket).
+func recordClientSSHAgent(headers http.Header) {
+	values := headers.Values(client.SSHAuthSockHeader)
+	if len(values) == 0 {
+		return
+	}
+	value := values[0]
+	// `HeaderValue::to_str` reads only visible ASCII (and tab).
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; c < 32 && c != '\t' || c > 126 {
+			return
+		}
+	}
+	core.RecordClientSocket(value)
 }
 
 // bearerToken is the trimmed token of an `Authorization: Bearer ...` header,

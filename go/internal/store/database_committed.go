@@ -640,6 +640,25 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 				changed = true
 			}
 		case "session":
+			var storedKind *string
+			if _, err := valuesOptional(transaction.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", key).Scan(&storedKind)); err != nil {
+				return nil, err
+			}
+			var closeKind *core.CloseKind
+			if storedKind != nil {
+				if kind, ok := core.CloseKindFromStored(*storedKind); ok {
+					closeKind = &kind
+				}
+			}
+			oldKind, hadKind := state.CloseKinds.Get(key)
+			if hadKind != (closeKind != nil) || (closeKind != nil && oldKind != *closeKind) {
+				if closeKind != nil {
+					state.CloseKinds.Insert(key, *closeKind)
+				} else {
+					state.CloseKinds.Remove(key)
+				}
+				changed = true
+			}
 			// Most writes (drafts, titles, lifecycle fields) leave the
 			// project and runtime unchanged: reuse this record's values.
 			// Only a changed value consults the pool over all sessions.

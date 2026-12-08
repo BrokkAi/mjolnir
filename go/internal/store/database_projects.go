@@ -111,9 +111,9 @@ func projectsWrite[T any](label string, activity func() (*core.UpgradeWork, erro
 
 func StoreProjectLocation(location *core.ProjectLocation) error {
 	if strings.TrimSpace(location.Host) == "" ||
-		!core.IsAbsoluteOnHostOrTarget(location.Directory) ||
-		!core.IsAbsoluteOnHostOrTarget(location.CheckoutRoot) ||
-		!core.IsAbsoluteOnHostOrTarget(location.RepositoryRoot) {
+		!core.IsProjectAbsolute(location.Directory) ||
+		!core.IsProjectAbsolute(location.CheckoutRoot) ||
+		!core.IsProjectAbsolute(location.RepositoryRoot) {
 		return fmt.Errorf("project location on %s must contain absolute directory, checkout, and repository paths", core.RustDebugString(location.Host))
 	}
 	stored := *location

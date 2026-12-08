@@ -69,9 +69,10 @@ type HostEventRetain struct {
 
 // HostEventStartPush starts a push review.
 type HostEventStartPush struct {
-	SessionID string
-	Scope     ReviewScope
-	Reply     PushReply
+	SessionID   string
+	Scope       ReviewScope
+	DefaultBase bool
+	Reply       PushReply
 }
 
 // HostEventOverridePush declines findings of a push review.
@@ -991,8 +992,9 @@ type ReviewOpenSync struct {
 // Preparation is a review being prepared: its capture and its reviewer
 // choice.
 type Preparation struct {
-	SessionID string
-	Scope     ReviewScope
+	SessionID   string
+	Scope       ReviewScope
+	DefaultBase bool
 	// Cancel is the one record of whether the review was cancelled before it
 	// opened. Preparation races it, so cancelling stops whichever step is
 	// running.
