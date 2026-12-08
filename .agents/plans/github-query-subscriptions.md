@@ -24,7 +24,7 @@ The integration tests in `mj-github-watch/src/service.rs` show the same thing ag
 
 - [x] (2026-12-07 18:40Z) Design agreed with the user. Issues #1835 and #1836 filed.
 - [x] (2026-12-07 19:30Z) Code map gathered (see Context and Orientation).
-- [ ] Milestone 1: query language (parser, matcher, interpretation text, golden test).
+- [x] (2026-12-07) Milestone 1: query language (parser, matcher, interpretation text, golden tests).
 - [ ] Milestone 2: store schema and data access (facets, history cursor, query subscriptions).
 - [ ] Milestone 3: watcher (facet recording, history read, activation, match detection, follow, poll set).
 - [ ] Milestone 4: mailbox event type, rendering, relay protocol fallback for older workers.
