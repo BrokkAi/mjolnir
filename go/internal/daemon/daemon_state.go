@@ -156,9 +156,11 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		reviewerRuntime,
 	)
 	clock := newInactivity(controllerArg.Config.Advanced.AutoAfkMinutes)
-	owner := controller.NewMutex(newRuntimeStateOwner(controllerArg, func(child string, reason string) {
+	runtimeOwner := newRuntimeStateOwner(controllerArg, func(child string, reason string) {
 		reviewHost.ChildEnded(child, reason)
-	}))
+	})
+	runtimeOwner.sessionGate = sessionGate
+	owner := controller.NewMutex(runtimeOwner)
 	var quotaReserveRefresh *controller.Notify
 	owner.With(func(held *runtimeStateOwner) { quotaReserveRefresh = held.quotaReserveRefresh })
 	recentLaunch, recentLaunchReceiver := sessionruntime.NewWatch[*core.RecentLaunch](nil)
@@ -1237,7 +1239,7 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 		if known {
 			statePtr = &state
 		}
-		if startupWorkerIsTerminal(statePtr) {
+		if core.StartupWorkerIsTerminal(statePtr) {
 			var reason string
 			if record, ok := r.SessionRecord(sessionID); ok && record.LastError != nil {
 				reason = *record.LastError

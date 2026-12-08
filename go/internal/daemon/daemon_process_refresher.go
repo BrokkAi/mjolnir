@@ -91,7 +91,7 @@ func spawnManagerTargetRefresher(targetsArg *sessionruntime.WatchSender[[]sessio
 		type credentialKey struct {
 			inputs  *pollableWorkerInputs
 			schemes map[string]bool
-			closing map[string]struct{}
+			closing closingSnapshot
 			staged  sessionruntime.StagedCredentialSessions
 		}
 		var credentialInstalled *credentialKey
@@ -224,8 +224,8 @@ func spawnManagerTargetRefresher(targetsArg *sessionruntime.WatchSender[[]sessio
 				auth = refreshedCache
 				authProfiles = &profiles
 			}
-			closing := withOwner(state, func(owner *runtimeStateOwner) map[string]struct{} {
-				return maps.Clone(owner.closeRequested)
+			closing := withOwner(state, func(owner *runtimeStateOwner) closingSnapshot {
+				return owner.closingSessions()
 			})
 			if staged == nil || staged.inputs != inputs {
 				wakes := state.sessionManager.CredentialWakes
@@ -246,13 +246,13 @@ func spawnManagerTargetRefresher(targetsArg *sessionruntime.WatchSender[[]sessio
 			credentialsKey := credentialKey{
 				inputs:  inputs,
 				schemes: maps.Clone(auth.schemes),
-				closing: maps.Clone(closing),
+				closing: closing,
 				staged:  maps.Clone(stagedNow),
 			}
 			if credentialInstalled == nil ||
 				credentialInstalled.inputs != inputs ||
 				!maps.Equal(credentialInstalled.schemes, auth.schemes) ||
-				!maps.Equal(credentialInstalled.closing, closing) ||
+				!credentialInstalled.closing.equal(closing) ||
 				!core.ValueEqual(credentialInstalled.staged, stagedNow) {
 				schemes := maps.Clone(auth.schemes)
 				stagedCopy := maps.Clone(stagedNow)

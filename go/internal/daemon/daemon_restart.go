@@ -83,8 +83,6 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			// The acceptance sender ends with the work, accepted or not.
 			defer accepted.Close()
 			defer hold.release()
-			state.RequestClose(sessionID)
-			defer state.ClearCloseRequest(sessionID)
 			loaded, err := blocking(ctx, controller.ControllerLoad)
 			if err != nil {
 				return nil, err
@@ -214,10 +212,6 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 }
 
 func (r *RuntimeState) restartAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, control LifecycleControl, intent store.SessionRestartIntent) (daemonLifecycleResult, error) {
-	if intent.ContainerUpgrade == nil {
-		r.RequestClose(sessionID)
-	}
-	defer r.ClearCloseRequest(sessionID)
 	return r.restartAdmittedInner(ctx, sessionAdmission, sessionID, control, intent)
 }
 

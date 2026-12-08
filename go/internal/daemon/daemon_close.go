@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -80,9 +81,9 @@ func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWor
 	return nil
 }
 
-// Lease a running worker, or accept a parked session whose foreground
-// admission already prevents unparking. `parent` keeps the original refusal
-// text for the session being repaired.
+// Lease a running worker, or accept a session whose foreground admission alone
+// keeps it still. `parent` keeps the original refusal text for the session
+// being repaired. How a session is fenced is `core.FenceKindOf`.
 func acquireSuspendBlockerLease(ctx context.Context, runtimeArg *RuntimeState, sessionID string, record *core.SessionRecord, admission *core.ForegroundAdmission, parent bool) (controller.IdleWorkspaceLease, bool, error) {
 	// Every way out gives this handle on the admission back, as Rust drops it.
 	defer admission.Release()
@@ -92,8 +93,17 @@ func acquireSuspendBlockerLease(ctx context.Context, runtimeArg *RuntimeState, s
 		}
 		return core.RefusalPrecondition(fmt.Sprintf("Cannot fix suspend blockers while sub-agent %s (%s) is running: %s", record.Title, sessionID, errorChainText(err)))
 	}
+	role := core.FenceRoleBorrower
+	if parent {
+		role = core.FenceRoleParent
+	}
+	var facts *core.RecordWithTarget
+	if record != nil {
+		facts = &core.RecordWithTarget{State: record.State, HasTarget: record.Target != nil}
+	}
+	fence, fenceRefusal := core.FenceKindOf(facts, role)
 	switch {
-	case record != nil && record.Target != nil && record.State == core.SessionStateRunning:
+	case fenceRefusal == nil && fence == core.FenceKindLease && record != nil:
 		handle, err := runtimeArg.sessionManager.WaitForSession(ctx, sessionID, 5*time.Second)
 		if err != nil {
 			return controller.IdleWorkspaceLease{}, false, refused(err)
@@ -105,46 +115,32 @@ func acquireSuspendBlockerLease(ctx context.Context, runtimeArg *RuntimeState, s
 			return controller.IdleWorkspaceLease{}, false, refused(err)
 		}
 		return lease, true, nil
-	case record != nil && record.State == core.SessionStateParked:
+	case fenceRefusal == nil:
 		return controller.IdleWorkspaceLease{}, false, nil
-	case record != nil && !parent && (!record.State.IsActive() ||
-		((record.State == core.SessionStateError || record.State == core.SessionStateLost) && record.Target == nil)):
-		return controller.IdleWorkspaceLease{}, false, nil
-	case record == nil && !parent:
-		return controller.IdleWorkspaceLease{}, false, nil
-	case record != nil && parent:
-		return controller.IdleWorkspaceLease{}, false, core.RefusalPrecondition(fmt.Sprintf(
-			"Session must be running (idle) or parked to fix suspend blockers (current state: %s).",
-			sessionStateVariantName(record.State)))
-	case record != nil:
+	}
+	if notFenceable, isNotFenceable := fenceRefusal.(core.FenceRefusalNotFenceable); isNotFenceable && record != nil {
+		if parent {
+			return controller.IdleWorkspaceLease{}, false, core.RefusalPrecondition(fmt.Sprintf(
+				"Session must be running (idle) or parked to fix suspend blockers (current state: %s).",
+				sessionStateVariantName(notFenceable.State)))
+		}
 		return controller.IdleWorkspaceLease{}, false, core.RefusalPrecondition(fmt.Sprintf(
 			"Cannot fix suspend blockers while sub-agent %s (%s) is %s.",
-			record.Title, sessionID, sessionStateVariantName(record.State)))
+			record.Title, sessionID, sessionStateVariantName(notFenceable.State)))
 	}
 	return controller.IdleWorkspaceLease{}, false, core.RefusalPrecondition("unknown session")
 }
 
-func (r *RuntimeState) RequestClose(sessionID string) {
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		owner.closeRequested[sessionID] = struct{}{}
-		return struct{}{}
+// InProgressCloseKind is the close intent in progress for the session.
+func (r *RuntimeState) InProgressCloseKind(sessionID string) (core.CloseKind, bool) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (core.CloseKind, bool) {
+		return owner.inProgressCloseKind(sessionID)
 	})
-	r.publishRevision()
-}
-
-func (r *RuntimeState) ClearCloseRequest(sessionID string) {
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		delete(owner.closeRequested, sessionID)
-		return struct{}{}
-	})
-	r.publishRevision()
 }
 
 func (r *RuntimeState) CloseIsRequested(sessionID string) bool {
-	return withOwner(r, func(owner *runtimeStateOwner) bool {
-		_, requested := owner.closeRequested[sessionID]
-		return requested
-	})
+	_, requested := r.InProgressCloseKind(sessionID)
+	return requested
 }
 
 // Make the intent durable before an HTTP caller receives acceptance.
@@ -247,11 +243,33 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 	if record, found := r.SessionRecord(sessionID); found {
 		parentRecord = &record
 	}
-	borrowerIDs := withOwner(r, func(owner *runtimeStateOwner) []string {
-		return slices.Clone(owner.controller().State.ActiveBorrowers(sessionID))
+	// One owner key decides both the gate above and the fence set: the
+	// workspace owner. Repairing a session that borrows its parent's checkout
+	// fences the owner and every sibling as well.
+	type fenceSet struct {
+		ownerID     string
+		borrowerIDs []string
+		err         error
+	}
+	fenced := withOwner(r, func(owner *runtimeStateOwner) fenceSet {
+		state := &owner.controller().State
+		ownerRecord, err := state.WorkspaceOwner(sessionID)
+		if err != nil {
+			return fenceSet{err: core.RefusalPrecondition("unknown session")}
+		}
+		ownerID := ownerRecord.ID
+		durable := core.WorkspaceDurableOfOwner(state, ownerID, ownerID, math.MaxInt)
+		ids := core.BorrowersToFence(&durable)
+		if ownerID != sessionID {
+			ids = slices.Insert(ids, 0, ownerID)
+		}
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id == sessionID })
+		return fenceSet{ownerID: ownerID, borrowerIDs: ids}
 	})
-	slices.Sort(borrowerIDs)
-	borrowerIDs = slices.DeleteFunc(borrowerIDs, func(id string) bool { return id == sessionID })
+	if fenced.err != nil {
+		return core.ResolveSuspendBlockersResponse{}, fenced.err
+	}
+	workspaceOwnerID, borrowerIDs := fenced.ownerID, fenced.borrowerIDs
 	batch := []target{{id: sessionID, record: parentRecord, admission: admissions[0].Clone(), parent: true}}
 	for _, borrowerID := range borrowerIDs {
 		borrowerAdmission, refusal := r.sessionGate().TryEnterForeground(borrowerID, "resolve suspend blockers", core.LifecycleOriginPerson)
@@ -274,7 +292,9 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 			record = &found
 		}
 		admissions = append(admissions, borrowerAdmission)
-		batch = append(batch, target{id: borrowerID, record: record, admission: borrowerAdmission.Clone(), parent: false})
+		// The workspace owner keeps the refusal text of the session being
+		// repaired; the others are sub-agents.
+		batch = append(batch, target{id: borrowerID, record: record, admission: borrowerAdmission.Clone(), parent: borrowerID == workspaceOwnerID})
 	}
 	// Acquire the parent and all active borrower idle barriers
 	// concurrently so slow control connections do not multiply wait time.

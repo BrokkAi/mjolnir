@@ -42,12 +42,15 @@ type subagentInputDelivery interface{ isSubagentInputDelivery() }
 
 type subagentInputDeliveryMailbox struct{}
 
+type subagentInputDeliveryMailboxUncertain struct{}
+
 type subagentInputDeliveryTurn struct {
 	ordinal uint64
 }
 
-func (subagentInputDeliveryMailbox) isSubagentInputDelivery() {}
-func (subagentInputDeliveryTurn) isSubagentInputDelivery()    {}
+func (subagentInputDeliveryMailbox) isSubagentInputDelivery()          {}
+func (subagentInputDeliveryMailboxUncertain) isSubagentInputDelivery() {}
+func (subagentInputDeliveryTurn) isSubagentInputDelivery()             {}
 
 // inputDeliveryFailure is a failed delivery and the way it was attempted
 // (`via` is "mailbox" or "turn").
@@ -69,7 +72,7 @@ func (i *inputDeliveryFailure) Unwrap() error {
 // Rust: `SubagentInputDelivery::via`.
 func subagentInputDeliveryVia(self subagentInputDelivery) string {
 	switch self.(type) {
-	case subagentInputDeliveryMailbox:
+	case subagentInputDeliveryMailbox, subagentInputDeliveryMailboxUncertain:
 		return "mailbox"
 	case subagentInputDeliveryTurn:
 		return "turn"
@@ -147,7 +150,12 @@ func acceptedTurn(ordinal uint64, accepted bool) (uint64, bool) {
 // Sender identity is supplied by the caller context, never by MCP tool
 // arguments. A message from the user has no sender and is the user's
 // prompt, which the HTTP route submits as one.
-func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID string, requestedTargetID string, text string, requestID string, createdAtMs int64, peerAccepted bool) (server.SessionMessageResponse, error) {
+func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID string, requestedTargetID string, text string, requestID string, createdAtMs int64, peerAccepted core.PeerEvidence) (server.SessionMessageResponse, error) {
+	return a.deliverSessionMessageWithPeerEventKey(ctx, senderSessionID, requestedTargetID, text, requestID, createdAtMs, peerAccepted, nil)
+}
+
+func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, senderSessionID string, requestedTargetID string, text string, requestID string, createdAtMs int64, peerAccepted core.PeerEvidence, peerEventKey *string) (server.SessionMessageResponse, error) {
+	peerBypass := core.PeerBypassesAdmission(peerAccepted)
 	type authorized struct {
 		targetSessionID string
 		ownChild        bool
@@ -156,33 +164,60 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 		targetState     core.SessionState
 		moving          bool
 	}
-	auth, err := apiBlocking(ctx, "authorize session message", func() (authorized, error) {
+	// absent is the target of a peer message the daemon cannot resolve, which
+	// is told as uncertain instead of refused.
+	type authorization struct {
+		target       *authorized
+		missingChild bool
+	}
+	authorizedTarget, err := apiBlocking(ctx, "authorize session message", func() (authorization, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return authorized{}, err
+			return authorization{}, err
 		}
 		state := &loaded.State
 		sender, found := state.Sessions.Get(senderSessionID)
 		if !found {
-			return authorized{}, core.RefusalUnusable(fmt.Sprintf("sender session %s does not exist", senderSessionID))
+			return authorization{}, core.RefusalUnusable(fmt.Sprintf("sender session %s does not exist", senderSessionID))
 		}
 		targetID, err := resolveSessionTarget(state, targetResolutionScopeAgentPeer{}, requestedTargetID)
 		if err != nil {
-			return authorized{}, err
+			if !peerBypass {
+				return authorization{}, err
+			}
+			relation, loadErr := store.LoadSubagent(requestedTargetID)
+			if loadErr != nil {
+				return authorization{}, loadErr
+			}
+			matchesExisting := false
+			for id := range state.Sessions.Keys() {
+				if sessionIDMatches(id, requestedTargetID) {
+					matchesExisting = true
+					break
+				}
+			}
+			if requestedTargetID != senderSessionID &&
+				len(requestedTargetID) >= minSessionIDPrefixLength &&
+				!matchesExisting &&
+				!(relation != nil && relation.Kind.IsHiddenFromAgents()) {
+				ownChild := relation != nil && relation.ParentSessionID == senderSessionID
+				return authorization{missingChild: ownChild}, nil
+			}
+			return authorization{}, err
 		}
 		relation, err := store.LoadSubagent(targetID)
 		if err != nil {
-			return authorized{}, err
+			return authorization{}, err
 		}
 		if relation != nil && relation.Kind.IsHiddenFromAgents() {
-			return authorized{}, core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedTargetID))
+			return authorization{}, core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedTargetID))
 		}
 		target, found := state.Sessions.Get(targetID)
 		if !found {
-			return authorized{}, core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedTargetID))
+			return authorization{}, core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedTargetID))
 		}
 		if senderSessionID == targetID {
-			return authorized{}, core.RefusalUnusable("a session cannot send a message to itself")
+			return authorization{}, core.RefusalUnusable("a session cannot send a message to itself")
 		}
 		ownChild := false
 		if state.IsSubagentSession(targetID) {
@@ -195,47 +230,75 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 		if !ownChild && target.State != core.SessionStateDestroyedWithDataLoss {
 			operation, err := store.LoadMoveOperation(targetID)
 			if err != nil {
-				return authorized{}, err
+				return authorization{}, err
 			}
 			moving = operation != nil && operation.IsActive()
 		}
-		switch core.Admit(target.State, ownChild, managedChild, moving) {
-		case core.AdmissionAllowed:
-		case core.AdmissionDestroyed:
-			return authorized{}, core.RefusalPrecondition("target session was destroyed and cannot receive messages")
-		case core.AdmissionStopped:
-			return authorized{}, core.RefusalPrecondition("target session is stopped (suspended); resume it before sending a message")
-		case core.AdmissionUnavailable:
-			suffix := ""
-			switch target.State {
-			case core.SessionStateError, core.SessionStateLost:
-				suffix = ". An error or lost session cannot be re-prompted; close a failed child and spawn a replacement if needed."
-			case core.SessionStateStartupCleanup, core.SessionStateClosing:
-				suffix = ". Wait for cleanup to finish (check list_agents) before replacing it."
-			default:
+		if !peerBypass {
+			switch core.Admit(target.State, ownChild, managedChild, moving) {
+			case core.AdmissionAllowed:
+			case core.AdmissionDestroyed:
+				return authorization{}, core.RefusalPrecondition("target session was destroyed and cannot receive messages")
+			case core.AdmissionStopped:
+				return authorization{}, core.RefusalPrecondition("target session is stopped (suspended); resume it before sending a message")
+			case core.AdmissionUnavailable:
+				suffix := ""
+				switch target.State {
+				case core.SessionStateError, core.SessionStateLost:
+					suffix = ". An error or lost session cannot be re-prompted; close a failed child and spawn a replacement if needed."
+				case core.SessionStateStartupCleanup, core.SessionStateClosing:
+					suffix = ". Wait for cleanup to finish (check list_agents) before replacing it."
+				default:
+				}
+				return authorization{}, core.RefusalPrecondition(fmt.Sprintf("target session is %s and cannot receive messages%s", sessionStateVariantName(target.State), suffix))
 			}
-			return authorized{}, core.RefusalPrecondition(fmt.Sprintf("target session is %s and cannot receive messages%s", sessionStateVariantName(target.State), suffix))
 		}
-		return authorized{
+		return authorization{target: &authorized{
 			targetSessionID: targetID,
 			ownChild:        ownChild,
 			managedChild:    managedChild,
 			senderTitle:     sender.MessageName(),
 			targetState:     target.State,
 			moving:          moving,
-		}, nil
+		}}, nil
 	})
 	if err != nil {
 		return server.SessionMessageResponse{}, err
 	}
+	if authorizedTarget.target == nil {
+		note := core.DestroyedDeliveryUncertainty + "; delivery is uncertain"
+		reason := core.DestroyedDeliveryUncertainty
+		managedChild := authorizedTarget.missingChild ||
+			(peerEventKey != nil && *peerEventKey == core.ParentMessageEventKey(requestID))
+		return server.SessionMessageResponse{
+			SessionID:       requestedTargetID,
+			Via:             "mailbox",
+			MailboxDelivery: nil,
+			Note:            &note,
+			TurnID:          nil,
+			ManagedChild:    managedChild,
+			EventKey:        peerEventKey,
+			UncertainReason: &reason,
+		}, nil
+	}
+	auth := *authorizedTarget.target
 	targetSessionID := auth.targetSessionID
 
 	if auth.ownChild {
 		return a.deliverToOwnChild(ctx, targetSessionID, text, requestID, createdAtMs, peerAccepted)
 	}
 
-	if auth.managedChild {
-		if a.exports.CloseIsRequested(targetSessionID) {
+	if auth.managedChild && !peerBypass {
+		closeBlocksPeer := false
+		if closeKind, closing := a.exports.InProgressCloseKind(targetSessionID); closing {
+			switch closeKind {
+			case core.CloseKindClose:
+				closeBlocksPeer = true
+			default:
+				closeBlocksPeer = !auth.moving
+			}
+		}
+		if closeBlocksPeer {
 			return server.SessionMessageResponse{}, errors.New("child session is closing; queued message was not delivered")
 		}
 		if !auth.moving {
@@ -263,23 +326,38 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 		Body:        core.MailboxEventBodySessionMessage{From: sender, Text: text},
 	}
 
-	if core.MessageRouteFor(mailboxRouteExists, false, false, nil) == core.MessageRouteMailbox {
-		if err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild); err != nil {
+	if core.MessageRouteFor(mailboxRouteExists, peerBypass, false, nil) == core.MessageRouteMailbox {
+		var peerRequestID *string
+		if peerBypass {
+			peerRequestID = &requestID
+		}
+		targetGone, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, peerRequestID)
+		if err != nil {
 			return server.SessionMessageResponse{}, err
 		}
 		mailboxDelivery := mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, targetSessionID))
 		var note *string
-		if auth.moving {
+		switch {
+		case targetGone:
+			goneNote := "target session was destroyed before delivery could be confirmed; delivery is uncertain"
+			note = &goneNote
+		case auth.moving:
 			moveNote := queuedUntilMoveNote
 			note = &moveNote
-		} else {
+		default:
 			note = mailboxDeliveryNotePtr(mailboxDelivery)
+		}
+		var uncertainReason *string
+		if targetGone {
+			reason := core.DestroyedDeliveryUncertainty
+			uncertainReason = &reason
 		}
 		return server.SessionMessageResponse{
 			SessionID:       targetSessionID,
 			Via:             "mailbox",
 			Note:            note,
 			MailboxDelivery: mailboxDelivery,
+			UncertainReason: uncertainReason,
 		}, nil
 	}
 
@@ -310,7 +388,7 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 	// disconnected while transitioning to its destination worker. Queue the
 	// message durably in its mailbox instead of reporting Closing (#1341).
 	if core.MessageRouteFor(false, auth.moving, false, nil) == core.MessageRouteMailbox {
-		if err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild); err != nil {
+		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, nil); err != nil {
 			return server.SessionMessageResponse{}, err
 		}
 		mailboxDelivery := mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, targetSessionID))
@@ -326,10 +404,9 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 	// A peer message sent while startup is still running joins that queue.
 	// Mailing it immediately would land before the first prompt, and
 	// refusing it makes the sender retry until the message is lost (#1553).
-	// A message a colocated target worker already accepted is different:
-	// its mailbox row is the delivery, and startup queueing would only
-	// delay it (or drop it while the parent has no actor during recovery).
-	if !peerAccepted {
+	// A committed peer mailbox route bypasses startup queueing so the
+	// message keeps its mailbox route and deterministic command ID.
+	if !peerAccepted.Mailbox {
 		queued, found, err := a.queueSessionMessageUntilStartup(ctx, targetSessionID, auth.targetState, requestID, commandID, &event)
 		if err != nil {
 			return server.SessionMessageResponse{}, err
@@ -352,8 +429,8 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 	// in `mailbox_outbox` for the target and hits its Layer-1 command-ID
 	// dedup; a turn here would deliver the same text a second time.
 	mailboxSupported := protocol != nil && *protocol >= core.RelaySessionMessageProtocol
-	if core.MessageRouteFor(false, peerAccepted, false, &mailboxSupported) == core.MessageRouteMailbox {
-		if err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild); err != nil {
+	if core.MessageRouteFor(false, peerAccepted.Mailbox, false, &mailboxSupported) == core.MessageRouteMailbox {
+		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, nil); err != nil {
 			return server.SessionMessageResponse{}, err
 		}
 		mailboxDelivery := mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, targetSessionID))
@@ -379,7 +456,7 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 
 // A parent's message to one of its children: through the child's mailbox,
 // waking it when parked, or as a turn, keyed by the request for replay.
-func (a *ApiBackend) deliverToOwnChild(ctx context.Context, childSessionID string, text string, requestID string, createdAtMs int64, peerAccepted bool) (server.SessionMessageResponse, error) {
+func (a *ApiBackend) deliverToOwnChild(ctx context.Context, childSessionID string, text string, requestID string, createdAtMs int64, peerAccepted core.PeerEvidence) (server.SessionMessageResponse, error) {
 	request := core.SubagentToolRequest{
 		RequestID:   requestID,
 		CreatedAtMs: createdAtMs,
@@ -392,6 +469,7 @@ func (a *ApiBackend) deliverToOwnChild(ctx context.Context, childSessionID strin
 	if err != nil {
 		return server.SessionMessageResponse{}, err
 	}
+	_, uncertain := delivery.(subagentInputDeliveryMailboxUncertain)
 	via := subagentInputDeliveryVia(delivery)
 	var turnID *uint64
 	if turn, ok := delivery.(subagentInputDeliveryTurn); ok {
@@ -402,13 +480,22 @@ func (a *ApiBackend) deliverToOwnChild(ctx context.Context, childSessionID strin
 	if via == "mailbox" {
 		mailboxDelivery = mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, childSessionID))
 	}
+	note := mailboxDeliveryNotePtr(mailboxDelivery)
+	var uncertainReason *string
+	if uncertain {
+		goneNote := "target session was destroyed before delivery could be confirmed; delivery is uncertain"
+		note = &goneNote
+		reason := core.DestroyedDeliveryUncertainty
+		uncertainReason = &reason
+	}
 	return server.SessionMessageResponse{
 		SessionID:       childSessionID,
 		Via:             via,
-		Note:            mailboxDeliveryNotePtr(mailboxDelivery),
+		Note:            note,
 		MailboxDelivery: mailboxDelivery,
 		TurnID:          turnID,
 		ManagedChild:    true,
+		UncertainReason: uncertainReason,
 	}, nil
 }
 
@@ -430,26 +517,34 @@ func (a *ApiBackend) publishedMailboxDelivery(ctx context.Context, sessionID str
 	return *mode, true
 }
 
-func (a *ApiBackend) enqueueSessionMessage(ctx context.Context, target string, event *core.MailboxEvent, eventKey string, unpark bool) error {
+// enqueueSessionMessage writes the message to the target's outbox. It answers
+// whether the target was gone, which only a peer message (peerRequestID set)
+// tolerates; any other message to a gone target is an error.
+func (a *ApiBackend) enqueueSessionMessage(ctx context.Context, target string, event *core.MailboxEvent, eventKey string, unpark bool, peerRequestID *string) (bool, error) {
+	peerBypass := peerRequestID != nil
 	eventJSON, err := core.SerdeJSON(*event)
 	if err != nil {
-		return err
+		return false, err
 	}
 	admission, err := core.UpgradeActivityUnlessDraining("session message outbox write")
 	if err != nil {
-		return err
+		return false, err
 	}
 	enqueued, err := apiBlocking(ctx, "enqueue session message", func() (store.Enqueued, error) {
 		defer admission.Release()
+		if peerRequestID != nil {
+			return store.EnqueuePeerMailboxEvent(eventKey, target, string(eventJSON), true, unpark, *peerRequestID)
+		}
 		return store.EnqueueMailboxEvent(eventKey, target, string(eventJSON), true, unpark)
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, gone := enqueued.(store.EnqueuedTargetGone); gone {
-		return fmt.Errorf("session %s no longer exists, so the message was not delivered", target)
+	_, gone := enqueued.(store.EnqueuedTargetGone)
+	if !peerBypass && gone {
+		return false, fmt.Errorf("session %s no longer exists, so the message was not delivered", target)
 	}
-	return nil
+	return gone, nil
 }
 
 // Queue `event` when `target` cannot take it yet. `None` means deliver now.
@@ -643,8 +738,20 @@ func (a *ApiBackend) inputProgressWithMailbox(ctx context.Context, parent string
 	return progress, nil
 }
 
-func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, message string, request *core.SubagentToolRequest, peerAccepted bool) (subagentInputDelivery, error) {
+func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, message string, request *core.SubagentToolRequest, peerAccepted core.PeerEvidence) (subagentInputDelivery, error) {
+	peerBypass := core.PeerBypassesAdmission(peerAccepted)
 	pickedUp := time.Now()
+	if peerBypass {
+		eventKey := core.ParentMessageEventKey(request.RequestID)
+		gone, err := a.enqueueParentMessage(ctx, child, message, request, eventKey, &request.RequestID)
+		if err != nil {
+			return nil, err
+		}
+		if gone {
+			return subagentInputDeliveryMailboxUncertain{}, nil
+		}
+		return subagentInputDeliveryMailbox{}, nil
+	}
 	record, found := a.exports.SessionRecord(child)
 	if !found {
 		return nil, errors.New("child session no longer exists")
@@ -671,8 +778,8 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 	if err != nil {
 		return nil, err
 	}
-	if core.MessageRouteFor(mailboxRouteExists, peerAccepted, false, nil) == core.MessageRouteMailbox {
-		if err := a.enqueueParentMessage(ctx, child, message, request, eventKey); err != nil {
+	if core.MessageRouteFor(mailboxRouteExists, peerAccepted.Mailbox, false, nil) == core.MessageRouteMailbox {
+		if _, err := a.enqueueParentMessage(ctx, child, message, request, eventKey, nil); err != nil {
 			return nil, err
 		}
 		return subagentInputDeliveryMailbox{}, nil
@@ -697,7 +804,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		return nil, err
 	}
 	if parentMessageUsesMailbox(route) {
-		if err := a.enqueueParentMessage(ctx, child, message, request, eventKey); err != nil {
+		if _, err := a.enqueueParentMessage(ctx, child, message, request, eventKey, nil); err != nil {
 			return nil, err
 		}
 		return subagentInputDeliveryMailbox{}, nil
@@ -717,7 +824,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		if a.exports.CloseIsRequested(child) {
 			return nil, errors.New("child session is closing; queued message was not delivered")
 		}
-		record, found := a.exports.SessionRecord(child)
+		record, life, found := a.exports.ChildParkSnapshot(child)
 		if !found {
 			return nil, errors.New("child session no longer exists")
 		}
@@ -744,7 +851,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 			sleepUnlessDone(ctx, 250*time.Millisecond)
 			continue
 		}
-		if record.State == core.SessionStateParked || a.exports.SubagentParkRunning(child) {
+		if life.WantsWake() {
 			_, err := a.unparkChild(ctx, child)
 			var notReady *wakeNotReady
 			switch {
@@ -836,7 +943,7 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 	}
 	if parentMessageUsesMailbox(route) {
 		submission.Release()
-		if err := a.enqueueParentMessage(ctx, child, message, request, eventKey); err != nil {
+		if _, err := a.enqueueParentMessage(ctx, child, message, request, eventKey, nil); err != nil {
 			if isUpgradeHandoffRefusal(err) {
 				sleepUnlessDone(ctx, 250*time.Millisecond)
 				return nil, false, nil
@@ -867,8 +974,7 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 		// make a new prompt. Expose the uncertainty to the parent.
 		return nil, false, fmt.Errorf("input delivery is unconfirmed; do not resend without checking the child: %w", err)
 	}
-	if record, found := a.exports.SessionRecord(child); (found && record.State == core.SessionStateParked) ||
-		a.exports.SubagentParkRunning(child) {
+	if _, life, found := a.exports.ChildParkSnapshot(child); found && life.WantsWake() {
 		// The existing park admission explicitly refused the
 		// command. Re-enter readiness with the same identity.
 		submission.Release()
@@ -878,7 +984,11 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 	return nil, false, err
 }
 
-func (a *ApiBackend) enqueueParentMessage(ctx context.Context, child string, message string, request *core.SubagentToolRequest, eventKey string) error {
+// enqueueParentMessage writes the parent's message to the child's outbox. It
+// answers whether the child was gone, which only a peer message
+// (peerRequestID set) tolerates.
+func (a *ApiBackend) enqueueParentMessage(ctx context.Context, child string, message string, request *core.SubagentToolRequest, eventKey string, peerRequestID *string) (bool, error) {
+	peerBypass := peerRequestID != nil
 	event := core.MailboxEvent{
 		Key:         eventKey,
 		Source:      "parent",
@@ -888,29 +998,33 @@ func (a *ApiBackend) enqueueParentMessage(ctx context.Context, child string, mes
 	}
 	eventJSON, err := core.SerdeJSON(event)
 	if err != nil {
-		return &inputDeliveryFailure{Via: "mailbox", source: err}
+		return false, &inputDeliveryFailure{Via: "mailbox", source: err}
 	}
 	admission, err := core.UpgradeActivityUnlessDraining("subagent parent-message outbox write")
 	if err != nil {
-		return &inputDeliveryFailure{Via: "mailbox", source: err}
+		return false, &inputDeliveryFailure{Via: "mailbox", source: err}
 	}
 	enqueued, err := apiBlocking(ctx, "enqueue parent message for child", func() (store.Enqueued, error) {
 		defer admission.Release()
+		if peerRequestID != nil {
+			return store.EnqueuePeerMailboxEvent(eventKey, child, string(eventJSON), true, true, *peerRequestID)
+		}
 		return store.EnqueueMailboxEvent(eventKey, child, string(eventJSON), true, true)
 	})
 	if err != nil {
-		return &inputDeliveryFailure{Via: "mailbox", source: err}
+		return false, &inputDeliveryFailure{Via: "mailbox", source: err}
 	}
-	if _, gone := enqueued.(store.EnqueuedTargetGone); gone {
-		return &inputDeliveryFailure{
+	_, gone := enqueued.(store.EnqueuedTargetGone)
+	if !peerBypass && gone {
+		return false, &inputDeliveryFailure{
 			Via:    "mailbox",
 			source: fmt.Errorf("session %s no longer exists, so the message was not delivered", child),
 		}
 	}
-	if enqueued.Inserted() {
+	if _, inserted := enqueued.(store.EnqueuedInserted); inserted {
 		a.exports.RecordSupervisorCheckin(child)
 	}
-	return nil
+	return gone, nil
 }
 
 func parentMessageUsesMailbox(route client.ParentMessageRoute) bool {
@@ -950,6 +1064,21 @@ func (targetResolutionScopeHuman) isTargetResolutionScope()      {}
 func (targetResolutionScopeAgentPeer) isTargetResolutionScope()  {}
 func (targetResolutionScopeAgentChild) isTargetResolutionScope() {}
 
+// sessionIDMatches is whether id is the requested id or a hexadecimal session
+// id that starts with the requested hexadecimal prefix, ignoring case.
+func sessionIDMatches(id string, requested string) bool {
+	isHexText := func(text string) bool {
+		for index := 0; index < len(text); index++ {
+			if !isASCIIHexDigit(text[index]) {
+				return false
+			}
+		}
+		return true
+	}
+	return id == requested ||
+		(isHexText(requested) && isHexText(id) && len(id) >= len(requested) && strings.EqualFold(id[:len(requested)], requested))
+}
+
 // Resolve a target within the caller's visibility and authorization scope.
 func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, requestedID string) (string, error) {
 	_, human := scope.(targetResolutionScopeHuman)
@@ -988,7 +1117,7 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 	var refusedMatches []string
 	if isHex(requestedID) {
 		for id, record := range state.Sessions.All() {
-			if !isHex(id) || len(id) < len(requestedID) || !strings.EqualFold(id[:len(requestedID)], requestedID) {
+			if !sessionIDMatches(id, requestedID) {
 				continue
 			}
 
@@ -1322,16 +1451,8 @@ func (i *inputProgress) Status(child string, record *core.SessionRecord, current
 	V1 *string
 	V2 bool
 }) (string, *string, bool) {
-	// `stopping` is how `subagent_status` reports an accepted close while
-	// the record is still `Running`; a queued message cannot run then.
-	if current.V0 == "stopping" || current.V0 == "stopped" ||
-		record == nil || !record.State.CanReceiveChildWork() {
-		return current.V0, current.V1, current.V2
-	}
-	if len(i.pending[child]) > 0 {
-		return "running", nil, false
-	}
-	return current.V0, current.V1, current.V2
+	status := core.InputStatus(record, core.ChildStatus{State: current.V0, Output: current.V1, Done: current.V2}, len(i.pending[child]) > 0)
+	return status.State, status.Output, status.Done
 }
 
 // Whether the parent's worker queue was read: the messages still queued

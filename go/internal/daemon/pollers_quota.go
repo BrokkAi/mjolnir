@@ -141,7 +141,8 @@ func ClaudeGrantOnlyRequests(config *core.Config, liveProfileIDs map[string]stru
 	requests := []accounts.QuotaRefreshRequest{}
 	for _, id := range ids {
 		profile := config.Profiles[id]
-		if _, live := liveProfileIDs[id]; !profile.Enabled && profile.Kind == core.HarnessKindClaude && live {
+		_, live := liveProfileIDs[id]
+		if !profile.Enabled && core.NeedsGrantTask(profile.Kind, profile.Enabled, live) {
 			requests = append(requests, accounts.QuotaRefreshRequestForProfile(id, &profile, cwd))
 		}
 	}
@@ -577,19 +578,25 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 				return
 			}
 		}
-		var wait *time.Duration
+		// Applicability follows from the request, so only a changed batch can
+		// alter it. No login or refresh token yet, no readable expiry, a
+		// deferral or a failed renewal: look again after one interval.
+		var state core.RenewalState
 		switch check := check.(type) {
-		// Applicability follows from the request, so only a changed
-		// batch can alter it.
 		case accounts.ClaudeGrantCheckNotApplicable:
+			state = core.RenewalStateNotApplicable{}
 		case accounts.ClaudeGrantCheckWaiting:
-			wait = grantWait(check.DueAtMs, nowMs, recheck)
+			state = renewalStateOf(check.DueAtMs)
 		case accounts.ClaudeGrantCheckRenewed:
-			wait = grantWait(check.DueAtMs, nowMs, recheck)
-		// A failed renewal, or one a handoff deferred: look again after one
-		// interval.
+			state = renewalStateOf(check.DueAtMs)
 		default:
-			wait = &recheck
+			state = core.RenewalStateUnscheduled{}
+		}
+		// The check may have waited for a lock and run an exchange: the wait is
+		// measured from now, not from when the check began.
+		var wait *time.Duration
+		if duration, scheduled := core.RenewalWake(state, core.EpochMillis(), recheck, claudeGrantMinimumWait); scheduled {
+			wait = &duration
 		}
 		var sleep <-chan time.Time
 		var timer *time.Timer
@@ -621,13 +628,13 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 // grantWait is how long a renewal task sleeps after a check that knows when
 // the login is due, or one interval when it does not (no login or refresh
 // token yet, no readable expiry, or a failed renewal).
-func grantWait(dueAtMs *int64, nowMs int64, recheck time.Duration) *time.Duration {
+// renewalStateOf is the state a grant check that knows its due time (or not)
+// leaves.
+func renewalStateOf(dueAtMs *int64) core.RenewalState {
 	if dueAtMs == nil {
-		return &recheck
+		return core.RenewalStateUnscheduled{}
 	}
-	remaining := max(*dueAtMs-nowMs, 0)
-	wait := min(max(time.Duration(remaining)*time.Millisecond, claudeGrantMinimumWait), recheck)
-	return &wait
+	return core.RenewalStateDue{AtMs: *dueAtMs}
 }
 
 // Bring the manager in line with a new batch: drop profiles that left or

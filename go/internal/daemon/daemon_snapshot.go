@@ -299,7 +299,7 @@ func (r *RuntimeState) harnessFailureRecord(id string) (string, bool) {
 		if active, ok := owner.lifecycle[id]; ok && active.isRunning() {
 			return "", false
 		}
-		if _, closing := owner.closeRequested[id]; closing {
+		if _, closing := owner.inProgressCloseKind(id); closing {
 			return "", false
 		}
 		record := owner.controller().State.Sessions.GetShared(id)
