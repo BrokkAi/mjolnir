@@ -197,7 +197,8 @@ async fn grok_live_usage_reaches_runtime_completion() {
     std::fs::create_dir(&home).unwrap();
     std::fs::create_dir(&cwd).unwrap();
     std::fs::copy(auth, home.join("auth.json")).unwrap();
-    let environment = BTreeMap::from([("GROK_HOME".into(), home.to_string_lossy().into_owned())]);
+    let mut environment = crate::login_environment::live_test_environment();
+    environment.insert("GROK_HOME".into(), home.to_string_lossy().into_owned());
     let mut spec = spec(program, environment, cwd);
     spec.args = vec!["agent".into(), "--no-leader".into(), "stdio".into()];
     let (requests, request_rx) = mpsc::channel(4);

@@ -8,9 +8,23 @@
 //! environment whichever runs first (#1859). `cfg(test)` is true only while this
 //! crate's unit tests are built, so neither a Cargo feature nor feature unification can
 //! turn the substitute on elsewhere.
+//!
+//! Opt-in live tests launch real adapters under a real account, so they pass
+//! the developer's environment explicitly through `live_test_environment`.
 
 use anyhow::Result;
 use mj_harness_install::login_environment::Environment;
+
+/// Live tests run by hand from a developer's shell, so its environment is the
+/// closest stand-in for the account's login environment, including the profile
+/// variables each harness reads.
+#[cfg(test)]
+pub(crate) fn live_test_environment() -> Environment {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, _)| !name.starts_with("MJ_"))
+        .collect()
+}
 
 #[cfg(not(test))]
 pub(crate) async fn resolve() -> Result<&'static Environment> {

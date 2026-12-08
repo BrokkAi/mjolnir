@@ -8450,6 +8450,9 @@ async fn live_adapter_compacts_and_replaces_context() {
         silence: None,
         tool_call: None,
     });
+    let mut environment = crate::login_environment::live_test_environment();
+    environment.extend(spec.environment);
+    spec.environment = environment;
     spec.command = std::env::var("MJ_CLEAR_ADAPTER").unwrap().into();
     spec.harness = match std::env::var("MJ_CLEAR_HARNESS").unwrap().as_str() {
         "codex" => HarnessKind::Codex,
