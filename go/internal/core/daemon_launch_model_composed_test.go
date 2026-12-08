@@ -329,8 +329,9 @@ func (a dlAction) String() string {
 		dlAcquireDaemonFence, dlAcquireStore, dlFence, dlPublishSidecar, dlPublish, dlWaiterExits,
 		dlKillWaiter, dlCrashDaemon, dlHangBoot, dlReleaseStore, dlDaemonExits, dlStopUnlinkAction:
 		return fmt.Sprintf("%s(%d)", dlActionNames[a.kind], a.index)
+	default:
+		return dlActionNames[a.kind]
 	}
-	return dlActionNames[a.kind]
 }
 
 func dlPlain(kind dlActionKind) dlAction          { return dlAction{kind: kind} }
@@ -560,6 +561,7 @@ func (m dlComposed) Actions(state dlState) []dlAction {
 		if state.faultsOpen && !state.faultClient && m.faultMask&1 != 0 {
 			actions = append(actions, dlPlain(dlKillClient))
 		}
+	default:
 	}
 	if state.client == dlClientCreating {
 		if state.cleanupMask == 0 {

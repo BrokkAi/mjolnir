@@ -289,6 +289,7 @@ func MoveInPlaceForRecord(source *core.SessionRecord, selection *core.MoveSelect
 	switch source.State {
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked:
 		return !obstructed, nil
+	default:
 	}
 	if previous != nil && previous.InPlace &&
 		(previous.CheckpointRetained() || source.LifecycleGenerationPinned) {
@@ -345,8 +346,9 @@ func bareTargetsShareEnvironment(targetsArg map[string]core.TargetTemplate, sour
 			return false
 		}
 		return sshTargetsEqual(core.SshTargetFromSshConnection(&source.SSH), core.SshTargetFromSshConnection(&destination.SSH))
+	default:
+		return false
 	}
-	return false
 }
 
 // A cancelled in-place Move was already settled by reconciliation. The

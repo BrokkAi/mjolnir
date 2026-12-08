@@ -137,6 +137,7 @@ func LiveBaselineReply(request RelayRequest, cut *LiveSessionBaseline, download 
 	case RelayRequestAbortLiveBaseline:
 		*download = nil
 		return RelayResponsePayloadLiveBaselineAborted{}, nil
+	default:
+		return nil, errors.New("not a live baseline download request")
 	}
-	return nil, errors.New("not a live baseline download request")
 }

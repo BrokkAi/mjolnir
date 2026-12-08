@@ -42,6 +42,7 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				switch snapshot.Operational.Get().Execution {
 				case core.RelayExecutionStateClosing, core.RelayExecutionStateClosed:
 					return struct{}{}, nil
+				default:
 				}
 			}
 			if !operation.SourceCheckpointOnly && held && snapshot.Operational.Get().NativeSessionIsReady() {

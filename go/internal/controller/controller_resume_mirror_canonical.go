@@ -102,6 +102,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 				status = "pending"
 			}
 			orphaned = orphaned || ((status == "pending" || status == "in_progress") && len(body.Call.TerminalIDs()) == 0)
+		default:
 		}
 		if orphaned {
 			break

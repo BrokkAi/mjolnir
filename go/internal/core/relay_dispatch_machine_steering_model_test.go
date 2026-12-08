@@ -536,6 +536,11 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 			s.failedWriteKind = "unknown_written"
 		case dsActionUnknownUnwritten:
 			s.failedWriteKind = "unknown_unwritten"
+		case dsActionAdmitSteer, dsActionClaimSteer, dsActionUnknown, dsActionCommitSteer,
+			dsActionFinishActive, dsActionTryRetry, dsActionResolve, dsActionPromote,
+			dsActionFinishPrompt, dsActionFinishContinuation, dsActionResend, dsActionCrash,
+			dsActionSetHold, dsActionClearHold:
+			panic("unreachable")
 		}
 		if action.kind == dsActionUnknownWritten {
 			s.snapshot = next

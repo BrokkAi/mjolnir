@@ -666,6 +666,7 @@ func (r *runtimeStateOwner) workerIsOwned(sessionID string) bool {
 	switch active.phase.(type) {
 	case lifecyclePhaseMovingDestination, lifecyclePhaseCancellingMoveDestination:
 		return true
+	default:
 	}
 	var state *core.SessionState
 	if record := r.controllerField.State.Sessions.GetShared(sessionID); record != nil {

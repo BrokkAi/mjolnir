@@ -1340,8 +1340,9 @@ func questionClickFocuses(dashboardModalOpen bool, surfaces *chat.FrameSurfaces,
 	switch surface.ID.(type) {
 	case chat.SurfaceIdElicitationMessage, chat.SurfaceIdModalBody:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // pointerPressFocusesPrompt: prompt focus follows the press, while
@@ -1379,6 +1380,7 @@ func markActiveChatRetiringForRemoteLifecycle(activeChat *chat.ActiveChat, sessi
 	case tui.SessionOperationKindSuspending, tui.SessionOperationKindDestroying,
 		tui.SessionOperationKindStopping, tui.SessionOperationKindMoving:
 		markActiveChatRetiring(activeChat, sessionID)
+	default:
 	}
 }
 
@@ -1610,6 +1612,7 @@ func drawSelection(frame *chat.Frame, selection *chat.SelectionState, surfaces *
 	switch id.(type) {
 	case chat.SurfaceIdTranscript, chat.SurfaceIdElicitationMessage, chat.SurfaceIdNotificationText:
 		return nil
+	default:
 	}
 	text := chat.ExtractRows(frame.Buffer(), &frameSurface, &selected)
 	return &text

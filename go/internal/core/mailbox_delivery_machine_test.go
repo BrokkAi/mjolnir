@@ -965,6 +965,7 @@ func (m *mailModel) NextState(s mailState, action mailActionKind) (mailState, bo
 				effect = []DeliveryEffect{DeliveryEffectUnpark{}}
 			case mailMutantEmptyWhileMoving:
 				effect = nil
+			default:
 			}
 			switch {
 			case len(effect) == 1 && isDeliveryEffect[DeliveryEffectHoldMoving](effect[0]):
@@ -1069,6 +1070,7 @@ func (m *mailModel) NextState(s mailState, action mailActionKind) (mailState, bo
 		case RowDecisionUncertain:
 			n.row.Accepted = true
 			n.row.UncertainReason = ptrTo(decision.Reason)
+		default:
 		}
 	case mailActionClear:
 		n.clearAvailable = false

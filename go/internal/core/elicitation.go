@@ -173,16 +173,18 @@ func elicitationSelectOptions(kind ElicitationFieldKind) []ElicitationOption {
 		return kind.Options
 	case ElicitationFieldKindMultiSelect:
 		return kind.Options
+	default:
+		return nil
 	}
-	return nil
 }
 
 func elicitationIsSelect(kind ElicitationFieldKind) bool {
 	switch kind.(type) {
 	case ElicitationFieldKindSingleSelect, ElicitationFieldKindMultiSelect:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // GoesToParent reports whether a managed child sends this form to its
@@ -506,6 +508,7 @@ func (r *ElicitationRequest) TrustedAnswers(response *ElicitationResponse) []Tru
 			if values, ok := submitted.value.(ElicitationValueStringArray); ok {
 				selectedOption = len(values) > 0 && !slices.ContainsFunc(values, func(value string) bool { return !offered(value) })
 			}
+		default:
 		}
 		value := ""
 		var optionLabel *string

@@ -618,6 +618,7 @@ func (c *ChatState) SettleDeferredMoveOrigin(generation uint64, id *string, succ
 		matches = uint64(expected) == generation
 	case promptOriginMove:
 		matches = id != nil && string(expected) == *id
+	default:
 	}
 	if !matches {
 		return
@@ -681,6 +682,7 @@ func (c *ChatState) DispatchComposerAction(action ChatAction) {
 		if rejection != nil {
 			c.SetNotice(*rejection)
 		}
+	default:
 	}
 }
 

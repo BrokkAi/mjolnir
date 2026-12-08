@@ -1026,9 +1026,10 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 			args := parsed.args
 			return subagentPolicy(args.subagents, args.subagentStraightforward, args.subagentStraightforwardEffort,
 				args.subagentSubtle, args.subagentSubtleEffort, args.subagentModel, args.subagentEffort, args.orchestrators)
+		default:
+			t.Fatalf("new or move command, got %T", parsed)
+			return nil, nil
 		}
-		t.Fatalf("new or move command, got %T", parsed.command)
-		return nil, nil
 	}
 	oracleOf := func(command string, extra []string) (*core.SubagentChoice, error) {
 		parsed, err := parseCommandLine(commandLine(command, extra))
@@ -1040,9 +1041,10 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort, parsed.args.oracle)
 		case commandMove:
 			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort, parsed.args.oracle)
+		default:
+			t.Fatalf("new or move command, got %T", parsed)
+			return nil, nil
 		}
-		t.Fatalf("new or move command, got %T", parsed.command)
-		return nil, nil
 	}
 	for _, command := range []string{"new", "move"} {
 		parse := func(extra ...string) (*core.SubagentPolicy, error) { return parseCommand(command, extra) }

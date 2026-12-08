@@ -24,8 +24,9 @@ func IsTurnControlCommand(command core.RelayCommand) bool {
 	case core.RelayCommandSteer, core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurnFor,
 		core.RelayCommandCancelTurnTarget, core.RelayCommandResolveSteering:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // ControllerAction is the complete set of operations a phone may ask the

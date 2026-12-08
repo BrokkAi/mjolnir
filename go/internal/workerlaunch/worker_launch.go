@@ -719,13 +719,15 @@ func InstallBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTar
 			// An older private mbx keeps its executable and now has its policy.
 			case workerstaging.SshContainerMbxLegacy, workerstaging.SshContainerMbxInstalled:
 				return nil
+			case workerstaging.SshContainerMbxHostMbxUnavailable:
+				switch native := native.(type) {
+				case buildcache.NativeMbxLookupUnavailable:
+					return errors.New(native.Value)
+				default:
+					return errors.New("staging found no host mbx although one was supplied")
+				}
 			}
-			switch native := native.(type) {
-			case buildcache.NativeMbxLookupUnavailable:
-				return errors.New(native.Value)
-			default:
-				return errors.New("staging found no host mbx although one was supplied")
-			}
+			panic(fmt.Sprintf("unclassified SSH container mbx staging %d", staged.Kind))
 		}()
 		if err != nil {
 			workerstaging.DisableMbxCacheShims(session.ID, backend, workerRoot, executor, err.Error())

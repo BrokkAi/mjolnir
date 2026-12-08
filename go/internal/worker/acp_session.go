@@ -1260,6 +1260,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 				return 0
 			case schema.SessionConfigOptionCategoryThoughtLevel:
 				return 1
+			default:
 			}
 			return 2
 		}
@@ -2193,6 +2194,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					id = command.RequestID
 				case CommandRequestSetConfig:
 					id = command.RequestID
+				default:
 				}
 				if err := s.reject(core.OutcomeReasonAdmissionRejected, id,
 					"configuration can only be changed while the agent is idle"); err != nil {

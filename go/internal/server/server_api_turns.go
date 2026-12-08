@@ -230,6 +230,7 @@ func renderToolCallDetail(ctx context.Context, stableID string, detail core.Tool
 				terminalOutputs = body.TerminalOutputs
 			case core.TranscriptBodyTerminalOutput:
 				terminalOutputs = []core.TerminalOutputRecord{body.Record}
+			default:
 			}
 			item := &core.TranscriptItem{StableID: stableID, Body: detail.Body}
 			entry := client.MaterializedChatEntry(item, 0)

@@ -1022,8 +1022,9 @@ func awaitingRuntime(update dashboardIoUpdate, config *core.Config, state *core.
 	case dashboardIoUpdateCreateSession:
 		registered, ok := update.update.(dashboardCreateSessionUpdateRegistered)
 		return ok && !state.Sessions.ContainsKey(registered.registered.session.ID)
+	default:
+		return false
 	}
-	return false
 }
 
 // projectBundleEqual is ProjectBundle's derived PartialEq: every field,
@@ -1062,8 +1063,12 @@ func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
 		return dashboardIoUpdateImportedSessionApplied{err: err}
 	case dashboardIoUpdateCreateSession:
 		return dashboardIoUpdateRuntimeConfirmationMissing{message: runtimeConfirmationMissing}
+	default:
+		// Rust's `_ => unreachable!`. The message is built first so the
+		// default is not a bare panic, which the sumtype check rejects.
+		message := fmt.Sprintf("only reference-dependent results wait for runtime state, got %T", update)
+		panic(message)
 	}
-	panic("only reference-dependent results wait for runtime state")
 }
 
 // sessionNoticeName is how a notice names a session: the title the session
@@ -1087,6 +1092,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		projectContext, isProjectUpdate = update.context, true
 	case dashboardIoUpdateMountHistory:
 		projectContext, isProjectUpdate = update.context, true
+	default:
 	}
 	if isProjectUpdate {
 		current, hasCurrent := c.dashboard.ProjectCatalogContext()
@@ -2077,6 +2083,7 @@ func (c *dashboardContext) loadResumePreview() {
 		spawnWikiBrief(action.WikiID, c.dashboardIoTx)
 	case tui.DashboardActionLoadArchivedHits:
 		spawnWikiHits(action.WikiID, action.Query, c.dashboardIoTx)
+	default:
 	}
 }
 

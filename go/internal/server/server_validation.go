@@ -44,6 +44,7 @@ func decodePromptAttachmentsOffTask(ctx context.Context, action ControllerAction
 				return nil, err
 			}
 		}
+	default:
 	}
 	prompt, ok := action.(ControllerActionPrompt)
 	if !ok {
@@ -458,6 +459,7 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 		if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
 			return err
 		}
+	default:
 	}
 	return requireWorkerSource(ctx, state, action)
 }
@@ -471,8 +473,9 @@ func validationLaunchTarget(action ControllerAction) *string {
 		return &typed.TargetID
 	case ControllerActionMove:
 		return typed.Request.Preparation.Selection.TargetTemplateID
+	default:
+		return nil
 	}
-	return nil
 }
 
 // requireWorkerSource refuses a New, Resume or Move whose target has no worker
@@ -506,6 +509,7 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 		bundleID = bundleOf(typed.SessionID)
 	case ControllerActionMove:
 		bundleID = bundleOf(typed.Request.Preparation.Selection.SessionID)
+	default:
 	}
 	target := *targetID
 	type answer struct{ problem *string }
@@ -830,6 +834,7 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		case core.SessionReviewLegacy:
 			invalidLegacy = review.Model != nil && invalidReviewText(*review.Model) ||
 				review.Effort != nil && invalidReviewText(*review.Effort)
+		case core.SessionReviewOff:
 		}
 		if invalidLegacy ||
 			len(reviewers) > core.MaxReviewers ||

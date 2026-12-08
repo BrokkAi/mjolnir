@@ -269,6 +269,7 @@ func (m *testRemoteManager) answerSubmissions(failures []client.SubmitFailure) [
 		case sessionruntime.RemoteSessionRequestStopBackgroundTask:
 			m.stoppedTasks = append(m.stoppedTasks, request.BackgroundTaskID)
 			request.Reply.Send(nil)
+		default:
 		}
 	}
 }

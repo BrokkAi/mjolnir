@@ -4,6 +4,8 @@
 
 package core
 
+import "fmt"
+
 // MoveAwaitsSourceStopReconciliation is
 // source_cut_machine::move_awaits_source_stop_reconciliation.
 func MoveAwaitsSourceStopReconciliation(
@@ -118,11 +120,13 @@ func PostStopError(
 			return PostStopErrorDecisionRestartRefusedOriginDelta
 		}
 		return PostStopErrorDecisionAlreadyStopped
+	case PostStopWorkerModeHarness:
+		if deferred {
+			return PostStopErrorDecisionClearAndRollbackDeferred
+		}
+		return PostStopErrorDecisionClearAndFailCheckpoint
 	}
-	if deferred {
-		return PostStopErrorDecisionClearAndRollbackDeferred
-	}
-	return PostStopErrorDecisionClearAndFailCheckpoint
+	panic(fmt.Sprintf("unclassified post-stop worker mode %d", mode))
 }
 
 // SourceCutMachineRequiredProtocol selects the strongest worker capability needed by
@@ -251,6 +255,8 @@ func SourceCutMachineAfter(stage SourceCutMachineStage, succeeded bool) SourceCu
 		return SourceCutMachineEffectVerify
 	case SourceCutMachineStageVerify:
 		return SourceCutMachineEffectStopChildren
+	case SourceCutMachineStageChildren:
+		return SourceCutMachineEffectSeal
 	}
-	return SourceCutMachineEffectSeal
+	panic(fmt.Sprintf("unclassified source cut stage %d", stage))
 }

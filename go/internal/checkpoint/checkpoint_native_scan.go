@@ -293,6 +293,7 @@ func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []s
 			messages = (checkpointPathStartsWith(path, "v2/sessions") && hasName && name == "messages.jsonl") || messages
 		}
 		return database && messages
+	default:
 	}
 	return len(sessionFiles) > 0
 }
@@ -1039,6 +1040,7 @@ func isSqliteNativeDatabase(harness core.HarnessKind, relativePath string) bool 
 		return hasParent && checkpointPathEqual(parent, antigravityConversations) && hasExtension && extension == "db"
 	case core.HarnessKindMcode:
 		return checkpointPathEqual(relativePath, mcodeDatabase)
+	default:
 	}
 	return false
 }

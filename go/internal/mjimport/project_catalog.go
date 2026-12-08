@@ -101,8 +101,9 @@ func ResolveDirectory(target core.TargetTemplate, path string, executor core.Com
 			return "", core.ResolvedDirectory{}, err
 		}
 		return host, resolved, nil
+	default:
+		return "", core.ResolvedDirectory{}, errors.New("directory projects require a bare target")
 	}
-	return "", core.ResolvedDirectory{}, errors.New("directory projects require a bare target")
 }
 
 // DirectorySnapshot is the one-repository project of a resolved directory.
@@ -556,6 +557,7 @@ func discoverChange(config *core.Config, change *store.ProjectDiscoveryChange, e
 				Permissions:     core.PermissionModeGuardian,
 				WorkspacePrefix: "/tmp/mj-workspaces",
 			}
+		default:
 		}
 	}
 	target := recorded

@@ -5,6 +5,8 @@
 
 package core
 
+import "fmt"
+
 type WorkerRestartMachinePhase int
 
 const (
@@ -21,8 +23,10 @@ func (p WorkerRestartMachinePhase) Transition() (string, string) {
 		return "prepared", "prepared"
 	case WorkerRestartMachinePhaseSwapping:
 		return "prepared", "swapping"
+	case WorkerRestartMachinePhaseAwaitingReadiness:
+		return "swapping", "awaiting_readiness"
 	}
-	return "swapping", "awaiting_readiness"
+	panic(fmt.Sprintf("unclassified worker restart phase %d", p))
 }
 
 // SnapshotReadiness is the readiness facts shared by live replacement and

@@ -462,6 +462,7 @@ func environmentWorkspaceRoot(sessionID string, placement *store.EnvironmentPlac
 			return CacheHost{}, "", false
 		}
 		return host, workspace, true
+	default:
 	}
 	return CacheHost{}, "", false
 }

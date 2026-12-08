@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math"
@@ -419,6 +420,7 @@ func MarkToolsEndedAfterInterrupt(entries []core.ChatEntry) {
 				at := item.CreatedAtMs
 				interruptedAt = &at
 			}
+		default:
 		}
 		entry.EndedAfterInterrupt = entry.Role == core.ChatRoleTool && entry.ToolStatus != nil &&
 			*entry.ToolStatus == core.ToolStatusCompleted && interruptedAt != nil && item.LastChangedAtMs > *interruptedAt
@@ -483,8 +485,9 @@ func EntryMatchesTranscriptItem(entry *core.ChatEntry, item *core.TranscriptItem
 		return entry.MessageID != nil && *entry.MessageID == item.StableID
 	case core.TranscriptBodyTool:
 		return entry.ToolCallID != nil && *entry.ToolCallID == item.StableID
+	default:
+		return true
 	}
-	return true
 }
 
 // transcriptItemEqual is TranscriptItem's PartialEq: the same identity,
@@ -536,8 +539,10 @@ func EntryRole(item *core.TranscriptItem) core.ChatRole {
 		return core.ChatRolePlan
 	case core.TranscriptBodyPlanProposal:
 		return core.ChatRolePlanProposal
+	case nil, core.TranscriptBodySystem, core.TranscriptBodyTerminalOutput:
+		return core.ChatRoleSystem
 	}
-	return core.ChatRoleSystem
+	panic(fmt.Sprintf("unclassified TranscriptBody %T", item.Body))
 }
 
 func MaterializedChatEntry(item *core.TranscriptItem, frontier uint64) core.ChatEntry {
@@ -741,6 +746,7 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 	case core.TranscriptBodyAgent, core.TranscriptBodyThought:
 		messageID := item.StableID
 		entry.MessageID = &messageID
+	default:
 	}
 	stableID := item.StableID
 	entry.StableID = &stableID
@@ -819,6 +825,7 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 		for _, line := range entry.Plan {
 			marker := "○"
 			switch line.Status {
+			case core.PlanStatusPending:
 			case core.PlanStatusRunning:
 				marker = "●"
 			case core.PlanStatusCompleted:
@@ -1039,8 +1046,10 @@ func RoleTag(role core.ChatRole) []byte {
 		return []byte("plan")
 	case core.ChatRolePlanProposal:
 		return []byte("plan-proposal")
+	case core.ChatRoleSystem:
+		return []byte("system")
 	}
-	return []byte("system")
+	panic(fmt.Sprintf("unclassified ChatRole %q", role))
 }
 
 // EntryTone is the semantic colour name for one entry.
@@ -1069,18 +1078,22 @@ func EntryTone(entry *core.ChatEntry) string {
 			status = *entry.ToolStatus
 		}
 		switch status {
+		case core.ToolStatusPending, core.ToolStatusRunning:
+			return "running"
 		case core.ToolStatusCompleted:
 			return "done"
 		case core.ToolStatusFailed:
 			return "failed"
 		}
-		return "running"
+		panic(fmt.Sprintf("unclassified ToolStatus %q", status))
 	case core.ChatRolePlan:
 		return "plan"
 	case core.ChatRolePlanProposal:
 		return "plan-proposal"
+	case core.ChatRoleSystem:
+		return "system"
 	}
-	return "system"
+	panic(fmt.Sprintf("unclassified ChatRole %q", entry.Role))
 }
 
 // ParseDiffstat reads back what `format_diffstat` wrote.
@@ -1486,14 +1499,18 @@ func EntryGlyph(entry *core.ChatEntry) string {
 			status = *entry.ToolStatus
 		}
 		switch status {
+		case core.ToolStatusPending, core.ToolStatusRunning:
+			return "●"
 		case core.ToolStatusCompleted:
 			return "✓"
 		case core.ToolStatusFailed:
 			return "×"
 		}
-		return "●"
+		panic(fmt.Sprintf("unclassified ToolStatus %q", status))
+	case core.ChatRoleSystem:
+		return "─"
 	}
-	return "─"
+	panic(fmt.Sprintf("unclassified ChatRole %q", entry.Role))
 }
 
 func MaterializedBrowserTranscript(session *core.MaterializedSession) WebBrowserTranscript {

@@ -474,6 +474,7 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			barrierCommandID = ptrTo(command.BarrierCommandID)
 		case RelayCommandReleaseCheckpoint:
 			barrierCommandID = ptrTo(command.BarrierCommandID)
+		default:
 		}
 		kind := RelayCommandKindOf(dispatch.Command)
 		return []DispatchEffect{DispatchEffectOutcome{Observation: RelayObservationCommandCompleted{

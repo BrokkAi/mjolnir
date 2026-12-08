@@ -1498,6 +1498,7 @@ func (r *DurableRelay) restoreTurnContext() {
 			if observation.ContinuationID != nil {
 				ensurePrompt(*observation.ContinuationID)
 			}
+		default:
 		}
 	}
 	earlierHistoryOmitted := (len(r.hotEvents) == 0 || r.hotEvents[0].Ordinal > 1) && r.snapshot.LatestOrdinal > 0
@@ -1792,6 +1793,7 @@ func (r *DurableRelay) supportsClearContext() bool {
 	switch *r.verdictHarness {
 	case core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindKimi, core.HarnessKindAntigravity:
 		return true
+	default:
 	}
 	return false
 }
@@ -2287,6 +2289,7 @@ func (r *DurableRelay) recordAdmittedObservation(observation core.RelayObservati
 		acpReady, sessionSetup = &notReady, &notReady
 	case core.RelayObservationSessionOpened:
 		sessionSetup = &notReady
+	default:
 	}
 	ordinal, err := r.appendRelayEvent(nil, observation)
 	if err != nil {
@@ -2322,6 +2325,7 @@ func (r *DurableRelay) bufferSessionText(commandID *string, update *acpschema.Se
 		chunk = update.AgentMessageChunk
 	case acpschema.SessionUpdateKindAgentThoughtChunk:
 		chunk = update.AgentThoughtChunk
+	default:
 	}
 	if chunk == nil || chunk.Content.Kind != acpschema.ContentBlockKindText || chunk.Content.Text == nil {
 		return false, nil
@@ -2337,6 +2341,7 @@ func (r *DurableRelay) bufferSessionText(commandID *string, update *acpschema.Se
 				old = pending.update.AgentMessageChunk
 			case acpschema.SessionUpdateKindAgentThoughtChunk:
 				old = pending.update.AgentThoughtChunk
+			default:
 			}
 		}
 		if old != nil &&
@@ -2449,6 +2454,7 @@ func (r *DurableRelay) recordAdmittedSessionUpdate(update acpschema.SessionUpdat
 			core.CompactToolCallContent(call.Content)
 			update.ToolCallUpdate = &call
 		}
+	default:
 	}
 	// A notification that changes no agent work waits for a ready checkpoint
 	// barrier to end; see relay_checkpoint_hold.go.
@@ -2590,6 +2596,7 @@ func (r *DurableRelay) EventSettlesAutonomousTurn(event core.RuntimeEvent) bool 
 		after := r.snapshot.Goal
 		_, err := after.Apply(&update)
 		return err == nil && !after.Running()
+	default:
 	}
 	return false
 }
@@ -2684,6 +2691,7 @@ func (r *DurableRelay) configurationRequestInFlight() bool {
 		switch dispatch.Command.(type) {
 		case core.RelayCommandSetConfig, core.RelayCommandSetSessionMode, core.RelayCommandRestoreExecutionMode:
 			return true
+		default:
 		}
 	}
 	return false

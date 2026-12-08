@@ -176,6 +176,7 @@ func (d *DashboardState) supportProjectionVisible(pane SupportPane) bool {
 	switch d.mode.(type) {
 	case ModeNew, ModeResume:
 		return pane == SupportPaneTargets
+	default:
 	}
 	if d.ModalOpen() {
 		return false

@@ -167,6 +167,7 @@ func isAgentOutput(update *acpschema.SessionUpdate) bool {
 		acpschema.SessionUpdateKindToolCallUpdate,
 		acpschema.SessionUpdateKindPlan:
 		return true
+	default:
 	}
 	return false
 }

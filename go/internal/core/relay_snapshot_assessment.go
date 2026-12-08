@@ -470,6 +470,7 @@ func (s *RelaySnapshot) applyCommandQueuedAssessment(commandID string, command R
 	switch command.(type) {
 	case RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandMailboxWake:
 		automatic = true
+	default:
 	}
 	editAssessment(s, func(a *TurnAssessment) {
 		_, isPrompt := RelayCommandPromptBlocks(command)
@@ -500,6 +501,7 @@ func (s *RelaySnapshot) applyCommandQueuedAssessment(commandID string, command R
 		switch command.(type) {
 		case RelayCommandClearContext, RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor:
 			lifecycle = true
+		default:
 		}
 		if cancelsCapacityRetry(command) || lifecycle {
 			a.Status = StatusSuperseded

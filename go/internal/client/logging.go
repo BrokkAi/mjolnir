@@ -72,8 +72,10 @@ func (k ProcessKind) label() string {
 		return "daemon"
 	case ProcessKindTui:
 		return "tui"
+	case ProcessKindCli:
+		return "cli"
 	}
-	return "cli"
+	panic(fmt.Sprintf("unclassified ProcessKind %d", int(k)))
 }
 
 // ControllerLog keeps the log writer draining until the process ends;

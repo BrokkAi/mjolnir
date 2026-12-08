@@ -733,8 +733,9 @@ func TestPushStateChangesDoNotBlockDaemonHandoff(t *testing.T) {
 			switch action.(type) {
 			case client.ReviewerActionSetReviewBase, client.ReviewerActionRecordOverridden:
 				return true
+			default:
+				return false
 			}
-			return false
 		})
 		order := sessionruntime.NewSessionRequestOrder()
 		release := make(chan struct{})
@@ -1304,6 +1305,7 @@ func TestReviewOpenIsNeverPublishedToAnOlderWorker(t *testing.T) {
 				t.Fatalf("an older worker was sent %+v", request.Command)
 			}
 			request.Reply.Send(submitOK())
+		default:
 		}
 	}
 	if len(manager.reviewOpenSubmits) != 0 {

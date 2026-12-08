@@ -727,6 +727,7 @@ func (c *RelayClient) ProjectMemoryTurnSnapshot(ctx context.Context, absorbed *s
 		return ProjectMemoryTurnSnapshotBusy{}, nil
 	case core.ProjectMemoryTransferResultInSync:
 		return ProjectMemoryTurnSnapshotInSync{}, nil
+	default:
 	}
 	bytes, err := c.downloadMemoryPages(ctx, started)
 	if err != nil {
@@ -775,8 +776,9 @@ func (c *RelayClient) FenceProjectMemorySnapshot(ctx context.Context, absorbed *
 		return nil
 	case core.ProjectMemoryTransferResultBusy:
 		return errors.New("worker was busy during project-memory fence")
+	default:
+		return errors.New("relay returned an unexpected project-memory fence response")
 	}
-	return errors.New("relay returned an unexpected project-memory fence response")
 }
 
 func (c *RelayClient) downloadMemoryPages(ctx context.Context, started core.ProjectMemoryTransferResult) ([]byte, error) {
@@ -944,8 +946,9 @@ func (c *RelayClient) uploadProjectMemory(ctx context.Context, kind core.Project
 		switch outcome.(type) {
 		case core.ProjectMemoryTransferResultInstalled, core.ProjectMemoryTransferResultReplaced, core.ProjectMemoryTransferResultDelivered:
 			return outcome, nil
+		default:
+			return nil, errors.New("relay returned an unexpected project-memory upload commit response")
 		}
-		return nil, errors.New("relay returned an unexpected project-memory upload commit response")
 	}()
 	if err != nil {
 		if ctx.Err() != nil {

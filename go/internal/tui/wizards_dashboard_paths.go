@@ -146,6 +146,7 @@ func (d *DashboardState) ApplyPathCompletions(context string, prefix string, com
 		}
 	case ModeRepositoryOrigin:
 		applyFocusedCompletion(screen.RepositoryOriginDialog, d, prefix, completion)
+	default:
 	}
 	d.mode = mode
 }
@@ -173,6 +174,7 @@ func (d *DashboardState) ApplyMountSourceValidation(source string, forced *strin
 			mounts, form, step = &wizard.mounts, &wizard.form, &wizard.step
 			moving = wizard.moving
 		}
+	default:
 	}
 	if mounts == nil {
 		return DashboardActionNone{}
@@ -349,6 +351,7 @@ func (d *DashboardState) PathInputContext() string {
 			mode.repositoryID,
 			mode.replacement.Value(),
 		)
+	default:
 	}
 	return fmt.Sprintf("%d:%s", d.SessionPreflightGeneration(), draft)
 }

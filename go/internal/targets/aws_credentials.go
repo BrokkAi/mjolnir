@@ -132,6 +132,7 @@ func CredentialsWithheldFor(profile *core.HarnessProfile, host SessionHost, targ
 		return CredentialsWithheldRawLocal, true
 	case SessionHostEc2:
 		return CredentialsWithheldEc2, true
+	case SessionHostIsolated:
 	}
 	if targetOverrides(targetEnvironment) {
 		return CredentialsWithheldTargetEnvironment, true

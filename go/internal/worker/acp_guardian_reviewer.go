@@ -638,6 +638,7 @@ func reviewerEnvironment(harness core.HarnessKind, environment map[string]string
 		}
 		environment["CODEX_CONFIG"] = string(encoded)
 		return environment, nil
+	default:
 	}
 	return environment, nil
 }

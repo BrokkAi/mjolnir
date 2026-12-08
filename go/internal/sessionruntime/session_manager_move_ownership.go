@@ -110,6 +110,7 @@ func (g *MoveMutationGuard) Close() {
 		owner[g.sessionID] = moveOwnershipPendingQueue
 	case moveOwnershipExecuting:
 		delete(owner, g.sessionID)
+	default:
 	}
 }
 
@@ -132,8 +133,9 @@ func MoveRefusesCommand(sessionID string, command core.RelayCommand) bool {
 		core.RelayCommandRemoveQueuedPrompt,
 		core.RelayCommandClearQueuedPrompts:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // WorkerSubagentQueueEnabled is whether this launch exposes the worker's

@@ -1295,8 +1295,11 @@ func (d destroyRequest) lifecycleStart(key string) lifecycleStart {
 		return start.holdingThroughDrain()
 	case destroyRequestRecovery:
 		return start.automatic()
+	case destroyRequestAwaitingReceipt:
+		return start
+	default:
+		panic(fmt.Sprintf("unclassified destroy request %d", d))
 	}
-	return start
 }
 
 // Selected under lifecycle ownership, while the destroy's priority intent

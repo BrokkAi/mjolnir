@@ -88,8 +88,9 @@ func turnSettledInPage(events []core.RelayEvent, appliedOrdinal uint64) bool {
 		case core.RelayObservationCommandCompleted:
 			_, prompt := observation.Outcome.(core.RelayCommandOutcomePrompt)
 			return prompt
+		default:
+			return false
 		}
-		return false
 	})
 }
 
@@ -644,6 +645,7 @@ func (s *StandaloneSession) StartObserving(ctx context.Context, target *sessiont
 	switch preparation.(type) {
 	case core.HarnessPreparationPreparing, core.HarnessPreparationFailed:
 		blocked = true
+	default:
 	}
 	if operational.Execution == core.RelayExecutionStateClosed || blocked {
 		s.StopObserving(ctx)
@@ -1432,6 +1434,8 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(event.RecordedAtMs)},
 				})
 			}
+		case core.TurnResultKindInputRequired, core.TurnResultKindCancelled,
+			core.TurnResultKindRejected, core.TurnResultKindInterrupted:
 		}
 	}
 	projectionGeneration := s.projectionGeneration

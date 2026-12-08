@@ -675,6 +675,7 @@ func MicrovmVMStart(layout MicrovmLayout, name string) error {
 		return nil
 	case MicrovmActivityStopping:
 		return fmt.Errorf("container %s is stopping; try again when it has stopped", name)
+	case MicrovmActivityStopped:
 	}
 	if !microvmIsFile(filepath.Join(layout.VM(name), "root.ext4")) {
 		return fmt.Errorf("container %s has no root disk; it was not created completely, remove it", name)
@@ -1306,12 +1307,14 @@ func MicrovmVMInspect(layout MicrovmLayout, name string) (jsonvalue.Object, erro
 	if err != nil {
 		return nil, err
 	}
-	status := "exited"
+	var status string
 	switch activity {
 	case MicrovmActivityRunning:
 		status = "running"
 	case MicrovmActivityStopping:
 		status = "stopping"
+	case MicrovmActivityStopped:
+		status = "exited"
 	}
 	mounts := make([]any, 0, len(state.Volumes))
 	for _, volume := range state.Volumes {

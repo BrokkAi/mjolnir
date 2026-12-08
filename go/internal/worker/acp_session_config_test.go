@@ -358,6 +358,7 @@ func sessionConfigConfigured(t *testing.T, events <-chan core.RuntimeEvent) {
 			return
 		case core.RuntimeEventStopped:
 			t.Fatal("adapter stopped before configuration completed")
+		default:
 		}
 	}
 }
@@ -438,6 +439,7 @@ for line in sys.stdin:
 			options = event.ConfigOptions
 		case core.RuntimeEventStopped:
 			t.Fatal("session stopped")
+		default:
 		}
 	}
 	if got := sessionConfigReported(t, options, "model"); got != "m:minimax:MiniMax-M4:v:" {
@@ -462,6 +464,7 @@ for line in sys.stdin:
 			sawUpdate = true
 		case core.RuntimeEventPromptFinished:
 			finished = true
+		default:
 		}
 	}
 	if !sawUpdate {
@@ -567,6 +570,7 @@ configured:
 			break configured
 		case core.RuntimeEventStopped:
 			t.Fatal("Grok stopped before configuration completed")
+		default:
 		}
 	}
 	for _, change := range [][2]string{{"reasoning_effort", "medium"}, {"effort", "low"}} {
@@ -590,6 +594,7 @@ configured:
 				t.Fatal(event.Message)
 			case core.RuntimeEventStopped:
 				t.Fatalf("Grok stopped before applying %s", key)
+			default:
 			}
 		}
 	}
@@ -634,6 +639,7 @@ func TestAcceptedSelectorsSurviveBridgeAndWorkerRestartsBeforeTheNextPrompt(t *t
 				break applied
 			case core.RuntimeEventCommandRejected:
 				t.Fatal(event.Message)
+			default:
 			}
 		}
 	}
@@ -724,6 +730,7 @@ startup:
 			break startup
 		case core.RuntimeEventStopped:
 			t.Fatal("a refused model must not stop the worker")
+		default:
 		}
 	}
 	sessionConfigAnswerRecovery(t, runtime.commands, request.ID, core.ElicitationResponse{Action: core.ElicitationResponseDecline})
@@ -790,6 +797,7 @@ func sessionConfigRecoveryQuestion(t *testing.T, events <-chan core.RuntimeEvent
 			return event.Request
 		case core.RuntimeEventStopped:
 			t.Fatal("startup must survive a withdrawn model")
+		default:
 		}
 	}
 }
@@ -871,6 +879,7 @@ answered:
 			break answered
 		case core.RuntimeEventStopped:
 			t.Fatal("answering must not stop the session")
+		default:
 		}
 	}
 	if !resolved {
@@ -933,6 +942,7 @@ declined:
 			break declined
 		case core.RuntimeEventStopped:
 			t.Fatal("declining must leave the session usable")
+		default:
 		}
 	}
 	if !resolved {
@@ -957,6 +967,7 @@ func sessionConfigSet(t *testing.T, runtime *acpFeaturesRuntime, key, value stri
 			t.Fatal(event.Message)
 		case core.RuntimeEventStopped:
 			t.Fatal("the session must survive a selector change")
+		default:
 		}
 	}
 }
@@ -1076,6 +1087,7 @@ func TestClaudeResumePinsTheSavedModelBeforeCatalogueAndQueuedPrompt(t *testing.
 				t.Fatalf("unexpected recovery: %+v", event.Request)
 			case core.RuntimeEventStopped:
 				t.Fatal("Claude startup failed")
+			default:
 			}
 		}
 		if turn < 2 {
@@ -1120,6 +1132,7 @@ func TestClaudeStartupErrorsAreNotReportedAsModelReplacement(t *testing.T) {
 			switch event := (<-events).(type) {
 			case core.RuntimeEventSessionConfigured, core.RuntimeEventElicitationRequested, core.RuntimeEventPromptFinished:
 				t.Fatalf("event %#v", event)
+			default:
 			}
 		}
 	}
@@ -1187,6 +1200,7 @@ func sessionConfigSetModelOutcome(t *testing.T, runtime *acpFeaturesRuntime, val
 			return "", nil, &message
 		case core.RuntimeEventStopped:
 			t.Fatal("the session must survive a selector change")
+		default:
 		}
 	}
 }
@@ -1222,6 +1236,7 @@ normalized:
 			break normalized
 		case core.RuntimeEventStopped:
 			t.Fatal("restoring a full model ID must stay usable")
+		default:
 		}
 	}
 	if model := sessionConfigModel(accepted); model != "opus[1m]" {
@@ -1464,6 +1479,7 @@ startup:
 			break startup
 		case core.RuntimeEventStopped:
 			break startup
+		default:
 		}
 	}
 	if switchModel {
@@ -1487,6 +1503,7 @@ startup:
 				resumed.warnings = append(resumed.warnings, event.Message)
 			case core.RuntimeEventStopped:
 				t.Fatal("the model change ended the session")
+			default:
 			}
 		}
 	}

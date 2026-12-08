@@ -704,7 +704,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
-	default:
+	case restoreSourceNone:
 		panic("unreachable: the recovery source was checked above")
 	}
 	if record.NativeSessionID != nil && *record.NativeSessionID != archive.Manifest.Session.NativeSessionID {

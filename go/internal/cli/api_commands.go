@@ -2208,6 +2208,7 @@ func waitContinuation(session string, request *sessionruntime.WaitRequest, json 
 func exportContinuation(args *exportArgs) []string {
 	kind := "patch"
 	switch args.kind {
+	case exportKindArgPatch:
 	case exportKindArgBranch:
 		kind = "branch"
 	case exportKindArgBundle:
@@ -2626,6 +2627,7 @@ func export(ctx context.Context, args exportArgs) error {
 	}
 	kind := server.ExportKindPatch
 	switch args.kind {
+	case exportKindArgPatch:
 	case exportKindArgBranch:
 		kind = server.ExportKindBranch
 	case exportKindArgBundle:
@@ -2906,6 +2908,7 @@ func listedState(session *server.ApiSession) string {
 		state += " (failed)"
 	case core.SessionAttentionUnreachable:
 		state += " (unreachable)"
+	default:
 	}
 	if session.WorkingSubagents > 0 {
 		subagents := core.Counted(session.WorkingSubagents, "subagent", "subagents")

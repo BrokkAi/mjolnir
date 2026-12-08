@@ -153,12 +153,16 @@ func FormatOrphanedModelUsesRefusal(orphaned []OrphanedModelUse) string {
 	}
 	changes := make([]string, 0, len(profiles))
 	for _, id := range sortedKeys(profiles) {
-		verb := "disable"
+		var verb string
 		switch profiles[id] {
+		case ProfileChangeKindDisabled:
+			verb = "disable"
 		case ProfileChangeKindRemoved:
 			verb = "remove"
 		case ProfileChangeKindRestricted:
 			verb = "restrict models on"
+		default:
+			panic(fmt.Sprintf("unclassified profile change kind %v", profiles[id]))
 		}
 		changes = append(changes, fmt.Sprintf("%s profile \"%s\"", verb, id))
 	}

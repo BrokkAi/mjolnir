@@ -235,6 +235,7 @@ func collectRetainedPositions(snapshot *core.CanonicalSessionSnapshot, lineageSt
 				position := item.Position
 				latestPlan = &position
 			}
+		default:
 		}
 	}
 	if latestPlan != nil {

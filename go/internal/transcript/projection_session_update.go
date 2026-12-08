@@ -492,6 +492,7 @@ func pushStreamChunk(
 			case core.TranscriptBodyThought:
 				core.PushContentChunk(&body.Chunks, value)
 				item.Body = body
+			default:
 			}
 			item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 			if agent {
@@ -531,7 +532,8 @@ func closeStreamKind(index *ProjectionIndex, mutation *core.MaterializedSessionM
 		case core.TranscriptBodyThought:
 			body.Streaming = false
 			closed.Body = body
-		default:
+		case core.TranscriptBodyMessage, core.TranscriptBodyPlan, core.TranscriptBodyPlanProposal,
+			core.TranscriptBodySystem, core.TranscriptBodyTerminalOutput, core.TranscriptBodyTool, core.TranscriptBodyUser:
 			panic(fmt.Sprintf("open stream %q is not an agent or thought item", closed.StableID))
 		}
 		closed.LastChangedAtMs = max(closed.LastChangedAtMs, changedAtMs)

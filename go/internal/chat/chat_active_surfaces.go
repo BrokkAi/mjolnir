@@ -150,5 +150,6 @@ func (c *ActiveChat) AutoscrollSelection(surface SurfaceId, direction int) {
 		} else {
 			c.scrollElicitationMessage(rows)
 		}
+	default:
 	}
 }

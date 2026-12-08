@@ -87,6 +87,7 @@ func observationCanWait(observation core.RelayObservation) bool {
 	case core.RelayObservationNativeAgent:
 		_, update := observed.Event.(core.NativeAgentEventUpdate)
 		return update
+	default:
 	}
 	return false
 }
@@ -522,6 +523,7 @@ func (r *DurableRelay) isCheckpointControl(commandID *string, observation core.R
 	case core.RelayCommandBeginCheckpoint, core.RelayCommandCompleteCheckpoint,
 		core.RelayCommandReleaseCheckpoint, core.RelayCommandClose:
 		return true
+	default:
 	}
 	return false
 }

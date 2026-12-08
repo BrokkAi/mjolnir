@@ -19,8 +19,9 @@ func SessionUpdateChangesState(update *acpschema.SessionUpdate) bool {
 		acpschema.SessionUpdateKindCurrentModeUpdate, acpschema.SessionUpdateKindSessionInfoUpdate,
 		acpschema.SessionUpdateKindAgentMessageChunk:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // recordCatalogueMode: a catalogue and a legacy CurrentModeUpdate are both
@@ -239,6 +240,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(update *acpschema.SessionUpdate, ordi
 			snapshot.Modes = &modes
 		}
 		snapshot.Config["mode"] = string(update.CurrentModeUpdate.CurrentModeID)
+	default:
 	}
 
 	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil {

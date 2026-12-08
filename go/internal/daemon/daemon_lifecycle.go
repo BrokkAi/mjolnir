@@ -153,6 +153,7 @@ func (r *RuntimeState) startOrJoinLifecycleControlled(ctx context.Context, sessi
 	switch kind {
 	case lifecycleKindCleanup, lifecycleKindStartupCleanup, lifecycleKindPark, lifecycleKindUnpark, lifecycleKindStopSubagent:
 		origin = core.LifecycleOriginAutomatic
+	default:
 	}
 	var deferrable *string
 	if kind == lifecycleKindArchiveStopped {
@@ -928,6 +929,7 @@ func (t *lifecycleTask) run() {
 			active, ok := owner.lifecycle[sessionID]
 			return ok && active.control.StoppedForShutdown()
 		})
+	default:
 	}
 	if handedOff && kind == lifecycleKindCleanup {
 		// The replacement owns the retained locator. This is
@@ -954,6 +956,7 @@ func (t *lifecycleTask) run() {
 		switch kind {
 		case lifecycleKindCreate, lifecycleKindResume, lifecycleKindRestart, lifecycleKindUpgradeContainer:
 			state.failUnfinishedProvisioning(ctx, sessionID, failure.detail)
+		default:
 		}
 	}
 	// A close is accepted asynchronously: its caller has been
@@ -978,6 +981,7 @@ func (t *lifecycleTask) run() {
 		switch kind {
 		case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
 			state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failurePrefix())
+		default:
 		}
 	}
 	if failed && (kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped) {

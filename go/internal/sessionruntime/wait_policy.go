@@ -122,8 +122,9 @@ func (c ViewerLifecycleCategory) IsDashboardVisible() bool {
 	switch c {
 	case ViewerLifecycleCategoryLive, ViewerLifecycleCategoryStarting, ViewerLifecycleCategorySuspending:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // MapStopReason classifies a harness stop reason.
@@ -381,6 +382,7 @@ func (o *WaitObservation) settled() bool {
 		firstPromptOpen = true
 	case StartStatusSubmitted:
 		firstPromptOpen = o.LastTurnOutcome == nil || !o.LastTurnOutcome.Answers(status.TurnID)
+	default:
 	}
 	return o.Activity.IsIdle() && !o.CannotTakePrompt && !firstPromptOpen && len(o.Queued) == 0
 }
@@ -575,6 +577,7 @@ func ResolveWait(observation *WaitObservation, request *WaitRequest) *WaitDecisi
 	switch observation.Execution.(type) {
 	case core.MaterializedExecutionStateClosing, core.MaterializedExecutionStateClosed:
 		stopping = true
+	default:
 	}
 	// A create or resume owns the session. Keep waiting under the caller's
 	// deadline while that attempt is still running.

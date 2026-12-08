@@ -104,6 +104,7 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 				if needs {
 					return nil, settingsError("Repository destinations must be safe relative paths; ~ is not supported.")
 				}
+			default:
 			}
 		}
 	}

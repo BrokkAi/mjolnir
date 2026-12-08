@@ -13,6 +13,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"strings"
@@ -95,8 +96,10 @@ func (e GrokUsageError) Error() string {
 		return "grok usage response was unreadable: " + e.Detail
 	case GrokUsageErrorRejected:
 		return "grok refused the usage request: " + e.Detail
+	case GrokUsageErrorNoData:
+		return "grok reported no billing configuration"
 	}
-	return "grok reported no billing configuration"
+	panic(fmt.Sprintf("unclassified Grok usage error kind %d", e.Kind))
 }
 
 // GrokUsageQuery asks a profile's Grok Build for its current billing
@@ -288,8 +291,10 @@ func grokUsageReadBoundedFrame(reader *bufio.Reader) ([]byte, bool, error) {
 		return frame.Bytes, true, nil
 	case core.BoundedFrameTruncated:
 		return frame.Bytes, true, nil
+	case core.BoundedFrameEnd:
+		return nil, false, nil
 	}
-	return nil, false, nil
+	panic(fmt.Sprintf("unclassified bounded frame %T", frame))
 }
 
 // GrokUsageParse projects Grok Build's billing response into one quota

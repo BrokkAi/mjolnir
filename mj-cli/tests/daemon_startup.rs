@@ -388,6 +388,9 @@ fn old_store(storage: &common::DaemonStorage) -> std::path::PathBuf {
          DROP TABLE github_watch_items;
          DROP TABLE IF EXISTS github_watch_classifications;
          DROP TABLE github_watch_cursors;
+         DROP TABLE IF EXISTS github_query_subscriptions;
+         DROP TABLE IF EXISTS github_query_requests;
+         DROP TABLE IF EXISTS github_query_cancellations;
          ALTER TABLE subagent_preference RENAME TO subagent_preference_profiled;
          CREATE TABLE subagent_preference (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), policy TEXT NOT NULL CHECK(json_valid(policy)));
          INSERT INTO subagent_preference(singleton, policy)

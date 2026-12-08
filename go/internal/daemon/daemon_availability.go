@@ -273,8 +273,9 @@ func isLocalBare(target core.TargetTemplate) bool {
 	switch target.(type) {
 	case core.TargetTemplateLocalBare, *core.TargetTemplateLocalBare:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 //sumtype:decl

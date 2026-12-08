@@ -558,6 +558,7 @@ func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshR
 		case accounts.ClaudeGrantCheckRenewed:
 			dueAtMs = check.DueAtMs
 			renewed = true
+		default:
 		}
 		loginChanged := dueAtMs != nil && previousDueAtMs != nil && *dueAtMs != *previousDueAtMs
 		if dueAtMs != nil {

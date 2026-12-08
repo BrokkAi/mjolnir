@@ -73,8 +73,10 @@ func (a NativeAgentAvailability) Label() string {
 		return "reusable"
 	case NativeAgentAvailabilityUnknown:
 		return "availability unknown"
+	case NativeAgentAvailabilityUnavailable:
+		return "unavailable"
 	}
-	return "unavailable"
+	panic(fmt.Sprintf("unclassified native agent availability %v", a))
 }
 
 // NativeAgentAvailabilityReport is a negotiated, read-only inventory entry.
@@ -151,8 +153,10 @@ func (a *NativeAgent) ActivityLabel() string {
 		return "failed"
 	case NativeAgentStateCancelled:
 		return "interrupted"
+	case NativeAgentStateDisconnected:
+		return "disconnected"
 	}
-	return "disconnected"
+	panic(fmt.Sprintf("unclassified native agent state %v", a.State))
 }
 
 func (a *NativeAgent) LifecycleLabel() string {

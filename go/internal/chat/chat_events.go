@@ -189,6 +189,7 @@ func (s *ChatState) applyAdapter(seq uint64, recordedAtMs *int64, payload json.R
 		s.setConfigOptions(runtime.ConfigOptions)
 	case core.RuntimeEventSessionModesConfigured:
 		s.SetSessionModes(runtime.Modes)
+	default:
 	}
 }
 
@@ -232,5 +233,6 @@ func (s *ChatState) applySessionUpdateAt(seq uint64, recordedAtMs *int64, update
 		s.setConfigOptions(parsed.ConfigOptionUpdate.ConfigOptions)
 	case schema.SessionUpdateKindCurrentModeUpdate:
 		s.acpSurface.ApplyCurrentModeUpdate(string(parsed.CurrentModeUpdate.CurrentModeID))
+	default:
 	}
 }

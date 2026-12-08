@@ -163,8 +163,9 @@ func localLocatorKind(target core.TargetLocator) (string, bool) {
 		return "local-docker", true
 	case core.TargetLocatorAppleContainer:
 		return "apple-container", true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 func rewriteLocator(locator *core.TargetLocator, spec *MigrationRewriteSpec) bool {
@@ -245,6 +246,7 @@ func rewriteRuntime(runtime *core.TargetRuntimeSettings, localKind string, hasLo
 		connection.SSHArgs = slices.Clone(connection.SSHArgs)
 		core.RelocateSSHArgs(connection.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
 		runtime.Connection = connection
+	case core.TargetConnectionLocal:
 	}
 }
 
@@ -343,6 +345,7 @@ func rewritePrepared(prepared *core.PreparedMoveDestination, spec *MigrationRewr
 	case core.PreparedDestinationStateAdopted:
 		rewriteLocator(&state.Target, spec)
 		prepared.State = state
+	default:
 	}
 	rewriteRuntime(&prepared.Runtime, kind, hasKind, spec)
 	return kind, hasKind

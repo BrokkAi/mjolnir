@@ -174,6 +174,7 @@ func TestQuiescenceACPExitDrainsEventsDespiteLiveShellSender(t *testing.T) {
 				interrupted = interrupted || (observation.CommandID == "prompt-command" &&
 					observation.Reason != nil && *observation.Reason == core.OutcomeReasonRuntimeFailure &&
 					observation.Message == "ACP runtime stopped before the command completed")
+			default:
 			}
 		}
 	})
