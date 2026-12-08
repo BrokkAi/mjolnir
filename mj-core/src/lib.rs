@@ -58,6 +58,7 @@ pub mod project_picker;
 pub mod recovery_gate;
 pub mod redact;
 pub mod refusal;
+pub mod regular_file;
 pub mod relay;
 pub mod remote_git;
 pub mod remove_tree;
