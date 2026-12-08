@@ -197,15 +197,36 @@ func (s *utilMCPService) call(ctx context.Context, request core.UtilMcpRpcReques
 		arguments = parsed
 	}
 	switch request.Tool {
-	case "gh_subscribe":
-		target, err := utilMCPRequired(arguments, "target")
-		if err != nil {
-			return nil, err
+	case "gh_subscribe", "gh_unsubscribe", "gh_subscriptions":
+		var action core.SubagentToolAction
+		switch request.Tool {
+		case "gh_subscribe":
+			optional := func(key string) *string {
+				text, ok := utilMCPStr(arguments, key)
+				if !ok || strings.TrimSpace(text) == "" {
+					return nil
+				}
+				return &text
+			}
+			target, query := optional("target"), optional("query")
+			if (target != nil) == (query != nil) {
+				return nil, errors.New("gh_subscribe needs exactly one of target or query")
+			}
+			follow, _ := utilMCPBool(arguments, "follow")
+			action = core.SubagentToolActionSubscribeGithub{Target: target, Query: query, Follow: follow}
+		case "gh_unsubscribe":
+			subscriptionID, err := utilMCPRequired(arguments, "subscription_id")
+			if err != nil {
+				return nil, err
+			}
+			action = core.SubagentToolActionUnsubscribeGithub{SubscriptionID: subscriptionID}
+		default:
+			action = core.SubagentToolActionListGithubSubscriptions{}
 		}
 		if endpoint == nil {
 			return nil, errors.New("GitHub subscription endpoint unavailable")
 		}
-		result, err := endpoint.execute(ctx, core.SubagentToolActionSubscribeGithub{Target: &target})
+		result, err := endpoint.execute(ctx, action)
 		if err != nil {
 			return nil, err
 		}

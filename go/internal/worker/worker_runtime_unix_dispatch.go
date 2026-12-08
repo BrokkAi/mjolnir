@@ -1356,10 +1356,14 @@ func applyVerdictResult(ctx context.Context, relay *RelayCell, verdict *VerdictC
 			return nil
 		}
 		if result.err != nil {
-			if err := guard.failTurnAssessment(generation, "request_failed"); err != nil {
+			reason := "request_failed"
+			if finalGlideRefusal(result.err) != nil {
+				reason = "classifier_rejected"
+			}
+			if err := guard.failTurnAssessment(generation, reason); err != nil {
 				return err
 			}
-			attempt.finish("unchanged", "request_failed")
+			attempt.finish("unchanged", reason)
 			return nil
 		}
 		reason, err := guard.applyGlideAssessment(generation, result.answer)

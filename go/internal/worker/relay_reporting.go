@@ -28,6 +28,9 @@ import (
 // Computed and taken under the relay lock, so either Turn A is reported
 // before Turn B can be dispatched, or it is not reported at all.
 type ReportableLocalFinish struct {
+	// Source is what the finish carries: a recorded handback or the last
+	// assistant message.
+	Source           core.FinishSource
 	StartPosition    uint64
 	CompletedOrdinal uint64
 	// CommandID is the relay command whose turn this was: the outer prompt
@@ -335,10 +338,11 @@ func (r *DurableRelay) takeReportableLocalFinish() *ReportableLocalFinish {
 // or nil when the daemon must judge it.
 func (r *DurableRelay) promptLocalFinish(commandID, stopReason string, diagnostic *core.TurnDiagnostic, workFacts *core.WorkFacts, completedOrdinal uint64) *ReportableLocalFinish {
 	turn := &r.localTurn
-	if turn.startPosition == nil || !localTurnBelongsTo(turn, commandID) {
+	start := core.TrackedLocalTurnStart(turn.startPosition, nil, localTurnBelongsTo(turn, commandID))
+	if start == nil {
 		return nil
 	}
-	startPosition := *turn.startPosition
+	startPosition := *start
 	steeredCommandID := turn.steeredCommandID
 	finish := r.reportableLocalFinish(startPosition, completedOrdinal, commandID, steeredCommandID, stopReason, diagnostic, workFacts)
 	r.localTurn = localTurnReport{}
@@ -353,8 +357,7 @@ func (r *DurableRelay) autonomousLocalFinish(startOrdinal uint64, stopReason str
 	// When this turn's start fell outside that window, the tracker never
 	// observed it: the daemon owns the report, and a locally assembled one
 	// would carry a span and message this process cannot prove.
-	if r.localTurn.startPosition == nil || *r.localTurn.startPosition != startOrdinal ||
-		!localTurnBelongsTo(&r.localTurn, commandID) {
+	if core.TrackedLocalTurnStart(r.localTurn.startPosition, &startOrdinal, localTurnBelongsTo(&r.localTurn, commandID)) == nil {
 		r.localTurn = localTurnReport{}
 		return nil
 	}
@@ -367,33 +370,24 @@ func (r *DurableRelay) reportableLocalFinish(startPosition, completedOrdinal uin
 	// Nothing may be running, queued or waiting: a promoted turn owns the
 	// session now, and the daemon judges it.
 	wakeWaiting := slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake })
-	if r.snapshot.Execution != core.RelayExecutionStateIdle ||
+	busy := r.snapshot.Execution != core.RelayExecutionStateIdle ||
 		len(r.snapshot.QueuedPrompts) != 0 ||
 		r.snapshot.ActivePrompt != nil ||
 		r.snapshot.MailboxHookLease != nil ||
 		r.activeHookLease != nil ||
 		wakeWaiting ||
 		r.snapshot.Goal.Running() ||
-		r.ClosePending() {
-		return nil
-	}
-	// A review open on the worker means the turn is waiting for a verdict,
-	// not finished; the daemon settles it after the review.
-	if r.snapshot.ReviewOpen {
-		return nil
-	}
+		r.ClosePending()
 	// Only a clean, normal end of turn is a completed report. A retry or
 	// continuation that is already armed owns what happens next.
-	if core.ClassifyPromptCompletion(stopReason) != core.PromptCompletionFinished ||
+	unfinished := core.ClassifyPromptCompletion(stopReason) != core.PromptCompletionFinished ||
 		diagnostic != nil ||
 		(r.snapshot.CapacityRetry != nil && !r.snapshot.CapacityRetry.Submitted) ||
 		r.snapshot.RetryAssessment != nil ||
 		(r.snapshot.Continuation.QuotaRecovery != nil && !r.snapshot.Continuation.QuotaRecovery.Submitted) ||
 		// Kimi is about to open a notification turn answering a settled
 		// task; the session is not finished yet.
-		len(r.kimiTaskSettlementsPending) != 0 {
-		return nil
-	}
+		len(r.kimiTaskSettlementsPending) != 0
 	var handbackMessage *string
 	for index := len(r.snapshot.RecordedHandbacks) - 1; index >= 0; index-- {
 		handback := r.snapshot.RecordedHandbacks[index]
@@ -404,27 +398,31 @@ func (r *DurableRelay) reportableLocalFinish(startPosition, completedOrdinal uin
 			break
 		}
 	}
-	if r.handbackTool && handbackMessage == nil {
-		// The daemon owes this turn a reminder (and maybe a hold follow-up).
-		return nil
-	}
-	if handbackMessage == nil && r.localTurn.resumedMessageID {
-		// The transcript's canonical item resumed, so this segment is a
-		// suffix of it. The daemon reports the materialized message; a
-		// recorded handback does not use lastMessage() and still reports
-		// locally above.
-		return nil
-	}
 	lastAssistantMessage := r.localTurn.lastMessage()
-	if core.CarriesMailboxWake(commandID) && handbackMessage == nil && lastAssistantMessage == nil {
-		// An empty wake turn defers so the daemon reports mailbox_unanswered.
+	decision := core.LocalFinishDecision(&core.LocalTurnFacts{
+		Busy:             busy,
+		ReviewOpen:       r.snapshot.ReviewOpen,
+		Unfinished:       unfinished,
+		HandbackRequired: r.handbackTool,
+		HasHandback:      handbackMessage != nil,
+		ResumedMessage:   r.localTurn.resumedMessageID,
+		EmptyMailboxWake: core.CarriesMailboxWake(commandID) && lastAssistantMessage == nil,
+	})
+	var source core.FinishSource
+	switch decision := decision.(type) {
+	case core.LocalFinishReport:
+		source = decision.Source
+	case core.LocalFinishDeferToDaemon:
 		return nil
+	default:
+		panic(fmt.Sprintf("unclassified local finish %T", decision))
 	}
 	facts := core.WorkFactsUnavailable("the worker did not observe this turn's work")
 	if workFacts != nil {
 		facts = *workFacts
 	}
 	return &ReportableLocalFinish{
+		Source:               source,
 		StartPosition:        startPosition,
 		CompletedOrdinal:     completedOrdinal,
 		CommandID:            commandID,
@@ -470,13 +468,12 @@ func (c *RelayCell) ReviewOpen() bool {
 // the check and the record.
 func (c *RelayCell) recordLocalHandback(commandID string, handback core.SubagentHandback, pendingReviewRequests func() bool) (LocalHandbackRecord, error) {
 	return RelayWriteResult(c, func(relay *DurableRelay) (LocalHandbackRecord, error) {
-		if relay.snapshot.ReviewOpen || pendingReviewRequests() {
+		switch core.RecordLocalHandback(&relay.snapshot, &handback, relay.snapshot.ReviewOpen || pendingReviewRequests()).Admission {
+		case core.HandbackAdmissionReviewOpen:
 			return LocalHandbackReviewOpen, nil
-		}
-		if slices.ContainsFunc(relay.snapshot.RecordedHandbacks, func(existing core.SubagentHandback) bool {
-			return core.ReportAnswers(existing.CommandID, handback.CommandID)
-		}) {
+		case core.HandbackAdmissionAlreadyDelivered:
 			return LocalHandbackAlreadyDelivered, nil
+		case core.HandbackAdmissionRecord:
 		}
 		_, refusal, err := relay.submitCommand(commandID, core.RelayCommandRecordLocalHandback{Handback: core.DeepClone(handback)})
 		if err != nil {

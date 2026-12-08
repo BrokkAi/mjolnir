@@ -318,7 +318,11 @@ func (r *DurableRelay) reserveIdleAfterAntigravityRefresh(envelope core.RelayReq
 			(r.backgroundWork == BackgroundWorkPolicyAntigravityTasks && *syncedEpoch != r.AntigravityHookEpoch())) {
 		var payload core.RelayResponsePayload = core.RelayResponsePayloadIdleReservation{}
 		if _, suspend := envelope.Request.(core.RelayRequestReserveSuspendIdle); suspend {
-			payload = core.RelayResponsePayloadSuspendReservation{Refused: core.SuspendBusyReasonUnknownBackgroundWork{}}
+			detail := "the Antigravity task inventory changed while suspend was checking it"
+			if syncedEpoch == nil {
+				detail = "the Antigravity task inventory refresh returned no result"
+			}
+			payload = core.RelayResponsePayloadSuspendReservation{Refused: core.SuspendBusyReasonUnknownBackgroundWork{Detail: &detail}}
 		}
 		return core.RelayResponseEnvelope{
 			RequestID:       envelope.RequestID,
@@ -680,9 +684,11 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		busy := r.suspendBusyReasonIgnoringBarrier(harnessPreparation, ignoreBarrier)
 		if busy == nil && alreadyAccepted && !barrierLive {
-			busy = core.SuspendBusyReasonActiveCheckpointBarrier{}
+			detail := "this suspend reservation was already cancelled or released; a new mj suspend starts a fresh request"
+			busy = core.SuspendBusyReasonActiveCheckpointBarrier{Detail: &detail}
 		}
 		if busy != nil {
+			slog.Info("refusing suspend reservation", "command_id", request.CommandID, "reason", busy.String())
 			payload = core.RelayResponsePayloadSuspendReservation{Refused: busy}
 		} else {
 			barrier := priorCommand
@@ -706,36 +712,32 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 	case core.RelayRequestReserveIdle:
 		_, alreadyAccepted := r.snapshot.HandledCommands[request.CommandID]
-		idle := false
+		// Monitors and reviewer work are part of the one idle verdict. A
+		// repeated command id confirms a barrier already accepted without
+		// asking again whether the session is idle, but live monitors and
+		// reviewer work still refuse it.
+		var refusedIdle bool
 		if r.verdictHarness != nil {
-			state := r.OperationalState()
-			idle = state.SafeToReplace(*r.verdictHarness)
+			context := core.NewIdleContext(*r.verdictHarness, core.WorkerReplacementOther).
+				WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
+			if alreadyAccepted {
+				refusedIdle = context.WorkerAdmissionsBlock()
+			} else {
+				state := r.OperationalState()
+				refusedIdle = !state.IdleFor(&context, core.EpochMillis()).IsIdle()
+			}
+		} else {
+			// Without a harness there is no verdict.
+			refusedIdle = !alreadyAccepted || len(r.activeMonitors) > 0 || len(r.reviewerAdmissions) > 0
 		}
-		if len(r.activeMonitors) > 0 || len(r.reviewerAdmissions) > 0 || (!alreadyAccepted && !idle) {
+		if refusedIdle {
 			payload = core.RelayResponsePayloadIdleReservation{}
 		} else {
-			// Confirming a barrier the controller already submitted (its
-			// legacy-goal path) repeats that exact command under its ID. A
-			// fresh reservation takes the shape this protocol allows: only a
-			// controller that can carry an uncertain steer may checkpoint over
-			// one.
-			var barrier core.RelayCommand
+			var priorCommand core.RelayCommand
 			if dispatch, ok := r.snapshot.Dispatches[request.CommandID]; ok && alreadyAccepted {
-				if accepted, isBarrier := dispatch.Command.(core.RelayCommandBeginCheckpoint); isBarrier {
-					if accepted.Reason != nil {
-						reason := *accepted.Reason
-						accepted.Reason = &reason
-					}
-					barrier = accepted
-				}
+				priorCommand = dispatch.Command
 			}
-			if barrier == nil {
-				reason := "idle worker replacement"
-				barrier = core.RelayCommandBeginCheckpoint{
-					Reason:                     &reason,
-					PreservesUncertainSteering: envelope.ProtocolVersion >= core.RelayCheckpointUncertainSteeringProtocol,
-				}
-			}
+			barrier := core.ReservationBarrier(priorCommand, envelope.ProtocolVersion)
 			answer, refusal, err := r.submitCommand(request.CommandID, barrier)
 			if err != nil {
 				return nil, err
@@ -1091,14 +1093,24 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		description := r.activeMonitors[first].description
 		return core.SuspendBusyReasonLiveMonitor{Count: len(r.activeMonitors), Description: &description}
 	}
-	if len(r.reviewerAdmissions) != 0 || r.snapshot.ReviewOpen {
-		return core.SuspendBusyReasonReviewInProgress{}
+	if len(r.reviewerAdmissions) != 0 {
+		var work []string
+		for _, id := range slices.Sorted(maps.Keys(r.reviewerAdmissions)) {
+			work = append(work, r.reviewerAdmissions[id])
+		}
+		return core.SuspendBusyReasonReviewInProgress{Detail: stringPointer("reviewer work is running: " + strings.Join(work, ", "))}
+	}
+	if r.snapshot.ReviewOpen {
+		return core.SuspendBusyReasonReviewInProgress{Detail: stringPointer("a review of this session's work is still open")}
 	}
 	state := r.OperationalState()
 	otherActiveBarrier := state.CheckpointBarrier != nil &&
 		(ignoreBarrier == nil || *ignoreBarrier != *state.CheckpointBarrier)
-	if otherActiveBarrier || r.pendingCheckpointBarrierOtherThan(ignoreBarrier) {
-		return core.SuspendBusyReasonActiveCheckpointBarrier{}
+	if otherActiveBarrier {
+		return core.SuspendBusyReasonActiveCheckpointBarrier{Detail: stringPointer("another checkpoint of this session is in progress")}
+	}
+	if r.pendingCheckpointBarrierOtherThan(ignoreBarrier) {
+		return core.SuspendBusyReasonActiveCheckpointBarrier{Detail: stringPointer("another checkpoint of this session is waiting to start")}
 	}
 	if ignoreBarrier != nil && state.CheckpointBarrier != nil && *state.CheckpointBarrier == *ignoreBarrier {
 		state.CheckpointBarrier = nil
@@ -1106,36 +1118,73 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 	noLiveHarness := r.hasNoLiveHarness(preparation)
 	facts := state.Facts()
 	nowMs := core.EpochMillis()
-	if state.HasRunningTurnOrRetry() ||
-		(state.Execution != core.RelayExecutionStateIdle && state.Execution != core.RelayExecutionStateClosed) ||
-		len(state.ToolsInFlight) != 0 ||
-		state.ClearContextStartedAtMs != nil ||
-		state.Steering != nil ||
-		state.AuthenticationRetryIntent != nil ||
-		state.RetryAssessmentPending ||
-		r.inPlaceHarnessRestartInFlight != nil ||
-		r.sessionSetup ||
-		len(r.kimiTaskSettlementsPending) != 0 ||
-		facts.GoalPendingResume ||
-		facts.GoalDecision ||
-		core.TurnImminent(&facts, nowMs) ||
-		(!noLiveHarness && facts.AcpReady != nil && !*facts.AcpReady) {
-		return core.SuspendBusyReasonRunningOrStartingTurn{}
+	// The assessment of the last turn (Pending or Failed) is deliberately not
+	// a reason: it lives in the durable snapshot, which a checkpoint carries,
+	// and the resumed worker classifies it again.
+	busyTurnFact, busyTurn := state.RunningTurnOrRetry()
+	if !busyTurn {
+		for _, check := range []struct {
+			fired bool
+			name  string
+		}{
+			{len(state.ToolsInFlight) != 0, "a tool call is in flight"},
+			{state.ClearContextStartedAtMs != nil, "a context clear is in progress"},
+			{state.Steering != nil, "steering is settling"},
+			{state.AuthenticationRetryIntent != nil, "an authentication retry is waiting"},
+			{r.inPlaceHarnessRestartInFlight != nil, "an in-place harness restart is in flight"},
+			{r.sessionSetup, "session setup is running"},
+			{len(r.kimiTaskSettlementsPending) != 0, "Kimi task settlements are pending"},
+			{facts.GoalPendingResume, "a goal is pending resume"},
+			{facts.GoalDecision, "a goal decision is pending"},
+			{core.TurnImminent(&facts, nowMs), "a notification turn is imminent"},
+			{!noLiveHarness && facts.AcpReady != nil && !*facts.AcpReady, "the harness session is still opening"},
+			// Last, so that a specific fact which also sets the flag (a
+			// context clear, a steer) names itself instead.
+			{state.Execution != core.RelayExecutionStateIdle && state.Execution != core.RelayExecutionStateClosed, "execution is not idle"},
+		} {
+			if check.fired {
+				busyTurnFact, busyTurn = check.name, true
+				break
+			}
+		}
 	}
-	count := len(state.BackgroundCommands) + state.NativeAgentCount +
-		len(state.ActiveAgentTerminals) + len(state.ActiveUserShells)
-	if count > 0 {
-		return core.SuspendBusyReasonBackgroundTask{Detail: fmt.Sprintf("%d active task(s)", count)}
+	if busyTurn {
+		return core.SuspendBusyReasonRunningOrStartingTurn{Detail: &busyTurnFact}
 	}
-	if !noLiveHarness &&
-		((state.BackgroundWorkKnown != nil && !*state.BackgroundWorkKnown) ||
-			(r.verdictHarness != nil &&
-				!state.SafeToReplaceFor(*r.verdictHarness, core.WorkerReplacementOther) &&
-				core.QuietAt(&facts, nowMs).IsYes())) {
-		return core.SuspendBusyReasonUnknownBackgroundWork{}
+	var active []string
+	for _, kind := range []struct {
+		count int
+		name  string
+	}{
+		{len(state.BackgroundCommands), "background command(s)"},
+		{state.NativeAgentCount, "native agent(s)"},
+		{len(state.ActiveAgentTerminals), "agent terminal(s)"},
+		{len(state.ActiveUserShells), "open user shell(s)"},
+	} {
+		if kind.count > 0 {
+			active = append(active, fmt.Sprintf("%d %s", kind.count, kind.name))
+		}
+	}
+	if len(active) != 0 {
+		return core.SuspendBusyReasonBackgroundTask{Detail: strings.Join(active, ", ")}
+	}
+	if !noLiveHarness {
+		if state.BackgroundWorkKnown != nil && !*state.BackgroundWorkKnown {
+			return core.SuspendBusyReasonUnknownBackgroundWork{Detail: stringPointer("the provider's background task inventory is not synchronized yet")}
+		}
+		// The idle verdict says busy while the quiet check says quiet: name
+		// what the verdict is waiting for.
+		if r.verdictHarness != nil {
+			context := core.NewIdleContext(*r.verdictHarness, core.WorkerReplacementOther)
+			verdict := state.IdleFor(&context, nowMs)
+			if !verdict.IsIdle() && core.QuietAt(&facts, nowMs).IsYes() {
+				return core.SuspendBusyReasonUnknownBackgroundWork{Detail: stringPointer("the idle check is waiting for: " + strings.Join(verdict.Reasons, "; "))}
+			}
+		}
 	}
 	if len(state.QueuedPrompts) != 0 || facts.QueuedCommands > 0 {
-		return core.SuspendBusyReasonQueuedPrompts{Count: max(len(state.QueuedPrompts), facts.QueuedCommands)}
+		count := max(len(state.QueuedPrompts), facts.QueuedCommands)
+		return core.SuspendBusyReasonQueuedPrompts{Count: count, Detail: stringPointer(fmt.Sprintf("%d queued prompt(s) are waiting to be sent", count))}
 	}
 	mailboxKeys := map[string]struct{}{}
 	for _, key := range state.UndeliveredMailboxEventKeys {
@@ -1147,14 +1196,17 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		}
 	}
 	if len(mailboxKeys) != 0 {
-		return core.SuspendBusyReasonUndeliveredMailbox{Count: len(mailboxKeys)}
+		return core.SuspendBusyReasonUndeliveredMailbox{
+			Count:  len(mailboxKeys),
+			Detail: stringPointer(fmt.Sprintf("%d mailbox event(s) are awaiting delivery", len(mailboxKeys))),
+		}
 	}
 	if !noLiveHarness {
 		switch quiet := core.QuietAt(&facts, nowMs); quiet.Kind {
 		case core.QuietBarrier:
-			return core.SuspendBusyReasonActiveCheckpointBarrier{}
+			return core.SuspendBusyReasonActiveCheckpointBarrier{Detail: stringPointer("a checkpoint barrier is active")}
 		case core.QuietNo:
-			return core.SuspendBusyReasonRunningOrStartingTurn{}
+			return core.SuspendBusyReasonRunningOrStartingTurn{Detail: stringPointer("the session is not quiet: " + quiet.Reason())}
 		case core.QuietYes:
 		}
 	}
@@ -1162,7 +1214,10 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		return core.SuspendBusyReasonBackgroundTask{Detail: "background work started after suspend reservation"}
 	}
 	if ignoreBarrier != nil && r.holdEndedFor != nil && *r.holdEndedFor == *ignoreBarrier {
-		return core.SuspendBusyReasonRunningOrStartingTurn{}
+		return core.SuspendBusyReasonRunningOrStartingTurn{Detail: stringPointer("relay state changed while suspend was checking the session")}
 	}
 	return nil
 }
+
+// stringPointer is a pointer to a copy of text, for an optional detail.
+func stringPointer(text string) *string { return &text }

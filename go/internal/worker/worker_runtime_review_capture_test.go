@@ -6,6 +6,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -595,5 +596,147 @@ func TestThePlainRelayRefusesReviewerRequests(t *testing.T) {
 	}
 	if !strings.Contains(failure.Error.Message, "live relay transport") {
 		t.Fatalf("%#v", response)
+	}
+}
+
+// stackedReviewRepository is a repository with a published prerequisite
+// branch and a feature branch stacked on it, and the session start head
+// recorded on the feature branch.
+func stackedReviewRepository(t *testing.T, root, session, file, prerequisiteBody string) (base, prerequisite string) {
+	t.Helper()
+	reviewCaptureTestRepository(t, root, "main")
+	reviewCaptureTestWrite(t, filepath.Join(root, file), "base")
+	testSupportGit(root, "add", file)
+	testSupportGit(root, "commit", "-qm", "base")
+	base = strings.TrimSpace(testSupportGit(root, "rev-parse", "HEAD"))
+	testSupportGit(root, "remote", "add", "origin", "https://example.invalid/repo")
+	testSupportGit(root, "update-ref", "refs/remotes/origin/main", base)
+	testSupportGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	testSupportGit(root, "checkout", "-qb", "prerequisite")
+	return base, ""
+}
+
+func TestStackedCaptureAndReceiptsKeepTheirScope(t *testing.T) {
+	ctx := context.Background()
+	temp := t.TempDir()
+	root := filepath.Join(temp, "repo")
+	base, _ := stackedReviewRepository(t, root, "stacked-test", "a", "")
+	reviewCaptureTestWrite(t, filepath.Join(root, "a"), "prerequisite")
+	testSupportGit(root, "commit", "-qam", "prerequisite")
+	prerequisite := strings.TrimSpace(testSupportGit(root, "rev-parse", "HEAD"))
+	testSupportGit(root, "update-ref", "refs/remotes/origin/prerequisite", prerequisite)
+	testSupportGit(root, "checkout", "-qb", "feature")
+	if _, err := workerreview.EnsureSessionStartHead(checkpoint.SystemGit{}, root, "stacked-test"); err != nil {
+		t.Fatal(err)
+	}
+	reviewCaptureTestWrite(t, filepath.Join(root, "a"), "feature")
+	testSupportGit(root, "commit", "-qam", "feature")
+	head := strings.TrimSpace(testSupportGit(root, "rev-parse", "HEAD"))
+	worker := filepath.Join(temp, "worker")
+	if err := os.Mkdir(worker, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	capture := newTestReviewCapture(t, "stacked-test", root, worker)
+	var tree, remoteID string
+	for _, tc := range []struct {
+		defaultBase bool
+		expected    string
+		stacked     bool
+	}{
+		{false, prerequisite, true},
+		{true, base, false},
+	} {
+		request := reviewCaptureCapture(nil)
+		request.DefaultBase = tc.defaultBase
+		result, err := capture.Handle(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repositories := reviewCaptureDeltas(t, result)
+		if !reviewCaptureHasCommit(repositories[0].BaseCommit, tc.expected) {
+			t.Fatalf("base = %v, want %s", repositories[0].BaseCommit, tc.expected)
+		}
+		if (repositories[0].Stacked != nil) != tc.stacked {
+			t.Fatalf("stacked = %v", repositories[0].Stacked)
+		}
+		if repositories[0].Stacked != nil {
+			remoteID = *repositories[0].Stacked
+		}
+		tree = repositories[0].CurrentTree
+	}
+	trees := map[string][2]string{root: {tree, head}}
+	stacked := map[string]string{root: remoteID}
+	if _, err := capture.Handle(ctx, core.ReviewerRequestRecordReviewed{Trees: trees, Stacked: stacked}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := capture.Handle(ctx, core.ReviewerRequestRecordOverridden{Trees: trees, Stacked: stacked}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tier := range []string{"reviewed-stacked", "overridden-stacked"} {
+		got := strings.TrimSpace(testSupportGit(root, "rev-parse", "refs/mj/"+tier+"/"+remoteID+"/"+tree))
+		if got != head {
+			t.Fatalf("%s = %s, want %s", tier, got, head)
+		}
+	}
+}
+
+func TestLegacyRelayCaptureOfStackedBranchUsesDefaultBase(t *testing.T) {
+	ctx := context.Background()
+	temp := t.TempDir()
+	root := filepath.Join(temp, "repo")
+	base, _ := stackedReviewRepository(t, root, "legacy-capture", "base", "")
+	reviewCaptureTestWrite(t, filepath.Join(root, "prerequisite"), "upstream feature")
+	testSupportGit(root, "add", "prerequisite")
+	testSupportGit(root, "commit", "-qm", "prerequisite")
+	prerequisite := strings.TrimSpace(testSupportGit(root, "rev-parse", "HEAD"))
+	testSupportGit(root, "update-ref", "refs/remotes/origin/prerequisite", prerequisite)
+	testSupportGit(root, "checkout", "-qb", "feature")
+	if _, err := workerreview.EnsureSessionStartHead(checkpoint.SystemGit{}, root, "legacy-capture"); err != nil {
+		t.Fatal(err)
+	}
+	reviewCaptureTestWrite(t, filepath.Join(root, "child"), "feature")
+	testSupportGit(root, "add", "child")
+	testSupportGit(root, "commit", "-qm", "feature")
+	worker := filepath.Join(temp, "worker")
+	if err := os.Mkdir(worker, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	capture := newTestReviewCapture(t, "legacy-capture", root, worker)
+	for _, tc := range []struct {
+		version  uint32
+		expected string
+		stacked  bool
+	}{
+		{core.RelayStackedReviewProtocol - 1, base, false},
+		{core.RelayStackedReviewProtocol, prerequisite, true},
+	} {
+		envelope := core.RelayRequestEnvelope{
+			RequestID:       "capture",
+			ProtocolVersion: tc.version,
+			Request:         core.RelayRequestReviewer{Request: reviewCaptureCapture(nil)},
+		}
+		response := reviewCaptureResponse(ctx, envelope, capture)
+		repositories := reviewCaptureDeltas(t, response.Body)
+		delta := repositories[0]
+		if !reviewCaptureHasCommit(delta.BaseCommit, tc.expected) {
+			t.Fatalf("version %d: base = %v, want %s", tc.version, delta.BaseCommit, tc.expected)
+		}
+		if (delta.Stacked != nil) != tc.stacked {
+			t.Fatalf("version %d: stacked = %v", tc.version, delta.Stacked)
+		}
+		encoded, err := json.Marshal(delta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, present := fields["stacked"]; present != tc.stacked {
+			t.Fatalf("version %d: serialized stacked present = %v", tc.version, present)
+		}
+		if strings.Contains(delta.Patch, "upstream feature") == tc.stacked {
+			t.Fatalf("version %d: patch contains the prerequisite = %v", tc.version, !tc.stacked)
+		}
 	}
 }
