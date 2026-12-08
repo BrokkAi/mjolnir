@@ -131,6 +131,7 @@ for line in sys.stdin:
 				if _, ok := event.Event.(core.NativeAgentEventReplayCommit); ok {
 					trace = append(trace, "replay-commit")
 				}
+			default:
 			}
 		}
 		close(requests)
@@ -241,6 +242,7 @@ for line in sys.stdin:
 			case core.RuntimeEventStopped:
 				runner.waitBriefly(ioTimeout)
 				t.Fatalf("%v: runtime stopped while loading the session: %s", harness, runner.describe())
+			default:
 			}
 		}
 		close(requests)
@@ -542,6 +544,7 @@ for line in sys.stdin:
 		case core.RuntimeEventStopped:
 			runner.waitBriefly(ioTimeout)
 			t.Fatalf("runtime stopped instead of recovering: %s", runner.describe())
+		default:
 		}
 	}
 	wantOpened := []acpTestsOpened{{"thread-1", false, "unused"}, {"thread-2", false, "unused"}}
@@ -678,6 +681,7 @@ for line in sys.stdin:
 			}
 		case core.RuntimeEventStopped:
 			t.Fatal("the worker stopped instead of relaunching")
+		default:
 		}
 	}
 	if !slices.Equal(started, []bool{false, true}) {
@@ -804,6 +808,7 @@ while True:
 			capabilityUpdates++
 		case core.RuntimeEventStopped:
 			t.Fatal("worker stopped before reloading the session")
+		default:
 		}
 	}
 	if capabilityUpdates != 2 {
@@ -886,6 +891,7 @@ while True:
 			case core.RuntimeEventPromptFinished:
 				finished = append(finished, event.RequestID)
 				return
+			default:
 			}
 		}
 	}
@@ -1169,6 +1175,7 @@ func assertUnusedNativeSessionIsReplaced(t *testing.T, harness core.HarnessKind,
 			finished = &id
 		case core.RuntimeEventStopped:
 			t.Fatalf("the runtime stopped instead of replacing the session: %q", warnings)
+		default:
 		}
 	}
 	if opened == nil || *opened != (acpTestsOpened{nativeSessionID: "replacement"}) {
@@ -2307,6 +2314,7 @@ if "%[1]s" == "ses-initial":
 			}
 		case core.RuntimeEventSessionStarted:
 			t.Fatal("replacement opened before the restart barrier")
+		default:
 		}
 	}
 	if event, closed, timedOut := acpTestsNext(events, runtime, 100*time.Millisecond); !timedOut {

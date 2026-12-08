@@ -169,6 +169,7 @@ func (r *DurableRelay) observeLocalTurnWithActive(event *core.RelayEvent, active
 		case core.RelayCommandOutcomeContextCleared:
 			r.localTurn = localTurnReport{}
 			r.pendingLocalFinish = nil
+		default:
 		}
 	case core.RelayObservationMailboxEventsDelivered:
 		if observation.Steering != nil {
@@ -222,6 +223,7 @@ func (r *DurableRelay) observeLocalTurnWithActive(event *core.RelayEvent, active
 		case update.AgentThoughtChunk != nil, update.ToolCall != nil:
 			r.localTurn.closeSegment()
 		}
+	default:
 	}
 }
 
@@ -294,6 +296,7 @@ func (r *DurableRelay) rebuildLocalTurn() {
 			switch observation.Outcome.(type) {
 			case core.RelayCommandOutcomePrompt, core.RelayCommandOutcomeContextCleared:
 				replayedActivePrompt = nil
+			default:
 			}
 		case core.RelayObservationSessionRestarted, core.RelayObservationClosing, core.RelayObservationClosed:
 			replayedActivePrompt = nil
@@ -305,6 +308,7 @@ func (r *DurableRelay) rebuildLocalTurn() {
 			if observation.Command == core.RelayCommandKindPrompt && replayedActivePrompt != nil && *replayedActivePrompt == observation.CommandID {
 				replayedActivePrompt = nil
 			}
+		default:
 		}
 	}
 }

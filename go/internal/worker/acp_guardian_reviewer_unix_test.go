@@ -115,6 +115,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if err := core.AtomicWrite(filepath.Join(home, "config/plugins/mjolnir-mailbox/hooks.json"), []byte("{}")); err != nil {
 				t.Fatal(err)
 			}
+		default:
 		}
 		profile, err := reviewerProfileStage(harness, environment, args)
 		if err != nil {
@@ -172,6 +173,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if !slices.Equal(args, harness.HomeCLIArgs(reviewer)) {
 				t.Fatalf("args %v", args)
 			}
+		default:
 		}
 		if _, err := os.Stat(filepath.Join(home, "mcp.json")); err != nil {
 			t.Fatal("the session's own home changed")

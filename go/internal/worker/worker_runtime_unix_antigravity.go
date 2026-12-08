@@ -557,6 +557,7 @@ func prepareAntigravityRuntimeEvent(ctx context.Context, monitor *AntigravityTas
 		return RelayWriteValue(relay, func(guard *DurableRelay) error { return guard.resetAntigravityState() })
 	case core.RuntimeEventPromptFinished:
 		return monitor.refresh(ctx, relay, true)
+	default:
 	}
 	return nil
 }

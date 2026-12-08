@@ -1298,6 +1298,7 @@ func TestGuardianDenyWithdrawalBeforeAndAfterSettle(t *testing.T) {
 				switch event.(type) {
 				case core.RuntimeEventGuardianReviewed, core.RuntimeEventElicitationRequested:
 					t.Fatalf("withdrawn review before settle emitted %#v", event)
+				default:
 				}
 			default:
 				break drain

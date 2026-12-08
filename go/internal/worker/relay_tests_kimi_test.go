@@ -53,6 +53,7 @@ func kimiHarnessTurnEvents(relay *DurableRelay) []kimiTurnEvent {
 		switch event.Observation.(type) {
 		case core.RelayObservationHarnessTurnStarted, core.RelayObservationHarnessTurnSettled:
 			events = append(events, kimiTurnEvent{event.Ordinal, event.Observation})
+		default:
 		}
 	}
 	return events

@@ -751,6 +751,8 @@ func cronAdjust(c *cronCursor, component cronTimeComponent) error {
 		*c = c.startOfNextMonth()
 	case cronDay:
 		*c = c.addDays(1).withTime(0, 0, 0)
+	case cronSecond:
+		// croner never adjusts the second component; no caller passes it.
 	}
 	return nil
 }

@@ -139,6 +139,7 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 				if strings.Contains(event.Message, "async_task") {
 					t.Fatal(event.Message)
 				}
+			default:
 			}
 		}
 		if started := observedStepClock.StartedAtMs(); started != nil {
@@ -177,6 +178,7 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 					if strings.Contains(event.Message, "async_task") {
 						t.Fatal(event.Message)
 					}
+				default:
 				}
 			}
 		}
@@ -451,6 +453,7 @@ func TestAFailureTheHarnessAlreadyStreamedIsNotRepeatedAsAWarning(t *testing.T) 
 					t.Fatalf("diagnostic message %q", event.Diagnostic.Message)
 				}
 				return warnings
+			default:
 			}
 		}
 	}
@@ -515,6 +518,7 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 			warning = &event.Message
 		case core.RuntimeEventPromptFinished:
 			failed, done = event, true
+		default:
 		}
 	}
 	if failed.RequestID != "first" || failed.StopReason != "error" {
@@ -545,6 +549,7 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 			emptyWarning = &event.Message
 		case core.RuntimeEventPromptFinished:
 			completed, done = event, true
+		default:
 		}
 	}
 	// The bridge called this turn a success and produced nothing, so it is
@@ -576,6 +581,7 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 			warning = &event.Message
 		case core.RuntimeEventPromptFinished:
 			completed, done = event, true
+		default:
 		}
 	}
 	if completed.RequestID != "third" || completed.StopReason != "EndTurn" {
@@ -649,6 +655,7 @@ func TestATypedBridgeFailureFailsTheTurnWithTheProvidersReason(t *testing.T) {
 				}
 			case core.RuntimeEventPromptFinished:
 				finished, done = event, true
+			default:
 			}
 		}
 		if finished.StopReason != scenario.expectedStop {
@@ -891,6 +898,7 @@ func TestAFormTheHarnessWithdrawsStillResolves(t *testing.T) {
 				t.Fatal("harness withdrawal is not a user reply")
 			}
 			resolved, done = event, true
+		default:
 		}
 	}
 	if requested == nil {
@@ -1199,6 +1207,7 @@ func TestNativeChildLoadNegotiatesAndRoutesHistoryForClaudeAndCodex(t *testing.T
 				if update, _ := acpTestsUpdateValue(t, event); acpTestsGet(update, "sessionUpdate") == "agent_message_chunk" {
 					t.Fatalf("child history reached the root transcript: %v", update)
 				}
+			default:
 			}
 		}
 		if missingBackgroundCapability != (harness == core.HarnessKindClaude) {

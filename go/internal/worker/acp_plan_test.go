@@ -571,6 +571,7 @@ func TestACallerOutsideTheWorkerCannotMoveAPolicyOwnedMode(t *testing.T) {
 				refused = true
 			case core.RuntimeEventConfigApplied:
 				t.Fatalf("%s must be refused", change.value)
+			default:
 			}
 		}
 		probe.noMessage()
@@ -696,6 +697,7 @@ func TestLeavingPlanWithoutAutoOnOfferTakesClaudesDefaultMode(t *testing.T) {
 			t.Fatal(event.Message)
 		case core.RuntimeEventStopped:
 			t.Fatal("leaving Plan ended the session")
+		default:
 		}
 	}
 	if !warned {
@@ -740,6 +742,7 @@ func TestKimiLeavesPlanForThePolicyMode(t *testing.T) {
 			}
 		case core.RuntimeEventCommandRejected:
 			t.Fatal(event.Message)
+		default:
 		}
 	}
 	probe.noMessage()
@@ -794,6 +797,7 @@ func TestLeavingPlanTakesClaudesDefaultModeWhenAutoIsRefused(t *testing.T) {
 			}
 		case core.RuntimeEventCommandRejected:
 			t.Fatal(event.Message)
+		default:
 		}
 	}
 	if !warned {
@@ -819,6 +823,7 @@ func TestARefusedClaudePlanExitReportsFailureWithoutContinuing(t *testing.T) {
 				t.Fatalf("rejected = %+v", event)
 			}
 			done = true
+		default:
 		}
 	}
 	probe.noMessage()
@@ -950,6 +955,7 @@ func TestRejectedModeChangeNeverSubmitsTheApprovedPlan(t *testing.T) {
 				t.Fatalf("finished = %+v", event)
 			}
 			done = true
+		default:
 		}
 	}
 	if !warned {
@@ -1050,6 +1056,7 @@ func TestPlanTransitionTimeoutRequestsARestartWithoutReplayingImplementation(t *
 				done = true
 			case core.RuntimeEventPromptFinished:
 				t.Fatal("timeout must interrupt the command")
+			default:
 			}
 		}
 		if !warned {
@@ -1208,6 +1215,7 @@ func TestCloseIsAppliedWhenTheHarnessLacksSessionClose(t *testing.T) {
 				}
 			case core.RuntimeEventCloseApplied, core.RuntimeEventCommandRejected:
 				outcome = event
+			default:
 			}
 		}
 		switch event := outcome.(type) {
@@ -1225,6 +1233,7 @@ func TestCloseIsAppliedWhenTheHarnessLacksSessionClose(t *testing.T) {
 			if event.RequestID != "close" {
 				t.Fatalf("rejected = %+v", event)
 			}
+		default:
 		}
 		restart, err := probe.outcome()
 		if err != nil || restart != nil {
