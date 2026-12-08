@@ -3161,22 +3161,21 @@ func (h HarnessProfile) CodexLogin() (CodexLogin, bool) {
 	}
 	bytes, err := os.ReadFile(HarnessAuthenticationMarker(h.Kind, h.Home))
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, false
+		return CodexLoginFromFile(CustodyLoginFileAbsent{})
 	}
 	if err != nil {
-		return CodexLoginChatGpt, true
+		return CodexLoginFromFile(CustodyLoginFileUnreadable{})
 	}
-	authMode := ""
+	var authMode *string
 	var value any
 	if json.Unmarshal(bytes, &value) == nil {
 		if object, ok := value.(map[string]any); ok {
-			authMode, _ = object["auth_mode"].(string)
+			if mode, ok := object["auth_mode"].(string); ok {
+				authMode = &mode
+			}
 		}
 	}
-	if authMode == "apikey" {
-		return CodexLoginApiKey, true
-	}
-	return CodexLoginChatGpt, true
+	return CodexLoginFromFile(CustodyLoginFilePresent{AuthMode: authMode})
 }
 
 // ExcludeHarnessEnvironment removes from environment every variable this
@@ -3213,15 +3212,20 @@ func (h HarnessProfile) ExcludeHarnessEnvironment(environment map[string]string)
 // Codex AuthSchemeNativeLogin profiles require `auth.json` at launch unless
 // an accepted API-key/token environment variable is supplied.
 func (h HarnessProfile) MissingNativeLoginReason(id string) (string, bool) {
-	if h.Kind != HarnessKindCodex || !h.AuthScheme().UsesNativeLoginFile() {
+	if h.Kind != HarnessKindCodex {
 		return "", false
 	}
+	suppliesKey := false
 	for _, name := range [3]string{"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"} {
 		if h.SuppliesAPIKey(name) {
-			return "", false
+			suppliesKey = true
+			break
 		}
 	}
-	if info, err := os.Stat(h.AuthenticationMarker()); err == nil && info.Mode().IsRegular() {
+	info, err := os.Stat(h.AuthenticationMarker())
+	filePresent := err == nil && info.Mode().IsRegular()
+	custody := CopiedLoginCustody(h.Kind, LoginSchemeOf(h.AuthScheme()))
+	if !NativeLoginMissing(custody, filePresent, suppliesKey) {
 		return "", false
 	}
 	return fmt.Sprintf("Codex login file auth.json is missing; run `mj login --profile %s`", id), true

@@ -14,6 +14,28 @@ import (
 	"time"
 )
 
+// acquireKimiLock takes the Kimi directory lock the slot's spec names, as
+// Rust's `#[cfg(test)] acquire_kimi_lock` does.
+func acquireKimiLock(ctx context.Context, home string, wait time.Duration) (*OAuthRefreshLock, error) {
+	spec, err := LockSlot(HarnessKindKimi, filepath.Join(home, "credentials"))
+	if err != nil {
+		return nil, err
+	}
+	var step LockStepDirectory
+	if len(spec.Steps) > 0 {
+		step, _ = spec.Steps[0].(LockStepDirectory)
+	}
+	if step.Path() == "" {
+		return nil, errors.New("Kimi has a directory lock")
+	}
+	if step.Sentinel != nil {
+		if err := prepareDirectoryLock(*step.Sentinel); err != nil {
+			return nil, err
+		}
+	}
+	return oauthRefreshLockAcquire(ctx, step.Path(), wait, step.StaleAfter, step.Heartbeat)
+}
+
 // ageKimiLock backdates the lock directory the way a holder that stopped
 // heartbeating leaves it behind.
 func ageKimiLock(t *testing.T, path string, age time.Duration) {
