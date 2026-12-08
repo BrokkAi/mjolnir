@@ -2312,6 +2312,15 @@ impl ApiBackend {
                         entry["model"] = serde_json::json!(selection.model);
                         entry["effort"] = serde_json::json!(selection.effort);
                         inputs.annotate(&relation.child_session_id, &mut entry);
+                        if let Some(deliveries) = entry["message_deliveries"].as_array_mut() {
+                            let total = deliveries.len();
+                            deliveries.retain(|delivery| delivery["status"] != "delivered");
+                            let omitted = total - deliveries.len();
+                            if omitted > 0 {
+                                entry["input_deliveries"] = entry["message_deliveries"].clone();
+                                entry["omitted_delivered_count"] = omitted.into();
+                            }
+                        }
                         if state == "error"
                             && let Some(cause) = output
                         {

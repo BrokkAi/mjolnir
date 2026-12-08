@@ -131,6 +131,39 @@ async fn delegation_completes_with_web_disabled_and_dashboard_unconsumed() {
         1,
         "a slow result must have only one delivery attempt"
     );
+    // Hard-won: 549a6571e4: oversized list answers could never leave the retry queue.
+    let deferral = std::sync::atomic::AtomicBool::new(false);
+    let admission = tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::daemon::delegation::admit_delivery(&recovery, LEASED_RELAY_SESSION, &deferral),
+    )
+    .await
+    .expect("the previous delivery must release its admission")
+    .unwrap();
+    crate::daemon::delegation::deliver(
+        &handle,
+        &admission,
+        crate::daemon::delegation::DelegationResult {
+            result: mj_core::subagent::SubagentToolResult {
+                request_id: "oversized-answer".into(),
+                completed_at_ms: 0,
+                is_error: false,
+                // Quotes also exercise the additional JSON escaping in the frame.
+                message: "\"".repeat(mj_core::relay::MAX_FRAME_BYTES),
+            },
+            persisted: false,
+        },
+        async {},
+    )
+    .await
+    .unwrap();
+    drop(admission);
+    let oversized: mj_core::subagent::SubagentToolResult = serde_json::from_slice(
+        &std::fs::read(relay_root.path().join("subagent-result.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(oversized.request_id, "oversized-answer");
+    assert!(oversized.is_error && oversized.message.contains("frame limit"));
     // A second slow reply is safe to cancel during handoff. Unlike ListAgents,
     // ListProfiles is a mutating-effect path, so its result is persisted
     // before delivery and must remain available to the next daemon.
@@ -151,7 +184,7 @@ async fn delegation_completes_with_web_disabled_and_dashboard_unconsumed() {
                 .lines()
                 .filter(|line| *line == "complete_subagent_request")
                 .count()
-                == 2
+                == 3
             {
                 break;
             }

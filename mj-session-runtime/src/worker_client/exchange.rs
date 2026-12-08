@@ -240,11 +240,22 @@ impl RelayClient {
             .into());
         }
         let request_id = self.request_id();
-        let envelope = RelayRequestEnvelope {
+        let mut envelope = RelayRequestEnvelope {
             request_id: request_id.clone(),
             protocol_version: self.protocol_version,
             request,
         };
+        // Check the encoded envelope, including JSON escaping and relay metadata.
+        // Older stored answers can also exceed the relay's documented limit.
+        if matches!(
+            envelope.request,
+            RelayRequest::CompleteSubagentRequest { .. }
+        ) && serde_json::to_vec(&envelope)?.len() > MAX_FRAME_BYTES
+            && let RelayRequest::CompleteSubagentRequest { result } = &mut envelope.request
+        {
+            result.is_error = true;
+            result.message = "The tool completed, but its answer exceeded the relay frame limit. The operation may have taken effect; inspect its state before retrying.".into();
+        }
         let line = match self
             .exchange(&envelope, operation, timeout, ExchangeKind::Call)
             .await

@@ -8409,6 +8409,12 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
     for failed in [false, true] {
         let mut parent = ready_view("model");
         let snapshot = parent.snapshot.as_mut().unwrap();
+        for status in ["delivered", "sent", "accepted", "unknown", "failed"] {
+            snapshot.subagent_completions.push(mj_core::subagent::SubagentCompletion::from(&mj_core::subagent::SubagentToolResult {
+                request_id: format!("fixture-{status}"), completed_at_ms: 3, is_error: status == "failed",
+                message: serde_json::json!({"child_session_id":"child-1", "created_at_ms":3, "status":status, "via":"turn"}).to_string(),
+            }));
+        }
         if failed {
             snapshot.subagent_completions.push(mj_core::subagent::SubagentCompletion::from(&mj_core::subagent::SubagentToolResult {
                 request_id: "follow-up".into(), completed_at_ms: 2, is_error: true,
@@ -8489,6 +8495,21 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
                 );
             }
             let deliveries = child["message_deliveries"].as_array().unwrap();
+            assert_eq!(child["omitted_delivered_count"], 1);
+            assert!(
+                !deliveries
+                    .iter()
+                    .any(|v| v["request_id"] == "fixture-delivered")
+            );
+            for status in ["sent", "accepted", "unknown", "failed"] {
+                assert!(
+                    deliveries
+                        .iter()
+                        .any(|v| v["request_id"] == format!("fixture-{status}")
+                            && v["status"] == status),
+                    "{value}"
+                );
+            }
             let historic = deliveries
                 .iter()
                 .find(|v| v["request_id"] == "delivered-message")
