@@ -207,6 +207,32 @@ func blockOnResult[T any](future func(ctx context.Context) (T, error)) (T, error
 // spawn helpers.
 func unit(err error) (struct{}, error) { return struct{}{}, err }
 
+// logTaskPanic is deferred by a task nobody joins: Rust prints the panic of
+// a task whose JoinHandle it dropped, and a Go task would otherwise lose it.
+func logTaskPanic(operation string) {
+	if recovered := recover(); recovered != nil {
+		slog.Error("dashboard background task panicked", "operation", operation, "panic", fmt.Sprint(recovered))
+	}
+}
+
+// spawnDetached starts a task whose handle is dropped, as
+// `mj_core::runtime::spawn` does when its result is not kept.
+func spawnDetached(operation string, job func() struct{}) {
+	core.Spawn(func() struct{} {
+		defer logTaskPanic(operation)
+		return job()
+	})
+}
+
+// spawnDetachedBlocking is spawnDetached for blocking work
+// (`mj_core::runtime::spawn_blocking`).
+func spawnDetachedBlocking(operation string, job func() struct{}) {
+	core.SpawnBlocking(func() struct{} {
+		defer logTaskPanic(operation)
+		return job()
+	})
+}
+
 // spawnIO runs one blocking job off the loop and reports its outcome on the
 // dashboard's I/O channel. Errors and panics are formatted once, here, so no
 // caller can quietly drop one.
@@ -1064,7 +1090,7 @@ func spawnLifecycleOperation(
 		fmt.Sprintf("submitting %s for session %s", strings.ToLower(kind.Label()), sessionName),
 	)}
 	// Rust returns no handle, so nothing can abort this task.
-	core.Spawn(func() struct{} {
+	spawnDetached("spawnLifecycleOperation", func() struct{} {
 		// Failed or panicking submission must report its uncertainty before
 		// quit is released; successful submission releases at the receipt.
 		outcome := awaitBlocking(context.Background(), func() (daemon.LifecycleSuccess, error) {
@@ -1100,7 +1126,7 @@ func spawnMaterializedSessionProjection(
 ) {
 	sessionID := projection.materialized.SessionID
 	// Rust returns no handle, so nothing can abort this task.
-	core.Spawn(func() struct{} {
+	spawnDetached("spawnMaterializedSessionProjection", func() struct{} {
 		var (
 			detail *tui.PreparedMaterializedSessionDetail
 			err    error
@@ -1742,7 +1768,7 @@ func spawnCheckpointArchiveSizeRefresh(
 	updates *core.Unbounded[dashboardIoUpdate],
 ) {
 	// Rust returns no handle, so nothing can wait on this job.
-	core.SpawnBlocking(func() struct{} {
+	spawnDetachedBlocking("spawnCheckpointArchiveSizeRefresh", func() struct{} {
 		paths := maps.Clone(targets)
 		sizes, err := machineRequest(new(atomic.Bool), func(ctx context.Context, api *client.HttpDaemonClient) (client.ArchiveSizes, error) {
 			return api.CheckpointArchiveSizes(ctx, paths)
@@ -1788,7 +1814,7 @@ func spawnDashboardCreateSession(
 	cancelled := new(atomic.Bool)
 	guard := tracker.BeginCancellable("creating session", cancelled)
 	// Rust returns no handle, so nothing can wait on this job.
-	core.SpawnBlocking(func() struct{} {
+	spawnDetachedBlocking("spawnDashboardCreateSession", func() struct{} {
 		defer guard.Release()
 		retryLaunch := action
 		create, ok := action.(tui.DashboardActionCreateSession)
@@ -2061,7 +2087,7 @@ func spawnWikiSearch(
 	updates *core.Unbounded[dashboardIoUpdate],
 ) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
-	core.Spawn(func() struct{} {
+	spawnDetached("spawnWikiSearch", func() struct{} {
 		if !sleepOrDone(ctx, delay) {
 			return struct{}{}
 		}
@@ -2107,7 +2133,7 @@ func spawnWikiSearch(
 
 func spawnWikiSync(dialog bool, episode uint64, updates *core.Unbounded[dashboardIoUpdate]) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
-	core.Spawn(func() struct{} {
+	spawnDetached("spawnWikiSync", func() struct{} {
 		answers := updates
 		_, err := supervisedWikiTask(ctx, "syncing the session index", func(ctx context.Context) (struct{}, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
@@ -2180,7 +2206,7 @@ func followWikiSync(
 // answer that names an older request.
 func spawnSessionsTextSearch(requestID uint64, query string, updates *core.Unbounded[dashboardIoUpdate]) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
-	core.Spawn(func() struct{} {
+	spawnDetached("spawnSessionsTextSearch", func() struct{} {
 		if !sleepOrDone(ctx, wikiSearchDebounce) {
 			return struct{}{}
 		}
@@ -2215,7 +2241,7 @@ const wikiSearchLimit = 50
 const wikiBriefChars = 4_000
 
 func spawnWikiBrief(wikiID string, updates *core.Unbounded[dashboardIoUpdate]) {
-	core.Spawn(func() struct{} {
+	spawnDetached("spawnWikiBrief", func() struct{} {
 		ctx := context.Background()
 		brief, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (string, error) {
 			brief, err := api.WikiBrief(ctx, wikiID, wikiBriefChars)
@@ -2247,7 +2273,7 @@ const wikiHitsContext = 1
 const wikiHitsChars = 2_000
 
 func spawnWikiHits(wikiID string, query string, updates *core.Unbounded[dashboardIoUpdate]) {
-	core.Spawn(func() struct{} {
+	spawnDetached("spawnWikiHits", func() struct{} {
 		ctx := context.Background()
 		hits, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*client.WikiHitTranscript, error) {
 			return api.WikiHits(ctx, wikiID, query, wikiHitsContext, wikiHitsChars)
@@ -2274,7 +2300,7 @@ func spawnDashboardRestoreSession(
 	cancelled := new(atomic.Bool)
 	guard := tracker.BeginCancellable("restoring archived session", cancelled)
 	// Rust returns no handle, so nothing can wait on this job.
-	core.SpawnBlocking(func() struct{} {
+	spawnDetachedBlocking("spawnDashboardRestoreSession", func() struct{} {
 		defer guard.Release()
 		registered, err := blockOnResult(func(ctx context.Context) (client.RegisteredSession, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.RegisteredSession, error) {
