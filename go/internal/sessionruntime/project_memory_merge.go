@@ -147,7 +147,27 @@ func (s *ConflictResolutionSession) MergeTurnTree(ctx context.Context, base *cor
 }
 
 func (s *ConflictResolutionSession) resolveMerge(ctx context.Context, base *core.ProjectMemorySnapshot, canonical *core.ProjectMemorySnapshot, replica *core.ProjectMemorySnapshot, resolver ConflictResolver) (core.ProjectMemorySnapshot, []ConflictResolutionRecord, error) {
-	merged := core.MergeTrees(base, canonical, replica)
+	return s.resolveTreeMerge(ctx, core.MergeTrees(base, canonical, replica), resolver)
+}
+
+// MergeTurnManifest is MergeTurnTree for a worker that sent manifests and
+// only the contents the merge reads (blobs, by digest).
+func (s *ConflictResolutionSession) MergeTurnManifest(
+	ctx context.Context,
+	base core.ProjectMemoryManifest,
+	canonical *core.ProjectMemorySnapshot,
+	canonicalManifest, replica core.ProjectMemoryManifest,
+	blobs map[string]string,
+	resolver ConflictResolver,
+) (core.ProjectMemorySnapshot, []ConflictResolutionRecord, error) {
+	merged, err := core.MergeTreesWithManifests(base, canonical, canonicalManifest, replica, blobs)
+	if err != nil {
+		return core.ProjectMemorySnapshot{}, nil, err
+	}
+	return s.resolveTreeMerge(ctx, merged, resolver)
+}
+
+func (s *ConflictResolutionSession) resolveTreeMerge(ctx context.Context, merged core.TreeMerge, resolver ConflictResolver) (core.ProjectMemorySnapshot, []ConflictResolutionRecord, error) {
 	resolutions := make([]ConflictResolutionRecord, 0, len(merged.Conflicts))
 	for i := range merged.Conflicts {
 		conflict := &merged.Conflicts[i]
@@ -458,6 +478,45 @@ func replicaChangeNotice(tree core.ProjectMemorySnapshot, resolutions []Conflict
 		}
 	}
 
+	return ReplicaChangeNotice{
+		Before: replica.Version(),
+		After:  tree.Version(),
+		Text:   noticeText(tree, resolutions, added, updated, removed),
+	}, true
+}
+
+// replicaChangeNoticeFromManifests is the notice for a worker known only by
+// its manifest. mergedManifest is the manifest of tree. The worker held
+// exactly replica, so the paths and the before/after versions come from
+// digests, without the old contents.
+func replicaChangeNoticeFromManifests(tree core.ProjectMemorySnapshot, mergedManifest core.ProjectMemoryManifest, resolutions []ConflictResolutionRecord, replica core.ProjectMemoryManifest) (ReplicaChangeNotice, bool) {
+	if maps.Equal(mergedManifest, replica) {
+		return ReplicaChangeNotice{}, false
+	}
+	var added, updated, removed []string
+	for _, path := range slices.Sorted(maps.Keys(mergedManifest)) {
+		digest := mergedManifest[path]
+		old, found := replica[path]
+		switch {
+		case !found:
+			added = append(added, path)
+		case old != digest:
+			updated = append(updated, path)
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(replica)) {
+		if _, found := mergedManifest[path]; !found {
+			removed = append(removed, path)
+		}
+	}
+	return ReplicaChangeNotice{
+		Before: core.ManifestVersion(replica),
+		After:  core.ManifestVersion(mergedManifest),
+		Text:   noticeText(tree, resolutions, added, updated, removed),
+	}, true
+}
+
+func noticeText(tree core.ProjectMemorySnapshot, resolutions []ConflictResolutionRecord, added, updated, removed []string) string {
 	const pathsPerCategory = 10
 	var text strings.Builder
 	text.WriteString("Project memory changed. Reread MEMORY.md and the affected notes.")
@@ -494,7 +553,7 @@ func replicaChangeNotice(tree core.ProjectMemorySnapshot, resolutions []Conflict
 		}
 		text.WriteByte('.')
 	}
-	return ReplicaChangeNotice{Before: replica.Version(), After: tree.Version(), Text: text.String()}, true
+	return text.String()
 }
 
 // rustStrEscapeDebug is Rust's `str::escape_debug` (no quotes around the
