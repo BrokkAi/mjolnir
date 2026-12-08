@@ -34,7 +34,10 @@ const turnSelectionStartRevision int64 = 182
 const nativeConversationLogRevision int64 = 183
 const interruptConsentRevision int64 = 184
 const commandResultsRevision int64 = 185
-const schemaVersion int64 = commandResultsRevision
+const closeKindRevision int64 = 186
+const windowsSSHTargetRevision int64 = 187
+const githubQueryRevision int64 = 188
+const schemaVersion int64 = githubQueryRevision
 
 // StoreSchemaVersion is the schema revision this build reads and writes,
 // for migration peers to compare.

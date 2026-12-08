@@ -1,6 +1,6 @@
 // Port of the test-only SQL scripts in mj-store/src/database/ that the
 // migration tests in database/schema.rs build historical stores from
-// (legacy_v1.sql, project_catalog_v67.sql). Byte-identical copies live under
+// (legacy_v1.sql, baseline_v33.sql, project_catalog_v67.sql). Byte-identical copies live under
 // testdata/database/.
 
 package store
@@ -18,3 +18,9 @@ var legacyV1SQL string
 //
 //go:embed testdata/database/project_catalog_v67.sql
 var projectCatalogV67SQL string
+
+// baselineV33SQL is the historical revision-33 baseline that stores written by
+// Mjolnir 2.7.2 and older migrate through (database/baseline_v33.sql).
+//
+//go:embed testdata/database/baseline_v33.sql
+var baselineV33SQL string
