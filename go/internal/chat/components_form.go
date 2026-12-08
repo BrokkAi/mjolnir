@@ -24,6 +24,9 @@ import (
 // in this package instead of once per id type in every package that uses a
 // Form.
 type Form[K comparable] struct {
+	// Preserve type separation between distinct K instantiations without
+	// changing size or comparability.
+	_    [0]*K
 	core formCore
 }
 

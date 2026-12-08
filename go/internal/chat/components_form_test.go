@@ -1,7 +1,9 @@
 package chat
 
 import (
+	"reflect"
 	"testing"
+	"unsafe"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -110,4 +112,30 @@ func checkBoxedIDs[K comparable](t *testing.T, a, b, c, undeclared K) {
 		t.Fatal("a dialog with an escape action equals one without")
 	}
 	requireFocused(t, &clone.Form, b)
+}
+
+// The cores hold no K, so without a phantom K field Form[K1] and Form[K2]
+// would be convertible, and a conversion would unbox ids as the wrong type.
+func TestFormAndDialogInstantiationsStayDistinctTypes(t *testing.T) {
+	if unsafe.Sizeof(Form[int]{}) != unsafe.Sizeof(formCore{}) {
+		t.Fatal("the phantom field changed Form's size")
+	}
+	if unsafe.Sizeof(Dialog[int]{}) != unsafe.Sizeof(Form[int]{})+unsafe.Sizeof(dialogCore{}) {
+		t.Fatal("the phantom field changed Dialog's size")
+	}
+	pairs := [][2]reflect.Type{
+		{reflect.TypeFor[Form[int]](), reflect.TypeFor[Form[string]]()},
+		{reflect.TypeFor[Form[int]](), reflect.TypeFor[Form[boxedNamedInt]]()},
+		{reflect.TypeFor[*Form[int]](), reflect.TypeFor[*Form[string]]()},
+		{reflect.TypeFor[*Form[int]](), reflect.TypeFor[*Form[boxedNamedInt]]()},
+		{reflect.TypeFor[Dialog[int]](), reflect.TypeFor[Dialog[string]]()},
+		{reflect.TypeFor[Dialog[int]](), reflect.TypeFor[Dialog[boxedNamedInt]]()},
+		{reflect.TypeFor[*Dialog[int]](), reflect.TypeFor[*Dialog[string]]()},
+		{reflect.TypeFor[*Dialog[int]](), reflect.TypeFor[*Dialog[boxedNamedInt]]()},
+	}
+	for _, pair := range pairs {
+		if pair[0].ConvertibleTo(pair[1]) || pair[1].ConvertibleTo(pair[0]) {
+			t.Errorf("%v and %v are convertible", pair[0], pair[1])
+		}
+	}
 }

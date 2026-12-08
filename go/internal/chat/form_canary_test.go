@@ -26,8 +26,19 @@ func TestFormAndDialogCoresStayInChat(t *testing.T) {
 		t.Helper()
 		command := exec.Command("go", args...)
 		command.Dir = root
-		// The canary is judged as the compiler builds it by default.
-		command.Env = append(os.Environ(), "GOFLAGS=", "CGO_ENABLED=0")
+		// The canary is judged as the compiler builds it by default. An empty
+		// GOFLAGS counts as unset, so a persisted `go env -w GOFLAGS=...` (for
+		// instance -gcflags=all=-l, which stops inlining and hides a removed
+		// //go:noinline) would still apply; GOENV=off ignores that file.
+		var env []string
+		for _, entry := range os.Environ() {
+			name, _, _ := strings.Cut(entry, "=")
+			if strings.EqualFold(name, "GOFLAGS") || strings.EqualFold(name, "GOENV") || strings.EqualFold(name, "CGO_ENABLED") {
+				continue
+			}
+			env = append(env, entry)
+		}
+		command.Env = append(env, "GOENV=off", "GOFLAGS=", "CGO_ENABLED=0")
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
 		output, err := command.Output()
