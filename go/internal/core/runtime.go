@@ -484,6 +484,7 @@ func (w *Watch[T]) SendIfModified(modify func(*T) bool) bool {
 	if !modify(&w.value) {
 		return false
 	}
+	w.version++
 	if w.changed != nil {
 		close(w.changed)
 		w.changed = nil
