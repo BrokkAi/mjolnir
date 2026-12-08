@@ -1,6 +1,6 @@
 # The daemon is the only refresher of every harness's login
 
-This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agents/PLANS.md` at the repository root. Tracking issue: #1824.
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agents/PLANS.md` at the repository root. Tracking issue: #1874 (supersedes #1824).
 
 This plan follows `.agents/plans/model-checked-login-sync.md` (checked in, complete), which is incorporated by reference for the login models (`refresh_machine`, `delivery_machine`, `custody_machine` under `mj-core/src/credentials/`) and the owner-read rule in its Decision Log. The parts this plan relies on are repeated in Context and Orientation below.
 
