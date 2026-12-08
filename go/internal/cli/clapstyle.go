@@ -27,8 +27,69 @@ import (
 	"github.com/spf13/pflag"
 )
 
+// ErrorKind is clap's error::ErrorKind of a usage error: the variants of
+// clap_builder 4.6 that mj's command line can produce, named as clap names
+// them. Each is set where clap creates it (clap_builder's parser, validator
+// and value parsers).
+type ErrorKind int
+
+const (
+	// errorKindUnset is the zero value: a UsageError built without a kind.
+	// Every error built in this package names one.
+	errorKindUnset ErrorKind = iota
+	// ErrorKindInvalidValue is a value outside an argument's possible
+	// values, or an option given no value (clap's empty_value).
+	ErrorKindInvalidValue
+	// ErrorKindUnknownArgument is an option or positional no command takes.
+	ErrorKindUnknownArgument
+	// ErrorKindInvalidSubcommand is a word that names no subcommand.
+	ErrorKindInvalidSubcommand
+	// ErrorKindValueValidation is a value its argument's parser refused.
+	ErrorKindValueValidation
+	// ErrorKindTooManyValues is a value attached to a flag that takes none.
+	ErrorKindTooManyValues
+	// ErrorKindArgumentConflict is arguments given together that cannot be,
+	// including one given twice.
+	ErrorKindArgumentConflict
+	// ErrorKindMissingRequiredArgument is a required argument not given.
+	ErrorKindMissingRequiredArgument
+	// ErrorKindDisplayHelp and ErrorKindDisplayVersion are the command line
+	// asking for the help or the version, which clap returns as errors.
+	ErrorKindDisplayHelp
+	ErrorKindDisplayVersion
+)
+
+// String is the variant's name as Rust's Debug prints it.
+func (k ErrorKind) String() string {
+	switch k {
+	case errorKindUnset:
+		return "unset"
+	case ErrorKindInvalidValue:
+		return "InvalidValue"
+	case ErrorKindUnknownArgument:
+		return "UnknownArgument"
+	case ErrorKindInvalidSubcommand:
+		return "InvalidSubcommand"
+	case ErrorKindValueValidation:
+		return "ValueValidation"
+	case ErrorKindTooManyValues:
+		return "TooManyValues"
+	case ErrorKindArgumentConflict:
+		return "ArgumentConflict"
+	case ErrorKindMissingRequiredArgument:
+		return "MissingRequiredArgument"
+	case ErrorKindDisplayHelp:
+		return "DisplayHelp"
+	case ErrorKindDisplayVersion:
+		return "DisplayVersion"
+	}
+	return fmt.Sprintf("ErrorKind(%d)", int(k))
+}
+
 // UsageError is a command-line mistake. It prints in clap's layout and exits 2.
 type UsageError struct {
+	// Kind is clap's ErrorKind of the mistake.
+	Kind    ErrorKind
 	Message string
 	Command *cobra.Command
 	// noUsage leaves out the usage line, as clap does for a value it could
@@ -389,14 +450,14 @@ func (v clapValue) Set(raw string) error {
 		// A flag written bare reaches Set as its NoOptDefVal; any value
 		// attached to it, `=true` as much as `=1`, is one clap refuses.
 		if raw != clapFlagWritten {
-			return &UsageError{Message: fmt.Sprintf("unexpected value '%s' for '%s' found; no more were expected", raw, arg.display(true)), Command: v.level, noUsage: true}
+			return &UsageError{Kind: ErrorKindTooManyValues, Message: fmt.Sprintf("unexpected value '%s' for '%s' found; no more were expected", raw, arg.display(true)), Command: v.level, noUsage: true}
 		}
 		raw = "true"
 	}
 	// clap refuses an argument given twice to one command, flags included;
 	// a global one given once to each of two levels is two arguments.
 	if !arg.multiple && givenHere {
-		return &UsageError{Message: repeatedArgument(arg), Command: v.level}
+		return &UsageError{Kind: ErrorKindArgumentConflict, Message: repeatedArgument(arg), Command: v.level}
 	}
 	arg.givenAt = append(arg.givenAt, v.level)
 	if !arg.takesValue() {
@@ -628,7 +689,7 @@ func (c *clapCommand) finish(args []string) error {
 		arg.values, args = append(arg.values, args[0]), args[1:]
 	}
 	if len(args) > 0 {
-		return &UsageError{Message: fmt.Sprintf("unexpected argument '%s' found", args[0]), Command: c.cmd}
+		return &UsageError{Kind: ErrorKindUnknownArgument, Message: fmt.Sprintf("unexpected argument '%s' found", args[0]), Command: c.cmd}
 	}
 	// An ancestor's own options can only come before this command's name,
 	// and cobra has already read them into the ancestor; they are parsed
@@ -707,6 +768,7 @@ func (c *clapCommand) parseValue(arg *clapArg, raw string) error {
 	}
 	if len(arg.possible) > 0 && !slices.Contains(arg.possible, raw) {
 		return &UsageError{
+			Kind:    ErrorKindInvalidValue,
 			Message: fmt.Sprintf("invalid value '%s' for '%s'\n  [possible values: %s]", raw, arg.display(true), strings.Join(arg.possible, ", ")),
 			Command: c.cmd, noUsage: true,
 		}
@@ -715,7 +777,7 @@ func (c *clapCommand) parseValue(arg *clapArg, raw string) error {
 		return nil
 	}
 	if err := arg.parse(raw); err != nil {
-		return &UsageError{Message: fmt.Sprintf("invalid value '%s' for '%s': %s", raw, arg.display(true), err), Command: c.cmd, noUsage: true}
+		return &UsageError{Kind: ErrorKindValueValidation, Message: fmt.Sprintf("invalid value '%s' for '%s': %s", raw, arg.display(true), err), Command: c.cmd, noUsage: true}
 	}
 	return nil
 }
@@ -913,7 +975,7 @@ func (c *clapCommand) checkConflicts(all, matched []*clapArg) error {
 		if len(shown) > 0 {
 			usage = c.smartUsage(all, c.requiredGraph(), shown)
 		}
-		return &UsageError{Message: message, Command: c.cmd, usage: usage}
+		return &UsageError{Kind: ErrorKindArgumentConflict, Message: message, Command: c.cmd, usage: usage}
 	}
 	return nil
 }
@@ -1011,6 +1073,7 @@ func (c *clapCommand) checkRequired(all, matched []*clapArg) error {
 		lines = append(lines, positionals[index])
 	}
 	return &UsageError{
+		Kind:    ErrorKindMissingRequiredArgument,
 		Message: "the following required arguments were not provided:\n  " + strings.Join(lines, "\n  "),
 		Command: c.cmd,
 		usage:   c.smartUsage(all, required, append(visibleIDs(matched), missing...)),
@@ -1302,7 +1365,7 @@ func clapFlagError(cmd *cobra.Command, err error) error {
 		if used := visibleIDs(meta.matched(all, false)); len(used) > 0 {
 			usage = meta.smartUsage(all, meta.requiredGraph(), used)
 		}
-		return &UsageError{Message: fmt.Sprintf("unexpected argument '%s' found", name), Command: cmd, usage: usage}
+		return &UsageError{Kind: ErrorKindUnknownArgument, Message: fmt.Sprintf("unexpected argument '%s' found", name), Command: cmd, usage: usage}
 	}
 	var valueRequired *pflag.ValueRequiredError
 	if errors.As(err, &valueRequired) {
@@ -1314,18 +1377,20 @@ func clapFlagError(cmd *cobra.Command, err error) error {
 				if len(arg.possible) > 0 {
 					message += "\n  [possible values: " + strings.Join(arg.possible, ", ") + "]"
 				}
-				return &UsageError{Message: message, Command: cmd, noUsage: true}
+				return &UsageError{Kind: ErrorKindInvalidValue, Message: message, Command: cmd, noUsage: true}
 			}
 		}
 	}
-	return &UsageError{Message: err.Error(), Command: cmd}
+	// What pflag objects to besides the cases above is the shape of an
+	// argument (`---x`), which clap reads as an argument no command takes.
+	return &UsageError{Kind: ErrorKindUnknownArgument, Message: err.Error(), Command: cmd}
 }
 
 // unrecognizedSubcommand is the Args check of a command whose positional
 // arguments can only be subcommands.
 func unrecognizedSubcommand(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
-		return &UsageError{Message: fmt.Sprintf("unrecognized subcommand '%s'", args[0]), Command: cmd}
+		return &UsageError{Kind: ErrorKindInvalidSubcommand, Message: fmt.Sprintf("unrecognized subcommand '%s'", args[0]), Command: cmd}
 	}
 	return nil
 }
@@ -1348,7 +1413,7 @@ func addHelpSubcommand(parent *cobra.Command) {
 					}
 				}
 				if found == nil {
-					return &UsageError{Message: fmt.Sprintf("unrecognized subcommand '%s'", name), Command: target}
+					return &UsageError{Kind: ErrorKindInvalidSubcommand, Message: fmt.Sprintf("unrecognized subcommand '%s'", name), Command: target}
 				}
 				target = found
 			}

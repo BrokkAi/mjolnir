@@ -157,6 +157,7 @@ scan:
 			arg := valueOptions[token]
 			if index+1 >= len(raw) || raw[index+1] == "--" || mcpIsOptionToken(raw[index+1], knownTokens) {
 				return nil, nil, &UsageError{
+					Kind:    ErrorKindInvalidValue,
 					Message: fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display(true)),
 					Command: c, noUsage: true,
 				}
