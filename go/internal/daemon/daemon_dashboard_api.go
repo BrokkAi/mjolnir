@@ -35,22 +35,22 @@ func (r *RuntimeState) StoredSessionMetadata(ctx context.Context) (client.Stored
 }
 
 // Rust: `DashboardBackend::stored_projection_tail`.
-func (r *RuntimeState) StoredProjectionTail(ctx context.Context, sessionID string, items int) (core.MaterializedSession, bool, error) {
+func (r *RuntimeState) StoredProjectionTail(ctx context.Context, sessionID string, items int) (*core.MaterializedSession, error) {
 	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_projection_tail")
 }
 
 // Rust: `DashboardBackend::stored_transcript_item`.
-func (r *RuntimeState) StoredTranscriptItem(ctx context.Context, sessionID string, stableID string) (core.TranscriptItem, bool, error) {
+func (r *RuntimeState) StoredTranscriptItem(ctx context.Context, sessionID string, stableID string) (*core.TranscriptItem, error) {
 	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_transcript_item")
 }
 
 // Rust: `DashboardBackend::stored_agent_message_through`.
-func (r *RuntimeState) StoredAgentMessageThrough(ctx context.Context, sessionID string, through uint64) (core.TranscriptItem, bool, error) {
+func (r *RuntimeState) StoredAgentMessageThrough(ctx context.Context, sessionID string, through uint64) (*core.TranscriptItem, error) {
 	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_agent_message_through")
 }
 
 // Rust: `DashboardBackend::stored_session_summary`.
-func (r *RuntimeState) StoredSessionSummary(ctx context.Context, sessionID string) (core.MaterializedSessionSummary, bool, error) {
+func (r *RuntimeState) StoredSessionSummary(ctx context.Context, sessionID string) (*core.MaterializedSessionSummary, error) {
 	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::stored_session_summary")
 }
 
@@ -65,33 +65,18 @@ func (r *RuntimeState) ResumeCandidates(ctx context.Context) (client.ResumeCandi
 }
 
 // Rust: `DashboardBackend::session_record_with_verdict`.
-func (r *RuntimeState) SessionRecordWithVerdict(ctx context.Context, sessionID string) (client.SessionRecordWithVerdict, bool, error) {
+func (r *RuntimeState) SessionRecordWithVerdict(ctx context.Context, sessionID string) (*client.SessionRecordWithVerdict, error) {
 	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::session_record_with_verdict")
 }
 
 // Rust: `DashboardBackend::go_startup_session`.
-func (r *RuntimeState) GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (core.SessionRecord, bool, error) {
+func (r *RuntimeState) GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (*core.SessionRecord, error) {
 	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::go_startup_session")
-}
-
-// Rust: `DashboardBackend::session_text_search`.
-func (r *RuntimeState) SessionTextSearch2(ctx context.Context, q string) (client.SessionTextSearchPage, error) {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::session_text_search")
 }
 
 // Rust: `DashboardBackend::dismiss_notification`.
 func (r *RuntimeState) DismissNotification(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error) {
 	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::dismiss_notification")
-}
-
-// Rust: `DashboardBackend::record_operator_activity`.
-func (r *RuntimeState) RecordOperatorActivity2(ctx context.Context) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::record_operator_activity")
-}
-
-// Rust: `DashboardBackend::set_operator_away`.
-func (r *RuntimeState) SetOperatorAway2(ctx context.Context, away bool) error {
-	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::set_operator_away")
 }
 
 // Rust: `DashboardBackend::attach`.
@@ -137,4 +122,29 @@ func (r *RuntimeState) SetSessionWorkspace(ctx context.Context, sessionID string
 // Rust: `DashboardBackend::set_session_container_settings`.
 func (r *RuntimeState) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
 	panic("unported: mj-daemon/src/daemon/dashboard_api.rs RuntimeState::set_session_container_settings")
+}
+
+// dashboardBackend is the runtime as the server's `DashboardBackend`. Rust
+// implements the trait on the runtime itself; in Go the inherent
+// `RecordOperatorActivity` (no result) and the trait's (with an error) share a
+// name, so the trait is answered through this wrapper, which takes every other
+// method from the runtime. `SessionTextSearch` and `SetOperatorAway` of the
+// runtime already are the trait's methods, which Rust only delegates to.
+type dashboardBackend struct {
+	*RuntimeState
+}
+
+// Rust: `DashboardBackend::record_operator_activity`.
+func (d dashboardBackend) RecordOperatorActivity(ctx context.Context) error {
+	d.RuntimeState.RecordOperatorActivity(ctx)
+	return nil
+}
+
+// asDashboardBackend is the runtime as `Arc<dyn DashboardBackend>`. The
+// compile-time check that it satisfies `server.DashboardBackend` is waiting on
+// dmn-u12: `MachineCheckProjectDirectories` in daemon_machine.go answers
+// `[]struct{V0 string; V1 bool}` where the server's interface wants
+// `[]client.DaemonPair[string, bool]`.
+func (r *RuntimeState) asDashboardBackend() dashboardBackend {
+	return dashboardBackend{r}
 }
