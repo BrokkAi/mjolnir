@@ -3151,11 +3151,10 @@ async fn renewed_child_login_without_a_worker_hold_is_reported_as_retryable() {
     fixture.conclude_failure();
     let backend = fixture.backend();
     let renewed = fixture.renewed_token();
-    fixture
-        .rejected
-        .lock()
-        .unwrap()
-        .start_delivery(&fixture.target(), &renewed);
+    fixture.rejected.lock().unwrap().start_delivery(
+        &mj_core::credentials::PassTarget::unpublished(&fixture.target()),
+        &renewed,
+    );
     assert!(matches!(
         backend
             .reconcile_child_report("parent-1", "child-1", 9)
@@ -3219,11 +3218,10 @@ async fn a_login_renewed_during_a_checkpoint_barrier_never_reports_the_child() {
         );
     };
     // The turn failed on the old token and the renewed login is on its way.
-    fixture
-        .rejected
-        .lock()
-        .unwrap()
-        .start_delivery(&fixture.target(), &renewed);
+    fixture.rejected.lock().unwrap().start_delivery(
+        &mj_core::credentials::PassTarget::unpublished(&fixture.target()),
+        &renewed,
+    );
     fixture.publish_worker(Some(&failed), Some(&failed));
     not_told().await;
     // The checkpoint barrier begins and the new login is installed during it.

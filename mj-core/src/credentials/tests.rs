@@ -1258,7 +1258,7 @@ fn delivery_registration_consumes_a_matching_held_login_in_either_order() {
                 Some(WorkerPublication::new(Some(current), None, 0)),
             );
         }
-        rejected.start_delivery(&target, current);
+        rejected.start_delivery(&PassTarget::unpublished(&target), current);
         if !report_first {
             assert_eq!(
                 rejected.delivery_state(profile, session),
@@ -1280,12 +1280,98 @@ fn delivery_registration_consumes_a_matching_held_login_in_either_order() {
         ));
         // A later attempt after the actor retires needs fresh evidence.
         rejected.retain_held_logins(|_| false);
-        rejected.start_delivery(&target, current);
+        rejected.start_delivery(&PassTarget::unpublished(&target), current);
         assert_eq!(
             rejected.delivery_state(profile, session),
             Some(LoginDeliveryState::Pending)
         );
     }
+}
+
+fn delivery_target(profile: &str, home: &str, skips_login: bool) -> CredentialSyncTarget {
+    CredentialSyncTarget {
+        session_id: "child".into(),
+        profile_id: profile.into(),
+        harness: HarnessKind::Claude,
+        profile_home: home.into(),
+        skill_sources: crate::skills::SkillSources::for_home(home),
+        aws_credentials: None,
+        skips_login_file_sync: skips_login,
+        sync_github_token: false,
+        github: Default::default(),
+        skills_scope: crate::skills::SkillsScope::Localhost,
+        spec: crate::targets::CommandSpec::new("unused", Vec::<String>::new()),
+    }
+}
+
+// A session's delivery entry belongs to the pass whose target and generation the
+// one consumed publication says are the session's. A pass of an older generation,
+// even for a target that has the same value again, changes nothing; a pass of the
+// current generation replaces an entry of a profile the session has left; and a
+// pass concludes only its own entry, keeping what the entry saved.
+#[test]
+fn a_delivery_entry_changes_only_for_the_pass_that_owns_it() {
+    let old = delivery_target("old", "old-home", false);
+    let new = delivery_target("new", "new-home", true);
+    let mut rejected = RejectedLogins::default();
+    let first = rejected.consume_targets(vec![old.clone()]);
+    let stale = first.pass_target_of(&old);
+    rejected.start_delivery(&stale, "renewed");
+    let current = |rejected: &RejectedLogins| rejected.delivery_state("old", "child");
+    assert_eq!(current(&rejected), Some(LoginDeliveryState::Pending));
+    // The worker rejects the install: the entry saves what it read back.
+    let read_back = CredentialSnapshot::of(HarnessKind::Claude, &claude_login_with_token("kept"));
+    rejected.conclude_delivery(
+        &stale,
+        "renewed",
+        LoginDeliveryState::Concluded {
+            reason: "rejected".into(),
+        },
+        Some(read_back.clone()),
+    );
+    assert!(rejected.delivery_mismatch(&old, "renewed", &read_back));
+    // An unreadable login ends the entry and keeps the mismatch.
+    rejected.end_delivery(&stale, None, "profile has no current readable login".into());
+    assert!(rejected.delivery_mismatch(&old, "renewed", &read_back));
+
+    // The session moves to a profile that takes no login; the new profile's pass
+    // settles the entry. The old pass, now stale, can no longer touch it.
+    let second = rejected.consume_targets(vec![new.clone()]);
+    let fresh = second.pass_target_of(&new);
+    assert!(fresh.generation > stale.generation);
+    rejected.settle_delivery(&fresh, "not an eligible login target".into());
+    assert_eq!(
+        current(&rejected),
+        None,
+        "the old profile's wait has no entry"
+    );
+    rejected.start_delivery(&stale, "renewed");
+    rejected.settle_delivery(&stale, "stale".into());
+    rejected.end_delivery(&stale, None, "stale".into());
+    rejected.conclude_delivery(&stale, "renewed", LoginDeliveryState::Pending, None);
+    assert_eq!(current(&rejected), None);
+    assert_eq!(
+        rejected.delivery_state("new", "child"),
+        Some(LoginDeliveryState::Concluded {
+            reason: "not an eligible login target".into()
+        })
+    );
+
+    // The session leaves and comes back to the old target: the same value, a
+    // newer generation. The first pass is still stale.
+    rejected.consume_targets(vec![]);
+    let third = rejected.consume_targets(vec![old.clone()]);
+    let back = third.pass_target_of(&old);
+    assert!(back.generation > stale.generation);
+    rejected.start_delivery(&stale, "renewed");
+    assert_eq!(current(&rejected), None);
+    rejected.start_delivery(&back, "renewed");
+    assert_eq!(current(&rejected), Some(LoginDeliveryState::Pending));
+
+    // A publication that leaves a session's target unchanged keeps its
+    // generation, so a pass in flight for it stays current.
+    let again = rejected.consume_targets(vec![old.clone()]);
+    assert_eq!(again.pass_target_of(&old).generation, back.generation);
 }
 
 fn claude_login_with_token(token: &str) -> Vec<u8> {

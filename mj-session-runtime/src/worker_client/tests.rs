@@ -1454,6 +1454,7 @@ async fn skills_are_pushed_in_the_archive_format_the_worker_reads() {
                 slopcop: &credential_sync::HostSlopcopLogin::Unknown,
                 harness: &credential_sync::PassLogin::PerSession,
                 pinned: None,
+                generation: 0,
             },
             credential_sync::JobHold::new(None, None),
         )
@@ -2897,6 +2898,7 @@ async fn mac_sync_pass(
             slopcop: &credential_sync::HostSlopcopLogin::Unknown,
             harness: &pass,
             pinned: None,
+            generation: 0,
         },
         credential_sync::JobHold::new(None, None),
     )
@@ -5707,6 +5709,7 @@ async fn judged_token(
             slopcop: &credential_sync::HostSlopcopLogin::Unknown,
             harness: &pass,
             pinned,
+            generation: 0,
         },
         credential_sync::JobHold::new(None, None),
     )
@@ -5907,6 +5910,74 @@ async fn credential_install_readback_mismatch_concludes_the_delivery() {
         std::fs::read_to_string(attempts).unwrap().lines().count(),
         1
     );
+}
+
+#[cfg(unix)]
+async fn next_result(
+    coordinator: &mut CredentialSyncCoordinator,
+) -> mj_core::credentials::CredentialSyncResult {
+    tokio::time::timeout(Duration::from_secs(5), coordinator.result())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+// A rejected install is not sent again while the profile login and the worker's
+// copy are the same, and a pass that cannot read the login in between does not
+// make it forget.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_profile_login_keeps_the_rejected_install() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let received = scratch.path().join("held");
+    let attempts = scratch.path().join("attempts");
+    let mismatch = scratch.path().join("mismatch");
+    let old = "2026-09-25T20:00:00Z";
+    let login = codex_login("2026-09-25T21:00:00Z");
+    std::fs::write(&mismatch, codex_login("2026-09-25T20:30:00Z")).unwrap();
+    std::fs::write(home.path().join("auth.json"), &login).unwrap();
+    let mut target = codex_sync_target(home.path(), "unreadable", old, &received);
+    target.spec.args.extend([
+        String::new(),
+        String::new(),
+        String::new(),
+        mismatch.to_string_lossy().into_owned(),
+    ]);
+    target.spec.env.insert(
+        "MJ_TEST_CREDENTIAL_INSTALLS".into(),
+        attempts.to_string_lossy().into_owned(),
+    );
+    let mut coordinator = CredentialSyncCoordinator::spawn();
+    let handle = coordinator.handle();
+    handle.set_targets(vec![target.clone()]);
+    let first = next_result(&mut coordinator).await;
+    assert!(
+        first
+            .failures()
+            .any(|(_, _, detail)| detail.contains("did not retain"))
+    );
+    let installs = || std::fs::read_to_string(&attempts).unwrap().lines().count();
+    assert_eq!(installs(), 1);
+    // The profile login cannot be read for one pass: its path is a directory.
+    let auth = home.path().join("auth.json");
+    std::fs::remove_file(&auth).unwrap();
+    std::fs::create_dir(&auth).unwrap();
+    handle.sync_profile_now(&target.profile_id, None);
+    let unreadable = next_result(&mut coordinator).await;
+    assert!(unreadable.failures().next().is_some());
+    // The same login is back and the worker's copy is the one the install
+    // produced: nothing changed on either side, so nothing is sent.
+    std::fs::remove_dir(&auth).unwrap();
+    std::fs::write(&auth, &login).unwrap();
+    handle.sync_profile_now(&target.profile_id, None);
+    let again = next_result(&mut coordinator).await;
+    assert!(
+        again
+            .failures()
+            .any(|(_, _, detail)| detail.contains("did not retain"))
+    );
+    assert_eq!(installs(), 1);
 }
 
 /// AWS's recorded refusal, as a file the stand-in `aws` can print.

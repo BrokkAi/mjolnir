@@ -519,6 +519,16 @@ pub struct CredentialSyncCoordinator {
     pub results: mpsc::UnboundedReceiver<CredentialSyncResult>,
 }
 
+/// What the coordinator's loop woke for.
+enum Wake {
+    Owed,
+    Tick,
+    /// The targets channel changed (or closed, when false).
+    Targets(bool),
+    Trigger(Option<SyncTrigger>),
+    Completed(Option<PassEvent>),
+}
+
 impl CredentialSyncCoordinator {
     /// A coordinator with no daemon owner, for test fixtures only: it admits
     /// the sessions a fixture says are current and nothing else.
@@ -629,6 +639,16 @@ impl CredentialSyncCoordinator {
             };
             let mut renewals = RenewalTasks::default();
             let mut previous_targets = BTreeMap::<String, CredentialSyncTarget>::new();
+            // The one consumed publication of the targets, owned by the
+            // registry: every pass takes its targets and their generation from
+            // it, and every change to a delivery entry is judged against it.
+            // The channel is read only where a publication is consumed.
+            let mut publication = rejected
+                .lock()
+                .expect("rejected logins poisoned")
+                .consume_targets(targets_rx.borrow().clone());
+            // (Not `borrow_and_update`: a publication that arrived before the
+            // loop started must still wake it.)
             // Sessions whose actor refused a job while leased or reconnecting
             // say so here when they can take one again.
             let wakes = match &relays {
@@ -637,78 +657,133 @@ impl CredentialSyncCoordinator {
             };
             let mut owed = wakes.as_ref().map(|wakes| wakes.subscribe());
             loop {
-                tokio::select! {
+                let wake = tokio::select! {
                     () = async {
                         match owed.as_mut() {
                             Some(owed) => { let _ = owed.changed().await; }
                             None => std::future::pending().await,
                         }
-                    } => {
+                    } => Wake::Owed,
+                    _ = tick.tick() => Wake::Tick,
+                    changed = targets_rx.changed() => Wake::Targets(changed.is_ok()),
+                    trigger = triggers_rx.recv() => Wake::Trigger(trigger),
+                    completed = completed_rx.recv() => Wake::Completed(completed),
+                };
+                if matches!(wake, Wake::Targets(false)) {
+                    break;
+                }
+                // The newest publication is consumed before anything acts on
+                // the targets, so a trigger that arrives with a publication
+                // sees it.
+                let publication_changed = match wake {
+                    Wake::Targets(_) => true,
+                    _ => match targets_rx.has_changed() {
+                        Ok(changed) => changed,
+                        Err(_) => break,
+                    },
+                };
+                if publication_changed {
+                    // Compare the publication we consume, not its order.
+                    // Removed sessions have nothing left to reconcile. Copy
+                    // out of the borrow: the loop below takes the runtime
+                    // owner lock, and the owner publishes to this channel while
+                    // holding it, so a held borrow deadlocks.
+                    let targets = targets_rx.borrow_and_update().clone();
+                    let previous = publication.clone();
+                    publication = rejected
+                        .lock()
+                        .expect("rejected logins poisoned")
+                        .consume_targets(targets);
+                    renewals.sync(publication.targets(), &renewals_env);
+                    let next: BTreeMap<_, _> = publication
+                        .targets()
+                        .iter()
+                        .map(|target| (target.session_id.clone(), target.clone()))
+                        .collect();
+                    for (id, old) in &previous_targets {
+                        if next.get(id) == Some(old) {
+                            continue;
+                        }
+                        let conclusion = if next.contains_key(id) {
+                            Some("credential target changed")
+                        } else if runtime
+                            .as_ref()
+                            .is_none_or(|runtime| runtime.credential_session_ended(id))
+                        {
+                            Some("session ended")
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = conclusion
+                            && let Some(old) = previous.pass_target(id)
+                        {
+                            rejected
+                                .lock()
+                                .expect("rejected logins poisoned")
+                                .end_delivery(&old, None, reason.into());
+                        }
+                    }
+                    for target in publication
+                        .targets()
+                        .iter()
+                        .filter(|target| previous_targets.get(&target.session_id) != Some(target))
+                    {
+                        queue_session(&mut queue, &mut scoped, target);
+                    }
+                    previous_targets = next;
+                    if let Some(runtime) = &runtime {
+                        let owner = runtime.credential_session_ids();
+                        rejected
+                            .lock()
+                            .expect("rejected logins poisoned")
+                            .retain_deliveries(|id| owner.contains_key(id));
+                    } else {
+                        rejected
+                            .lock()
+                            .expect("rejected logins poisoned")
+                            .retain_deliveries(|id| previous_targets.contains_key(id));
+                    }
+                    // Keep the same profile owner across a temporary loss of
+                    // its last target while an earlier pass can still adopt.
+                    profiles.retain(|profile_id, profile| {
+                        Arc::strong_count(profile) > 1
+                            || publication
+                                .targets()
+                                .iter()
+                                .any(|target| target.profile_id == *profile_id)
+                    });
+                }
+                match wake {
+                    Wake::Owed => {
                         if let Some(wakes) = &wakes {
                             let sessions = wakes.take();
-                            for target in targets_rx.borrow().iter()
+                            for target in publication
+                                .targets()
+                                .iter()
                                 .filter(|target| sessions.contains(&target.session_id))
                             {
                                 queue_session(&mut queue, &mut scoped, target);
                             }
                         }
                     }
-                    _ = tick.tick() => {
+                    Wake::Tick => {
                         // Whether or not any session is left to sync, the
                         // cache of issued credentials drops what has expired.
                         crate::aws_assume_role::AwsCredentialCache::shared().sweep_expired();
-                        renewals.sync(&targets_rx.borrow(), &renewals_env);
-                        for profile_id in profiles_with_targets(&targets_rx.borrow()) {
+                        renewals.sync(publication.targets(), &renewals_env);
+                        for profile_id in profiles_with_targets(publication.targets()) {
                             scoped.remove(&profile_id);
-                            enqueue(&mut queue, SyncTrigger { profile_id, cause: None });
+                            enqueue(
+                                &mut queue,
+                                SyncTrigger {
+                                    profile_id,
+                                    cause: None,
+                                },
+                            );
                         }
                     }
-                    changed = targets_rx.changed() => {
-                        if changed.is_err() { break; }
-                        // Compare the publication we consume, not its order.
-                        // Removed sessions have nothing left to reconcile.
-                        // Copy out of the borrow: the loop below takes the
-                        // runtime owner lock, and the owner publishes to this
-                        // channel while holding it, so a held borrow deadlocks.
-                        let targets = targets_rx.borrow_and_update().clone();
-                        renewals.sync(&targets, &renewals_env);
-                        let next: BTreeMap<_, _> = targets.iter()
-                            .map(|target| (target.session_id.clone(), target.clone()))
-                            .collect();
-                        for (id, old) in &previous_targets {
-                            if next.get(id) == Some(old) { continue; }
-                            let conclusion = if next.contains_key(id) {
-                                Some("credential target changed")
-                            } else if runtime.as_ref().is_none_or(|runtime| runtime.credential_session_ended(id)) {
-                                Some("session ended")
-                            } else {
-                                None
-                            };
-                            if let Some(reason) = conclusion {
-                                rejected.lock().expect("rejected logins poisoned")
-                                    .end_delivery(old, None, reason.into());
-                            }
-                        }
-                        for target in targets.iter()
-                            .filter(|target| previous_targets.get(&target.session_id) != Some(target))
-                        {
-                            queue_session(&mut queue, &mut scoped, target);
-                        }
-                        previous_targets = next;
-                        if let Some(runtime) = &runtime {
-                            let owner = runtime.credential_session_ids();
-                            rejected.lock().expect("rejected logins poisoned")
-                                .retain_deliveries(|id| owner.contains_key(id));
-                        } else {
-                            rejected.lock().expect("rejected logins poisoned")
-                                .retain_deliveries(|id| previous_targets.contains_key(id));
-                        }
-                        // Keep the same profile owner across a temporary loss of
-                        // its last target while an earlier pass can still adopt.
-                        profiles.retain(|profile_id, profile| Arc::strong_count(profile) > 1
-                            || targets.iter().any(|target| target.profile_id == *profile_id));
-                    }
-                    trigger = triggers_rx.recv() => {
+                    Wake::Targets(_) => {}
+                    Wake::Trigger(trigger) => {
                         let Some(trigger) = trigger else { break };
                         // Explicit requests without a cause come from quota/login renewal.
                         if trigger.cause.is_none() {
@@ -717,13 +792,19 @@ impl CredentialSyncCoordinator {
                         }
                         enqueue(&mut queue, trigger);
                     }
-                    completed = completed_rx.recv() => {
+                    Wake::Completed(completed) => {
                         let Some(event) = completed else { break };
                         match event {
                             PassEvent::Pulled(profile_id) => {
                                 scoped.remove(&profile_id);
                                 renewal_logs.insert(profile_id.clone());
-                                enqueue(&mut queue, SyncTrigger { profile_id, cause: None });
+                                enqueue(
+                                    &mut queue,
+                                    SyncTrigger {
+                                        profile_id,
+                                        cause: None,
+                                    },
+                                );
                             }
                             PassEvent::Finished(result)
                                 if result.trigger.is_some()
@@ -750,8 +831,8 @@ impl CredentialSyncCoordinator {
                     } else {
                         None
                     };
-                    let targets: Vec<_> = targets_rx
-                        .borrow()
+                    let targets: Vec<_> = publication
+                        .targets()
                         .iter()
                         .filter(|target| {
                             target.profile_id == trigger.profile_id
@@ -800,6 +881,7 @@ impl CredentialSyncCoordinator {
                         })
                         .clone();
                     let completed_tx = completed_tx.clone();
+                    let publication = publication.clone();
                     // The join is awaited so a panicked reconcile is reported.
                     // The reconcile
                     // runs as an ordinary task, never as `Handle::block_on` on
@@ -832,7 +914,10 @@ impl CredentialSyncCoordinator {
                                     relays: &relays,
                                     runtime: runtime.as_ref(),
                                 },
-                                &targets,
+                                PassTargets {
+                                    targets: &targets,
+                                    publication: &publication,
+                                },
                                 triggered_by.as_deref(),
                                 slopcop_login,
                                 log.as_ref(),
@@ -1007,7 +1092,12 @@ pub async fn reconcile_profile_guarded(
 ) -> Vec<CredentialSyncOutcome> {
     reconcile_profile_observed(
         access,
-        targets,
+        PassTargets {
+            targets,
+            publication: &Arc::new(mj_core::credentials::TargetPublication::unpublished(
+                targets.to_vec(),
+            )),
+        },
         triggered_by,
         slopcop_login,
         SyncLog::default(),
@@ -1098,9 +1188,16 @@ fn log_missing_targets(
     }
 }
 
+/// The sessions a pass reconciles, with the consumed publication it took them
+/// from.
+struct PassTargets<'a> {
+    targets: &'a [CredentialSyncTarget],
+    publication: &'a Arc<mj_core::credentials::TargetPublication>,
+}
+
 async fn reconcile_profile_observed(
     access: &SessionAccess<'_>,
-    targets: &[CredentialSyncTarget],
+    pass_targets: PassTargets<'_>,
     triggered_by: Option<&str>,
     slopcop_login: SlopcopLoginSource,
     mut log: SyncLog<'_>,
@@ -1108,6 +1205,10 @@ async fn reconcile_profile_observed(
     mut focus: Option<tokio::sync::oneshot::Sender<Option<CredentialSyncOutcome>>>,
 ) -> Vec<CredentialSyncOutcome> {
     let SessionAccess { relays, runtime } = *access;
+    let PassTargets {
+        targets,
+        publication,
+    } = pass_targets;
     let Some(first) = targets.first().cloned() else {
         return Vec::new();
     };
@@ -1122,11 +1223,8 @@ async fn reconcile_profile_observed(
             profile.send(PassEvent::Pulled(target.profile_id.clone()));
         }
     }
-    for target in targets
-        .iter()
-        .filter(|target| !target.skips_login_file_sync)
-    {
-        profile.begin_delivery(runtime, target);
+    for target in targets {
+        profile.begin_delivery(runtime, &publication.pass_target_of(target));
     }
     // Read once per pass, and only when a session needs a copy: a raw
     // localhost session reads the host's own login.
@@ -1173,6 +1271,7 @@ async fn reconcile_profile_observed(
         slopcop_login: &slopcop_login,
         login: &login,
         profile,
+        publication,
         triggered_by,
         own_login: own_login.as_ref(),
     };
@@ -1462,6 +1561,7 @@ struct PassContext<'a> {
     slopcop_login: &'a HostSlopcopLogin,
     login: &'a PassLogin,
     profile: &'a Arc<ProfileLogin>,
+    publication: &'a Arc<mj_core::credentials::TargetPublication>,
     triggered_by: Option<&'a str>,
     /// The login this pass read, set only for an authentication-triggered pass.
     own_login: Option<&'a Arc<CanonicalLogin>>,
@@ -1532,6 +1632,7 @@ async fn reconcile_target(
         slopcop_login,
         login,
         profile,
+        publication,
         triggered_by,
         own_login,
     } = context;
@@ -1568,6 +1669,7 @@ async fn reconcile_target(
                 pinned: own_login
                     .filter(|_| *triggered_by == Some(target.session_id.as_str()))
                     .cloned(),
+                generation: publication.pass_target_of(target).generation,
             },
             JobHold::new(None, runtime.cloned()),
         )
@@ -1599,7 +1701,7 @@ async fn reconcile_target(
             .rejected
             .lock()
             .expect("rejected logins poisoned")
-            .end_delivery(target, Some(requested), reason);
+            .end_delivery(&publication.pass_target_of(target), Some(requested), reason);
     }
     match result {
         // Deferral is not a successful credential check: in particular
@@ -1689,6 +1791,9 @@ async fn reconcile_target(
     }
 }
 
+const NOT_A_LOGIN_TARGET: &str =
+    "not an eligible login target: shares the profile login or uses another authentication scheme";
+
 fn login_disposition(
     target: &CredentialSyncTarget,
     unchanged_login: Option<&CredentialSnapshot>,
@@ -1705,7 +1810,7 @@ fn login_disposition(
     } else if actions.contains(&CredentialSyncAction::Pushed) {
         "pushed the current profile login".into()
     } else if target.skips_login_file_sync {
-        "not an eligible login target: shares the profile login or uses another authentication scheme".into()
+        NOT_A_LOGIN_TARGET.into()
     } else if unchanged_login.is_some() {
         "session already holds the current login".into()
     } else {
@@ -2426,6 +2531,9 @@ pub struct HostLogins<'a> {
     pub harness: &'a PassLogin,
     /// See [`SessionCanonical::pinned`].
     pub pinned: Option<Arc<CanonicalLogin>>,
+    /// The generation of the session's target in the publication the pass
+    /// took it from.
+    pub generation: u64,
 }
 
 /// Where a pass finds the profile's login. Decided once per pass, from
@@ -2606,22 +2714,37 @@ impl ProfileLogin {
     fn begin_delivery(
         &self,
         runtime: Option<&Arc<dyn CredentialSyncRuntime>>,
-        target: &CredentialSyncTarget,
+        pass: &mj_core::credentials::PassTarget<'_>,
     ) {
+        let target = pass.target;
         if runtime.is_some_and(|runtime| runtime.credential_session_ended(&target.session_id)) {
             return;
         }
-        let Some(fingerprint) = self.fingerprint(target) else {
+        // A session that does not take the profile's login still has one
+        // delivery entry, and it must be this profile's at this generation: a
+        // wait on the entry of a profile the session has left would never end.
+        if target.skips_login_file_sync {
             self.rejected
                 .lock()
                 .expect("rejected logins poisoned")
-                .end_delivery(target, None, "profile has no current readable login".into());
+                .settle_delivery(pass, NOT_A_LOGIN_TARGET.into());
+            return;
+        }
+        let Some(fingerprint) = self.fingerprint(target) else {
+            // The pass could not read the login. It records that on its own
+            // entry and keeps what the entry saved (a rejected install), so
+            // the next pass with the same login and worker snapshot does not
+            // send it again.
+            self.rejected
+                .lock()
+                .expect("rejected logins poisoned")
+                .end_delivery(pass, None, "profile has no current readable login".into());
             return;
         };
         self.rejected
             .lock()
             .expect("rejected logins poisoned")
-            .start_delivery(target, &fingerprint);
+            .start_delivery(pass, &fingerprint);
     }
 
     fn send(&self, event: PassEvent) {
@@ -2706,6 +2829,9 @@ pub struct SessionCanonical {
     pub skills: Arc<CanonicalSkills>,
     pub github: GithubSync,
     pub slopcop_login: HostSlopcopLogin,
+    /// The generation of the session's target in the publication the pass took
+    /// it from; what a change to the session's delivery entry is judged by.
+    pub generation: u64,
 }
 
 impl SessionCanonical {
@@ -2730,6 +2856,7 @@ impl SessionCanonical {
             skills,
             github,
             slopcop_login: HostSlopcopLogin::Unknown,
+            generation: 0,
         }
     }
 }
@@ -2757,6 +2884,7 @@ pub async fn reconcile_session(
         SessionCanonical::read(target, skills.clone(), github.clone(), host.harness);
     canonical.pinned = host.pinned.clone();
     canonical.slopcop_login = host.slopcop.clone();
+    canonical.generation = host.generation;
     run_on_session(relays, target, SyncWork::Full(Box::new(canonical)), hold).await
 }
 
@@ -2957,7 +3085,10 @@ pub async fn reconcile_on(
                     &login.access,
                     (&login.credential, &login.bytes),
                     actions,
-                    canonical.profile.as_deref(),
+                    DeliveryOwner {
+                        profile: canonical.profile.as_deref(),
+                        generation: canonical.generation,
+                    },
                     observed.remove("credential_state"),
                 )
                 .await
@@ -3467,10 +3598,21 @@ pub async fn reconcile_credentials(
         access,
         (canonical, canonical_bytes),
         actions,
-        owner,
+        DeliveryOwner {
+            profile: owner,
+            generation: 0,
+        },
         None,
     )
     .await
+}
+
+/// Who a reconciliation delivers for: the profile's owner (none without a
+/// coordinator) and the generation of the session's target the pass took.
+#[derive(Clone, Copy)]
+struct DeliveryOwner<'a> {
+    profile: Option<&'a ProfileLogin>,
+    generation: u64,
 }
 
 async fn reconcile_credentials_observed(
@@ -3479,9 +3621,13 @@ async fn reconcile_credentials_observed(
     access: &LoginAccess,
     canonical_login: (&CredentialSnapshot, &[u8]),
     actions: &mut Vec<CredentialSyncAction>,
-    owner: Option<&ProfileLogin>,
+    delivery: DeliveryOwner<'_>,
     observed: Option<Result<RelayResponsePayload>>,
 ) -> Result<Option<CredentialSnapshot>> {
+    let DeliveryOwner {
+        profile: owner,
+        generation,
+    } = delivery;
     let (canonical, canonical_bytes) = canonical_login;
     let mut session = (match observed {
         Some(reply) => reply.and_then(credential_snapshot),
@@ -3512,6 +3658,7 @@ async fn reconcile_credentials_observed(
                 return Err(login_install_mismatch(
                     owner,
                     target,
+                    generation,
                     canonical_bytes,
                     installed,
                 ));
@@ -3560,6 +3707,7 @@ async fn reconcile_credentials_observed(
                         LoginEnd::PushMismatch => Err(login_install_mismatch(
                             owner,
                             target,
+                            generation,
                             &bytes,
                             pushed.expect("a push precedes a mismatch"),
                         )),
@@ -3669,6 +3817,7 @@ async fn reconcile_credentials_observed(
 fn login_install_mismatch(
     owner: Option<&ProfileLogin>,
     target: &CredentialSyncTarget,
+    generation: u64,
     requested: &[u8],
     observed: CredentialSnapshot,
 ) -> anyhow::Error {
@@ -3687,8 +3836,8 @@ fn login_install_mismatch(
             .rejected
             .lock()
             .expect("rejected logins poisoned")
-            .record_delivery(
-                target,
+            .conclude_delivery(
+                &mj_core::credentials::PassTarget { target, generation },
                 &fingerprint,
                 LoginDeliveryState::Concluded {
                     reason: reason.into(),
@@ -3956,6 +4105,7 @@ mod retired_tests {
                 skills,
                 github: GithubSync::Known(None),
                 slopcop_login: HostSlopcopLogin::SignedOut,
+                generation: 0,
             };
             let (controller, worker) = tokio::io::duplex(65536);
             let mut client =

@@ -19,10 +19,11 @@ pub mod custody_machine;
 mod delivery_machine;
 mod locking;
 pub use delivery_machine::{
-    CompletionFacts, Deferral, IntentFacts, LoginEnd, LoginReply, LoginStep, LoginView,
-    PinnedReading, RecordFacts, RefusalEvidence, RetryDecision, RetryFacts, TargetAdmission,
-    TargetFacts, desired_login, locked_evidence, login_step, ownerless_admission, refusal_verdict,
-    retry_intent, retry_owner, session_admission, session_copy_action, target_admission,
+    CompletionFacts, CurrentTarget, Deferral, DeliveryChange, EntryUpdate, IntentFacts, LoginEnd,
+    LoginReply, LoginStep, LoginView, PinnedReading, RecordFacts, RefusalEvidence, RetryDecision,
+    RetryFacts, Stamped, TargetAdmission, TargetFacts, delivery_entry_update, desired_login,
+    locked_evidence, login_step, ownerless_admission, refusal_verdict, retry_intent, retry_owner,
+    session_admission, session_copy_action, target_admission,
 };
 mod refresh_machine;
 pub use locking::{
@@ -1180,6 +1181,88 @@ pub struct RejectedLogins {
     failures: BTreeMap<String, BTreeMap<u64, LoginFailure>>,
     deliveries: BTreeMap<String, LoginDelivery>,
     held_logins: BTreeMap<String, WorkerView>,
+    /// The one copy of the targets the coordinator consumed last: what every
+    /// pass takes its targets from and what every entry change is judged
+    /// against. `None` before the first.
+    published: Option<Arc<TargetPublication>>,
+}
+
+/// One consumed publication of the credential targets. Each session's stamp is
+/// the generation at which its target took its present value; it carries over
+/// a publication that leaves the target unchanged.
+#[derive(Debug)]
+pub struct TargetPublication {
+    generation: u64,
+    targets: Vec<CredentialSyncTarget>,
+    stamps: BTreeMap<String, u64>,
+}
+
+impl TargetPublication {
+    /// Targets no coordinator consumed (a pass run directly): generation 0.
+    pub fn unpublished(targets: Vec<CredentialSyncTarget>) -> Self {
+        let stamps = targets
+            .iter()
+            .map(|target| (target.session_id.clone(), 0))
+            .collect();
+        Self {
+            generation: 0,
+            targets,
+            stamps,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn targets(&self) -> &[CredentialSyncTarget] {
+        &self.targets
+    }
+
+    /// A target of this publication as a pass holds it. A target the
+    /// publication does not list (a test's) is at generation 0.
+    pub fn pass_target_of<'a>(&self, target: &'a CredentialSyncTarget) -> PassTarget<'a> {
+        PassTarget {
+            target,
+            generation: self.stamps.get(&target.session_id).copied().unwrap_or(0),
+        }
+    }
+
+    /// The session's target and stamp, when it is in this publication.
+    pub fn pass_target(&self, session_id: &str) -> Option<PassTarget<'_>> {
+        let target = self
+            .targets
+            .iter()
+            .find(|target| target.session_id == session_id)?;
+        Some(PassTarget {
+            target,
+            generation: self.stamps[session_id],
+        })
+    }
+}
+
+/// A target as a pass holds it: the target and the generation it was taken at.
+#[derive(Clone, Copy, Debug)]
+pub struct PassTarget<'a> {
+    pub target: &'a CredentialSyncTarget,
+    pub generation: u64,
+}
+
+impl<'a> PassTarget<'a> {
+    /// A target of no consumed publication.
+    pub fn unpublished(target: &'a CredentialSyncTarget) -> Self {
+        Self {
+            target,
+            generation: 0,
+        }
+    }
+
+    fn stamped(&self) -> Stamped<'a, CredentialSyncTarget> {
+        Stamped {
+            target: self.target,
+            generation: self.generation,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1308,6 +1391,8 @@ struct WorkerView {
 #[derive(Debug)]
 struct LoginDelivery {
     target: CredentialSyncTarget,
+    /// The generation `target` was taken at.
+    generation: u64,
     fingerprint: String,
     state: LoginDeliveryState,
     /// A worker that read back a different login already tried this delivery.
@@ -1330,7 +1415,60 @@ impl RejectedLogins {
             .flatten()
     }
 
-    pub fn start_delivery(&mut self, target: &CredentialSyncTarget, fingerprint: &str) {
+    /// The coordinator consumed a publication of the credential targets. It
+    /// is the only way the registry learns whose session each is, and the one
+    /// copy passes take their targets from.
+    pub fn consume_targets(
+        &mut self,
+        targets: Vec<CredentialSyncTarget>,
+    ) -> Arc<TargetPublication> {
+        let previous = self.published.as_deref();
+        let generation = previous.map_or(1, |previous| previous.generation + 1);
+        let stamps = targets
+            .iter()
+            .map(|target| {
+                let stamp = previous
+                    .and_then(|previous| previous.pass_target(&target.session_id))
+                    .filter(|held| held.target == target)
+                    .map_or(generation, |held| held.generation);
+                (target.session_id.clone(), stamp)
+            })
+            .collect();
+        let publication = Arc::new(TargetPublication {
+            generation,
+            targets,
+            stamps,
+        });
+        self.published = Some(publication.clone());
+        publication
+    }
+
+    /// Whether `pass` may make `change` to its session's entry:
+    /// [`delivery_entry_update`], the one rule.
+    fn may_change(&self, change: DeliveryChange, pass: &PassTarget<'_>) -> bool {
+        let current = match &self.published {
+            None => CurrentTarget::Unknown,
+            Some(published) => published
+                .pass_target(&pass.target.session_id)
+                .map_or(CurrentTarget::NotTarget, |current| {
+                    CurrentTarget::Target(current.stamped())
+                }),
+        };
+        let entry = self
+            .deliveries
+            .get(&pass.target.session_id)
+            .map(|delivery| Stamped {
+                target: &delivery.target,
+                generation: delivery.generation,
+            });
+        delivery_entry_update(change, entry, current, pass.stamped()) == EntryUpdate::Replace
+    }
+
+    pub fn start_delivery(&mut self, pass: &PassTarget<'_>, fingerprint: &str) {
+        if !self.may_change(DeliveryChange::Register, pass) {
+            return;
+        }
+        let target = pass.target;
         let state = if self.held_login_fingerprint(&target.profile_id, &target.session_id)
             == Some(fingerprint)
         {
@@ -1343,6 +1481,7 @@ impl RejectedLogins {
             .get(&target.session_id)
             .is_some_and(|delivery| {
                 delivery.target == *target
+                    && delivery.generation == pass.generation
                     && delivery.fingerprint == fingerprint
                     && delivery.mismatch.is_some()
             })
@@ -1350,9 +1489,55 @@ impl RejectedLogins {
         {
             return;
         }
-        self.record_delivery(target, fingerprint, state, None);
+        self.put_delivery(pass, fingerprint, state, None);
     }
 
+    /// The pass has no login to deliver to this session (the profile syncs no
+    /// login file). The session's entry is replaced even when it belongs to
+    /// another profile the session has left, so a wait that reads it for that
+    /// profile ends.
+    pub fn settle_delivery(&mut self, pass: &PassTarget<'_>, reason: String) {
+        if self.may_change(DeliveryChange::Register, pass) {
+            self.put_delivery(pass, "", LoginDeliveryState::Concluded { reason }, None);
+        }
+    }
+
+    /// A pass records what became of its own delivery, with the worker's
+    /// read-back when the worker rejected it. An entry that is no longer the
+    /// pass's is left alone.
+    pub fn conclude_delivery(
+        &mut self,
+        pass: &PassTarget<'_>,
+        fingerprint: &str,
+        state: LoginDeliveryState,
+        mismatch: Option<CredentialSnapshot>,
+    ) {
+        if self.may_change(DeliveryChange::Conclude, pass) {
+            self.put_delivery(pass, fingerprint, state, mismatch);
+        }
+    }
+
+    fn put_delivery(
+        &mut self,
+        pass: &PassTarget<'_>,
+        fingerprint: &str,
+        state: LoginDeliveryState,
+        mismatch: Option<CredentialSnapshot>,
+    ) {
+        self.deliveries.insert(
+            pass.target.session_id.clone(),
+            LoginDelivery {
+                target: pass.target.clone(),
+                generation: pass.generation,
+                fingerprint: fingerprint.to_owned(),
+                state,
+                mismatch,
+            },
+        );
+    }
+
+    /// Replaces the entry whatever it is, at generation 0. Production changes
+    /// an entry only through the methods above; this is for fixtures.
     pub fn record_delivery(
         &mut self,
         target: &CredentialSyncTarget,
@@ -1360,14 +1545,11 @@ impl RejectedLogins {
         state: LoginDeliveryState,
         mismatch: Option<CredentialSnapshot>,
     ) {
-        self.deliveries.insert(
-            target.session_id.clone(),
-            LoginDelivery {
-                target: target.clone(),
-                fingerprint: fingerprint.to_owned(),
-                state,
-                mismatch,
-            },
+        self.put_delivery(
+            &PassTarget::unpublished(target),
+            fingerprint,
+            state,
+            mismatch,
         );
     }
 
@@ -1434,14 +1616,19 @@ impl RejectedLogins {
         self.retain_held_logins(exists);
     }
 
+    /// A pass records on its own entry that its delivery ended, keeping what
+    /// the entry saved (a rejected install). An entry that is no longer the
+    /// pass's is left alone.
     pub fn end_delivery(
         &mut self,
-        target: &CredentialSyncTarget,
+        pass: &PassTarget<'_>,
         fingerprint: Option<&str>,
         reason: String,
     ) {
-        if let Some(delivery) = self.deliveries.get_mut(&target.session_id)
-            && delivery.target == *target
+        if !self.may_change(DeliveryChange::Conclude, pass) {
+            return;
+        }
+        if let Some(delivery) = self.deliveries.get_mut(&pass.target.session_id)
             && fingerprint.is_none_or(|fingerprint| delivery.fingerprint == fingerprint)
         {
             delivery.state = LoginDeliveryState::Concluded { reason };
