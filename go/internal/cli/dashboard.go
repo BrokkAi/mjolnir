@@ -23,12 +23,19 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -120,7 +127,45 @@ func (s *startupSession) ready(now time.Time) bool {
 // equal on the first key and creation time decides, which is the intended
 // fallback rather than an accident.
 func startupSessionChoice(workspaceID *string, sessions []*core.SessionRecord, activityAtMs func(string) (uint64, bool)) *string {
-	panic("unported: mj-cli/src/dashboard.rs startup_session_choice")
+	// Rust's `.unwrap_or(0)`: a session with no recorded activity ranks 0.
+	activity := func(id string) uint64 {
+		if at, ok := activityAtMs(id); ok {
+			return at
+		}
+		return 0
+	}
+	var best *core.SessionRecord
+	for _, session := range sessions {
+		if workspaceID == nil || session.WorkspaceID != *workspaceID ||
+			!session.State.IsActive() ||
+			// A failed target has no worker: opening it is a decision for
+			// the person, not a place to start.
+			session.State == core.SessionStateError {
+			continue
+		}
+		if best == nil {
+			best = session
+			continue
+		}
+		order := cmp.Compare(activity(session.ID), activity(best.ID))
+		if order == 0 {
+			// compare_by_creation orders oldest first, so the newer of the
+			// two is the greater under max_by.
+			order = session.CompareByCreation(best)
+		}
+		if order == 0 {
+			order = cmp.Compare(session.ID, best.ID)
+		}
+		// Rust's max_by keeps the later of equal elements.
+		if order >= 0 {
+			best = session
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	id := best.ID
+	return &id
 }
 
 // animationTick is the fastest activity animation; individual styles
@@ -218,7 +263,45 @@ var lastQuitTimings struct {
 // runtimeShutdownStarted is when `main` began shutting the runtime down,
 // which ends the teardown step.
 func logQuitTimings(runtimeShutdownStarted time.Time) {
-	panic("unported: mj-cli/src/dashboard.rs log_quit_timings")
+	lastQuitTimings.mu.Lock()
+	timings := lastQuitTimings.timings
+	lastQuitTimings.timings = nil
+	lastQuitTimings.mu.Unlock()
+	if timings == nil {
+		return
+	}
+	// saturating_duration_since: a step that ended before it began is zero.
+	ms := func(from, to time.Time) int64 { return max(to.Sub(from), 0).Milliseconds() }
+	exitedAt := time.Now()
+	startedAt := timings.loopEndedAt
+	if timings.requestedAt != nil {
+		startedAt = *timings.requestedAt
+	}
+	cleanupStarted := timings.savesStartedAt
+	if timings.sessionManagerStartedAt.Before(cleanupStarted) {
+		cleanupStarted = timings.sessionManagerStartedAt
+	}
+	cleanupFinished := timings.savesFinishedAt
+	if timings.sessionManagerFinishedAt.After(cleanupFinished) {
+		cleanupFinished = timings.sessionManagerFinishedAt
+	}
+	slog.Info("the dashboard exited",
+		"total_ms", ms(startedAt, exitedAt),
+		"pending_writes_ms", ms(startedAt, timings.loopEndedAt),
+		"detach_count_ms", ms(timings.loopEndedAt, timings.autoAfkStartedAt),
+		"auto_afk_ms", ms(timings.autoAfkStartedAt, timings.autoAfkFinishedAt),
+		"terminal_restore_ms", ms(timings.autoAfkFinishedAt, timings.savesStartedAt),
+		"final_saves_ms", ms(timings.savesStartedAt, timings.savesFinishedAt),
+		"session_manager_ms", ms(timings.sessionManagerStartedAt, timings.sessionManagerFinishedAt),
+		"cleanup_ms", ms(cleanupStarted, cleanupFinished),
+		"dashboard_drop_ms", ms(timings.dashboardDropStartedAt, timings.dashboardDropFinishedAt),
+		"attachment_shutdown_ms", timings.attachmentShutdown.Milliseconds(),
+		"detach_connect_ms", timings.detachConnect.Milliseconds(),
+		"detach_request_ms", timings.detachRequest.Milliseconds(),
+		"teardown_ms", ms(timings.returnedAt, runtimeShutdownStarted),
+		"runtime_shutdown_ms", ms(runtimeShutdownStarted, exitedAt),
+		"quit_requested", timings.requestedAt != nil,
+	)
 }
 
 // recordAttachmentTeardown records main's sequential attachment teardown in
@@ -237,8 +320,34 @@ func recordAttachmentTeardown(dashboardDropFinishedAt time.Time, attachmentShutd
 // finishShutdownSave bounds acknowledgements, not the daemon's accepted
 // mutation. A timeout must report uncertain durability and must not replay
 // the mutation.
+//
+// Rust's timeout_at drops the save future when the deadline passes. Here the
+// save's context is cancelled only once the timeout has been decided, so a
+// save that returns the context's error cannot pass for an acknowledgement
+// failure; the save is told to stop, and its result is ignored.
 func finishShutdownSave(label string, deadline time.Time, save func(ctx context.Context) error) error {
-	panic("unported: mj-cli/src/dashboard.rs finish_shutdown_save")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- save(ctx) }()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	var result error
+	select {
+	case result = <-done:
+	case <-timer.C:
+		// timeout_at polls the save first, so a save that finished with the
+		// deadline wins.
+		select {
+		case result = <-done:
+		default:
+			return fmt.Errorf("The daemon did not acknowledge %s before exit; the save may still complete", label)
+		}
+	}
+	if result != nil {
+		return fmt.Errorf("Could not save %s before exit: %w", label, result)
+	}
+	return nil
 }
 
 // activeDashboardImport is the import task the dashboard is running.
@@ -528,7 +637,12 @@ func materializedProjectionFromSession(materialized core.MaterializedSession) ma
 // materializedProjectionFromSnapshot is Rust's
 // `From<ManagedSessionSnapshot>`.
 func materializedProjectionFromSnapshot(snapshot core.ManagedSessionSnapshot) materializedProjection {
-	panic("unported: mj-cli/src/dashboard.rs From<ManagedSessionSnapshot> for MaterializedProjection")
+	// The assessment is shared (Rust clones the Arc), not copied.
+	var assessment *core.TurnAssessment
+	if operational := snapshot.Operational.Get(); operational != nil {
+		assessment = operational.Assessment
+	}
+	return materializedProjection{materialized: snapshot.Materialized, assessment: assessment}
 }
 
 // queuedMaterializedProjection is a projection waiting behind the one in
@@ -543,14 +657,45 @@ type queuedMaterializedProjection struct {
 // in flight and hands it back; otherwise it replaces the queued one unless
 // that one is newer, and answers nil.
 func enqueueMaterializedProjection(inFlight map[string]struct{}, pending map[string]queuedMaterializedProjection, projection materializedProjection, viewedThroughEventOrdinal uint64) *queuedMaterializedProjection {
-	panic("unported: mj-cli/src/dashboard.rs enqueue_materialized_projection")
+	sessionID := projection.materialized.SessionID
+	if _, running := inFlight[sessionID]; running {
+		queued, exists := pending[sessionID]
+		if !exists || projection.materialized.AppliedEventOrdinal >= queued.projection.materialized.AppliedEventOrdinal {
+			pending[sessionID] = queuedMaterializedProjection{projection: projection, viewedThroughEventOrdinal: viewedThroughEventOrdinal}
+		}
+		return nil
+	}
+	inFlight[sessionID] = struct{}{}
+	return &queuedMaterializedProjection{projection: projection, viewedThroughEventOrdinal: viewedThroughEventOrdinal}
 }
 
 // launchRepositoryTopLevel is the top level of the Git worktree `mj` was
 // started in, or nil outside one. The new-session wizard offers it as the
 // local project. Blocking: run it off the loop.
 func launchRepositoryTopLevel() *string {
-	panic("unported: mj-cli/src/dashboard.rs launch_repository_top_level")
+	placement, err := core.DaemonConfigLoadPlacement(core.ConfigPath())
+	if err != nil || placement.Runtime == core.DaemonRuntimeSsh {
+		return nil
+	}
+	directory, err := os.Getwd()
+	if err != nil {
+		return nil
+	}
+	// Standard input is empty and standard error is not the terminal's.
+	command := exec.Command("git", "rev-parse", "--show-toplevel")
+	command.Dir = directory
+	output, err := core.RunWithInput(command, nil)
+	if err != nil || !output.Status.Success() {
+		return nil
+	}
+	if !utf8.Valid(output.Stdout) {
+		return nil
+	}
+	topLevel := strings.TrimSpace(string(output.Stdout))
+	if topLevel == "" {
+		return nil
+	}
+	return &topLevel
 }
 
 // dashboardGo is the fast-start mode a dashboard opens in, and whether it
@@ -790,13 +935,43 @@ type loadedDashboard struct {
 // loadedDashboardFromDaemon builds the dashboard's starting state from what
 // the daemon read from the store and its atomic runtime publication.
 func loadedDashboardFromDaemon(workspaceID, clientID string, workspaces []core.WorkspaceRecord, startup client.DashboardStartup) loadedDashboard {
-	panic("unported: mj-cli/src/dashboard.rs LoadedDashboard::from_daemon")
+	bootstrap := startup.Runtime.IntoReplica()
+	metadata := &bootstrap.Projection.Metadata
+	config := metadata.InstalledConfig()
+	// Records and the maps beside them are copy-on-write snapshots, so
+	// taking them is Rust's clone.
+	state := core.NewStateState()
+	state.Sessions = bootstrap.Projection.Records
+	state.Subagents = bootstrap.Projection.Subagents
+	state.EnvironmentOwners = bootstrap.Projection.EnvironmentOwners
+	state.OperatorPresence = metadata.OperatorPresence
+	state.MountHistory = startup.Metadata.MountHistory
+	state.ContainerSizes = startup.Metadata.ContainerSizes
+	state.ApplyLaunchPreferences(core.LaunchPreferences{
+		LastSubagentPolicies: maps.Clone(metadata.LastSubagentPolicies),
+		LastOracleChoices:    maps.Clone(metadata.LastOracleChoices),
+	})
+	launchRecency := slices.Clone(*metadata.LaunchRecency.Get())
+	return loadedDashboard{
+		workspaceID:         workspaceID,
+		clientID:            clientID,
+		controller:          controller.Controller{Config: config, State: state},
+		bootstrap:           bootstrap,
+		workspaces:          workspaces,
+		layouts:             startup.PaneSizes,
+		conversationLayouts: startup.ConversationLayouts,
+		queuedPrompts:       startup.QueuedPrompts,
+		launchRecency:       launchRecency,
+	}
 }
 
 // background is the color the dashboard's first frame paints behind
 // everything.
 func (l *loadedDashboard) background() chat.Color {
-	panic("unported: mj-cli/src/dashboard.rs LoadedDashboard::background")
+	theme := chat.EffectiveTheme(l.controller.Config.Theme)
+	var background chat.Color
+	chat.WithTheme(theme, func() { background = chat.ThemePalette().Background })
+	return background
 }
 
 // terminalEvent is one terminal input as crossterm's EventStream yields it:
@@ -826,7 +1001,16 @@ type dashboardScreen struct {
 
 // enterDashboardScreen takes the terminal (DashboardScreen::enter).
 func enterDashboardScreen() (*dashboardScreen, error) {
-	panic("unported: mj-cli/src/dashboard.rs DashboardScreen::enter")
+	terminal, err := terminalGuardEnter()
+	if err != nil {
+		return nil, err
+	}
+	// Rust opens crossterm's EventStream here. Its replacement, the Charm
+	// input reader, is owned by terminalGuard (main.go) and has no accessor
+	// yet. A screen without input would leave the loop waiting on nothing
+	// for ever, so refuse it visibly and give the terminal back.
+	terminal.close()
+	return nil, errTerminalNotPorted
 }
 
 // detachReadFrontier: background events in a warm, hidden chat have not
