@@ -211,11 +211,11 @@ func (s *Sender[R, W]) Phase1WithHello(ctx context.Context, destination HelloAck
 // Phase 2, the cutover. The fence on A is cleared and A restarted on any
 // failure before B's activation commit. When the outcome of the commit is
 // unknown, A stays fenced.
-func (s *Sender[R, W]) Phase2(ctx context.Context, phase1 Phase1, hooks *CutoverHooks) (SenderOutcome, error) {
+func (s *Sender[R, W]) Phase2(ctx context.Context, phase1 Phase1, hooks CutoverHooks) (SenderOutcome, error) {
 	panic("unported: mj-controller/src/migrate/transfer/sender.rs Sender::phase2")
 }
 
-func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks *CutoverHooks, state *cutoverState) (CommitPublication, error) {
+func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks CutoverHooks, state *cutoverState) (CommitPublication, error) {
 	panic("unported: mj-controller/src/migrate/transfer/sender.rs Sender::cutover")
 }
 
@@ -279,7 +279,7 @@ func uncertain(errorArg error) error {
 }
 
 // Undo the cutover on A after a failure that happened before B committed.
-func senderRestoreSource(ctx context.Context, hooks *CutoverHooks, state *cutoverState, errorArg error) error {
+func senderRestoreSource(ctx context.Context, hooks CutoverHooks, state *cutoverState, errorArg error) error {
 	panic("unported: mj-controller/src/migrate/transfer/sender.rs restore_source")
 }
 
@@ -350,6 +350,6 @@ func scanLayoutVisit(root string, relative string, scope TransferScope, include 
 }
 
 // Run both phases in order.
-func RunMigrationSender(ctx context.Context, plan SenderPlan, reader io.Reader, writer io.Writer, hooks *CutoverHooks) (SenderOutcome, error) {
+func RunMigrationSender(ctx context.Context, plan SenderPlan, reader io.Reader, writer io.Writer, hooks CutoverHooks) (SenderOutcome, error) {
 	panic("unported: mj-controller/src/migrate/transfer/sender.rs run_migration_sender")
 }

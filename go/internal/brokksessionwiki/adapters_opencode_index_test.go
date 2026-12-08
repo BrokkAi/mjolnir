@@ -44,6 +44,14 @@ func ocIndexOpen(t testing.TB) *store.Connection {
 }
 
 // ocRFC3339 is chrono's `DateTime::to_rfc3339` for a whole-second UTC time.
+// ocMkdirParent is `create_dir_all(path.parent())`.
+func ocMkdirParent(t testing.TB, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func ocRFC3339(millis int64) string {
 	return ocTestMillis(millis).Format("2006-01-02T15:04:05-07:00")
 }
@@ -52,6 +60,7 @@ func TestBoundedSyncUsesActivityDatesInsteadOfSchemaTaggedTokens(t *testing.T) {
 	dir := t.TempDir()
 	data := filepath.Join(dir, "data")
 	db := filepath.Join(data, "opencode/opencode.db")
+	ocMkdirParent(t, db) // std::fs::create_dir_all(db.parent())
 	source := ocTestOpen(t, db)
 	ocTestExec(t, source, ocTestV2(t))
 	ocTestExec(t, source, "INSERT INTO session_v2 VALUES('recent',NULL,'p','/work','Recent',1800000060000,1800000060000)")
@@ -95,6 +104,7 @@ func TestFullAndBoundedSyncRefreshShellCompletionFromTheMessageWatermark(t *test
 		dir := t.TempDir()
 		data := filepath.Join(dir, "data")
 		db := filepath.Join(data, "opencode/opencode.db")
+		ocMkdirParent(t, db) // std::fs::create_dir_all(db.parent())
 		source := ocTestOpen(t, db)
 		ocTestExec(t, source, ocTestV2(t))
 		ocTestExec(t, source,
@@ -231,6 +241,9 @@ func TestTheV2PrereleaseDatabaseIsNotReadAsAV1Channel(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	dir := filepath.Join(home, "share", "opencode")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ocNextV1DB(t, filepath.Join(dir, "opencode.db"), "ses_main", "add retry to the client")
 	// OpenCode 2.1.1 adds the v2 tables to `opencode.db` next to the v1 ones,
 	// so the layout alone does not tell the two files apart.
@@ -251,6 +264,9 @@ func TestAV1DatabaseNamedOpencodeNextIsStillRead(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	dir := filepath.Join(home, "share", "opencode")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ocNextV1DB(t, filepath.Join(dir, "opencode.db"), "ses_main", "add retry to the client")
 	ocNextV1DB(t, filepath.Join(dir, "opencode-next.db"), "ses_channel", "rename the flag")
 
@@ -324,6 +340,7 @@ func TestPartialSQLDiscoveryPreservesLiveSessionsAndCleanDeletionStillArchives(t
 		home := filepath.Join(dir, "data")
 		db := filepath.Join(home, "opencode/opencode.db")
 		cache := filepath.Join(dir, "cache")
+		ocMkdirParent(t, db) // std::fs::create_dir_all(db.parent())
 		conn := ocTestOpen(t, db)
 		ocTestExec(t, conn, ocTestV2(t))
 		ocTestExec(t, conn, ocTestV1(t))
@@ -388,6 +405,7 @@ func TestSwitchingSchemaWithIdenticalTimestampsRefreshesContentAndPreservesIdent
 	home := filepath.Join(dir, "data")
 	db := filepath.Join(home, "opencode/opencode.db")
 	cache := filepath.Join(dir, "cache")
+	ocMkdirParent(t, db) // std::fs::create_dir_all(db.parent())
 	conn := ocTestOpen(t, db)
 	ocTestExec(t, conn, ocTestV1(t))
 	ocCLISync(t, home, db, cache)
@@ -437,6 +455,7 @@ func TestNativeMigrationStateAllowsArchivalOfDeletedV2Sessions(t *testing.T) {
 	home := filepath.Join(dir, "data")
 	db := filepath.Join(home, "opencode/opencode.db")
 	cache := filepath.Join(dir, "cache")
+	ocMkdirParent(t, db) // std::fs::create_dir_all(db.parent())
 	conn := ocTestOpen(t, db)
 	ocTestExec(t, conn, ocTestV1(t))
 	ocTestExec(t, conn, ocTestV2(t))

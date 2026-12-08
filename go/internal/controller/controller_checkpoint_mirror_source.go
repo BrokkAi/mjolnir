@@ -5,6 +5,11 @@
 package controller
 
 import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -17,19 +22,332 @@ type preparedMirrorArchive struct {
 }
 
 func (c *Controller) mirrorRepositoryTemplates(session *core.SessionRecord, manifest *checkpoint.Manifest, missing []string) (string, []core.RepositoryMetadata, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/mirror_source.rs Controller::mirror_repository_templates")
+	checkout, err := c.State.Checkout(session.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	type destination struct {
+		id                  string
+		relativeDestination string
+		baseCommit          string
+	}
+	var primary string
+	var destinations []destination
+	projectDirectory, hasProjectDirectory := checkout.ProjectDirectory()
+	if hasProjectDirectory {
+		name, ok := core.HostPathFileName(projectDirectory)
+		if !ok {
+			return "", nil, errors.New("checkout has no directory name")
+		}
+		base := ""
+		if worktree := checkout.ManagedWorktree(); worktree != nil && worktree.BaseCommit != nil {
+			base = *worktree.BaseCommit
+		}
+		primary = HostCheckoutRepository
+		destinations = []destination{{id: HostCheckoutRepository, relativeDestination: name, baseCommit: base}}
+	} else {
+		bundle := session.ProjectBundle(&c.Config)
+		if bundle == nil {
+			return "", nil, errors.New("session bundle is missing")
+		}
+		for _, repository := range bundle.Repositories {
+			destinations = append(destinations, destination{id: repository.ID, relativeDestination: repository.Destination})
+		}
+		primary = bundle.PrimaryRepo
+	}
+	primaryMissing := false
+	if bundle := session.ProjectBundle(&c.Config); bundle != nil {
+		primaryMissing = slices.Contains(missing, bundle.PrimaryRepo)
+	}
+	plain := isPlainProjectDirectory(session)
+	_, borrowed := manifest.Git.(core.GitCaptureBorrowed)
+	repositories := []core.RepositoryMetadata{}
+	for _, entry := range destinations {
+		if slices.Contains(missing, entry.id) {
+			continue
+		}
+		if entry.id == HostCheckoutRepository && primaryMissing && hasProjectDirectory {
+			continue
+		}
+		if !manifest.HistoryOnly && !plain {
+			if borrowed {
+				continue
+			}
+			var covered bool
+			if _, retained := manifest.RetainedCheckouts[entry.id]; retained {
+				covered = true
+			} else if len(manifest.RepositoriesCovered) == 0 {
+				covered = entry.id == primary
+			} else {
+				covered = slices.Contains(manifest.RepositoriesCovered, entry.id)
+			}
+			if !covered {
+				continue
+			}
+		}
+		_, retained := manifest.RetainedCheckouts[entry.id]
+		repositories = append(repositories, core.RepositoryMetadata{
+			ID:                     entry.id,
+			RelativeDestination:    entry.relativeDestination,
+			CheckoutSubdirectory:   nil,
+			Origin:                 "",
+			PushURLs:               nil,
+			RemoteWorkspace:        false,
+			PlainDirectory:         plain,
+			BaseCommit:             entry.baseCommit,
+			HeadCommit:             "",
+			Branch:                 nil,
+			ReviewRefsMetadataOnly: retained,
+			ReviewBaselineRef:      nil,
+			SavedRefs:              nil,
+			StashStack:             nil,
+			GitOperation:           nil,
+			OriginDelta:            nil,
+		})
+	}
+	if manifest.HistoryOnly {
+		for index := range repositories {
+			template := &repositories[index]
+			id := template.ID
+			if template.ID == HostCheckoutRepository {
+				bundle := session.ProjectBundle(&c.Config)
+				if bundle == nil {
+					return "", nil, errors.New("session bundle is missing")
+				}
+				id = bundle.PrimaryRepo
+			}
+			source, found, err := historyOnlyMirrorSource(session, &c.Config, id)
+			if err != nil {
+				return "", nil, err
+			}
+			if found {
+				template.Origin = source.FetchURL
+				template.PushURLs = source.PushURLs
+			}
+			template.ReviewRefsMetadataOnly = true
+		}
+	}
+	return primary, repositories, nil
+}
+
+// The native session id a mirror archive records: the worker's evidence when
+// it reported any, else the record's. Legacy workers omit evidence, so their
+// record has no barrier guarantee.
+func mirrorArchiveNativeSessionID(record *core.SessionRecord, fields *core.SyncWorkerFields) string {
+	if fields != nil && fields.NativeUseEvidence != nil {
+		return fields.NativeUseEvidence.NativeSessionID
+	}
+	if record.NativeSessionID != nil {
+		return *record.NativeSessionID
+	}
+	return ""
 }
 
 func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection *restoreSelection, convertingRaw bool, conversionSource *core.NetworkGitSource, syncExclusion *core.ProjectMemorySyncGuard) (preparedMirrorArchive, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/mirror_source.rs Controller::prepare_mirror_archive")
+	mirror, ok := selection.Source.(restoreSourceMirror)
+	if !ok {
+		return preparedMirrorArchive{}, errors.New("selected recovery copy is not a mirror")
+	}
+	generation := mirror.value
+	verified := selection.Mirror
+	if verified == nil {
+		return preparedMirrorArchive{}, errors.New("selected mirror was not verified")
+	}
+	manifest := verified.Manifest()
+	layout := core.CurrentDataLayout()
+	if selection.MirrorFields == nil {
+		return preparedMirrorArchive{}, errors.New("selected mirror fields were not verified")
+	}
+	prepared, err := prepareMirrorCanonicalWithFields(record.ID, *selection.MirrorFields)
+	if err != nil {
+		return preparedMirrorArchive{}, err
+	}
+	primary, repositories, err := c.mirrorRepositoryTemplates(record, manifest, selection.MissingRepositories)
+	if err != nil {
+		return preparedMirrorArchive{}, err
+	}
+	if conversionSource != nil {
+		for index := range repositories {
+			if repositories[index].ID == primary {
+				repositories[index].Origin = conversionSource.FetchURL
+				repositories[index].PushURLs = slices.Clone(conversionSource.PushURLs)
+				break
+			}
+		}
+	}
+	session := core.SessionManifest{
+		ID:              record.ID,
+		Title:           record.Title,
+		HarnessKind:     record.HarnessKind,
+		ProfileID:       record.LastProfile,
+		NativeSessionID: mirrorArchiveNativeSessionID(record, selection.MirrorFields),
+		CreatedAt:       record.CreatedAt,
+		CheckpointedAt:  generation.PublishedAt,
+		HelVersion:      core.PackageVersion,
+		RelayVersion:    core.PackageVersion,
+		AdapterVersion:  "acp-v1",
+	}
+	target := core.TargetManifest{
+		TemplateID: record.TargetTemplateID,
+		TargetKind: "mirror",
+		Details:    map[string]string{},
+	}
+	var mappedPrimary *string
+	if convertingRaw && primary == HostCheckoutRepository && !isPlainProjectDirectory(record) {
+		if bundle := record.ProjectBundle(&c.Config); bundle != nil {
+			id := bundle.PrimaryRepo
+			mappedPrimary = &id
+		}
+	}
+	if mappedPrimary != nil {
+		if bundle := record.ProjectBundle(&c.Config); bundle != nil {
+			for _, repository := range bundle.Repositories {
+				if repository.ID != *mappedPrimary {
+					continue
+				}
+				for index := range repositories {
+					if repositories[index].ID == HostCheckoutRepository {
+						repositories[index].RelativeDestination = repository.Destination
+						break
+					}
+				}
+				break
+			}
+		}
+	}
+	bundleManifest := core.BundleManifest{ID: record.BundleID, PrimaryRepository: primary}
+	if mappedPrimary != nil {
+		bundleManifest.PrimaryRepository = *mappedPrimary
+	}
+	frontier := prepared.Canonical.EventFrontier
+	var idMapping *checkpoint.RepositoryIDMapping
+	if mappedPrimary != nil {
+		idMapping = &checkpoint.RepositoryIDMapping{Source: HostCheckoutRepository, Destination: *mappedPrimary}
+	}
+	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, prepared.Canonical, session, target, bundleManifest,
+		repositories, idMapping, layout.MirrorArchiveTempDir())
+	if err != nil {
+		return preparedMirrorArchive{}, err
+	}
+	return preparedMirrorArchive{
+		Archive:             *archive,
+		Mailbox:             prepared.SeedMailbox,
+		WorkerFieldsOrdinal: manifest.WorkerFieldsOrdinal,
+		Frontier:            frontier,
+	}, nil
 }
 
 func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (checkpoint.TransientArchive, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/mirror_source.rs Controller::mirror_repair_archive_selected")
+	layout := core.CurrentDataLayout()
+	if selection.Mirror == nil {
+		return checkpoint.TransientArchive{}, errors.New("selected mirror was not verified")
+	}
+	verified := selection.Mirror.Clone()
+	manifest := *verified.Manifest()
+	if repositoryOnly {
+		if _, borrowed := manifest.Git.(core.GitCaptureBorrowed); borrowed {
+			return checkpoint.TransientArchive{}, errors.New("mirror has no repository payload for checkout repair")
+		}
+		manifest.Files = slices.DeleteFunc(slices.Clone(manifest.Files), func(file checkpoint.ManifestFile) bool {
+			return !strings.HasPrefix(file.Path, "git/")
+		})
+	} else {
+		manifest.Files = slices.DeleteFunc(slices.Clone(manifest.Files), func(file checkpoint.ManifestFile) bool {
+			return !strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
+		})
+	}
+	primary, repositories, err := c.mirrorRepositoryTemplates(record, &manifest, selection.MissingRepositories)
+	if err != nil {
+		return checkpoint.TransientArchive{}, err
+	}
+	canonical := core.CanonicalSessionSnapshot{
+		CommandLedger:       nil,
+		AssessmentState:     nil,
+		NotificationStack:   nil,
+		EventFrontier:       0,
+		EventFrontierDigest: core.EventFrontierGenesisDigest,
+		Session: core.CanonicalSessionState{
+			Execution:        core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle},
+			LastActivityAtMs: nil,
+			SessionTitle:     nil,
+			Configuration:    core.SessionConfiguration{},
+		},
+		Transcript:           []core.CanonicalTranscriptItem{},
+		QueuedPrompts:        []core.CanonicalQueuedPrompt{},
+		Mailbox:              nil,
+		NativeUseEvidence:    nil,
+		PendingPromptContext: nil,
+		UncertainSteering:    nil,
+	}
+	session := core.SessionManifest{
+		ID:              record.ID,
+		Title:           record.Title,
+		HarnessKind:     record.HarnessKind,
+		ProfileID:       record.LastProfile,
+		NativeSessionID: mirrorArchiveNativeSessionID(record, selection.MirrorFields),
+		CreatedAt:       record.CreatedAt,
+		CheckpointedAt:  generation.PublishedAt,
+		HelVersion:      core.PackageVersion,
+		RelayVersion:    core.PackageVersion,
+		AdapterVersion:  "acp-v1",
+	}
+	target := core.TargetManifest{
+		TemplateID: record.TargetTemplateID,
+		TargetKind: "mirror",
+		Details:    map[string]string{},
+	}
+	bundle := core.BundleManifest{ID: record.BundleID, PrimaryRepository: primary}
+	// The inert canonical is never imported or seeded by partial repair;
+	// the worker consumes only the selected repository or native payload.
+	verified.RetainFiles(func(file *checkpoint.ManifestFile) bool {
+		if repositoryOnly {
+			return strings.HasPrefix(file.Path, "git/")
+		}
+		return strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
+	})
+	templates := []core.RepositoryMetadata{}
+	if repositoryOnly {
+		templates = repositories
+	}
+	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, canonical, session, target, bundle,
+		templates, nil, layout.MirrorArchiveTempDir())
+	if err != nil {
+		return checkpoint.TransientArchive{}, err
+	}
+	return *archive, nil
 }
 
 // Select the stored source while publication is excluded and stage a mirror
 // as the existing archive format. The returned archive owns its temp files.
 func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (core.SessionRecord, *checkpoint.TransientArchive, error) {
-	panic("unported: mj-controller/src/controller/checkpoint/mirror_source.rs Controller::checkpoint_for_export")
+	exported := *record
+	selection, err := selectRestoreSource(&exported, &c.Config, restoreScopeGitOnly, nil)
+	if err != nil {
+		return core.SessionRecord{}, nil, err
+	}
+	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) > 0 {
+		return core.SessionRecord{}, nil, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+	}
+	switch source := selection.Source.(type) {
+	case restoreSourceMirror:
+		generation := source.value
+		archive, err := c.mirrorRepairArchiveSelected(&exported, &generation, true, &selection)
+		if err != nil {
+			return core.SessionRecord{}, nil, err
+		}
+		exported.Checkpoint = &core.CheckpointMetadata{
+			ArchivePath:   archive.Path,
+			Sha256:        archive.Sha256,
+			CreatedAt:     generation.PublishedAt,
+			EventFrontier: 0,
+		}
+		return exported, &archive, nil
+	case restoreSourceLegacyArchive:
+		checkpointMetadata := source.value
+		exported.Checkpoint = &checkpointMetadata
+		return exported, nil, nil
+	default:
+		exported.Checkpoint = nil
+		return exported, nil, nil
+	}
 }

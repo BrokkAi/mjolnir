@@ -1,7 +1,6 @@
 // Port of the tests of mj-server/src/server/tests.rs that reach API handlers
 // other units fill: the background task stop route, the retired quota
-// preferences route and the recovery destroy route. Each skips by name
-// (skipIfUnported) until the handler it needs is ported.
+// preferences route and the recovery destroy route.
 
 package server
 
@@ -172,7 +171,6 @@ func TestBackgroundTaskStopReportsProviderFailureWithoutLeakingDetails(t *testin
 }
 
 func TestRetiredQuotaPreferencesEndpointAcceptsOldAndEmptyRequests(t *testing.T) {
-	defer skipIfUnported(t)
 	options := detachedOptions(t)
 	options.SetLoopbackToken("terminal-test-token")
 	app := serve(options)
@@ -185,7 +183,6 @@ func TestRetiredQuotaPreferencesEndpointAcceptsOldAndEmptyRequests(t *testing.T)
 }
 
 func TestTerminalRecoveryDestroyRefusesDuringDrainBeforeDispatch(t *testing.T) {
-	defer skipIfUnported(t)
 	gate := core.NewGate()
 	options := detachedOptions(t)
 	options.SetLoopbackToken("terminal-test-token")

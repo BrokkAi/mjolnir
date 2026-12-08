@@ -87,7 +87,7 @@ func adoptRecovery(ctx context.Context, state *serverState, r *http.Request) (*R
 	if err != nil {
 		return nil, err
 	}
-	return ndjsonResponse(backend.TerminalAdoptRecovery(request, state.shutdown, state.upgradeGate)), nil
+	return ndjsonResponse(ctx, backend.TerminalAdoptRecovery(request, state.shutdown, state.upgradeGate)), nil
 }
 
 // openLoginTerminal: Json<client.LoginTerminalRequest>; the response carries
@@ -105,7 +105,7 @@ func openLoginTerminal(ctx context.Context, state *serverState, r *http.Request)
 	if err != nil {
 		return nil, err
 	}
-	response := ndjsonResponse(stream)
+	response := ndjsonResponse(ctx, stream)
 	response.Header.Set(client.LoginTerminalIDHeader, id)
 	return response, nil
 }
@@ -169,15 +169,19 @@ func (b *terminalStreamBody) Close() error {
 	return nil
 }
 
-// ndjsonResponse is a streaming response over a terminal stream.
-func ndjsonResponse(stream TerminalStream) *Response {
+// ndjsonResponse is a streaming response over a terminal stream; the stream is
+// closed when the response ends or ctx (the request) does.
+func ndjsonResponse(ctx context.Context, stream TerminalStream) *Response {
 	// Compression can buffer progress and release an admission-owning chunk
 	// before its contents reach the connection writer.
 	response := NewResponse(http.StatusOK)
 	response.Header.Set("Content-Type", "application/x-ndjson")
 	response.Header.Set("Content-Encoding", "identity")
 	body := &terminalStreamBody{stream: stream}
-	body.ctx, body.cancel = context.WithCancel(context.Background())
+	// A client that goes away ends the request context, which wakes the body
+	// waiting for the stream: dropping the Rust response body is what ends the
+	// work behind it.
+	body.ctx, body.cancel = context.WithCancel(ctx)
 	response.Body = body
 	response.Stream = true
 	response.AbortOnReadError = true

@@ -1328,6 +1328,8 @@ struct QueueState {
     /// route for them, even before it publishes the target's protocol.
     #[serde(default)]
     peer_mailbox_routed_requests: BTreeSet<String>,
+    #[serde(default)]
+    peer_mailbox_event_keys: BTreeMap<String, String>,
     /// Requests whose `SubmitPeerMailbox` may have reached the target but
     /// whose acceptance is not confirmed. Persisted atomically with
     /// `peer_mailbox_routed_requests` before the frame is written; cleared on
@@ -1366,6 +1368,7 @@ impl Default for QueueState {
             answered_without_ack: BTreeSet::new(),
             peer_accepted_requests: BTreeSet::new(),
             peer_mailbox_routed_requests: BTreeSet::new(),
+            peer_mailbox_event_keys: BTreeMap::new(),
             peer_delivery_unconfirmed: BTreeSet::new(),
             peer_send_in_flight: BTreeSet::new(),
             unconfirmed_send_order: BTreeMap::new(),
@@ -1485,6 +1488,8 @@ enum PeerSendClaim {
 pub struct ClaimedSubagentRequests {
     pub claimed: Vec<String>,
     pub peer_accepted_request_ids: Vec<String>,
+    pub peer_may_have_delivered_request_ids: Vec<String>,
+    pub peer_event_keys: BTreeMap<String, String>,
 }
 
 /// Why a claim could not be answered.
@@ -2768,6 +2773,22 @@ impl SubagentEndpoint {
             })
             .cloned()
             .collect();
+        let peer_may_have_delivered_request_ids = claimed
+            .iter()
+            .filter(|id| {
+                next.peer_accepted_requests.contains(*id)
+                    || next.peer_delivery_unconfirmed.contains(*id)
+            })
+            .cloned()
+            .collect();
+        let peer_event_keys = claimed
+            .iter()
+            .filter_map(|id| {
+                next.peer_mailbox_event_keys
+                    .get(id)
+                    .map(|key| (id.clone(), key.clone()))
+            })
+            .collect();
         if next.claimed_requests != state.claimed_requests {
             self.persist(&mut next)
                 .map_err(ClaimRequestsError::Persist)?;
@@ -2776,13 +2797,15 @@ impl SubagentEndpoint {
         Ok(ClaimedSubagentRequests {
             claimed,
             peer_accepted_request_ids,
+            peer_may_have_delivered_request_ids,
+            peer_event_keys,
         })
     }
 
     /// Durably commit this request to the mailbox route before the first
     /// `SubmitPeerMailbox` byte is written. The caller holds the peer-send
     /// guard, so no daemon claim can race this write.
-    fn commit_peer_mailbox_route(&self, request_id: &str) -> Result<()> {
+    fn commit_peer_mailbox_route(&self, request_id: &str, event_key: &str) -> Result<()> {
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
         anyhow::ensure!(
             state.requests.contains_key(request_id),
@@ -2793,6 +2816,11 @@ impl SubagentEndpoint {
             .peer_mailbox_routed_requests
             .insert(request_id.to_owned());
         changed |= next.peer_delivery_unconfirmed.insert(request_id.to_owned());
+        changed |= next
+            .peer_mailbox_event_keys
+            .insert(request_id.to_owned(), event_key.to_owned())
+            .as_deref()
+            != Some(event_key);
         if changed {
             self.persist(&mut next)?;
             *state = next;
@@ -2898,6 +2926,7 @@ impl SubagentEndpoint {
         let removed = next.requests.remove(request_id).is_some();
         remove_unconfirmed_send(&mut next, request_id);
         let removed_route = next.peer_mailbox_routed_requests.remove(request_id);
+        next.peer_mailbox_event_keys.remove(request_id);
         let removed_unconfirmed = next.peer_delivery_unconfirmed.remove(request_id);
         let removed_review = next.pending_local_review_requests.remove(request_id);
         if removed
@@ -2938,11 +2967,6 @@ impl SubagentEndpoint {
             return Ok(UnavailableReply::Completed(result));
         }
         if !presence.is_queue_unavailable_now() {
-            let mut next = state.clone();
-            if next.peer_delivery_unconfirmed.remove(request_id) {
-                self.persist(&mut next)?;
-                *state = next;
-            }
             return Ok(UnavailableReply::StillConnected);
         }
         if state.peer_accepted_requests.contains(request_id) {
@@ -2951,12 +2975,10 @@ impl SubagentEndpoint {
         let seconds = presence.queue_unavailable_seconds();
         let claimed = state.claimed_requests.contains(request_id);
         let answered = state.answered_without_ack.contains(request_id);
-        // The explicit refusal resolves the delivery uncertainty: no target
-        // accepted the event, so only a daemon claim or a previous answer
-        // still forbids withdrawal.
+        // A retry refusal cannot resolve an earlier lost acknowledgement.
         let mut next = state.clone();
-        let mut changed = next.peer_delivery_unconfirmed.remove(request_id);
-        if claimed || answered {
+        let mut changed = false;
+        if claimed || answered || next.peer_delivery_unconfirmed.contains(request_id) {
             changed |= next.answered_without_ack.insert(request_id.to_owned());
             if changed {
                 self.persist(&mut next)?;
@@ -2968,6 +2990,7 @@ impl SubagentEndpoint {
         let removed = next.requests.remove(request_id).is_some();
         remove_unconfirmed_send(&mut next, request_id);
         let removed_route = next.peer_mailbox_routed_requests.remove(request_id);
+        next.peer_mailbox_event_keys.remove(request_id);
         let removed_review = next.pending_local_review_requests.remove(request_id);
         if changed
             || removed
@@ -3069,6 +3092,12 @@ impl SubagentEndpoint {
                     }
                 },
             };
+            let prior_unconfirmed = self
+                .state
+                .lock()
+                .expect("sub-agent queue lock poisoned")
+                .peer_delivery_unconfirmed
+                .contains(request_id);
             let attempt = PeerSendAttempt {
                 request_id,
                 send: &plan.send,
@@ -3078,7 +3107,7 @@ impl SubagentEndpoint {
                 &attempt.send.target,
                 &attempt.send.event,
                 attempt.after_event_keys,
-                || self.commit_peer_mailbox_route(request_id),
+                || self.commit_peer_mailbox_route(request_id, &attempt.send.event_key),
             )
             .await;
             match outcome {
@@ -3096,10 +3125,10 @@ impl SubagentEndpoint {
                 Ok(super::peer_client::PeerSubmitOutcome::ExplicitFallback {
                     target_refused: true,
                 }) => {
-                    // The target proved it never accepted the committed event;
-                    // only the delivery uncertainty is cleared, the mailbox
-                    // route stays for the daemon's catch-up.
-                    self.clear_peer_delivery_unconfirmed(request_id)?;
+                    // A refusal cannot disprove an earlier unconfirmed send.
+                    if !prior_unconfirmed {
+                        self.clear_peer_delivery_unconfirmed(request_id)?;
+                    }
                     drop(guard);
                     drop(mutation_guard.take());
                     return self
@@ -3399,7 +3428,7 @@ impl SubagentEndpoint {
                 &resubmit.send.target,
                 &resubmit.send.event,
                 resubmit.after_event_keys,
-                || self.commit_peer_mailbox_route(request_id),
+                || self.commit_peer_mailbox_route(request_id, &resubmit.send.event_key),
             )
             .await;
             match outcome {
@@ -3670,6 +3699,7 @@ impl SubagentEndpoint {
         // admission bound.
         next.peer_accepted_requests.remove(&request_id);
         next.peer_mailbox_routed_requests.remove(&request_id);
+        next.peer_mailbox_event_keys.remove(&request_id);
         next.peer_delivery_unconfirmed.remove(&request_id);
         if next.answered_without_ack.remove(&request_id) {
             next.caller_acknowledged.insert(request_id.clone());
@@ -6929,10 +6959,9 @@ enabled = false
             peer.shutdown();
         }
 
-        /// An explicit refusal of the idempotent resubmit proves the target
-        /// never accepted the first attempt, so Milestone 2's withdrawal runs.
+        /// A refusal of a resubmit cannot resolve the first lost acknowledgement.
         #[tokio::test]
-        async fn explicit_resubmit_refusal_withdraws_the_lost_ack_send() {
+        async fn explicit_resubmit_refusal_preserves_the_lost_ack_send() {
             let pair = WorkerPair::new(INSTANCE);
             let mut peer = TestPeer::spawn(
                 pair.child_root.clone(),
@@ -6948,14 +6977,17 @@ enabled = false
                 start_call(&endpoint, send_request("request-6", CHILD_ID, "keep going")).await;
             let reply = read_reply(read).await;
             served.await.unwrap().unwrap();
-            assert_eq!(reply["accepted"], false, "{reply}");
+            assert_eq!(reply["accepted"], true, "{reply}");
             let payload = reply_payload(&reply);
-            assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+            assert_eq!(
+                payload["status"], "daemon_unavailable_outcome_unknown",
+                "{payload}"
+            );
             {
                 let state = endpoint.state.lock().unwrap();
-                assert!(state.requests.is_empty(), "the safe refusal withdraws");
-                assert!(state.unconfirmed_send_order.is_empty());
-                assert!(state.answered_without_ack.is_empty());
+                assert!(state.requests.contains_key("request-6"));
+                assert!(state.peer_delivery_unconfirmed.contains("request-6"));
+                assert!(state.answered_without_ack.contains("request-6"));
             }
             assert_eq!(
                 peer.next_attempt().await.command_id,
@@ -7405,7 +7437,7 @@ enabled = false
                 _ => panic!("expected the peer slot"),
             };
             endpoint
-                .commit_peer_mailbox_route("claimed-during-send")
+                .commit_peer_mailbox_route("claimed-during-send", &send.event_key)
                 .unwrap();
 
             let direct = endpoint
@@ -7428,6 +7460,7 @@ enabled = false
             let body = crate::worker_runtime::unix::claim_subagent_requests_body(
                 Some(&endpoint),
                 &["claimed-during-send".into()],
+                mj_core::relay::RELAY_PROTOCOL_VERSION,
             );
             match body {
                 RelayResponseBody::Error { error } => {
@@ -7443,6 +7476,18 @@ enabled = false
                 .unwrap();
             assert_eq!(claims.claimed, ["claimed-during-send"]);
             assert_eq!(
+                claims.peer_event_keys.get("claimed-during-send"),
+                Some(&send.event_key)
+            );
+            let stored: QueueState = serde_json::from_slice(
+                &std::fs::read(pair.parent_root.join(SUBAGENT_QUEUE)).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                stored.peer_mailbox_event_keys.get("claimed-during-send"),
+                Some(&send.event_key)
+            );
+            assert_eq!(
                 claims.peer_accepted_request_ids,
                 ["claimed-during-send"],
                 "the committed route travels with the claim"
@@ -7450,13 +7495,48 @@ enabled = false
             let body = crate::worker_runtime::unix::claim_subagent_requests_body(
                 Some(&endpoint),
                 &["claimed-during-send".into()],
+                mj_core::relay::RELAY_PROTOCOL_VERSION,
             );
+            let old = crate::worker_runtime::unix::claim_subagent_requests_body(
+                Some(&endpoint),
+                &["claimed-during-send".into()],
+                mj_core::relay::RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL - 1,
+            );
+            assert!(
+                !serde_json::to_string(&old)
+                    .unwrap()
+                    .contains("peer_may_have_delivered_request_ids")
+            );
+            assert!(
+                serde_json::to_string(&body)
+                    .unwrap()
+                    .contains("peer_may_have_delivered_request_ids")
+            );
+            assert!(
+                !serde_json::to_string(&old)
+                    .unwrap()
+                    .contains("peer_event_keys")
+            );
+            assert!(
+                serde_json::to_string(&body)
+                    .unwrap()
+                    .contains(&send.event_key)
+            );
+            endpoint
+                .clear_peer_delivery_unconfirmed("claimed-during-send")
+                .unwrap();
+            let refused = endpoint
+                .claim_requests(&["claimed-during-send".into()])
+                .unwrap();
+            assert_eq!(refused.peer_accepted_request_ids, ["claimed-during-send"]);
+            assert!(refused.peer_may_have_delivered_request_ids.is_empty());
             match body {
                 RelayResponseBody::Ok {
                     payload:
                         RelayResponsePayload::SubagentRequestsClaimed {
                             claimed,
                             peer_accepted_request_ids,
+                            ..
                         },
                 } => {
                     assert_eq!(claimed, ["claimed-during-send"]);
@@ -7464,6 +7544,114 @@ enabled = false
                 }
                 other => panic!("expected an atomic claim reply: {other:?}"),
             }
+            endpoint
+                .complete(SubagentToolResult {
+                    request_id: "claimed-during-send".into(),
+                    completed_at_ms: 1,
+                    is_error: false,
+                    message: "done".into(),
+                })
+                .unwrap();
+            let stored: QueueState = serde_json::from_slice(
+                &std::fs::read(pair.parent_root.join(SUBAGENT_QUEUE)).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                !stored
+                    .peer_mailbox_event_keys
+                    .contains_key("claimed-during-send")
+            );
+        }
+
+        #[tokio::test]
+        async fn refused_retry_preserves_prior_lost_ack_evidence() {
+            let pair = WorkerPair::new(INSTANCE);
+            let mut peer = TestPeer::spawn(
+                pair.child_root.clone(),
+                CHILD_ID,
+                vec![PeerStep::AcceptThenDrop, PeerStep::Refuse],
+            )
+            .await;
+            let endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+            let request = send_request("lost-then-refused", CHILD_ID, "keep going");
+            endpoint.enqueue(request.clone()).unwrap();
+            let send = endpoint
+                .local_peer
+                .as_ref()
+                .unwrap()
+                .prepare_send_message(CHILD_ID, "lost-then-refused", "keep going", 7)
+                .unwrap();
+            let first = peer_client::submit_peer_mailbox_with_commit(
+                &send.target,
+                &send.event,
+                &[],
+                || endpoint.commit_peer_mailbox_route("lost-then-refused", &send.event_key),
+            )
+            .await
+            .unwrap();
+            assert_eq!(first, PeerSubmitOutcome::LostAck);
+            let (served, read, _write) = start_call(&endpoint, request).await;
+            peer.next_attempt().await;
+            peer.next_attempt().await;
+            let claim = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match endpoint.claim_requests(&["lost-then-refused".into()]) {
+                        Ok(claim) => break claim,
+                        Err(ClaimRequestsError::PeerSendInFlight(_)) => {
+                            tokio::task::yield_now().await
+                        }
+                        Err(error) => panic!("unexpected claim error: {error:?}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                claim.peer_may_have_delivered_request_ids,
+                ["lost-then-refused"]
+            );
+            assert!(
+                endpoint
+                    .state
+                    .lock()
+                    .unwrap()
+                    .peer_delivery_unconfirmed
+                    .contains("lost-then-refused")
+            );
+            endpoint.complete(done("lost-then-refused")).unwrap();
+            let _ = read_reply(read).await;
+            served.await.unwrap().unwrap();
+            peer.shutdown();
+        }
+
+        #[tokio::test]
+        async fn first_peer_refusal_clears_unconfirmed_delivery() {
+            let pair = WorkerPair::new(INSTANCE);
+            let mut peer =
+                TestPeer::spawn(pair.child_root.clone(), CHILD_ID, vec![PeerStep::Refuse]).await;
+            let endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+            let (served, read, _write) =
+                start_call(&endpoint, send_request("first-refusal", CHILD_ID, "hello")).await;
+            peer.next_attempt().await;
+            let claim = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match endpoint.claim_requests(&["first-refusal".into()]) {
+                        Ok(claim) => break claim,
+                        Err(ClaimRequestsError::PeerSendInFlight(_)) => {
+                            tokio::task::yield_now().await
+                        }
+                        Err(error) => panic!("unexpected claim error: {error:?}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(claim.peer_accepted_request_ids, ["first-refusal"]);
+            assert!(claim.peer_may_have_delivered_request_ids.is_empty());
+            endpoint.complete(done("first-refusal")).unwrap();
+            let _ = read_reply(read).await;
+            served.await.unwrap().unwrap();
+            peer.shutdown();
         }
 
         /// Once the daemon claimed a request, a retry never takes the peer slot
@@ -7528,7 +7716,7 @@ enabled = false
                 &send.target,
                 &send.event,
                 &[],
-                || endpoint.commit_peer_mailbox_route("crash-route"),
+                || endpoint.commit_peer_mailbox_route("crash-route", &send.event_key),
             )
             .await
             .unwrap();
@@ -7591,12 +7779,14 @@ enabled = false
             endpoint
                 .enqueue(send_request("peer-busy", CHILD_ID, "keep going"))
                 .unwrap();
-            endpoint.commit_peer_mailbox_route("peer-busy").unwrap();
             let send = endpoint
                 .local_peer
                 .as_ref()
                 .unwrap()
                 .prepare_send_message(CHILD_ID, "peer-busy", "keep going", 7)
+                .unwrap();
+            endpoint
+                .commit_peer_mailbox_route("peer-busy", &send.event_key)
                 .unwrap();
             let guard = match endpoint.reclaim_peer_send("peer-busy", &send).unwrap() {
                 PeerSendReclaim::Acquired { guard, .. } => guard,

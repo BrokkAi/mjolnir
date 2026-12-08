@@ -3,9 +3,12 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -17,6 +20,17 @@ func clonedPointer[T any](value *T) *T {
 	}
 	copied := *value
 	return &copied
+}
+
+// logAbandonedTask reports how a blocking task ended when its caller stopped
+// waiting for it. Rust drops the `JoinHandle` then and a failure is lost; here
+// nothing joins the task, so a panic is logged instead of discarded.
+func logAbandonedTask[T any](what string, task *core.JoinHandle[T]) {
+	goLogged(what, func() {
+		if _, err := task.Join(context.Background()); err != nil {
+			slog.Warn("a blocking task its caller stopped waiting for failed", "task", what, "error", err)
+		}
+	})
 }
 
 // Why the control loop is stopping because one of its feeds ended.

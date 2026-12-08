@@ -1,0 +1,1374 @@
+// Port of the inline test module `tests` of mj-daemon/src/daemon/attention.rs,
+// with the `#[cfg(test)]` helpers `project`, `project_ids` and
+// `with_test_verdicts` of that file.
+
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// attnProject is `project`: the attention of every record and native agent.
+func attnProject(runtime *client.RuntimeProjection) map[string]core.SessionAttention {
+	ids := map[string]struct{}{}
+	for id := range runtime.Records.Keys() {
+		ids[id] = struct{}{}
+	}
+	for id := range runtime.NativeAgents.Keys() {
+		ids[id] = struct{}{}
+	}
+	return attnProjectIDs(runtime, ids)
+}
+
+// attnProjectIDs is `project_ids`.
+func attnProjectIDs(runtime *client.RuntimeProjection, ids map[string]struct{}) map[string]core.SessionAttention {
+	with := attnWithTestVerdicts(runtime)
+	return projectStates(&with, ids, nil).states
+}
+
+// attnWithTestVerdicts is `with_test_verdicts`: a projection without verdicts
+// gets the ones the daemon would have published for it.
+func attnWithTestVerdicts(runtime *client.RuntimeProjection) client.RuntimeProjection {
+	if !runtime.Verdicts.IsEmpty() {
+		return *runtime
+	}
+	clone := *runtime
+	var empty client.RuntimeProjection
+	projectActivity(&clone, &empty, nil, nil)
+	return clone
+}
+
+// attnProjectStates is the tests module's `project_states` wrapper.
+func attnProjectStates(runtime *client.RuntimeProjection, ids map[string]struct{}) attentionProjection {
+	with := attnWithTestVerdicts(runtime)
+	return projectStates(&with, ids, nil)
+}
+
+// attnUpdate is the tests module's `update` wrapper.
+func attnUpdate(previous *client.RuntimeProjection, next *client.RuntimeProjection) {
+	update(previous, next, nil)
+}
+
+func attnIDs(ids ...string) map[string]struct{} {
+	set := map[string]struct{}{}
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	return set
+}
+
+// attnRecordIDs is `runtime.records.keys().cloned().collect()`.
+func attnRecordIDs(runtime *client.RuntimeProjection) map[string]struct{} {
+	return attnIDs(slices.Collect(runtime.Records.Keys())...)
+}
+
+// attnValues is `map.iter().collect::<BTreeMap<_, _>>()` for a snapshot map.
+func attnValues[V any](m core.SnapshotMap[string, V]) map[string]V {
+	values := map[string]V{}
+	for id, value := range m.All() {
+		values[id] = *value
+	}
+	return values
+}
+
+// attnRuntime is the tests module's `runtime()`.
+func attnRuntime() client.RuntimeProjection {
+	var runtime client.RuntimeProjection
+	runtime.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
+	for _, id := range []string{"parent", "child"} {
+		runtime.Records.Insert(id, runtimeTestSession(id, "workspace", core.SessionStateRunning))
+		runtime.Sessions.Insert(id, client.RuntimeSessionViewFromManaged(id, client.ManagedSessionView{Connected: true}))
+	}
+	return runtime
+}
+
+// attnSetOperational is `view.operational = Some(live.into())`, or None for a
+// nil live: the view gets its own pointer, so a projection cloned earlier
+// keeps the state it had.
+func attnSetOperational(runtime *client.RuntimeProjection, id string, live *core.RelayOperationalState) {
+	view := runtime.Sessions.GetMut(id)
+	if view == nil {
+		panic("no session view " + id)
+	}
+	if live == nil {
+		view.Operational = nil
+		return
+	}
+	snapshot := core.NewSharedSnapshot(*live)
+	view.Operational = &snapshot
+}
+
+// attnRequest is an ElicitationRequest with no title, description or fields.
+func attnRequest(id, message string) core.ElicitationRequest {
+	return core.ElicitationRequest{ID: id, Message: message, Fields: []core.ElicitationField{}}
+}
+
+// attnSubagent is the plain `SubagentMetadata` the tests insert: a worker
+// with every other field empty.
+func attnSubagent(child, parent string) core.SubagentMetadata {
+	return core.SubagentMetadata{
+		Kind:            core.SubagentKindWorker,
+		ChildSessionID:  child,
+		ParentSessionID: parent,
+	}
+}
+
+// attnEditElicitation edits one pending form of a projection in a copy of
+// the list, as Rust's value semantics do: a tail published earlier holds the
+// header's slice and must keep the form it had.
+func attnEditElicitation(materialized *core.MaterializedSession, index int, edit func(request *core.ElicitationRequest)) {
+	requests := slices.Clone(materialized.PendingElicitations)
+	edit(&requests[index])
+	materialized.PendingElicitations = requests
+}
+
+// attnEditOutcome edits the last turn outcome of a projection in a copy, for
+// the same reason.
+func attnEditOutcome(materialized *core.MaterializedSession, edit func(outcome *core.MaterializedTurnOutcome)) {
+	outcome := *materialized.LastTurnOutcome
+	edit(&outcome)
+	materialized.LastTurnOutcome = &outcome
+}
+
+func attnTail(materialized *core.MaterializedSession, limit int) client.SessionTail {
+	window := core.ProjectionWindowOf(materialized)
+	return client.SessionTailOf(materialized, &window, limit)
+}
+
+func attnPublish(tail *client.SessionTail, materialized *core.MaterializedSession, limit int) {
+	window := core.ProjectionWindowOf(materialized)
+	tail.Publish(materialized, &window, limit)
+}
+
+func attnCardEqual(a, b *client.NotificationCard) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.DeepEqual(*a, *b)
+}
+
+func attnSortedKeys[V any](m core.SnapshotMap[string, V]) []string {
+	return slices.Collect(m.Keys())
+}
+
+func attnStringKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
+// attnReview is a review view of `session` in `phase` with nothing else set.
+func attnReview(session string, phase core.TurnReviewPhase) client.RuntimeReviewView {
+	return client.RuntimeReviewView{SessionID: session, Phase: phase, Roles: []core.RoleStatus{}}
+}
+
+// Hard-won: 8dd7f6384: native requests shared one push identity and review verdicts had none.
+func TestNativeFormsPromoteTheOwnerAndFinishedChildrenAreIdle(t *testing.T) {
+	runtime := attnRuntime()
+	agent := core.NativeAgent{
+		OwnerSessionID:  "parent",
+		SessionID:       "native",
+		ParentSessionID: nil,
+		Name:            "Inspect",
+		Task:            "Inspect files",
+		State:           core.NativeAgentStateRunning,
+	}
+	id := agent.ViewID()
+	request := func(id string) core.ElicitationRequest { return attnRequest(id, "Approve the native action?") }
+	// Hard-won: 56747ef: opaque harness IDs collided with generated native/verdict prefixes.
+	for _, opaqueID := range []string{"native.real-request", "review-verdict.real-request"} {
+		primary := runtime
+		materialized := core.MaterializedSessionEmpty("parent")
+		materialized.PendingElicitations = []core.ElicitationRequest{request(opaqueID)}
+		primary.Transcripts.Insert("parent", client.SessionTailOf(&materialized, &core.ProjectionWindow{}, 12))
+		cards := attnProjectStates(&primary, attnIDs("parent")).cards
+		encoded, err := json.Marshal(cards["parent"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var card client.NotificationCard
+		if err := json.Unmarshal(encoded, &card); err != nil {
+			t.Fatal(err)
+		}
+		form := card.Form
+		if form == nil {
+			t.Fatalf("no form for %s", opaqueID)
+		}
+		if form.RequestID != opaqueID {
+			t.Fatalf("form request = %q, want %q", form.RequestID, opaqueID)
+		}
+		if !form.RequiresElicitation() {
+			t.Fatalf("form %s does not require an elicitation", opaqueID)
+		}
+		if form.IsNative() {
+			t.Fatalf("form %s is native", opaqueID)
+		}
+	}
+	projection := core.MaterializedSessionEmpty(id)
+	view := core.NativeAgentView{
+		GenerationOrdinal: 1,
+		Agent:             agent,
+		Projection:        projection,
+		PendingInputTimes: map[string]int64{},
+	}
+	view.ApplyActivity(42, &[]core.ElicitationRequest{request("first-request")})
+	summary := core.NativeAgentSummaryOf(&view)
+	runtime.NativeAgents.Insert(id, summary)
+	attention := attnProject(&runtime)
+	if attention[id] != core.SessionAttentionNeedsInput {
+		t.Fatalf("native attention = %v", attention[id])
+	}
+	if attention["parent"] != core.SessionAttentionNeedsInput {
+		t.Fatalf("parent attention = %v", attention["parent"])
+	}
+	projected := attnProjectStates(&runtime, attnIDs("parent", id))
+	card := projected.cards["parent"]
+	if card.Holder == nil || *card.Holder != "parent" {
+		t.Fatalf("card holder = %v", card.Holder)
+	}
+	form := card.Form
+	if form == nil {
+		t.Fatal("the card has no form")
+	}
+	firstRequest := fmt.Sprintf("native.%d:%s.1.first-request", len(id), id)
+	if form.RequestID != firstRequest {
+		t.Fatalf("form request = %q, want %q", form.RequestID, firstRequest)
+	}
+	if !form.IsNative() {
+		t.Fatal("the form is not native")
+	}
+	if form.Message != "Approve the native action?" {
+		t.Fatalf("form message = %q", form.Message)
+	}
+	if form.RaisedAtMs != 42 {
+		t.Fatalf("form raised at %d", form.RaisedAtMs)
+	}
+	if card.SinceMs != 42 {
+		t.Fatalf("card since %d", card.SinceMs)
+	}
+
+	mixed := runtime
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	live.NotificationStack = core.NotificationStack{
+		Revision: 11,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs:    60,
+			CompletedOrdinal: 10,
+			Kind:             core.NotificationKindImportant,
+			Message:          core.EntryMessageNone{},
+		}},
+	}
+	attnSetOperational(&mixed, "parent", &live)
+	mixedProjection := attnProjectStates(&mixed, attnIDs("parent"))
+	mixedCard := mixedProjection.cards["parent"]
+	if len(mixedCard.Entries) != 1 {
+		t.Fatalf("mixed entries = %d", len(mixedCard.Entries))
+	}
+	if mixedCard.SinceMs != 42 {
+		t.Fatalf("mixed card since %d", mixedCard.SinceMs)
+	}
+
+	if _, ok := projected.cards[id]; ok {
+		t.Fatal("the native agent has a card of its own")
+	}
+	// The persisted view retains the raise time as the relay records
+	// ordinary activity or updates the same outstanding request.
+	encoded, err := core.SerdeJSON(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted core.NativeAgentView
+	if err := json.Unmarshal(encoded, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	view = persisted
+	view.ApplyActivity(80, nil)
+	view.ApplyActivity(90, &[]core.ElicitationRequest{request("first-request")})
+	runtime.NativeAgents.Insert(id, core.NativeAgentSummaryOf(&view))
+	active := attnProjectStates(&runtime, attnIDs("parent"))
+	if !reflect.DeepEqual(active.cards["parent"], card) {
+		t.Fatalf("the card changed with the same request: %+v, want %+v", active.cards["parent"], card)
+	}
+
+	view.ApplyActivity(100, &[]core.ElicitationRequest{request("first-request"), request("second-request")})
+	runtime.NativeAgents.Insert(id, core.NativeAgentSummaryOf(&view))
+	revised := attnProjectStates(&runtime, attnIDs("parent"))
+	card = revised.cards["parent"]
+	form = card.Form
+	if form == nil {
+		t.Fatal("the revised card has no form")
+	}
+	if want := fmt.Sprintf("native.%d:%s.1.second-request", len(id), id); form.RequestID != want {
+		t.Fatalf("revised form request = %q, want %q", form.RequestID, want)
+	}
+	if form.RaisedAtMs != 100 {
+		t.Fatalf("revised form raised at %d", form.RaisedAtMs)
+	}
+	if card.SinceMs != 100 {
+		t.Fatalf("revised card since %d", card.SinceMs)
+	}
+
+	view.ApplyActivity(110, &[]core.ElicitationRequest{request("first-request")})
+	runtime.NativeAgents.Insert(id, core.NativeAgentSummaryOf(&view))
+	resurfaced := attnProjectStates(&runtime, attnIDs("parent"))
+	if resurfaced.cards["parent"].SinceMs != 42 {
+		t.Fatalf("resurfaced card since %d", resurfaced.cards["parent"].SinceMs)
+	}
+
+	nested := runtime
+	nested.Subagents.Insert("child", core.SubagentMetadataFrom(&core.SubagentRecord{
+		Kind:            core.SubagentKindWorker,
+		ChildSessionID:  "child",
+		ParentSessionID: "parent",
+		TaskName:        "task",
+		ProfileID:       "codex",
+		InitialPrompt:   "do the task",
+		RequestKey:      "request-child",
+		CreatedAt:       "2026-09-03T00:00:00Z",
+	}))
+	nestedView := view
+	nestedView.Agent.OwnerSessionID = "child"
+	nested.NativeAgents.Remove(id)
+	nestedSummary := core.NativeAgentSummaryOf(&nestedView)
+	nested.NativeAgents.Insert(nestedView.Agent.ViewID(), nestedSummary)
+	ids := attnIDs("child", "parent")
+	nestedProjection := attnProjectStates(&nested, ids)
+	if nestedProjection.states["parent"] != core.SessionAttentionNeedsInput {
+		t.Fatalf("nested parent attention = %v", nestedProjection.states["parent"])
+	}
+	if got := attnStringKeys(nestedProjection.cards); !slices.Equal(got, []string{"child"}) {
+		t.Fatalf("nested cards = %v", got)
+	}
+	nested.Records.GetMut("child").NotificationsIgnored = true
+	nestedProjection = attnProjectStates(&nested, ids)
+	if got := attnStringKeys(nestedProjection.cards); !slices.Equal(got, []string{"parent"}) {
+		t.Fatalf("muted cards = %v", got)
+	}
+	if holder := nestedProjection.cards["parent"].Holder; holder == nil || *holder != "child" {
+		t.Fatalf("muted card holder = %v", holder)
+	}
+
+	view.ApplyActivity(120, &[]core.ElicitationRequest{})
+	if len(view.PendingInputTimes) != 0 {
+		t.Fatalf("pending input times = %v", view.PendingInputTimes)
+	}
+	view.Agent.State = core.NativeAgentStateCompleted
+	runtime.NativeAgents.Insert(id, core.NativeAgentSummaryOf(&view))
+	if got := attnProject(&runtime)[id]; got != core.SessionAttentionIdle {
+		t.Fatalf("finished native attention = %v", got)
+	}
+	if got := attnProject(&runtime)["parent"]; got == core.SessionAttentionNeedsInput {
+		t.Fatalf("parent attention after the native agent finished = %v", got)
+	}
+}
+
+// Hard-won: c9867384e: automatic review findings delivery flashed a NeedsInput card while verdict delivery was in flight.
+func TestFindingsVerdictDeliveryDoesNotFlashNeedsInput(t *testing.T) {
+	reviewerB, reviewerA := "reviewer-b", "reviewer-a"
+	reviewer := "reviewer"
+	findings := func() client.RuntimeReviewView {
+		return client.RuntimeReviewView{
+			SessionID:      "parent",
+			ChildSessionID: &reviewer,
+			Phase: core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFindings{
+				Synthesis: "Codify the ownership rule",
+			}},
+			Roles: []core.RoleStatus{
+				{Role: "reviewer-b", Label: "reviewer-b", State: core.RoleStateFindings, ChildSessionID: &reviewerB},
+				{Role: "reviewer-a", Label: "reviewer-a", State: core.RoleStateFindings, ChildSessionID: &reviewerA},
+			},
+			Status:    "delivering review verdict",
+			Questions: []client.ReviewerQuestion{},
+		}
+	}
+
+	runtime := attnRuntime()
+	runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, findings())
+	projection := attnProjectStates(&runtime, attnIDs("parent"))
+	if projection.states["parent"] != core.SessionAttentionWorking {
+		t.Fatalf("attention = %v", projection.states["parent"])
+	}
+	if _, ok := projection.cards["parent"]; ok {
+		t.Fatal("a card flashed during verdict delivery")
+	}
+
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	live.NotificationStack = core.NotificationStack{
+		Revision: 3,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs:    40,
+			CompletedOrdinal: 8,
+			Kind:             core.NotificationKindNeedsInput,
+			Message:          core.EntryMessageFound{Value: "agent:question"},
+		}},
+	}
+	attnSetOperational(&runtime, "parent", &live)
+	projection = attnProjectStates(&runtime, attnIDs("parent"))
+	card := projection.cards["parent"]
+	if card.Badge != core.NotificationKindNeedsInput {
+		t.Fatalf("badge = %v", card.Badge)
+	}
+	if card.Form != nil {
+		t.Fatalf("form = %+v", card.Form)
+	}
+	if card.Holder != nil {
+		t.Fatalf("holder = %v", *card.Holder)
+	}
+
+	attnSetOperational(&runtime, "parent", nil)
+	runtime.Metadata.Reviews[0].Questions = []client.ReviewerQuestion{{
+		Role:    "parent",
+		Request: attnRequest("open-question", "Which owner?"),
+	}}
+	if got := attnProjectStates(&runtime, attnIDs("parent")).states["parent"]; got != core.SessionAttentionNeedsInput {
+		t.Fatalf("attention with an open reviewer question = %v", got)
+	}
+}
+
+// Hard-won: 8dd7f63840: muting cards also removed the visible attention dismissal target.
+func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testing.T) {
+	next := attnRuntime()
+	worker := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	worker.RelayProtocolVersion = &protocol
+	worker.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
+	questionMessage := "agent:question"
+	worker.OpenRequest = &core.OpenRequest{
+		Question:        core.InferredQuestion{CompletedOrdinal: 11, TurnID: "question"},
+		QuestionMessage: &questionMessage,
+	}
+	worker.NotificationStack = core.NotificationStack{
+		Revision: 14,
+		Entries: []core.NotificationStackEntry{
+			{CompletedAtMs: 20, CompletedOrdinal: 10, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:earlier"}},
+			{CompletedAtMs: 30, CompletedOrdinal: 11, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageFound{Value: "agent:question"}},
+		},
+	}
+	attnSetOperational(&next, "parent", &worker)
+	materialized := core.MaterializedSessionEmpty("parent")
+	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID:        "question",
+		CompletedOrdinal: 11,
+		CompletedAtMs:    30,
+		Outcome:          core.TurnOutcomeKindCompleted{StopReason: "end_turn"},
+	}
+	next.Transcripts.Insert("parent", attnTail(&materialized, 0))
+	var previous client.RuntimeProjection
+	publish := func() *client.NotificationCard {
+		attnUpdate(&previous, &next)
+		previous = next
+		held := next.Metadata.NotificationCards.GetShared("parent")
+		if held == nil {
+			return nil
+		}
+		card := *held
+		return &card
+	}
+	card := publish()
+	if card == nil {
+		t.Fatal("no card for the stack question")
+	}
+	if card.Badge != core.NotificationKindNeedsInput {
+		t.Fatalf("badge = %v", card.Badge)
+	}
+	if !reflect.DeepEqual(card.Entries, worker.NotificationStack.Entries) {
+		t.Fatalf("entries = %+v, want %+v", card.Entries, worker.NotificationStack.Entries)
+	}
+	if card.SinceMs != 20 {
+		t.Fatalf("since = %d", card.SinceMs)
+	}
+	if got := next.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionNeedsInput {
+		t.Fatalf("attention = %v", got)
+	}
+
+	// Later own-work snapshots and child-only activity cannot retract a stack question.
+	next.Subagents.Insert("child", attnSubagent("child", "parent"))
+	child := runtimeTestOperational("child")
+	child.HarnessTurn = &core.HarnessTurn{StartedAtMs: 40}
+	attnSetOperational(&next, "child", &child)
+	if got := publish(); !attnCardEqual(got, card) {
+		t.Fatalf("card with a working child = %+v, want %+v", got, card)
+	}
+	child.HarnessTurn = nil
+	attnSetOperational(&next, "child", &child)
+	if got := publish(); !attnCardEqual(got, card) {
+		t.Fatalf("card with an idle child = %+v, want %+v", got, card)
+	}
+	worker.NativeAgentCount = 1
+	attnSetOperational(&next, "parent", &worker)
+	if got := publish(); !attnCardEqual(got, card) {
+		t.Fatalf("card with a native agent = %+v, want %+v", got, card)
+	}
+
+	next.Records.GetMut("parent").State = core.SessionStateError
+	if got := publish(); got != nil {
+		t.Fatalf("card of a failed session = %+v", got)
+	}
+	if got := next.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionFailed {
+		t.Fatalf("attention = %v", got)
+	}
+	dismissal := next.Metadata.NotificationDismissals.GetShared("parent")
+	if dismissal == nil {
+		t.Fatal("a failed session has no dismissal")
+	}
+	if _, ok := (*dismissal).(core.NotificationDismissalFailure); !ok {
+		t.Fatalf("dismissal = %#v, want a failure", *dismissal)
+	}
+
+	next.Records.GetMut("parent").State = core.SessionStateRunning
+	if got := publish(); !attnCardEqual(got, card) {
+		t.Fatalf("card after the failure = %+v, want %+v", got, card)
+	}
+	next.Records.GetMut("parent").NotificationsIgnored = true
+	if got := publish(); got != nil {
+		t.Fatalf("card of a muted session = %+v", got)
+	}
+	if got := next.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionNeedsInput {
+		t.Fatalf("muted attention = %v", got)
+	}
+	held := next.Metadata.NotificationDismissals.GetShared("parent")
+	if held == nil || card.Dismissal == nil || !reflect.DeepEqual(*held, card.Dismissal) {
+		t.Fatalf("muted dismissal = %v, want %v", held, card.Dismissal)
+	}
+	next.Records.GetMut("parent").NotificationsIgnored = false
+	worker.HarnessTurn = nil
+	attnSetOperational(&next, "parent", &worker)
+	mixed := publish()
+	if mixed == nil {
+		t.Fatal("no mixed card")
+	}
+	if len(mixed.Entries) != 2 {
+		t.Fatalf("mixed entries = %d", len(mixed.Entries))
+	}
+	if mixed.SinceMs != 20 {
+		t.Fatalf("mixed since = %d", mixed.SinceMs)
+	}
+
+	worker.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
+	attnSetOperational(&next, "parent", &worker)
+	next.Records.GetMut("parent").ViewedThroughEventOrdinal = 12
+	workingQuestion := publish()
+	if workingQuestion == nil {
+		t.Fatal("no card while the question is latched")
+	}
+	if workingQuestion.Badge != core.NotificationKindNeedsInput {
+		t.Fatalf("working badge = %v", workingQuestion.Badge)
+	}
+	if len(workingQuestion.Entries) != 1 {
+		t.Fatalf("working entries = %d", len(workingQuestion.Entries))
+	}
+
+	worker.HarnessTurn = nil
+	attnSetOperational(&next, "parent", &worker)
+	card = publish()
+	if card == nil {
+		t.Fatal("no card after the work")
+	}
+	if card.Badge != core.NotificationKindNeedsInput {
+		t.Fatalf("badge = %v", card.Badge)
+	}
+	if !reflect.DeepEqual(card.Entries, worker.NotificationStack.Entries[1:]) {
+		t.Fatalf("entries = %+v, want %+v", card.Entries, worker.NotificationStack.Entries[1:])
+	}
+	if card.SinceMs != 30 {
+		t.Fatalf("read Important entries do not order the card: since = %d", card.SinceMs)
+	}
+
+	worker.NativeAgentCount = 0
+	legacyProtocol := core.RelayNotificationStackProtocol - 1
+	worker.RelayProtocolVersion = &legacyProtocol
+	attnSetOperational(&next, "parent", &worker)
+	legacy := publish()
+	if legacy == nil {
+		t.Fatal("no legacy card")
+	}
+	if !reflect.DeepEqual(legacy.Entries, card.Entries) {
+		t.Fatalf("legacy entries = %+v, want %+v", legacy.Entries, card.Entries)
+	}
+	if legacy.SinceMs != 30 {
+		t.Fatalf("legacy since = %d", legacy.SinceMs)
+	}
+	if _, ok := legacy.Dismissal.(core.NotificationDismissalQuestion); !ok {
+		t.Fatalf("legacy dismissal = %#v, want a question", legacy.Dismissal)
+	}
+}
+
+func TestIncrementalPublicationsMatchFullProjectionThroughMixedChanges(t *testing.T) {
+	var published client.RuntimeProjection
+	next := attnRuntime()
+	next.Records.Insert("unrelated", *next.Records.GetShared("parent"))
+	next.Subagents.Insert("child", attnSubagent("child", "parent"))
+	for step := range 144 {
+		switch step % 12 {
+		case 0:
+			next.Records.GetMut("child").State = core.SessionStateError
+		case 1:
+			next.Records.GetMut("child").State = core.SessionStateRunning
+		case 2:
+			materialized := core.MaterializedSessionEmpty("child")
+			fields := []core.ElicitationField{}
+			if step%24 == 2 {
+				fields = []core.ElicitationField{{
+					ID:       "secret",
+					Title:    "Secret",
+					Required: true,
+					Secret:   true,
+					Kind:     core.ElicitationFieldKindText{},
+				}}
+			}
+			materialized.PendingElicitations = append(materialized.PendingElicitations, core.ElicitationRequest{
+				ID:      "question",
+				Message: "Which?",
+				Fields:  fields,
+			})
+			next.Transcripts.Insert("child", attnTail(&materialized, 10))
+		case 3:
+			next.Transcripts.Remove("child")
+		case 4:
+			config := *next.Metadata.Config.Get()
+			config.Profiles = maps.Clone(config.Profiles)
+			delete(config.Profiles, "codex")
+			next.Metadata.Config = core.NewSharedSnapshot(config)
+		case 5:
+			next.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
+		case 6:
+			next.Sessions.GetMut("child").Connected = false
+		case 7:
+			next.Sessions.GetMut("child").Connected = true
+		case 8:
+			next.Records.Remove("unrelated")
+		case 9:
+			next.Records.Insert("unrelated", *next.Records.GetShared("parent"))
+		case 10:
+			next.Metadata.Reviews = append(next.Metadata.Reviews, attnReview("parent", core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictClean{}}))
+		default:
+			next.Metadata.Reviews = nil
+		}
+		attnUpdate(&published, &next)
+		full := attnProjectStates(&next, attnRecordIDs(&next))
+		if got, want := attnValues(next.Metadata.NotificationDismissals), full.targets; !dismissalMapsEqual(got, want) {
+			t.Fatalf("step %d: dismissals = %v, want %v", step, got, want)
+		}
+		if got, want := attnValues(next.Metadata.FormHolders), full.holders; !reflect.DeepEqual(got, want) {
+			t.Fatalf("step %d: form holders = %v, want %v", step, got, want)
+		}
+		if got, want := attnValues(*next.Metadata.NotificationCards), full.cards; !reflect.DeepEqual(got, want) {
+			t.Fatalf("step %d: cards = %+v, want %+v", step, got, want)
+		}
+		expected := attnProject(&next)
+		if got := attnValues(next.Metadata.SessionAttention); !reflect.DeepEqual(got, expected) {
+			t.Fatalf("step %d: attention = %v, want %v", step, got, expected)
+		}
+		if step%12 == 2 || step%12 == 3 {
+			changed := map[string]struct{}{}
+			for id := range published.Metadata.SessionAttention.Changes(next.Metadata.SessionAttention, func(a, b *core.SessionAttention) bool { return *a == *b }) {
+				changed[id] = struct{}{}
+			}
+			want := attnIDs("child")
+			if step%24 == 2 || step%24 == 3 {
+				want = attnIDs("child", "parent")
+			}
+			if !reflect.DeepEqual(changed, want) {
+				t.Fatalf("step %d: changed = %v, want %v", step, attnStringKeys(changed), attnStringKeys(want))
+			}
+			before, after := published.Metadata.SessionAttention.GetShared("unrelated"), next.Metadata.SessionAttention.GetShared("unrelated")
+			if before == nil || after == nil || before != after {
+				t.Fatalf("step %d: the unrelated row was copied: %p, %p", step, before, after)
+			}
+		}
+		published = next
+	}
+}
+
+// dismissalMapsEqual compares two dismissal maps entry by entry.
+func dismissalMapsEqual(a, b map[string]core.NotificationDismissal) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, value := range a {
+		other, ok := b[id]
+		if !ok || !reflect.DeepEqual(value, other) {
+			return false
+		}
+	}
+	return true
+}
+
+// Hard-won: 92684ad3b: hidden output and interruptions lost their unread frontier.
+// Hard-won: 8c2f98de2: unread output outside the transcript window lost its mark.
+func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAttention(t *testing.T) {
+	next := attnRuntime()
+	relay := core.NewRelaySnapshot("parent")
+	relay.Execution = core.RelayExecutionStateIdle
+	idle := relay.OperationalState()
+	attnSetOperational(&next, "parent", &idle)
+	materialized := core.MaterializedSessionEmpty("parent")
+	item := func(ordinal uint64) *core.TranscriptItem {
+		return &core.TranscriptItem{
+			StableID:                  "agent",
+			Position:                  1,
+			LatestContentEventOrdinal: &ordinal,
+			Body: core.TranscriptBodyAgent{
+				Chunks: []json.RawMessage{json.RawMessage(`{"content": {"type": "text", "text": "Ready"}}`)},
+			},
+		}
+	}
+	materialized.Transcript = append(materialized.Transcript, item(10))
+	next.Transcripts.Insert("parent", attnTail(&materialized, 0))
+	var previous client.RuntimeProjection
+	attnUpdate(&previous, &next)
+	requireAttention := func(want core.SessionAttention, why string) {
+		t.Helper()
+		got := next.Metadata.SessionAttention.GetShared("parent")
+		if got == nil || *got != want {
+			t.Fatalf("attention %s = %v, want %v", why, got, want)
+		}
+	}
+	requireDismissal := func(want core.NotificationDismissal, why string) {
+		t.Helper()
+		got := next.Metadata.NotificationDismissals.GetShared("parent")
+		if want == nil {
+			if got != nil {
+				t.Fatalf("dismissal %s = %#v, want none", why, *got)
+			}
+			return
+		}
+		if got == nil || !reflect.DeepEqual(*got, want) {
+			t.Fatalf("dismissal %s = %v, want %#v", why, got, want)
+		}
+	}
+	requireFrontier := func(want uint64, why string) {
+		t.Helper()
+		got := next.Metadata.UnreadFrontiers.GetShared("parent")
+		if got == nil || *got != want {
+			t.Fatalf("unread frontier %s = %v, want %d", why, got, want)
+		}
+	}
+	requireAttention(core.SessionAttentionUnread, "after the first publication")
+	requireDismissal(core.NotificationDismissalReadThrough{Value: 10}, "after the first publication")
+	if !next.Transcripts.GetShared("parent").Items.IsEmpty() {
+		t.Fatal("content watermark does not survive tail trimming")
+	}
+
+	// The actor itself trims history, before the feed applies its own tail limit.
+	actor := materialized
+	actor.Transcript = slices.Clone(materialized.Transcript)
+	for position := uint64(2); position <= 1024; position++ {
+		var body core.TranscriptBody = core.TranscriptBodySystem{Text: "Later activity"}
+		if position%100 == 0 {
+			body = core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text", "text":"Later turn"}`)}}
+		}
+		actor.Transcript = append(actor.Transcript, &core.TranscriptItem{
+			StableID: fmt.Sprintf("later:%d", position),
+			Position: position,
+			Body:     body,
+		})
+	}
+	actorWindow := core.ProjectionWindowOf(&actor)
+	actorWindow.Trim(&actor, store.ProjectionTailItems)
+	for _, retained := range actor.Transcript {
+		if retained.IsNonemptyAgentMessage() {
+			t.Fatalf("the actor kept the agent message %s", retained.StableID)
+		}
+	}
+	previous = next
+	next.Transcripts.GetMut("parent").Publish(&actor, &actorWindow, 0)
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionUnread, "after the actor trimmed its history")
+	requireDismissal(core.NotificationDismissalReadThrough{Value: 10}, "after the actor trimmed its history")
+	previous = next
+	next.Records.GetMut("parent").ViewedThroughEventOrdinal = 10
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionIdle, "after the output was viewed")
+	requireDismissal(nil, "after the output was viewed")
+	if before, after := previous.Metadata.SessionAttention.GetShared("child"), next.Metadata.SessionAttention.GetShared("child"); before == nil || before != after {
+		t.Fatalf("the child row was copied: %p, %p", before, after)
+	}
+	previous = next
+	materialized.Transcript[0] = item(11)
+	attnPublish(next.Transcripts.GetMut("parent"), &materialized, 0)
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionUnread, "after later content")
+	requireDismissal(core.NotificationDismissalReadThrough{Value: 11}, "after later content")
+	previous = next
+	working := relay.OperationalState()
+	one := int64(1)
+	working.Activity = core.ActivityState{Kind: core.ActivityStateTurn, StartedAtMs: &one}
+	attnSetOperational(&next, "parent", &working)
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionWorking, "while working")
+	requireDismissal(nil, "while working")
+	requireFrontier(11, "while working")
+	previous = next
+	next.Records.GetMut("parent").ViewedThroughEventOrdinal = 11
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionWorking, "while working after the output was viewed")
+	if next.Metadata.UnreadFrontiers.ContainsKey("parent") {
+		t.Fatal("a viewed frontier is still published")
+	}
+	previous = next
+	idle = relay.OperationalState()
+	attnSetOperational(&next, "parent", &idle)
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionIdle, "acknowledged output does not return when work stops")
+	previous = next
+	idle = relay.OperationalState()
+	attnSetOperational(&next, "parent", &idle)
+	materialized.PendingElicitations = append(slices.Clone(materialized.PendingElicitations), attnRequest("form", "Choose"))
+	attnPublish(next.Transcripts.GetMut("parent"), &materialized, 0)
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionNeedsInput, "with a pending form")
+	requireDismissal(nil, "with a pending form")
+	previous = next
+	next.Sessions.GetMut("parent").Connected = false
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionUnreachable, "when disconnected")
+	requireDismissal(nil, "when disconnected")
+	previous = next
+	next.Records.GetMut("parent").State = core.SessionStateError
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionFailed, "after an error")
+	requireDismissal(nil, "after an error")
+	previous = next
+	next.Records.GetMut("parent").State = core.SessionStateRunning
+	next.Sessions.GetMut("parent").Connected = true
+	materialized.PendingElicitations = nil
+	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID:         "interrupted",
+		AcceptedOrdinal:   new(uint64(1)),
+		TurnStartPosition: new(uint64(1)),
+		CompletedOrdinal:  12,
+		CompletedAtMs:     12,
+		Outcome:           core.TurnOutcomeKindInterrupted{Message: "stopped"},
+	}
+	attnPublish(next.Transcripts.GetMut("parent"), &materialized, 0)
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionUnread, "after an interruption")
+	requireFrontier(12, "after an interruption")
+	requireDismissal(core.NotificationDismissalReadThrough{Value: 12}, "after an interruption")
+	previous = next
+	next.Records.GetMut("parent").ViewedThroughEventOrdinal = 12
+	thirteen := uint64(13)
+	materialized.Transcript = append(materialized.Transcript, &core.TranscriptItem{
+		StableID:                  fmt.Sprintf("%s13", core.WorkInterruptedItemPrefix),
+		Position:                  13,
+		LatestContentEventOrdinal: nil,
+		CreatedAtMs:               int64(thirteen),
+		LastChangedAtMs:           int64(thirteen),
+		Body:                      core.TranscriptBodySystem{Text: "Work interrupted"},
+	})
+	attnPublish(next.Transcripts.GetMut("parent"), &materialized, 0)
+	attnUpdate(&previous, &next)
+	requireAttention(core.SessionAttentionUnread, "after the interruption marker")
+	requireFrontier(13, "after the interruption marker")
+	requireDismissal(core.NotificationDismissalReadThrough{Value: 13}, "after the interruption marker")
+}
+
+// Hard-won: e569a20c5: unassessed harness questions disappeared and answered questions lingered.
+// Hard-won: 92684ad3b: dismissed questions reappeared as unread without a turn read receipt.
+func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *testing.T) {
+	runtime := attnRuntime()
+	relay := core.NewRelaySnapshot("parent")
+	relay.Execution = core.RelayExecutionStateIdle
+	materialized := core.MaterializedSessionEmpty("parent")
+	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID:        "turn",
+		CompletedOrdinal: 10,
+		CompletedAtMs:    10,
+		Outcome:          core.TurnOutcomeKindCompleted{StopReason: "AwaitingInput"},
+	}
+	publish := func() {
+		operational := relay.OperationalState()
+		protocol := core.RelayDismissQuestionProtocol
+		operational.RelayProtocolVersion = &protocol
+		attnSetOperational(&runtime, "parent", &operational)
+		if tail := runtime.Transcripts.GetMut("parent"); tail != nil {
+			attnPublish(tail, &materialized, 0)
+		} else {
+			runtime.Transcripts.Insert("parent", attnTail(&materialized, 0))
+		}
+	}
+	requireProjected := func(want core.SessionAttention, why string) {
+		t.Helper()
+		if got := attnProject(&runtime)["parent"]; got != want {
+			t.Fatalf("attention %s = %v, want %v", why, got, want)
+		}
+	}
+	publish()
+	requireProjected(core.SessionAttentionNeedsInput, "for an unassessed question")
+	assessment := core.TurnAssessmentPending("turn", 10, 10, core.CompletionEvidence{StopReason: "EndTurn"})
+	assessment.Status = core.StatusAssessed
+	awaitInput := core.AssessmentActionAwaitInput
+	assessment.Action = &awaitInput
+	attnEditOutcome(&materialized, func(outcome *core.MaterializedTurnOutcome) {
+		outcome.Outcome = core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}
+	})
+	setAssessment := func() {
+		held := assessment
+		relay.Assessment = &held
+	}
+	setAssessment()
+	publish()
+	requireProjected(core.SessionAttentionNeedsInput, "for an assessed question")
+	target := attnProjectStates(&runtime, attnIDs("parent")).targets["parent"]
+	if _, ok := target.(core.NotificationDismissalQuestion); !ok {
+		t.Fatalf("dismissal = %#v, want a question", target)
+	}
+	materialized.Transcript = append(materialized.Transcript, &core.TranscriptItem{
+		StableID:        "answer",
+		Position:        11,
+		CreatedAtMs:     11,
+		LastChangedAtMs: 11,
+		Body:            core.TranscriptBodyUser{Content: []json.RawMessage{}},
+	})
+	publish()
+	if !runtime.Transcripts.GetShared("parent").Items.IsEmpty() {
+		t.Fatal("the tail kept items")
+	}
+	requireProjected(core.SessionAttentionIdle, "after the answer")
+	materialized.Transcript = nil
+	assessment.CompletedOrdinal = 9
+	setAssessment()
+	publish()
+	requireProjected(core.SessionAttentionIdle, "for an older assessment")
+	important := core.AssessmentAttentionImportant
+	assessment.Attention = &important
+	setAssessment()
+	publish()
+	requireProjected(core.SessionAttentionIdle, "for an older important assessment")
+	assessment.CompletedOrdinal = 10
+	finished := core.AssessmentActionFinished
+	assessment.Action = &finished
+	setAssessment()
+	publish()
+	requireProjected(core.SessionAttentionImportant, "for a finished important assessment")
+	if got := attnProjectStates(&runtime, attnIDs("parent")).targets["parent"]; !reflect.DeepEqual(got, core.NotificationDismissalReadThrough{Value: 10}) {
+		t.Fatalf("dismissal = %#v", got)
+	}
+	attnEditOutcome(&materialized, func(outcome *core.MaterializedTurnOutcome) {
+		outcome.TurnStartPosition = new(uint64(5))
+	})
+	eight := uint64(8)
+	materialized.Transcript = append(materialized.Transcript, &core.TranscriptItem{
+		StableID:                  "agent:retained-reply",
+		Position:                  8,
+		LatestContentEventOrdinal: &eight,
+		CreatedAtMs:               8,
+		LastChangedAtMs:           8,
+		Body: core.TranscriptBodyAgent{
+			Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"Important result"},"messageId":"retained-reply"}`)},
+		},
+	})
+	publish()
+	attnPublish(runtime.Transcripts.GetMut("parent"), &materialized, 10)
+	projection := attnProjectStates(&runtime, attnIDs("parent"))
+	if got := projection.cards["parent"].Entries[0].Message; !reflect.DeepEqual(got, core.EntryMessageFound{Value: "agent:retained-reply"}) {
+		t.Fatalf("message = %#v", got)
+	}
+	materialized.Transcript = nil
+	publish()
+	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = 9
+	requireProjected(core.SessionAttentionImportant, "viewed through 9")
+	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = 10
+	requireProjected(core.SessionAttentionIdle, "viewed through 10")
+	assessment = *relay.Assessment
+	assessment.Action = &awaitInput
+	setAssessment()
+	publish()
+	requireProjected(core.SessionAttentionNeedsInput, "for a question again")
+	nine := uint64(9)
+	materialized.Transcript = append(materialized.Transcript, &core.TranscriptItem{
+		StableID:                  "question-text",
+		Position:                  2,
+		LatestContentEventOrdinal: &nine,
+		CreatedAtMs:               9,
+		LastChangedAtMs:           9,
+		Body: core.TranscriptBodyAgent{
+			Chunks: []json.RawMessage{json.RawMessage(`{"content": {"type": "text", "text": "Which branch?"}}`)},
+		},
+	})
+	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = 0
+	publish()
+	var previous client.RuntimeProjection
+	attnUpdate(&previous, &runtime)
+	dismissal := runtime.Metadata.NotificationDismissals.GetShared("parent")
+	if dismissal == nil {
+		t.Fatal("dismissible question: no dismissal")
+	}
+	question, ok := (*dismissal).(core.NotificationDismissalQuestion)
+	if !ok {
+		t.Fatalf("dismissible question: dismissal = %#v", *dismissal)
+	}
+	if got := runtime.Metadata.UnreadFrontiers.GetShared("parent"); got == nil || *got != 9 {
+		t.Fatalf("unread frontier = %v, want 9", got)
+	}
+	dismissed := *relay.Assessment
+	dismissed.Status = core.StatusSuperseded
+	dismissed.Reason = "question_dismissed"
+	relay.Assessment = &dismissed
+	previous = runtime
+	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = question.Value.CompletedOrdinal
+	publish()
+	attnUpdate(&previous, &runtime)
+	if got := runtime.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionIdle {
+		t.Fatalf("attention after the dismissal = %v", got)
+	}
+	if runtime.Metadata.UnreadFrontiers.ContainsKey("parent") {
+		t.Fatal("a dismissed question left an unread frontier")
+	}
+	if runtime.Metadata.NotificationDismissals.ContainsKey("parent") {
+		t.Fatal("a dismissed question left a dismissal")
+	}
+	previous = runtime
+	later := *materialized.Transcript[0]
+	eleven := uint64(11)
+	later.LatestContentEventOrdinal = &eleven
+	materialized.Transcript[0] = &later
+	publish()
+	attnUpdate(&previous, &runtime)
+	if got := runtime.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionUnread {
+		t.Fatalf("attention after later output = %v", got)
+	}
+	if got := runtime.Metadata.UnreadFrontiers.GetShared("parent"); got == nil || *got != 11 {
+		t.Fatalf("unread frontier after later output = %v, want 11", got)
+	}
+}
+
+// Hard-won: 912798901: configuration repair errors lost their failure state.
+func TestAttentionFailureIsDistinctFromConnectionLossAndReviewsOverrideQuestions(t *testing.T) {
+	runtime := attnRuntime()
+	{
+		record := runtime.Records.GetMut("parent")
+		record.State = core.SessionStateStopped
+		lastError := "resume failed: operation cancelled"
+		record.LastError = &lastError
+	}
+	requireProjected := func(want core.SessionAttention, why string) {
+		t.Helper()
+		if got := attnProject(&runtime)["parent"]; got != want {
+			t.Fatalf("attention %s = %v, want %v", why, got, want)
+		}
+	}
+	requireProjected(core.SessionAttentionFailed, "for a recorded failure")
+	target := dismissal(&runtime, "parent", core.SessionAttentionFailed)
+	failure, ok := target.(core.NotificationDismissalFailure)
+	if !ok {
+		t.Fatalf("expected recorded failure, got %#v", target)
+	}
+	dismissedFailure := failure.Value
+	runtime.Records.GetMut("parent").DismissedFailure = &dismissedFailure
+	for _, state := range []core.SessionState{
+		core.SessionStateError,
+		core.SessionStateLost,
+		core.SessionStateDestroyedWithDataLoss,
+		core.SessionStateStopped,
+	} {
+		record := runtime.Records.GetMut("parent")
+		record.State = state
+		record.DismissedFailure = core.FailureIdentityOf(record)
+		requireProjected(core.SessionAttentionInactive, "for a dismissed "+string(state))
+	}
+	// Hard-won: ca27a43c8: an archived session's undismissed failure resurfaced as a notification.
+	{
+		record := runtime.Records.GetMut("parent")
+		record.DismissedFailure = nil
+		record.Archived = true
+		requireProjected(core.SessionAttentionInactive, "for an archived session")
+		runtime.Records.GetMut("parent").Archived = false
+		requireProjected(core.SessionAttentionFailed, "for an unarchived session")
+		record = runtime.Records.GetMut("parent")
+		record.DismissedFailure = core.FailureIdentityOf(record)
+	}
+
+	requireProjected(core.SessionAttentionInactive, "after the failure was dismissed")
+	// Hard-won: 0db309adc: dismissing a lifecycle failure hid later questions.
+	runtime.Records.GetMut("parent").State = core.SessionStateRunning
+	record := runtime.Records.GetMut("parent")
+	record.DismissedFailure = core.FailureIdentityOf(record)
+	agent := core.NativeAgent{
+		OwnerSessionID: "parent",
+		SessionID:      "native",
+		Name:           "Inspect",
+		Task:           "Inspect files",
+		State:          core.NativeAgentStateRunning,
+	}
+	id := agent.ViewID()
+	runtime.NativeAgents.Insert(id, core.NativeAgentSummary{
+		GenerationOrdinal: 1,
+		Agent:             agent,
+		PendingInput:      true,
+	})
+	requireProjected(core.SessionAttentionNeedsInput, "for a native question")
+	runtime.NativeAgents.Clear()
+	anotherFailure := "another resume failure"
+	runtime.Records.GetMut("parent").LastError = &anotherFailure
+	requireProjected(core.SessionAttentionFailed, "for another failure")
+	runtime.Records.GetMut("parent").DismissedFailure = nil
+	runtime.Records.GetMut("parent").LastError = nil
+	runtime.Records.GetMut("parent").State = core.SessionStateRunning
+	normal := attnProject(&runtime)["parent"]
+	config := *runtime.Metadata.Config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	profile := config.Profiles["codex"]
+	delete(config.Profiles, "codex")
+	published := config
+	published.Profiles = maps.Clone(config.Profiles)
+	runtime.Metadata.Config = core.NewSharedSnapshot(published)
+	requireProjected(core.SessionAttentionFailed, "without its profile")
+	if got := dismissal(&runtime, "parent", core.SessionAttentionFailed); got != nil {
+		t.Fatalf("a configuration failure has the dismissal %#v", got)
+	}
+	config.Profiles["codex"] = profile
+	runtime.Metadata.Config = core.NewSharedSnapshot(config)
+	requireProjected(normal, "after the profile came back")
+	view := runtime.Sessions.GetMut("parent")
+	view.Connected = false
+	view.Error = &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "offline"}
+	requireProjected(core.SessionAttentionUnreachable, "for an unreachable worker")
+	runtime.Records.GetMut("parent").State = core.SessionStateError
+	requireProjected(core.SessionAttentionFailed, "for an errored unreachable worker")
+	runtime.Records.GetMut("parent").State = core.SessionStateRunning
+	runtime.Sessions.GetMut("parent").Connected = true
+	runtime.Sessions.GetMut("parent").Error = nil
+	runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, attnReview("parent", core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictClean{}}))
+	requireProjected(core.SessionAttentionIdle, "with a clean review")
+	runtime.Metadata.Reviews[0].Phase = core.TurnReviewPhaseCapturingDelta{}
+	requireProjected(core.SessionAttentionWorking, "with a running review")
+	runtime.Metadata.Reviews[0].Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "new review failed"}}
+	record = runtime.Records.GetMut("parent")
+	oldError := "old lifecycle error"
+	record.LastError = &oldError
+	record.DismissedFailure = core.FailureIdentityOf(record)
+	requireProjected(core.SessionAttentionFailed, "with a failed review")
+	if got := dismissal(&runtime, "parent", core.SessionAttentionFailed); got != nil {
+		t.Fatalf("a failed review has the dismissal %#v", got)
+	}
+}
+
+func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *testing.T) {
+	runtime := attnRuntime()
+	runtime.Records.Insert("grandparent", runtimeTestSession("grandparent", "workspace", core.SessionStateRunning))
+	runtime.Sessions.Insert("grandparent", client.RuntimeSessionViewFromManaged("grandparent", client.ManagedSessionView{Connected: true}))
+	for _, link := range [][2]string{{"child", "parent"}, {"parent", "grandparent"}, {"grandparent", "child"}} {
+		runtime.Subagents.Insert(link[0], attnSubagent(link[0], link[1]))
+	}
+	materialized := core.MaterializedSessionEmpty("child")
+	materialized.PendingElicitations = append(materialized.PendingElicitations, attnRequest("question", "Which?"))
+	window := core.ProjectionWindowOf(&materialized)
+	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 10))
+	if got := attnProject(&runtime)["child"]; got != core.SessionAttentionNeedsInput {
+		t.Fatalf("child attention = %v", got)
+	}
+	if got := attnProject(&runtime)["parent"]; got == core.SessionAttentionNeedsInput {
+		t.Fatalf("parent attention = %v", got)
+	}
+	if got := attnProject(&runtime)["grandparent"]; got == core.SessionAttentionNeedsInput {
+		t.Fatalf("grandparent attention = %v", got)
+	}
+	if holders := attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders; len(holders) != 0 {
+		t.Fatalf("holders = %v", holders)
+	}
+	// A plan approval belongs to the person and identifies the actual holder.
+	attnEditElicitation(&materialized, 0, func(request *core.ElicitationRequest) {
+		request.ID = core.PlanReviewIDPrefix + "approval"
+	})
+	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 11))
+	if got := attnProject(&runtime)["parent"]; got != core.SessionAttentionNeedsInput {
+		t.Fatalf("parent attention for a plan approval = %v", got)
+	}
+	if got, ok := attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders["parent"]; !ok || got != "child" {
+		t.Fatalf("parent holder = %q, %v", got, ok)
+	}
+	// Reproject after each toggle, as the live daemon does. The waiting
+	// route remains available on every ancestor as the card moves.
+	runtime.Subagents.Remove("grandparent")
+	var published client.RuntimeProjection
+	for _, step := range []struct {
+		child, parent, grandparent bool
+		owner                      string
+	}{
+		{true, false, false, "parent"},
+		{true, true, false, "grandparent"},
+		{true, true, true, ""},
+		{false, false, false, "child"},
+		{true, false, false, "parent"},
+	} {
+		for id, ignored := range map[string]bool{"child": step.child, "parent": step.parent, "grandparent": step.grandparent} {
+			runtime.Records.GetMut(id).NotificationsIgnored = ignored
+		}
+		attnUpdate(&published, &runtime)
+		cards := runtime.Metadata.NotificationCards
+		wantOwners := []string{}
+		if step.owner != "" {
+			wantOwners = []string{step.owner}
+		}
+		if got := attnSortedKeys(*cards); !slices.Equal(got, wantOwners) {
+			t.Fatalf("card owners = %v, want %v (muted %+v)", got, wantOwners, step)
+		}
+		if step.owner != "" {
+			card := cards.GetShared(step.owner)
+			if card.Holder == nil || *card.Holder != "child" {
+				t.Fatalf("card holder = %v", card.Holder)
+			}
+			if card.Form == nil {
+				t.Fatal("the card has no form")
+			}
+		}
+		for _, id := range []string{"child", "parent", "grandparent"} {
+			if got := runtime.Metadata.SessionAttention.GetShared(id); got == nil || *got != core.SessionAttentionNeedsInput {
+				t.Fatalf("attention of %s = %v (muted %+v)", id, got, step)
+			}
+			if got := runtime.Metadata.FormHolders.GetShared(id); got == nil || *got != "child" {
+				t.Fatalf("form holder of %s = %v (muted %+v)", id, got, step)
+			}
+			if runtime.Metadata.NotificationDismissals.ContainsKey(id) {
+				t.Fatalf("%s has a dismissal (muted %+v)", id, step)
+			}
+		}
+		published = runtime
+	}
+	inactiveParent := runtime
+	inactiveParent.Records.GetMut("parent").State = core.SessionStateStopped
+	attnUpdate(&runtime, &inactiveParent)
+	cards := inactiveParent.Metadata.NotificationCards
+	if got := attnSortedKeys(*cards); !slices.Equal(got, []string{"grandparent"}) {
+		t.Fatalf("cards with a stopped parent = %v", got)
+	}
+	if holder := cards.GetShared("grandparent").Holder; holder == nil || *holder != "child" {
+		t.Fatalf("grandparent card holder = %v", holder)
+	}
+
+	worker := runtimeTestOperational("grandparent")
+	protocol := core.RelayNotificationStackProtocol
+	worker.RelayProtocolVersion = &protocol
+	worker.NotificationStack = core.NotificationStack{
+		Revision: 1,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs:    20,
+			CompletedOrdinal: 4,
+			Kind:             core.NotificationKindImportant,
+			Message:          core.EntryMessageNone{},
+		}},
+	}
+	attnSetOperational(&runtime, "grandparent", &worker)
+	projection := attnProjectStates(&runtime, attnRecordIDs(&runtime))
+	if projection.states["grandparent"] != core.SessionAttentionNeedsInput {
+		t.Fatalf("grandparent state = %v", projection.states["grandparent"])
+	}
+	if projection.cards["grandparent"].Badge != core.NotificationKindImportant {
+		t.Fatalf("grandparent badge = %v", projection.cards["grandparent"].Badge)
+	}
+	if projection.cards["grandparent"].Form != nil {
+		t.Fatal("the grandparent card has a form")
+	}
+	if projection.cards["parent"].Form == nil {
+		t.Fatal("the parent card has no form")
+	}
+	attnSetOperational(&runtime, "grandparent", nil)
+
+	// The parent's self entry takes precedence, while the grandparent
+	// still names the child that actually holds the descendant form.
+	own := core.MaterializedSessionEmpty("parent")
+	own.PendingElicitations = append(own.PendingElicitations, materialized.PendingElicitations[0])
+	ownWindow := core.ProjectionWindowOf(&own)
+	runtime.Transcripts.Insert("parent", client.SessionTailOf(&own, &ownWindow, 11))
+	holders := attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders
+	if holders["parent"] != "parent" {
+		t.Fatalf("parent holder = %q", holders["parent"])
+	}
+	if holders["grandparent"] != "child" {
+		t.Fatalf("grandparent holder = %q", holders["grandparent"])
+	}
+	// A sub-agent's ordinary question is its parent agent's to answer, so
+	// the descendant's approval stays reachable from this row.
+	attnEditElicitation(&own, 0, func(request *core.ElicitationRequest) {
+		*request = attnRequest("question", "Which?")
+	})
+	ownWindow = core.ProjectionWindowOf(&own)
+	runtime.Transcripts.Insert("parent", client.SessionTailOf(&own, &ownWindow, 11))
+	holders = attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders
+	if holders["parent"] != "child" {
+		t.Fatalf("parent holder for an ordinary question = %q", holders["parent"])
+	}
+	// The same ordinary form is answered here when this is a top-level session.
+	relation, removed := runtime.Subagents.Remove("parent")
+	if !removed {
+		t.Fatal("parent has no sub-agent relation")
+	}
+	holders = attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders
+	if holders["parent"] != "parent" {
+		t.Fatalf("top-level parent holder = %q", holders["parent"])
+	}
+	runtime.Subagents.Insert("parent", relation)
+	runtime.Transcripts.Remove("parent")
+	previous := runtime
+	attnEditElicitation(&materialized, 0, func(request *core.ElicitationRequest) {
+		request.ID = "tool-approval"
+		request.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	})
+	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 12))
+	attnUpdate(&previous, &runtime)
+	for _, id := range []string{"parent", "grandparent", "child"} {
+		if got := runtime.Metadata.FormHolders.GetShared(id); got == nil || *got != "child" {
+			t.Fatalf("form holder of %s = %v", id, got)
+		}
+	}
+	if runtime.Metadata.NotificationDismissals.ContainsKey("parent") {
+		t.Fatal("parent has a dismissal")
+	}
+	// The review projection names the child that owns the form too.
+	approval := materialized.PendingElicitations[0]
+	runtime.Transcripts.Remove("child")
+	child := "child"
+	review := attnReview("parent", core.TurnReviewPhaseRunning{Roles: []core.RoleStatus{}})
+	review.ChildSessionID = &child
+	review.Questions = []client.ReviewerQuestion{{Role: "child", Request: approval}}
+	runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, review)
+	if got := attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders["parent"]; got != "child" {
+		t.Fatalf("parent holder for a review question = %q", got)
+	}
+	if got := attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders["child"]; got != "child" {
+		t.Fatalf("child holder for a review question = %q", got)
+	}
+	// An ordinary reviewer question is the reviewed session's agent's.
+	questions := slices.Clone(runtime.Metadata.Reviews[0].Questions)
+	questions[0].Request.ToolPermission = nil
+	runtime.Metadata.Reviews[0].Questions = questions
+	holders = attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders
+	if _, ok := holders["parent"]; ok {
+		t.Fatal("an ordinary reviewer question names the parent as holder")
+	}
+	if _, ok := holders["grandparent"]; ok {
+		t.Fatal("an ordinary reviewer question names the grandparent as holder")
+	}
+	runtime.Metadata.Reviews = nil
+	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 12))
+	failedReview := attnReview("parent", core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "review failed"}})
+	runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, failedReview)
+	requireProjected := func(want core.SessionAttention, why string) {
+		t.Helper()
+		if got := attnProject(&runtime)["parent"]; got != want {
+			t.Fatalf("attention %s = %v, want %v", why, got, want)
+		}
+	}
+	requireProjected(core.SessionAttentionFailed, "for a failed review")
+	runtime.Metadata.Reviews[0].Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFindings{Synthesis: "findings"}}
+	requireProjected(core.SessionAttentionNeedsInput, "for review findings with a child question")
+	materialized.PendingElicitations = nil
+	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 12))
+	requireProjected(core.SessionAttentionWorking, "for review findings")
+	runtime.Metadata.Reviews = nil
+	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 10))
+	requireProjected(core.SessionAttentionUnknown, "without any input")
+}

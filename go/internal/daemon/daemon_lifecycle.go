@@ -176,6 +176,9 @@ func (r *RuntimeState) admitLifecycle(ctx context.Context, sessionID string, kin
 	if err != nil {
 		return nil, err
 	}
+	// Only the result is kept: a destroy's clone of its admission is
+	// dropped here, as Rust drops the rest of the started lifecycle.
+	started.destroyAdmission.Release()
 	return started.result, nil
 }
 
@@ -1117,7 +1120,9 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 	state := t.state
 	sessionID := t.sessionID
 	kind := t.kind
+	var begun atomic.Bool
 	executing := core.SpawnOffAsyncWorkers(func(ctx context.Context) lifecycleOutcome {
+		begun.Store(true)
 		defer sessionAdmission.Release()
 		if t.supersededRestartIntent != nil {
 			intentID := *t.supersededRestartIntent
@@ -1205,6 +1210,11 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		}
 	} else {
 		completed, joinErr = executing.Join(ctx)
+	}
+	if joinErr != nil && !begun.Load() {
+		// The runtime refused to start the work, so nothing else will give
+		// its handle on the admission back.
+		sessionAdmission.Release()
 	}
 	var result lifecycleResult
 	switch {

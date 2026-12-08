@@ -77,34 +77,76 @@ func (s *UnboundedSource[T]) PollNow() (T, bool) {
 // since this receiver last read it.
 type WatchSource[T any] struct {
 	watch *core.Watch[T]
+	// seen is the version of the value this receiver last read. One loop
+	// owns the source, as it owns a `&mut watch::Receiver`.
+	seen uint64
 }
 
 // NewWatchSource is a receiver of watch that has seen its current value.
 func NewWatchSource[T any](watch *core.Watch[T]) *WatchSource[T] {
-	panic("unported: mj-daemon/src/pollers/feed.rs FeedSource for watch::Receiver")
+	_, version, _ := watch.Read()
+	return &WatchSource[T]{watch: watch, seen: version}
 }
 
+// Wait is `changed().await.ok()?` and `borrow_and_update()`: the current
+// value once it changed since this receiver last read it; false once the
+// sending side is gone with nothing unseen, or ctx ended.
 func (s *WatchSource[T]) Wait(ctx context.Context) (T, bool) {
-	panic("unported: mj-daemon/src/pollers/feed.rs FeedSource::wait for watch::Receiver")
+	for {
+		// Subscribe before reading, so a send after the read wakes the wait.
+		changed, stop := s.watch.Subscribe()
+		value, version, closed := s.watch.Read()
+		if version != s.seen {
+			stop()
+			s.seen = version
+			return value, true
+		}
+		if closed {
+			stop()
+			var zero T
+			return zero, false
+		}
+		select {
+		case <-changed:
+			stop()
+		case <-ctx.Done():
+			stop()
+			var zero T
+			return zero, false
+		}
+	}
 }
 
+// PollNow is `has_changed()` and `borrow_and_update()`: the current value
+// when it changed since this receiver last read it. `has_changed` fails once
+// the sending side is gone, so a closed watch answers nothing.
 func (s *WatchSource[T]) PollNow() (T, bool) {
-	panic("unported: mj-daemon/src/pollers/feed.rs FeedSource::poll_now for watch::Receiver")
+	value, version, closed := s.watch.Read()
+	if closed || version == s.seen {
+		var zero T
+		return zero, false
+	}
+	s.seen = version
+	return value, true
 }
 
 // MarkChanged makes the current value count as unseen, so the next Wait
 // returns it (watch::Receiver::mark_changed).
 func (s *WatchSource[T]) MarkChanged() {
-	panic("unported: watch::Receiver::mark_changed")
+	_, version, _ := s.watch.Read()
+	if s.seen == version {
+		s.seen = version - 1
+	}
 }
 
 // Borrow is the current value, without marking it seen.
 func (s *WatchSource[T]) Borrow() T { return s.watch.Borrow() }
 
 // IsClosed reports whether the sending side is gone (watch::Receiver's
-// has_changed erring).
+// has_changed erring, which it does once the sender is dropped).
 func (s *WatchSource[T]) IsClosed() bool {
-	panic("unported: watch::Receiver::has_changed is_err")
+	_, _, closed := s.watch.Read()
+	return closed
 }
 
 // SessionManagerSource is the session manager's update feed as a feed
@@ -213,9 +255,9 @@ func NewCredentialSyncSource(coordinator *sessionruntime.CredentialSyncCoordinat
 }
 
 func (s *CredentialSyncSource) Wait(ctx context.Context) (core.CredentialSyncResult, bool) {
-	panic("unported: mj-daemon/src/pollers/feed.rs FeedSource::wait for CredentialSyncCoordinator")
+	return s.coordinator.Result(ctx)
 }
 
 func (s *CredentialSyncSource) PollNow() (core.CredentialSyncResult, bool) {
-	panic("unported: mj-daemon/src/pollers/feed.rs FeedSource::poll_now for CredentialSyncCoordinator")
+	return s.coordinator.TryResult()
 }

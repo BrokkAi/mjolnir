@@ -7,72 +7,239 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+// exportErrorOf is the `ExportError` an error already is, or `Failed` for one
+// that is not (Rust's `?` through `From<anyhow::Error>`).
+func exportErrorOf(err error) error {
+	var exportError server.ExportError
+	if errors.As(err, &exportError) {
+		return err
+	}
+	return server.ExportErrorFailed{Err: err}
+}
 
 // The SSH host a locator's commands run on; `None` for a local target.
 func remoteSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs remote_ssh")
+	switch locator.Kind {
+	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
+		return locator.SSH
+	}
+	if endpoint, found := locator.ContainerEndpoint(); found {
+		return endpoint.SSH
+	}
+	return nil
 }
 
 // `worker fetch` on the source. A remote payload crosses the wire compressed;
 // the gzip is a no-op for a local target.
 func readCommand(layout controller.SessionExportLayout, session string, binaryArg string, arguments []string) (core.CommandSpec, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs read_command")
+	command, err := workerCommandSpecFor(&layout, session, binaryArg, arguments, "session file fetch")
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	return command.GzipSSHStdout(), nil
 }
 
 // `worker store-fetch` arguments up to, not including, the payload's `--source`.
 func storeBaseArguments(session string) []string {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs store_base_arguments")
+	return []string{"store-fetch", "--session", session}
 }
 
 // `worker store-fetch` on the parent. A file payload crosses the wire
 // compressed; a directory is already a Deflate zip, so gzip would only cost
 // CPU.
 func storeCommand(layout controller.SessionExportLayout, parent string, session string, fetched *checkpoint.FetchedPath) (core.CommandSpec, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs store_command")
+	arguments := storeBaseArguments(session)
+	arguments = append(arguments, "--source", fetched.Path, "--length", strconv.FormatUint(fetched.Len(), 10))
+	if fetched.Kind == checkpoint.FetchedKindDirectory {
+		arguments = append(arguments, "--directory")
+	}
+	command, err := workerCommandSpec(layout, parent, arguments, "session fetched file storage")
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	if fetched.Kind == checkpoint.FetchedKindFile {
+		return command.GzipSSHStdin(), nil
+	}
+	return command, nil
 }
 
 // One fetch attempt: its spool and the executor's result for the command.
 // Keeping the spool with the result lets the staging decision see the same
-// error chain the executor reported.
+// error chain the executor reported. The attempt owns the spool: finishFetch
+// hands it to the fetched path, and an attempt that is dropped closes it.
 type fetchAttempt struct {
 	spool  *os.File
 	output sessionruntime.Result[core.CommandOutput]
 }
 
 func fetchTransferFetchAttempt(layout *controller.SessionExportLayout, session string, binaryArg string, arguments []string, executor core.CommandExecutor) (fetchAttempt, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs fetch_attempt")
+	command, err := readCommand(*layout, session, binaryArg, slices.Clone(arguments))
+	if err != nil {
+		return fetchAttempt{}, err
+	}
+	spool, err := checkpoint.CreateFetchSpool()
+	if err != nil {
+		return fetchAttempt{}, err
+	}
+	output, err := core.ExecuteCommandToFile(executor, &command, spool)
+	return fetchAttempt{spool: spool, output: sessionruntime.Result[core.CommandOutput]{Value: output, Err: err}}, nil
 }
 
 func finishFetch(attempt fetchAttempt) (checkpoint.FetchedPath, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs finish_fetch")
+	spool := attempt.spool
+	output, err := attempt.output.Value, attempt.output.Err
+	if err != nil {
+		spool.Close()
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+	}
+	if _, err := spool.Seek(0, io.SeekStart); err != nil {
+		spool.Close()
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+	}
+	if output.Status == checkpoint.ExportRefusedExitCode {
+		// Precondition refusals contain a diagnostic, never a payload.
+		diagnostic, err := io.ReadAll(spool)
+		if err != nil {
+			spool.Close()
+			return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+		}
+		output.Stdout = append(output.Stdout, diagnostic...)
+	}
+	if output.Status != 0 {
+		spool.Close()
+		_, err := workerOutput(output, "session file fetch")
+		if err == nil {
+			panic("a failing worker status is an error")
+		}
+		return checkpoint.FetchedPath{}, err
+	}
+	// FetchedPathReadFrom takes the spool, closing it on failure.
+	fetched, err := checkpoint.FetchedPathReadFrom(spool)
+	if err != nil {
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+	}
+	return *fetched, nil
 }
 
 // Read one path, staging the control worker and retrying with a fresh spool
 // when the root's own `hel` is missing or too old to know `fetch`.
 func fetchWithStager(layout *controller.SessionExportLayout, session string, arguments []string, executor core.CommandExecutor, stager targets.ControlWorkerStager) (checkpoint.FetchedPath, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs fetch_with_stager")
+	first, err := fetchTransferFetchAttempt(layout, session, "hel", arguments, executor)
+	if err != nil {
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+	}
+	if !shouldStageControlWorker(&layout.Backend, first.output) || executor.CancellationRequested() {
+		return finishFetch(first)
+	}
+	// The first spool holds at most a diagnostic from a command that did not
+	// run; the retry gets its own so an absent `hel` cannot leak into it.
+	first.spool.Close()
+	root, err := core.WorkerRoot(&layout.Backend, session)
+	if err != nil {
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+	}
+	if err := stager.StageControlWorker(executor, &layout.Backend, session, root); err != nil {
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{
+			Err: fmt.Errorf("stage the current worker in %s for the session file fetch: %w", root, err),
+		}
+	}
+	second, err := fetchTransferFetchAttempt(layout, session, targets.ControlWorkerName, arguments, executor)
+	if err != nil {
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+	}
+	return finishFetch(second)
+}
+
+// fetchExecutor is the executor of one export step: its child processes stop
+// when ctx ends, which stands for the Rust future being dropped (its cancel
+// token's drop guard).
+func fetchExecutor(ctx context.Context) core.CancellableProcessExecutor {
+	return core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
 }
 
 func read(ctx context.Context, session string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs read")
+	return readWithStager(ctx, session, path, mode, workerstaging.ControlWorker{})
 }
 
 // [`read`] with an explicit stager, so the missing-`hel` fallback is
 // testable without installing a worker build.
 func readWithStager(ctx context.Context, session string, path string, mode checkpoint.FetchMode, stager targets.ControlWorkerStager) (checkpoint.FetchedPath, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs read_with_stager")
+	outcome, err := exportBlocking(ctx, "session file fetch", func() (sessionruntime.Result[checkpoint.FetchedPath], error) {
+		executor := fetchExecutor(ctx)
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return sessionruntime.Result[checkpoint.FetchedPath]{}, err
+		}
+		layout, err := loaded.SessionExportLayout(session, executor)
+		if err != nil {
+			return sessionruntime.Result[checkpoint.FetchedPath]{}, err
+		}
+		arguments, err := fetchArguments(&layout, path, mode)
+		if err != nil {
+			return sessionruntime.Result[checkpoint.FetchedPath]{Err: exportErrorOf(err)}, nil
+		}
+		fetched, err := fetchWithStager(&layout, session, arguments, executor, stager)
+		return sessionruntime.Result[checkpoint.FetchedPath]{Value: fetched, Err: err}, nil
+	})
+	if err != nil {
+		return checkpoint.FetchedPath{}, err
+	}
+	return outcome.Value, outcome.Err
 }
 
 func fetchTransferStore(ctx context.Context, parent string, session string, fetched checkpoint.FetchedPath) ([]byte, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs store")
+	outcome, err := exportBlocking(ctx, "session fetched file storage", func() (sessionruntime.Result[[]byte], error) {
+		executor := fetchExecutor(ctx)
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return sessionruntime.Result[[]byte]{}, err
+		}
+		layout, err := loaded.SessionExportLayout(parent, executor)
+		if err != nil {
+			return sessionruntime.Result[[]byte]{}, err
+		}
+		command, err := storeCommand(layout, parent, session, &fetched)
+		if err != nil {
+			return sessionruntime.Result[[]byte]{}, err
+		}
+		output, err := executor.ExecuteWithStdin(&command, fetched.Reader())
+		if err != nil {
+			return sessionruntime.Result[[]byte]{}, err
+		}
+		body, err := workerOutput(output, "session fetched file storage")
+		return sessionruntime.Result[[]byte]{Value: body, Err: err}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return outcome.Value, outcome.Err
+}
+
+// sameHostTransfer is the inner result of the same-host fetch: the stdout of
+// the destination's `worker store-fetch`, or `found` false when the two
+// sessions do not share an SSH host.
+type sameHostTransfer struct {
+	body  []byte
+	found bool
 }
 
 // Fetch `path` of `session` into `parent` without the payload crossing the
@@ -81,13 +248,86 @@ func fetchTransferStore(ctx context.Context, parent string, session string, fetc
 // and stores through the daemon instead. On success the value is the stdout of
 // the destination's `worker store-fetch`.
 func tryTransferSameSSHHost(ctx context.Context, parent string, session string, path string) ([]byte, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs try_transfer_same_ssh_host")
+	outcome, err := exportBlocking(ctx, "session same-host file fetch", func() (sessionruntime.Result[sameHostTransfer], error) {
+		executor := fetchExecutor(ctx)
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return sessionruntime.Result[sameHostTransfer]{}, err
+		}
+		source, err := loaded.SessionExportLayout(session, executor)
+		if err != nil {
+			return sessionruntime.Result[sameHostTransfer]{}, err
+		}
+		destination, err := loaded.SessionExportLayout(parent, executor)
+		if err != nil {
+			return sessionruntime.Result[sameHostTransfer]{}, err
+		}
+		sourceSSH, destinationSSH := remoteSSH(&source.Backend), remoteSSH(&destination.Backend)
+		if sourceSSH == nil || destinationSSH == nil {
+			return sessionruntime.Result[sameHostTransfer]{}, nil
+		}
+		if !sshTargetsEqual(sourceSSH, destinationSSH) {
+			return sessionruntime.Result[sameHostTransfer]{}, nil
+		}
+		fetch, err := fetchArguments(&source, path, checkpoint.FetchModeContent)
+		if err != nil {
+			return sessionruntime.Result[sameHostTransfer]{Err: exportErrorOf(err)}, nil
+		}
+		sourceArgv, err := hostWorkerArgv(&source.Backend, session, fetch)
+		if err != nil {
+			return sessionruntime.Result[sameHostTransfer]{}, err
+		}
+		destinationArgv, err := hostWorkerArgv(&destination.Backend, parent, storeBaseArguments(session))
+		if err != nil {
+			return sessionruntime.Result[sameHostTransfer]{}, err
+		}
+		script := sameHostFetchScript(sourceArgv, destinationArgv)
+		host := core.TargetsTargetLocator{
+			Kind:      core.TargetsTargetLocatorSshBare,
+			SSH:       sourceSSH,
+			Workspace: "",
+			WorkerID:  nil,
+		}
+		command := core.LocatorCommand(
+			core.SshTrafficClassBulk,
+			&host,
+			[]string{"sh", "-c", script, "mj-same-host-fetch"},
+		).WithPurpose("session same-host file fetch")
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return sessionruntime.Result[sameHostTransfer]{}, err
+		}
+		body, found, err := sameHostOutcome(output)
+		return sessionruntime.Result[sameHostTransfer]{Value: sameHostTransfer{body: body, found: found}, Err: err}, nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if outcome.Err != nil {
+		return nil, false, outcome.Err
+	}
+	return outcome.Value.body, outcome.Value.found, nil
+}
+
+// sshTargetsEqual is `SshTarget`'s derived equality.
+func sshTargetsEqual(left, right *core.SshTarget) bool {
+	return left.Destination == right.Destination && slices.Equal(left.SSHArgs, right.SSHArgs)
 }
 
 // `<worker_root>/hel worker <arguments>` as the SSH host runs it: directly on
 // a bare host, through the engine's `exec -i` for a container.
 func hostWorkerArgv(locator *core.TargetsTargetLocator, session string, arguments []string) ([]string, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs host_worker_argv")
+	root, err := core.WorkerRoot(locator, session)
+	if err != nil {
+		return nil, err
+	}
+	argv := append([]string{root + "/hel", "worker"}, arguments...)
+	endpoint, found := locator.ContainerEndpoint()
+	if !found {
+		return argv, nil
+	}
+	exec := core.DrainedContainerExec(endpoint.Engine, endpoint.ContainerID, argv)
+	return append([]string{exec.Program}, exec.Args...), nil
 }
 
 // Reads the spool's header line and hands the payload that follows it to the
@@ -140,8 +380,35 @@ const noPerlSentinel = "__mj_fetch_no_perl__"
 // cannot do the fetch there, which is not a failure: `None` sends the caller
 // down the daemon-routed path, which needs neither.
 func sameHostOutcome(output core.CommandOutput) ([]byte, bool, error) {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs same_host_outcome")
+	if int32(output.Status) == noPerlExit && strings.Contains(string(output.Stderr), noPerlSentinel) {
+		slog.Debug("same-host fetch needs perl with JSON::PP; fetching through the daemon")
+		return nil, false, nil
+	}
+	body, err := workerOutput(output, "session same-host file fetch")
+	if err != nil {
+		return nil, false, err
+	}
+	return body, true, nil
 }
+
+// sameHostFetchTemplate is the script of `same_host_fetch_script` with its
+// `format!` arguments left as `{name}`.
+const sameHostFetchTemplate = `perl -MJSON::PP -e 1 >/dev/null 2>&1 || { printf '{no_perl}\n' >&2; exit {no_perl_exit}; }
+umask 077
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mj-fetch-XXXXXX") || exit 70
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+{source} >"$tmp/spool"
+status=$?
+if [ "$status" -eq {refused} ]; then
+    cat -- "$tmp/spool"
+    exit {refused}
+fi
+[ "$status" -eq 0 ] || exit "$status"
+perl -e {program} "$tmp/spool" -- {destination}
+`
 
 // The script that runs `source` and `destination` back to back on one host:
 // the source's output lands in a private temporary file, then feeds the
@@ -150,5 +417,19 @@ func sameHostOutcome(output core.CommandOutput) ([]byte, bool, error) {
 // anything is spooled. A refusal (`EXPORT_REFUSED_EXIT_CODE`) is passed through with
 // its output; any other source failure exits with the source's status.
 func sameHostFetchScript(source []string, destination []string) string {
-	panic("unported: mj-daemon/src/server_runtime/api/fetch_transfer.rs same_host_fetch_script")
+	quote := func(argv []string) string {
+		words := make([]string, len(argv))
+		for i, word := range argv {
+			words[i] = core.PosixQuote(word)
+		}
+		return strings.Join(words, " ")
+	}
+	return strings.NewReplacer(
+		"{source}", quote(source),
+		"{destination}", quote(destination),
+		"{program}", core.PosixQuote(spoolToStore),
+		"{no_perl}", noPerlSentinel,
+		"{no_perl_exit}", strconv.Itoa(int(noPerlExit)),
+		"{refused}", strconv.Itoa(checkpoint.ExportRefusedExitCode),
+	).Replace(sameHostFetchTemplate)
 }

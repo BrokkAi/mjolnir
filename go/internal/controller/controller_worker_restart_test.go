@@ -1,0 +1,334 @@
+// Port of the `#[cfg(test)]` module of mj-controller/src/controller/worker_restart.rs.
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// Hard-won: b9c3a05: issue #1001 left a restarted session marked running after its relay died
+func TestADeadTransportAfterReconnectMarksTheRestartAsLeavingNoWorker(t *testing.T) {
+	died := fmt.Errorf("wait for ACP session after restarting the worker for checkpoint: %w",
+		sessionruntime.NewRelayTransportDead("relay proxy disconnected during attach"))
+	if !WorkerRestartLeftNoWorkerMarks(markIfTransportDied(died)) {
+		t.Fatal("a dead transport after the reconnect must mark the restart as leaving no worker")
+	}
+
+	slow := fmt.Errorf("wait for ACP session after restarting the worker for checkpoint: %w",
+		errors.New("timed out waiting for the ACP session"))
+	slow = markIfTransportDied(slow)
+	if WorkerRestartLeftNoWorkerMarks(slow) {
+		t.Fatalf("%v", slow)
+	}
+}
+
+// Hard-won: 337bc5e follow-up: checkout repair held swap admission through slow harness readiness.
+func TestCheckoutRepairReleasesSwapAdmissionAfterDurableLaunchBeforeReadiness(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	const (
+		id    = "aabbccddeeff00112233445566778899"
+		label = "checkout repair swap regression"
+		child = "MJ_CHECKOUT_SWAP_HANDOFF_TEST"
+	)
+	if !checkpointTestsInChild(t, child, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		var started, discarded, yielded atomic.Bool
+		restartPhase := func() *store.WorkerRestartPhase {
+			phase, err := store.WorkerRestartPhaseOf(id)
+			requireNoError(t, err)
+			return phase
+		}
+		awaitingReadiness := func() bool {
+			phase := restartPhase()
+			return phase != nil && *phase == store.WorkerRestartPhaseAwaitingReadiness
+		}
+		labelActive := func() bool { return slices.Contains(core.UpgradeActiveLabels(), label) }
+		executor := &checkpointTestsExecutor{
+			execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if !yielded.Load() && !labelActive() {
+					t.Errorf("the swap admission was released before the handoff yielded (%s)", command.Purpose)
+				}
+				if command.Purpose == "discard queued prompts before repaired worker startup" {
+					if started.Load() {
+						t.Error("queued prompts were discarded after the worker started")
+					}
+					intent, err := store.LoadWorkerRestart(id)
+					requireNoError(t, err)
+					if intent != nil {
+						t.Error("a restart intent was recorded before the queue disposition")
+					}
+					discarded.Store(true)
+				}
+				if command.Purpose == "start detached Mjolnir worker" {
+					if !discarded.Load() {
+						t.Error("the worker started before the queue disposition")
+					}
+					if !awaitingReadiness() {
+						t.Error("the worker started before its restart awaited readiness")
+					}
+					started.Store(true)
+				}
+				return core.CommandOutput{Status: 0}, nil
+			},
+			beginResumable: func() error {
+				if !started.Load() {
+					t.Error("the handoff yielded before the worker started")
+				}
+				if !awaitingReadiness() {
+					t.Error("the handoff yielded before the restart awaited readiness")
+				}
+				yielded.Store(true)
+				return nil
+			},
+			cancelled: func() bool {
+				yielded := yielded.Load()
+				if yielded && labelActive() {
+					t.Error("the swap admission was still held after the handoff yielded")
+				}
+				return yielded
+			},
+		}
+		directory := t.TempDir()
+		root := directory + "/" + id
+		backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+		record := store.CheckpointTestSession(id)
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+		record.TargetTemplateID = "localhost"
+		record.State = core.SessionStateError
+		requireNoError(t, store.SaveSession(&record))
+		controller := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+		controller.State.Sessions.Insert(id, record)
+		reconnect := core.NewCommandSpec("unused", nil)
+		swap, err := core.UpgradeActivityUnlessDraining(label)
+		requireNoError(t, err)
+		discard := "discard-before-boot"
+		type restarted struct {
+			connection sessionruntime.StandaloneSession
+			err        error
+		}
+		result := store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) restarted {
+			connection, err := controller.restartWorkerWithInstalledBinary(ctx, id, executor, installedWorkerRestart{
+				Backend:              &backend,
+				WorkerRoot:           root,
+				Reconnect:            &reconnect,
+				Launch:               nil,
+				Prepared:             true,
+				DiscardQueuedPrompts: &discard,
+				StagedAwsProfile:     nil,
+				SwapAdmission:        swap,
+				Messages:             &restartForUpgrade,
+			})
+			return restarted{connection: connection, err: err}
+		})
+		if result.err == nil {
+			t.Fatal("handoff must cancel observation")
+		}
+		if !strings.Contains(result.err.Error(), "cancelled") {
+			t.Fatalf("%v", result.err)
+		}
+		if !yielded.Load() {
+			t.Fatal("the handoff never yielded")
+		}
+		if !awaitingReadiness() {
+			t.Fatalf("the restart is not awaiting readiness: %v", restartPhase())
+		}
+	})
+}
+
+// failingStop refuses every command, so the stop of a restart fails.
+func failingStop() *checkpointTestsExecutor {
+	return &checkpointTestsExecutor{
+		execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{Status: 1, Stderr: []byte("permission denied")}, nil
+		},
+	}
+}
+
+// stopSucceedsThenFails fails every command after the first two (the
+// control-worker check and the stop), so a restart gets past its stop and
+// then loses the worker it was replacing. executed holds the programs run.
+func stopSucceedsThenFails() (executor *checkpointTestsExecutor, executed func() []string) {
+	var mutex sync.Mutex
+	var programs []string
+	executor = &checkpointTestsExecutor{
+		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			mutex.Lock()
+			defer mutex.Unlock()
+			programs = append(programs, command.Program)
+			// The first two commands are the control-worker check and the stop.
+			if len(programs) <= 2 {
+				return core.CommandOutput{Status: 0}, nil
+			}
+			return core.CommandOutput{Status: 1, Stderr: []byte("no such target")}, nil
+		},
+	}
+	return executor, func() []string {
+		mutex.Lock()
+		defer mutex.Unlock()
+		return slices.Clone(programs)
+	}
+}
+
+func bareRestartController() Controller {
+	return Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+}
+
+// restartError restarts the worker of a session that has no durable record
+// and reports why it failed; restarted is true when it unexpectedly did not.
+func restartError(sessionID string, executor core.CommandExecutor) (failure error, restarted bool) {
+	workerRoot := "/tmp/mjolnir-restart-test/" + sessionID
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
+	reconnect := core.NewCommandSpec("unused", nil)
+	controller := bareRestartController()
+	type outcome struct {
+		restarted bool
+		err       error
+	}
+	result := store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) outcome {
+		_, err := controller.restartWorkerWithInstalledBinary(ctx, sessionID, executor, installedWorkerRestart{
+			Backend:              &backend,
+			WorkerRoot:           workerRoot,
+			Reconnect:            &reconnect,
+			Launch:               nil,
+			Prepared:             false,
+			DiscardQueuedPrompts: nil,
+			StagedAwsProfile:     nil,
+			SwapAdmission:        nil,
+			Messages:             &restartForCheckpoint,
+		})
+		return outcome{restarted: err == nil, err: err}
+	})
+	return result.err, result.restarted
+}
+
+func TestARestartThatCouldNotStopTheWorkerLeavesItRunning(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	skipWhenUnported(t, func() {
+		failure, restarted := restartError("0123456789abcdef0123456789abcdef", failingStop())
+		if restarted {
+			t.Fatal("a failing executor unexpectedly restarted the worker")
+		}
+		if WorkerRestartLeftNoWorkerMarks(failure) {
+			t.Fatalf("a failed stop may leave the old worker alive: %v", failure)
+		}
+	})
+}
+
+// Hard-won: b9c3a05: issue #1001 left a session marked running after stop succeeded but restart failed
+func TestARestartThatStoppedTheWorkerAndThenFailedIsMarked(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	skipWhenUnported(t, func() {
+		executor, executed := stopSucceedsThenFails()
+
+		failure, restarted := restartError("0123456789abcdef0123456789abcdef", executor)
+
+		if restarted {
+			t.Fatal("a failing executor unexpectedly restarted the worker")
+		}
+		if !WorkerRestartLeftNoWorkerMarks(failure) {
+			t.Fatalf("the worker was stopped and nothing replaced it: %v", failure)
+		}
+		if len(executed()) <= 1 {
+			t.Fatal("the restart should have failed after its stop, not during it")
+		}
+	})
+}
+
+func TestCheckpointRestartWaitsForUpgradeWhileRecoveryDefersAndAnotherSessionRuns(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	skipWhenUnported(t, func() {
+		// failingCommands refuses every command and counts them.
+		failingCommands := func() (*checkpointTestsExecutor, *atomic.Int64) {
+			var commands atomic.Int64
+			return &checkpointTestsExecutor{
+				execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+					commands.Add(1)
+					return core.CommandOutput{Status: 1, Stderr: []byte("stop refused")}, nil
+				},
+			}, &commands
+		}
+		const id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		upgrading, err := store.WorkerTestPermit(context.Background(), id, "worker upgrade")
+		requireNoError(t, err)
+		if upgrading == nil {
+			t.Fatal("the worker upgrade was refused its permit")
+		}
+		executor, commands := failingCommands()
+		type checkpoint struct {
+			failure   error
+			restarted bool
+		}
+		done := make(chan checkpoint, 1)
+		go func() {
+			failure, restarted := restartError(id, executor)
+			done <- checkpoint{failure: failure, restarted: restarted}
+		}()
+		select {
+		case <-done:
+			t.Fatal("the checkpoint restart did not wait for the worker upgrade")
+		case <-time.After(50 * time.Millisecond):
+		}
+		recovery := sessiontypes.WorkerRecoveryPlan{
+			SourceTarget:  core.TargetLocatorLocalBare{WorkerRoot: "/unused"},
+			LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("probe", nil)),
+			Restart:       targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{Description: "restart"}),
+		}
+		sessionID := id
+		outcome, err := sessionruntime.RecoverWorkerControlled(context.Background(), recovery, true, &sessionID, executor)
+		requireNoError(t, err)
+		if outcome.Kind != sessionruntime.WorkerRecoveryOutcomeKindSuppressed {
+			t.Fatalf("recovery over a held worker upgrade = %+v, want suppressed", outcome)
+		}
+		if commands.Load() != 0 {
+			t.Fatalf("commands run while the upgrade held the worker = %d", commands.Load())
+		}
+		otherExecutor, otherCommands := failingCommands()
+		other := make(chan checkpoint, 1)
+		go func() {
+			failure, restarted := restartError("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", otherExecutor)
+			other <- checkpoint{failure: failure, restarted: restarted}
+		}()
+		select {
+		case <-other:
+		case <-time.After(2 * time.Second):
+			t.Fatal("another session's restart waited for the upgrade")
+		}
+		if otherCommands.Load() != 1 {
+			t.Fatalf("commands run by the other session = %d, want 1", otherCommands.Load())
+		}
+		upgrading.Release()
+		select {
+		case result := <-done:
+			if result.restarted {
+				t.Fatal("a failing executor unexpectedly restarted the worker")
+			}
+			if WorkerRestartLeftNoWorkerMarks(result.failure) {
+				t.Fatalf("%v", result.failure)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the checkpoint restart never ran after the upgrade ended")
+		}
+		if commands.Load() != 1 {
+			t.Fatalf("commands run by the checkpoint restart = %d, want 1", commands.Load())
+		}
+	})
+}

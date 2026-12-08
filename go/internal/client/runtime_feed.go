@@ -1402,6 +1402,10 @@ func (t *SessionTail) apply(change TranscriptItems) {
 	}
 }
 
+// SessionTailEqual is SessionTail's PartialEq, for the daemon's diffs of the
+// transcripts map.
+func SessionTailEqual(a, b *SessionTail) bool { return sessionTailEqual(a, b) }
+
 // sessionTailEqual is SessionTail's PartialEq.
 func sessionTailEqual(a, b *SessionTail) bool {
 	return quotaOptionalEqual(a.LatestUserPosition, b.LatestUserPosition) &&
