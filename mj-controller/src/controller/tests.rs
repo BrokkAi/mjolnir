@@ -1650,6 +1650,29 @@ fn a_managed_clone_on_a_windows_target_is_refused_when_the_session_is_registered
         .unwrap_err()
         .to_string();
     assert!(error.contains("#1791"), "{error}");
+    // `branch` and `base` pick a starting revision only a managed clone has.
+    for (branch, base) in [(Some("topic"), None), (None, Some("main"))] {
+        let error = controller
+            .register_session_with_resources(
+                "codex",
+                "",
+                "winbox",
+                "windows session",
+                SessionLaunchOptions {
+                    branch: branch.map(str::to_owned),
+                    base: base.map(str::to_owned),
+                    project_directory: Some(PathBuf::from(r"C:\Users\dev\repo")),
+                    ..launch_options(Vec::new())
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("cannot choose its starting revision"),
+            "{branch:?} {base:?}: {error}"
+        );
+    }
+    assert!(controller.state.sessions.is_empty());
 }
 
 // A harness whose launcher needs a POSIX shell is refused before any session
