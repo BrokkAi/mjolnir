@@ -731,13 +731,34 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 		slog.Info("profile discovery worker diagnostics", "harness", profile.Kind, "diagnostics", diagnostics)
 	}
 	if output.Status != 0 {
-		return core.ProfileConfig{}, fmt.Errorf("profile discovery failed: %s", diagnostics)
+		// The worker's stderr is its log, which may hold raw harness output;
+		// it stays here. What reaches a client is the cause the worker
+		// printed on stdout.
+		slog.Warn("profile discovery worker failed", "harness", profile.Kind, "diagnostics", diagnostics)
+		return core.ProfileConfig{}, fmt.Errorf("profile discovery failed: %s", discoveryFailureSummary(output.Stdout, output.Stderr))
 	}
 	var choices core.ProfileConfig
 	if err := json.Unmarshal(output.Stdout, &choices); err != nil {
 		return core.ProfileConfig{}, fmt.Errorf("decode discovered configuration: %w", err)
 	}
 	return choices, nil
+}
+
+// discoveryFailureSummary is the reason a failed discovery worker gives a
+// client: the cause it printed on stdout, else the head of its stderr. Either
+// way the bridge's raw stderr tail is cut off, as the worker never lets it
+// past its own log.
+func discoveryFailureSummary(stdout, stderr []byte) string {
+	cut := func(bytes []byte) string {
+		head, _, _ := strings.Cut(core.LossyUTF8(bytes), core.BridgeStderrContext)
+		return strings.TrimSpace(head)
+	}
+	for _, summary := range []string{cut(stdout), cut(stderr)} {
+		if summary != "" {
+			return summary
+		}
+	}
+	return "harness exited unexpectedly; check daemon logs"
 }
 
 // choiceKey is Rust's `ChoiceKey`: discovered choices by profile, model

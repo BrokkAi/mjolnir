@@ -2,7 +2,12 @@
 
 package targets
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
 
 func TestDetectsSupportedPlatformsAndRejectsUnknownResponses(t *testing.T) {
 	for _, supported := range []struct {
@@ -14,6 +19,8 @@ func TestDetectsSupportedPlatformsAndRejectsUnknownResponses(t *testing.T) {
 		{"Darwin x86_64\n", TargetOsDarwin, "x86_64"},
 		{"Linux aarch64\n", TargetOsLinux, "aarch64"},
 		{"Linux x86_64\n", TargetOsLinux, "x86_64"},
+		{"Windows AMD64", TargetOsWindows, "x86_64"},
+		{"Windows ARM64\r\n", TargetOsWindows, "aarch64"},
 	} {
 		platform, err := TargetPlatformParse(supported.text)
 		if err != nil {
@@ -27,5 +34,51 @@ func TestDetectsSupportedPlatformsAndRejectsUnknownResponses(t *testing.T) {
 		if _, err := TargetPlatformParse(text); err == nil {
 			t.Fatalf("%q was accepted", text)
 		}
+	}
+}
+
+func TestAWindowsHostIsProbedInPowershellAndAPosixSettingForOneNamesTheFix(t *testing.T) {
+	// A host that answers the way `cmd.exe` does: `uname` is not a command,
+	// and PowerShell reports the processor architecture Windows names.
+	var commands []string
+	host := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		line := ""
+		if len(command.Args) > 0 {
+			line = command.Args[len(command.Args)-1]
+		}
+		commands = append(commands, line)
+		if strings.HasPrefix(line, "powershell.exe ") {
+			return core.CommandOutput{Status: 0, Stdout: []byte("Windows AMD64"), Stderr: []byte{}}, nil
+		}
+		return core.CommandOutput{
+			Status: 1,
+			Stdout: []byte{},
+			Stderr: []byte("'uname' is not recognized as an internal or external command"),
+		}, nil
+	}}
+	ssh := core.SshTarget{Destination: "dev@win.test", SSHArgs: nil, Os: core.SshHostOsWindows}
+	platform, err := ProbeSSHPlatform(host, &ssh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (TargetPlatform{Os: TargetOsWindows, Architecture: "x86_64"}); platform != want {
+		t.Fatalf("%+v", platform)
+	}
+	if !strings.HasPrefix(commands[0], "powershell.exe ") {
+		t.Fatal(commands[0])
+	}
+
+	// Configured as POSIX, `uname` fails once, PowerShell answers once.
+	commands = nil
+	ssh.Os = core.SshHostOsPosix
+	_, err = ProbeSSHPlatform(host, &ssh)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if message := err.Error(); !strings.Contains(message, `os = "windows"`) || !strings.Contains(message, "config.toml") {
+		t.Fatal(message)
+	}
+	if len(commands) != 2 {
+		t.Fatal(commands)
 	}
 }

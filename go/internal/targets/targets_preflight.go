@@ -458,6 +458,8 @@ func ObserveSSHAppleContainerOnPlatform(ssh *core.SshTarget, platform TargetPlat
 	switch platform.Os {
 	case TargetOsLinux:
 		host = ApplePlatform{Kind: ApplePlatformLinux}
+	case TargetOsWindows:
+		host = ApplePlatform{Kind: ApplePlatformOther, Other: "windows"}
 	case TargetOsDarwin:
 		var majorVersion uint32
 		if platform.Architecture == "aarch64" {

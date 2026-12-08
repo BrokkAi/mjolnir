@@ -244,6 +244,12 @@ func SpawnSessionProxy(spec *core.CommandSpec, lease *core.SshSessionLease) (*Pr
 			command.Err = nil
 		}
 	}
+	if socket, ok := core.SSHChildSocket(spec); ok {
+		if command.Env == nil {
+			command.Env = proxyEnvironment(spec)
+		}
+		command.Env = append(command.Env, "SSH_AUTH_SOCK="+socket)
+	}
 	if spec.Cwd != nil {
 		command.Dir = *spec.Cwd
 	}

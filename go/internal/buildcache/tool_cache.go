@@ -48,6 +48,11 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		return nil, nil
 	default:
 	}
+	if template.SSHHostOS().IsWindows() {
+		// A Windows host has no shared tool cache, and probing it for one
+		// would run POSIX commands there.
+		return nil, nil
+	}
 	// Use the same mapping as configuration serialization, including implicit
 	// local machines and raw SSH runtimes whose template has no cache fields.
 	machines := maps.Clone(config.Machines)
