@@ -124,7 +124,7 @@ func InstallKeychainLoginIfNewer(ctx context.Context, lockMarker string, securit
 		return core.CredentialInstall{}, fmt.Errorf("the macOS Keychain could not be read (security exited with status %d)", login.Status)
 	}
 	incoming := core.CredentialSnapshotOf(kind, bytes)
-	if !core.CanonicalLoginIsReplacedBy(kind, &snapshot, current, &incoming, bytes) {
+	if core.InstallOutcomeOf(core.InstallPolicyCanonical, kind, &snapshot, current, &incoming, bytes) == core.InstallOutcomeKeep {
 		return core.CredentialInstall{Snapshot: snapshot, Installed: false}, nil
 	}
 	if err := WriteClaudeKeychainLogin(security, bytes); err != nil {

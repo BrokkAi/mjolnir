@@ -833,7 +833,7 @@ func (c *coordinatorLoop) onTargetsChanged(ctx context.Context) {
 			continue
 		}
 		c.rejected.Mu.Lock()
-		c.rejected.Logins.EndDelivery(&old, nil, reason)
+		c.rejected.Logins.EndDelivery(core.PassTargetUnpublished(&old), nil, reason)
 		c.rejected.Mu.Unlock()
 	}
 	for _, target := range published {
@@ -1651,7 +1651,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 				reason = "credential sync did not reach the session"
 			}
 			pass.profile.rejected.Mu.Lock()
-			pass.profile.rejected.Logins.EndDelivery(target, requested, reason)
+			pass.profile.rejected.Logins.EndDelivery(core.PassTargetUnpublished(target), requested, reason)
 			pass.profile.rejected.Mu.Unlock()
 		}
 	}
@@ -2577,10 +2577,10 @@ func (p *ProfileLogin) beginDelivery(runtime CredentialSyncRuntime, target *core
 	p.rejected.Mu.Lock()
 	defer p.rejected.Mu.Unlock()
 	if fingerprint == nil {
-		p.rejected.Logins.EndDelivery(target, nil, "profile has no current readable login")
+		p.rejected.Logins.EndDelivery(core.PassTargetUnpublished(target), nil, "profile has no current readable login")
 		return
 	}
-	p.rejected.Logins.StartDelivery(target, *fingerprint)
+	p.rejected.Logins.StartDelivery(core.PassTargetUnpublished(target), *fingerprint)
 }
 
 func (p *ProfileLogin) send(event PassEvent) {

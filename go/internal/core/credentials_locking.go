@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -43,55 +42,58 @@ func CredentialWriteGuardAcquireWithin(ctx context.Context, kind HarnessKind, ma
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return nil, err
 	}
-	home, err := Canonicalize(parent)
+	canonical, err := Canonicalize(parent)
 	if err != nil {
 		return nil, fmt.Errorf("resolve credential home: %w", err)
 	}
-	if kind == HarnessKindKimi {
-		above := filepath.Dir(home)
-		if above == home {
-			return nil, errors.New("Kimi credentials have no home")
-		}
-		home = above
+	spec, err := LockSlot(kind, canonical)
+	if err != nil {
+		return nil, err
 	}
 	guard := &CredentialWriteGuard{}
-	switch kind {
-	case HarnessKindClaude:
-		// Claude 2.1.312 takes these proper-lockfile directory locks in this
-		// order during refresh (explicit auth login does not). Preserve the
-		// refresh protocol's 60s stale / 5s heartbeat and Mjolnir's existing
-		// shared acquisition budget.
-		deadline := time.Now().Add(claudeWait)
-		for _, path := range []string{filepath.Join(home, ".oauth_refresh.lock"), home + ".lock"} {
-			lock, err := oauthRefreshLockAcquire(ctx, path, max(time.Until(deadline), 0), 60*time.Second, 5*time.Second)
+	deadline := time.Now().Add(claudeWait)
+	for _, step := range spec.Steps {
+		switch step := step.(type) {
+		case LockStepDirectory:
+			if step.Sentinel != nil {
+				if err := prepareDirectoryLock(*step.Sentinel); err != nil {
+					guard.Release()
+					return nil, err
+				}
+			}
+			var wait time.Duration
+			switch w := step.Wait.(type) {
+			case RefreshLockWaitWithin:
+				wait = w.Duration
+			case RefreshLockWaitShared:
+				wait = max(time.Until(deadline), 0)
+			case RefreshLockWaitUnbounded:
+				guard.Release()
+				return nil, errors.New("a directory lock waits a bounded time")
+			}
+			lock, err := oauthRefreshLockAcquire(ctx, step.Path(), wait, step.StaleAfter, step.Heartbeat)
 			if err != nil {
 				guard.Release()
 				return nil, err
 			}
 			guard.directories = append(guard.directories, lock)
+		case LockStepOsFile:
+			var wait *time.Duration
+			switch w := step.Wait.(type) {
+			case RefreshLockWaitUnbounded:
+				wait = nil
+			case RefreshLockWaitWithin:
+				wait = &w.Duration
+			case RefreshLockWaitShared:
+				wait = &claudeWait
+			}
+			lock, err := acquireFileLock(ctx, step.Path(), wait)
+			if err != nil {
+				guard.Release()
+				return nil, err
+			}
+			guard.file = lock
 		}
-	case HarnessKindKimi:
-		lock, err := acquireKimiLock(ctx, home, kimiLockWait)
-		if err != nil {
-			return nil, err
-		}
-		guard.directories = append(guard.directories, lock)
-	case HarnessKindMuse, HarnessKindMuseNative:
-		// Muse serializes auth.json writes with an exclusive OS lock on
-		// .auth.json.lock (native acquisition waits up to 5s). Preserve
-		// Mjolnir's existing 10s acquisition budget.
-		wait := 10 * time.Second
-		lock, err := acquireFileLock(ctx, filepath.Join(home, ".auth.json.lock"), &wait)
-		if err != nil {
-			return nil, err
-		}
-		guard.file = lock
-	default:
-		lock, err := acquireFileLock(ctx, filepath.Join(home, ".mj-auth.lock"), nil)
-		if err != nil {
-			return nil, err
-		}
-		guard.file = lock
 	}
 	return guard, nil
 }
@@ -118,63 +120,21 @@ type CredentialInstall struct {
 	Installed bool
 }
 
-// installPolicy is who owns the destination file, which decides what may
-// replace it.
-type installPolicy int
-
-const (
-	// installPolicyCanonical is the profile's own login: only a strictly
-	// newer copy replaces it, and a copy without a refresh token never
-	// replaces one that has it, because that would drop the grant the daemon
-	// alone refreshes. Where copies omit the refresh token (Claude), only a
-	// copy holding one replaces it at all, so a host without a login (after a
-	// logout) is not handed a stripped session copy nothing can renew.
-	installPolicyCanonical installPolicy = iota
-	// installPolicySessionCopy is a harness's copy of the login. Also
-	// replaced by a same-expiry copy without a refresh token, which is how a
-	// copy staged before the daemon became the only refresher converges
-	// (#1490).
-	installPolicySessionCopy
-)
-
-func replaces(policy installPolicy, kind HarnessKind, current *CredentialSnapshot, currentBytes []byte, incoming *CredentialSnapshot, incomingBytes []byte) bool {
-	if Reconcile(current, incoming) == SyncActionPull {
-		return policy == installPolicySessionCopy ||
-			CredentialHoldsRefreshToken(kind, incomingBytes) ||
-			(!kind.CopiesOmitRefreshToken() && !CredentialHoldsRefreshToken(kind, currentBytes))
-	}
-	return policy == installPolicySessionCopy &&
-		kind == HarnessKindClaude &&
-		!CredentialHoldsRefreshToken(kind, incomingBytes) &&
-		current.Present &&
-		current.FreshnessEpochMs != nil &&
-		incoming.FreshnessEpochMs != nil &&
-		*current.FreshnessEpochMs == *incoming.FreshnessEpochMs &&
-		current.Fingerprint != incoming.Fingerprint
-}
-
-// CanonicalLoginIsReplacedBy is whether the profile's own login current
-// gives way to incoming: the rule InstallCredentialsIfNewer applies, for a
-// login whose store does the writing itself (the macOS Keychain).
-func CanonicalLoginIsReplacedBy(kind HarnessKind, current *CredentialSnapshot, currentBytes []byte, incoming *CredentialSnapshot, incomingBytes []byte) bool {
-	return replaces(installPolicyCanonical, kind, current, currentBytes, incoming, incomingBytes)
-}
-
 // InstallCredentialsIfNewer installs a copy into the profile's own login,
 // only when it is newer and does not lose the refresh token the current one
 // holds.
 func InstallCredentialsIfNewer(ctx context.Context, kind HarnessKind, path string, bytes []byte) (CredentialInstall, error) {
-	return installCredentials(ctx, kind, path, bytes, installPolicyCanonical)
+	return installCredentials(ctx, kind, path, bytes, InstallPolicyCanonical)
 }
 
 // InstallSessionCredentials installs a delivered copy into a harness's own
 // credential file: newer copies replace it, and so does a same-expiry copy
 // without a refresh token. A worker applies this to the controller's pushes.
 func InstallSessionCredentials(ctx context.Context, kind HarnessKind, path string, bytes []byte) (CredentialInstall, error) {
-	return installCredentials(ctx, kind, path, bytes, installPolicySessionCopy)
+	return installCredentials(ctx, kind, path, bytes, InstallPolicySessionCopy)
 }
 
-func installCredentials(ctx context.Context, kind HarnessKind, path string, bytes []byte, policy installPolicy) (CredentialInstall, error) {
+func installCredentials(ctx context.Context, kind HarnessKind, path string, bytes []byte, policy InstallPolicy) (CredentialInstall, error) {
 	if err := ValidateCredentialPayload(kind, bytes); err != nil {
 		return CredentialInstall{}, err
 	}
@@ -192,7 +152,7 @@ func installCredentials(ctx context.Context, kind HarnessKind, path string, byte
 		return CredentialInstall{}, err
 	}
 	incoming := CredentialSnapshotOf(kind, bytes)
-	if replaces(policy, kind, &current, currentBytes, &incoming, bytes) {
+	if InstallOutcomeOf(policy, kind, &current, currentBytes, &incoming, bytes) == InstallOutcomeReplace {
 		if err := WriteCredentialFile(kind, path, bytes); err != nil {
 			return CredentialInstall{}, err
 		}
@@ -234,27 +194,20 @@ func acquireFileLock(ctx context.Context, path string, wait *time.Duration) (*Fi
 	}
 }
 
-// Kimi Code uses proper-lockfile on oauth/kimi-code (native stale: 5s).
-// Preserve Mjolnir's existing 10s abandonment threshold and 1s heartbeat;
-// frequent beats keep our live lease inside the CLI's shorter break window.
-const (
-	kimiLockHeartbeatInterval = 1 * time.Second
-	kimiLockStaleAfter        = 10 * time.Second
-	kimiLockWait              = 60 * time.Second
-)
-
-func acquireKimiLock(ctx context.Context, home string, wait time.Duration) (*OAuthRefreshLock, error) {
-	oauthDir := filepath.Join(home, "oauth")
-	if err := os.MkdirAll(oauthDir, 0o777); err != nil {
-		return nil, fmt.Errorf("prepare Kimi Code OAuth lock: %w", err)
+// prepareDirectoryLock creates what a directory lock needs before it can be
+// taken: proper-lockfile requires the sentinel to exist.
+func prepareDirectoryLock(sentinel string) error {
+	if parent, ok := credentialParent(sentinel); ok {
+		if err := os.MkdirAll(parent, 0o777); err != nil {
+			return fmt.Errorf("prepare OAuth lock directory: %w", err)
+		}
 	}
-	// proper-lockfile requires the sentinel to exist before taking its lock.
-	sentinel, err := os.OpenFile(filepath.Join(oauthDir, "kimi-code"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o666)
+	file, err := os.OpenFile(sentinel, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o666)
 	if err != nil {
-		return nil, fmt.Errorf("prepare Kimi Code OAuth lock sentinel: %w", err)
+		return fmt.Errorf("prepare OAuth lock sentinel: %w", err)
 	}
-	_ = sentinel.Close()
-	return oauthRefreshLockAcquire(ctx, filepath.Join(oauthDir, "kimi-code.lock"), wait, kimiLockStaleAfter, kimiLockHeartbeatInterval)
+	_ = file.Close()
+	return nil
 }
 
 // OAuthRefreshLock is a proper-lockfile directory lock held with a

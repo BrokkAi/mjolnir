@@ -1140,3 +1140,23 @@ func TestCreateAndMoveMjolnirPolicyRefuseUnconfiguredAndUnsupportedParents(t *te
 		}
 	}
 }
+
+// Hard-won: #1801: a harness's raw stderr, which can carry credentials, reached API callers in the discovery error.
+func TestDiscoveryFailureSummariesNeverCarryRawBridgeStderr(t *testing.T) {
+	raw := "ACP bridge stderr:\nAuthorization: Bearer sk-secret"
+	if got := discoveryFailureSummary(
+		[]byte("ACP bridge exited with exit status: 3\n"),
+		[]byte("Error: boom\n"+raw),
+	); got != "ACP bridge exited with exit status: 3" {
+		t.Fatalf("from stdout: %q", got)
+	}
+	if got := discoveryFailureSummary(nil, []byte("Error: boom\n"+raw)); got != "Error: boom" {
+		t.Fatalf("from stderr: %q", got)
+	}
+	if got := discoveryFailureSummary([]byte("cause\n"+raw), nil); got != "cause" {
+		t.Fatalf("defensive: %q", got)
+	}
+	if got := discoveryFailureSummary([]byte(raw), nil); got != "harness exited unexpectedly; check daemon logs" {
+		t.Fatalf("raw only: %q", got)
+	}
+}

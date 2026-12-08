@@ -2,8 +2,8 @@ title click action: None
 focus after title click: Prompt
 menu anchor: (47, 31, 47, 31)
 === Targets title menu (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -11,15 +11,15 @@ menu anchor: (47, 31, 47, 31)
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -46,8 +46,8 @@ title click action: None
 focus after title click: Prompt
 menu anchor: (47, 34, 47, 34)
 === Profiles title menu (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -55,15 +55,15 @@ menu anchor: (47, 34, 47, 34)
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -88,8 +88,8 @@ menu anchor: (47, 34, 47, 34)
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · t rendering · : / ? palette
 Targets Refresh action: RefreshAll
 === Targets after Refresh (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -97,15 +97,15 @@ Targets Refresh action: RefreshAll
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -130,8 +130,8 @@ Targets Refresh action: RefreshAll
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 Targets Runtimes… action: None
 === Targets targets setup page (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Runtimes                                                                          │                     │
@@ -139,8 +139,8 @@ Targets Runtimes… action: None
 │› · ACP pretty name  │ hosts under Machines.                                                                        │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │   podman                          13 settings  ›                           Add               │                     │
-│  │                  │                                                                            Detect runtimes   │  ───────────────────╯
-│                     │                                                                            Machines          │  ────────── ◇   ⋯───╮
+│  │                  │                                                                            Detect runtimes   │                     │
+│                     │                                                                            Machines          │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -172,8 +172,8 @@ Targets Runtimes… action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 Targets Machines… action: None
 === Targets machines setup page (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
@@ -181,8 +181,8 @@ Targets Machines… action: None
 │› · ACP pretty name  │ build cache settings.                                                                        │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │   local                           1 setting  ›                                         Add   │                     │
-│  │                  │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ────────── ◇   ⋯───╮
+│  │                  │                                                                                              │                     │
+│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -214,8 +214,8 @@ Targets Machines… action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 Profiles Refresh action: RefreshAll
 === Profiles after Refresh (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -223,15 +223,15 @@ Profiles Refresh action: RefreshAll
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -256,8 +256,8 @@ Profiles Refresh action: RefreshAll
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 Profiles Settings… action: None
 === Profiles profiles setup page (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Agent Profiles                                                                    │                     │
@@ -265,8 +265,8 @@ Profiles Settings… action: None
 │› · ACP pretty name  │                                                                                              │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │   claude-1                        9 settings  ›                            Add               │                     │
-│  │                  │   codex-1                         10 settings  ›                           Detect profiles   │  ───────────────────╯
-│                     │   codex-2                         10 settings  ›                           Set up managed    │  ────────── ◇   ⋯───╮
+│  │                  │   codex-1                         10 settings  ›                           Detect profiles   │                     │
+│                     │   codex-2                         10 settings  ›                           Set up managed    │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -298,8 +298,8 @@ Profiles Settings… action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 Targets dot action: None
 === Targets opened by dot (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -307,15 +307,15 @@ Targets dot action: None
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -340,8 +340,8 @@ Targets dot action: None
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 Targets number 2 action: None
 === Targets number 2: Runtimes…, targets (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Runtimes                                                                          │                     │
@@ -349,8 +349,8 @@ Targets number 2 action: None
 │› · ACP pretty name  │ hosts under Machines.                                                                        │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │   podman                          13 settings  ›                           Add               │                     │
-│  │                  │                                                                            Detect runtimes   │  ───────────────────╯
-│                     │                                                                            Machines          │  ────────── ◇   ⋯───╮
+│  │                  │                                                                            Detect runtimes   │                     │
+│                     │                                                                            Machines          │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -382,8 +382,8 @@ Targets number 2 action: None
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 Targets number 3 action: None
 === Targets number 3: Machines…, machines (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
@@ -391,8 +391,8 @@ Targets number 3 action: None
 │› · ACP pretty name  │ build cache settings.                                                                        │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │   local                           1 setting  ›                                         Add   │                     │
-│  │                  │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ────────── ◇   ⋯───╮
+│  │                  │                                                                                              │                     │
+│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -423,8 +423,8 @@ Targets number 3 action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 === Targets keyboard menu (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -432,15 +432,15 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -467,8 +467,8 @@ Targets Escape action: None
 Targets focus after Escape: Targets
 Targets menu after Escape: false
 === Targets after Escape (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -476,15 +476,15 @@ Targets menu after Escape: false
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -509,8 +509,8 @@ Targets menu after Escape: false
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 Targets Enter Refresh action: RefreshAll
 === Targets after Enter Refresh (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -518,15 +518,15 @@ Targets Enter Refresh action: RefreshAll
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -551,8 +551,8 @@ Targets Enter Refresh action: RefreshAll
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 Targets Enter setup action: None
 === Targets setup from keyboard (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Runtimes                                                                          │                     │
@@ -560,8 +560,8 @@ Targets Enter setup action: None
 │› · ACP pretty name  │ hosts under Machines.                                                                        │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │   podman                          13 settings  ›                           Add               │                     │
-│  │                  │                                                                            Detect runtimes   │  ───────────────────╯
-│                     │                                                                            Machines          │  ────────── ◇   ⋯───╮
+│  │                  │                                                                            Detect runtimes   │                     │
+│                     │                                                                            Machines          │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -593,8 +593,8 @@ Targets Enter setup action: None
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 Profiles dot action: None
 === Profiles opened by dot (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -602,15 +602,15 @@ Profiles dot action: None
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -635,8 +635,8 @@ Profiles dot action: None
 Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · : / ? palette
 Profiles number 2 action: None
 === Profiles number 2: Settings…, profiles (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Agent Profiles                                                                    │                     │
@@ -644,8 +644,8 @@ Profiles number 2 action: None
 │› · ACP pretty name  │                                                                                              │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │   claude-1                        9 settings  ›                            Add               │                     │
-│  │                  │   codex-1                         10 settings  ›                           Detect profiles   │  ───────────────────╯
-│                     │   codex-2                         10 settings  ›                           Set up managed    │  ────────── ◇   ⋯───╮
+│  │                  │   codex-1                         10 settings  ›                           Detect profiles   │                     │
+│                     │   codex-2                         10 settings  ›                           Set up managed    │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -676,8 +676,8 @@ Profiles number 2 action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · : / ? palette
 === Profiles keyboard menu (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -685,15 +685,15 @@ Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then 
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -720,8 +720,8 @@ Profiles Escape action: None
 Profiles focus after Escape: Quota
 Profiles menu after Escape: false
 === Profiles after Escape (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -729,15 +729,15 @@ Profiles menu after Escape: false
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -762,8 +762,8 @@ Profiles menu after Escape: false
 Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · : / ? palette
 Profiles Enter Refresh action: RefreshAll
 === Profiles after Enter Refresh (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -771,15 +771,15 @@ Profiles Enter Refresh action: RefreshAll
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -804,8 +804,8 @@ Profiles Enter Refresh action: RefreshAll
 Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · : / ? palette
 Profiles Enter setup action: None
 === Profiles setup from keyboard (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                                                                                                                  │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Agent Profiles                                                                    │                     │
@@ -813,8 +813,8 @@ Profiles Enter setup action: None
 │› · ACP pretty name  │                                                                                              │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │   claude-1                        9 settings  ›                            Add               │                     │
-│  │                  │   codex-1                         10 settings  ›                           Detect profiles   │  ───────────────────╯
-│                     │   codex-2                         10 settings  ›                           Set up managed    │  ────────── ◇   ⋯───╮
+│  │                  │   codex-1                         10 settings  ›                           Detect profiles   │                     │
+│                     │   codex-2                         10 settings  ›                           Set up managed    │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -847,8 +847,8 @@ Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then 
 Targets Minimized size action: None
 Targets menu after size click: false
 === Targets Minimized pane (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -856,16 +856,16 @@ Targets menu after size click: false
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -890,8 +890,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Targets Standard size action: None
 Targets menu after size click: false
 === Targets Standard pane (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -899,15 +899,15 @@ Targets menu after size click: false
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -933,8 +933,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Profiles Minimized size action: None
 Profiles menu after size click: false
 === Profiles Minimized pane (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -942,18 +942,18 @@ Profiles menu after size click: false
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -976,8 +976,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Profiles Standard size action: None
 Profiles menu after size click: false
 === Profiles Standard pane (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
+│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
@@ -985,15 +985,15 @@ Profiles menu after size click: false
 │› · ACP pretty name                     ◇ ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
-│  │                                         │╰────────────────────────────────────────────────────────────────────────────────────────────╯
-│                                            │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
-│                                            ││                                                                                            │
+│  │                                         ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
+│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │

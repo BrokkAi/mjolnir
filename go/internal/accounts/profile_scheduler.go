@@ -508,6 +508,7 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 		return cmp.Or(
 			cmp.Compare(left.pool.tier, right.pool.tier),
 			telemetryCompareBool(right.pool.isPreferred, left.pool.isPreferred),
+			telemetryCompareBool(left.pool.orchestratorOnFiveHour, right.pool.orchestratorOnFiveHour),
 			schedulerTotalCmp(paidCostOrInfinity(left.pool.paidCostUsd), paidCostOrInfinity(right.pool.paidCostUsd)),
 			schedulerTotalCmp(right.key, left.key),
 			telemetryCompareBool(right.pool.isAnchor, left.pool.isAnchor),
@@ -569,8 +570,8 @@ func paidCostOrInfinity(cost *float64) float64 {
 }
 
 // RankScheduledCandidates is the deterministic ranking (no random draw):
-// orders surviving pools by tier, descending weight, `ranking_anchor`, and
-// `profile_id`.
+// orders surviving pools by tier, preference, an orchestrator's 5-hour
+// avoidance, descending weight, `ranking_anchor`, and `profile_id`.
 func RankScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *SchedulingContext) {
 	scored := prepareScoredPools(*candidates, ctx)
 	sortScoredPools(scored)
@@ -581,12 +582,13 @@ func RankScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *Sche
 	*candidates = ordered
 }
 
-// compareScoredPools orders pools by tier, descending weight,
-// `ranking_anchor`, and `profile_id`.
+// compareScoredPools orders pools by tier, preference, an orchestrator's
+// 5-hour avoidance, descending weight, `ranking_anchor`, and `profile_id`.
 func compareScoredPools[T ScheduledCandidateRef](left, right scoredPool[T]) int {
 	return cmp.Or(
 		cmp.Compare(left.tier, right.tier),
 		telemetryCompareBool(right.isPreferred, left.isPreferred),
+		telemetryCompareBool(left.orchestratorOnFiveHour, right.orchestratorOnFiveHour),
 		schedulerTotalCmp(paidCostOrInfinity(left.paidCostUsd), paidCostOrInfinity(right.paidCostUsd)),
 		schedulerTotalCmp(right.weight, left.weight),
 		telemetryCompareBool(right.isAnchor, left.isAnchor),
@@ -675,6 +677,11 @@ type scoredPool[T ScheduledCandidateRef] struct {
 	// role's own weekly runway) pushed this pool below Paid. Counted
 	// separately from weekly-unsafe.
 	crossRoleReserved bool
+	// orchestratorOnFiveHour: an orchestrator draw on a subscription pool
+	// with a 5-hour window. Orchestrators run long, and a 5-hour limit can
+	// stop one mid-run while its children wait, so within a tier these
+	// pools sort after the others.
+	orchestratorOnFiveHour bool
 }
 
 type windowEval struct {
@@ -1178,6 +1185,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			weight            float64
 			bindingFailure    *bindingWindowFailure
 			crossRoleReserved bool
+			hasFiveHour       bool
 		)
 		quota := &candidate.Quota
 		switch quota.Kind {
@@ -1233,6 +1241,11 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					isPreferred:          isPreferred,
 				}
 				tier, weight, bindingFailure, crossRoleReserved = scoring.score(evals)
+				for _, eval := range evals {
+					if eval.kind == WindowKindShort5h {
+						hasFiveHour = true
+					}
+				}
 			}
 		}
 
@@ -1256,6 +1269,8 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			estimatedCostUsd:  estimatedCostUsd,
 			bindingFailure:    bindingFailure,
 			crossRoleReserved: crossRoleReserved,
+
+			orchestratorOnFiveHour: ctx.Placement == PlacementOrchestrator && hasFiveHour,
 		})
 	}
 

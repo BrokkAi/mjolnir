@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func catalogProfile(models ...string) core.HarnessProfile {
@@ -35,7 +34,7 @@ func catalogCheckOf(t *testing.T, models []string, advertised core.ProfileConfig
 	t.Helper()
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{"ds8bit": catalogProfile(models...)}
-	read := CatalogsRead{Value: map[string]sessionruntime.Result[core.ProfileConfig]{
+	read := CatalogsRead{Value: map[string]Result[core.ProfileConfig]{
 		"ds8bit": {Value: advertised},
 	}}
 	checks := CatalogChecks(&config, read)
@@ -107,7 +106,7 @@ func TestACatalogueThatCouldNotBeReadStaysReady(t *testing.T) {
 	config.Profiles = map[string]core.HarnessProfile{"ds8bit": catalogProfile()}
 	for _, catalogs := range []Catalogs{
 		CatalogsNotChecked{Value: "no Mjolnir daemon is running"},
-		CatalogsRead{Value: map[string]sessionruntime.Result[core.ProfileConfig]{
+		CatalogsRead{Value: map[string]Result[core.ProfileConfig]{
 			"ds8bit": {Err: errors.New("discovery is still running")},
 		}},
 	} {

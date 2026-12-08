@@ -48,6 +48,8 @@ tasks assigned to other people unless explicitly directed to do so.
 # Go port
 
 Only work on go/ if you are explicitly instructed to do so.
+When authorized, build runnable `go/bin/mj` and `go/bin/mj-worker` binaries with `go/scripts/build.sh` (which defaults to fast dev flags `-gcflags="all=-N -l -dwarf=false" -ldflags="-w"` + `GOGC=400` and embeds the required worker stamp), and use `go/scripts/go-dev` for fast `go test` and compile checks (~40–55% less CPU, sharing `GOCACHE` with dev `build.sh`; it does not stamp runnable `mj-worker` binaries).
+Keep release/CI checks on plain `go` or `MJ_BUILD_CHANNEL=release go/scripts/build.sh`.
 
 # ExecPlans
 

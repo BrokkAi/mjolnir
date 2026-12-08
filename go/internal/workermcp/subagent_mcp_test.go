@@ -313,6 +313,29 @@ func TestSpawnOfferingBothTaskTypesRequiresOne(t *testing.T) {
 	}
 }
 
+func TestReviewBaseArgumentsAreValidated(t *testing.T) {
+	for _, check := range []struct {
+		value    string
+		expected bool
+	}{
+		{`{}`, false},
+		{`{"base":"auto"}`, false},
+		{`{"base":"default"}`, true},
+	} {
+		action, err := reviewAction("request_review", json.RawMessage(check.value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, ok := action.(core.SubagentToolActionRequestReview)
+		if !ok || request.DefaultBase != check.expected {
+			t.Fatalf("%s: %#v", check.value, action)
+		}
+	}
+	if _, err := reviewAction("request_review", json.RawMessage(`{"base":"other"}`)); err == nil {
+		t.Fatal("an unknown base was accepted")
+	}
+}
+
 func TestReviewToolArgumentsAreValidatedWithClearErrors(t *testing.T) {
 	refused := func(name, arguments string) string {
 		t.Helper()
