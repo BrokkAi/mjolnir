@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -761,7 +762,11 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	targetRefresh := spawnManagerTargetRefresher(managerTargets, cancellation, state)
 	compatibilityWatch := spawnStoreCompatibilityWatch(cancellation)
 	// Holds no admission: handoff cancels it (see the spawn's own comment).
-	quotaHarnessPrewarm := SpawnQuotaHarnessPrewarm(WithConfigOf(state, EnabledQuotaProfiles), cancellation)
+	var quotaHarnessPrewarm *core.JoinHandle[struct{}]
+	if runtime.GOOS != "windows" {
+		// Rust: #[cfg(unix)]
+		quotaHarnessPrewarm = SpawnQuotaHarnessPrewarm(WithConfigOf(state, EnabledQuotaProfiles), cancellation)
+	}
 	imageRefresh := SpawnImageRefresher(
 		func() core.Config {
 			return WithConfigOf(state, func(config *core.Config) core.Config { return core.DeepClone(*config) })
@@ -1274,7 +1279,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	epilogue.record(&outcome, "join controller target refresher", joinTask(targetRefresh))
 	epilogue.record(&outcome, "join store compatibility watch", joinTask(compatibilityWatch))
 	epilogue.record(&outcome, "join reviewer prewarm", joinTask(reviewerPrewarm))
-	epilogue.record(&outcome, "join quota harness prewarm", joinTask(quotaHarnessPrewarm))
+	if quotaHarnessPrewarm != nil {
+		epilogue.record(&outcome, "join quota harness prewarm", joinTask(quotaHarnessPrewarm))
+	}
 	epilogue.record(&outcome, "join container image refresher", joinTask(imageRefresh))
 	if appleContainerStartup != nil {
 		epilogue.record(&outcome, "join Apple container startup", joinTask(appleContainerStartup))
