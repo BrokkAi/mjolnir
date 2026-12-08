@@ -131,7 +131,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 	case HostEventRetain:
 		s.RetainSessions(event.Live)
 	case HostEventStartPush:
-		s.BeginPush(event.SessionID, event.Scope, event.Reply)
+		s.BeginPush(event.SessionID, event.Scope, event.DefaultBase, event.Reply)
 	case HostEventOverridePush:
 		s.OverridePush(event.SessionID, event.Path, event.Overrides, event.Reply)
 	case HostEventSetPushBase:

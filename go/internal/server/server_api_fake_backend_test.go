@@ -394,6 +394,8 @@ type FakeBackend struct {
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
 	loginErrors          map[string]string
+	// profileDiscoveryFailure: when set, profile discovery fails with this error.
+	profileDiscoveryFailure func() error
 	// recordGate: when set, a history write announces itself and waits.
 	recordGate   *recordGate
 	usageQueries recorder[core.SessionUsageQuery]
@@ -722,6 +724,9 @@ func (b *FakeBackend) Events(ctx context.Context, filter core.ApiEventFilter, af
 }
 
 func (b *FakeBackend) ProfileConfig(ctx context.Context, profile string, model *string, refresh bool) (core.ProfileConfig, error) {
+	if b.profileDiscoveryFailure != nil {
+		return core.ProfileConfig{}, b.profileDiscoveryFailure()
+	}
 	k3 := "kimi-code/k3"
 	return core.ProfileConfig{
 		Model:      &k3,
