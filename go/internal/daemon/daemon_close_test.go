@@ -644,6 +644,7 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 	}
 }
 
+// Hard-won: #1765: suspend accepted while daemon mailbox work was pending.
 func TestCloseRefusesPendingMailBeforePersistingIntent(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
