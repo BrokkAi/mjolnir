@@ -1277,7 +1277,17 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandMigrate:
 		return runMigrate(ctx, parsed.args)
 	case commandAcp:
-		return fmt.Errorf("mj acp: %w", errNotPorted)
+		workspace := parsed.args.workspace.or(requestedWorkspace)
+		if workspace == nil {
+			return workspaceRequired(ctx, "mj acp")
+		}
+		// A running daemon's list, or the store's when none runs, as for
+		// `mj new`: an unknown name is refused before anything is served
+		// and without starting a daemon (launch finding R6-2).
+		if err := refuseUnknownWorkspace(ctx, *workspace); err != nil {
+			return err
+		}
+		return acpServe(ctx, parsed.args, workspace)
 	case commandEc2:
 		forwarded, err := runWhereDaemonLives(ctx, daemonForwardedArgs(), false)
 		if err != nil || forwarded {
