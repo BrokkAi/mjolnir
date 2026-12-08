@@ -96,6 +96,7 @@ func terminalAuth(state *serverState, r *http.Request, next Next) (*Response, er
 	if err := requireTerminal(state, r.Header); err != nil {
 		return nil, err
 	}
+	recordClientSSHAgent(r.Header)
 	return next(r), nil
 }
 

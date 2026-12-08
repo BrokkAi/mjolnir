@@ -187,7 +187,8 @@ func sshBareChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 		ssh := core.SshTargetFromSshConnection(&bare.SSH)
 		check, reachable := sshBareCheck(id, &ssh, executor)
 		found = append(found, check)
-		if reachable {
+		// A Windows session has no `gh` rules to check.
+		if reachable && !ssh.Os.IsWindows() {
 			found = append(found, githubAccessCheck(
 				"github.ssh-bare."+id,
 				"GitHub access from target "+id,

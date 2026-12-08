@@ -35,6 +35,10 @@ func sshdChecks(config configStatus, executor core.CommandExecutor) []DoctorChec
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&connection)
+		// The limits come from `sshd -T`, which a Windows host lacks.
+		if ssh.Os.IsWindows() {
+			continue
+		}
 		found = append(found, sshdCheck(id, &ssh, executor))
 	}
 	return found
